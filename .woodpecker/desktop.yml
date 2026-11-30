@@ -44,7 +44,7 @@ steps:
       CARGO_HOME: /cargo-cache
       CARGO_TARGET_DIR: /cargo-target
     commands:
-      - if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi
+      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
       - >-
         bash scripts/gate-slot.sh bash -c
         "cd helpers/desktop && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --release --locked --bin browxai-desktop-helper && mkdir -p target/release && cp /cargo-target/release/browxai-desktop-helper target/release/browxai-desktop-helper"
