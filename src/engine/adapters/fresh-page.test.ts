@@ -4,7 +4,12 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserContext, Page } from "playwright-core";
-import { CLOSE_STARTUP_TIMEOUT_MS, freshPersistentPage } from "./fresh-page.js";
+import {
+  CLOSE_STARTUP_TIMEOUT_MS,
+  SETTLE_PAGE_TIMEOUT_MS,
+  freshPersistentPage,
+  settlePage,
+} from "./fresh-page.js";
 
 interface FakePageOptions {
   url: string;
@@ -161,5 +166,65 @@ describe("freshPersistentPage", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await promise).toBe(fresh.page);
     expect(wedged.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("settlePage", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for domcontentloaded then runs an evaluate function round trip", async () => {
+    const order: string[] = [];
+    const waitForLoadState = vi.fn(async () => {
+      order.push("waitForLoadState");
+    });
+    const evaluate = vi.fn(async (fn: unknown) => {
+      order.push("evaluate");
+      expect(typeof fn).toBe("function");
+      return "complete";
+    });
+    const page = { waitForLoadState, evaluate } as unknown as Page;
+
+    await settlePage(page);
+    expect(order).toEqual(["waitForLoadState", "evaluate"]);
+    expect(waitForLoadState).toHaveBeenCalledWith("domcontentloaded", {
+      timeout: SETTLE_PAGE_TIMEOUT_MS,
+    });
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("swallows rejections from both waitForLoadState and evaluate", async () => {
+    const waitForLoadState = vi.fn(async () => {
+      throw new Error("load state timeout");
+    });
+    const evaluate = vi.fn(async () => {
+      throw new Error("execution context destroyed");
+    });
+    const page = { waitForLoadState, evaluate } as unknown as Page;
+
+    await expect(settlePage(page)).resolves.toBeUndefined();
+    expect(waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a hanging evaluate call to SETTLE_PAGE_TIMEOUT_MS", async () => {
+    vi.useFakeTimers();
+    const page = {
+      waitForLoadState: vi.fn(async () => undefined),
+      evaluate: vi.fn(() => new Promise<string>(() => undefined)),
+    } as unknown as Page;
+
+    let done = false;
+    const promise = settlePage(page).then(() => {
+      done = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(SETTLE_PAGE_TIMEOUT_MS - 1);
+    expect(done).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await promise;
+    expect(done).toBe(true);
   });
 });

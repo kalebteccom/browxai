@@ -117,11 +117,13 @@ describe("PlaywrightFirefoxAdapter startup-tab replacement", () => {
     browserType.launchPersistentContext.mockReset();
   });
 
-  it("replaces the blank startup tab on persistent launch", async () => {
+  it("replaces the blank startup tab and settles the new page on persistent launch", async () => {
     const startupClose = vi.fn(async () => undefined);
     const freshClose = vi.fn(async () => undefined);
+    const waitForLoadState = vi.fn(async () => undefined);
+    const evaluate = vi.fn(async () => "complete");
     const startup = { url: () => "about:blank", close: startupClose };
-    const fresh = { url: () => "about:blank", close: freshClose };
+    const fresh = { url: () => "about:blank", close: freshClose, waitForLoadState, evaluate };
     const live = [startup];
     const context = {
       pages: vi.fn(() => [...live]),
@@ -136,13 +138,17 @@ describe("PlaywrightFirefoxAdapter startup-tab replacement", () => {
     expect(handles.page).toBe(fresh);
     expect(startupClose).toHaveBeenCalledWith({ runBeforeUnload: false });
     expect(freshClose).not.toHaveBeenCalled();
+    expect(waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
   });
 
-  it("closes nothing on ephemeral launch", async () => {
+  it("closes nothing and settles the new page on ephemeral launch", async () => {
     const existingClose = vi.fn(async () => undefined);
     const freshClose = vi.fn(async () => undefined);
+    const waitForLoadState = vi.fn(async () => undefined);
+    const evaluate = vi.fn(async () => "complete");
     const existing = { url: () => "about:blank", close: existingClose };
-    const fresh = { url: () => "about:blank", close: freshClose };
+    const fresh = { url: () => "about:blank", close: freshClose, waitForLoadState, evaluate };
     const context = {
       pages: vi.fn(() => [existing, fresh]),
       newPage: vi.fn(async () => fresh),
@@ -153,5 +159,7 @@ describe("PlaywrightFirefoxAdapter startup-tab replacement", () => {
     expect(handles.page).toBe(fresh);
     expect(existingClose).not.toHaveBeenCalled();
     expect(freshClose).not.toHaveBeenCalled();
+    expect(waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
   });
 });

@@ -15,8 +15,10 @@ vi.mock("../select.js", () => ({ resolveBrowserType: () => browserType }));
 
 function makePage(url = "about:blank") {
   const close = vi.fn(async () => undefined);
-  const page = { url: vi.fn(() => url), close } as unknown as Page;
-  return { page, close };
+  const waitForLoadState = vi.fn(async () => undefined);
+  const evaluate = vi.fn(async () => "complete");
+  const page = { url: vi.fn(() => url), close, waitForLoadState, evaluate } as unknown as Page;
+  return { page, close, waitForLoadState, evaluate };
 }
 
 describe("PlaywrightChromiumAdapter launch page handling", () => {
@@ -53,6 +55,8 @@ describe("PlaywrightChromiumAdapter launch page handling", () => {
     expect(newCDPSession).toHaveBeenCalledWith(fresh.page);
     expect(startup.close).toHaveBeenCalledWith({ runBeforeUnload: false });
     expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledWith("domcontentloaded", { timeout: 1500 });
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
   });
 
   it("closes nothing on an ephemeral launch and mints CDP on the new page", async () => {
@@ -80,5 +84,7 @@ describe("PlaywrightChromiumAdapter launch page handling", () => {
     expect(newCDPSession).toHaveBeenCalledWith(fresh.page);
     expect(existing.close).not.toHaveBeenCalled();
     expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledWith("domcontentloaded", { timeout: 1500 });
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
   });
 });

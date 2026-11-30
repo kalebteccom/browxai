@@ -1,4 +1,6 @@
-// Persistent-launch startup-tab replacement for the three Playwright adapters.
+/// <reference lib="dom" />
+// Persistent-launch startup-tab replacement and launch-page settle helper for
+// the three Playwright adapters.
 //
 // Playwright starts a persistent browser with `about:blank` as a launch URL so
 // the browser itself creates the startup tab. Opening a fresh page first and
@@ -16,6 +18,9 @@ import type { EngineKind } from "../types.js";
 
 /** Maximum time to wait for each blank startup tab to close before moving on. */
 export const CLOSE_STARTUP_TIMEOUT_MS = 1500;
+
+/** Maximum time to wait for each step of the unproven post-launch settle pass. */
+export const SETTLE_PAGE_TIMEOUT_MS = 1500;
 
 /** Race a best-effort async operation against a bounded timeout, swallowing
  *  errors and clearing the timer once settled so no handle leaks. */
@@ -84,4 +89,20 @@ export async function freshPersistentPage(
     ms: Date.now() - startedAt,
   });
   return fresh;
+}
+
+/** Unproven mitigation for intermittent first-navigate stalls (including
+ *  ephemeral / Firefox incognito launches where no browser startup tab exists):
+ *  wait briefly for the new page to reach `domcontentloaded`, then complete one
+ *  `document.readyState` round trip. Every error is swallowed and each step is
+ *  bounded so launch never blocks or throws. */
+export async function settlePage(page: Page): Promise<void> {
+  await boundedBestEffort(
+    page.waitForLoadState("domcontentloaded", { timeout: SETTLE_PAGE_TIMEOUT_MS }),
+    SETTLE_PAGE_TIMEOUT_MS,
+  );
+  await boundedBestEffort(
+    page.evaluate(() => document.readyState),
+    SETTLE_PAGE_TIMEOUT_MS,
+  );
 }

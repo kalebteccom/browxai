@@ -77,41 +77,57 @@ describe("PlaywrightWebKitAdapter startup-tab replacement", () => {
     browserType.launchPersistentContext.mockReset();
   });
 
-  it("replaces the blank startup tab on persistent launch", async () => {
-    const startupClose = vi.fn(async () => undefined);
-    const freshClose = vi.fn(async () => undefined);
-    const startup = { url: () => "about:blank", close: startupClose };
-    const fresh = { url: () => "about:blank", close: freshClose };
-    const live = [startup];
-    const context = {
-      pages: vi.fn(() => [...live]),
-      newPage: vi.fn(async () => {
-        live.push(fresh);
-        return fresh;
+  it("replaces the blank startup tab and settles the new page on persistent launch", async () => {
+    const closed: unknown[] = [];
+    const startup = {
+      url: () => "about:blank",
+      close: vi.fn(async (opts: unknown) => {
+        closed.push(opts);
       }),
     };
-    browserType.launchPersistentContext.mockResolvedValue(context);
+    const fresh = {
+      url: () => "about:blank",
+      close: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => "complete"),
+    };
+    const tabs = [startup];
+    browserType.launchPersistentContext.mockResolvedValue({
+      pages: () => [...tabs],
+      newPage: async () => {
+        tabs.push(fresh);
+        return fresh;
+      },
+    });
 
     const handles = await new PlaywrightWebKitAdapter().launchPersistent(PERSISTENT);
     expect(handles.page).toBe(fresh);
-    expect(startupClose).toHaveBeenCalledWith({ runBeforeUnload: false });
-    expect(freshClose).not.toHaveBeenCalled();
+    expect(closed).toEqual([{ runBeforeUnload: false }]);
+    expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
   });
 
-  it("closes nothing on ephemeral launch", async () => {
-    const existingClose = vi.fn(async () => undefined);
-    const freshClose = vi.fn(async () => undefined);
-    const existing = { url: () => "about:blank", close: existingClose };
-    const fresh = { url: () => "about:blank", close: freshClose };
-    const context = {
-      pages: vi.fn(() => [existing, fresh]),
-      newPage: vi.fn(async () => fresh),
+  it("closes nothing and settles the new page on ephemeral launch", async () => {
+    const existing = { url: () => "about:blank", close: vi.fn(async () => undefined) };
+    const fresh = {
+      url: () => "about:blank",
+      close: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => "complete"),
     };
-    browserType.launch.mockResolvedValue({ newContext: vi.fn(async () => context) });
+    browserType.launch.mockResolvedValue({
+      newContext: async () => ({
+        pages: () => [existing, fresh],
+        newPage: async () => fresh,
+      }),
+    });
 
     const handles = await new PlaywrightWebKitAdapter().launchEphemeral(EPHEMERAL);
     expect(handles.page).toBe(fresh);
-    expect(existingClose).not.toHaveBeenCalled();
-    expect(freshClose).not.toHaveBeenCalled();
+    expect(existing.close).not.toHaveBeenCalled();
+    expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
   });
 });
