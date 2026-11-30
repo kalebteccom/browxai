@@ -19,6 +19,37 @@ function batchJsonError(error: string): ToolResponse {
   return jsonResult({ ok: false, error });
 }
 
+/** Parse a tool response's first text item as JSON when possible. */
+function parseInnerToolResponse(resp: {
+  content: Array<{ type: string; text?: string }>;
+}): unknown {
+  const first = resp.content[0];
+  if (!first || first.type !== "text" || first.text === undefined) return first ?? null;
+  try {
+    return JSON.parse(first.text);
+  } catch {
+    return first.text;
+  }
+}
+
+/** Format a rejected PromiseSettledResult reason as a plain error string. */
+function reasonMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+/** Combine settled sampler and inner-action results into the `act_and_sample` envelope. */
+function settledActAndSample(
+  sRes: PromiseSettledResult<unknown>,
+  aRes: PromiseSettledResult<ToolResponse>,
+): { action: unknown; sample: unknown } {
+  const sample = sRes.status === "fulfilled" ? sRes.value : { error: reasonMessage(sRes.reason) };
+  const action =
+    aRes.status === "fulfilled"
+      ? parseInnerToolResponse(aRes.value)
+      : { ok: false, error: reasonMessage(aRes.reason) };
+  return { action, sample };
+}
+
 /**
  * Act-then-trace + flake-check compound primitives: act_and_sample / act_and_diff
  * / flake_check. Each dispatches an inner batch-allowed action and reports a
@@ -107,6 +138,8 @@ export function registerBatchActTools(
       const ig = gateCheck(innerTool);
       if (ig) return ig; // enforce the inner tool's own capability gate
       const e = await entryFor(args.session);
+      const pg = subInterfaceGate("act_and_sample", "page", e);
+      if (pg) return pg;
       let sampleTarget;
       if (args.ref || args.selector || args.named || args.coords) {
         const t = asTarget(args, "act_and_sample", e.refs);
@@ -133,27 +166,7 @@ export function registerBatchActTools(
         samplePromise,
         toolHandlers[innerTool]!(innerArgs),
       ]);
-      const parseInner = (resp: { content: Array<{ type: string; text?: string }> }): unknown => {
-        const first = resp.content[0];
-        if (!first || first.type !== "text" || first.text === undefined) return first ?? null;
-        try {
-          return JSON.parse(first.text);
-        } catch {
-          return first.text;
-        }
-      };
-      const sampleOut =
-        sRes.status === "fulfilled"
-          ? sRes.value
-          : { error: sRes.reason instanceof Error ? sRes.reason.message : String(sRes.reason) };
-      const actionOut =
-        aRes.status === "fulfilled"
-          ? parseInner(aRes.value)
-          : {
-              ok: false,
-              error: aRes.reason instanceof Error ? aRes.reason.message : String(aRes.reason),
-            };
-      return jsonResult({ action: actionOut, sample: sampleOut });
+      return jsonResult(settledActAndSample(sRes, aRes));
     },
   );
 
