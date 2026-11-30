@@ -171,6 +171,8 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       const g = gateCheck("watch");
       if (g) return g;
       const e = await entryFor(session);
+      const pg = subInterfaceGate("watch", "page", e);
+      if (pg) return pg;
       const result = await watchWindow(ctxFor(e), { durationMs, sampleMs });
       // Egress sink — the NetworkTap inside `watchWindow` already saw the
       // secrets registry (via `ctx.secrets`) and sanitised URLs / mutation

@@ -214,15 +214,31 @@ const ROLE_BY_CLASS: Record<string, string> = {
   Spinner: "combobox",
 };
 
+/** Optional context for role mapping heuristics that depend on tree position. */
+export interface RoleForOptions {
+  /** True for a top-level window root from the hierarchy dump. */
+  isRoot?: boolean;
+  /** Package name of the app under test; a root from another package maps to `dialog`. */
+  appPackage?: string;
+}
+
 /** The role for one node.
  *
  *  Class alone is not enough on React Native. RN renders `Pressable` /
  *  `TouchableOpacity` as a bare `android.view.ViewGroup` with `clickable="true"`
- *  — no Button class anywhere — so a class-only mapping would report the app's
+ *  - no Button class anywhere - so a class-only mapping would report the app's
  *  entire tap surface as `group` and `find` would rank real buttons below inert
  *  containers. Clickability is therefore consulted before the generic fallbacks,
- *  which is also how TalkBack decides to announce a view as a button. */
-export function roleFor(node: NativeNode): string {
+ *  which is also how TalkBack decides to announce a view as a button.
+ *
+ *  Dialog heuristics: a node whose resource id ends in `/parentPanel` (Android's
+ *  AlertDialog layout container) maps to `alertdialog`, and a top-level window
+ *  root whose package differs from the app under test maps to `dialog`. */
+export function roleFor(node: NativeNode, opts: RoleForOptions = {}): string {
+  if (node.resourceId.trim().endsWith("/parentPanel")) return "alertdialog";
+  if (opts.isRoot && opts.appPackage && node.packageName && node.packageName !== opts.appPackage) {
+    return "dialog";
+  }
   const short = node.className.split(".").pop() ?? "";
   const mapped = ROLE_BY_CLASS[short];
   if (mapped) return mapped;
@@ -269,9 +285,9 @@ export function testIdFor(node: NativeNode): { testId: string; testIdAttr: strin
 /** One segment of the structural path: the role plus its 1-based position among
  *  siblings that share it, which is what makes the path discriminating without
  *  being a raw index list. */
-function pathSegment(node: NativeNode, siblings: NativeNode[]): string {
-  const role = roleFor(node);
-  const sameRole = siblings.filter((s) => roleFor(s) === role);
+function pathSegment(node: NativeNode, siblings: NativeNode[], roleOpts: RoleForOptions): string {
+  const role = roleFor(node, roleOpts);
+  const sameRole = siblings.filter((s) => roleFor(s, roleOpts) === role);
   if (sameRole.length <= 1) return role;
   return `${role}[${sameRole.indexOf(node) + 1}]`;
 }
@@ -281,6 +297,8 @@ function pathSegment(node: NativeNode, siblings: NativeNode[]): string {
 export interface NativeComposeOptions {
   /** The window / webview this tree belongs to. */
   frameId?: string;
+  /** Package name of the app under test, for classifying foreign-package window roots as `dialog`. */
+  appPackage?: string;
   /** Drop nodes with no name, no testID and no tappability. A UiAutomator dump of
    *  a real screen is roughly two-thirds layout containers; keeping them makes the
    *  snapshot large and the ranking noisy. Off for the hierarchy keyframe, which
@@ -348,10 +366,18 @@ export function composeNativeTree(
   opts: NativeComposeOptions = {},
 ): NativeTree {
   const recipes = new Map<string, NativeRefRecipe>();
-  const build = (node: NativeNode, siblings: NativeNode[], parentPath: string): A11yNode => {
-    const segment = pathSegment(node, siblings);
+  const syntheticWrapper = roots.length !== 1;
+  const build = (
+    node: NativeNode,
+    siblings: NativeNode[],
+    parentPath: string,
+    isWindowRoot: boolean,
+    childrenAreWindowRoots: boolean,
+  ): A11yNode => {
+    const roleOpts: RoleForOptions = { isRoot: isWindowRoot, appPackage: opts.appPackage };
+    const segment = pathSegment(node, siblings, roleOpts);
     const path = parentPath ? `${parentPath}/${segment}` : segment;
-    const role = roleFor(node);
+    const role = roleFor(node, roleOpts);
     const name = nameFor(node);
     const tid = testIdFor(node);
     const recipe: NativeRefRecipe = {
@@ -375,11 +401,11 @@ export function composeNativeTree(
     recipes.set(ref, recipe);
     const children = node.children
       .filter((c) => !opts.prune || subtreeInteresting(c))
-      .map((c) => build(c, node.children, path));
+      .map((c) => build(c, node.children, path, childrenAreWindowRoots, false));
     return decorate({ ref, role, children }, node, recipe);
   };
-  const top = roots.length === 1 ? roots[0]! : synthesiseRoot(roots);
-  return { root: build(top, [top], ""), recipes };
+  const top = syntheticWrapper ? synthesiseRoot(roots) : roots[0]!;
+  return { root: build(top, [top], "", !syntheticWrapper, syntheticWrapper), recipes };
 }
 
 /** Copy the state flags and the rendered text off a native node onto the

@@ -8,7 +8,15 @@ surface" covers.
 
 ## Unreleased
 
+**Upgrading: `android-app` drives emulators only.** Before this release an `android-app` session drove any device `adb` listed, a physical one included. It now refuses any serial that is not `emulator-<port>` with `android-device-real-refused`, and `device_list` counts non-emulator Android devices in `androidDevicesNotAllowed` without listing or probing them. Start an emulator with `device_boot({avd})` and point `BROWX_ANDROID_APP_SERIAL` at an `emulator-<port>` serial when multiple emulators are running. Emulator sessions are unchanged.
+
+**Upgrading: native `snapshot` and `find` role names changed for dialogs and menus.** On `ios-app`, XCUITest `Alert`, `Sheet`, `Popover`, `Dialog` and `Menu` nodes now map to `alertdialog`, `dialog` and `menu` where they previously read `generic`. On `android-app`, an alert dialog panel (`/parentPanel`) now maps to `alertdialog` and a foreign-package top-level window root maps to `dialog`. Refs for those nodes, and for unidentified descendants whose structural path runs through them, differ from earlier versions. Refs never persist across sessions, so nothing stored breaks.
+
+**Upgrading: native `fill` and `press` now refuse `<NAME>` aliases when `secrets` is on.** Before this release, passing `<NAME>` to `fill` or `press` on `ios-app` or `android-app` typed the literal `<NAME>` string into the app. With the `secrets` capability enabled, a registered alias now refuses with `native-secret-unsupported` and an unregistered `<NAME>` refuses with the standard web message before any tap or key input runs. With `secrets` off, nothing changes.
+
 ### Added
+
+- **`ActionResult.structure` region diffs on `ios-app` and `android-app`.** `click`, `fill`, `press`, `scroll`, `go_back` and `navigate` now diff appeared and removed landmark regions (dialogs, alert dialogs, menus, tab bars and toolbars) inside the app's own hierarchy via the shared `native-structure` helper. `click` and `fill` on ref or selector targets reuse the fresh pre and post hierarchy reads they already take; a failed hierarchy read leaves `structure` empty, appends one warning naming the cause, and never flips `ok`. Console and network slices stay empty.
 
 - **The `native-desktop` capability and three desktop-app engine kinds, `macos-app`, `windows-app` and `linux-app` (RFC 0016).** Off by default with a startup warning, and required at session creation and by the five new tools. Each kind refuses on another OS (`<kind>-os-unsupported`). No desktop helper ships in this release, so every desktop session refuses with `<kind>-helper-missing` after its policy checks pass. `native-device` does not stand in for it.
 - **`BROWX_DESKTOP_APPS` and `BROWX_DESKTOP_APP`.** The exact apps a desktop session may reach, in each OS's identity form, and the default target. Environment only, never a config-store key, and a value that does not parse refuses the session. The rate limits (`BROWX_DESKTOP_MAX_*`), the snapshot ceiling, the human-first pause (`BROWX_DESKTOP_HUMAN_IDLE_MS`) and `BROWX_DESKTOP_QUIT_ON_CLOSE` work the same way.
@@ -20,7 +28,16 @@ surface" covers.
 
 ### Changed
 
-- `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser or phone engine does.
+- `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser engine does.
+- **`act_and_diff` on `ios-app` and `android-app` returns the standard engine refusal.** Both phone engines now declare `act_and_diff` in `refusedTools` (`{ ok: false, error, engine, hint }` pointing at `snapshot`), and `act_and_diff` also checks the `page` sub-interface gate as a backstop on any Page-free engine before reaching `requirePage`. A caller that previously matched the raw "has no browser page" text should match `ok: false` and `engine` instead.
+- **Behavior change: `android-app` enforces an emulator-only serial gate.** `open_session({ engine: "android-app" })` now accepts only `emulator-<port>` serials and refuses non-emulator serials (USB hardware serials, `host:port`, wireless-debugging names) with `android-device-real-refused` before any shell command runs against them. `device_list` lists emulators only and reports non-emulator Android devices as a count in `androidDevicesNotAllowed` without calling `getprop` on them. The live `android-app` keystone gate also selects `emulator-<port>` rows by default unless `BROWX_ANDROID_APP_SERIAL` is set. Emulator sessions are unchanged.
+- **Behavior change: native `fill` and `press` refuse `<NAME>` secret aliases when `secrets` is enabled.** `ios-app` and `android-app` check `nativeAliasRefusal` before element resolution or input via `SubstrateDeps.secretsFor` (supplied only when `secrets` is on), returning `native-secret-unsupported` for a registered alias or the web unregistered-alias message without reading secret values or touching the device. The per-fill "secrets do not materialise" warning is removed. With `secrets` off, strings continue to type literally.
+- `fill_form`, `watch` and `act_and_sample` run the `page` sub-interface gate before touching a browser page, so sessions on engines without a Playwright page (`ios-app`, `android-app`, `safari` and the desktop engines) return the standard structured refusal instead of throwing.
+
+### Fixed
+
+- **`navigate` no longer fails on a page that loaded while Playwright's `goto` stayed pending.** On Firefox and Chromium a first navigation could commit and parse the requested page and still return `ok: false` with the deadline error, because `goto` never resolved. Shortly before the deadline `navigate` now checks the page once, for at most 500ms: when it is on the requested URL (the fragment and a trailing slash are ignored) and `document.readyState` is `interactive` or `complete`, the result is `ok: true` with the warning `navigate: page loaded but the load event did not resolve within the deadline`. A slow server, a page still loading, a landing on another URL or on `about:blank`, a reload of the current URL that never commits, and a redirect or 204 behave as before, and the scheme and landing checks still run on the result.
+- Managed sessions now open their own fresh page at launch and close the browser's blank startup tab.
 
 ## [0.22.0] - 2026-11-28
 

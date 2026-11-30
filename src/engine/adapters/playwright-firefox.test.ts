@@ -110,3 +110,56 @@ describe("PlaywrightFirefoxAdapter — missing stock Firefox", () => {
     expect(browserType.launch).toHaveBeenCalledWith({ channel: MOZ_FIREFOX_CHANNEL });
   });
 });
+
+describe("PlaywrightFirefoxAdapter startup-tab replacement", () => {
+  beforeEach(() => {
+    browserType.launch.mockReset();
+    browserType.launchPersistentContext.mockReset();
+  });
+
+  it("replaces the blank startup tab and settles the new page on persistent launch", async () => {
+    const startupClose = vi.fn(async () => undefined);
+    const freshClose = vi.fn(async () => undefined);
+    const waitForLoadState = vi.fn(async () => undefined);
+    const evaluate = vi.fn(async () => "complete");
+    const startup = { url: () => "about:blank", close: startupClose };
+    const fresh = { url: () => "about:blank", close: freshClose, waitForLoadState, evaluate };
+    const live = [startup];
+    const context = {
+      pages: vi.fn(() => [...live]),
+      newPage: vi.fn(async () => {
+        live.push(fresh);
+        return fresh;
+      }),
+    };
+    browserType.launchPersistentContext.mockResolvedValue(context);
+
+    const handles = await new PlaywrightFirefoxAdapter().launchPersistent(PERSISTENT);
+    expect(handles.page).toBe(fresh);
+    expect(startupClose).toHaveBeenCalledWith({ runBeforeUnload: false });
+    expect(freshClose).not.toHaveBeenCalled();
+    expect(waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes nothing and settles the new page on ephemeral launch", async () => {
+    const existingClose = vi.fn(async () => undefined);
+    const freshClose = vi.fn(async () => undefined);
+    const waitForLoadState = vi.fn(async () => undefined);
+    const evaluate = vi.fn(async () => "complete");
+    const existing = { url: () => "about:blank", close: existingClose };
+    const fresh = { url: () => "about:blank", close: freshClose, waitForLoadState, evaluate };
+    const context = {
+      pages: vi.fn(() => [existing, fresh]),
+      newPage: vi.fn(async () => fresh),
+    };
+    browserType.launch.mockResolvedValue({ newContext: vi.fn(async () => context) });
+
+    const handles = await new PlaywrightFirefoxAdapter().launchEphemeral(EPHEMERAL);
+    expect(handles.page).toBe(fresh);
+    expect(existingClose).not.toHaveBeenCalled();
+    expect(freshClose).not.toHaveBeenCalled();
+    expect(waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+});

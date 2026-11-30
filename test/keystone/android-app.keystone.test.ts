@@ -46,7 +46,7 @@ const KEYSTONE_TIMEOUT = 180_000;
  *  live lane fails on it (see `beforeAll` below) instead of reporting green. */
 const gate = androidAppDeviceGate();
 const describeDevice = gatedDescribe(
-  hostGate(gate.kind !== "absent", "no Android device listed by `adb devices`"),
+  hostGate(gate.kind !== "absent", "no Android emulator listed by `adb devices`"),
 );
 
 const savedEnv: Record<string, string | undefined> = {};

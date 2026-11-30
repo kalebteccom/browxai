@@ -1,0 +1,17 @@
+{/* Inlined before stylesheets to avoid a flash of the wrong theme. Wrapped in
+    try/catch so browsers with blocked storage fall back to prefers-color-scheme. */}
+<script is:inline>
+  (() => {
+    let storedTheme = "";
+    try {
+      storedTheme =
+        (typeof localStorage !== "undefined" && localStorage.getItem("starlight-theme")) || "";
+    } catch {
+      storedTheme = "";
+    }
+    const theme =
+      storedTheme ||
+      (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  })();
+</script>

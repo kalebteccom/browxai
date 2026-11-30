@@ -11,36 +11,37 @@
 //
 // The action envelope's structure / console / network deltas are NOT captured
 // here. A native session has no protocol-level taps, and the honest empty slices
-// plus a warning are what Safari does for the same reason. `act_and_diff`'s
-// appeared/removed sets come from the snapshot substrate's pre and post trees,
-// which do work on this engine.
+// plus a warning are what Safari does for the same reason. `act_and_diff` diffs
+// a DOM and refuses on `ios-app`; read screen state with `snapshot` before and
+// after an action instead.
 
 import type { IosNativeHandle, NativePoint } from "../engine/native-types.js";
+import type { SecretRegistry } from "../util/secrets.js";
+import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
+import { nativeAliasRefusal } from "./native-secrets.js";
+import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
-/** Said on every `fill`, because an agent that registered a secret has no other
- *  way to learn it was not substituted. The android engine says the same thing
- *  for the same reason. */
-const FILL_SECRETS_NOTE =
-  "Registered secrets do NOT materialise on the ios-app engine: a `<NAME>` alias is typed or set " +
-  "literally. Secret substitution lives in the Playwright action core, which a native session " +
-  "never reaches.";
+export const IOS_SECRET_WHY = "the engine has no scoped set-value path for secrets yet";
 
 const ENVELOPE_NOTE =
-  "the ios-app engine drives XCUITest: the action envelope's console and network slices are not " +
-  "captured (a native app has no protocol-level tap). Read screen state with `snapshot` after an " +
-  "action, or use `act_and_diff`, whose structure delta comes from the hierarchy.";
+  "the ios-app engine drives XCUITest: console and network slices are not captured (a native " +
+  "app has no protocol-level tap). `structure` lists dialogs, menus, tab bars and toolbars that " +
+  "appeared or went inside the app's own hierarchy (system prompts live in SpringBoard and do " +
+  "not appear); call `snapshot` to read the full screen.";
 
 /** What every verb needs. `elements` is the session's own `IosElementSubstrate`,
- *  so re-resolution is the same code path the verify family uses. */
+ *  so re-resolution is the same code path the verify family uses. `secrets` is
+ *  supplied only when the `secrets` capability is active on the server. */
 export interface IosActionDeps {
   readonly handle: IosNativeHandle;
   readonly elements: ElementSubstrate;
+  readonly secrets?: Pick<SecretRegistry, "names">;
 }
 
 function descriptorFor(
@@ -55,13 +56,19 @@ function descriptorFor(
 export function iosResult(
   action: DispatchedAction,
   ok: boolean,
-  extra: { error?: string; hint?: string; element?: ElementProbe; warnings?: string[] } = {},
+  extra: {
+    error?: string;
+    hint?: string;
+    element?: ElementProbe;
+    warnings?: string[];
+    structure?: RegionDiff;
+  } = {},
 ): ActionResult {
   return {
     ok,
     action,
     navigation: { changed: false, from: "", to: "", kind: null },
-    structure: { appeared: [], removed: [], newTabs: [] },
+    structure: extra.structure ?? emptyStructure(),
     console: { errors: [], warnings: 0 },
     pageErrors: [],
     network: EMPTY_NETWORK,
@@ -168,6 +175,8 @@ export async function iosFill(
   value: string,
 ): Promise<ActionResult> {
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
+  const aliasErr = nativeAliasRefusal(deps.secrets, value, "ios-app", IOS_SECRET_WHY);
+  if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
   const query = elementQueryFor(target);
   if (query) {
     const resolved = await deps.elements.resolve(query);
@@ -181,7 +190,7 @@ export async function iosFill(
         await deps.handle.driver.setValue(elementId, value);
         return iosResult(descriptor, true, {
           element: { ref: target.ref, stillAttached: true, value },
-          warnings: [ENVELOPE_NOTE, FILL_SECRETS_NOTE],
+          warnings: [ENVELOPE_NOTE],
         });
       }
     }
@@ -194,7 +203,6 @@ export async function iosFill(
     element: { ref: target.ref, stillAttached: true, value },
     warnings: [
       ENVELOPE_NOTE,
-      FILL_SECRETS_NOTE,
       "this element carries no accessibility identifier, so the value was TYPED through the " +
         "on-screen keyboard rather than set on the element. The iOS keyboard draws a character " +
         "preview above each pressed key, which a screen recording captures even for a secure " +
@@ -223,6 +231,8 @@ export async function iosPress(
     ...(target ? descriptorFor("press", target) : { type: "press" }),
     value: key,
   };
+  const aliasErr = nativeAliasRefusal(deps.secrets, key, "ios-app", IOS_SECRET_WHY);
+  if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
   const button = IOS_BUTTONS[key.toLowerCase()];
   if (button) {
     await deps.handle.driver.pressButton(button);

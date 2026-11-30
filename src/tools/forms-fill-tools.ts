@@ -22,7 +22,16 @@ import { errorResult } from "./json-result.js";
 export function registerFormsFillTools(
   host: RegisterHost & GateHost & SessionHost & ActionHost & EnvelopeHost & ServerServicesHost,
 ): void {
-  const { z, register, gateCheck, entryFor, actionTimeout, asActionResultText, ctxFor } = host;
+  const {
+    z,
+    register,
+    gateCheck,
+    subInterfaceGate,
+    entryFor,
+    actionTimeout,
+    asActionResultText,
+    ctxFor,
+  } = host;
 
   // ---------- multi-field form fill (compose fill into one action window) ----------
 
@@ -102,6 +111,8 @@ export function registerFormsFillTools(
       const g = gateCheck("fill_form");
       if (g) return g;
       const e = await entryFor(args.session);
+      const pg = subInterfaceGate("fill_form", "page", e);
+      if (pg) return pg;
 
       // Project the schema-validated args into the lower-half's shape. Any
       // target-shape error here surfaces as a structured "invalid args"

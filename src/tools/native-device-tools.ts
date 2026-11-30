@@ -92,7 +92,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        'List what there is to drive on this machine: every Android device and emulator `adb` sees, the AVDs defined here, and every iOS simulator `simctl` knows. Each Android device reports serial, state, model and API level; an `unauthorized` or `offline` device is listed with that state, since the state is what you need to act on. Each simulator reports udid, name, runtime and state. When the server runs with BROWX_IOS_TARGET=device, `iosDevices` lists the iPhones and iPads `devicectl` reports that are on BROWX_IOS_DEVICE_ALLOWLIST (identifier, model, iOS version, pairing, tunnel, transport, Developer Mode), and `iosDevicesNotAllowed` counts the others without naming them; otherwise both are empty and `devicectl` does not run. A platform that is absent (no Android SDK, no Xcode) gives an empty list and never fails the call. Takes no session: call it before `open_session({engine:"android-app"})` or `open_session({engine:"ios-app"})`. Requires the `native-device` capability (off by default).',
+        'List what there is to drive on this machine: every Android emulator (`emulator-<port>`) `adb` sees, the AVDs defined here, and every iOS simulator `simctl` knows. Each Android emulator reports serial, state, model and API level; an `unauthorized` or `offline` emulator is listed with that state, since the state is what you need to act on. Non-emulator Android devices are not listed and not probed; `androidDevicesNotAllowed` counts them without naming them. Each simulator reports udid, name, runtime and state. When the server runs with BROWX_IOS_TARGET=device, `iosDevices` lists the iPhones and iPads `devicectl` reports that are on BROWX_IOS_DEVICE_ALLOWLIST (identifier, model, iOS version, pairing, tunnel, transport, Developer Mode), and `iosDevicesNotAllowed` counts the others without naming them; otherwise both are empty and `devicectl` does not run. A platform that is absent (no Android SDK, no Xcode) gives an empty list and never fails the call. Takes no session: call it before `open_session({engine:"android-app"})` or `open_session({engine:"ios-app"})`. Requires the `native-device` capability (off by default).',
       inputSchema: {},
     },
     async () => {
@@ -100,11 +100,11 @@ export function registerNativeDeviceTools(
       if (g) return g;
       try {
         const adapter = emulator();
-        const [devices, avds, simulators, ios] = await Promise.all([
-          adapter.devices(),
+        const [android, avds, simulators, ios] = await Promise.all([
+          adapter.listDevices(),
           // A missing `emulator` binary is not a failure of `device_list`: a
-          // machine with a physical phone attached and no emulator installed
-          // still has devices worth listing.
+          // machine with running emulators and no `emulator` CLI on PATH still
+          // has emulators worth listing.
           adapter.avds().catch(() => []),
           // Same reasoning across the platform line: a Linux CI box has no
           // `simctl`, and an absent toolchain is an empty list for THAT platform
@@ -116,10 +116,11 @@ export function registerNativeDeviceTools(
         ]);
         return json({
           ok: true,
-          devices,
+          devices: android.devices,
+          androidDevicesNotAllowed: android.androidDevicesNotAllowed,
           avds,
           simulators,
-          ready: devices.filter((d) => d.state === "device").length,
+          ready: android.devices.filter((d) => d.state === "device").length,
           simulatorsBooted: simulators.filter((d) => d.state === "booted").length,
           iosDevices: ios.iosDevices,
           iosDevicesNotAllowed: ios.iosDevicesNotAllowed,
