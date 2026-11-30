@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/protocol",
+  "crates/core",
+  "crates/backend-linux",
+  "crates/backend-windows",
+  "crates/bin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+base64 = "0.22"
+libc = "0.2"
+png = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+x11rb = { version = "0.13", default-features = false, features = ["xtest", "screensaver", "composite"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

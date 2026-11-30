@@ -181,3 +181,35 @@ export { formatIdentity as formatDesktopIdentity } from "./adapters/desktop/desk
 export { highReachCategory } from "./adapters/desktop/desktop-high-reach.js";
 export { desktopLimitsFrom } from "./adapters/desktop/desktop-limits.js";
 export { treeCeilingFrom } from "./adapters/desktop/desktop-budget.js";
+export {
+  HELPER_PINS,
+  HELPER_PATH_ENV,
+  helperTargetFor,
+  pinFor,
+  verifyHelperDigest,
+  type DesktopHelperTarget,
+  type HelperPin,
+} from "./adapters/desktop/helper-pins.js";
+export {
+  HELPER_DIR_ENV,
+  DEFAULT_HELPER_DIRNAME,
+  helperPaths,
+  resolveHelperDir,
+  realHelperContext,
+  type HelperLayoutContext,
+  type HelperPaths,
+} from "./adapters/desktop/helper-layout.js";
+export {
+  installDesktopHelper,
+  desktopHelperStatus,
+  type InstallHelperDeps,
+  type InstallHelperResult,
+  type HelperStatusResult,
+} from "./adapters/desktop/helper-installer.js";
+export {
+  connectLinuxHelper,
+  buildLinuxHelperEnv,
+  resolveVerifiedLinuxHelper,
+  LINUX_HELPER_ALLOWED_ENV,
+  type ConnectLinuxDeps,
+} from "./adapters/desktop/connect-linux.js";

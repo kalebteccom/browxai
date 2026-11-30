@@ -1,0 +1,237 @@
+//! `browxai-desktop-helper`: native desktop helper binary picking the OS backend
+//! at compile time (RFC 0016 D19).
+//!
+//! On Unix, listens on a private Unix domain socket (`--socket <path>`, mode
+//! 0600), verifies the peer's UID matches the helper's effective UID, serves
+//! one connection until disconnect or `close`, and removes the socket on exit.
+
+use std::env;
+use std::io::{BufRead, BufReader, Write};
+use std::process::ExitCode;
+
+use browxai_desktop_core::{dispatch_line, DesktopBackend};
+use browxai_desktop_protocol::MAX_FRAME_BYTES;
+
+fn usage() -> &'static str {
+    "Usage: browxai-desktop-helper --socket <path> | --version | --help\n"
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--version" || a == "-v") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
+    let socket_path = match parse_socket_arg(&args) {
+        Some(p) => p,
+        None => {
+            eprint!(
+                "browxai-desktop-helper: --socket <path> is required.\n{}",
+                usage()
+            );
+            return ExitCode::from(2);
+        }
+    };
+
+    match run_with_backend(&socket_path) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_socket_arg(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--socket" {
+            return iter.next().cloned();
+        }
+        if let Some(rest) = arg.strip_prefix("--socket=") {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn run_with_backend(socket_path: &str) -> Result<(), String> {
+    let backend = browxai_desktop_backend_linux::LinuxBackend::new();
+    serve_unix_socket(socket_path, &backend)
+}
+
+#[cfg(target_os = "windows")]
+fn run_with_backend(_socket_path: &str) -> Result<(), String> {
+    let _backend = browxai_desktop_backend_windows::WindowsBackend::new();
+    Err("windows named-pipe server lands in RFC 0016 W1.".to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn run_with_backend(_socket_path: &str) -> Result<(), String> {
+    Err("this Rust helper targets Linux and Windows; macOS uses the Swift helper inside Browxai.app.".to_string())
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn serve_unix_socket<B: DesktopBackend>(socket_path: &str, backend: &B) -> Result<(), String> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+
+    let path = Path::new(socket_path);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    let listener = UnixListener::bind(path)
+        .map_err(|e| format!("failed to bind socket {}: {e}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("failed to set 0600 permissions on {}: {e}", path.display()))?;
+
+    let _cleanup = SocketGuard(path.to_path_buf());
+    // Signal readiness to the parent process without printing window content.
+    eprintln!("browxai-desktop-helper: listening");
+
+    let (stream, _) = listener
+        .accept()
+        .map_err(|e| format!("failed to accept peer connection: {e}"))?;
+    verify_peer_uid(&stream)?;
+
+    let mut writer = stream
+        .try_clone()
+        .map_err(|e| format!("failed to clone stream: {e}"))?;
+    let mut reader = BufReader::new(stream);
+    serve_stream(backend, &mut reader, &mut writer)
+}
+
+#[cfg(unix)]
+struct SocketGuard(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `getsockopt` writes into `cred` up to `len` bytes for `SO_PEERCRED`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err("SO_PEERCRED failed; refusing peer connection.".to_string());
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    let expected = unsafe { libc::geteuid() };
+    if cred.uid != expected {
+        return Err("peer UID mismatch; refusing connection.".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `getpeereid` writes uid/gid for a connected Unix stream socket.
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    if rc != 0 {
+        return Err("getpeereid failed; refusing peer connection.".to_string());
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    let expected = unsafe { libc::geteuid() };
+    if uid != expected {
+        return Err("peer UID mismatch; refusing connection.".to_string());
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn serve_stream<B: DesktopBackend, R: BufRead, W: Write>(
+    backend: &B,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), String> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = read_bounded_line(reader, &mut buf, MAX_FRAME_BYTES)?;
+        if n == 0 {
+            return Ok(());
+        }
+        let line = std::str::from_utf8(&buf)
+            .map_err(|_| "peer sent non-UTF-8 frame".to_string())?
+            .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (response, should_close) = dispatch_line(backend, line);
+        writer
+            .write_all(response.as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(|e| format!("failed to write response: {e}"))?;
+        if should_close {
+            return Ok(());
+        }
+    }
+}
+
+/// Read up to `limit` bytes stopping at `\n`, preventing unbounded allocation
+/// from a peer that never sends a newline.
+#[allow(dead_code)]
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<usize, String> {
+    let mut total = 0usize;
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| format!("failed to read request: {e}"))?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total + take > limit {
+                return Err(format!("request frame exceeded {limit} bytes"));
+            }
+            out.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(total + take);
+        }
+        let len = available.len();
+        if total + len > limit {
+            return Err(format!("request frame exceeded {limit} bytes"));
+        }
+        out.extend_from_slice(available);
+        reader.consume(len);
+        total += len;
+    }
+}

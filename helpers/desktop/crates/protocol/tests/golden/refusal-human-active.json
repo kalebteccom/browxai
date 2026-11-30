@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "error": {
+    "code": -32000,
+    "message": "desktop-human-active: the person used the mouse or keyboard 200 ms ago, inside the 1500 ms pause.",
+    "data": {
+      "code": "desktop-human-active"
+    }
+  }
+}

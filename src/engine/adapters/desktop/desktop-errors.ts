@@ -22,6 +22,12 @@ export const DESKTOP_CODES = {
   windowsFocusDenied: "windows-app-focus-denied",
   windowsElevatedTarget: "windows-app-elevated-target",
   linuxNoAccessibility: "linux-app-no-accessibility",
+  linuxNoX11: "linux-app-no-x11",
+  linuxWaylandUnsupported: "linux-app-wayland-unsupported",
+  linuxNoAtspiBus: "linux-app-no-atspi-bus",
+  linuxActionUnsupported: "linux-app-action-unsupported",
+  linuxCaptureFailed: "linux-app-capture-failed",
+  linuxUnsupportedMethod: "linux-app-unsupported-method",
 } as const;
 
 /** Codes for cases RFC 0016 does not name. */
@@ -55,6 +61,14 @@ export const DESKTOP_EXTRA_CODES = {
   idInvalid: "desktop-app-id-invalid",
   /** No window of the target app matches the selector. */
   windowNotFound: "desktop-window-not-found",
+  /** No signed release artifact is pinned for this OS and architecture yet. */
+  helperNotPublished: "desktop-helper-not-published",
+  /** Installed or downloaded helper SHA-256 or byte length disagrees with its pin. */
+  helperDigestMismatch: "desktop-helper-digest-mismatch",
+  /** Helper pin metadata is malformed (for example non-HTTPS URL or bad hash). */
+  helperInvalidPin: "desktop-helper-invalid-pin",
+  /** Helper binary or install directory failed ownership or permission checks. */
+  helperUnsafePath: "desktop-helper-unsafe-path",
 } as const;
 
 export class DesktopError extends Error {

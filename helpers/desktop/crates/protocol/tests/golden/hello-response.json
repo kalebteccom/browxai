@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocol": 1,
+    "helperVersion": "0.1.0",
+    "platform": "linux",
+    "osVersion": "Debian GNU/Linux 12 (bookworm)",
+    "permissions": {
+      "accessibility": "not-applicable",
+      "screenRecording": "not-applicable"
+    },
+    "stopped": false
+  }
+}

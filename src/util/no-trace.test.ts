@@ -99,12 +99,17 @@ describe("no-trace contract — static source guard", () => {
     // job's launchd plist or systemd units where launchd and systemd read them
     // (~/Library/LaunchAgents, ~/.config/systemd/user). No server writes there, and the
     // runtime directory it serves is refused when it overlaps the workspace.
+    // engine/adapters/desktop/helper-installer.ts runs only in `browxai desktop helper
+    // install` and writes the verified helper binary into a user-level 0700 directory
+    // (~/.browxai-helpers or BROWX_DESKTOP_HELPER_DIR) that is explicitly refused when
+    // it overlaps the workspace (RFC 0016 D20).
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
       "cli/init-user-config.ts",
       "cli/shell-out.ts",
       "cli/runtime-agent.ts",
+      "engine/adapters/desktop/helper-installer.ts",
     ]);
     const files = tsFilesUnder(SRC);
     const offenders: Array<{ file: string; line: string }> = [];

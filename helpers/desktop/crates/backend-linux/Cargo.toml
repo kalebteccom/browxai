@@ -1,0 +1,14 @@
+[package]
+name = "browxai-desktop-backend-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+browxai-desktop-core = { path = "../core" }
+browxai-desktop-protocol = { path = "../protocol" }
+png.workspace = true
+x11rb.workspace = true
+zbus.workspace = true

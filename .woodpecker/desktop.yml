@@ -1,0 +1,53 @@
+# ci-optimised: v1
+# Linux X11 + AT-SPI2 desktop helper build and Xvfb keystone (RFC 0016 section 7.3).
+# Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
+# No brace-style variable references (Woodpecker substitutes them before the shell runs).
+when:
+  - event: push
+    branch:
+      exclude: [main]
+steps:
+  - name: install
+    image: node:22-bookworm
+    depends_on: []
+    volumes:
+      - /home/gitops/cache/browxai/pnpm-store:/pnpm-store
+      - /home/gitops/cache/browxai/corepack:/corepack
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      COREPACK_HOME: /corepack
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      npm_config_store_dir: /pnpm-store
+    commands:
+      - corepack enable
+      - bash scripts/gate-slot.sh pnpm install --frozen-lockfile
+
+  - name: helper-build
+    image: rust:1.100.0-bookworm
+    depends_on: []
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+    commands:
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        "cd helpers/desktop && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --release --locked --bin browxai-desktop-helper"
+
+  - name: keystone-linux
+    image: node:26-bookworm
+    depends_on: [install, helper-build]
+    volumes:
+      - /home/gitops/cache/browxai/pnpm-store:/pnpm-store
+      - /home/gitops/cache/browxai/corepack:/corepack
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      COREPACK_HOME: /corepack
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      npm_config_store_dir: /pnpm-store
+    commands:
+      - command -v corepack >/dev/null || npm install --global corepack
+      - corepack enable
+      - apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth dbus dbus-daemon at-spi2-core python3-gi gir1.2-gtk-3.0 openbox fonts-dejavu-core
+      - BROWX_KEYSTONE_DESKTOP_HELPER="$PWD/helpers/desktop/target/release/browxai-desktop-helper" bash scripts/gate-slot.sh dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c "openbox & sleep 1 && BROWX_REQUIRE_BROWSER=1 pnpm test:keystone test/keystone/linux-app.keystone.test.ts"

@@ -94,6 +94,9 @@ Usage: browxai [subcommand]
                                 launcher path that MCP clients name: install,
                                 update, status, rollback, gc, uninstall.
                                 \`browxai runtime --help\` lists them.
+  browxai desktop <subcommand>  manage native desktop helpers: \`helper install\`
+                                and \`helper status\` (Linux and Windows).
+                                \`browxai desktop --help\` lists them.
   browxai plugin <sub>          install, remove, list, info, upgrade or sync
                                 plugins. Everything stays in the workspace.
                                 \`browxai plugin help\` lists them.
