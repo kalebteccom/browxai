@@ -24,6 +24,14 @@ pub const STALE_ELEMENT: &str = "stale-element";
 pub const DESKTOP_HELPER_PROTOCOL_MISMATCH: &str = "desktop-helper-protocol-mismatch";
 pub const DESKTOP_WINDOW_NOT_FOUND: &str = "desktop-window-not-found";
 pub const DESKTOP_BACKEND_NOT_BUILT: &str = "desktop-backend-not-built";
+pub const DESKTOP_INPUT_NOT_BUILT: &str = "desktop-input-not-built";
+pub const DESKTOP_CAPTURE_NOT_BUILT: &str = "desktop-capture-not-built";
+
+// Windows UIA / Win32 helper refusal codes.
+pub const WINDOWS_APP_ELEVATED_TARGET: &str = "windows-app-elevated-target";
+pub const WINDOWS_APP_UIA_ERROR: &str = "windows-app-uia-error";
+pub const WINDOWS_APP_PIPE_ERROR: &str = "windows-app-pipe-error";
+pub const WINDOWS_APP_CLIENT_SID_MISMATCH: &str = "windows-app-client-sid-mismatch";
 
 // Linux X11 / AT-SPI2 helper refusal codes.
 pub const LINUX_APP_NO_ACCESSIBILITY: &str = "linux-app-no-accessibility";

@@ -69,6 +69,16 @@ export const DESKTOP_EXTRA_CODES = {
   helperInvalidPin: "desktop-helper-invalid-pin",
   /** Helper binary or install directory failed ownership or permission checks. */
   helperUnsafePath: "desktop-helper-unsafe-path",
+  /** Method is not built in this read-only desktop build. */
+  inputNotBuilt: "desktop-input-not-built",
+  /** Window capture is not built in this read-only desktop build. */
+  captureNotBuilt: "desktop-capture-not-built",
+  /** Windows UIA COM or Win32 error in the helper. */
+  windowsUiaError: "windows-app-uia-error",
+  /** Windows named pipe creation or transport error. */
+  windowsPipeError: "windows-app-pipe-error",
+  /** Connecting client SID did not match the helper's user SID. */
+  windowsClientSidMismatch: "windows-app-client-sid-mismatch",
 } as const;
 
 export class DesktopError extends Error {

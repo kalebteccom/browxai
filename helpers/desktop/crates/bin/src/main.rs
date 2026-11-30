@@ -6,10 +6,13 @@
 //! one connection until disconnect or `close`, and removes the socket on exit.
 
 use std::env;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::process::ExitCode;
 
+#[cfg(unix)]
 use browxai_desktop_core::{dispatch_line, DesktopBackend};
+#[cfg(unix)]
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
@@ -30,11 +33,25 @@ fn main() -> ExitCode {
     let socket_path = match parse_socket_arg(&args) {
         Some(p) => p,
         None => {
-            eprint!(
-                "browxai-desktop-helper: --socket <path> is required.\n{}",
-                usage()
-            );
-            return ExitCode::from(2);
+            #[cfg(target_os = "windows")]
+            {
+                let user = env::var("USERNAME").unwrap_or_default();
+                match browxai_desktop_backend_windows::pipe::pipe_name_for_user(&user) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        eprintln!("browxai-desktop-helper: {msg}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                eprint!(
+                    "browxai-desktop-helper: --socket <path> is required.\n{}",
+                    usage()
+                );
+                return ExitCode::from(2);
+            }
         }
     };
 
@@ -67,9 +84,9 @@ fn run_with_backend(socket_path: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn run_with_backend(_socket_path: &str) -> Result<(), String> {
-    let _backend = browxai_desktop_backend_windows::WindowsBackend::new();
-    Err("windows named-pipe server lands in RFC 0016 W1.".to_string())
+fn run_with_backend(socket_path: &str) -> Result<(), String> {
+    let backend = browxai_desktop_backend_windows::WindowsBackend::new();
+    browxai_desktop_backend_windows::pipe::server::serve_named_pipe(socket_path, &backend)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -171,6 +188,7 @@ fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<(), String
     Ok(())
 }
 
+#[cfg(unix)]
 #[allow(dead_code)]
 fn serve_stream<B: DesktopBackend, R: BufRead, W: Write>(
     backend: &B,
@@ -203,6 +221,7 @@ fn serve_stream<B: DesktopBackend, R: BufRead, W: Write>(
 
 /// Read up to `limit` bytes stopping at `\n`, preventing unbounded allocation
 /// from a peer that never sends a newline.
+#[cfg(unix)]
 #[allow(dead_code)]
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,

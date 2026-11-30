@@ -213,3 +213,12 @@ export {
   LINUX_HELPER_ALLOWED_ENV,
   type ConnectLinuxDeps,
 } from "./adapters/desktop/connect-linux.js";
+export {
+  connectWindowsHelper,
+  windowsPipeNameForUser,
+  windowsHelperPipePath,
+  validateWindowsPipePath,
+  WINDOWS_HELPER_PIPE_ENV,
+  WINDOWS_PIPE_PREFIX,
+  type ConnectWindowsDeps,
+} from "./adapters/desktop/connect-windows.js";

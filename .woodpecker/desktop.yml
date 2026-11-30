@@ -35,6 +35,20 @@ steps:
         bash scripts/gate-slot.sh bash -c
         "cd helpers/desktop && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --release --locked --bin browxai-desktop-helper"
 
+  - name: helper-check-windows
+    image: rust:1.100.0-bookworm
+    depends_on: []
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+    commands:
+      - rustup target add x86_64-pc-windows-msvc
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        "cd helpers/desktop && cargo check --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper && cargo clippy --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings"
+
   - name: keystone-linux
     image: node:26-bookworm
     depends_on: [install, helper-build]
