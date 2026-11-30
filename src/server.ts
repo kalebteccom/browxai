@@ -60,6 +60,7 @@ import { registerSecretsCaptchaTools } from "./tools/secrets-captcha-tools.js";
 import { registerInputTools } from "./tools/input-tools.js";
 import { registerExtensionsBatchTools } from "./tools/extensions-batch-tools.js";
 import { registerNativeDeviceTools } from "./tools/native-device-tools.js";
+import { registerDesktopTools } from "./tools/desktop-tools.js";
 import { wirePluginRuntime } from "./tools/plugin-runtime.js";
 import { buildSessionRegistry } from "./tools/session-registry.js";
 import type { StartOptions } from "./tools/start-options.js";
@@ -340,6 +341,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // so its tools count as core (plugin runtime loads last).
   registerExtensionsBatchTools(host);
   registerNativeDeviceTools(host);
+  registerDesktopTools(host);
 
   // Plugin runtime wiring — the LAST registration step, run after every core
   // `register*Tools(host)` call so the `coreToolNames` snapshot taken inside

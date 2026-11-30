@@ -267,6 +267,75 @@ export const ELECTRON_CAPABILITIES: EngineCapabilities = {
   refusedTools: ELECTRON_REFUSED_TOOLS,
 };
 
+/** The five tools every desktop-app engine refuses by name (RFC 0016 section 4,
+ *  D24). Each would reach a working code path on a declared sub-interface, so
+ *  neither of the other two gate dimensions can say no to it. */
+const DESKTOP_REFUSED_TOOLS: ReadonlyMap<string, string> = new Map([
+  [
+    "navigate",
+    "A desktop app has no address browxai may load. A link into another app is a launch, and " +
+      "launches go through BROWX_DESKTOP_APPS: use `desktop_app_launch` for an app on that list. " +
+      "Drive this app through its own controls with `snapshot`, `find`, `click` and `fill`.",
+  ],
+  [
+    "go_back",
+    "A desktop app has no history browxai may drive. Use the app's own back control: find it " +
+      "with `snapshot` or `find` and `click` it, or `press` the app's own shortcut.",
+  ],
+  [
+    "go_forward",
+    "A desktop app has no history browxai may drive. Use the app's own forward control: find " +
+      "it with `snapshot` or `find` and `click` it, or `press` the app's own shortcut.",
+  ],
+  [
+    "set_viewport",
+    "The window belongs to the operator's desktop, and resizing it is not something a desktop " +
+      "session does in this version. Read the window's frame from `desktop_window_list`.",
+  ],
+  [
+    "act_and_diff",
+    "act_and_diff diffs a DOM, and a desktop app has none. Run the action on its own and call " +
+      "`snapshot` before and after it.",
+  ],
+]);
+
+/** The capability row all three desktop-app engines share (RFC 0016 section 1.1).
+ *
+ *  DECLARED. `lifecycle` (launch, attach, close), `navigation` (mandatory for any
+ *  engine; every navigation tool refuses by name above), `snapshot` (the OS
+ *  accessibility tree), `input` (element actions, pointer, keyboard), `capture`
+ *  (window screenshots) and `element` (a ref resolved against a fresh tree, which
+ *  runs the `verify_*` family).
+ *
+ *  OMITTED. `network`: a desktop app has no protocol tap browxai may read.
+ *  `storage`: no web storage. `script`: no scriptable context browxai may enter.
+ *  `emulation`: locale, time zone and appearance are OS settings that outlive the
+ *  session. `page`: no Playwright `Page`.
+ *
+ *  `deep: false`: no CDP. */
+function desktopCapabilities(engine: EngineKind): EngineCapabilities {
+  return {
+    engine,
+    subInterfaces: new Set<EngineSubInterface>([
+      "lifecycle",
+      "navigation",
+      "snapshot",
+      "input",
+      "capture",
+      "element",
+    ]),
+    deep: false,
+    refusedTools: DESKTOP_REFUSED_TOOLS,
+  };
+}
+
+/** macOS apps through the Accessibility API, from a signed helper (RFC 0016 Phase 1). */
+export const MACOS_APP_CAPABILITIES: EngineCapabilities = desktopCapabilities("macos-app");
+/** Windows apps through UI Automation, from a signed helper (RFC 0016 Phase 2). */
+export const WINDOWS_APP_CAPABILITIES: EngineCapabilities = desktopCapabilities("windows-app");
+/** Linux apps through AT-SPI2, from a helper (RFC 0016 Phase 3). */
+export const LINUX_APP_CAPABILITIES: EngineCapabilities = desktopCapabilities("linux-app");
+
 const DECLARATIONS: Partial<Record<EngineKind, EngineCapabilities>> = {
   chromium: CHROMIUM_CAPABILITIES,
   firefox: FIREFOX_CAPABILITIES,
@@ -276,9 +345,12 @@ const DECLARATIONS: Partial<Record<EngineKind, EngineCapabilities>> = {
   "ios-app": IOS_APP_CAPABILITIES,
   "android-app": ANDROID_APP_CAPABILITIES,
   electron: ELECTRON_CAPABILITIES,
+  "macos-app": MACOS_APP_CAPABILITIES,
+  "windows-app": WINDOWS_APP_CAPABILITIES,
+  "linux-app": LINUX_APP_CAPABILITIES,
 };
 
-/** The capability declaration for an engine. All eight engine kinds have
+/** The capability declaration for an engine. All eleven engine kinds have
  *  declarations today; the partial map keeps room for engines whose adapter
  *  hasn't landed yet (returns undefined for those). */
 export function capabilitiesFor(engine: EngineKind): EngineCapabilities | undefined {

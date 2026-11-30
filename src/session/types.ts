@@ -4,7 +4,12 @@
 // no close, no storage reset on shutdown).
 
 import type { CDPSession, Page } from "playwright-core";
-import type { EngineKind, NativeSessionHandle, SafariSessionHandle } from "../engine/index.js";
+import type {
+  DesktopSessionHandle,
+  EngineKind,
+  NativeSessionHandle,
+  SafariSessionHandle,
+} from "../engine/index.js";
 import type { ChromiumSandboxMode, ChromiumSandboxSource } from "../util/chromium-sandbox.js";
 
 export type SessionMode = "managed" | "byob";
@@ -178,5 +183,11 @@ export interface BrowserSession {
    *  `NativeDriver` each adapter drives its own device and screen objects behind.
    *  Absent on every browser engine. */
   native?(): NativeSessionHandle;
+  /** The desktop-app handle: present ONLY on `macos-app`, `windows-app` and
+   *  `linux-app` (RFC 0016 section 1.2). It carries the app process the session
+   *  is bound to, the helper driver and the session's policy. `page`, `cdp`,
+   *  `targetId` and `native` are all ABSENT on a desktop session. Absent on
+   *  every other engine. */
+  desktop?(): DesktopSessionHandle;
   close(): Promise<void>;
 }

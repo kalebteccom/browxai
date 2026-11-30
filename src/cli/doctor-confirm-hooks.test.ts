@@ -8,7 +8,7 @@ describe("confirmHookRows", () => {
       {
         name: "confirm-hooks",
         ok: true,
-        detail: "[navigate_off_allowlist, byob_action, native_device_app]",
+        detail: "[navigate_off_allowlist, byob_action, native_device_app, native_desktop_app]",
       },
     ]);
   });

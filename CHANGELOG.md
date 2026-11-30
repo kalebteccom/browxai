@@ -8,6 +8,18 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- **The `native-desktop` capability and three desktop-app engine kinds, `macos-app`, `windows-app` and `linux-app` (RFC 0016).** Off by default with a startup warning, and required at session creation and by the five new tools. Each kind refuses on another OS (`<kind>-os-unsupported`). No desktop helper ships in this release, so every desktop session refuses with `<kind>-helper-missing` after its policy checks pass. `native-device` does not stand in for it.
+- **`BROWX_DESKTOP_APPS` and `BROWX_DESKTOP_APP`.** The exact apps a desktop session may reach, in each OS's identity form, and the default target. Environment only, never a config-store key, and a value that does not parse refuses the session. The rate limits (`BROWX_DESKTOP_MAX_*`), the snapshot ceiling, the human-first pause (`BROWX_DESKTOP_HUMAN_IDLE_MS`) and `BROWX_DESKTOP_QUIT_ON_CLOSE` work the same way.
+- **The `native_desktop_app` confirm hook**, in the default `BROWX_CONFIRM_REQUIRED` set. An app off the list, or a listed app from the built-in high-reach list of terminals, browsers, password managers, settings, installers and remote-access tools, asks a person every time. `approve_actions` cannot grant it, and leaving it out of the list makes those apps refuse with no prompt.
+- **Five tools: `desktop_app_list`, `desktop_app_launch`, `desktop_app_quit`, `desktop_window_list` and `desktop_window_focus`.** Each needs a desktop session and refuses on any other engine with `desktop-engine-required`.
+- **`browxai doctor` has a `desktop` group** when `native-desktop` is on or a desktop kind is selected: the allowlist, the default target, the limits and the helper state. It never fails doctor.
+
+### Changed
+
+- `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser or phone engine does.
+
 ### Fixed
 
 - **`navigate` no longer fails on a page that loaded while Playwright's `goto` stayed pending.** On Firefox and Chromium a first navigation could commit and parse the requested page and still return `ok: false` with the deadline error, because `goto` never resolved. Shortly before the deadline `navigate` now checks the page once, for at most 500ms: when it is on the requested URL (the fragment and a trailing slash are ignored) and `document.readyState` is `interactive` or `complete`, the result is `ok: true` with the warning `navigate: page loaded but the load event did not resolve within the deadline`. A slow server, a page still loading, a landing on another URL or on `about:blank`, a reload of the current URL that never commits, and a redirect or 204 behave as before, and the scheme and landing checks still run on the result.

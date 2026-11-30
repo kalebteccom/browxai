@@ -1,0 +1,252 @@
+// The desktop session open order (RFC 0016 sections 2 and 8), driven step by
+// step against the fake helper. Each refusal is the cheapest one that applies,
+// and nothing reaches the helper until policy has said yes.
+
+import { describe, expect, it, vi } from "vitest";
+import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
+import { DesktopHelperClient } from "./desktop-client.js";
+import { DesktopLeaseTable } from "./desktop-lease.js";
+import { launchDesktopSession, missingHelper, type DesktopLaunchDeps } from "./desktop-launch.js";
+import { defaultDesktop, fakeHelper, type FakeDesktop } from "./__fixtures__/fake-helper.js";
+
+const LINUX_ENV = { BROWX_DESKTOP_APPS: "exe:/usr/bin/fixture-app" };
+
+/** A connector that counts its calls and hands out a client over a fresh fake. */
+function connector(desktop?: FakeDesktop) {
+  const made = fakeHelper(desktop);
+  const connect = vi.fn(async (_kind: DesktopEngineKind): Promise<DesktopDriver> => {
+    return new DesktopHelperClient(made.transport);
+  });
+  return { connect, helper: made.helper };
+}
+
+function deps(over: Partial<DesktopLaunchDeps> = {}): DesktopLaunchDeps {
+  return { env: LINUX_ENV, hostPlatform: "linux", leases: new DesktopLeaseTable(), ...over };
+}
+
+describe("step 1: the OS", () => {
+  it.each([
+    ["macos-app", "linux", /^macos-app-os-unsupported: .*macOS apps.*runs on Linux/],
+    ["windows-app", "darwin", /^windows-app-os-unsupported: .*runs on macOS/],
+    ["linux-app", "win32", /^linux-app-os-unsupported: .*runs on Windows/],
+    ["linux-app", "freebsd", /^linux-app-os-unsupported: .*runs on freebsd/],
+  ] as const)("%s on %s refuses before anything else", async (kind, host, pattern) => {
+    const { connect } = connector();
+    await expect(
+      launchDesktopSession(
+        kind,
+        { launchMode: "incognito" },
+        deps({ env: {}, hostPlatform: host, connect }),
+      ),
+    ).rejects.toThrow(pattern);
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("step 2: the mode", () => {
+  it("incognito and attached refuse", async () => {
+    await expect(
+      launchDesktopSession("linux-app", { launchMode: "incognito" }, deps()),
+    ).rejects.toThrow(/^linux-app-incognito-not-supported: /);
+    await expect(launchDesktopSession("linux-app", { launchMode: "byob" }, deps())).rejects.toThrow(
+      /^linux-app-attach-not-supported: /,
+    );
+  });
+});
+
+describe("steps 3 to 6: settings, allowlist, target, app policy", () => {
+  it("a bad setting refuses before the allowlist is consulted", async () => {
+    const { connect } = connector();
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({ env: { BROWX_DESKTOP_MAX_INPUTS: "many" }, connect }),
+      ),
+    ).rejects.toThrow(/^desktop-setting-invalid: /);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("an unset allowlist refuses with desktop-app-not-allowlisted", async () => {
+    const { connect } = connector();
+    await expect(launchDesktopSession("linux-app", {}, deps({ env: {}, connect }))).rejects.toThrow(
+      /^desktop-app-not-allowlisted: /,
+    );
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("an entry that does not parse refuses the whole list", async () => {
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/a,/usr/bin/b" } }),
+      ),
+    ).rejects.toThrow(/^desktop-app-list-invalid: /);
+  });
+
+  it("several apps and no BROWX_DESKTOP_APP refuses", async () => {
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/a,exe:/usr/bin/b" } }),
+      ),
+    ).rejects.toThrow(/^desktop-app-no-target: /);
+  });
+
+  it("a listed high-reach app asks a person, and a refusal opens nothing", async () => {
+    const { connect } = connector();
+    const confirm = vi.fn(async () => ({ ok: false, reason: "human-declined", asked: true }));
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/konsole" }, connect, confirm }),
+      ),
+    ).rejects.toThrow(/^desktop-app-needs-person: human-declined/);
+    expect(confirm).toHaveBeenCalledWith(
+      "exe:/usr/bin/konsole",
+      expect.stringContaining("high-reach"),
+    );
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("with no channel at open, the real hook decides the wording", async () => {
+    const without = launchDesktopSession(
+      "linux-app",
+      {},
+      deps({
+        env: {
+          BROWX_DESKTOP_APPS: "exe:/usr/bin/konsole",
+          BROWX_CONFIRM_REQUIRED: "byob_action",
+        },
+      }),
+    );
+    await expect(without).rejects.toThrow(/native_desktop_app is not in BROWX_CONFIRM_REQUIRED/);
+    const withHook = launchDesktopSession(
+      "linux-app",
+      {},
+      deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/konsole" } }),
+    );
+    await expect(withHook).rejects.toThrow(/no human channel to ask on/);
+  });
+});
+
+describe("step 7: the helper", () => {
+  it.each(["macos-app", "windows-app", "linux-app"] as const)(
+    "%s refuses with <kind>-helper-missing in this build",
+    async (kind) => {
+      const host = { "macos-app": "darwin", "windows-app": "win32", "linux-app": "linux" }[kind];
+      const env = {
+        BROWX_DESKTOP_APPS: {
+          "macos-app": "com.example.mail",
+          "windows-app": "path:C:\\Apps\\mail.exe",
+          "linux-app": "exe:/usr/bin/mail",
+        }[kind],
+      };
+      await expect(
+        launchDesktopSession(kind, {}, deps({ env, hostPlatform: host, connect: missingHelper })),
+      ).rejects.toThrow(new RegExp(`^${kind}-helper-missing: `));
+    },
+  );
+
+  it("a stopped helper refuses", async () => {
+    const desktop = defaultDesktop();
+    desktop.hello.stopped = true;
+    const { connect } = connector(desktop);
+    await expect(launchDesktopSession("linux-app", {}, deps({ connect }))).rejects.toThrow(
+      /^desktop-stopped-by-operator: /,
+    );
+  });
+
+  it("macOS without Accessibility refuses with macos-app-not-trusted", async () => {
+    const desktop = defaultDesktop({
+      apps: [{ identity: "com.example.mail", pid: 7, name: "Mail", frontmost: true }],
+    });
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: false, screenRecording: true };
+    const { connect, helper } = connector(desktop);
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        {},
+        deps({ env: { BROWX_DESKTOP_APPS: "com.example.mail" }, hostPlatform: "darwin", connect }),
+      ),
+    ).rejects.toThrow(/^macos-app-not-trusted: /);
+    // The connection is closed on the way out.
+    expect(helper.methods()).toEqual(["hello", "close"]);
+  });
+});
+
+describe("steps 8 and 9: the instance and the lease", () => {
+  it("opens on the one running instance and binds the session to it", async () => {
+    const { connect, helper } = connector();
+    const handle = await launchDesktopSession("linux-app", { sessionId: "s1" }, deps({ connect }));
+    expect(handle.engine).toBe("linux-app");
+    expect(handle.platform).toBe("linux");
+    expect(handle.target).toEqual({
+      identity: "exe:/usr/bin/fixture-app",
+      pid: 100,
+      name: "Fixture",
+      launched: false,
+    });
+    expect(helper.methods()).toEqual(["hello", "apps"]);
+    await handle.close();
+    expect(helper.methods()).toEqual(["hello", "apps", "close"]);
+  });
+
+  it("refuses when the app is not running: a session never starts one unasked", async () => {
+    const { connect, helper } = connector(defaultDesktop({ apps: [] }));
+    await expect(launchDesktopSession("linux-app", {}, deps({ connect }))).rejects.toThrow(
+      /^desktop-app-not-running: /,
+    );
+    expect(helper.methods()).not.toContain("launch");
+  });
+
+  it("refuses to pick among several instances", async () => {
+    const app = { identity: "exe:/usr/bin/fixture-app", name: "Fixture", frontmost: false };
+    const { connect } = connector(
+      defaultDesktop({
+        apps: [
+          { ...app, pid: 1 },
+          { ...app, pid: 2 },
+        ],
+      }),
+    );
+    await expect(launchDesktopSession("linux-app", {}, deps({ connect }))).rejects.toThrow(
+      /^desktop-app-ambiguous: 2 instances/,
+    );
+  });
+
+  it("a second session on the same pid refuses, naming the holder", async () => {
+    const leases = new DesktopLeaseTable();
+    const first = connector();
+    await launchDesktopSession(
+      "linux-app",
+      { sessionId: "a" },
+      deps({ connect: first.connect, leases }),
+    );
+    const second = connector();
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        { sessionId: "b" },
+        deps({ connect: second.connect, leases }),
+      ),
+    ).rejects.toThrow(/^desktop-app-leased: .*session "a"/);
+  });
+
+  it("closing releases the lease and leaves an app it did not launch running", async () => {
+    const leases = new DesktopLeaseTable();
+    const { connect, helper } = connector();
+    const handle = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "a" },
+      deps({ env: { ...LINUX_ENV, BROWX_DESKTOP_QUIT_ON_CLOSE: "1" }, connect, leases }),
+    );
+    await handle.close();
+    expect(leases.holder(100)).toBeUndefined();
+    expect(helper.methods()).not.toContain("quit");
+  });
+});

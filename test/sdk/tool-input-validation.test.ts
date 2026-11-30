@@ -69,6 +69,15 @@ describe("in-process SDK: arguments outside the schema are refused", () => {
     expect(r.error).toMatch(/^approve_actions: the arguments do not match/);
   });
 
+  it("refuses native_desktop_app: a person approves each off-list desktop app", async () => {
+    const r = await client.callTool<Refused>("approve_actions", {
+      scopes: ["native_desktop_app"],
+      ttlSeconds: 60,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/^approve_actions: the arguments do not match/);
+  });
+
   it("runs a call inside the schema", async () => {
     const r = await client.callTool<{ ok: boolean }>("approve_actions", {
       scopes: ["byob_action"],

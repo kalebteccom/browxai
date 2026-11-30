@@ -25,6 +25,42 @@ export type {
   NativeSessionHandle,
 } from "./native-types.js";
 export { NativeUnsupportedError } from "./native-types.js";
+export { DESKTOP_ENGINE_FOR, DESKTOP_PLATFORM_OF, desktopPlatformOf } from "./desktop-types.js";
+export type {
+  DesktopApp,
+  DesktopAppVerb,
+  DesktopAppVerdict,
+  DesktopCapture,
+  DesktopDriver,
+  DesktopElementAction,
+  DesktopElementPath,
+  DesktopEngineKind,
+  DesktopForeground,
+  DesktopGuard,
+  DesktopHello,
+  DesktopHit,
+  DesktopInputTarget,
+  DesktopKeyChord,
+  DesktopLimitKind,
+  DesktopMatch,
+  DesktopNode,
+  DesktopPlatform,
+  DesktopPointerEvent,
+  DesktopQuery,
+  DesktopSessionHandle,
+  DesktopTarget,
+  DesktopTree,
+  DesktopTreeBudget,
+  DesktopWindow,
+} from "./desktop-types.js";
+export { requireDesktop, DESKTOP_ENGINE_REQUIRED, type DesktopCapable } from "./session-desktop.js";
+export {
+  desktopRoleFor,
+  desktopRoleTable,
+  shownValue,
+  type MappedRole,
+  type RoleInput,
+} from "./desktop-roles.js";
 export {
   resolveBrowserType,
   EngineNotYetSupportedError,
@@ -43,6 +79,9 @@ export {
   IOS_APP_CAPABILITIES,
   ANDROID_APP_CAPABILITIES,
   ELECTRON_CAPABILITIES,
+  MACOS_APP_CAPABILITIES,
+  WINDOWS_APP_CAPABILITIES,
+  LINUX_APP_CAPABILITIES,
 } from "./capabilities.js";
 export { requireCdp, type CdpCapable } from "./session-cdp.js";
 export { requirePage, type PageCapable } from "./session-page.js";
@@ -130,3 +169,15 @@ export {
 export { partitionByAllowlist } from "./adapters/ios/device-discovery.js";
 export { defaultHttp as defaultWdaHttp, type Http as WdaHttp } from "./adapters/ios/wda-client.js";
 export { warnIosDeviceTarget } from "./adapters/ios/device-startup.js";
+export {
+  desktopAppsFrom,
+  desktopTargetFrom,
+  humanIdleMsFrom,
+  quitOnCloseFrom,
+  APPS_ENV as DESKTOP_APPS_ENV,
+  APP_ENV as DESKTOP_APP_ENV,
+} from "./adapters/desktop/desktop-config.js";
+export { formatIdentity as formatDesktopIdentity } from "./adapters/desktop/desktop-identity.js";
+export { highReachCategory } from "./adapters/desktop/desktop-high-reach.js";
+export { desktopLimitsFrom } from "./adapters/desktop/desktop-limits.js";
+export { treeCeilingFrom } from "./adapters/desktop/desktop-budget.js";

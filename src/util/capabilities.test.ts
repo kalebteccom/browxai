@@ -12,6 +12,8 @@ import {
   resolveCapabilities,
   resolveConfirmHooks,
   confirmHookWarnings,
+  CAPABILITY_WARNINGS,
+  STRICTER_WHEN_ABSENT,
 } from "./capabilities.js";
 
 describe("resolveCapabilities (BROWX_CAPABILITIES)", () => {
@@ -95,11 +97,12 @@ describe("isToolEnabled", () => {
 });
 
 describe("resolveConfirmHooks (BROWX_CONFIRM_REQUIRED)", () => {
-  it("defaults to navigate_off_allowlist + byob_action + native_device_app", () => {
+  it("defaults to navigate_off_allowlist + byob_action + native_device_app + native_desktop_app", () => {
     const h = resolveConfirmHooks({});
     expect(h.has("navigate_off_allowlist")).toBe(true);
     expect(h.has("byob_action")).toBe(true);
     expect(h.has("native_device_app")).toBe(true);
+    expect(h.has("native_desktop_app")).toBe(true);
     expect(h.has("file_download")).toBe(false);
   });
 
@@ -152,6 +155,10 @@ describe("confirmHookWarnings (BROWX_CONFIRM_REQUIRED overrides)", () => {
     // Leaving native_device_app out makes a phone stricter (refuse, never ask),
     // so it earns no warning.
     expect(warningsFor("navigate_off_allowlist,byob_action,native_device_app")).toEqual([]);
+    // native_desktop_app is the same: without it an off-list desktop app refuses.
+    expect(
+      warningsFor("navigate_off_allowlist,byob_action,native_device_app,native_desktop_app"),
+    ).toEqual([]);
     expect(warningsFor("byob_action, navigate_off_allowlist")).toEqual([]);
   });
 
@@ -190,5 +197,32 @@ describe("confirmHookWarnings (BROWX_CONFIRM_REQUIRED overrides)", () => {
   it("leaves the resolved set as written: the list still replaces the defaults", () => {
     const hooks = resolveConfirmHooks({ BROWX_CONFIRM_REQUIRED: "file_download" });
     expect([...hooks]).toEqual(["file_download"]);
+  });
+});
+
+describe("native-desktop (RFC 0016 section 8.1)", () => {
+  it("is off by default and accepted by name", () => {
+    expect(DEFAULT_CAPABILITIES).not.toContain("native-desktop");
+    const c = resolveCapabilities({ BROWX_CAPABILITIES: "read,native-desktop" });
+    expect(c.enabled.has("native-desktop")).toBe(true);
+    expect(c.enabled.has("native-device")).toBe(false);
+  });
+
+  it("carries the loud startup warning, word for word", () => {
+    const row = CAPABILITY_WARNINGS.find((w) => w.capability === "native-desktop");
+    expect(row?.message).toBe(
+      "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the " +
+        "desktop apps you allow, with OS-level input. Remove native-desktop from " +
+        "BROWX_CAPABILITIES to turn it off.",
+    );
+  });
+
+  it("native_desktop_app is stricter when absent, like native_device_app", () => {
+    expect(STRICTER_WHEN_ABSENT).toEqual(["native_device_app", "native_desktop_app"]);
+    // Leaving it out earns no warning, because the server only gets stricter.
+    const w = confirmHookWarnings(
+      resolveConfirmHooks({ BROWX_CONFIRM_REQUIRED: "navigate_off_allowlist,byob_action" }),
+    );
+    expect(w).toEqual([]);
   });
 });

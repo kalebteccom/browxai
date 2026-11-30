@@ -41,7 +41,17 @@ export type SessionMode = "persistent" | "incognito" | "attached";
 /** Browser engine a session runs on. Mirrors the host `EngineKind` (kept as a
  *  local literal so the SDK surface stays free of server-internal imports). */
 export type EngineKind =
-  "chromium" | "firefox" | "webkit" | "android" | "safari" | "ios-app" | "android-app" | "electron";
+  | "chromium"
+  | "firefox"
+  | "webkit"
+  | "android"
+  | "safari"
+  | "ios-app"
+  | "android-app"
+  | "electron"
+  | "macos-app"
+  | "windows-app"
+  | "linux-app";
 export interface OpenSessionArgs {
   /** Session id: a plain name (letters, digits, `.`, `_`, `-`; starts with a letter or
    *  digit; at most 128 characters), else `invalid-name`. */

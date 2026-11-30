@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatIdentity,
+  identityBasename,
+  parseIdentity,
+  sameIdentity,
+} from "./desktop-identity.js";
+
+describe("parseIdentity (RFC 0016 section 2.1)", () => {
+  it("macOS: a bundle id, kept as written", () => {
+    expect(parseIdentity("macos", " com.example.Mail ")).toEqual({
+      platform: "macos",
+      form: "bundle",
+      value: "com.example.Mail",
+    });
+  });
+
+  it.each([
+    ["", "empty"],
+    ["mail", "a single label"],
+    ["com.example.*", "a wildcard"],
+    ["com.example.", "a trailing dot"],
+    ["exe:/usr/bin/x", "another OS's form"],
+  ])("macOS refuses %j (%s)", (raw) => {
+    expect(() => parseIdentity("macos", raw)).toThrow(/^desktop-app-list-invalid: /);
+  });
+
+  it("Windows: aumid and path forms", () => {
+    expect(parseIdentity("windows", "aumid:Contoso.Mail_8wekyb3d8bbwe!App")).toMatchObject({
+      form: "aumid",
+      value: "Contoso.Mail_8wekyb3d8bbwe!App",
+    });
+    expect(parseIdentity("windows", "path:C:\\Program Files\\Contoso\\mail.exe")).toMatchObject({
+      form: "path",
+      value: "C:\\Program Files\\Contoso\\mail.exe",
+    });
+  });
+
+  it.each([
+    ["C:\\x\\mail.exe", "no form prefix"],
+    ["path:\\\\server\\share\\mail.exe", "a UNC path"],
+    ["path:relative\\mail.exe", "a relative path"],
+    ["path:C:\\x\\*.exe", "a wildcard"],
+    ["aumid:no-bang", "an AUMID with no application id"],
+    ["bundle:com.example.mail", "the macOS form"],
+  ])("Windows refuses %j (%s)", (raw) => {
+    expect(() => parseIdentity("windows", raw)).toThrow(/^desktop-app-list-invalid: /);
+  });
+
+  it("Linux: exe and desktop forms", () => {
+    expect(parseIdentity("linux", "exe:/usr/bin/gnome-calculator")).toMatchObject({
+      form: "exe",
+      value: "/usr/bin/gnome-calculator",
+    });
+    expect(parseIdentity("linux", "desktop:org.gnome.Calculator.desktop")).toMatchObject({
+      form: "desktop",
+      value: "org.gnome.Calculator.desktop",
+    });
+  });
+
+  it.each([
+    ["exe:usr/bin/x", "a relative path"],
+    ["exe:/usr/../bin/x", "a parent segment"],
+    ["exe:/usr/bin/*", "a wildcard"],
+    ["desktop:org.gnome.Calculator", "no .desktop suffix"],
+    ["/usr/bin/x", "no form prefix"],
+  ])("Linux refuses %j (%s)", (raw) => {
+    expect(() => parseIdentity("linux", raw)).toThrow(/^desktop-app-list-invalid: /);
+  });
+});
+
+describe("sameIdentity", () => {
+  it("bundle ids and Windows paths compare without regard to case", () => {
+    expect(
+      sameIdentity(
+        parseIdentity("macos", "com.Example.Mail"),
+        parseIdentity("macos", "com.example.mail"),
+      ),
+    ).toBe(true);
+    expect(
+      sameIdentity(
+        parseIdentity("windows", "path:C:\\Apps\\Mail.exe"),
+        parseIdentity("windows", "path:c:\\apps\\mail.exe"),
+      ),
+    ).toBe(true);
+  });
+
+  it("AUMIDs and Linux identities are exact", () => {
+    expect(
+      sameIdentity(
+        parseIdentity("windows", "aumid:A.B_x!App"),
+        parseIdentity("windows", "aumid:a.b_x!app"),
+      ),
+    ).toBe(false);
+    expect(
+      sameIdentity(
+        parseIdentity("linux", "exe:/usr/bin/App"),
+        parseIdentity("linux", "exe:/usr/bin/app"),
+      ),
+    ).toBe(false);
+  });
+
+  it("two forms never match each other", () => {
+    expect(
+      sameIdentity(
+        parseIdentity("linux", "exe:/usr/bin/x"),
+        parseIdentity("linux", "desktop:x.desktop"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("formatIdentity and identityBasename", () => {
+  it("round-trips each form", () => {
+    for (const [platform, raw] of [
+      ["macos", "com.example.mail"],
+      ["windows", "aumid:A.B_x!App"],
+      ["windows", "path:C:\\x\\y.exe"],
+      ["linux", "exe:/usr/bin/x"],
+      ["linux", "desktop:x.desktop"],
+    ] as const) {
+      expect(formatIdentity(parseIdentity(platform, raw))).toBe(raw);
+    }
+  });
+
+  it("takes the file name of a path, lowercased", () => {
+    expect(identityBasename(parseIdentity("windows", "path:C:\\Windows\\System32\\CMD.EXE"))).toBe(
+      "cmd.exe",
+    );
+    expect(identityBasename(parseIdentity("linux", "exe:/usr/bin/konsole"))).toBe("konsole");
+  });
+});

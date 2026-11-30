@@ -45,8 +45,24 @@ import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core"
 // Both facts are per-ENGINE capability declarations, and the gate that reads them
 // keys on `EngineKind`. A flag on a chromium session would have to be re-read by
 // every consumer as a second, undeclared oracle.
+//
+// `macos-app`, `windows-app` and `linux-app` (RFC 0016) drive a plain desktop
+// application through the OS accessibility API and OS input, with no CDP,
+// Electron or WebDriver endpoint. One kind per OS: each OS has its own refusals,
+// its own helper and its own evidence row. Every kind registers on every OS and
+// a session on the wrong OS refuses with `<kind>-os-unsupported`.
 export type EngineKind =
-  "chromium" | "firefox" | "webkit" | "android" | "safari" | "ios-app" | "android-app" | "electron";
+  | "chromium"
+  | "firefox"
+  | "webkit"
+  | "android"
+  | "safari"
+  | "ios-app"
+  | "android-app"
+  | "electron"
+  | "macos-app"
+  | "windows-app"
+  | "linux-app";
 
 export const ENGINE_KINDS: readonly EngineKind[] = [
   "chromium",
@@ -57,6 +73,9 @@ export const ENGINE_KINDS: readonly EngineKind[] = [
   "ios-app",
   "android-app",
   "electron",
+  "macos-app",
+  "windows-app",
+  "linux-app",
 ];
 
 /** Capability-segregated sub-interfaces of the port. An adapter declares which

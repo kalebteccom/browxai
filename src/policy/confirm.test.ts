@@ -5,6 +5,7 @@ import {
   confirmByobAction,
   confirmLanding,
   confirmNativeDeviceApp,
+  confirmNativeDesktopApp,
   type ConfirmContext,
 } from "./confirm.js";
 import { resolveOriginPolicy, type OriginPolicy } from "./origin.js";
@@ -560,5 +561,100 @@ describe("confirmNativeDeviceApp — an app a phone's allowlist sends to a perso
     );
     expect(d.ok).toBe(false);
     expect(approvals.list().every((g) => g.uses === 0)).toBe(true);
+  });
+});
+
+describe("confirmNativeDesktopApp: an app the desktop allowlist sends to a person", () => {
+  const hooks = new Set(["native_desktop_app"] as const);
+  const operatorBridge = (decision: "approve" | "deny") => {
+    const ask = vi.fn(async () => ({ decision }));
+    return {
+      ask,
+      bridge: new BrowxBridge({ operator: { ask, close: () => undefined }, sessionId: "d" }),
+    };
+  };
+
+  it("refuses without asking when the hook is not in BROWX_CONFIRM_REQUIRED", async () => {
+    const { ask, bridge } = operatorBridge("approve");
+    const d = await confirmNativeDesktopApp(
+      "open_session",
+      "com.example.mail",
+      "not on BROWX_DESKTOP_APPS",
+      ctx({ hooks: new Set(["native_device_app"]), bridge, isByob: false }),
+    );
+    expect(d).toMatchObject({ ok: false, asked: false });
+    expect(d.reason).toMatch(/^native_desktop_app: /);
+    expect(d.reason).toContain("refuses on the desktop");
+    expect(d.reason).toContain("BROWX_DESKTOP_APPS");
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("refuses with no human channel", async () => {
+    const d = await confirmNativeDesktopApp(
+      "desktop_app_launch",
+      "com.apple.Terminal",
+      "on the built-in high-reach list",
+      ctx({ hooks, bridge: null, isByob: false }),
+    );
+    expect(d).toMatchObject({ ok: false, asked: false });
+    expect(d.reason).toContain("no human channel");
+    expect(d.reason).toContain("high-reach");
+  });
+
+  it("asks the person with a prompt that carries no grant", async () => {
+    const yes = operatorBridge("approve");
+    await expect(
+      confirmNativeDesktopApp(
+        "desktop_app_launch",
+        "com.example.mail",
+        "x",
+        ctx({ hooks, bridge: yes.bridge, isByob: false }),
+      ),
+    ).resolves.toEqual({ ok: true, reason: "human-approved", asked: true });
+    const prompt = (yes.ask.mock.calls[0] as unknown as [{ prompt: Record<string, unknown> }])[0]
+      .prompt;
+    expect(prompt).toMatchObject({
+      kind: "approval",
+      scope: "native_desktop_app",
+      tool: "desktop_app_launch",
+    });
+    expect(prompt.grantable).toBeUndefined();
+    const no = operatorBridge("deny");
+    await expect(
+      confirmNativeDesktopApp(
+        "desktop_app_launch",
+        "com.example.mail",
+        "x",
+        ctx({ hooks, bridge: no.bridge, isByob: false }),
+      ),
+    ).resolves.toMatchObject({ ok: false, asked: true });
+  });
+
+  it("ignores a pre-approval in the store", async () => {
+    const approvals = new ApprovalStore();
+    approvals.grant("native_desktop_app", 3600);
+    approvals.grant("native_desktop_app", 3600, "d");
+    const d = await confirmNativeDesktopApp(
+      "open_session",
+      "com.example.mail",
+      "x",
+      ctx({ hooks, bridge: null, isByob: false, approvals, sessionId: "d" }),
+    );
+    expect(d.ok).toBe(false);
+    expect(approvals.list().every((g) => g.uses === 0)).toBe(true);
+  });
+
+  it("keeps the phone hook's own wording", async () => {
+    const d = await confirmNativeDeviceApp(
+      "app_launch",
+      "com.bank.app",
+      "not on BROWX_IOS_DEVICE_APPS",
+      ctx({ hooks: new Set(), bridge: null, isByob: false }),
+    );
+    expect(d.reason).toBe(
+      'native_device_app: "com.bank.app" is not on BROWX_IOS_DEVICE_APPS, and native_device_app ' +
+        "is not in BROWX_CONFIRM_REQUIRED, so app_launch refuses on a phone. Ask the operator to " +
+        'list "com.bank.app" in BROWX_IOS_DEVICE_APPS if the agent should reach it.',
+    );
   });
 });
