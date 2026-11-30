@@ -58,8 +58,11 @@ export function iosSubstrateBundle(deps: SubstrateDeps): SubstrateBundle {
     new IosSnapshotSubstrate(handleOf(e));
   return {
     actions: (e: SessionEntry): ActionSubstrate =>
-      new IosActionSubstrate(handleOf(e), elementsFor(e), () =>
-        snapshotFor(e).a11yTree(e.refs, []),
+      new IosActionSubstrate(
+        handleOf(e),
+        elementsFor(e),
+        () => snapshotFor(e).a11yTree(e.refs, []),
+        deps.secretsFor?.(e),
       ),
     element: elementsFor,
     snapshot: (e: SessionEntry): SnapshotSubstrate => snapshotFor(e),

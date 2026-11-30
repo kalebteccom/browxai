@@ -3881,24 +3881,24 @@ Native selector vocabulary, accepted anywhere `selector` is:
 
 #### What works, and what refuses
 
-| tool                                                            | on `android-app`                                                                                                       |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `snapshot` / `find` / `text_search` / `find_feedback`           | yes, over the UiAutomator hierarchy, composed into `A11yNode`                                                          |
-| `click`                                                         | yes, a real OS tap at a freshly-resolved point                                                                         |
-| `fill`                                                          | yes: taps the field, then `input text`. **Registered secrets do NOT materialise**. A `<NAME>` alias is typed literally |
-| `press`                                                         | yes: `back` / `home` / `menu` / `appswitch` / `enter` / arrows / any `KEYCODE_*`; a single character is typed          |
-| `scroll`                                                        | yes with `to` (`top`/`bottom`/`left`/`right`) or `by`. Scroll-into-view is not a native primitive and refuses          |
-| `gesture_swipe`, `touch_start` / `touch_move` / `touch_end`     | yes, real platform primitives (`input swipe`, `input motionevent`). `touch_*` needs API 30+                            |
-| `gesture_pinch`                                                 | refuses (`native-pinch-needs-multitouch-driver`). See below                                                            |
-| `verify_visible` / `_text` / `_value` / `_attribute` / `_count` | yes, through the element port, over the hierarchy                                                                      |
-| `screenshot`, `screenshot_region`                               | yes, PNG off `screencap`; element-scoped captures crop the frame to the bounds just read. `format:"jpeg"` refuses      |
-| `navigate`                                                      | **deep links only**, `navigate({url:"myapp://checkout/42"})` fires a VIEW intent. A native screen has no address bar   |
-| `go_back`                                                       | yes, the platform BACK key. `go_forward` has no Android analogue and refuses                                           |
-| `eval_js` / `poll_eval`                                         | refuses: no scriptable context in a release-configuration RN app                                                       |
-| `network_read` / `network_body` / `route` / `route_queue`       | refuses: no protocol-level tap without a system proxy or VPN profile, which is the operator's decision                 |
-| cookies / localStorage / IndexedDB / Cache API                  | refuses: web storage. An app's data lives in its sandbox. Use `app_reset`                                              |
-| `act_and_diff`                                                  | refuses: no DOM to diff; run the action on its own and call `snapshot` before and after                                |
-| `frames_list`, the CDP-deep family, `pdf_save`                  | refuses: `deep:false`, no `Page`, no print surface                                                                     |
+| tool                                                            | on `android-app`                                                                                                     |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `snapshot` / `find` / `text_search` / `find_feedback`           | yes, over the UiAutomator hierarchy, composed into `A11yNode`                                                        |
+| `click`                                                         | yes, a real OS tap at a freshly-resolved point                                                                       |
+| `fill`                                                          | yes: taps the field, then `input text`. With `secrets` on, a `<NAME>` alias refuses (`native-secret-unsupported`)    |
+| `press`                                                         | yes: `back` / `home` / `menu` / `appswitch` / `enter` / arrows / any `KEYCODE_*`; a single character is typed        |
+| `scroll`                                                        | yes with `to` (`top`/`bottom`/`left`/`right`) or `by`. Scroll-into-view is not a native primitive and refuses        |
+| `gesture_swipe`, `touch_start` / `touch_move` / `touch_end`     | yes, real platform primitives (`input swipe`, `input motionevent`). `touch_*` needs API 30+                          |
+| `gesture_pinch`                                                 | refuses (`native-pinch-needs-multitouch-driver`). See below                                                          |
+| `verify_visible` / `_text` / `_value` / `_attribute` / `_count` | yes, through the element port, over the hierarchy                                                                    |
+| `screenshot`, `screenshot_region`                               | yes, PNG off `screencap`; element-scoped captures crop the frame to the bounds just read. `format:"jpeg"` refuses    |
+| `navigate`                                                      | **deep links only**, `navigate({url:"myapp://checkout/42"})` fires a VIEW intent. A native screen has no address bar |
+| `go_back`                                                       | yes, the platform BACK key. `go_forward` has no Android analogue and refuses                                         |
+| `eval_js` / `poll_eval`                                         | refuses: no scriptable context in a release-configuration RN app                                                     |
+| `network_read` / `network_body` / `route` / `route_queue`       | refuses: no protocol-level tap without a system proxy or VPN profile, which is the operator's decision               |
+| cookies / localStorage / IndexedDB / Cache API                  | refuses: web storage. An app's data lives in its sandbox. Use `app_reset`                                            |
+| `act_and_diff`                                                  | refuses: no DOM to diff; run the action on its own and call `snapshot` before and after                              |
+| `frames_list`, the CDP-deep family, `pdf_save`                  | refuses: `deep:false`, no `Page`, no print surface                                                                   |
 
 **Why `gesture_pinch` refuses.** `adb shell input` has no two-finger primitive. Two concurrent `input swipe` calls produce two independent single-pointer streams, which an app sees as two unrelated drags and not a pinch; `sendevent` against `/dev/input` needs the touchscreen's device node and ABS ranges read per device and is root-only off an emulator. Real multi-touch needs a device-side UiAutomator2 instrumentation server, which browxai does not ship. A refusal that names this is worth more than a gesture that reports success and did something else.
 
@@ -3937,7 +3937,7 @@ These take a session and drive the device it leased. They are ONE surface over b
 - **`uiautomator dump` blocks on window idle and gives up at ~10s.** An app with a running animation or an indeterminate progress spinner, a React Native splash screen reproduces this exactly, never goes idle, and `snapshot` surfaces `native-hierarchy-not-idle`. Wait for the screen to settle and retry. This is a UiAutomator limitation, not a browxai timeout.
 - **A dump costs a few hundred milliseconds**, and every action pays for one (plus one or two extra hierarchy reads on `press`, `scroll`, `go_back`, `navigate` and `coords` targets to populate `ActionResult.structure`). That is the price of never replaying a cached coordinate and reporting appeared or removed regions.
 - **`ActionResult.structure` on native sessions.** `click`, `fill`, `press`, `scroll`, `go_back` and `navigate` diff landmark regions (dialogs, alert dialogs, menus, tab bars and toolbars) inside the app's own hierarchy; `console` and `network` slices stay empty. A system permission prompt on iOS lives in SpringBoard outside the app's `/source` and will not appear in `structure` (the foreground fence reports it on a real iPhone; on a simulator check `app_foreground`). A failed hierarchy read leaves `structure` empty, appends one warning naming the cause, and never flips `ok`.
-- **Registered secrets do not materialise on either native engine.** Secret substitution lives in the Playwright action core, which a native session never reaches, so a `<NAME>` alias is typed literally. `fill` says so in its warnings.
+- **Secret aliases refuse on native sessions when `secrets` is on.** Secret substitution is browser-only (`app://<package or bundle id>` is the native scope form). With `secrets` on, passing `<NAME>` to `fill` or `press` on `ios-app` or `android-app` refuses before any tap or key input (`native-secret-unsupported` for a registered alias, or the standard unregistered-alias error) so neither a real secret nor a literal alias reaches the app. Egress masking still masks any registered value in tool output; screenshots stay unmasked. With `secrets` off, `<NAME>` is typed literally as on web.
 - **`android-app` drives emulators only.** Only `emulator-<port>` serials may open a session; non-emulator serials refuse with `android-device-real-refused`, and `device_list` counts them in `androidDevicesNotAllowed` without listing or probing them. A real iPhone needs the setup in [On a real iPhone](#on-a-real-iphone).
 
 ## Desktop app control (`macos-app`, `windows-app`, `linux-app`) _(gated)_

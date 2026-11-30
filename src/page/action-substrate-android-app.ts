@@ -26,6 +26,7 @@
 // Dependency direction (architecture doctrine §1): tool handler → ActionSubstrate
 // (the port in `action-substrate-types.ts`) → this implementation → adb.
 
+import type { SecretRegistry } from "../util/secrets.js";
 import type { A11yNode } from "./a11y-types.js";
 import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, ElementProbe } from "./actionresult-types.js";
@@ -48,6 +49,7 @@ import {
   pointFor,
   probeAfter,
 } from "./native-actions.js";
+import { nativeAliasRefusal } from "./native-secrets.js";
 import {
   emptyStructure,
   nativeStructureDelta,
@@ -55,6 +57,8 @@ import {
   structureWarning,
   type NativeStructureSource,
 } from "./native-structure.js";
+
+const ANDROID_SECRET_WHY = "the value would reach the device as `adb` arguments";
 
 /** The device verbs this substrate dispatches. The injected seam is the whole
  *  test strategy: a fake records the argv, and the assertions are on what would
@@ -88,6 +92,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
     private readonly elements: ElementSubstrate,
     engine = "android-app",
     private readonly structure?: NativeStructureSource,
+    private readonly secrets?: Pick<SecretRegistry, "names">,
   ) {
     this.engine = engine;
   }
@@ -177,13 +182,14 @@ export class NativeActionSubstrate implements ActionSubstrate {
    *  focus, so the tap is load-bearing and not a convenience. */
   async fill(args: actions.FillArgs): Promise<ActionResult> {
     const action = { ...descriptorFor("fill", args.target), value: args.value };
-    const baseWarnings = [NATIVE_FILL_SECRETS_NOTE, NATIVE_ENVELOPE_NOTE];
+    const aliasErr = nativeAliasRefusal(this.secrets, args.value, this.engine, ANDROID_SECRET_WHY);
+    if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     if (args.target.coords) {
       return this.observe(async () => {
         try {
           await this.io.tap(args.target.coords!.x, args.target.coords!.y);
           await this.io.typeText(args.value);
-          return nativeResult(action, true, { warnings: baseWarnings });
+          return nativeResult(action, true);
         } catch (err) {
           return nativeResult(action, false, { error: messageOf(err) });
         }
@@ -203,7 +209,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
     return nativeResult(action, true, {
       element: probe ? { ...probe, valueRequested: args.value } : probe,
       structure: after.structure,
-      warnings: after.warning ? [...baseWarnings, after.warning] : baseWarnings,
+      warnings: after.warning ? [NATIVE_ENVELOPE_NOTE, after.warning] : [NATIVE_ENVELOPE_NOTE],
     });
   }
 
@@ -211,6 +217,8 @@ export class NativeActionSubstrate implements ActionSubstrate {
    *  typed, matching what the web engines do with `press("a")`. */
   async press(args: actions.PressArgs): Promise<ActionResult> {
     const action = { ...descriptorFor("press", args.target), value: args.key };
+    const aliasErr = nativeAliasRefusal(this.secrets, args.key, this.engine, ANDROID_SECRET_WHY);
+    if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     const keycode = androidKeyCode(args.key);
     if (!keycode && args.key.length !== 1) {
       return nativeResult(action, false, {
@@ -404,14 +412,6 @@ export class NativeActionSubstrate implements ActionSubstrate {
 
 /** Greppable, and the thing a test asserts on instead of prose. */
 export const NATIVE_PINCH_REFUSAL = "native-pinch-needs-multitouch-driver";
-
-/** Said on every `fill`, because an agent that registered a secret has no other
- *  way to learn it was not substituted. */
-export const NATIVE_FILL_SECRETS_NOTE =
-  "Registered secrets do NOT materialise on the android-app engine: a `<NAME>` alias is typed " +
-  "literally. Secret substitution lives in the Playwright action core, which a native session " +
-  "never reaches. This is also why RFC 0008 §6's `adb shell input text <secret>` leak sink does " +
-  "not exist here — the real value never arrives.";
 
 /** How far one scroll moves, in device pixels, and in which direction. Positive
  *  `y` means "scroll down", which drags the content UP. */

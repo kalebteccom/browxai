@@ -104,6 +104,7 @@ export function androidAppSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
         elementsOf(e),
         ANDROID_APP_ENGINE,
         structureOf(e),
+        deps.secretsFor?.(e),
       ),
     capture: (e: SessionEntry): CaptureSubstrate =>
       new NativeCaptureSubstrate(

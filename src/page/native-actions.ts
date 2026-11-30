@@ -7,16 +7,13 @@
 // call. There is no stored coordinate anywhere in this module — RFC 0008 §3, and
 // the reason the owner's trial rejected the alternative.
 //
-// SECRETS DO NOT MATERIALISE HERE, AND THAT IS THE SAFE STATE. On web,
-// `materialiseValue` substitutes a registered `<NAME>` alias for its real value
-// inside `actions.ts`, which is the Playwright adapter's own internals. A native
-// session never reaches that code, so a `<NAME>` alias is typed literally rather
-// than resolved — the same behaviour the Safari engine has had since it shipped.
-// It matters more here, because RFC 0008 §6 names `adb shell input text <secret>`
-// as a leak sink: the secret would land in the device's shell history and in
-// anything tailing logcat. Since the secret never arrives, the sink does not
-// exist on this engine. `fill` says so in its warning rather than leaving an
-// agent to discover it from a failed login.
+// SECRETS DO NOT MATERIALISE HERE. On web, `materialiseValue` substitutes a
+// registered `<NAME>` alias for its real value inside `actions.ts`. On native
+// engines, when the `secrets` capability is on, `nativeAliasRefusal` refuses a
+// `<NAME>` alias before any tap or key input so neither the real secret nor a
+// literal alias reaches the device (`adb shell input text <secret>` would put
+// the value in host and device argv). When `secrets` is off, strings pass
+// through literally, matching the web action core.
 
 import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";

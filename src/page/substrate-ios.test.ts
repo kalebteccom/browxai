@@ -618,3 +618,67 @@ describe("IosActionSubstrate structure delta", () => {
     expect(rNav.driver.hierarchyCalls).toBe(2);
   });
 });
+
+describe("IosActionSubstrate secret alias refusal", () => {
+  it("refuses registered and unregistered <NAME> aliases in fill and press with zero driver calls", async () => {
+    const driver = new FakeDriver(screen(600));
+    const handle = handleFor(driver);
+    const refs = new RefRegistry();
+    const elements = new IosElementSubstrate(handle, refs);
+    const snap = new IosSnapshotSubstrate(handle);
+    const actions = new IosActionSubstrate(handle, elements, () => snap.a11yTree(refs, []), {
+      names: () => ["PASSWORD"],
+    });
+
+    const regFill = await actions.fill({
+      target: { selector: "~checkout-submit" },
+      value: "<PASSWORD>",
+    });
+    expect(regFill.ok).toBe(false);
+    expect(regFill.action).toEqual({
+      type: "fill",
+      selector: "~checkout-submit",
+      value: "<PASSWORD>",
+    });
+    expect(regFill.error).toMatch(/^native-secret-unsupported:/);
+    expect(driver.dispatched).toEqual([]);
+    expect(driver.hierarchyCalls).toBe(0);
+
+    const unregFill = await actions.fill({
+      target: { selector: "~checkout-submit" },
+      value: "<OTP>",
+    });
+    expect(unregFill.ok).toBe(false);
+    expect(unregFill.error).toContain('no secret named "OTP" is registered');
+    expect(driver.dispatched).toEqual([]);
+    expect(driver.hierarchyCalls).toBe(0);
+
+    const regPress = await actions.press({ key: "<PASSWORD>" });
+    expect(regPress.ok).toBe(false);
+    expect(regPress.action).toEqual({ type: "press", value: "<PASSWORD>" });
+    expect(regPress.error).toMatch(/^native-secret-unsupported:/);
+    expect(driver.dispatched).toEqual([]);
+    expect(driver.hierarchyCalls).toBe(0);
+
+    const plainFill = await actions.fill({
+      target: { selector: "~checkout-submit" },
+      value: "plain",
+    });
+    expect(plainFill.ok).toBe(true);
+    expect(driver.dispatched).toEqual([
+      { kind: "setValue", args: { elementId: "E7", text: "plain" } },
+    ]);
+  });
+
+  it("types <NAME> literally when no secret registry is supplied (secrets capability off)", async () => {
+    const r = rig(screen(600));
+    const res = await r.actions.fill({
+      target: { selector: "~checkout-submit" },
+      value: "<PASSWORD>",
+    });
+    expect(res.ok).toBe(true);
+    expect(r.driver.dispatched).toEqual([
+      { kind: "setValue", args: { elementId: "E7", text: "<PASSWORD>" } },
+    ]);
+  });
+});
