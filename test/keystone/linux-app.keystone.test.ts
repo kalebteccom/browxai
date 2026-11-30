@@ -6,7 +6,8 @@
 // under Xvfb + D-Bus + AT-SPI2.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -16,6 +17,7 @@ import {
   type DesktopDriver,
   type DesktopNode,
 } from "../../src/engine/index.js";
+import { createServer } from "../../src/server.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -65,10 +67,43 @@ function walkNodes(root: DesktopNode): DesktopNode[] {
   return out;
 }
 
+function parseJson(res: { content: readonly unknown[] }): Record<string, unknown> {
+  const first = res.content[0] as { text?: string } | undefined;
+  return JSON.parse(String(first?.text ?? "{}")) as Record<string, unknown>;
+}
+
+async function withDesktopServerEnv(
+  overrides: Record<string, string>,
+  run: (workspace: string) => Promise<void>,
+): Promise<void> {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("BROWX_")) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
+  }
+  const workspace = mkdtempSync(join(tmpdir(), "browx-linux-desktop-ks-"));
+  process.env.BROWX_WORKSPACE = workspace;
+  for (const [k, v] of Object.entries(overrides)) process.env[k] = v;
+  try {
+    await run(workspace);
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (k.startsWith("BROWX_")) delete process.env[k];
+    }
+    for (const [k, v] of Object.entries(saved)) {
+      if (v !== undefined) process.env[k] = v;
+    }
+    rmSync(workspace, { recursive: true, force: true });
+  }
+}
+
 gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
   let fixture: { child: ChildProcess; pid: number } | undefined;
   let blocker: { child: ChildProcess; pid: number } | undefined;
   let driver: DesktopDriver | undefined;
+  let appIdentity = "";
   let windowId = "";
 
   beforeAll(async () => {
@@ -110,6 +145,7 @@ gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
     const app = apps.find((a) => a.pid === fixture!.pid);
     expect(app).toBeDefined();
     expect(app!.identity.startsWith("exe:/")).toBe(true);
+    appIdentity = app!.identity;
 
     const wins = await driver!.windows(fixture!.pid);
     expect(wins.length).toBeGreaterThan(0);
@@ -185,6 +221,150 @@ gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
       /^desktop-secure-field: /,
     );
   });
+
+  it("drives MCP read, action, mouse, and guard-rail tools through DesktopActionSubstrate", async () => {
+    await withDesktopServerEnv(
+      {
+        BROWX_CAPABILITIES: "read,navigation,action,human,native-desktop,secrets",
+        BROWX_DESKTOP_APPS: appIdentity,
+        BROWX_DESKTOP_APP: appIdentity,
+        BROWX_DESKTOP_HUMAN_IDLE_MS: "0",
+        [HELPER_PATH_ENV]: HELPER_BIN,
+      },
+      async () => {
+        const server = await createServer({ headless: true });
+        const session = "linux-mcp";
+        try {
+          const opened = parseJson(
+            await server.handlers.open_session!({ session, engine: "linux-app" }),
+          );
+          expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+
+          const snapRes = await server.handlers.snapshot!({ session });
+          const snapText = String((snapRes.content[0] as { text?: string }).text ?? "");
+          expect(snapText, snapText).toMatch(/\[ref=e\d+]/);
+          expect(snapText, snapText).toContain("<secure>");
+          expect(snapText).not.toContain("top-secret-fixture");
+
+          const btnRef = /button "Action Button"[^\n]*\[ref=(e\d+)]/.exec(snapText)?.[1];
+          const noteRef = /textbox "Note Input"[^\n]*\[ref=(e\d+)]/.exec(snapText)?.[1];
+          const secretRef = /textbox "Secret Input"[^\n]*\[ref=(e\d+)]/.exec(snapText)?.[1];
+          expect(btnRef, snapText).toBeTruthy();
+          expect(noteRef, snapText).toBeTruthy();
+          expect(secretRef, snapText).toBeTruthy();
+
+          const found = await server.handlers.find!({ session, query: "Action Button" });
+          expect(String((found.content[0] as { text?: string }).text ?? "")).toContain(
+            "Action Button",
+          );
+
+          const appsRes = parseJson(await server.handlers.desktop_app_list!({ session }));
+          expect(appsRes, JSON.stringify(appsRes)).toMatchObject({ ok: true });
+          const winsRes = parseJson(await server.handlers.desktop_window_list!({ session }));
+          expect(winsRes, JSON.stringify(winsRes)).toMatchObject({ ok: true });
+          expect((winsRes.windows as unknown[]).length).toBeGreaterThanOrEqual(1);
+
+          const clicked = parseJson(await server.handlers.click!({ session, ref: btnRef }));
+          expect(clicked, JSON.stringify(clicked)).toMatchObject({ ok: true });
+
+          const filled = parseJson(
+            await server.handlers.fill!({ session, ref: noteRef, value: "mcp-linux-fill" }),
+          );
+          expect(filled, JSON.stringify(filled)).toMatchObject({ ok: true });
+
+          const hovered = parseJson(await server.handlers.hover!({ session, ref: btnRef }));
+          expect(hovered, JSON.stringify(hovered)).toMatchObject({ ok: true });
+
+          const pressed = parseJson(
+            await server.handlers.press!({ session, ref: noteRef, key: "Tab" }),
+          );
+          expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: true });
+
+          const scrolled = parseJson(
+            await server.handlers.scroll!({ session, by: { x: 0, y: 40 } }),
+          );
+          expect(scrolled, JSON.stringify(scrolled)).toMatchObject({ ok: true });
+
+          const moved = parseJson(
+            await server.handlers.mouse_move!({ session, coords: { x: 40, y: 40 } }),
+          );
+          expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true });
+          const down = parseJson(await server.handlers.mouse_down!({ session }));
+          expect(down, JSON.stringify(down)).toMatchObject({ ok: true });
+          const up = parseJson(await server.handlers.mouse_up!({ session }));
+          expect(up, JSON.stringify(up)).toMatchObject({ ok: true });
+
+          const secFill = parseJson(
+            await server.handlers.fill!({ session, ref: secretRef, value: "blocked" }),
+          );
+          expect(secFill, JSON.stringify(secFill)).toMatchObject({ ok: false });
+          expect(String(secFill.error)).toMatch(/^desktop-secure-field: /);
+
+          const reg = parseJson(
+            await server.handlers.register_secret!({
+              session,
+              name: "LINUX_SECRET",
+              value: "linux-top-secret-99",
+            }),
+          );
+          expect(reg, JSON.stringify(reg)).toMatchObject({ ok: true });
+
+          const secretFillRaw = await server.handlers.fill!({
+            session,
+            ref: noteRef,
+            value: "<LINUX_SECRET>",
+          });
+          const secretFillText = String((secretFillRaw.content[0] as { text?: string }).text ?? "");
+          const secretFill = JSON.parse(secretFillText) as Record<string, unknown>;
+          expect(secretFill, secretFillText).toMatchObject({ ok: false });
+          expect(String(secretFill.error)).toMatch(/^native-secret-unsupported:/);
+          expect(secretFillText).not.toContain("linux-top-secret-99");
+        } finally {
+          await server.shutdown().catch(() => undefined);
+        }
+      },
+    );
+  }, 30_000);
+
+  it("enforces BROWX_DESKTOP_MAX_INPUTS rate limit on linux-app MCP session", async () => {
+    await withDesktopServerEnv(
+      {
+        BROWX_CAPABILITIES: "read,navigation,action,human,native-desktop",
+        BROWX_DESKTOP_APPS: appIdentity,
+        BROWX_DESKTOP_APP: appIdentity,
+        BROWX_DESKTOP_HUMAN_IDLE_MS: "0",
+        BROWX_DESKTOP_MAX_INPUTS: "2",
+        [HELPER_PATH_ENV]: HELPER_BIN,
+      },
+      async () => {
+        const server = await createServer({ headless: true });
+        const session = "linux-rate";
+        try {
+          const opened = parseJson(
+            await server.handlers.open_session!({ session, engine: "linux-app" }),
+          );
+          expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+
+          const first = parseJson(
+            await server.handlers.click!({ session, coords: { x: 40, y: 40 } }),
+          );
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+          const second = parseJson(
+            await server.handlers.click!({ session, coords: { x: 40, y: 40 } }),
+          );
+          expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
+
+          const third = parseJson(
+            await server.handlers.click!({ session, coords: { x: 40, y: 40 } }),
+          );
+          expect(third, JSON.stringify(third)).toMatchObject({ ok: false });
+          expect(String(third.error)).toMatch(/^desktop-rate-limit: /);
+        } finally {
+          await server.shutdown().catch(() => undefined);
+        }
+      },
+    );
+  }, 20_000);
 
   it("drives XTest pointer click, keys, chunked text, captures PNG, and enforces fences", async () => {
     const buttons = await driver!.find({

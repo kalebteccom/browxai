@@ -192,6 +192,13 @@ export {
   DESKTOP_CODES,
   DESKTOP_EXTRA_CODES,
 } from "./adapters/desktop/desktop-errors.js";
+export {
+  foregroundFence,
+  hitTestFence,
+  insideWindowFence,
+  humanFirstFence,
+  type FenceDecision,
+} from "./adapters/desktop/desktop-fence.js";
 export { DesktopHelperClient } from "./adapters/desktop/desktop-client.js";
 export {
   connectDesktopSocket,

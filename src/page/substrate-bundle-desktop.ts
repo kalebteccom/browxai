@@ -1,10 +1,11 @@
 // The SubstrateBundle for the three desktop-app engines (RFC 0016).
 //
-// Real read substrates:
+// Real substrates:
+//   - actions: `DesktopActionSubstrate` with daemon + helper guard rails,
+//     `observeStructure` region diffs, and `nativeAliasRefusal` when `secrets` is on.
 //   - snapshot, element, capture (window PNG + region crop via native-png-crop),
 //     target (`app://<identity>` and window title).
-// Clean refusals / no-protocol wiring:
-//   - actions: refuses every verb cleanly with `desktop-input-not-built`.
+// Clean no-protocol wiring:
 //   - network: `NoProtocolNetworkSubstrate` so session creation's `attach()` and
 //     `setSecrets()` work while `subInterfaceGate` refuses network tools upstream.
 // Unreachable omitted sub-interfaces:
@@ -14,7 +15,7 @@ import type { DesktopSessionHandle } from "../engine/index.js";
 import type { SubstrateBundle, SubstrateDeps } from "../engine/registry.js";
 import type { SessionEntry } from "../session/registry.js";
 import type { ActionSubstrate } from "./action-substrate-types.js";
-import { DesktopRefusingActionSubstrate } from "./action-substrate-desktop.js";
+import { DesktopActionSubstrate } from "./action-substrate-desktop.js";
 import type { CaptureSubstrate } from "./capture-substrate-types.js";
 import { DesktopCaptureSubstrate } from "./capture-substrate-desktop.js";
 import { DesktopScreen } from "./desktop-screen.js";
@@ -54,19 +55,23 @@ const DEFAULT_SAVE: SubstrateDeps["save"] = () => {
   throw new Error("screenshot save sink is not wired on this substrate bundle");
 };
 
+// `host-build.ts` invokes `makeSubstrates` per tool call; keying `DesktopScreen`
+// on the session's `DesktopSessionHandle` lets its short read cache and
+// in-flight deduplication span calls within one session and drop when it closes.
+const screensByHandle = new WeakMap<DesktopSessionHandle, DesktopScreen>();
+
 /** The desktop bundle for one engine kind. */
 export function desktopSubstrateBundle(
   engine: string,
-  deps?: Pick<SubstrateDeps, "save">,
+  deps?: Pick<SubstrateDeps, "save" | "secretsFor">,
 ): SubstrateBundle {
-  const screens = new WeakMap<DesktopSessionHandle, DesktopScreen>();
   const handleOf = (e: SessionEntry): DesktopSessionHandle => e.session.desktop!();
   const screenOf = (e: SessionEntry): DesktopScreen => {
     const handle = handleOf(e);
-    let screen = screens.get(handle);
+    let screen = screensByHandle.get(handle);
     if (!screen) {
       screen = new DesktopScreen(handle);
-      screens.set(handle, screen);
+      screensByHandle.set(handle, screen);
     }
     return screen;
   };
@@ -74,7 +79,8 @@ export function desktopSubstrateBundle(
     new DesktopElementSubstrate(screenOf(e), e.refs, engine);
 
   return {
-    actions: (): ActionSubstrate => new DesktopRefusingActionSubstrate(engine),
+    actions: (e: SessionEntry): ActionSubstrate =>
+      new DesktopActionSubstrate(handleOf(e), screenOf(e), e.refs, deps?.secretsFor?.(e)),
     capture: (e: SessionEntry): CaptureSubstrate =>
       new DesktopCaptureSubstrate(
         screenOf(e),

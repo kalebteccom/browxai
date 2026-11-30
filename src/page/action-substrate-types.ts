@@ -22,7 +22,35 @@
 // (RFC 0009 P1.)
 import type { ActionResult } from "./actionresult-types.js";
 import type * as actions from "./actions-types.js";
-import type { GestureRequest, GestureResult } from "./gesture-types.js";
+import type { GestureRequest, GestureResult, Point } from "./gesture-types.js";
+
+/** Result shapes for optional pointer-gesture hooks on engines without a
+ *  Playwright Page (such as desktop-app engines). */
+export interface SubstrateDoubleClickResult {
+  ok: boolean;
+  point: Point;
+}
+
+export interface SubstrateDragArgs {
+  from: actions.ActionTarget;
+  to: actions.ActionTarget;
+  steps?: number;
+  preflight?: boolean;
+}
+
+export interface SubstrateDragResult {
+  ok: boolean;
+  from?: Point;
+  to?: Point;
+  steps?: number;
+  preflight?: { point: Point; hit: unknown; resizeRisk: boolean };
+}
+
+export interface SubstrateMouseResult {
+  ok: boolean;
+  action: "down" | "move" | "up";
+  coords?: Point;
+}
 
 /** The action capability port. One instance wraps one session's engine handle;
  *  the methods carry no engine type, so the handlers above this seam are
@@ -55,4 +83,10 @@ export interface ActionSubstrate {
    *  hint}` the engine gate rendered, and an engine that can just answers.
    *  (RFC 0009 P3.) */
   gesture(req: GestureRequest): Promise<GestureResult>;
+  /** Optional engine-native pointer hooks for Page-free engines that expose a
+   *  real mouse pipeline (desktop-app engines). Browser engines leave these
+   *  unset and continue using the Playwright gesture helpers. */
+  doubleClick?(target: actions.ActionTarget): Promise<SubstrateDoubleClickResult>;
+  drag?(args: SubstrateDragArgs): Promise<SubstrateDragResult>;
+  mouse?(phase: "down" | "move" | "up", coords?: Point): Promise<SubstrateMouseResult>;
 }

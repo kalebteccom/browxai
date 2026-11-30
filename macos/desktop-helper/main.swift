@@ -1,8 +1,9 @@
-// browxai-desktop-helper: macOS read-only desktop accessibility and capture helper (RFC 0016).
+// browxai-desktop-helper: macOS desktop accessibility, capture, guarded input and
+// lifecycle helper (RFC 0016).
 //
 // Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
 //   swiftc -O -target arm64-apple-macos14.0 \
-//     protocol.swift peer-auth.swift accessibility.swift capture.swift main.swift \
+//     protocol.swift peer-auth.swift accessibility.swift capture.swift input.swift main.swift \
 //     -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
@@ -167,13 +168,6 @@ private func writeAll(fd: Int32, data: Data) -> Bool {
 }
 
 private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> Data {
-    if inputAndLifecycleMethods.contains(method) {
-        return encodeErr(
-            id: id,
-            code: "desktop-input-not-built",
-            message: "method '\(method)' is not built in this read-only macOS desktop helper"
-        )
-    }
     do {
         switch method {
         case "hello":
@@ -188,7 +182,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> 
                     accessibility: AXIsProcessTrusted(),
                     screenRecording: CGPreflightScreenCaptureAccess()
                 ),
-                stopped: false
+                stopped: isOperatorStopped()
             )
             return encodeOk(id: id, result: payload)
 
@@ -255,6 +249,65 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> 
             let windowId = try requireString(params, "windowId")
             return encodeOk(id: id, result: try captureWindowPng(windowId: windowId))
 
+        case "launch":
+            let identity = try requireString(params, "identity")
+            return encodeOk(id: id, result: try performLaunch(identity: identity))
+
+        case "quit":
+            let identity = try requireString(params, "identity")
+            try performQuit(identity: identity)
+            return encodeOkNull(id: id)
+
+        case "focusWindow":
+            let windowId = try requireString(params, "windowId")
+            try performFocusWindow(windowId: windowId)
+            return encodeOkNull(id: id)
+
+        case "act":
+            let path = try parseElementPath(params)
+            let action = try requireString(params, "action")
+            try performElementAction(path: path, action: action)
+            return encodeOkNull(id: id)
+
+        case "setValue":
+            let path = try parseElementPath(params)
+            let text = try requireString(params, "text")
+            try performSetValue(path: path, text: text)
+            return encodeOkNull(id: id)
+
+        case "pointer":
+            let target = try parseInputTarget(params)
+            let event = try parsePointerEvent(params)
+            try performPointer(target: target, event: event)
+            return encodeOkNull(id: id)
+
+        case "keys":
+            let target = try parseInputTarget(params)
+            let chord = try parseKeyChord(params)
+            try performKeys(target: target, chord: chord)
+            return encodeOkNull(id: id)
+
+        case "text":
+            let target = try parseInputTarget(params)
+            let text = try requireString(params, "text")
+            return encodeOk(id: id, result: try performText(target: target, text: text))
+
+        case "scroll":
+            let target = try parseInputTarget(params)
+            guard let at = params["at"] as? [String: Any] else {
+                throw HelperError(
+                    code: "desktop-helper-protocol-error",
+                    message: "missing 'at' parameter",
+                    rpcCode: rpcErrorInvalidParams
+                )
+            }
+            let x = try requireDouble(at, "x")
+            let y = try requireDouble(at, "y")
+            let dx = try requireDouble(params, "dx")
+            let dy = try requireDouble(params, "dy")
+            try performScroll(target: target, x: x, y: y, dx: dx, dy: dy)
+            return encodeOkNull(id: id)
+
         case "close":
             return encodeOkNull(id: id)
 
@@ -267,7 +320,13 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> 
             )
         }
     } catch let err as HelperError {
-        return encodeErr(id: id, code: err.code, message: err.message, rpcCode: err.rpcCode)
+        return encodeErr(
+            id: id,
+            code: err.code,
+            message: err.message,
+            rpcCode: err.rpcCode,
+            sent: err.sent
+        )
     } catch {
         return encodeErr(
             id: id,

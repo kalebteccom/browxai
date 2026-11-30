@@ -61,8 +61,12 @@ export function registerInputTools(host: ToolHost): void {
         if (g) return g;
         const e = await entryFor(session);
         try {
+          const phase = act.slice(6) as "down" | "move" | "up";
+          const actions = actionsFor?.(e);
           const r = await withDeadline(
-            mouseAction(requirePage(e.session), act.slice(6) as "down" | "move" | "up", coords),
+            actions?.mouse
+              ? actions.mouse(phase, coords)
+              : mouseAction(requirePage(e.session), phase, coords),
             cfgActionTimeout(),
             act,
           );

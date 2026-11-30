@@ -38,10 +38,10 @@ EngineKind = "chromium" | "firefox" | "webkit" | "android" | "safari"
 //   macos-app / windows-app / linux-app: plain DESKTOP apps (RFC 0016) through the OS
 //   accessibility tree, from a native helper per OS. One shared capability row (six
 //   sub-interfaces, deep false, five tools refused by name), behind `native-desktop`. The
-//   session carries `desktop()`, never `page()` or `native()`. macOS ships a read-only
+//   session carries `desktop()`, never `page()` or `native()`. macOS ships a
 //   Swift helper in `macos/desktop-helper/` (packaged by `scripts/macos/`) with shared
-//   desktop read substrates (`snapshot`, `element`, `capture`, `target`) and a refusing
-//   action substrate (`desktop-input-not-built`). Linux and Windows still refuse at
+//   desktop read and action substrates (`snapshot`, `element`, `capture`, `target`,
+//   `actions`) enforcing all input guard rails. Linux and Windows still refuse at
 //   `<kind>-helper-missing`; the policy layer, socket transport and protocol client live
 //   in `src/engine/adapters/desktop/` with a fake helper for tests.
 //   ios-app / android-app: NATIVE apps (RFC 0008) — no Playwright Page, no CDP, no DOM and no

@@ -9,7 +9,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-private let axMessagingTimeoutSeconds: Float = 2.0
+let axMessagingTimeoutSeconds: Float = 2.0
 
 private struct CgWindowRecord {
     let windowID: UInt32
@@ -68,7 +68,7 @@ private func matchWindowId(
     return ("ax-\(pid)-\(index)", frame.width > 0 && frame.height > 0)
 }
 
-private func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
+func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
     var valuesCF: CFArray?
     let cfAttrs = attributes as CFArray
     let err = AXUIElementCopyMultipleAttributeValues(element, cfAttrs, [], &valuesCF)
@@ -110,7 +110,7 @@ private func axSize(_ raw: AnyObject?) -> CGSize {
     return sz
 }
 
-private func axString(_ raw: AnyObject?) -> String? {
+func axString(_ raw: AnyObject?) -> String? {
     guard let str = raw as? String, !str.isEmpty else { return nil }
     return str
 }
@@ -131,7 +131,7 @@ private func axStringifiableValue(_ raw: AnyObject?) -> String? {
     return nil
 }
 
-private func requireTrusted() throws {
+func requireTrusted() throws {
     guard AXIsProcessTrusted() else {
         throw HelperError(
             code: "macos-app-not-trusted",
@@ -140,13 +140,13 @@ private func requireTrusted() throws {
     }
 }
 
-private func appElement(for pid: Int32) -> AXUIElement {
+func appElement(for pid: Int32) -> AXUIElement {
     let el = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
     return el
 }
 
-private func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
+func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
     let app = appElement(for: pid)
     let attrs = axCopyMultiple(app, attributes: [kAXWindowsAttribute as String, kAXFocusedWindowAttribute as String])
     guard let rawWindows = attrs[kAXWindowsAttribute as String] as? [AXUIElement] else {
@@ -230,7 +230,9 @@ func readFrontmost() -> WireForeground {
 }
 
 func readHumanIdleMs() -> Int {
-    let seconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+    // Use .hidSystemState so hardware HID events are measured independently of
+    // helper events posted from a .privateState CGEventSource (RFC 0016 G8).
+    let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
     if !seconds.isFinite || seconds < 0 { return 0 }
     return Int(seconds * 1000.0)
 }

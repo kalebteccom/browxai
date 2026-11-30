@@ -1,0 +1,323 @@
+// Unit tests for scripts/ci-affected.mjs (fail-open CI affected-area classifier).
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  changedFilesFromGit,
+  classifyFiles,
+  evaluateAffected,
+  needsAnyBucket,
+  runCli,
+} from "./ci-affected.mjs";
+
+const tempDirs = [];
+
+function makeTempRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "browxai-ci-affected-"));
+  tempDirs.push(dir);
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.invalid",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.invalid",
+      },
+    });
+  git("init", "-b", "main");
+  const writeAndCommit = (rel, content, msg) => {
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+    git("add", rel);
+    git("commit", "-m", msg);
+  };
+  writeAndCommit("README.md", "# base\n", "base commit");
+  const mainHead = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", mainHead);
+  git("checkout", "-b", "feature");
+  return { dir, git, writeAndCommit };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+describe("classifyFiles", () => {
+  it("fails open on empty or missing file lists", () => {
+    for (const input of [[], null, undefined, ["", "   "]]) {
+      const res = classifyFiles(input);
+      expect(res.failOpen).toBe(true);
+      expect(res.code).toBe(true);
+      expect(res.desktop).toBe(true);
+      expect(res.websiteLayout).toBe(true);
+      expect(res.docsOnly).toBe(false);
+    }
+  });
+
+  it("fails open when any infra or shared configuration file changes", () => {
+    const infraSamples = [
+      ".woodpecker/tests.yml",
+      ".woodpecker/browser.yml",
+      ".woodpecker/desktop.yml",
+      "scripts/ci-affected.mjs",
+      "scripts/check-layout.mjs",
+      "scripts/design-audit/serve.mjs",
+      "package.json",
+      "pnpm-lock.yaml",
+      "vitest.config.ts",
+      "vitest.keystone.config.ts",
+      "tsconfig.json",
+      "tsconfig.build.json",
+      "eslint.config.js",
+      ".npmrc",
+    ];
+    for (const file of infraSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(true);
+      expect(res.code, file).toBe(true);
+      expect(res.desktop, file).toBe(true);
+      expect(res.websiteLayout, file).toBe(true);
+    }
+  });
+
+  it("classifies plain non-contract markdown and issue templates as docs-only with no code or site layout", () => {
+    const res = classifyFiles([
+      "CONTRIBUTING.md",
+      "CODE_OF_CONDUCT.md",
+      ".github/ISSUE_TEMPLATE/bug.md",
+    ]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(false);
+    expect(res.desktop).toBe(false);
+    expect(res.websiteLayout).toBe(false);
+    expect(res.docsOnly).toBe(true);
+    expect(res.siteOnly).toBe(false);
+  });
+
+  it("classifies plain docs/guide pages and website content pages as site-only requiring website-layout but not code", () => {
+    const pureSiteSamples = [
+      "docs/threat-model.md",
+      "docs/roadmap.md",
+      "docs/ai-context/testing/qa-patterns.md",
+      "website/src/content/docs/guides/recipes.md",
+      "website/src/content/docs/concepts/overview.md",
+      "website/src/components/Shot.astro",
+      "website/src/assets/shots/snapshot.dark.1280.png",
+    ];
+    for (const file of pureSiteSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(false);
+      expect(res.desktop, file).toBe(false);
+      expect(res.websiteLayout, file).toBe(true);
+      expect(res.docsOnly, file).toBe(true);
+      expect(res.siteOnly, file).toBe(true);
+    }
+  });
+
+  it("classifies every unit-test-read docs/markdown/website path and website build/style/config file as code", () => {
+    const codeTriggeredSamples = [
+      "docs/tool-reference.md",
+      "docs/plugins.md",
+      "CHANGELOG.md",
+      "README.md",
+      "AGENTS.md",
+      "website/src/content/docs/getting-started.md",
+      "website/src/content/docs/guides/troubleshooting.md",
+      "website/public/_headers",
+      "website/public/_redirects",
+      "website/public/llms.txt",
+      "website/scripts/doc-pipeline.mjs",
+      "website/scripts/gen-og.mjs",
+      "website/scripts/lib/strip-code.mjs",
+      "website/plugins/rehype-table-wrap.mjs",
+      "website/src/styles/brand.css",
+      "website/src/styles/extra.css",
+      "website/astro.config.mjs",
+      "website/package.json",
+      "website/tsconfig.json",
+      "website/src/content.config.ts",
+      "website/src/route-data.ts",
+      "website/src/lib/package-info.ts",
+      "website/src/pages/[...slug].md.ts",
+      "website/src/scripts/docs-enhance.ts",
+    ];
+    for (const file of codeTriggeredSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+      expect(res.docsOnly, file).toBe(false);
+    }
+  });
+
+  it("classifies non-desktop src changes as code-only", () => {
+    const res = classifyFiles(["src/page/actions.ts", "src/util/workspace.ts"]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(false);
+    expect(res.websiteLayout).toBe(false);
+    expect(res.docsOnly).toBe(false);
+    expect(res.siteOnly).toBe(false);
+  });
+
+  it("classifies desktop helper, adapter, CLI, fixture and keystone paths into desktop + code", () => {
+    const desktopSamples = [
+      "helpers/desktop/crates/bin/src/main.rs",
+      "src/engine/adapters/desktop/connect-linux.ts",
+      "src/cli/doctor-desktop-linux.ts",
+      "macos/desktop-helper/main.swift",
+      "test/keystone/linux-app.keystone.test.ts",
+      "test/keystone/native-desktop.keystone.test.ts",
+      "test/fixtures/desktop/linux/fixture_app.py",
+    ];
+    for (const file of desktopSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+      expect(res.desktop, file).toBe(true);
+      expect(res.websiteLayout, file).toBe(false);
+    }
+  });
+
+  it("enables both code and website-layout when a PR touches src/ and docs/", () => {
+    const res = classifyFiles(["src/server.ts", "docs/tool-reference.md"]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(false);
+    expect(res.websiteLayout).toBe(true);
+    expect(res.docsOnly).toBe(false);
+    expect(res.siteOnly).toBe(false);
+  });
+});
+
+describe("changedFilesFromGit and fail-open behavior", () => {
+  it("fails open when origin/main cannot be resolved or fetched", () => {
+    const res = evaluateAffected({
+      runGit: () => ({ ok: false, stdout: "", stderr: "fatal: not a git repo" }),
+    });
+    expect(res.failOpen).toBe(true);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(true);
+    expect(res.websiteLayout).toBe(true);
+  });
+
+  it("recovers when origin/main is missing initially and merge-base requires deepen", () => {
+    let fetchedBase = false;
+    let deepened = false;
+    const calls = [];
+    const out = changedFilesFromGit({
+      runGit: (args) => {
+        calls.push(args.join(" "));
+        if (args[0] === "rev-parse" && args[1] === "--verify") {
+          return fetchedBase ? { ok: true, stdout: "abc123\n" } : { ok: false, stdout: "" };
+        }
+        if (
+          args[0] === "fetch" &&
+          args.includes("+refs/heads/main:refs/remotes/origin/main") &&
+          !fetchedBase
+        ) {
+          fetchedBase = true;
+          return { ok: true, stdout: "" };
+        }
+        if (args[0] === "merge-base") {
+          return deepened ? { ok: true, stdout: "abc123\n" } : { ok: false, stdout: "" };
+        }
+        if (args[0] === "fetch" && args.includes("--deepen=200")) {
+          deepened = true;
+          return { ok: true, stdout: "" };
+        }
+        if (args[0] === "diff") {
+          return { ok: true, stdout: "website/src/content/docs/guides/recipes.md\n" };
+        }
+        return { ok: false, stdout: "" };
+      },
+    });
+    expect(out).toEqual({ ok: true, files: ["website/src/content/docs/guides/recipes.md"] });
+    expect(calls.some((c) => c.includes("--depth=50"))).toBe(true);
+    expect(calls.some((c) => c.includes("+refs/heads/main:refs/remotes/origin/main"))).toBe(true);
+    expect(calls.some((c) => c.includes("--deepen=200"))).toBe(true);
+  });
+
+  it("fails open when merge-base still fails after deepen and unshallow", () => {
+    const out = evaluateAffected({
+      runGit: (args) => {
+        if (args[0] === "rev-parse" && args[1] === "--verify") {
+          return { ok: true, stdout: "abc123\n" };
+        }
+        if (args[0] === "rev-parse" && args[1] === "--is-shallow-repository") {
+          return { ok: true, stdout: "true\n" };
+        }
+        if (args[0] === "fetch") return { ok: true, stdout: "" };
+        return { ok: false, stdout: "", stderr: "no merge base" };
+      },
+    });
+    expect(out.failOpen).toBe(true);
+    expect(out.reason).toContain("merge-base");
+  });
+
+  it("diffs across all commits on a branch against origin/main, not just the latest commit", () => {
+    const { dir, writeAndCommit } = makeTempRepo();
+    // Commit 1 touches src/; Commit 2 touches only CONTRIBUTING.md.
+    // origin/main...HEAD MUST still see src/a.ts so code tests are never skipped.
+    writeAndCommit("src/a.ts", "export const a = 1;\n", "add code");
+    writeAndCommit("CONTRIBUTING.md", "# updated\n", "docs follow-up");
+
+    const res = evaluateAffected({ cwd: dir });
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(true);
+    expect(res.files).toEqual(["CONTRIBUTING.md", "src/a.ts"]);
+    expect(needsAnyBucket(res, ["code"])).toBe(true);
+    expect(needsAnyBucket(res, ["website-layout"])).toBe(false);
+  });
+});
+
+describe("runCli", () => {
+  const makeStubGit = (files) => (args) => {
+    if (args[0] === "rev-parse") return { ok: true, stdout: "abc123\n" };
+    if (args[0] === "merge-base") return { ok: true, stdout: "abc123\n" };
+    if (args[0] === "diff") return { ok: true, stdout: `${files.join("\n")}\n` };
+    return { ok: false, stdout: "" };
+  };
+
+  it("returns exit 1 with a skip line for code on site-only changes and exit 0 for website-layout", () => {
+    const runGit = makeStubGit(["website/src/components/Shot.astro"]);
+    const codeCheck = runCli(["needs", "code"], { runGit });
+    expect(codeCheck.code).toBe(1);
+    expect(codeCheck.stdout).toContain("ci-affected: skip code");
+
+    const layoutCheck = runCli(["needs", "website-layout"], { runGit });
+    expect(layoutCheck.code).toBe(0);
+    expect(layoutCheck.stdout).toContain("ci-affected: run website-layout");
+
+    const eitherCheck = runCli(["needs", "code", "website-layout"], { runGit });
+    expect(eitherCheck.code).toBe(0);
+  });
+
+  it("returns exit 1 when neither code nor website-layout is needed on non-contract markdown only", () => {
+    const runGit = makeStubGit(["CONTRIBUTING.md"]);
+    const eitherCheck = runCli(["needs", "code", "website-layout"], { runGit });
+    expect(eitherCheck.code).toBe(1);
+    expect(eitherCheck.stdout).toContain("ci-affected: skip code|website-layout");
+  });
+
+  it("returns exit 0 on fail-open and exit 2 on invalid arguments", () => {
+    const failOpen = runCli(["needs", "code"], {
+      runGit: () => ({ ok: false, stdout: "", stderr: "offline" }),
+    });
+    expect(failOpen.code).toBe(0);
+    expect(failOpen.stdout).toContain("fail-open");
+
+    expect(runCli(["needs", "bogus"]).code).toBe(2);
+    expect(runCli(["needs"]).code).toBe(2);
+    expect(runCli([]).code).toBe(2);
+  });
+});
