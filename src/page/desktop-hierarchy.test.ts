@@ -1,6 +1,6 @@
 // Desktop hierarchy mapping, golden tree test (hand-written, NOT recorded),
 // budget/truncation warnings, secure field masking, element re-resolution,
-// capture cropping, target identity, and refusing action substrate.
+// capture cropping, target identity, and desktop action substrate smoke test.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,7 +15,7 @@ import {
   node,
 } from "../engine/adapters/desktop/__fixtures__/fake-helper.js";
 import { walk } from "./a11y-types.js";
-import { DesktopRefusingActionSubstrate } from "./action-substrate-desktop.js";
+import { DesktopActionSubstrate } from "./action-substrate-desktop.js";
 import { DesktopCaptureSubstrate } from "./capture-substrate-desktop.js";
 import {
   composeDesktopTree,
@@ -86,6 +86,9 @@ function makeHandle(
         tree: root,
       },
     ],
+    frontmost: { pid: 5100, identity: "com.example.fixture", focusedWindowId: "4201" },
+    hit: { pid: 5100, windowId: "4201" },
+    idleMs: 60_000,
   });
   const { transport } = fakeHelper(desktop);
   const client = new DesktopHelperClient(transport);
@@ -272,15 +275,17 @@ describe("desktop page substrates (snapshot, element, capture, target, actions)"
     expect(jpeg).toMatchObject({ kind: "refusal" });
   });
 
-  it("DesktopRefusingActionSubstrate refuses every action cleanly with desktop-input-not-built", async () => {
-    const actions = new DesktopRefusingActionSubstrate("macos-app");
-    const click = await actions.click({ target: { ref: "e1" } });
-    expect(click.ok).toBe(false);
-    expect(click.error).toMatch(/^desktop-input-not-built: /);
+  it("DesktopActionSubstrate clicks an element through AX press and refuses touch gestures", async () => {
+    const handle = makeHandle(GOLDEN.root);
+    const refs = new RefRegistry();
+    const screen = new DesktopScreen(handle);
+    const actions = new DesktopActionSubstrate(handle, screen, refs);
 
-    const fill = await actions.fill({ target: { ref: "e1" }, value: "hi" });
-    expect(fill.ok).toBe(false);
-    expect(fill.error).toMatch(/^desktop-input-not-built: /);
+    const click = await actions.click({
+      target: { selector: '[identifier="fixture-submit-button"]' },
+    });
+    expect(click.ok).toBe(true);
+    expect(click.element?.stillAttached).toBe(true);
 
     const gesture = await actions.gesture({
       kind: "swipe",
@@ -289,6 +294,6 @@ describe("desktop page substrates (snapshot, element, capture, target, actions)"
       durationMs: 100,
     });
     expect(gesture).toMatchObject({ kind: "refusal", engine: "macos-app" });
-    expect((gesture as { error: string }).error).toMatch(/^desktop-input-not-built: /);
+    expect((gesture as { error: string }).error).toMatch(/no touch pipeline/);
   });
 });

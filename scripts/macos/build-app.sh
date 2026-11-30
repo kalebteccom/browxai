@@ -117,7 +117,7 @@ REPO_ROOT="$(abs_dir "$SCRIPT_DIR/../..")" || die "cannot resolve the repository
 MACOS_DIR="$REPO_ROOT/macos"
 for f in launcher/main.swift Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
-  desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/main.swift; do
+  desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/input.swift desktop-helper/main.swift; do
   [ -f "$MACOS_DIR/$f" ] || die "missing $MACOS_DIR/$f"
 done
 
@@ -326,6 +326,7 @@ DESKTOP_HELPER_SOURCES=(
   "$MACOS_DIR/desktop-helper/peer-auth.swift"
   "$MACOS_DIR/desktop-helper/accessibility.swift"
   "$MACOS_DIR/desktop-helper/capture.swift"
+  "$MACOS_DIR/desktop-helper/input.swift"
   "$MACOS_DIR/desktop-helper/main.swift"
 )
 DESKTOP_HELPER_INPUTS=()

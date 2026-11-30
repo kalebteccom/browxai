@@ -1,0 +1,621 @@
+// macOS guarded input dispatch and app/window lifecycle (RFC 0016 sections 5.2, 8.2, 9).
+//
+// In-helper last-moment security invariants:
+//   - G5 foreground fence: frontmost app pid and focused window must match target.
+//   - G7 hit test + window bounds: pointer events refuse if another process owns the point.
+//   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms).
+//   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI.
+//   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
+//   - G13 operator Stop: refuse all mutations once operatorStop is latched.
+//   - D27 polite quit: NSRunningApplication.terminate() only, never forceTerminate().
+
+import AppKit
+import ApplicationServices
+import Carbon
+import CoreGraphics
+import Foundation
+
+private let defaultHumanIdlePauseMs = 1500
+private let maxTextChunkUtf16 = 32
+private let maxIdentifierResolveNodes = 2000
+private let maxLaunchWaitSeconds: TimeInterval = 10.0
+
+private let deniedSystemBundleIds: Set<String> = [
+    "com.apple.securityagent",
+    "com.apple.loginwindow",
+    "com.apple.usernotificationcenter",
+    "com.apple.coreservicesuiagent",
+]
+
+private let stopLock = NSLock()
+private var operatorStoppedState = false
+
+func isOperatorStopped() -> Bool {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    return operatorStoppedState
+}
+
+func triggerOperatorStop() {
+    stopLock.lock()
+    operatorStoppedState = true
+    stopLock.unlock()
+}
+
+private func configuredHumanPauseMs() -> Int {
+    guard let raw = ProcessInfo.processInfo.environment["BROWX_DESKTOP_HUMAN_IDLE_MS"]?.trimmingCharacters(in: .whitespaces),
+        !raw.isEmpty
+    else {
+        return defaultHumanIdlePauseMs
+    }
+    guard let parsed = Int(raw), parsed >= 0 else {
+        return defaultHumanIdlePauseMs
+    }
+    return parsed
+}
+
+private func requireNotStopped() throws {
+    if isOperatorStopped() {
+        throw HelperError(
+            code: "desktop-stopped-by-operator",
+            message: "the operator stopped the desktop helper; restart the helper before sending input."
+        )
+    }
+}
+
+private func requireHumanIdle() throws {
+    let pauseMs = configuredHumanPauseMs()
+    if pauseMs == 0 { return }
+    let idleMs = readHumanIdleMs()
+    if idleMs < pauseMs {
+        throw HelperError(
+            code: "desktop-human-active",
+            message: "human input detected \(idleMs) ms ago (pause is \(pauseMs) ms); input was not sent."
+        )
+    }
+}
+
+private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) throws {
+    if deniedSystemBundleIds.contains(bundleId.lowercased()) {
+        throw HelperError(
+            code: "desktop-app-high-reach",
+            message: "refusing to \(verb) protected system surface '\(bundleId)'."
+        )
+    }
+}
+
+private func requireForeground(target: WireInputTarget) throws {
+    guard let front = NSWorkspace.shared.frontmostApplication else {
+        throw HelperError(
+            code: "desktop-target-not-frontmost",
+            message: "no frontmost application; call desktop_window_focus first."
+        )
+    }
+    if let bundleId = front.bundleIdentifier?.lowercased(), deniedSystemBundleIds.contains(bundleId) {
+        throw HelperError(
+            code: "desktop-target-not-frontmost",
+            message: "a protected system surface is frontmost; input was not sent."
+        )
+    }
+    guard front.processIdentifier == target.pid else {
+        throw HelperError(
+            code: "desktop-target-not-frontmost",
+            message: "another application is frontmost; call desktop_window_focus first."
+        )
+    }
+    let wins = axWindowsFor(pid: target.pid)
+    guard wins.contains(where: { $0.window.windowId == target.windowId }) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "window '\(target.windowId)' was not found for pid \(target.pid)"
+        )
+    }
+    if let focused = wins.first(where: { $0.window.focused })?.window.windowId,
+        focused != target.windowId
+    {
+        throw HelperError(
+            code: "desktop-target-not-frontmost",
+            message: "another window of the target application has focus; call desktop_window_focus first."
+        )
+    }
+}
+
+private func requirePointInTarget(target: WireInputTarget, at point: CGPoint) throws {
+    let wins = axWindowsFor(pid: target.pid)
+    guard let matched = wins.first(where: { $0.window.windowId == target.windowId }) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "window '\(target.windowId)' was not found for pid \(target.pid)"
+        )
+    }
+    let f = matched.window.frame
+    let rect = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+    guard rect.contains(point) else {
+        throw HelperError(
+            code: "desktop-point-not-in-target",
+            message: "point (\(Int(point.x)), \(Int(point.y))) lies outside the target window."
+        )
+    }
+    let hit = try hitTestPoint(x: Double(point.x), y: Double(point.y))
+    guard hit.pid == target.pid else {
+        throw HelperError(
+            code: "desktop-point-not-in-target",
+            message: "point (\(Int(point.x)), \(Int(point.y))) belongs to another process; pointer event was not sent."
+        )
+    }
+}
+
+private func isSecureElement(_ element: AXUIElement) -> Bool {
+    let attrs = axCopyMultiple(element, attributes: [kAXSubroleAttribute as String])
+    return axString(attrs[kAXSubroleAttribute as String]) == "AXSecureTextField"
+}
+
+private func requireNotSecureInput(pid: Int32) throws {
+    if IsSecureEventInputEnabled() {
+        throw HelperError(
+            code: "macos-app-secure-input",
+            message: "macOS Secure Event Input is active (password field or protected prompt); key input was not sent."
+        )
+    }
+    let app = appElement(for: pid)
+    let attrs = axCopyMultiple(app, attributes: [kAXFocusedUIElementAttribute as String])
+    if let focusedRaw = attrs[kAXFocusedUIElementAttribute as String],
+        CFGetTypeID(focusedRaw) == AXUIElementGetTypeID()
+    {
+        let focusedEl = focusedRaw as! AXUIElement
+        if isSecureElement(focusedEl) {
+            throw HelperError(
+                code: "desktop-secure-field",
+                message: "the focused element is a secure password field; key input was not sent."
+            )
+        }
+    }
+}
+
+private func findByIdentifier(_ root: AXUIElement, identifier: String) -> AXUIElement? {
+    var stack: [AXUIElement] = [root]
+    var visited = 0
+    while !stack.isEmpty && visited < maxIdentifierResolveNodes {
+        let current = stack.removeLast()
+        visited += 1
+        AXUIElementSetMessagingTimeout(current, axMessagingTimeoutSeconds)
+        let attrs = axCopyMultiple(
+            current,
+            attributes: [kAXIdentifierAttribute as String, kAXChildrenAttribute as String]
+        )
+        if axString(attrs[kAXIdentifierAttribute as String]) == identifier {
+            return current
+        }
+        if let children = attrs[kAXChildrenAttribute as String] as? [AXUIElement] {
+            for child in children.reversed() {
+                stack.append(child)
+            }
+        }
+    }
+    return nil
+}
+
+private func walkIndexPath(_ root: AXUIElement, indexPath: [Int]) -> AXUIElement? {
+    var current = root
+    for idx in indexPath {
+        guard idx >= 0 else { return nil }
+        AXUIElementSetMessagingTimeout(current, axMessagingTimeoutSeconds)
+        let attrs = axCopyMultiple(current, attributes: [kAXChildrenAttribute as String])
+        guard let children = attrs[kAXChildrenAttribute as String] as? [AXUIElement],
+            idx < children.count
+        else {
+            return nil
+        }
+        current = children[idx]
+    }
+    return current
+}
+
+private func resolveElement(path: WireElementPath) throws -> AXUIElement {
+    let wins = axWindowsFor(pid: path.pid)
+    guard let win = wins.first(where: { $0.window.windowId == path.windowId }) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "window '\(path.windowId)' was not found for pid \(path.pid)"
+        )
+    }
+    if let id = path.identifier, !id.isEmpty,
+        let byId = findByIdentifier(win.element, identifier: id)
+    {
+        return byId
+    }
+    if let byIndex = walkIndexPath(win.element, indexPath: path.indexPath) {
+        return byIndex
+    }
+    throw HelperError(
+        code: "stale-element",
+        message: "element path could not be resolved in window '\(path.windowId)'."
+    )
+}
+
+func performElementAction(path: WireElementPath, action: String) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
+
+    let el = try resolveElement(path: path)
+    AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+
+    if action == "focus" {
+        let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard err == .success else {
+            throw HelperError(
+                code: "desktop-action-failed",
+                message: "element did not accept AXFocused (AXError \(err.rawValue))."
+            )
+        }
+        return
+    }
+
+    let axAction: String
+    switch action {
+    case "press": axAction = kAXPressAction as String
+    case "showMenu": axAction = kAXShowMenuAction as String
+    case "confirm": axAction = kAXConfirmAction as String
+    case "increment": axAction = kAXIncrementAction as String
+    case "decrement": axAction = kAXDecrementAction as String
+    case "scrollToVisible": axAction = "AXScrollToVisible"
+    default:
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "unsupported element action '\(action)'",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+
+    let err = AXUIElementPerformAction(el, axAction as CFString)
+    guard err == .success else {
+        throw HelperError(
+            code: "desktop-action-failed",
+            message: "AXUIElementPerformAction(\(axAction)) failed (AXError \(err.rawValue))."
+        )
+    }
+}
+
+func performSetValue(path: WireElementPath, text: String) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
+
+    let el = try resolveElement(path: path)
+    if isSecureElement(el) {
+        throw HelperError(
+            code: "desktop-secure-field",
+            message: "refusing to set value on an AXSecureTextField."
+        )
+    }
+    AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+    let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
+    guard err == .success else {
+        throw HelperError(
+            code: "desktop-action-failed",
+            message: "AXUIElementSetAttributeValue(AXValue) failed (AXError \(err.rawValue))."
+        )
+    }
+}
+
+private func mouseButtonTypes(_ button: String) -> (CGEventType, CGEventType, CGMouseButton) {
+    switch button {
+    case "right": return (.rightMouseDown, .rightMouseUp, .right)
+    case "middle": return (.otherMouseDown, .otherMouseUp, .center)
+    default: return (.leftMouseDown, .leftMouseUp, .left)
+    }
+}
+
+private func postMouse(
+    source: CGEventSource?,
+    type: CGEventType,
+    at point: CGPoint,
+    button: CGMouseButton,
+    clickState: Int64? = nil
+) throws {
+    guard let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
+        throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent mouse event.")
+    }
+    if let state = clickState {
+        ev.setIntegerValueField(.mouseEventClickState, value: state)
+    }
+    ev.post(tap: .cgSessionEventTap)
+}
+
+func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: target)
+
+    let point = CGPoint(x: event.x, y: event.y)
+    try requirePointInTarget(target: target, at: point)
+
+    let source = CGEventSource(stateID: .privateState)
+    let (downType, upType, cgButton) = mouseButtonTypes(event.button)
+
+    switch event.kind {
+    case "move":
+        try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+    case "down":
+        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
+    case "up":
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+    case "click":
+        try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+    case "doubleClick":
+        try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 2)
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 2)
+    default:
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "unsupported pointer event kind '\(event.kind)'",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+}
+
+func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy: Double) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: target)
+
+    let point = CGPoint(x: x, y: y)
+    try requirePointInTarget(target: target, at: point)
+
+    let source = CGEventSource(stateID: .privateState)
+    try postMouse(source: source, type: .mouseMoved, at: point, button: .left)
+    guard let ev = CGEvent(
+        scrollWheelEvent2Source: source,
+        units: .pixel,
+        wheelCount: 2,
+        wheel1: Int32(-dy.rounded()),
+        wheel2: Int32(-dx.rounded()),
+        wheel3: 0
+    ) else {
+        throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent scroll event.")
+    }
+    ev.post(tap: .cgSessionEventTap)
+}
+
+private let virtualKeyCodes: [String: CGKeyCode] = [
+    "enter": CGKeyCode(kVK_Return),
+    "return": CGKeyCode(kVK_Return),
+    "tab": CGKeyCode(kVK_Tab),
+    "space": CGKeyCode(kVK_Space),
+    " ": CGKeyCode(kVK_Space),
+    "backspace": CGKeyCode(kVK_Delete),
+    "delete": CGKeyCode(kVK_ForwardDelete),
+    "escape": CGKeyCode(kVK_Escape),
+    "esc": CGKeyCode(kVK_Escape),
+    "arrowleft": CGKeyCode(kVK_LeftArrow),
+    "left": CGKeyCode(kVK_LeftArrow),
+    "arrowright": CGKeyCode(kVK_RightArrow),
+    "right": CGKeyCode(kVK_RightArrow),
+    "arrowup": CGKeyCode(kVK_UpArrow),
+    "up": CGKeyCode(kVK_UpArrow),
+    "arrowdown": CGKeyCode(kVK_DownArrow),
+    "down": CGKeyCode(kVK_DownArrow),
+    "home": CGKeyCode(kVK_Home),
+    "end": CGKeyCode(kVK_End),
+    "pageup": CGKeyCode(kVK_PageUp),
+    "pagedown": CGKeyCode(kVK_PageDown),
+    "f1": CGKeyCode(kVK_F1), "f2": CGKeyCode(kVK_F2), "f3": CGKeyCode(kVK_F3), "f4": CGKeyCode(kVK_F4),
+    "f5": CGKeyCode(kVK_F5), "f6": CGKeyCode(kVK_F6), "f7": CGKeyCode(kVK_F7), "f8": CGKeyCode(kVK_F8),
+    "f9": CGKeyCode(kVK_F9), "f10": CGKeyCode(kVK_F10), "f11": CGKeyCode(kVK_F11), "f12": CGKeyCode(kVK_F12),
+    "a": CGKeyCode(kVK_ANSI_A), "b": CGKeyCode(kVK_ANSI_B), "c": CGKeyCode(kVK_ANSI_C), "d": CGKeyCode(kVK_ANSI_D),
+    "e": CGKeyCode(kVK_ANSI_E), "f": CGKeyCode(kVK_ANSI_F), "g": CGKeyCode(kVK_ANSI_G), "h": CGKeyCode(kVK_ANSI_H),
+    "i": CGKeyCode(kVK_ANSI_I), "j": CGKeyCode(kVK_ANSI_J), "k": CGKeyCode(kVK_ANSI_K), "l": CGKeyCode(kVK_ANSI_L),
+    "m": CGKeyCode(kVK_ANSI_M), "n": CGKeyCode(kVK_ANSI_N), "o": CGKeyCode(kVK_ANSI_O), "p": CGKeyCode(kVK_ANSI_P),
+    "q": CGKeyCode(kVK_ANSI_Q), "r": CGKeyCode(kVK_ANSI_R), "s": CGKeyCode(kVK_ANSI_S), "t": CGKeyCode(kVK_ANSI_T),
+    "u": CGKeyCode(kVK_ANSI_U), "v": CGKeyCode(kVK_ANSI_V), "w": CGKeyCode(kVK_ANSI_W), "x": CGKeyCode(kVK_ANSI_X),
+    "y": CGKeyCode(kVK_ANSI_Y), "z": CGKeyCode(kVK_ANSI_Z),
+    "0": CGKeyCode(kVK_ANSI_0), "1": CGKeyCode(kVK_ANSI_1), "2": CGKeyCode(kVK_ANSI_2), "3": CGKeyCode(kVK_ANSI_3),
+    "4": CGKeyCode(kVK_ANSI_4), "5": CGKeyCode(kVK_ANSI_5), "6": CGKeyCode(kVK_ANSI_6), "7": CGKeyCode(kVK_ANSI_7),
+    "8": CGKeyCode(kVK_ANSI_8), "9": CGKeyCode(kVK_ANSI_9),
+    "-": CGKeyCode(kVK_ANSI_Minus), "=": CGKeyCode(kVK_ANSI_Equal),
+    "[": CGKeyCode(kVK_ANSI_LeftBracket), "]": CGKeyCode(kVK_ANSI_RightBracket),
+    "\\": CGKeyCode(kVK_ANSI_Backslash), ";": CGKeyCode(kVK_ANSI_Semicolon),
+    "'": CGKeyCode(kVK_ANSI_Quote), ",": CGKeyCode(kVK_ANSI_Comma),
+    ".": CGKeyCode(kVK_ANSI_Period), "/": CGKeyCode(kVK_ANSI_Slash),
+    "`": CGKeyCode(kVK_ANSI_Grave),
+]
+
+private func modifierFlags(_ modifiers: [String]) -> CGEventFlags {
+    var flags: CGEventFlags = []
+    for m in modifiers {
+        switch m.lowercased() {
+        case "shift": flags.insert(.maskShift)
+        case "control": flags.insert(.maskControl)
+        case "alt": flags.insert(.maskAlternate)
+        case "meta": flags.insert(.maskCommand)
+        default: break
+        }
+    }
+    return flags
+}
+
+func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: target)
+    try requireNotSecureInput(pid: target.pid)
+
+    let source = CGEventSource(stateID: .privateState)
+    let flags = modifierFlags(chord.modifiers)
+    let lower = chord.key.lowercased()
+
+    if let keyCode = virtualKeyCodes[lower] {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+            let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        else {
+            throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent keyboard event.")
+        }
+        if !flags.isEmpty {
+            down.flags = flags
+            up.flags = flags
+        }
+        down.postToPid(target.pid)
+        up.postToPid(target.pid)
+        return
+    }
+
+    let utf16 = Array(chord.key.utf16)
+    guard utf16.count == 1 else {
+        throw HelperError(
+            code: "desktop-key-invalid",
+            message: "unsupported key '\(chord.key)' on macOS."
+        )
+    }
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+    else {
+        throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent unicode key event.")
+    }
+    if !flags.isEmpty {
+        down.flags = flags
+        up.flags = flags
+    }
+    down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+    up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+    down.postToPid(target.pid)
+    up.postToPid(target.pid)
+}
+
+func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireHumanIdle()
+    try requireForeground(target: target)
+    try requireNotSecureInput(pid: target.pid)
+
+    let units = Array(text.utf16)
+    let source = CGEventSource(stateID: .privateState)
+    var sent = 0
+    var offset = 0
+
+    // Send in chunks of at most 32 UTF-16 code units, verifying focus before each chunk (RFC 0016 §5.2).
+    while offset < units.count {
+        try requireNotStopped()
+        try requireHumanIdle()
+        try requireNotSecureInput(pid: target.pid)
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        if frontPid != target.pid {
+            throw HelperError(
+                code: "desktop-focus-moved",
+                message: "focus moved away from target pid \(target.pid) after sending \(sent) characters.",
+                sent: sent
+            )
+        }
+        var end = min(offset + maxTextChunkUtf16, units.count)
+        // Avoid splitting a UTF-16 surrogate pair across the chunk boundary.
+        if end < units.count && end - offset > 1 && (0xD800...0xDBFF).contains(units[end - 1]) {
+            end -= 1
+        }
+        let chunk = Array(units[offset..<end])
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+            let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        else {
+            throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent text event.")
+        }
+        down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        down.postToPid(target.pid)
+        up.postToPid(target.pid)
+        sent += chunk.count
+        offset = end
+    }
+    return WireTextSent(sent: sent)
+}
+
+func performLaunch(identity: String) throws -> WireApp {
+    try requireNotStopped()
+    try requireNotDeniedSystemBundle(identity, verb: "launch")
+    guard let appUrl = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identity) else {
+        throw HelperError(
+            code: "desktop-app-not-running",
+            message: "no installed macOS application was found for bundle identifier '\(identity)'."
+        )
+    }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    let sem = DispatchSemaphore(value: 0)
+    var launchedApp: NSRunningApplication?
+    var launchErr: Error?
+
+    NSWorkspace.shared.openApplication(at: appUrl, configuration: config) { app, err in
+        launchedApp = app
+        launchErr = err
+        sem.signal()
+    }
+    if sem.wait(timeout: .now() + maxLaunchWaitSeconds) == .timedOut {
+        throw HelperError(
+            code: "desktop-helper-timeout",
+            message: "launching '\(identity)' did not finish within \(Int(maxLaunchWaitSeconds)) s."
+        )
+    }
+    if let err = launchErr {
+        throw HelperError(
+            code: "desktop-action-failed",
+            message: "failed to launch '\(identity)': \(err.localizedDescription)"
+        )
+    }
+    guard let app = launchedApp else {
+        throw HelperError(
+            code: "desktop-action-failed",
+            message: "macOS did not return a running application handle for '\(identity)'."
+        )
+    }
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    return WireApp(
+        identity: app.bundleIdentifier ?? identity,
+        pid: app.processIdentifier,
+        name: app.localizedName ?? identity,
+        frontmost: app.processIdentifier == frontPid
+    )
+}
+
+func performQuit(identity: String) throws {
+    try requireNotStopped()
+    try requireNotDeniedSystemBundle(identity, verb: "quit")
+    let instances = NSRunningApplication.runningApplications(withBundleIdentifier: identity)
+    // Polite quit only (RFC 0016 D27): never call forceTerminate().
+    for app in instances {
+        _ = app.terminate()
+    }
+}
+
+func performFocusWindow(windowId: String) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    for app in NSWorkspace.shared.runningApplications {
+        guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { continue }
+        if let bundleId = app.bundleIdentifier?.lowercased(),
+            deniedSystemBundleIds.contains(bundleId)
+        {
+            continue
+        }
+        let wins = axWindowsFor(pid: app.processIdentifier)
+        if let matched = wins.first(where: { $0.window.windowId == windowId }) {
+            _ = app.activate(options: [])
+            AXUIElementSetMessagingTimeout(matched.element, axMessagingTimeoutSeconds)
+            _ = AXUIElementSetAttributeValue(matched.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            _ = AXUIElementPerformAction(matched.element, kAXRaiseAction as CFString)
+            return
+        }
+    }
+    throw HelperError(
+        code: "desktop-window-not-found",
+        message: "window '\(windowId)' was not found on any running application."
+    )
+}
