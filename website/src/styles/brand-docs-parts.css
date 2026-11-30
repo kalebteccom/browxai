@@ -197,10 +197,8 @@ site-search button[data-open-modal] {
 .browx-shot .bs-cap {
   display: none;
 }
-.browx-shot .bs img {
-  display: block;
-  width: 100%;
-  height: auto;
+.browx-shot .bs {
+  box-sizing: border-box;
   border: 1px solid var(--browx-border);
   border-radius: 0.85rem;
 }
