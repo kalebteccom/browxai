@@ -31,11 +31,11 @@ export class SafariCaptureSubstrate implements CaptureSubstrate {
     // deferred `asTarget` resolver — a malformed target must surface as this
     // engine refusal, exactly as the pre-seam Safari branch (which never reached
     // `asTarget`) returned it.
-    if (req.resolveTarget || req.path !== undefined) {
+    if (req.resolveTarget || req.clip || req.path !== undefined) {
       return {
         kind: "refusal",
         error:
-          "the Safari engine supports only the default inline PNG screenshot — element-scoped (`ref`/`selector`/`named`) and `path` captures need a chromium/firefox/webkit session.",
+          "the Safari engine supports only the default inline PNG screenshot - element-scoped (`ref`/`selector`/`named`), region (`clip`), and `path` captures need a chromium/firefox/webkit session.",
       };
     }
     const data = await this.handle.webDriver.screenshot(this.handle.sessionId);

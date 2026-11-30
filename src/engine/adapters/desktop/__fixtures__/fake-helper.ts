@@ -192,6 +192,8 @@ export class FakeDesktopHelper {
     switch (req.method) {
       case "hello":
         return d.hello;
+      case "requestPermissions":
+        return d.hello.permissions;
       case "apps":
         return d.apps;
       case "launch": {

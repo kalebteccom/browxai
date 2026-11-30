@@ -1,0 +1,443 @@
+// browxai-desktop-helper: macOS read-only desktop accessibility and capture helper (RFC 0016).
+//
+// Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
+//   swiftc -O -target arm64-apple-macos14.0 \
+//     protocol.swift peer-auth.swift accessibility.swift capture.swift main.swift \
+//     -o browxai-desktop-helper
+//
+// Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
+// Default socket: ~/Library/Application Support/Browxai/run/desktop-helper.sock
+// Exits cleanly after 5 minutes of idle time.
+
+import ApplicationServices
+import CoreGraphics
+import Darwin
+import Foundation
+
+let helperVersion = "0.1.0"
+let defaultIdleTimeoutSeconds: TimeInterval = 300
+let maxSocketPathBytes = 103
+
+private var activeSocketPath: String? = nil
+private var listenFd: Int32 = -1
+private var shouldStop = false
+private var lastActivityAt = CFAbsoluteTimeGetCurrent()
+private let activityLock = NSLock()
+
+private func touchActivity() {
+    activityLock.lock()
+    lastActivityAt = CFAbsoluteTimeGetCurrent()
+    activityLock.unlock()
+}
+
+private func idleDuration() -> TimeInterval {
+    activityLock.lock()
+    let elapsed = CFAbsoluteTimeGetCurrent() - lastActivityAt
+    activityLock.unlock()
+    return elapsed
+}
+
+private func stderrLog(_ message: String) {
+    FileHandle.standardError.write(Data(("browxai-desktop-helper: " + message + "\n").utf8))
+}
+
+private func defaultSocketPath() -> String {
+    return NSHomeDirectory() + "/Library/Application Support/Browxai/run/desktop-helper.sock"
+}
+
+private func expandTilde(_ path: String) -> String {
+    if path == "~" { return NSHomeDirectory() }
+    if path.hasPrefix("~/") { return NSHomeDirectory() + String(path.dropFirst(1)) }
+    return path
+}
+
+private func prepareSocketPath(_ path: String) -> Bool {
+    guard path.hasPrefix("/") else {
+        stderrLog("socket path must be absolute: \(path)")
+        return false
+    }
+    guard path.utf8.count <= maxSocketPathBytes else {
+        stderrLog("socket path exceeds macOS limit of \(maxSocketPathBytes) bytes: \(path)")
+        return false
+    }
+    let directory = (path as NSString).deletingLastPathComponent
+    var dirStat = stat()
+    if lstat(directory, &dirStat) == 0 {
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            stderrLog("socket parent is not a directory: \(directory)")
+            return false
+        }
+        guard dirStat.st_uid == getuid() else {
+            stderrLog("socket parent is not owned by current user: \(directory)")
+            return false
+        }
+        if (dirStat.st_mode & 0o077) != 0 {
+            if chmod(directory, 0o700) != 0 {
+                stderrLog("could not tighten permissions on \(directory)")
+                return false
+            }
+        }
+    } else {
+        do {
+            try FileManager.default.createDirectory(
+                atPath: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            stderrLog("could not create \(directory): \(error.localizedDescription)")
+            return false
+        }
+    }
+    var sockStat = stat()
+    if lstat(path, &sockStat) == 0 {
+        guard (sockStat.st_mode & S_IFMT) == S_IFSOCK else {
+            stderrLog("refusing to remove non-socket path: \(path)")
+            return false
+        }
+        guard sockStat.st_uid == getuid() else {
+            stderrLog("refusing to remove socket owned by another user: \(path)")
+            return false
+        }
+        unlink(path)
+    }
+    return true
+}
+
+private func openListeningSocket(at path: String) -> Int32 {
+    let prevMask = umask(0o077)
+    defer { _ = umask(prevMask) }
+
+    guard prepareSocketPath(path) else { return -1 }
+
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else {
+        stderrLog("socket() failed: \(String(cString: strerror(errno)))")
+        return -1
+    }
+
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8CString)
+    withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+        ptr.withMemoryRebound(to: CChar.self, capacity: bytes.count) { dst in
+            for i in 0..<bytes.count {
+                dst[i] = bytes[i]
+            }
+        }
+    }
+
+    let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let bound = withUnsafePointer(to: &addr) { ptr -> Int32 in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+            bind(fd, sockPtr, addrLen)
+        }
+    }
+    guard bound == 0 else {
+        stderrLog("bind(\(path)) failed: \(String(cString: strerror(errno)))")
+        close(fd)
+        return -1
+    }
+    _ = chmod(path, 0o600)
+
+    guard listen(fd, 8) == 0 else {
+        stderrLog("listen() failed: \(String(cString: strerror(errno)))")
+        close(fd)
+        unlink(path)
+        return -1
+    }
+    activeSocketPath = path
+    return fd
+}
+
+private func writeAll(fd: Int32, data: Data) -> Bool {
+    return data.withUnsafeBytes { rawBuf in
+        guard let base = rawBuf.baseAddress else { return true }
+        var written = 0
+        while written < data.count {
+            let n = write(fd, base.advanced(by: written), data.count - written)
+            if n <= 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            written += n
+        }
+        return true
+    }
+}
+
+private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> Data {
+    if inputAndLifecycleMethods.contains(method) {
+        return encodeErr(
+            id: id,
+            code: "desktop-input-not-built",
+            message: "method '\(method)' is not built in this read-only macOS desktop helper"
+        )
+    }
+    do {
+        switch method {
+        case "hello":
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            let osVer = "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+            let payload = WireHello(
+                protocol: desktopProtocolVersion,
+                helperVersion: helperVersion,
+                platform: "macos",
+                osVersion: osVer,
+                permissions: WirePermissions(
+                    accessibility: AXIsProcessTrusted(),
+                    screenRecording: CGPreflightScreenCaptureAccess()
+                ),
+                stopped: false
+            )
+            return encodeOk(id: id, result: payload)
+
+        case "requestPermissions":
+            let promptOpts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            let axTrusted = AXIsProcessTrustedWithOptions(promptOpts)
+            let screenGranted = CGRequestScreenCaptureAccess()
+            let payload = WirePermissions(
+                accessibility: axTrusted || AXIsProcessTrusted(),
+                screenRecording: screenGranted || CGPreflightScreenCaptureAccess()
+            )
+            return encodeOk(id: id, result: payload)
+
+        case "apps":
+            return encodeOk(id: id, result: listRunningApps())
+
+        case "windows":
+            let pid = Int32(try requireInt(params, "pid"))
+            return encodeOk(id: id, result: try listWindows(pid: pid))
+
+        case "tree":
+            let pid = Int32(try requireInt(params, "pid"))
+            let windowId = try requireString(params, "windowId")
+            let budget = try parseBudget(params)
+            return encodeOk(id: id, result: try readTree(pid: pid, windowId: windowId, budget: budget))
+
+        case "find":
+            guard let rawQuery = params["query"] as? [String: Any] else {
+                throw HelperError(
+                    code: "desktop-helper-protocol-error",
+                    message: "missing 'query' parameter",
+                    rpcCode: rpcErrorInvalidParams
+                )
+            }
+            let pid = Int32(try requireInt(rawQuery, "pid"))
+            let query = TreeQuery(
+                pid: pid,
+                windowId: optionalString(rawQuery, "windowId"),
+                identifier: optionalString(rawQuery, "identifier"),
+                role: optionalString(rawQuery, "role"),
+                label: optionalString(rawQuery, "label")
+            )
+            return encodeOk(id: id, result: try findElements(query: query))
+
+        case "frontmost":
+            return encodeOk(id: id, result: readFrontmost())
+
+        case "hitTest":
+            guard let pt = params["point"] as? [String: Any] else {
+                throw HelperError(
+                    code: "desktop-helper-protocol-error",
+                    message: "missing 'point' parameter",
+                    rpcCode: rpcErrorInvalidParams
+                )
+            }
+            let x = try requireDouble(pt, "x")
+            let y = try requireDouble(pt, "y")
+            return encodeOk(id: id, result: try hitTestPoint(x: x, y: y))
+
+        case "humanIdleMs":
+            return encodeOk(id: id, result: WireIdle(ms: readHumanIdleMs()))
+
+        case "captureWindow":
+            let windowId = try requireString(params, "windowId")
+            return encodeOk(id: id, result: try captureWindowPng(windowId: windowId))
+
+        case "close":
+            return encodeOkNull(id: id)
+
+        default:
+            return encodeErr(
+                id: id,
+                code: "desktop-helper-protocol-error",
+                message: "unknown method '\(method)'",
+                rpcCode: rpcErrorMethodNotFound
+            )
+        }
+    } catch let err as HelperError {
+        return encodeErr(id: id, code: err.code, message: err.message, rpcCode: err.rpcCode)
+    } catch {
+        return encodeErr(
+            id: id,
+            code: "desktop-helper-protocol-error",
+            message: error.localizedDescription
+        )
+    }
+}
+
+private func handleLine(_ lineData: Data) -> (response: Data, shouldClose: Bool) {
+    guard let obj = try? JSONSerialization.jsonObject(with: lineData, options: []),
+        let dict = obj as? [String: Any],
+        (dict["jsonrpc"] as? String) == "2.0",
+        let idNum = dict["id"] as? NSNumber,
+        CFGetTypeID(idNum) != CFBooleanGetTypeID(),
+        let method = dict["method"] as? String
+    else {
+        return (
+            encodeErr(
+                id: 0,
+                code: "desktop-helper-protocol-error",
+                message: "malformed JSON-RPC 2.0 request",
+                rpcCode: rpcErrorInvalidRequest
+            ),
+            false
+        )
+    }
+    let id = idNum.intValue
+    let params = (dict["params"] as? [String: Any]) ?? [:]
+    let resp = dispatchRequest(id: id, method: method, params: params)
+    return (resp, method == "close")
+}
+
+private func serveClient(fd: Int32) {
+    defer { close(fd) }
+    var buffer = Data()
+    var readBuf = [UInt8](repeating: 0, count: 8192)
+    while !shouldStop {
+        let n = read(fd, &readBuf, readBuf.count)
+        if n < 0 {
+            if errno == EINTR { continue }
+            return
+        }
+        if n == 0 { return }
+        touchActivity()
+        buffer.append(contentsOf: readBuf[0..<n])
+        if buffer.count > maxWireLineBytes {
+            _ = writeAll(
+                fd: fd,
+                data: encodeErr(
+                    id: 0,
+                    code: "desktop-helper-protocol-error",
+                    message: "request frame exceeded \(maxWireLineBytes) bytes"
+                )
+            )
+            return
+        }
+        while let newlineIndex = buffer.firstIndex(of: 0x0a) {
+            let lineData = buffer.subdata(in: 0..<newlineIndex)
+            buffer.removeSubrange(0...newlineIndex)
+            if lineData.isEmpty { continue }
+            let (response, closeAfter) = handleLine(lineData)
+            if !writeAll(fd: fd, data: response) { return }
+            if closeAfter { return }
+        }
+    }
+}
+
+private func cleanupSocket() {
+    if listenFd >= 0 {
+        close(listenFd)
+        listenFd = -1
+    }
+    if let path = activeSocketPath {
+        unlink(path)
+        activeSocketPath = nil
+    }
+}
+
+// MARK: - CLI entry point
+
+var socketPathArg: String? = nil
+var idleTimeout = defaultIdleTimeoutSeconds
+var cliArgs = Array(CommandLine.arguments.dropFirst())
+var i = 0
+while i < cliArgs.count {
+    let arg = cliArgs[i]
+    switch arg {
+    case "serve":
+        i += 1
+    case "--version", "-v", "version":
+        print("browxai-desktop-helper \(helperVersion)")
+        exit(0)
+    case "--socket":
+        guard i + 1 < cliArgs.count else {
+            stderrLog("--socket requires a path")
+            exit(2)
+        }
+        socketPathArg = cliArgs[i + 1]
+        i += 2
+    case "--idle-timeout":
+        guard i + 1 < cliArgs.count, let secs = Double(cliArgs[i + 1]), secs > 0 else {
+            stderrLog("--idle-timeout requires a positive number of seconds")
+            exit(2)
+        }
+        idleTimeout = secs
+        i += 2
+    default:
+        stderrLog("unknown argument: \(arg)")
+        exit(2)
+    }
+}
+
+let env = ProcessInfo.processInfo.environment
+let chosenSocket = expandTilde(
+    socketPathArg
+        ?? env["BROWX_DESKTOP_HELPER_SOCKET"].flatMap { $0.isEmpty ? nil : $0 }
+        ?? defaultSocketPath()
+)
+let allowUnsigned = env[allowUnsignedPeerEnv] == "1"
+let selfTeam = ownTeamIdentifier()
+
+signal(SIGPIPE, SIG_IGN)
+let sigQueue = DispatchQueue(label: "com.kalebtec.browxai.desktop-helper.signals")
+let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
+let intSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+for src in [termSrc, intSrc] {
+    src.setEventHandler {
+        shouldStop = true
+        cleanupSocket()
+        exit(0)
+    }
+    src.resume()
+}
+
+listenFd = openListeningSocket(at: chosenSocket)
+guard listenFd >= 0 else {
+    exit(1)
+}
+defer { cleanupSocket() }
+
+touchActivity()
+
+// Poll accept() with a 1-second timeout so the 5-minute idle timer exits cleanly.
+while !shouldStop {
+    var pfd = pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)
+    let ready = poll(&pfd, 1, 1000)
+    if ready < 0 {
+        if errno == EINTR { continue }
+        break
+    }
+    if ready == 0 {
+        if idleDuration() >= idleTimeout {
+            stderrLog("idle timeout reached (\(Int(idleTimeout))s), exiting")
+            break
+        }
+        continue
+    }
+    let clientFd = accept(listenFd, nil, nil)
+    if clientFd < 0 {
+        if errno == EINTR { continue }
+        continue
+    }
+    touchActivity()
+    if !authorizePeer(fd: clientFd, teamID: selfTeam, allowUnsignedPeer: allowUnsigned) {
+        close(clientFd)
+        continue
+    }
+    serveClient(fd: clientFd)
+    touchActivity()
+}

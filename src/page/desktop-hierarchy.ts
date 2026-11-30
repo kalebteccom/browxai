@@ -1,0 +1,218 @@
+// Desktop accessibility tree composition (RFC 0016 sections 3.1 to 3.3).
+//
+// Maps `DesktopNode` trees reported by a platform helper into the shared
+// `A11yNode` shape through `desktopRoleFor` / `shownValue` and the same
+// tier-1 identifier ref rule `native-hierarchy.ts` uses:
+//   - With a developer-set `identifier`, `elementKey` omits the structural path
+//     so refs survive layout moves, and `testIdAttr` is `"identifier"`.
+//   - Without one, the structural path applies (snapshot-local).
+//   - Secure fields never leak raw values: `shownValue` returns `"<secure>"`.
+
+import {
+  desktopRoleFor,
+  shownValue,
+  type DesktopNode,
+  type DesktopPlatform,
+  type DesktopTree,
+} from "../engine/index.js";
+import type { A11yNode } from "./a11y-types.js";
+import { walk } from "./a11y-types.js";
+import { nativeElementKey, type NativeRefRecipe } from "./native-hierarchy.js";
+import type { RefRegistry } from "./refs.js";
+
+/** Attribute name recorded on `A11yNode.testIdAttr` so `find` emits `[identifier="..."]`. */
+export const DESKTOP_IDENTIFIER_ATTR = "identifier";
+
+export interface DesktopComposeOptions {
+  frameId?: string;
+  /** Drop unnamed, unidentified generic containers with no interesting children. */
+  prune?: boolean;
+}
+
+export interface DesktopComposedTree {
+  root: A11yNode;
+  recipes: Map<string, NativeRefRecipe>;
+  rawNodes: Map<string, DesktopNode>;
+}
+
+const ACTIONABLE_ROLES = new Set([
+  "button",
+  "textbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "menuitem",
+  "slider",
+  "tab",
+  "link",
+]);
+
+function identifierOf(node: DesktopNode): string | undefined {
+  const trimmed = node.identifier?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function labelOf(node: DesktopNode): string | undefined {
+  const trimmed = node.label?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function isInteresting(platform: DesktopPlatform, node: DesktopNode, parentRole?: string): boolean {
+  if (identifierOf(node) || labelOf(node)) return true;
+  const mapped = desktopRoleFor(platform, node, parentRole);
+  if (mapped.secure) return true;
+  if (ACTIONABLE_ROLES.has(mapped.role)) return true;
+  return Boolean(node.focused || node.selected);
+}
+
+function subtreeInteresting(
+  platform: DesktopPlatform,
+  node: DesktopNode,
+  parentRole?: string,
+): boolean {
+  if (isInteresting(platform, node, parentRole)) return true;
+  return node.children.some((child) => subtreeInteresting(platform, child, node.role));
+}
+
+function segmentFor(
+  platform: DesktopPlatform,
+  node: DesktopNode,
+  siblings: DesktopNode[],
+  parentRole?: string,
+): string {
+  const role = desktopRoleFor(platform, node, parentRole).role;
+  const sameRole = siblings.filter((s) => desktopRoleFor(platform, s, parentRole).role === role);
+  if (sameRole.length <= 1) return role;
+  return `${role}[${sameRole.indexOf(node) + 1}]`;
+}
+
+function decorateDesktopNode(
+  out: A11yNode,
+  platform: DesktopPlatform,
+  node: DesktopNode,
+  recipe: NativeRefRecipe,
+  secure: boolean,
+): A11yNode {
+  if (recipe.name) out.name = recipe.name;
+  if (recipe.testId) {
+    out.testId = recipe.testId;
+    out.testIdAttr = recipe.testIdAttr;
+  }
+  const value = shownValue(platform, node);
+  if (secure) {
+    out.value = "<secure>";
+  } else if (value !== undefined && value !== "") {
+    out.value = value;
+    if (value !== recipe.name) out.text = value;
+  }
+  if (!node.enabled) out.disabled = true;
+  if (node.focused) out.focused = true;
+  if (node.selected) out.selected = true;
+  out.source = "a11y";
+  out.tag = node.role;
+  return out;
+}
+
+/** Compose a helper `DesktopNode` tree into an `A11yNode` tree and per-ref recipes. */
+export function composeDesktopTree(
+  platform: DesktopPlatform,
+  top: DesktopNode,
+  refs: RefRegistry,
+  opts: DesktopComposeOptions = {},
+): DesktopComposedTree {
+  const recipes = new Map<string, NativeRefRecipe>();
+  const rawNodes = new Map<string, DesktopNode>();
+
+  const build = (
+    node: DesktopNode,
+    siblings: DesktopNode[],
+    parentPath: string,
+    parentRole?: string,
+  ): A11yNode => {
+    const mapped = desktopRoleFor(platform, node, parentRole);
+    const segment = segmentFor(platform, node, siblings, parentRole);
+    const path = parentPath ? `${parentPath}/${segment}` : segment;
+    const name = labelOf(node);
+    const testId = identifierOf(node);
+    const testIdAttr = testId ? DESKTOP_IDENTIFIER_ATTR : undefined;
+    const frameId = opts.frameId ?? node.windowId;
+    const recipe: NativeRefRecipe = {
+      role: mapped.role,
+      name,
+      testId,
+      testIdAttr,
+      path,
+      frameId,
+      bounds: node.rect,
+    };
+    const ref = refs.forKey(nativeElementKey(recipe), {
+      role: mapped.role,
+      name,
+      testId,
+      testIdAttr,
+      source: "a11y",
+      nativePath: path,
+      frameId,
+    });
+    recipes.set(ref, recipe);
+    rawNodes.set(ref, node);
+    const children = node.children
+      .filter((c) => !opts.prune || subtreeInteresting(platform, c, node.role))
+      .map((c) => build(c, node.children, path, node.role));
+    return decorateDesktopNode(
+      { ref, role: mapped.role, children },
+      platform,
+      node,
+      recipe,
+      mapped.secure,
+    );
+  };
+
+  return { root: build(top, [top], ""), recipes, rawNodes };
+}
+
+/** Count nodes that carry a label, identifier, or secure marker. */
+export function countDesktopAddressable(root: A11yNode): number {
+  let count = 0;
+  for (const { node } of walk(root)) {
+    if (node.name ?? node.testId) count += 1;
+  }
+  return count;
+}
+
+/** Warnings for a desktop snapshot: budget truncation, empty tree, or thin identifier coverage. */
+export function desktopTreeWarnings(
+  tree: Pick<DesktopTree, "truncated">,
+  root: A11yNode,
+  addressable: number,
+): string[] {
+  const warnings: string[] = [];
+  if (tree.truncated) {
+    warnings.push(
+      `snapshot tree was truncated by the ${tree.truncated.reason} budget ` +
+        `(${tree.truncated.nodes} nodes in ${tree.truncated.ms} ms). ` +
+        "Raise BROWX_DESKTOP_MAX_NODES or BROWX_DESKTOP_MAX_SNAPSHOT_MS if more of the window is needed.",
+    );
+  }
+  if (addressable === 0) {
+    warnings.push(
+      "the desktop accessibility tree carried no addressable element. The window may be empty, " +
+        "minimized, or rendered by a custom toolkit without accessibility labels.",
+    );
+    return warnings;
+  }
+  let actionable = 0;
+  let identified = 0;
+  for (const { node } of walk(root)) {
+    if (!ACTIONABLE_ROLES.has(node.role)) continue;
+    actionable += 1;
+    if (node.testId) identified += 1;
+  }
+  if (actionable >= 4 && identified * 2 < actionable) {
+    warnings.push(
+      `${actionable - identified} of ${actionable} actionable controls carry no accessibility ` +
+        "identifier, so their refs are anchored on the structural path and will not survive a layout move.",
+    );
+  }
+  return warnings;
+}

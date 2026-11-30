@@ -55,6 +55,10 @@ export const DESKTOP_EXTRA_CODES = {
   idInvalid: "desktop-app-id-invalid",
   /** No window of the target app matches the selector. */
   windowNotFound: "desktop-window-not-found",
+  /** An input or lifecycle method was called on a read-only desktop build. */
+  inputNotBuilt: "desktop-input-not-built",
+  /** The helper socket path failed POSIX owner/mode/symlink safety checks. */
+  socketUnsafe: "desktop-helper-socket-unsafe",
 } as const;
 
 export class DesktopError extends Error {

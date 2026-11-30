@@ -31,6 +31,8 @@ export interface ScreenshotRequest {
   fullPage: boolean;
   describe: boolean;
   resolveTarget?: () => { ref: string } | { selector: string; contextRef?: string };
+  /** Optional viewport or window-relative rectangle crop (`screenshot_region`). */
+  clip?: { x: number; y: number; width: number; height: number };
   path?: string;
 }
 

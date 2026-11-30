@@ -313,7 +313,10 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
   // 8d. The desktop-app engines (RFC 0016 section 11). Rows only when
   // native-desktop is on or a desktop kind is selected. They never fail doctor.
   checks.push(
-    ...desktopChecks({ capabilityOn: enabledCapabilities.has("native-desktop"), selectedEngine }),
+    ...(await desktopChecks({
+      capabilityOn: enabledCapabilities.has("native-desktop"),
+      selectedEngine,
+    })),
   );
 
   // 9. Plugins — declaration / install drift / lock health / manifest

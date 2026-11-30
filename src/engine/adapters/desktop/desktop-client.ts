@@ -19,6 +19,7 @@ import type {
   DesktopInputTarget,
   DesktopKeyChord,
   DesktopMatch,
+  DesktopPermissions,
   DesktopPointerEvent,
   DesktopQuery,
   DesktopTree,
@@ -160,6 +161,10 @@ export class DesktopHelperClient implements DesktopDriver {
       );
     }
     return hello;
+  }
+
+  requestPermissions(): Promise<DesktopPermissions> {
+    return this.call("requestPermissions", {});
   }
 
   apps(): Promise<DesktopApp[]> {

@@ -1,0 +1,132 @@
+// Session-scoped desktop accessibility tree and window capture reader (RFC 0016).
+//
+// Mirrors `NativeScreen`: reads use a short TTL so back-to-back reads inside one
+// tool call share one helper round-trip, while element resolution always passes
+// `DESKTOP_ACTION_MAX_AGE_MS` (0) so every ref re-resolves against a fresh tree.
+
+import {
+  DesktopError,
+  DESKTOP_EXTRA_CODES,
+  effectiveTreeBudget,
+  treeCeilingFrom,
+  type DesktopCapture,
+  type DesktopNode,
+  type DesktopPlatform,
+  type DesktopSessionHandle,
+  type DesktopTree,
+  type DesktopTreeBudget,
+  type DesktopWindow,
+} from "../engine/index.js";
+import type { A11yNode } from "./a11y-types.js";
+import { composeDesktopTree } from "./desktop-hierarchy.js";
+import type { NativeRefRecipe } from "./native-hierarchy.js";
+import type { RefRegistry } from "./refs.js";
+
+/** Re-resolution reads always skip the cache. */
+export const DESKTOP_ACTION_MAX_AGE_MS = 0;
+
+/** Short read-side cache to avoid duplicate helper walks within one tool call. */
+export const DESKTOP_READ_MAX_AGE_MS = 250;
+
+export interface DesktopScreenView {
+  root: A11yNode;
+  recipes: Map<string, NativeRefRecipe>;
+  rawNodes: Map<string, DesktopNode>;
+  tree: DesktopTree;
+  window: DesktopWindow;
+  at: number;
+}
+
+/** Pick the active window of the target app: focused first, then on-screen, then first. */
+export function pickTargetWindow(
+  windows: readonly DesktopWindow[],
+  identity: string,
+): DesktopWindow {
+  const chosen =
+    windows.find((w) => w.focused && !w.minimized) ??
+    windows.find((w) => w.onScreen && !w.minimized) ??
+    windows[0];
+  if (!chosen) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.windowNotFound,
+      `no open window was found for "${identity}". Open a window in the target app and retry.`,
+    );
+  }
+  return chosen;
+}
+
+export class DesktopScreen {
+  private last: DesktopScreenView | undefined;
+  private lastPruned: boolean | undefined;
+  private inFlight: Promise<DesktopScreenView> | undefined;
+
+  constructor(
+    private readonly handle: DesktopSessionHandle,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  get platform(): DesktopPlatform {
+    return this.handle.platform;
+  }
+
+  /** Effective tree budget using internal defaults (scope: "window", includeHidden: false). */
+  budget(): DesktopTreeBudget {
+    return effectiveTreeBudget(treeCeilingFrom(this.env));
+  }
+
+  /** Resolve the target app's active window. */
+  async targetWindow(): Promise<DesktopWindow> {
+    const windows = await this.handle.driver.windows(this.handle.target.pid);
+    return pickTargetWindow(windows, this.handle.target.identity);
+  }
+
+  /** Read and compose the target window's accessibility tree. */
+  async read(
+    refs: RefRegistry,
+    opts: { maxAgeMs?: number; prune?: boolean } = {},
+  ): Promise<DesktopScreenView> {
+    const maxAge = opts.maxAgeMs ?? DESKTOP_READ_MAX_AGE_MS;
+    const prune = opts.prune ?? false;
+    const cached = this.last;
+    if (cached && maxAge > 0 && this.lastPruned === prune && this.now() - cached.at <= maxAge) {
+      return cached;
+    }
+    if (this.inFlight && this.lastPruned === prune) return this.inFlight;
+    this.lastPruned = prune;
+    this.inFlight = this.fetchAndCompose(refs, prune).finally(() => {
+      this.inFlight = undefined;
+    });
+    return this.inFlight;
+  }
+
+  private async fetchAndCompose(refs: RefRegistry, prune: boolean): Promise<DesktopScreenView> {
+    const window = await this.targetWindow();
+    const tree = await this.handle.driver.tree(
+      this.handle.target.pid,
+      window.windowId,
+      this.budget(),
+    );
+    const composed = composeDesktopTree(this.handle.platform, tree.root, refs, {
+      frameId: window.windowId,
+      prune,
+    });
+    const view: DesktopScreenView = {
+      root: composed.root,
+      recipes: composed.recipes,
+      rawNodes: composed.rawNodes,
+      tree,
+      window,
+      at: this.now(),
+    };
+    this.last = view;
+    return view;
+  }
+
+  /** Capture the target window as PNG along with its window metadata. */
+  async captureWindow(): Promise<{ capture: DesktopCapture; window: DesktopWindow }> {
+    const window = await this.targetWindow();
+    const capture = await this.handle.driver.captureWindow(window.windowId);
+    return { capture, window };
+  }
+}
