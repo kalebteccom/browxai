@@ -117,8 +117,20 @@ const CONSUMERS: Record<
     ],
   },
   page: {
-    why: "the frame tree is a Playwright `Page` structure — an engine with no Page has no child frames to enumerate",
-    tools: [{ name: "frames_list", args: {} }],
+    why: "frames_list, fill_form, watch and act_and_sample require a Playwright `Page` and cannot run on a Page-free engine",
+    tools: [
+      { name: "frames_list", args: {} },
+      { name: "fill_form", args: { fields: [{ ref: "e1", value: "hello" }] } },
+      { name: "watch", args: { durationMs: 100 } },
+      {
+        name: "act_and_sample",
+        args: {
+          action: { tool: "click", args: { ref: "e1" } },
+          metric: "scrollTop",
+          durationMs: 100,
+        },
+      },
+    ],
   },
   snapshot: {
     why: "MANDATORY — the read core is universal; every engine answers snapshot/find or it is not an engine",

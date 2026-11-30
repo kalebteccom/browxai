@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import { RefRegistry } from "./refs.js";
-import { NativeScreen } from "./native-screen.js";
+import { ACTION_MAX_AGE_MS, NativeScreen } from "./native-screen.js";
 import { NativeElementSubstrate } from "./element-substrate-android-app.js";
 import { NativeSnapshotSubstrate } from "./snapshot-substrate-android-app.js";
 import { NativeTargetSubstrate, nativeTargetUrl } from "./target-substrate-android-app.js";
@@ -328,13 +328,53 @@ describe("NativeActionSubstrate", () => {
     expect(io.calls).toEqual(["deeplink myapp://checkout/42"]);
   });
 
-  it("fill taps the field first, and warns that registered secrets do not materialise here", async () => {
-    // `input text` goes to whatever has focus. An agent that registered a secret
-    // has no other way to learn it was typed literally.
+  it("fill taps the field first and types the value", async () => {
+    // `input text` goes to whatever has focus.
     const { io, sub } = elementsOver(SCREEN);
     const r = await sub.fill({ target: { selector: "~submit" }, value: "hello" });
+    expect(r.ok).toBe(true);
     expect(io.calls).toEqual(["tap 200 240", "text hello"]);
-    expect(r.warnings.join(" ")).toMatch(/Registered secrets do NOT materialise/);
+  });
+
+  it("refuses registered and unregistered <NAME> aliases in fill and press without touching the device when secrets is on", async () => {
+    const { screen } = screenOver(SCREEN);
+    const io = recordingInput();
+    const secrets = { names: () => ["PASSWORD"] };
+    const sub = new NativeActionSubstrate(
+      io,
+      new NativeElementSubstrate(screen, new RefRegistry()),
+      "android-app",
+      undefined,
+      secrets,
+    );
+
+    const regFill = await sub.fill({ target: { selector: "~submit" }, value: "<PASSWORD>" });
+    expect(regFill.ok).toBe(false);
+    expect(regFill.action).toEqual({ type: "fill", selector: "~submit", value: "<PASSWORD>" });
+    expect(regFill.error).toMatch(/^native-secret-unsupported:/);
+    expect(io.calls).toEqual([]);
+
+    const unregFill = await sub.fill({ target: { selector: "~submit" }, value: "<OTP>" });
+    expect(unregFill.ok).toBe(false);
+    expect(unregFill.error).toContain('no secret named "OTP" is registered');
+    expect(io.calls).toEqual([]);
+
+    const regPress = await sub.press({ key: "<PASSWORD>" });
+    expect(regPress.ok).toBe(false);
+    expect(regPress.action).toEqual({ type: "press", value: "<PASSWORD>" });
+    expect(regPress.error).toMatch(/^native-secret-unsupported:/);
+    expect(io.calls).toEqual([]);
+
+    const plainFill = await sub.fill({ target: { selector: "~submit" }, value: "plain-text" });
+    expect(plainFill.ok).toBe(true);
+    expect(io.calls).toEqual(["tap 200 240", "text plain-text"]);
+  });
+
+  it("types <NAME> literally when no secret registry is passed (secrets capability off)", async () => {
+    const { io, sub } = elementsOver(SCREEN);
+    const r = await sub.fill({ target: { selector: "~submit" }, value: "<PASSWORD>" });
+    expect(r.ok).toBe(true);
+    expect(io.calls).toEqual(["tap 200 240", "text <PASSWORD>"]);
   });
 
   it("press maps a named key onto its Android keycode and types a single printable character", async () => {
@@ -533,5 +573,109 @@ describe("NativeCaptureSubstrate", () => {
     // `null` is "nothing to flush", which is what teardown already does for a
     // session with no recorder. It is no claim that a recording was made.
     await expect(capture().prepareVideoSave()).resolves.toBeNull();
+  });
+});
+
+describe("NativeActionSubstrate structure delta", () => {
+  const WITH_ALERT = dumpOf(
+    nodeXml(
+      { class: "android.widget.FrameLayout" },
+      SUBMIT +
+        nodeXml(
+          {
+            class: "android.widget.LinearLayout",
+            "resource-id": "android:id/parentPanel",
+            "content-desc": "Confirm order",
+          },
+          nodeXml({ class: "android.widget.Button", text: "Confirm", clickable: "true" }),
+        ),
+    ),
+  );
+
+  it("pins ACTION_MAX_AGE_MS at 0", () => {
+    expect(ACTION_MAX_AGE_MS).toBe(0);
+  });
+
+  it("reports an alert that appeared after a tap without extra dumps", async () => {
+    const source = screenOver(SCREEN, WITH_ALERT);
+    const refs = new RefRegistry();
+    const io = recordingInput();
+    const elements = new NativeElementSubstrate(source.screen, refs);
+    const sub = new NativeActionSubstrate(io, elements, "android-app", {
+      read: async () =>
+        (await source.screen.read(refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).root,
+      peek: () => source.screen.peek()?.root,
+    });
+
+    const res = await sub.click({ target: { selector: "~submit" } });
+    expect(res.ok).toBe(true);
+    expect(res.structure.appeared).toHaveLength(1);
+    expect(res.structure.appeared[0]!.role).toBe("alertdialog");
+    expect(res.structure.appeared[0]!.name).toBe("Confirm order");
+    expect(res.structure.removed).toEqual([]);
+    // Only two dumps total: pointFor (pre) and probeAfter (post).
+    expect(source.dumps).toBe(2);
+  });
+
+  it("keeps ok:true, empty structure, and one warning when the post-action read throws", async () => {
+    let calls = 0;
+    const screen = new NativeScreen({
+      dump: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error("native-hierarchy-not-idle: window never settled");
+        return SCREEN;
+      },
+    });
+    const refs = new RefRegistry();
+    const io = recordingInput();
+    const elements = new NativeElementSubstrate(screen, refs);
+    const sub = new NativeActionSubstrate(io, elements, "android-app", {
+      read: async () =>
+        (await screen.read(refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).root,
+      peek: () => screen.peek()?.root,
+    });
+
+    const res = await sub.click({ target: { selector: "~submit" } });
+    expect(res.ok).toBe(true);
+    expect(res.structure).toEqual({ appeared: [], removed: [], newTabs: [] });
+    expect(res.warnings.some((w) => w.includes("native-hierarchy-not-idle"))).toBe(true);
+  });
+
+  it("reads pre and post trees for press and navigate", async () => {
+    const pressSource = screenOver(SCREEN, WITH_ALERT);
+    const pressRefs = new RefRegistry();
+    const pressSub = new NativeActionSubstrate(
+      recordingInput(),
+      new NativeElementSubstrate(pressSource.screen, pressRefs),
+      "android-app",
+      {
+        read: async () =>
+          (await pressSource.screen.read(pressRefs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false }))
+            .root,
+        peek: () => pressSource.screen.peek()?.root,
+      },
+    );
+    const pressed = await pressSub.press({ key: "enter" });
+    expect(pressed.ok).toBe(true);
+    expect(pressed.structure.appeared[0]?.role).toBe("alertdialog");
+    expect(pressSource.dumps).toBe(2);
+
+    const navSource = screenOver(WITH_ALERT, SCREEN);
+    const navRefs = new RefRegistry();
+    const navSub = new NativeActionSubstrate(
+      recordingInput(),
+      new NativeElementSubstrate(navSource.screen, navRefs),
+      "android-app",
+      {
+        read: async () =>
+          (await navSource.screen.read(navRefs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false }))
+            .root,
+        peek: () => navSource.screen.peek()?.root,
+      },
+    );
+    const navigated = await navSub.navigate({ url: "myapp://home" });
+    expect(navigated.ok).toBe(true);
+    expect(navigated.structure.removed[0]?.role).toBe("alertdialog");
+    expect(navSource.dumps).toBe(2);
   });
 });

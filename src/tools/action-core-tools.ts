@@ -118,13 +118,13 @@ export function registerActionCoreTools(
       capability: "action",
       batchable: true,
       description:
-        "Replace the value of an input, textarea or contenteditable, targeted by `ref`, `selector` or `named`. Use `fill_form` to set two or more fields in one call, and `select` or `choose_option` for dropdowns. A `value` of `<NAME>` is replaced with the registered secret of that name at dispatch (registering one requires the `secrets` capability, off by default). Returns an ActionResult; `element.value` shows what landed.",
+        "Replace the value of an input, textarea or contenteditable, targeted by `ref`, `selector` or `named`. Use `fill_form` to set two or more fields in one call, and `select` or `choose_option` for dropdowns. On browser sessions, a `value` of `<NAME>` is replaced with the registered secret of that name at dispatch (registering one requires the `secrets` capability, off by default); on native sessions (`ios-app`, `android-app`), alias substitution is unsupported and a `<NAME>` alias refuses when `secrets` is on. Returns an ActionResult; `element.value` shows what landed.",
       inputSchema: {
         ...REF_OR_SELECTOR,
         value: z
           .string()
           .describe(
-            "Text to enter. Replaces the current value. `<NAME>` substitutes a registered secret.",
+            "Text to enter. Replaces the current value. On browser sessions, `<NAME>` substitutes a registered secret (native sessions refuse `<NAME>` aliases when `secrets` is on).",
           ),
         ...ACTION_OPTS,
       },

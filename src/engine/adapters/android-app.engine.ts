@@ -26,6 +26,11 @@ import { capabilitiesFor } from "../capabilities.js";
 import { androidAppSubstrateBundle } from "../../page/substrate-bundle-android-app.js";
 import { buildNativeHandle, buildNativeSession } from "../../session/native-session.js";
 import { AndroidDevice, defaultDeviceIO, NativeDeviceError } from "./android-app/device.js";
+import {
+  ANDROID_SERIAL_ENV,
+  assertRequestedEmulatorSerial,
+  pickEmulatorSerial,
+} from "./android-app/device-config.js";
 import { AndroidEmulatorAdapter } from "./android-app/emulator.js";
 
 /** serial → the session id holding it. In-process, because a device lease is
@@ -34,42 +39,13 @@ import { AndroidEmulatorAdapter } from "./android-app/emulator.js";
  *  the RFC 0005 attach-pool lease, keyed on a serial instead of a target id. */
 const LEASES = new Map<string, string>();
 
-/** The env override for which device a session leases, matching the shipped
- *  `BROWX_ANDROID_SERIAL` the `android` engine already reads. */
-const SERIAL_ENV = "BROWX_ANDROID_APP_SERIAL";
-
-/** Pick the device this session leases: the explicit env serial if set, else the
- *  single ready device. Several ready devices with no serial named is an
- *  AMBIGUITY and refuses — silently picking one is how a session ends up driving
- *  the wrong phone. */
+/** Pick the emulator this session leases: the explicit env serial if set, else
+ *  the single ready emulator. Any non-emulator serial refuses with
+ *  `android-device-real-refused` before any shell command runs against it. */
 async function pickSerial(): Promise<string> {
-  const requested = process.env[SERIAL_ENV]?.trim();
-  const devices = (await new AndroidEmulatorAdapter().devices()).filter(
-    (d) => d.state === "device",
-  );
-  if (requested) {
-    if (devices.some((d) => d.serial === requested)) return requested;
-    throw new NativeDeviceError(
-      "native-device-not-found",
-      `${SERIAL_ENV} names "${requested}", which is not a ready device. Ready now: ` +
-        `${devices.map((d) => d.serial).join(", ") || "(none)"}. Run \`device_list\` to see ` +
-        "every device and its state, or `device_boot` to start an emulator.",
-    );
-  }
-  if (devices.length === 1) return devices[0]!.serial;
-  if (devices.length === 0) {
-    throw new NativeDeviceError(
-      "native-device-not-found",
-      "no ready Android device or emulator is attached. Run `device_list` to see what adb sees, " +
-        "and `device_boot({avd})` to start an emulator.",
-    );
-  }
-  throw new NativeDeviceError(
-    "native-device-ambiguous",
-    `${devices.length} ready devices are attached (${devices.map((d) => d.serial).join(", ")}). ` +
-      `Set ${SERIAL_ENV} to the one this server should drive. browxai does not pick a device for ` +
-      "you, because driving the wrong one looks the same as a broken app.",
-  );
+  const wanted = assertRequestedEmulatorSerial(process.env[ANDROID_SERIAL_ENV]);
+  const rows = await new AndroidEmulatorAdapter().rawDevices();
+  return pickEmulatorSerial(rows, wanted);
 }
 
 /** Claim the serial for this session, or refuse naming the holder. */
@@ -80,7 +56,7 @@ function lease(serial: string, sessionId: string): () => Promise<void> {
       "native-device-leased",
       `device "${serial}" is already leased by session "${holder}". Only one UiAutomator client ` +
         "can hold a device: a second `uiautomator dump` fails for both. Close that session, or " +
-        `boot a second emulator and point ${SERIAL_ENV} at it.`,
+        `boot a second emulator and point ${ANDROID_SERIAL_ENV} at it.`,
     );
   }
   LEASES.set(serial, sessionId);

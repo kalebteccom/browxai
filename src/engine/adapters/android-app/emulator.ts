@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 // `devicesArgs` / `parseDevices` are the shipped Android engine's, reused
 // verbatim: `adb devices` is one command with one output format whichever engine
 // asks, and a second parser for it would be a second thing to keep right.
-import { devicesArgs, parseDevices } from "../adb.js";
+import { devicesArgs, parseDevices, type AdbDevice } from "../adb.js";
 import {
   emulatorKillArgs,
   isEmulatorSerial,
@@ -27,6 +27,14 @@ import {
   type AndroidDeviceInfo,
 } from "./adb-commands.js";
 import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
+import { deviceClassOf } from "./device-config.js";
+
+/** Result of listing Android devices: emulators with probed properties, plus a
+ *  count of non-emulator devices that are neither listed nor probed. */
+export interface AndroidDeviceListing {
+  devices: AndroidDeviceInfo[];
+  androidDevicesNotAllowed: number;
+}
 
 /** The injected lifecycle seams. */
 export interface AndroidEmulatorDeps {
@@ -72,13 +80,26 @@ export class AndroidEmulatorAdapter {
     this.now = deps.now ?? (() => Date.now());
   }
 
-  /** Every attached device and emulator, with the model and API level an agent
-   *  needs to pick one. A device that is not `device` state (unauthorized,
-   *  offline, still booting) is LISTED with its state rather than hidden — the
-   *  state is the actionable part. */
+  /** Raw `adb devices` rows without probing any device. */
+  async rawDevices(): Promise<AdbDevice[]> {
+    return parseDevices(await this.io.text(devicesArgs()));
+  }
+
+  /** Every attached Android emulator (`emulator-<port>`), with model and API
+   *  level, plus a count of non-emulator devices without probing them. No
+   *  `getprop` runs against a physical device. */
+  async listDevices(): Promise<AndroidDeviceListing> {
+    const rows = await this.rawDevices();
+    const emulators = rows.filter((row) => deviceClassOf(row.serial) === "emulator");
+    const androidDevicesNotAllowed = rows.length - emulators.length;
+    const devices = await Promise.all(emulators.map((row) => this.describe(row.serial, row.state)));
+    return { devices, androidDevicesNotAllowed };
+  }
+
+  /** Every attached Android emulator, with the model and API level an agent
+   *  needs to pick one. Non-emulator devices are excluded without probing them. */
   async devices(): Promise<AndroidDeviceInfo[]> {
-    const rows = parseDevices(await this.io.text(devicesArgs()));
-    return Promise.all(rows.map((row) => this.describe(row.serial, row.state)));
+    return (await this.listDevices()).devices;
   }
 
   private async describe(serial: string, state: string): Promise<AndroidDeviceInfo> {

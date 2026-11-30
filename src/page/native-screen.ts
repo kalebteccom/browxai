@@ -29,6 +29,9 @@ import {
  *  test drives the real compose path against a faked dump. */
 export interface NativeScreenIO {
   dump(): Promise<string>;
+  /** Optional current package name of the app under test, so foreign-package
+   *  window roots can be classified as `dialog` during tree composition. */
+  appPackage?: () => string | undefined;
 }
 
 /** An action re-resolves against a hierarchy read in the same call. Zero, and a
@@ -74,7 +77,7 @@ export class NativeScreen {
    *  owner per device" collision RFC 0008 names under Honest limits. */
   async read(
     refs: RefRegistry,
-    opts: { maxAgeMs?: number; prune?: boolean; frameId?: string } = {},
+    opts: { maxAgeMs?: number; prune?: boolean; frameId?: string; appPackage?: string } = {},
   ): Promise<NativeScreenView> {
     const maxAge = opts.maxAgeMs ?? READ_MAX_AGE_MS;
     const cached = this.last;
@@ -88,11 +91,12 @@ export class NativeScreen {
 
   private async compose(
     refs: RefRegistry,
-    opts: { prune?: boolean; frameId?: string },
+    opts: { prune?: boolean; frameId?: string; appPackage?: string },
   ): Promise<NativeScreenView> {
     const roots = parseHierarchy(await this.io.dump());
     const { root, recipes } = composeNativeTree(roots, refs, {
       frameId: opts.frameId,
+      appPackage: opts.appPackage ?? this.io.appPackage?.(),
       prune: opts.prune,
     });
     const view: NativeScreenView = {
