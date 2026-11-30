@@ -163,14 +163,8 @@ interface ResentGotoContext {
 /** Race the still-live first `goto` and the resend `goto`: either resolving
  *  succeeds; a same-URL interruption on the resend waits for the first `goto`
  *  and, if both rejected mutually, confirms the page actually loaded `url`. */
-async function awaitResentGoto({
-  page,
-  url,
-  first,
-  second,
-  deadlineAt,
-  newDocument,
-}: ResentGotoContext): Promise<void> {
+async function awaitResentGoto(ctx: ResentGotoContext): Promise<void> {
+  const { url, first, second, deadlineAt, newDocument } = ctx;
   const outcome = await new Promise<{ ok: true } | { ok: false; err: unknown; sameUrl: boolean }>(
     (resolve) => {
       let done = false;
@@ -214,9 +208,9 @@ async function awaitResentGoto({
   );
 
   if (outcome.ok) return;
-  if (outcome.sameUrl && isNavigablePage(page)) {
+  if (outcome.sameUrl && isNavigablePage(ctx.page)) {
     const remaining = Math.max(0, deadlineAt - Date.now());
-    if (remaining > 0 && (await waitUntilLoaded(page, url, remaining, newDocument))) {
+    if (remaining > 0 && (await waitUntilLoaded(ctx.page, url, remaining, newDocument))) {
       log.info("navigate: resend interrupted by same-URL navigation that loaded the document", {
         remainingMs: remaining,
       });
