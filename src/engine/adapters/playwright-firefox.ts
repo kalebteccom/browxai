@@ -27,6 +27,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { withInstallHint, withNoDisplayHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind, EngineLaunchHandles } from "../types.js";
+import { freshPersistentPage } from "./fresh-page.js";
 
 /** Persistent (managed) launch spec — the subset the managed factory passes to
  *  `launchPersistentContext`. Same shape as the chromium adapter's so the
@@ -88,7 +89,7 @@ export class PlaywrightFirefoxAdapter {
       .catch((err: unknown) => {
         throw withNoDisplayHint(this.hint(err), options?.headless);
       });
-    const page = context.pages()[0] ?? (await context.newPage());
+    const page = await freshPersistentPage(context, this.engine);
     return { context, page };
   }
 

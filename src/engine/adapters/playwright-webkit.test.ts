@@ -70,3 +70,48 @@ describe("PlaywrightWebKitAdapter — missing browser", () => {
     );
   });
 });
+
+describe("PlaywrightWebKitAdapter startup-tab replacement", () => {
+  beforeEach(() => {
+    browserType.launch.mockReset();
+    browserType.launchPersistentContext.mockReset();
+  });
+
+  it("replaces the blank startup tab on persistent launch", async () => {
+    const startupClose = vi.fn(async () => undefined);
+    const freshClose = vi.fn(async () => undefined);
+    const startup = { url: () => "about:blank", close: startupClose };
+    const fresh = { url: () => "about:blank", close: freshClose };
+    const live = [startup];
+    const context = {
+      pages: vi.fn(() => [...live]),
+      newPage: vi.fn(async () => {
+        live.push(fresh);
+        return fresh;
+      }),
+    };
+    browserType.launchPersistentContext.mockResolvedValue(context);
+
+    const handles = await new PlaywrightWebKitAdapter().launchPersistent(PERSISTENT);
+    expect(handles.page).toBe(fresh);
+    expect(startupClose).toHaveBeenCalledWith({ runBeforeUnload: false });
+    expect(freshClose).not.toHaveBeenCalled();
+  });
+
+  it("closes nothing on ephemeral launch", async () => {
+    const existingClose = vi.fn(async () => undefined);
+    const freshClose = vi.fn(async () => undefined);
+    const existing = { url: () => "about:blank", close: existingClose };
+    const fresh = { url: () => "about:blank", close: freshClose };
+    const context = {
+      pages: vi.fn(() => [existing, fresh]),
+      newPage: vi.fn(async () => fresh),
+    };
+    browserType.launch.mockResolvedValue({ newContext: vi.fn(async () => context) });
+
+    const handles = await new PlaywrightWebKitAdapter().launchEphemeral(EPHEMERAL);
+    expect(handles.page).toBe(fresh);
+    expect(existingClose).not.toHaveBeenCalled();
+    expect(freshClose).not.toHaveBeenCalled();
+  });
+});

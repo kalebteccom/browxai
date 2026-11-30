@@ -23,6 +23,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { withNoDisplayHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
+import { freshPersistentPage } from "./fresh-page.js";
 
 /** Chromium always mints an eager CDP session, so its launch handles carry a
  *  required `cdp` — tighter than the port's optional-`cdp` `EngineLaunchHandles`
@@ -69,7 +70,7 @@ export class PlaywrightChromiumAdapter {
       .catch((err: unknown) => {
         throw withNoDisplayHint(err, spec.options?.headless);
       });
-    const page = context.pages()[0] ?? (await context.newPage());
+    const page = await freshPersistentPage(context, this.engine);
     const cdp = await context.newCDPSession(page);
     return { context, page, cdp };
   }
