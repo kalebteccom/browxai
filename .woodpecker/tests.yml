@@ -33,7 +33,7 @@ steps:
     commands:
       - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - corepack enable
-      - bash scripts/gate-slot.sh pnpm test --shard=1/2
+      - bash scripts/gate-slot.sh pnpm run test --shard=1/2
   - <<: *step
     name: test-node26
     # WORKAROUND: Node 25 and later stopped bundling corepack, so install it when the image lacks it.
@@ -46,4 +46,4 @@ steps:
       - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
-      - bash scripts/gate-slot.sh pnpm test --shard=2/2
+      - bash scripts/gate-slot.sh pnpm run test --shard=2/2
