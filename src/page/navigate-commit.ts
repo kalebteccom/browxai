@@ -184,8 +184,11 @@ export interface DeadlineTiming {
  * whole `deadlineMs`. If it has not settled `leadMs` before then, the page is
  * checked once (bounded by `checkMs`): on the requested URL with
  * `document.readyState` at `interactive` or `complete`, the navigation counts as
- * done and `loadedBeforeGoto` is set. Otherwise this waits for `goto`, so its
- * result, its timeout and the caller's own deadline are exactly what they were.
+ * done and `loadedBeforeGoto` is set. When the page already showed that URL
+ * before the call, a main-frame commit during the call is required too, since
+ * a reload that never commits leaves the old document's URL and readyState in
+ * place. Otherwise this waits for `goto`, so its result, its timeout and the
+ * caller's own deadline are exactly what they were.
  */
 export async function gotoWithinDeadline(
   page: NavigablePage,
@@ -193,9 +196,34 @@ export async function gotoWithinDeadline(
   deadlineMs: number,
   timing: DeadlineTiming = {},
 ): Promise<GotoOutcome> {
-  const stallMs = timing.stallMs ?? COMMIT_STALL_MS;
   const leadMs = Math.min(timing.leadMs ?? LOADED_CHECK_LEAD_MS, Math.floor(deadlineMs * 0.15));
-  const checkMs = Math.min(timing.checkMs ?? LOADED_CHECK_MS, Math.floor((leadMs * 2) / 3));
+  const resolved: Required<DeadlineTiming> = {
+    stallMs: timing.stallMs ?? COMMIT_STALL_MS,
+    leadMs,
+    checkMs: Math.min(timing.checkMs ?? LOADED_CHECK_MS, Math.floor((leadMs * 2) / 3)),
+  };
+  const alreadyThere = isRequestedDocument(page.url(), url);
+  let committed = false;
+  const onFrameNavigated = (frame: Frame): void => {
+    if (frame === page.mainFrame()) committed = true;
+  };
+  page.on("framenavigated", onFrameNavigated);
+  try {
+    return await raceLoadedCheck(page, url, deadlineMs, resolved, () => !alreadyThere || committed);
+  } finally {
+    page.off("framenavigated", onFrameNavigated);
+  }
+}
+
+/** The body of `gotoWithinDeadline`. `newDocument` says whether the page may be
+ *  showing the document this call asked for, before its URL is even read. */
+async function raceLoadedCheck(
+  page: NavigablePage,
+  url: string,
+  deadlineMs: number,
+  { stallMs, leadMs, checkMs }: Required<DeadlineTiming>,
+  newDocument: () => boolean,
+): Promise<GotoOutcome> {
   let resent = false;
   let settled = false;
   const goto = gotoWithCommitResend(page, url, deadlineMs, stallMs, () => {
@@ -215,7 +243,7 @@ export async function gotoWithinDeadline(
   const first = await Promise.race([goto, checkpoint]).finally(() => clearTimeout(timer));
   if (first !== "check") return { ...first, loadedBeforeGoto: false };
 
-  const loaded = await loadedAt(page, url, checkMs);
+  const loaded = newDocument() && (await loadedAt(page, url, checkMs));
   // A `goto` that settled while the check ran speaks for itself.
   if (!loaded || settled) return { ...(await goto), loadedBeforeGoto: false };
   log.info("navigate: page is on the requested URL and parsed, goto has not resolved", {

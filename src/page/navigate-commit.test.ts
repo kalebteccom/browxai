@@ -299,6 +299,34 @@ describe("gotoWithinDeadline", () => {
     expect(page.readyStateReads).toBe(0);
   });
 
+  it("does not count a reload of the current URL that never commits", async () => {
+    // URL and readyState still describe the old document.
+    const page = new FakePage([
+      async (_p, call) => {
+        const timeout = page.calls[call - 1]!.timeout;
+        await tick(timeout);
+        throw new Error(`page.goto: Timeout ${timeout}ms exceeded.`);
+      },
+    ]);
+    page.currentUrl = "http://x/";
+    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
+      `page.goto: Timeout ${DEADLINE}ms exceeded.`,
+    );
+    expect(page.readyStateReads).toBe(0);
+  });
+
+  it("counts a reload of the current URL that committed", async () => {
+    const page = new FakePage([commitsThenHangs("http://x/")]);
+    page.currentUrl = "http://x/";
+    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).resolves.toEqual(
+      { resent: false, loadedBeforeGoto: true },
+    );
+    // Every listener is gone once the abandoned goto has timed out.
+    await tick(DEADLINE);
+    expect(page.listenerCount("framenavigated")).toBe(0);
+    expect(page.listenerCount("response")).toBe(0);
+  });
+
   it("skips the check on a deadline too short to hold one", async () => {
     const page = new FakePage([commitsThenHangs("http://x/")]);
     await expect(gotoWithinDeadline(page.asPage(), "http://x/", 5, TIMING)).rejects.toThrow(
