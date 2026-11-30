@@ -1,0 +1,223 @@
+// Opening a desktop-app session (RFC 0016 sections 2 and 8). One function for
+// all three engine kinds, in a fixed order, so the cheapest refusal that applies
+// is always the one an agent sees and nothing reaches the helper before policy
+// has said yes:
+//
+//   0. `native-desktop`: checked by the session factory before this runs
+//      (`EngineEntry.requiresCapability`), so nothing here runs without it.
+//   1. OS: a kind on the wrong OS refuses with `<kind>-os-unsupported`.
+//   2. Mode: a desktop session is always managed. Incognito and attached refuse.
+//   3. Settings: every variable parses, or the session refuses (fail closed).
+//   4. Allowlist: empty refuses with `desktop-app-not-allowlisted`.
+//   5. Target: BROWX_DESKTOP_APP, or the only listed app.
+//   6. App policy: allow, ask a person, or refuse (G3, G4).
+//   7. Helper: connect, `hello`, protocol version, permissions, Stop state.
+//   8. Instance: exactly one running instance of the target, by identity.
+//   9. Lease: one session per pid (G12).
+//
+// This build ships no helper, so step 7 refuses with `<kind>-helper-missing` on
+// every OS. Tests inject a connector that reaches the fake helper and drive
+// every step.
+
+import type { SessionOptions } from "../../../session/types.js";
+import { confirmNativeDesktopApp, type ConfirmDecision } from "../../../policy/confirm.js";
+import { resolveConfirmHooks } from "../../../util/capabilities.js";
+import { log } from "../../../util/logging.js";
+import {
+  DESKTOP_PLATFORM_OF,
+  desktopPlatformOf,
+  type DesktopDriver,
+  type DesktopEngineKind,
+  type DesktopHello,
+  type DesktopPlatform,
+  type DesktopSessionHandle,
+} from "../../desktop-types.js";
+import { treeCeilingFrom } from "./desktop-budget.js";
+import {
+  desktopAppsFrom,
+  desktopTargetFrom,
+  humanIdleMsFrom,
+  notAllowlistedError,
+  quitOnCloseFrom,
+} from "./desktop-config.js";
+import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
+import { SessionDesktopGuard } from "./desktop-guard.js";
+import { formatIdentity, parseIdentity, sameIdentity } from "./desktop-identity.js";
+import { DESKTOP_LEASES, type DesktopLeaseTable } from "./desktop-lease.js";
+import { desktopLimitsFrom } from "./desktop-limits.js";
+
+/** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
+export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
+
+/** Asks a person about an app at session open. */
+export type DesktopOpenConfirm = (identity: string, why: string) => Promise<ConfirmDecision>;
+
+export interface DesktopLaunchDeps {
+  env?: NodeJS.ProcessEnv;
+  hostPlatform?: string;
+  connect?: DesktopConnector;
+  confirm?: DesktopOpenConfirm;
+  leases?: DesktopLeaseTable;
+  now?: () => number;
+}
+
+const OS_NAME: Readonly<Record<DesktopPlatform, string>> = {
+  macos: "macOS",
+  windows: "Windows",
+  linux: "Linux",
+};
+
+const HELPER_MISSING: Readonly<Record<DesktopEngineKind, string>> = {
+  "macos-app":
+    "the macos-app engine reaches macOS through the Browxai Desktop Helper inside Browxai.app, " +
+    "and this build has no helper to connect to. An npm install never carries the helper; a " +
+    "release of the Browxai app that ships it will.",
+  "windows-app":
+    "the windows-app engine reaches Windows through a signed desktop helper, and this build has " +
+    "no helper to connect to.",
+  "linux-app":
+    "the linux-app engine reaches Linux through a desktop helper over AT-SPI2, and this build " +
+    "has no helper to connect to.",
+};
+
+/** The connector this build ships: there is no helper yet, on any OS. */
+export const missingHelper: DesktopConnector = (kind) =>
+  Promise.reject(new DesktopError(`${kind}-helper-missing`, HELPER_MISSING[kind]));
+
+/** At session open there is no session yet and so no human channel to ask on.
+ *  The real hook still decides the wording: without it in BROWX_CONFIRM_REQUIRED
+ *  the refusal says so, and with it the refusal says nobody could be asked. */
+function noChannelConfirm(env: NodeJS.ProcessEnv): DesktopOpenConfirm {
+  return (identity, why) =>
+    confirmNativeDesktopApp("open_session", identity, why, {
+      hooks: resolveConfirmHooks(env),
+      policy: { allowed: [], blocked: [] },
+      bridge: null,
+      isByob: false,
+    });
+}
+
+function osCheck(kind: DesktopEngineKind, hostPlatform: string): DesktopPlatform {
+  const platform = DESKTOP_PLATFORM_OF[kind];
+  const host = desktopPlatformOf(hostPlatform);
+  if (host === platform) return platform;
+  throw new DesktopError(
+    `${kind}-os-unsupported`,
+    `the ${kind} engine drives ${OS_NAME[platform]} apps and this server runs on ` +
+      `${host ? OS_NAME[host] : hostPlatform}. A server drives the desktop it runs on.`,
+  );
+}
+
+function modeCheck(kind: DesktopEngineKind, opts: SessionOptions): void {
+  const mode = opts.launchMode ?? "managed";
+  if (mode === "incognito") {
+    throw new DesktopError(
+      `${kind}-incognito-not-supported`,
+      "a desktop app has no second browsing context to isolate into. Open a managed session.",
+    );
+  }
+  if (mode === "byob") {
+    throw new DesktopError(
+      `${kind}-attach-not-supported`,
+      "attached mode joins a browser over CDP. A desktop session attaches to a running allowed " +
+        "app on its own: open a managed session (the default mode).",
+    );
+  }
+}
+
+function helloCheck(kind: DesktopEngineKind, platform: DesktopPlatform, hello: DesktopHello): void {
+  if (hello.stopped) {
+    throw new DesktopError(
+      DESKTOP_CODES.stopped,
+      "the operator pressed Stop on the desktop helper. Desktop sessions refuse until the " +
+        "operator restarts the helper.",
+    );
+  }
+  if (platform === "macos" && hello.permissions.accessibility !== true) {
+    throw new DesktopError(
+      DESKTOP_CODES.macosNotTrusted,
+      `the desktop helper has no Accessibility permission, so the ${kind} engine cannot read or ` +
+        "act on any app. The operator runs `browxai desktop permissions` and grants it in System " +
+        "Settings. browxai never grants it on its own.",
+    );
+  }
+}
+
+/** Open a desktop session in the order the header lists. */
+export async function launchDesktopSession(
+  kind: DesktopEngineKind,
+  opts: SessionOptions,
+  deps: DesktopLaunchDeps = {},
+): Promise<DesktopSessionHandle> {
+  const env = deps.env ?? process.env;
+  const platform = osCheck(kind, deps.hostPlatform ?? process.platform);
+  modeCheck(kind, opts);
+  const apps = desktopAppsFrom(env, platform);
+  const limits = desktopLimitsFrom(env);
+  // Read only to refuse a bad value at open. The input and snapshot paths that
+  // use them ship with the helper, and they read them again there.
+  treeCeilingFrom(env);
+  humanIdleMsFrom(env);
+  const quitOnClose = quitOnCloseFrom(env);
+  if (apps.length === 0) throw notAllowlistedError(platform);
+  const wanted = desktopTargetFrom(env, platform, apps);
+  const guard = new SessionDesktopGuard(platform, apps, limits, deps.now);
+  const identity = formatIdentity(wanted);
+  const verdict = guard.verdict("open", identity);
+  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
+  if (verdict.kind === "confirm") {
+    const answer = await (deps.confirm ?? noChannelConfirm(env))(identity, verdict.why);
+    if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
+  }
+  const driver = await (deps.connect ?? missingHelper)(kind);
+  try {
+    helloCheck(kind, platform, await driver.hello());
+    const running = (await driver.apps()).filter((a) => {
+      try {
+        return sameIdentity(parseIdentity(platform, a.identity), wanted);
+      } catch {
+        return false;
+      }
+    });
+    if (running.length === 0) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.notRunning,
+        `"${identity}" is not running, and opening a session never starts an app unasked. ` +
+          "Start it, then open the session again.",
+      );
+    }
+    if (running.length > 1) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.ambiguous,
+        `${running.length} instances of "${identity}" are running, and browxai does not pick one. ` +
+          "Quit the extra instances, then open the session again.",
+      );
+    }
+    const app = running[0]!;
+    const release = (deps.leases ?? DESKTOP_LEASES).claim(
+      app.pid,
+      opts.sessionId ?? "default",
+      identity,
+    );
+    log.info("session.desktop: attached", { engine: kind, app: identity, pid: app.pid });
+    const target = { identity, pid: app.pid, name: app.name, launched: false };
+    return {
+      engine: kind,
+      platform,
+      target,
+      driver,
+      guard,
+      close: async () => {
+        release();
+        if (target.launched && quitOnClose) {
+          await driver.quit(identity).catch(() => undefined);
+          log.info("session.desktop: quit on close", { engine: kind, app: identity });
+        }
+        await driver.close();
+      },
+    };
+  } catch (err) {
+    await driver.close().catch(() => undefined);
+    throw err;
+  }
+}

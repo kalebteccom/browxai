@@ -5,7 +5,9 @@ import { checkLanding, type NavigationGateHost } from "./navigation-gate.js";
 /**
  * History + viewport action verbs: go_back / go_forward / set_viewport. No
  * target resolution — a shape distinct from the canonical action pipeline, so
- * they keep their own bodies. A history move has no requested URL, so the two
+ * they keep their own bodies. Each runs the engine gate, because an engine may
+ * refuse all three by name (`refusedTools`: the desktop-app engines do). A
+ * history move has no requested URL, so the two
  * history verbs check the URL they land on: scheme first, then the origin rules. Split out of `action-tools` by cohesive
  * family (RFC 0004 P3 / D3 SRP); registered in the same source order.
  */
@@ -27,6 +29,8 @@ export function registerActionHistoryTools(
       const g = host.gateCheck("go_back");
       if (g) return g;
       const e = await host.entryFor(args.session);
+      const eg = host.engineGate("go_back", e);
+      if (eg) return eg;
       const td = host.actionTimeout(args);
       const result = await host.actionsFor(e).goBack({
         mode: args.mode,
@@ -52,6 +56,8 @@ export function registerActionHistoryTools(
       const g = host.gateCheck("go_forward");
       if (g) return g;
       const e = await host.entryFor(args.session);
+      const eg = host.engineGate("go_forward", e);
+      if (eg) return eg;
       const td = host.actionTimeout(args);
       const result = await host.actionsFor(e).goForward({
         mode: args.mode,
@@ -82,6 +88,8 @@ export function registerActionHistoryTools(
       const g = host.gateCheck("set_viewport");
       if (g) return g;
       const e = await host.entryFor(session);
+      const eg = host.engineGate("set_viewport", e);
+      if (eg) return eg;
       const td = host.actionTimeout({ timeoutMs });
       return host.asActionResultText(
         host.actionsFor(e).setViewport({

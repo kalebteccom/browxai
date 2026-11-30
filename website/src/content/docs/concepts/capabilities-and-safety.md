@@ -10,7 +10,7 @@ that stay on are bounded.
 For the full trust analysis, read the [threat model](/security/threat-model/).
 This page is the working summary.
 
-<div class="browx-posture not-content" role="img" aria-label="The safe-by-default capability posture. Four capabilities are on by default: read, navigation, action, and human. Every other capability, including eval, byob-attach, network-body, clipboard, file-io, secrets, extensions, credentials, stealth, captcha, device-emulation, canvas, diagnostics, replay, native-device, self-approval, human-gate-override, operator-channel, and live-view, is off until you opt in at server start.">
+<div class="browx-posture not-content" role="img" aria-label="The safe-by-default capability posture. Four capabilities are on by default: read, navigation, action, and human. Every other capability, including eval, byob-attach, network-body, clipboard, file-io, secrets, extensions, credentials, stealth, captcha, device-emulation, canvas, diagnostics, replay, native-device, native-desktop, self-approval, human-gate-override, operator-channel, and live-view, is off until you opt in at server start.">
   <div class="browx-posture-zone is-on">
     <span class="browx-posture-head"><span class="dot"></span>on by default</span>
     <span class="browx-posture-note">read-only or bounded, always safe to run</span>
@@ -40,6 +40,7 @@ This page is the working summary.
       <span class="browx-cap is-off">diagnostics</span>
       <span class="browx-cap is-off">replay</span>
       <span class="browx-cap is-off">native-device</span>
+      <span class="browx-cap is-off">native-desktop</span>
       <span class="browx-cap is-off">self-approval</span>
       <span class="browx-cap is-off">human-gate-override</span>
       <span class="browx-cap is-off">operator-channel</span>
@@ -98,6 +99,10 @@ Off by default, each opted in deliberately:
 - `native-device` gates the two native-app engines, `ios-app` and `android-app`,
   which install and launch apps on an emulator or simulator and drive OS-level
   input. `open_session` checks it before anything boots.
+- `native-desktop` gates the three desktop-app engines, `macos-app`,
+  `windows-app` and `linux-app`, and the five `desktop_*` tools. A session also
+  needs the app on `BROWX_DESKTOP_APPS`. No desktop helper ships yet, so every
+  desktop session refuses.
 - `replay` enables `.browx` session-replay capture: a DOM stream plus network and
   console. The archive opens in a single offline HTML player. Its network and
   console panels filter by text and status and show the masked details of a

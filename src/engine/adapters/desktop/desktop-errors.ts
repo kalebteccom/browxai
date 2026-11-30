@@ -1,0 +1,77 @@
+// The refusals the desktop-app engines raise (RFC 0016). Every message starts
+// with a stable code, so a caller matches on the code and a person reads the
+// rest. The codes RFC 0016 names are listed first; the ones after them fill
+// places the RFC leaves open, and each says what it refuses.
+
+/** Codes RFC 0016 names. `<kind>-os-unsupported` and `<kind>-helper-missing`
+ *  take the engine kind as their prefix. */
+export const DESKTOP_CODES = {
+  notAllowlisted: "desktop-app-not-allowlisted",
+  notFrontmost: "desktop-target-not-frontmost",
+  pointNotInTarget: "desktop-point-not-in-target",
+  humanActive: "desktop-human-active",
+  rateLimit: "desktop-rate-limit",
+  leased: "desktop-app-leased",
+  stopped: "desktop-stopped-by-operator",
+  focusMoved: "desktop-focus-moved",
+  secureField: "desktop-secure-field",
+  staleElement: "stale-element",
+  macosNotTrusted: "macos-app-not-trusted",
+  macosNoScreenRecording: "macos-app-no-screen-recording",
+  macosSecureInput: "macos-app-secure-input",
+  windowsFocusDenied: "windows-app-focus-denied",
+  windowsElevatedTarget: "windows-app-elevated-target",
+  linuxNoAccessibility: "linux-app-no-accessibility",
+} as const;
+
+/** Codes for cases RFC 0016 does not name. */
+export const DESKTOP_EXTRA_CODES = {
+  /** An entry in BROWX_DESKTOP_APPS does not parse in this OS's form. The whole
+   *  list is refused: a typo must not narrow or widen it silently. */
+  listInvalid: "desktop-app-list-invalid",
+  /** BROWX_DESKTOP_APP names an app that is not on BROWX_DESKTOP_APPS. */
+  defaultNotListed: "desktop-app-default-not-listed",
+  /** The list has several entries and BROWX_DESKTOP_APP names none of them. */
+  noTarget: "desktop-app-no-target",
+  /** The target app is not running, and a session never starts one unasked. */
+  notRunning: "desktop-app-not-running",
+  /** Several running instances of the target app, and nothing picks one. */
+  ambiguous: "desktop-app-ambiguous",
+  /** An app on the built-in high-reach list that the operator did not list. */
+  highReach: "desktop-app-high-reach",
+  /** A session open or launch that needs a person, refused because nobody was asked. */
+  needsPerson: "desktop-app-needs-person",
+  /** A limit or budget variable that is not a whole number. */
+  settingInvalid: "desktop-setting-invalid",
+  /** The helper speaks a different protocol version. */
+  protocolMismatch: "desktop-helper-protocol-mismatch",
+  /** The helper did not answer within the call's timeout. */
+  helperTimeout: "desktop-helper-timeout",
+  /** The connection to the helper closed with calls pending. */
+  helperClosed: "desktop-helper-closed",
+  /** A malformed frame from the helper. */
+  helperProtocol: "desktop-helper-protocol-error",
+  /** A tool argument that is not an app identity in this OS's form. */
+  idInvalid: "desktop-app-id-invalid",
+  /** No window of the target app matches the selector. */
+  windowNotFound: "desktop-window-not-found",
+} as const;
+
+export class DesktopError extends Error {
+  readonly code: string;
+  constructor(code: string, detail: string) {
+    super(`${code}: ${detail}`);
+    this.name = "DesktopError";
+    this.code = code;
+  }
+}
+
+/** Rebuild a refusal from its code and its full message (which already starts
+ *  with the code), so the code is not repeated. */
+export function refusalFrom(code: string, message: string): DesktopError {
+  const prefix = `${code}: `;
+  return new DesktopError(
+    code,
+    message.startsWith(prefix) ? message.slice(prefix.length) : message,
+  );
+}

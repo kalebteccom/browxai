@@ -806,7 +806,7 @@ the same gate refusal and hint.
 
 - `self-approval`, default **off**. Tools: `approve_actions`.
 
-  Lets the agent pre-approve confirm-required scopes (`byob_action`, `navigate_off_allowlist`, and the reserved `file_download` and `file_upload`) for a TTL window, after which the matching confirm hooks pass without asking the human. `native_device_app` is not among them: an app a real phone's allowlist sends to a person always goes to the person. The hooks exist to hold the agent's own actions until someone says yes, so a tool that lets the agent say yes has to be the operator's opt-in. Without the capability `approve_actions` returns the standard gate refusal (`requiredCapability: "self-approval"`) and grants nothing; under `BROWX_CONFIG_READONLY=1` it is not registered at all. Every grant and every consume is logged. When one hook is the only thing in the way, removing it from `BROWX_CONFIRM_REQUIRED` is narrower than enabling this. Loud one-time warning at server boot. Pinned by `test/keystone/approval-config-gate.keystone.test.ts`.
+  Lets the agent pre-approve confirm-required scopes (`byob_action`, `navigate_off_allowlist`, and the reserved `file_download` and `file_upload`) for a TTL window, after which the matching confirm hooks pass without asking the human. `native_device_app` and `native_desktop_app` are not among them: an app a real phone's allowlist or the desktop allowlist sends to a person always goes to the person. The hooks exist to hold the agent's own actions until someone says yes, so a tool that lets the agent say yes has to be the operator's opt-in. Without the capability `approve_actions` returns the standard gate refusal (`requiredCapability: "self-approval"`) and grants nothing; under `BROWX_CONFIG_READONLY=1` it is not registered at all. Every grant and every consume is logged. When one hook is the only thing in the way, removing it from `BROWX_CONFIRM_REQUIRED` is narrower than enabling this. Loud one-time warning at server boot. Pinned by `test/keystone/approval-config-gate.keystone.test.ts`.
 
 - `human-gate-override`, default **off**. Tools: none; it gates one branch of `set_permission_policy`, `set_fs_picker_policy`, `set_notification_policy` and `grant_permissions`.
 
@@ -891,6 +891,39 @@ the same gate refusal and hint.
   **One UiAutomator owner per device.** An `android-app` session leases a device serial, and a second session on the same serial gets a structured refusal naming the holder. This is a correctness gate, not a courtesy one: two UiAutomator clients on one device make every hierarchy dump fail for both.
 
   **What the engines cannot observe, they refuse.** Neither declares a `network`, `storage`, `script` or `emulation` sub-interface, so those families return the engine-refusal envelope instead of a plausible empty. There is no protocol-level tap on a native app without a system proxy or a VPN profile, and installing either is the operator's decision, which browxai never makes on their behalf. Loud one-time warning at server boot. Same posture class as `replay` / `network-body` / `secrets`.
+
+- `native-desktop`, default **off**. Tools: `desktop_app_list`, `desktop_app_launch`, `desktop_app_quit`, `desktop_window_list`, `desktop_window_focus`, **and `open_session` on `macos-app`, `windows-app` and `linux-app` themselves**, which return the standard capability refusal (`requiredCapability: "native-desktop"`) when it is not granted.
+
+  Desktop application control on the operator's own machine (RFC 0016): a Cocoa or SwiftUI app on a Mac, a Win32, WPF, WinUI or UWP app on Windows, a GTK or Qt app on Linux, through the OS accessibility tree and OS-level input. **Its reach is larger than any engine browxai has shipped.** A desktop session acts on the operator's own machine, signed in as the operator, next to every other app they have open. The gate sits at session creation as well as per tool, as for `native-device`, so nothing reaches the allowlist, the OS or a helper without it. `native-device` does not stand in for it: an operator who allows a simulator has not allowed their desktop.
+
+  **This build ships no desktop helper.** The OS calls run in a small native helper per OS, outside Node, and none ships yet. Every desktop session refuses: on another OS with `<kind>-os-unsupported`, and on its own OS with `<kind>-helper-missing` once the policy checks below pass. The capability, the policy layer, the helper protocol and the five tools are in place, so the releases that ship a helper add OS calls to a surface that already refuses.
+
+  **The capability alone opens nothing.** A session also needs:
+
+  - **The app on `BROWX_DESKTOP_APPS`.** Exact identities, no wildcard and no prefix: a bundle id on macOS (compared without regard to case), `aumid:<AppUserModelID>` or `path:<full image path>` on Windows (the path compared without regard to case), `exe:<absolute path>` or `desktop:<desktop file id>` on Linux. Unset or empty refuses every session with `desktop-app-not-allowlisted`. An entry that does not parse refuses the whole list (`desktop-app-list-invalid`). `BROWX_DESKTOP_APP` names the default target and must be on the list; with several entries and no default the session refuses. A pid alone is never an identity, and neither is a window title.
+  - **No config-store key.** `BROWX_DESKTOP_APPS`, `BROWX_DESKTOP_APP`, the rate limits, the snapshot ceiling, the human-first pause and `BROWX_DESKTOP_QUIT_ON_CLOSE` come from the server's environment only, so `set_config` and a saved layer cannot widen them. Each one fails closed: a value that does not parse refuses the session.
+  - **The `native_desktop_app` hook.** A launch of an app off the list, and every session open or launch on a listed app from the built-in high-reach list, asks a person every time. With no human channel, or with the hook left out of `BROWX_CONFIRM_REQUIRED`, it refuses. `approve_actions` cannot grant it, the pre-approval store is not consulted, and an answer carries no grant.
+  - **The high-reach list.** Terminals and shells, script editors, browsers, password managers and keychain tools, system settings, installers and package managers, remote-access tools, and the OS's own security and account apps. The operator cannot shorten it. An app on it that is not listed exactly refuses (`desktop-app-high-reach`). A desktop session on a terminal is shell access, which no capability grants.
+
+  What the policy layer enforces, each rule tested against a fake helper:
+
+  - **One session per app instance** (`desktop-app-leased`, naming the holder). A session opens only on an app that is already running with exactly one instance. It never starts one unasked.
+  - **Rate limits.** Per session: 10 input events per second, 5,000 input events, 20 launches and quits together, 60 window focus calls, each set by a `BROWX_DESKTOP_MAX_*` variable. Over a limit refuses with `desktop-rate-limit`. They bound a runaway loop. They do not stop one wrong click.
+  - **Foreground fence, hit test, human first.** Before input, the target app's window must have the focus (`desktop-target-not-frontmost`, naming the frontmost app only when it is on the list), the process at a pointer's point must be the target's (`desktop-point-not-in-target`), and the person must not have used the mouse or keyboard within `BROWX_DESKTOP_HUMAN_IDLE_MS` (default 1,500, `desktop-human-active`). An action never raises a window: `desktop_window_focus` is the one tool that moves focus. The decisions are in place; the input they guard ships with the helper.
+  - **Quit is polite.** `desktop_app_quit` asks an app on the list to quit, and the app may ask to save. No forced kill. Closing a session leaves the app running unless the session launched it and the operator set `BROWX_DESKTOP_QUIT_ON_CLOSE=1`.
+  - **Launch takes no arguments from a call.** No command line, environment or working directory comes from a tool call.
+  - **Secure fields.** A password field's value is never read: the tree carries `<secure>`, and the daemon masks it again whatever the helper sent.
+  - **Refusals by name.** `navigate`, `go_back`, `go_forward`, `set_viewport` and `act_and_diff` refuse on every desktop kind. The `network`, `storage`, `script`, `emulation` and `page` families refuse, and so do the CDP-deep tools.
+  - **Logging.** Each launch, attach, quit and focus is logged with the app identity. No log line carries typed text, a field value or a window title.
+
+  What it does not cover:
+
+  - **An allowed app can act for the operator.** It can send mail, post, pay or delete. The guard rails bound which app; they do not bound what the agent does inside it.
+  - **Same-user code is outside the boundary.** Any process running as the same user can connect to the daemon's socket. browxai bounds the agent.
+  - **Pixels are not masked.** Window screenshots hold whatever the window shows, including text the tree masks, and notification banners drawn over the window may appear in them.
+  - **The check and the event are two steps.** The fence, the hit test and the focus check between text chunks narrow the window in which input can reach the wrong app. They do not close it.
+
+  Loud one-time warning at server boot. Same posture class as `native-device`.
 
 - `secrets`, default **off**. Tools: `register_secret`.
 
@@ -1072,18 +1105,20 @@ The `confirmRequired` set lists actions that block on `await_human` before
 executing, regardless of capability:
 
 ```
-BROWX_CONFIRM_REQUIRED=navigate_off_allowlist,byob_action,native_device_app
+BROWX_CONFIRM_REQUIRED=navigate_off_allowlist,byob_action,native_device_app,native_desktop_app
 ```
 
 That is the default. `navigate_off_allowlist` acts only when an allowlist is set,
-`byob_action` only in an attached session, and `native_device_app` only in an `ios-app`
-session on a real phone, for an app the phone's allowlist sends to a person.
+`byob_action` only in an attached session, `native_device_app` only in an `ios-app`
+session on a real phone, for an app the phone's allowlist sends to a person, and
+`native_desktop_app` only on a desktop-app engine, for an app off `BROWX_DESKTOP_APPS`
+or a listed app on the built-in high-reach list.
 `file_download` and `file_upload` are accepted and reserved: no tool consults them yet.
 
-`native_device_app` is stricter than the others. Leaving it out of the list makes those
-apps refuse with no prompt, so its absence earns no startup warning. No pre-approval
-covers it, and an operator's answer carries no grant: a person answers each launch and
-each install.
+`native_device_app` and `native_desktop_app` are stricter than the others. Leaving one
+out of the list makes those apps refuse with no prompt, so its absence earns no startup
+warning. No pre-approval covers either, and an operator's answer carries no grant: a
+person answers each launch, each install and each desktop session open.
 
 A value for `BROWX_CONFIRM_REQUIRED` replaces the default set, so a list written to add a
 hook also drops every default it leaves out. The server logs a warning at start for each

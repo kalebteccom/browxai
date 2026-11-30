@@ -1,0 +1,216 @@
+// The protocol client against the fake helper, over the in-memory pipe: the
+// method table, the version check, refusals carrying the helper's code,
+// timeouts, a crashed helper and malformed frames.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DesktopHelperClient } from "./desktop-client.js";
+import {
+  decodeResponse,
+  DESKTOP_METHODS,
+  DESKTOP_PROTOCOL_VERSION,
+  encodeFrame,
+  LineDecoder,
+} from "./desktop-protocol.js";
+import { defaultDesktop, fakeHelper } from "./__fixtures__/fake-helper.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("framing", () => {
+  it("one frame is one JSON line", () => {
+    const line = encodeFrame({ jsonrpc: "2.0", id: 1, method: "apps", params: {} });
+    expect(line.endsWith("\n")).toBe(true);
+    expect(line.indexOf("\n")).toBe(line.length - 1);
+  });
+
+  it("LineDecoder joins split chunks and keeps the remainder", () => {
+    const d = new LineDecoder();
+    expect(d.push('{"a":')).toEqual([]);
+    expect(d.push('1}\n{"b"')).toEqual(['{"a":1}']);
+    expect(d.push(":2}\n\n")).toEqual(['{"b":2}']);
+  });
+
+  it("LineDecoder refuses a frame past its cap", () => {
+    const d = new LineDecoder(8);
+    expect(() => d.push("0123456789")).toThrow(/^desktop-helper-protocol-error: /);
+  });
+
+  it("decodeResponse refuses what is not JSON-RPC 2.0", () => {
+    expect(() => decodeResponse("nope")).toThrow(/not JSON/);
+    expect(() => decodeResponse('{"id":1,"result":1}')).toThrow(/not JSON-RPC 2.0/);
+    expect(() => decodeResponse('{"jsonrpc":"2.0","result":1}')).toThrow(/no id/);
+    expect(() => decodeResponse('{"jsonrpc":"2.0","id":1,"error":{}}')).toThrow(/malformed/);
+    expect(decodeResponse('{"jsonrpc":"2.0","id":1,"result":null}')).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      result: null,
+    });
+  });
+
+  it("the method table is the driver port plus nothing else", () => {
+    expect(DESKTOP_METHODS).toEqual([
+      "hello",
+      "apps",
+      "launch",
+      "quit",
+      "windows",
+      "focusWindow",
+      "tree",
+      "find",
+      "act",
+      "setValue",
+      "pointer",
+      "keys",
+      "text",
+      "scroll",
+      "frontmost",
+      "hitTest",
+      "captureWindow",
+      "humanIdleMs",
+      "close",
+    ]);
+  });
+});
+
+describe("DesktopHelperClient against the fake helper", () => {
+  it("hello sends the protocol version and returns the helper's state", async () => {
+    const { helper, transport } = fakeHelper();
+    const client = new DesktopHelperClient(transport);
+    const hello = await client.hello();
+    expect(hello.protocol).toBe(DESKTOP_PROTOCOL_VERSION);
+    expect(helper.calls[0]).toEqual({
+      method: "hello",
+      params: { protocol: DESKTOP_PROTOCOL_VERSION },
+    });
+  });
+
+  it("refuses a helper on another protocol version", async () => {
+    const desktop = defaultDesktop();
+    desktop.hello.protocol = DESKTOP_PROTOCOL_VERSION + 1;
+    const { transport } = fakeHelper(desktop);
+    await expect(new DesktopHelperClient(transport).hello()).rejects.toThrow(
+      /^desktop-helper-protocol-mismatch: /,
+    );
+  });
+
+  it("drives every read and input method with the wire params the helper expects", async () => {
+    const { helper, transport } = fakeHelper();
+    const c = new DesktopHelperClient(transport);
+    const target = { pid: 100, windowId: "w1" };
+    const path = { pid: 100, windowId: "w1", indexPath: [0, 2] };
+    await c.apps();
+    await c.windows(100);
+    await c.tree(100, "w1", {
+      maxNodes: 10,
+      maxDepth: 2,
+      maxMs: 50,
+      includeHidden: false,
+      scope: "window",
+    });
+    await c.find({ pid: 100, identifier: "save" });
+    await c.act(path, "press");
+    await c.setValue(path, "hello");
+    await c.pointer(target, { kind: "click", at: { x: 5, y: 5 }, button: "left" });
+    await c.keys(target, { key: "s", modifiers: ["meta"] });
+    expect(await c.text(target, "abc")).toEqual({ sent: 3 });
+    await c.scroll(target, { x: 1, y: 1 }, 0, -3);
+    await c.frontmost();
+    await c.hitTest({ x: 5, y: 5 });
+    const shot = await c.captureWindow("w1");
+    expect(shot.png.toString()).toBe("png");
+    expect(await c.humanIdleMs()).toBe(60_000);
+    await c.focusWindow("w1");
+    expect(helper.methods()).toEqual([
+      "apps",
+      "windows",
+      "tree",
+      "find",
+      "act",
+      "setValue",
+      "pointer",
+      "keys",
+      "text",
+      "scroll",
+      "frontmost",
+      "hitTest",
+      "captureWindow",
+      "humanIdleMs",
+      "focusWindow",
+    ]);
+    expect(helper.calls.find((x) => x.method === "act")?.params).toEqual({ path, action: "press" });
+  });
+
+  it("a helper refusal comes back as a DesktopError with the helper's code and data", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.refuse("text", "desktop-focus-moved", "focus left the target after 32 characters", {
+      sent: 32,
+    });
+    const c = new DesktopHelperClient(transport);
+    const err = await c.text({ pid: 100, windowId: "w1" }, "x".repeat(64)).catch((e) => e);
+    expect(err).toMatchObject({ code: "desktop-focus-moved", data: { sent: 32 } });
+    expect(String(err.message)).toMatch(/^desktop-focus-moved: /);
+  });
+
+  it("times a call out and drops a late answer", async () => {
+    vi.useFakeTimers();
+    const { helper, transport } = fakeHelper();
+    helper.never("apps");
+    const c = new DesktopHelperClient(transport, { timeoutMs: 100 });
+    const pending = c.apps();
+    const assertion = expect(pending).rejects.toThrow(/^desktop-helper-timeout: .*`apps`/);
+    await vi.advanceTimersByTimeAsync(150);
+    await assertion;
+  });
+
+  it("gives a tree walk its own budget plus the margin before it times out", async () => {
+    vi.useFakeTimers();
+    const { helper, transport } = fakeHelper();
+    helper.never("tree");
+    const c = new DesktopHelperClient(transport, { timeoutMs: 100 });
+    let settled = false;
+    const p = c
+      .tree(100, "w1", {
+        maxNodes: 1,
+        maxDepth: 1,
+        maxMs: 1_000,
+        includeHidden: false,
+        scope: "window",
+      })
+      .catch((e: Error) => {
+        settled = true;
+        return e;
+      });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(String(((await p) as Error).message)).toMatch(/^desktop-helper-timeout: /);
+  });
+
+  it("a crashed helper rejects the pending call and every later one", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.never("apps");
+    const c = new DesktopHelperClient(transport);
+    const pending = c.apps();
+    helper.crash();
+    await expect(pending).rejects.toThrow(/^desktop-helper-closed: .*helper exited/);
+    await expect(c.frontmost()).rejects.toThrow(/^desktop-helper-closed: /);
+  });
+
+  it("a malformed frame from the helper closes the connection", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.never("apps");
+    const c = new DesktopHelperClient(transport);
+    const pending = c.apps();
+    helper.sendRaw("not json\n");
+    await expect(pending).rejects.toThrow(/^desktop-helper-protocol-error: /);
+  });
+
+  it("close tells the helper and then refuses further calls", async () => {
+    const { helper, transport } = fakeHelper();
+    const c = new DesktopHelperClient(transport);
+    await c.close();
+    expect(helper.methods()).toEqual(["close"]);
+    await expect(c.apps()).rejects.toThrow(/^desktop-helper-closed: /);
+  });
+});

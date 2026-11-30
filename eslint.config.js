@@ -121,6 +121,9 @@ const ENGINE_KINDS = [
   "ios-app",
   "android-app",
   "electron",
+  "macos-app",
+  "windows-app",
+  "linux-app",
 ];
 
 // Files whose single responsibility IS engine selection — engine literals are the

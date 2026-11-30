@@ -7,6 +7,8 @@
 //   - byob_action: a held tool call in an attached session (desktop, Android or Electron)
 //   - native_device_app: app_launch / app_install of an app a real phone's
 //     allowlist sends to a person (RFC 0014 G3). Never pre-approvable.
+//   - native_desktop_app: a desktop-app session, launch or attach on an app the
+//     desktop allowlist sends to a person (RFC 0016 G3). Never pre-approvable.
 //   - file_download / file_upload: (slot reserved; future tools)
 //
 // Configuring via env: BROWX_CONFIRM_REQUIRED (handled in src/util/capabilities.ts).
@@ -255,44 +257,107 @@ export async function confirmByobAction(
   });
 }
 
+/** One never-grantable hold: the hook, where the action lands, and the list the
+ *  operator edits to stop the prompt. The two native app hooks share every rule
+ *  and differ only in these words. */
+interface PersonOnlyHold {
+  hook: "native_device_app" | "native_desktop_app";
+  /** The log label `askHuman` prints. */
+  label: string;
+  /** Where the action lands, as a phrase: "on a phone". */
+  where: string;
+  /** The same place in the operator's summary line. */
+  summaryWhere: string;
+  /** What the operator can do instead of answering. */
+  fix: (appId: string) => string;
+}
+
+const DEVICE_HOLD: PersonOnlyHold = {
+  hook: "native_device_app",
+  label: "native-device-app",
+  where: "on a phone",
+  summaryWhere: "on the allowlisted phone",
+  fix: (appId) =>
+    `Ask the operator to list "${appId}" in BROWX_IOS_DEVICE_APPS if the agent should reach it.`,
+};
+
+const DESKTOP_HOLD: PersonOnlyHold = {
+  hook: "native_desktop_app",
+  label: "native-desktop-app",
+  where: "on the desktop",
+  summaryWhere: "on this desktop",
+  fix: (appId) =>
+    `Ask the operator to list "${appId}" in BROWX_DESKTOP_APPS if the agent should reach it. ` +
+    "An app on the built-in high-reach list still asks a person at every session open.",
+};
+
 /**
- * Decide whether an `app_launch` or `app_install` on a real phone may proceed
- * for an app the phone's allowlist sends to a person: one off
- * BROWX_IOS_DEVICE_APPS, or an Apple system app listed on it (RFC 0014 G3, G4).
- *
  * Stricter than the other hooks, in three ways. Without the hook in
  * BROWX_CONFIRM_REQUIRED the call refuses; it never proceeds unasked. No
  * pre-approval counts: the agent whose action this holds must not be the one
  * that approves it, so `approve_actions` and its store are not consulted. And
- * an approval carries no grant: a person answers every launch.
+ * an approval carries no grant: a person answers every call.
  */
-export async function confirmNativeDeviceApp(
+async function confirmPersonOnly(
+  hold: PersonOnlyHold,
   toolName: string,
   appId: string,
   why: string,
   ctx: ConfirmContext,
 ): Promise<ConfirmDecision> {
-  const fix = `Ask the operator to list "${appId}" in BROWX_IOS_DEVICE_APPS if the agent should reach it.`;
-  if (!ctx.hooks.has("native_device_app")) {
+  const { hook, where } = hold;
+  const fix = hold.fix(appId);
+  if (!ctx.hooks.has(hook)) {
     return {
       ok: false,
-      reason: `native_device_app: "${appId}" is ${why}, and native_device_app is not in BROWX_CONFIRM_REQUIRED, so ${toolName} refuses on a phone. ${fix}`,
+      reason: `${hook}: "${appId}" is ${why}, and ${hook} is not in BROWX_CONFIRM_REQUIRED, so ${toolName} refuses ${where}. ${fix}`,
       asked: false,
     };
   }
   if (!ctx.bridge || !ctx.bridge.humanChannelAvailable()) {
     return {
       ok: false,
-      reason: `native_device_app: "${appId}" is ${why}, so ${toolName} on a phone needs a person's approval, and this session has no human channel to ask on. ${fix}`,
+      reason: `${hook}: "${appId}" is ${why}, so ${toolName} ${where} needs a person's approval, and this session has no human channel to ask on. ${fix}`,
       asked: false,
     };
   }
-  return askHuman(ctx, "native-device-app", `confirm ${toolName} on a phone: ${appId} (${why})`, {
+  return askHuman(ctx, hold.label, `confirm ${toolName} ${where}: ${appId} (${why})`, {
     kind: "approval",
-    scope: "native_device_app",
+    scope: hook,
     tool: toolName,
-    summary: `${toolName} "${appId}" on the allowlisted phone (${why})`,
+    summary: `${toolName} "${appId}" ${hold.summaryWhere} (${why})`,
   });
+}
+
+/**
+ * Decide whether an `app_launch` or `app_install` on a real phone may proceed
+ * for an app the phone's allowlist sends to a person: one off
+ * BROWX_IOS_DEVICE_APPS, or an Apple system app listed on it (RFC 0014 G3, G4).
+ * The rules are `confirmPersonOnly`'s.
+ */
+export function confirmNativeDeviceApp(
+  toolName: string,
+  appId: string,
+  why: string,
+  ctx: ConfirmContext,
+): Promise<ConfirmDecision> {
+  return confirmPersonOnly(DEVICE_HOLD, toolName, appId, why, ctx);
+}
+
+/**
+ * Decide whether a desktop-app session may open on, launch or attach to an app
+ * the desktop allowlist sends to a person: one off BROWX_DESKTOP_APPS, or one on
+ * the built-in high-reach list that the operator listed exactly (RFC 0016 G3,
+ * G4). The rules are `confirmPersonOnly`'s, so `approve_actions` can never grant
+ * it and no answer carries a grant.
+ */
+export function confirmNativeDesktopApp(
+  toolName: string,
+  appId: string,
+  why: string,
+  ctx: ConfirmContext,
+): Promise<ConfirmDecision> {
+  return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx);
 }
 
 /** Extend the confirm scope the operator approved, when the answer carried a

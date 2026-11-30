@@ -34,7 +34,9 @@ const BROWSER_TYPES: Partial<Record<EngineKind, BrowserType>> = {
  *  Android-app (the NON-BROWSER engines — an app on the iOS Simulator over
  *  XCUITest, and a React Native app on an Android emulator over adb) + Electron (a
  *  desktop Electron app attached over its --remote-debugging-port — full CDP,
- *  `deep: true`, attach-only). All eight `EngineKind` members are implemented; the
+ *  `deep: true`, attach-only) + the three desktop-app engines (RFC 0016), which
+ *  register and refuse until their helpers ship. All eleven `EngineKind` members
+ *  are accepted; the
  *  no-silent-no-op selection error remains for any future engine declared before
  *  its adapter lands. */
 export const IMPLEMENTED_ENGINES: readonly EngineKind[] = [
@@ -57,6 +59,12 @@ export const IMPLEMENTED_ENGINES: readonly EngineKind[] = [
   // `BrowserType` above and reuses the CDP transport verbatim; it is attach-only
   // and rides the `byob-attach` capability at session creation.
   "electron",
+  // The plain desktop-app engines (RFC 0016). Accepted by name so the refusal is
+  // the engine's own: each needs `native-desktop` at session creation, refuses
+  // on the wrong OS, and refuses on the right one until its helper ships.
+  "macos-app",
+  "windows-app",
+  "linux-app",
 ];
 
 export class EngineNotYetSupportedError extends Error {
