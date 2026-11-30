@@ -4,6 +4,7 @@ import {
   gotoWithCommitResend,
   gotoWithinDeadline,
   isRequestedDocument,
+  isSameUrlInterruption,
   navigateWarnings,
   resentWarning,
   LOADED_BEFORE_GOTO_WARNING,
@@ -183,6 +184,171 @@ describe("gotoWithCommitResend", () => {
 
   it("names the stall window in the warning", () => {
     expect(resentWarning(1500)).toContain("1500ms");
+  });
+
+  it("succeeds when the slow first goto resolves after interrupting the resend to the same URL", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const page = new FakePage([
+      // Slow original goto: response arrives, commit is delayed past stallMs,
+      // then the original navigation finishes committing after the resend starts.
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(45);
+        p.currentUrl = url;
+        p.emit("framenavigated", MAIN);
+        return null;
+      },
+      // Resend is interrupted by the original navigation to the exact same URL.
+      async () => {
+        await tick(5);
+        throw new Error(
+          `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"\nCall log:\n  - navigating to "${url}", waiting until "domcontentloaded"\n`,
+        );
+      },
+    ]);
+    await expect(gotoWithCommitResend(page.asPage(), url, 5000, 20)).resolves.toEqual({
+      resent: true,
+    });
+    expect(page.calls).toHaveLength(2);
+    expect(page.listenerCount("framenavigated")).toBe(0);
+    expect(page.listenerCount("response")).toBe(0);
+  });
+
+  it("succeeds when the slow first goto resolves while the resend hangs", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const page = new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(40);
+        p.currentUrl = url;
+        p.emit("framenavigated", MAIN);
+        return null;
+      },
+      async () => {
+        await tick(500);
+        throw new Error("page.goto: Timeout 500ms exceeded.");
+      },
+    ]);
+    const started = Date.now();
+    await expect(gotoWithCommitResend(page.asPage(), url, 5000, 20)).resolves.toEqual({
+      resent: true,
+    });
+    expect(Date.now() - started).toBeLessThan(250);
+  });
+
+  it("recovers from mutual same-URL interruption when the page commits and loads the URL", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const err = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;
+    const page = new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(25);
+        throw new Error(err);
+      },
+      async (p) => {
+        await tick(10);
+        setTimeout(() => {
+          p.currentUrl = url;
+          p.emit("framenavigated", MAIN);
+        }, 15);
+        throw new Error(err);
+      },
+    ]);
+    await expect(gotoWithCommitResend(page.asPage(), url, 500, 20)).resolves.toEqual({
+      resent: true,
+    });
+    expect(page.calls).toHaveLength(2);
+    expect(page.listenerCount("framenavigated")).toBe(0);
+  });
+
+  it("propagates interruption to a different URL instead of treating it as loaded", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const page = new FakePage([
+      stalls(200),
+      async (p) => {
+        await tick(5);
+        p.currentUrl = "http://127.0.0.1:35617/login";
+        throw new Error(
+          `page.goto: Navigation to "${url}" is interrupted by another navigation to "http://127.0.0.1:35617/login"`,
+        );
+      },
+    ]);
+    await expect(gotoWithCommitResend(page.asPage(), url, 500, 20)).rejects.toThrow(
+      /interrupted by another navigation to "http:\/\/127\.0\.0\.1:35617\/login"/,
+    );
+  });
+
+  it("propagates mutual same-URL interruption when the page stays on about:blank", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const err = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;
+    const page = new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(25);
+        throw new Error(err);
+      },
+      async () => {
+        await tick(10);
+        throw new Error(err);
+      },
+    ]);
+    await expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
+      /interrupted by another navigation/,
+    );
+  });
+
+  it("does not mistake an uncommitted reload for a recovered same-URL interruption", async () => {
+    const url = "http://127.0.0.1:35617/";
+    const err = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;
+    const page = new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(25);
+        throw new Error(err);
+      },
+      async () => {
+        await tick(10);
+        throw new Error(err);
+      },
+    ]);
+    page.currentUrl = url;
+    await expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
+      /interrupted by another navigation/,
+    );
+    expect(page.readyStateReads).toBe(0);
+  });
+});
+
+describe("isSameUrlInterruption", () => {
+  it.each([
+    [
+      'page.goto: Navigation to "http://127.0.0.1:35617/" is interrupted by another navigation to "http://127.0.0.1:35617/"',
+      "http://127.0.0.1:35617/",
+      true,
+    ],
+    [
+      'page.goto: Navigation to "http://x/" is interrupted by another navigation to "http://x#top"',
+      "http://x/",
+      true,
+    ],
+    [
+      'page.goto: Navigation to "http://x/" is interrupted by another navigation to "http://x/login"',
+      "http://x/",
+      false,
+    ],
+    [
+      'page.goto: Navigation to "http://x/" is interrupted by another navigation to "about:blank"',
+      "http://x/",
+      false,
+    ],
+    ["page.goto: Timeout 5000ms exceeded.", "http://x/", false],
+  ])("matches %s against %s -> %s", (message, url, expected) => {
+    expect(isSameUrlInterruption(new Error(message), url)).toBe(expected);
   });
 });
 
