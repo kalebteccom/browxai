@@ -23,7 +23,7 @@ function desktopEntry(): SessionEntry {
     close: () => driver.close(),
   };
   return {
-    session: { engine: "macos-app", desktop: handle },
+    session: { engine: "macos-app", desktop: () => handle },
     refs: new RefRegistry(),
   } as unknown as SessionEntry;
 }

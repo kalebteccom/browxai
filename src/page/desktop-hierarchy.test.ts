@@ -86,6 +86,9 @@ function makeHandle(
         tree: root,
       },
     ],
+    frontmost: { pid: 5100, identity: "com.example.fixture", focusedWindowId: "4201" },
+    hit: { pid: 5100, windowId: "4201" },
+    idleMs: 60_000,
   });
   const { transport } = fakeHelper(desktop);
   const client = new DesktopHelperClient(transport);

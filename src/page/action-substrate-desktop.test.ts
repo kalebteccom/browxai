@@ -223,15 +223,25 @@ describe("DesktopActionSubstrate: click, fill, press", () => {
 
     const fillRes = await actions.fill({
       target: { selector: '[identifier="input-name"]' },
-      value: "Bearer <API_TOKEN>",
+      value: "<API_TOKEN>",
     });
     expect(fillRes.ok).toBe(false);
+    expect(fillRes.error).toMatch(/^native-secret-unsupported:/);
     expect(fillRes.error).toMatch(/API_TOKEN/);
     expect(fillRes.error).toMatch(/macos-app/);
     expect(helper.calls).toHaveLength(0);
 
+    const unregisteredRes = await actions.fill({
+      target: { selector: '[identifier="input-name"]' },
+      value: "<UNREGISTERED_SECRET>",
+    });
+    expect(unregisteredRes.ok).toBe(false);
+    expect(unregisteredRes.error).toMatch(/UNREGISTERED_SECRET/);
+    expect(helper.calls).toHaveLength(0);
+
     const pressRes = await actions.press({ key: "<API_TOKEN>" });
     expect(pressRes.ok).toBe(false);
+    expect(pressRes.error).toMatch(/^native-secret-unsupported:/);
     expect(pressRes.error).toMatch(/API_TOKEN/);
     expect(helper.calls).toHaveLength(0);
   });
@@ -244,7 +254,7 @@ describe("DesktopActionSubstrate: click, fill, press", () => {
     });
     expect(res.ok).toBe(true);
     const setVal = helper.calls.find((c) => c.method === "setValue");
-    expect(setVal?.params).toMatchObject({ value: "<LITERAL>" });
+    expect(setVal?.params).toMatchObject({ text: "<LITERAL>" });
   });
 
   it("press dispatches parsed chords and optionally focuses target element", async () => {
@@ -391,7 +401,9 @@ describe("DesktopActionSubstrate: ActionResult.structure and guard-rail propagat
 
     const res = await actions.click({ target: { selector: '[identifier="btn-save"]' } });
     expect(res.ok).toBe(true);
-    expect(res.structure.appeared).toContain('dialog "Confirm Save"');
+    expect(res.structure.appeared).toEqual([
+      expect.objectContaining({ role: "dialog", name: "Confirm Save" }),
+    ]);
   });
 
   it("never degrades guard-rail refusals (stopped, human-active, focus-moved, rate-limit) to fallback", async () => {

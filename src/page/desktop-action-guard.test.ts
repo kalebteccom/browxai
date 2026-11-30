@@ -198,10 +198,21 @@ describe("preflightDesktopInput", () => {
   });
 
   it("verifyPointerPoint enforces both bounds and hitTest", async () => {
-    const { handle } = makeHandle({ hitPid: 100, hitWindowId: "w2" });
-    await expect(verifyPointerPoint(handle, WINDOW, { x: 250, y: 150 })).rejects.toThrow(
+    // Foreign process at point is refused by G7 hitTestFence.
+    const { handle: foreign } = makeHandle({ hitPid: 999, hitWindowId: "w2" });
+    await expect(verifyPointerPoint(foreign, WINDOW, { x: 250, y: 150 })).rejects.toThrow(
       /^desktop-point-not-in-target: /,
     );
+    // Point outside the target window frame is refused before hitTest.
+    await expect(verifyPointerPoint(foreign, WINDOW, { x: 10, y: 10 })).rejects.toThrow(
+      /^desktop-point-not-in-target: /,
+    );
+    // Another window of the same target pid (such as a sheet or menu) is allowed by G7.
+    const { handle: samePid } = makeHandle({ hitPid: 100, hitWindowId: "w2" });
+    await expect(verifyPointerPoint(samePid, WINDOW, { x: 250, y: 150 })).resolves.toEqual({
+      pid: 100,
+      windowId: "w1",
+    });
   });
 });
 

@@ -131,7 +131,9 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       helper.resetDialog();
       const clicked = parseJson(await server.handlers.click!({ session, ref: saveRef }));
       expect(clicked.ok).toBe(true);
-      expect((clicked.structure as { appeared?: string[] }).appeared).toContain('dialog "Saved"');
+      expect((clicked.structure as { appeared?: unknown[] }).appeared).toEqual([
+        expect.objectContaining({ role: "dialog", name: "Saved" }),
+      ]);
 
       // 4. Fill, press, hover, scroll, double_click, drag (preflight + move), mouse_*.
       const filled = parseJson(
@@ -286,7 +288,10 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
 
       // 11. Page sub-interface gates remain closed on desktop sessions.
       const actDiff = parseJson(
-        await server.handlers.act_and_diff!({ session, tool: "click", args: { ref: saveRef } }),
+        await server.handlers.act_and_diff!({
+          session,
+          action: { tool: "click", args: { ref: saveRef } },
+        }),
       );
       expect(actDiff.ok).toBe(false);
 
@@ -298,9 +303,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       );
       expect(fillForm.ok).toBe(false);
 
-      const watched = parseJson(
-        await server.handlers.watch!({ session, action: "start", selectors: ["button"] }),
-      );
+      const watched = parseJson(await server.handlers.watch!({ session, durationMs: 250 }));
       expect(watched.ok).toBe(false);
 
       const actSample = parseJson(

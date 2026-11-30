@@ -81,17 +81,17 @@ export function registerActionGestureTools(
       }
       const e = await host.entryFor(session);
       try {
-        const dragArgs = {
+        const actions = host.actionsFor?.(e);
+        const buildDragArgs = () => ({
           from: toActionTarget(from),
           to: to ? toActionTarget(to) : { coords: { x: 0, y: 0 } },
           steps,
           preflight,
-        };
-        const actions = host.actionsFor?.(e);
+        });
         const r = await withDeadline(
           actions?.drag
-            ? actions.drag(dragArgs)
-            : drag(requirePage(e.session), host.elementFor(e), dragArgs),
+            ? actions.drag(buildDragArgs())
+            : drag(requirePage(e.session), host.elementFor(e), buildDragArgs()),
           host.cfgActionTimeout(),
           "drag",
         );
@@ -120,12 +120,15 @@ export function registerActionGestureTools(
       if (g) return g;
       const e = await host.entryFor(session);
       try {
-        const resolvedTarget = toActionTarget(target);
         const actions = host.actionsFor?.(e);
         const r = await withDeadline(
           actions?.doubleClick
-            ? actions.doubleClick(resolvedTarget)
-            : doubleClick(requirePage(e.session), host.elementFor(e), resolvedTarget as never),
+            ? actions.doubleClick(toActionTarget(target))
+            : doubleClick(
+                requirePage(e.session),
+                host.elementFor(e),
+                toActionTarget(target) as never,
+              ),
           host.cfgActionTimeout(),
           "double_click",
         );
