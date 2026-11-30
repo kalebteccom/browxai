@@ -8,6 +8,8 @@ surface" covers.
 
 ## Unreleased
 
+**Upgrading: `android-app` drives emulators only.** Before this release an `android-app` session drove any device `adb` listed, a physical one included. It now refuses any serial that is not `emulator-<port>` with `android-device-real-refused`, and `device_list` counts non-emulator Android devices in `androidDevicesNotAllowed` without listing or probing them. Start an emulator with `device_boot({avd})` and point `BROWX_ANDROID_APP_SERIAL` at an `emulator-<port>` serial when multiple emulators are running. Emulator sessions are unchanged.
+
 ### Added
 
 - **The `native-desktop` capability and three desktop-app engine kinds, `macos-app`, `windows-app` and `linux-app` (RFC 0016).** Off by default with a startup warning, and required at session creation and by the five new tools. Each kind refuses on another OS (`<kind>-os-unsupported`). No desktop helper ships in this release, so every desktop session refuses with `<kind>-helper-missing` after its policy checks pass. `native-device` does not stand in for it.
@@ -20,6 +22,7 @@ surface" covers.
 
 - `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser engine does.
 - **`act_and_diff` on `ios-app` and `android-app` returns the standard engine refusal.** Both phone engines now declare `act_and_diff` in `refusedTools` (`{ ok: false, error, engine, hint }` pointing at `snapshot`), and `act_and_diff` also checks the `page` sub-interface gate as a backstop on any Page-free engine before reaching `requirePage`. A caller that previously matched the raw "has no browser page" text should match `ok: false` and `engine` instead.
+- **Behavior change: `android-app` enforces an emulator-only serial gate.** `open_session({ engine: "android-app" })` now accepts only `emulator-<port>` serials and refuses non-emulator serials (USB hardware serials, `host:port`, wireless-debugging names) with `android-device-real-refused` before any shell command runs against them. `device_list` lists emulators only and reports non-emulator Android devices as a count in `androidDevicesNotAllowed` without calling `getprop` on them. The live `android-app` keystone gate also selects `emulator-<port>` rows by default unless `BROWX_ANDROID_APP_SERIAL` is set. Emulator sessions are unchanged.
 
 ### Fixed
 
