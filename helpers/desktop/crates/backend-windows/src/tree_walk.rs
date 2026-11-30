@@ -42,6 +42,30 @@ pub fn build_tree_from_raw(raw: &RawUiaNode, budget: &DesktopTreeBudget) -> Desk
     }
 }
 
+/// Convert an already-budgeted `RawUiaNode` tree into a `DesktopTree`,
+/// preserving the `WalkBudget` truncation state and elapsed time recorded by
+/// the upstream UIA walk.
+pub fn materialize_tree_from_walk(raw: &RawUiaNode, walk: &WalkBudget) -> DesktopTree {
+    let (root, nodes) = materialize_node(raw);
+    DesktopTree {
+        root,
+        nodes,
+        ms: walk.elapsed_ms(),
+        truncated: walk.truncation(),
+    }
+}
+
+fn materialize_node(raw: &RawUiaNode) -> (DesktopNode, u32) {
+    let mut children = Vec::with_capacity(raw.children.len());
+    let mut total = 1u32;
+    for child in &raw.children {
+        let (node, count) = materialize_node(child);
+        children.push(node);
+        total = total.saturating_add(count);
+    }
+    (to_desktop_node(raw, children), total)
+}
+
 fn to_desktop_node(raw: &RawUiaNode, children: Vec<DesktopNode>) -> DesktopNode {
     let subrole = if raw.is_dialog && raw.role == "Window" {
         Some("IsDialog".to_string())
@@ -299,5 +323,31 @@ mod tests {
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path.index_path, vec![1]);
+    }
+
+    #[test]
+    fn materialize_tree_from_walk_preserves_truncation_and_masks_passwords() {
+        let tight = DesktopTreeBudget {
+            max_nodes: 2,
+            max_depth: 10,
+            max_ms: 5_000,
+            include_hidden: false,
+            scope: TreeScope::Window,
+        };
+        let mut walk = WalkBudget::new(&tight);
+        assert!(walk.try_visit(0));
+        assert!(walk.try_visit(1));
+        assert!(!walk.try_visit(1));
+
+        let mut pruned = sample_raw();
+        pruned.children.truncate(1);
+        let tree = materialize_tree_from_walk(&pruned, &walk);
+        assert_eq!(tree.nodes, 2);
+        assert_eq!(
+            tree.truncated.as_ref().map(|t| t.reason),
+            Some(TruncationReason::Nodes)
+        );
+        assert!(tree.root.children[0].secure);
+        assert_eq!(tree.root.children[0].value.as_deref(), Some("<secure>"));
     }
 }

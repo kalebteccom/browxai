@@ -28,18 +28,26 @@ const warn = (detail: string, fix: string): Check => ({
   fix,
 });
 
-export type WindowsProbeRunner = (cmd: string, args: readonly string[]) => string;
+export type WindowsProbeRunner = (
+  cmd: string,
+  args: readonly string[],
+  opts?: { env?: NodeJS.ProcessEnv },
+) => string;
 
 export interface WindowsDoctorDeps extends Omit<InstallHelperDeps, "fetcher"> {
   run?: WindowsProbeRunner;
   osRelease?: string;
 }
 
-const defaultRun: WindowsProbeRunner = (cmd, args) =>
+const AUTHENTICODE_SCRIPT =
+  "$s = Get-AuthenticodeSignature -LiteralPath $env:BROWX_DOCTOR_TARGET_PATH; Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject))";
+
+const defaultRun: WindowsProbeRunner = (cmd, args, opts) =>
   execFileSync(cmd, [...args], {
     timeout: 3_000,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
   });
 
 /** Parse the Windows build number from `os.release()` (for example `10.0.22631` -> 22631). */
@@ -57,13 +65,11 @@ function authenticodeRow(binaryPath: string | undefined, run: WindowsProbeRunner
     );
   }
   try {
-    const out = run("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "$s = Get-AuthenticodeSignature -LiteralPath $args[0]; Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject))",
-      binaryPath,
-    ]).trim();
+    const out = run(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE_SCRIPT],
+      { env: { BROWX_DOCTOR_TARGET_PATH: binaryPath } },
+    ).trim();
     const [status, subject = ""] = out.split("|");
     if (status === "Valid") {
       return pass(`Authenticode signer: valid (${subject || "signed"})`);

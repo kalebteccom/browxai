@@ -27,6 +27,8 @@ describe("windowsDesktopHelperRows", () => {
     const bin = join(dir, "browxai-desktop-helper.exe");
     writeFileSync(bin, "stub");
 
+    let capturedPsArgs: readonly string[] = [];
+    let capturedPsEnv: NodeJS.ProcessEnv | undefined;
     const rows = await windowsDesktopHelperRows({
       ctx: {
         env: { BROWX_DESKTOP_HELPER_PATH: bin, SESSIONNAME: "Console" },
@@ -36,13 +38,22 @@ describe("windowsDesktopHelperRows", () => {
       },
       arch: "x64",
       osRelease: `10.0.${WINDOWS_CAPTURE_MIN_BUILD}`,
-      run: (cmd) => {
-        if (cmd === "powershell.exe") return "Valid|CN=Example Publisher\n";
+      run: (cmd, args, opts) => {
+        if (cmd === "powershell.exe") {
+          capturedPsArgs = args;
+          capturedPsEnv = opts?.env;
+          return "Valid|CN=Example Publisher\n";
+        }
         if (cmd === "whoami")
           return '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""\n';
         return "";
       },
     });
+    expect(capturedPsArgs).toHaveLength(4);
+    expect(capturedPsArgs.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-Command"]);
+    expect(capturedPsArgs[3]).toContain("$env:BROWX_DOCTOR_TARGET_PATH");
+    expect(capturedPsArgs.some((a) => a.includes(bin))).toBe(false);
+    expect(capturedPsEnv?.BROWX_DOCTOR_TARGET_PATH).toBe(bin);
     expect(rows.every((r) => r.ok && !r.warn)).toBe(true);
     expect(rows.some((r) => r.detail.includes("Authenticode signer: valid"))).toBe(true);
     expect(rows.some((r) => r.detail.includes("interactive console"))).toBe(true);

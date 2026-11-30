@@ -45,7 +45,7 @@ use crate::identity::{
     control_type_name, display_name_from_path, format_aumid, format_hwnd, format_image_path,
     format_windows_version, integrity_is_elevated, parse_hwnd,
 };
-use crate::tree_walk::{build_tree_from_raw, match_query_in_tree, RawUiaNode};
+use crate::tree_walk::{match_query_in_tree, materialize_tree_from_walk, RawUiaNode};
 
 struct HandleGuard(HANDLE);
 impl Drop for HandleGuard {
@@ -461,7 +461,9 @@ fn extract_raw_uia(
             return None;
         }
 
-        let is_password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        let password_prop = el.CachedIsPassword().map(|b| b.as_bool());
+        let is_password = matches!(password_prop, Ok(true));
+        let may_read_value = matches!(password_prop, Ok(false));
         let is_enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
         let has_focus = el
             .CachedHasKeyboardFocus()
@@ -492,10 +494,9 @@ fn extract_raw_uia(
             .and_then(|v| bool::try_from(&v).ok())
             .unwrap_or(false);
 
-        // Security invariant: never query ValuePattern on a password field.
-        let value = if is_password {
-            None
-        } else if role == "Edit" || role == "Document" {
+        // Security invariant: fail closed on CachedIsPassword(). Only Ok(false)
+        // may query ValuePattern; Err or Ok(true) never touches ValuePattern.
+        let value = if may_read_value && (role == "Edit" || role == "Document") {
             el.GetCurrentPattern(UIA_ValuePatternId)
                 .ok()
                 .and_then(|u| u.cast::<IUIAutomationValuePattern>().ok())
@@ -567,6 +568,7 @@ pub fn walk_uia_tree(
             ));
         }
         let mut walk_budget = WalkBudget::new(budget);
+        let _ = walk_budget.try_visit(0);
         let mut win_raws = Vec::new();
         for w in wins {
             if !walk_budget.can_descend(1) {
@@ -603,12 +605,26 @@ pub fn walk_uia_tree(
             pid,
             children: win_raws,
         };
-        return Ok(build_tree_from_raw(&synthetic, budget));
+        return Ok(materialize_tree_from_walk(&synthetic, &walk_budget));
     }
 
     let hwnd_val =
         parse_hwnd(window_id).map_err(|e| HelperError::refused(DESKTOP_WINDOW_NOT_FOUND, e))?;
     let hwnd = HWND(hwnd_val as *mut c_void);
+    let owner_pid = window_pid(hwnd);
+    if owner_pid == 0 {
+        return Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("window {window_id} has no owning process."),
+        ));
+    }
+    ensure_not_elevated(owner_pid)?;
+    if owner_pid != pid {
+        return Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("window {window_id} does not belong to pid {pid}."),
+        ));
+    }
     // SAFETY: reads UIA subtree rooted at `hwnd` using our configured `CacheRequest`.
     let el = unsafe { uia.ElementFromHandleBuildCache(hwnd, &cache_req) }.map_err(|e| {
         HelperError::refused(
@@ -623,7 +639,7 @@ pub fn walk_uia_tree(
             format!("could not walk UIA tree for window {window_id}."),
         )
     })?;
-    Ok(build_tree_from_raw(&raw, budget))
+    Ok(materialize_tree_from_walk(&raw, &walk_budget))
 }
 
 pub fn find_uia(query: &DesktopQuery) -> HelperResult<Vec<DesktopMatch>> {
