@@ -1,0 +1,284 @@
+// Shared desktop action guard rails, key-chord parsing, coordinate projection,
+// and element resolution for `DesktopActionSubstrate` (RFC 0016).
+//
+// Enforces the daemon-side pre-flight checks before every input dispatch:
+//   - G8 human-first pause (`humanFirstFence`, default 1500 ms via BROWX_DESKTOP_HUMAN_IDLE_MS)
+//   - G5 foreground fence (`foregroundFence`, redacting unlisted frontmost apps)
+//   - G2/G7 window bounds + hit-test fence (`insideWindowFence`, `hitTestFence`)
+//   - G11 per-session and per-second rate limits (`guard.take("input")`)
+//   - Fail-closed fallback rule: guard-rail refusals NEVER degrade to pointer or typed fallbacks.
+
+import {
+  DesktopError,
+  DESKTOP_CODES,
+  foregroundFence,
+  hitTestFence,
+  humanFirstFence,
+  humanIdleMsFrom,
+  insideWindowFence,
+  type DesktopElementPath,
+  type DesktopInputTarget,
+  type DesktopKeyChord,
+  type DesktopNode,
+  type DesktopSessionHandle,
+  type DesktopWindow,
+  type NativePoint,
+} from "../engine/index.js";
+import type * as actions from "./actions-types.js";
+import {
+  DESKTOP_ACTION_MAX_AGE_MS,
+  type DesktopScreen,
+  type DesktopScreenView,
+} from "./desktop-screen.js";
+import { elementQueryFor } from "./element-query.js";
+import type { ElementQuery, ElementRefusal } from "./element-substrate-types.js";
+import {
+  matchNativeQuery,
+  parseNativeQuery,
+  resolveRecipe,
+  type NativeMatch,
+} from "./native-query.js";
+import type { RefRegistry } from "./refs.js";
+
+/** Error code helpers emit when a single AX element does not support an action
+ *  or writable value, signalling the substrate may try pointer or typed fallback. */
+export const DESKTOP_ACTION_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+  "desktop-action-failed",
+  "desktop-action-unsupported",
+]);
+
+/** True only when an error explicitly indicates the element lacks an AX action
+ *  or writable value; every guard refusal or transport error returns false so it
+ *  propagates immediately without fallback. */
+export function isActionFallbackError(err: unknown): boolean {
+  return err instanceof DesktopError && DESKTOP_ACTION_UNSUPPORTED_CODES.has(err.code);
+}
+
+type DesktopModifier = DesktopKeyChord["modifiers"][number];
+
+const MODIFIER_ALIASES: Readonly<Record<string, DesktopModifier>> = {
+  shift: "shift",
+  control: "control",
+  ctrl: "control",
+  alt: "alt",
+  option: "alt",
+  opt: "alt",
+  meta: "meta",
+  command: "meta",
+  cmd: "meta",
+  super: "meta",
+};
+
+/** Parse Playwright-style key or chord syntax ("Enter", "Control+A",
+ *  "Meta+Shift+S", "a") into a `DesktopKeyChord`. */
+export function parseDesktopKeyChord(raw: string): DesktopKeyChord {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new DesktopError("desktop-key-invalid", "press requires a non-empty key or chord.");
+  }
+  if (trimmed === "+") {
+    return { key: "+", modifiers: [] };
+  }
+  const parts = trimmed.split("+");
+  const key = parts.pop()!;
+  if (!key) {
+    throw new DesktopError("desktop-key-invalid", `invalid key chord "${raw}".`);
+  }
+  const modifiers: DesktopModifier[] = [];
+  for (const rawMod of parts) {
+    const mod = MODIFIER_ALIASES[rawMod.trim().toLowerCase()];
+    if (!mod) {
+      throw new DesktopError(
+        "desktop-key-invalid",
+        `unknown modifier "${rawMod}" in key chord "${raw}". Use Shift, Control, Alt or Meta.`,
+      );
+    }
+    if (!modifiers.includes(mod)) modifiers.push(mod);
+  }
+  return { key, modifiers };
+}
+
+/** Project window-relative coordinates into screen coordinates and enforce
+ *  that the point lies strictly inside the target window's frame (RFC 0016 §5.2). */
+export function windowCoordsToScreen(coords: NativePoint, window: DesktopWindow): NativePoint {
+  const point: NativePoint = {
+    x: Math.round(window.frame.x + coords.x),
+    y: Math.round(window.frame.y + coords.y),
+  };
+  const insideErr = insideWindowFence(point, window.frame);
+  if (insideErr) throw insideErr;
+  return point;
+}
+
+/** Compute the rounded centre of an element's bounding rect in screen coordinates. */
+export function rectCenter(node: DesktopNode): NativePoint {
+  return {
+    x: Math.round(node.rect.x + node.rect.width / 2),
+    y: Math.round(node.rect.y + node.rect.height / 2),
+  };
+}
+
+/** Run G8 (human-first), G5 (foreground), optional G2/G7 (inside-window + hit-test),
+ *  and G11 (rate limit) before sending an input event to the helper. */
+export async function preflightDesktopInput(
+  handle: DesktopSessionHandle,
+  window: DesktopWindow,
+  env: NodeJS.ProcessEnv,
+  opts: { point?: NativePoint; countRate?: boolean } = {},
+): Promise<DesktopInputTarget> {
+  const target: DesktopInputTarget = { pid: handle.target.pid, windowId: window.windowId };
+
+  if (opts.point) {
+    const insideErr = insideWindowFence(opts.point, window.frame);
+    if (insideErr) throw insideErr;
+  }
+
+  const idleMs = await handle.driver.humanIdleMs();
+  const humanErr = humanFirstFence(idleMs, humanIdleMsFrom(env));
+  if (humanErr) throw humanErr;
+
+  const fg = await handle.driver.frontmost();
+  const fgErr = foregroundFence(target, fg, (id) => handle.guard.listed(id));
+  if (fgErr) throw fgErr;
+
+  if (opts.point) {
+    const hit = await handle.driver.hitTest(opts.point);
+    const hitErr = hitTestFence(target, hit);
+    if (hitErr) throw hitErr;
+  }
+
+  if (opts.countRate !== false) {
+    handle.guard.take("input");
+  }
+  return target;
+}
+
+/** Check G2/G7 (inside-window + hit-test) immediately before a pointer fallback. */
+export async function verifyPointerPoint(
+  handle: DesktopSessionHandle,
+  window: DesktopWindow,
+  point: NativePoint,
+): Promise<DesktopInputTarget> {
+  const target: DesktopInputTarget = { pid: handle.target.pid, windowId: window.windowId };
+  const insideErr = insideWindowFence(point, window.frame);
+  if (insideErr) throw insideErr;
+  const hit = await handle.driver.hitTest(point);
+  const hitErr = hitTestFence(target, hit);
+  if (hitErr) throw hitErr;
+  return target;
+}
+
+/** Assert that a target node is not a secure password field before typing into it. */
+export function assertNotSecureField(node: DesktopNode): void {
+  if (!node.secure) return;
+  throw new DesktopError(
+    DESKTOP_CODES.secureField,
+    "refusing to write plaintext into a secure password field (`AXSecureTextField` / password input). " +
+      "Desktop sessions do not materialise secrets into secure fields.",
+  );
+}
+
+export interface ResolvedDesktopElement {
+  match: NativeMatch;
+  raw: DesktopNode;
+  elementPath: DesktopElementPath;
+  window: DesktopWindow;
+  view: DesktopScreenView;
+}
+
+/** Type guard distinguishing an element refusal from a resolved desktop element. */
+export function isDesktopElementRefusal(
+  value: ResolvedDesktopElement | ElementRefusal,
+): value is ElementRefusal {
+  return "kind" in value && value.kind === "refusal";
+}
+
+function queryMatchesIn(
+  view: DesktopScreenView,
+  refs: RefRegistry,
+  query: ElementQuery,
+): NativeMatch[] | ElementRefusal {
+  if (query.kind === "ref") {
+    const live = view.recipes.get(query.ref);
+    const stored = !live ? refs.locatorOf(query.ref) : undefined;
+    const recipe =
+      live ??
+      (stored
+        ? {
+            role: stored.role,
+            name: stored.name,
+            testId: stored.testId,
+            testIdAttr: stored.testIdAttr,
+            path: stored.nativePath ?? "",
+            frameId: stored.frameId,
+            bounds: null,
+          }
+        : undefined);
+    if (!recipe) {
+      return {
+        kind: "refusal",
+        reason: "no-such-element",
+        error: `ref "${query.ref}" is not in this session's registry`,
+        hint: "Run `snapshot` or `find` to mint refs for the current window.",
+        ref: query.ref,
+      };
+    }
+    return resolveRecipe(view, recipe);
+  }
+  const raw = query.kind === "selector" ? query.selector : query.expression;
+  return matchNativeQuery(view, parseNativeQuery(raw));
+}
+
+/** Re-resolve an element `ActionTarget` against a fresh unpruned tree read. */
+export async function resolveDesktopElement(
+  screen: DesktopScreen,
+  refs: RefRegistry,
+  target: actions.ActionTarget,
+): Promise<ResolvedDesktopElement | ElementRefusal> {
+  const query = elementQueryFor(target);
+  if (!query) {
+    return {
+      kind: "refusal",
+      reason: "unaddressable-target",
+      error: "action target requires a ref or selector",
+      hint: "Pass a ref from `snapshot` or a selector.",
+    };
+  }
+  const view = await screen.read(refs, { maxAgeMs: DESKTOP_ACTION_MAX_AGE_MS, prune: false });
+  const found = queryMatchesIn(view, refs, query);
+  if ("kind" in found && found.kind === "refusal") return found;
+  const list = found as NativeMatch[];
+  if (list.length === 0) {
+    return {
+      kind: "refusal",
+      reason: "stale-element",
+      error: `${DESKTOP_CODES.staleElement}: target matched no element in the target window`,
+      hint: "Re-run `snapshot` or `find` to inspect the current window.",
+    };
+  }
+  if (list.length > 1) {
+    return {
+      kind: "refusal",
+      reason: "unaddressable-target",
+      error: `target matched ${list.length} elements in the target window`,
+      hint: 'Narrow the query with `[identifier="..."]` or `role=<role>[name="<label>"]`.',
+    };
+  }
+  const only = list[0]!;
+  const raw = view.rawNodes.get(only.ref);
+  if (!raw) {
+    return {
+      kind: "refusal",
+      reason: "stale-element",
+      error: `${DESKTOP_CODES.staleElement}: resolved element metadata is no longer present`,
+      hint: "Re-run `snapshot` and retry.",
+    };
+  }
+  const elementPath: DesktopElementPath = {
+    pid: raw.pid,
+    windowId: raw.windowId,
+    indexPath: view.indexPaths.get(only.ref) ?? [],
+    ...(raw.identifier ? { identifier: raw.identifier } : {}),
+  };
+  return { match: only, raw, elementPath, window: view.window, view };
+}

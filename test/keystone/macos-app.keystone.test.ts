@@ -75,7 +75,7 @@ describeGate("macos-app desktop helper (manual Mac keystone)", () => {
         }
       });
 
-      it("refuses input methods with desktop-input-not-built in read-only build", async () => {
+      it("enforces in-helper safety fences on out-of-target pointer input", async () => {
         const driver = await connectMacosHelper({ socketPath: gate.helper });
         try {
           await expect(
@@ -83,7 +83,9 @@ describeGate("macos-app desktop helper (manual Mac keystone)", () => {
               { pid: 1, windowId: "0" },
               { kind: "click", at: { x: 1, y: 1 }, button: "left" },
             ),
-          ).rejects.toThrow(/^desktop-input-not-built: /);
+          ).rejects.toThrow(
+            /^desktop-(target-not-frontmost|human-active|point-not-in-target|stopped-by-operator): /,
+          );
         } finally {
           await driver.close();
         }
