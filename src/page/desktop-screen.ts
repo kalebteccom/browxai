@@ -32,6 +32,7 @@ export interface DesktopScreenView {
   root: A11yNode;
   recipes: Map<string, NativeRefRecipe>;
   rawNodes: Map<string, DesktopNode>;
+  indexPaths: Map<string, number[]>;
   tree: DesktopTree;
   window: DesktopWindow;
   at: number;
@@ -81,6 +82,11 @@ export class DesktopScreen {
     return pickTargetWindow(windows, this.handle.target.identity);
   }
 
+  /** Return the most recently read view without issuing a helper call. */
+  peek(): DesktopScreenView | undefined {
+    return this.last;
+  }
+
   /** Read and compose the target window's accessibility tree. */
   async read(
     refs: RefRegistry,
@@ -115,6 +121,7 @@ export class DesktopScreen {
       root: composed.root,
       recipes: composed.recipes,
       rawNodes: composed.rawNodes,
+      indexPaths: composed.indexPaths,
       tree,
       window,
       at: this.now(),

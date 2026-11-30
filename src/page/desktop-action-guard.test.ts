@@ -1,0 +1,257 @@
+// Unit tests for shared desktop action guard rails, key-chord parsing,
+// coordinate projection, secure-field refusal, and fail-closed fallback checks.
+
+import { describe, expect, it } from "vitest";
+import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
+import {
+  defaultDesktop,
+  fakeHelper,
+  node,
+} from "../engine/adapters/desktop/__fixtures__/fake-helper.js";
+import {
+  DesktopError,
+  DESKTOP_CODES,
+  type DesktopSessionHandle,
+  type DesktopWindow,
+} from "../engine/index.js";
+import {
+  assertNotSecureField,
+  isActionFallbackError,
+  parseDesktopKeyChord,
+  preflightDesktopInput,
+  rectCenter,
+  resolveDesktopElement,
+  verifyPointerPoint,
+  windowCoordsToScreen,
+} from "./desktop-action-guard.js";
+import { DesktopScreen } from "./desktop-screen.js";
+import { RefRegistry } from "./refs.js";
+
+const WINDOW: DesktopWindow = {
+  windowId: "w1",
+  pid: 100,
+  title: "Fixture",
+  frame: { x: 200, y: 100, width: 400, height: 300 },
+  onScreen: true,
+  focused: true,
+  minimized: false,
+};
+
+function makeHandle(
+  opts: {
+    idleMs?: number;
+    frontmostPid?: number;
+    frontmostId?: string;
+    listed?: (id: string) => boolean;
+    hitPid?: number;
+    hitWindowId?: string;
+    rateLimitError?: DesktopError;
+    tree?: ReturnType<typeof node>;
+  } = {},
+): { handle: DesktopSessionHandle; helper: ReturnType<typeof fakeHelper>["helper"] } {
+  const desktop = defaultDesktop({
+    windows: [{ ...WINDOW, tree: opts.tree ?? node({ role: "AXWindow", label: "Fixture" }) }],
+    frontmost: {
+      pid: opts.frontmostPid ?? 100,
+      identity: opts.frontmostId ?? "exe:/usr/bin/fixture-app",
+      focusedWindowId: "w1",
+    },
+    hit: { pid: opts.hitPid ?? 100, windowId: opts.hitWindowId ?? "w1" },
+    idleMs: opts.idleMs ?? 60_000,
+  });
+  const { helper, transport } = fakeHelper(desktop);
+  const driver = new DesktopHelperClient(transport);
+  const handle: DesktopSessionHandle = {
+    engine: "macos-app",
+    platform: "macos",
+    target: { identity: "exe:/usr/bin/fixture-app", pid: 100, name: "Fixture", launched: false },
+    driver,
+    guard: {
+      canonical: (s) => s,
+      listed: opts.listed ?? ((id) => id === "exe:/usr/bin/fixture-app"),
+      verdict: (_v, id) => ({ kind: "allow", identity: id }),
+      take: () => {
+        if (opts.rateLimitError) throw opts.rateLimitError;
+      },
+    },
+    close: () => driver.close(),
+  };
+  return { handle, helper };
+}
+
+describe("parseDesktopKeyChord", () => {
+  it("parses single keys, modifier aliases, and literal plus", () => {
+    expect(parseDesktopKeyChord("Enter")).toEqual({ key: "Enter", modifiers: [] });
+    expect(parseDesktopKeyChord("+")).toEqual({ key: "+", modifiers: [] });
+    expect(parseDesktopKeyChord("Control+Shift+A")).toEqual({
+      key: "A",
+      modifiers: ["control", "shift"],
+    });
+    expect(parseDesktopKeyChord("Cmd+Opt+Ctrl+S")).toEqual({
+      key: "S",
+      modifiers: ["meta", "alt", "control"],
+    });
+    expect(parseDesktopKeyChord("Meta+Command+k")).toEqual({
+      key: "k",
+      modifiers: ["meta"],
+    });
+  });
+
+  it("refuses empty keys, trailing plus, and unknown modifiers", () => {
+    expect(() => parseDesktopKeyChord("   ")).toThrow(/^desktop-key-invalid: /);
+    expect(() => parseDesktopKeyChord("Control+")).toThrow(/^desktop-key-invalid: /);
+    expect(() => parseDesktopKeyChord("Hyper+X")).toThrow(/^desktop-key-invalid: /);
+  });
+});
+
+describe("isActionFallbackError", () => {
+  it("only allows fallback for action-failed / action-unsupported errors", () => {
+    expect(isActionFallbackError(new DesktopError("desktop-action-failed", "nope"))).toBe(true);
+    expect(isActionFallbackError(new DesktopError("desktop-action-unsupported", "nope"))).toBe(
+      true,
+    );
+
+    // Every guard refusal or transport error must propagate immediately without fallback.
+    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.notFrontmost, "fg"))).toBe(false);
+    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.humanActive, "idle"))).toBe(false);
+    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.pointNotInTarget, "hit"))).toBe(
+      false,
+    );
+    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.stopped, "stop"))).toBe(false);
+    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.secureField, "sec"))).toBe(false);
+    expect(isActionFallbackError(new Error("generic failure"))).toBe(false);
+  });
+});
+
+describe("coordinate projection and bounds", () => {
+  it("projects window-relative coordinates into screen space and rejects outside points", () => {
+    expect(windowCoordsToScreen({ x: 25, y: 40 }, WINDOW)).toEqual({ x: 225, y: 140 });
+    expect(() => windowCoordsToScreen({ x: -1, y: 10 }, WINDOW)).toThrow(
+      /^desktop-point-not-in-target: /,
+    );
+    expect(() => windowCoordsToScreen({ x: 400, y: 10 }, WINDOW)).toThrow(
+      /^desktop-point-not-in-target: /,
+    );
+  });
+
+  it("computes rounded rect centre", () => {
+    const n = node({ role: "AXButton", rect: { x: 210, y: 120, width: 101, height: 31 } });
+    expect(rectCenter(n)).toEqual({ x: 261, y: 136 });
+  });
+});
+
+describe("preflightDesktopInput", () => {
+  it("passes when idle, frontmost, inside bounds, hit-tested, and under rate limits", async () => {
+    const { handle, helper } = makeHandle();
+    const target = await preflightDesktopInput(handle, WINDOW, {}, { point: { x: 250, y: 150 } });
+    expect(target).toEqual({ pid: 100, windowId: "w1" });
+    expect(helper.methods()).toEqual(["humanIdleMs", "frontmost", "hitTest"]);
+  });
+
+  it("refuses inside-window violations before calling the helper", async () => {
+    const { handle, helper } = makeHandle();
+    await expect(
+      preflightDesktopInput(handle, WINDOW, {}, { point: { x: 10, y: 10 } }),
+    ).rejects.toThrow(/^desktop-point-not-in-target: /);
+    expect(helper.methods()).toEqual([]);
+  });
+
+  it("refuses when human idle time is below default 1500 ms or custom BROWX_DESKTOP_HUMAN_IDLE_MS", async () => {
+    const { handle } = makeHandle({ idleMs: 900 });
+    await expect(preflightDesktopInput(handle, WINDOW, {})).rejects.toThrow(
+      /^desktop-human-active: /,
+    );
+    // Raising custom idle threshold catches a 2000 ms idle reading.
+    const { handle: h2 } = makeHandle({ idleMs: 2_000 });
+    await expect(
+      preflightDesktopInput(h2, WINDOW, { BROWX_DESKTOP_HUMAN_IDLE_MS: "5000" }),
+    ).rejects.toThrow(/^desktop-human-active: /);
+  });
+
+  it("refuses non-frontmost target and redacts unlisted frontmost app identity", async () => {
+    const { handle } = makeHandle({
+      frontmostPid: 999,
+      frontmostId: "com.secret.wallet",
+      listed: (id) => id === "exe:/usr/bin/fixture-app",
+    });
+    const err = await preflightDesktopInput(handle, WINDOW, {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DesktopError);
+    expect((err as DesktopError).code).toBe(DESKTOP_CODES.notFrontmost);
+    expect((err as DesktopError).message).not.toContain("com.secret.wallet");
+    expect((err as DesktopError).message).toContain("another app");
+  });
+
+  it("refuses when another window occludes the hit-test point", async () => {
+    const { handle } = makeHandle({ hitPid: 777, hitWindowId: "other-win" });
+    await expect(
+      preflightDesktopInput(handle, WINDOW, {}, { point: { x: 250, y: 150 } }),
+    ).rejects.toThrow(/^desktop-point-not-in-target: /);
+  });
+
+  it("propagates rate-limit refusals", async () => {
+    const { handle } = makeHandle({
+      rateLimitError: new DesktopError(DESKTOP_CODES.rateLimit, "too fast"),
+    });
+    await expect(preflightDesktopInput(handle, WINDOW, {})).rejects.toThrow(
+      /^desktop-rate-limit: /,
+    );
+  });
+
+  it("verifyPointerPoint enforces both bounds and hitTest", async () => {
+    const { handle } = makeHandle({ hitPid: 100, hitWindowId: "w2" });
+    await expect(verifyPointerPoint(handle, WINDOW, { x: 250, y: 150 })).rejects.toThrow(
+      /^desktop-point-not-in-target: /,
+    );
+  });
+});
+
+describe("assertNotSecureField and resolveDesktopElement", () => {
+  it("refuses secure fields and allows normal fields", () => {
+    expect(() => assertNotSecureField(node({ role: "AXTextField", secure: false }))).not.toThrow();
+    expect(() => assertNotSecureField(node({ role: "AXSecureTextField", secure: true }))).toThrow(
+      /^desktop-secure-field: /,
+    );
+  });
+
+  it("resolves unique elements with unpruned indexPath and refuses stale or ambiguous targets", async () => {
+    const tree = node({
+      role: "AXWindow",
+      label: "Fixture",
+      children: [
+        node({
+          role: "AXGroup",
+          children: [
+            node({ role: "AXButton", label: "Save", identifier: "save-btn" }),
+            node({ role: "AXButton", label: "Duplicate" }),
+            node({ role: "AXButton", label: "Duplicate" }),
+          ],
+        }),
+      ],
+    });
+    const { handle } = makeHandle({ tree });
+    const screen = new DesktopScreen(handle);
+    const refs = new RefRegistry();
+
+    const unique = await resolveDesktopElement(screen, refs, {
+      selector: '[identifier="save-btn"]',
+    });
+    expect("kind" in unique).toBe(false);
+    if ("kind" in unique) throw new Error("expected resolved element");
+    expect(unique.elementPath).toEqual({
+      pid: 100,
+      windowId: "w1",
+      identifier: "save-btn",
+      indexPath: [0, 0],
+    });
+
+    const missing = await resolveDesktopElement(screen, refs, {
+      selector: '[identifier="does-not-exist"]',
+    });
+    expect(missing).toMatchObject({ kind: "refusal", reason: "stale-element" });
+
+    const ambiguous = await resolveDesktopElement(screen, refs, {
+      selector: 'role=button[name="Duplicate"]',
+    });
+    expect(ambiguous).toMatchObject({ kind: "refusal", reason: "unaddressable-target" });
+  });
+});

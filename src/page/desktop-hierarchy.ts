@@ -33,6 +33,8 @@ export interface DesktopComposedTree {
   root: A11yNode;
   recipes: Map<string, NativeRefRecipe>;
   rawNodes: Map<string, DesktopNode>;
+  /** Exact child-index paths from the window root in the unpruned helper tree. */
+  indexPaths: Map<string, number[]>;
 }
 
 const ACTIONABLE_ROLES = new Set([
@@ -122,11 +124,13 @@ export function composeDesktopTree(
 ): DesktopComposedTree {
   const recipes = new Map<string, NativeRefRecipe>();
   const rawNodes = new Map<string, DesktopNode>();
+  const indexPaths = new Map<string, number[]>();
 
   const build = (
     node: DesktopNode,
     siblings: DesktopNode[],
     parentPath: string,
+    indexPath: number[],
     parentRole?: string,
   ): A11yNode => {
     const mapped = desktopRoleFor(platform, node, parentRole);
@@ -156,9 +160,14 @@ export function composeDesktopTree(
     });
     recipes.set(ref, recipe);
     rawNodes.set(ref, node);
-    const children = node.children
-      .filter((c) => !opts.prune || subtreeInteresting(platform, c, node.role))
-      .map((c) => build(c, node.children, path, node.role));
+    indexPaths.set(ref, indexPath);
+    const children: A11yNode[] = [];
+    for (let idx = 0; idx < node.children.length; idx += 1) {
+      const child = node.children[idx]!;
+      if (!opts.prune || subtreeInteresting(platform, child, node.role)) {
+        children.push(build(child, node.children, path, [...indexPath, idx], node.role));
+      }
+    }
     return decorateDesktopNode(
       { ref, role: mapped.role, children },
       platform,
@@ -168,7 +177,7 @@ export function composeDesktopTree(
     );
   };
 
-  return { root: build(top, [top], ""), recipes, rawNodes };
+  return { root: build(top, [top], "", []), recipes, rawNodes, indexPaths };
 }
 
 /** Count nodes that carry a label, identifier, or secure marker. */

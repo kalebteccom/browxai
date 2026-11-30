@@ -12,29 +12,17 @@ let rpcErrorMethodNotFound = -32601
 let rpcErrorInvalidParams = -32602
 let rpcErrorRefused = -32000
 
-/// Methods that mutate apps, focus, or send input. This read-only build refuses
-/// every one of them with `desktop-input-not-built`.
-let inputAndLifecycleMethods: Set<String> = [
-    "act",
-    "setValue",
-    "pointer",
-    "keys",
-    "text",
-    "scroll",
-    "launch",
-    "quit",
-    "focusWindow",
-]
-
 struct HelperError: Error {
     let code: String
     let message: String
     let rpcCode: Int
+    let sent: Int?
 
-    init(code: String, message: String, rpcCode: Int = rpcErrorRefused) {
+    init(code: String, message: String, rpcCode: Int = rpcErrorRefused, sent: Int? = nil) {
         self.code = code
         self.message = message
         self.rpcCode = rpcCode
+        self.sent = sent
     }
 }
 
@@ -142,6 +130,27 @@ struct WireIdle: Encodable {
     let ms: Int
 }
 
+struct WireTextSent: Encodable {
+    let sent: Int
+}
+
+struct WireInputTarget {
+    let pid: Int32
+    let windowId: String
+}
+
+struct WirePointerEvent {
+    let kind: String
+    let x: Double
+    let y: Double
+    let button: String
+}
+
+struct WireKeyChord {
+    let key: String
+    let modifiers: [String]
+}
+
 struct WireNullResultEnvelope: Encodable {
     let jsonrpc: String = "2.0"
     let id: Int
@@ -160,6 +169,7 @@ struct WireNullResultEnvelope: Encodable {
 
 struct WireErrorData: Encodable {
     let code: String
+    let sent: Int?
 }
 
 struct WireErrorObject: Encodable {
@@ -214,11 +224,21 @@ func encodeOkNull(id: Int) -> Data {
     return encodeLine(WireNullResultEnvelope(id: id))
 }
 
-func encodeErr(id: Int, code: String, message: String, rpcCode: Int = rpcErrorRefused) -> Data {
+func encodeErr(
+    id: Int,
+    code: String,
+    message: String,
+    rpcCode: Int = rpcErrorRefused,
+    sent: Int? = nil
+) -> Data {
     return encodeLine(
         WireErrorEnvelope(
             id: id,
-            error: WireErrorObject(code: rpcCode, message: message, data: WireErrorData(code: code))
+            error: WireErrorObject(
+                code: rpcCode,
+                message: message,
+                data: WireErrorData(code: code, sent: sent)
+            )
         )
     )
 }
@@ -281,4 +301,78 @@ func parseBudget(_ dict: [String: Any]) throws -> TreeBudget {
         includeHidden: includeHidden,
         scope: scope
     )
+}
+
+func parseElementPath(_ dict: [String: Any]) throws -> WireElementPath {
+    guard let raw = dict["path"] as? [String: Any] else {
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "missing 'path' parameter",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+    let pid = Int32(try requireInt(raw, "pid"))
+    let windowId = try requireString(raw, "windowId")
+    var indexPath: [Int] = []
+    if let rawIndices = raw["indexPath"] as? [Any] {
+        for item in rawIndices {
+            guard let num = item as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                throw HelperError(
+                    code: "desktop-helper-protocol-error",
+                    message: "invalid index in 'path.indexPath'",
+                    rpcCode: rpcErrorInvalidParams
+                )
+            }
+            indexPath.append(num.intValue)
+        }
+    }
+    return WireElementPath(
+        pid: pid,
+        windowId: windowId,
+        indexPath: indexPath,
+        identifier: optionalString(raw, "identifier")
+    )
+}
+
+func parseInputTarget(_ dict: [String: Any]) throws -> WireInputTarget {
+    guard let raw = dict["target"] as? [String: Any] else {
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "missing 'target' parameter",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+    let pid = Int32(try requireInt(raw, "pid"))
+    let windowId = try requireString(raw, "windowId")
+    return WireInputTarget(pid: pid, windowId: windowId)
+}
+
+func parsePointerEvent(_ dict: [String: Any]) throws -> WirePointerEvent {
+    guard let raw = dict["event"] as? [String: Any],
+        let at = raw["at"] as? [String: Any]
+    else {
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "missing 'event' or 'event.at' parameter",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+    let kind = try requireString(raw, "kind")
+    let button = (raw["button"] as? String) ?? "left"
+    let x = try requireDouble(at, "x")
+    let y = try requireDouble(at, "y")
+    return WirePointerEvent(kind: kind, x: x, y: y, button: button)
+}
+
+func parseKeyChord(_ dict: [String: Any]) throws -> WireKeyChord {
+    guard let raw = dict["chord"] as? [String: Any] else {
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "missing 'chord' parameter",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+    let key = try requireString(raw, "key")
+    let modifiers = (raw["modifiers"] as? [String]) ?? []
+    return WireKeyChord(key: key, modifiers: modifiers)
 }
