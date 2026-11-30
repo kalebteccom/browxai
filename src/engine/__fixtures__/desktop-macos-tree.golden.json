@@ -1,0 +1,144 @@
+{
+  "_note": "Hand-written macOS AX tree fixture (NOT recorded from a live macOS run). Models the AppKit fixture in test/fixtures/desktop/macos/main.swift.",
+  "root": {
+    "type": "AXWindow",
+    "role": "AXWindow",
+    "subrole": "AXStandardWindow",
+    "identifier": "fixture-main-window",
+    "label": "Browxai macOS Fixture",
+    "secure": false,
+    "enabled": true,
+    "visible": true,
+    "focused": true,
+    "rect": { "x": 200, "y": 200, "width": 420, "height": 260 },
+    "windowId": "4201",
+    "pid": 5100,
+    "children": [
+      {
+        "type": "AXGroup",
+        "role": "AXGroup",
+        "secure": false,
+        "enabled": true,
+        "visible": true,
+        "rect": { "x": 200, "y": 200, "width": 420, "height": 260 },
+        "windowId": "4201",
+        "pid": 5100,
+        "children": [
+          {
+            "type": "AXGroup",
+            "role": "AXGroup",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 200, "y": 200, "width": 10, "height": 10 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          },
+          {
+            "type": "AXTextField",
+            "role": "AXTextField",
+            "identifier": "fixture-name-input",
+            "label": "Account name",
+            "value": "demo-user",
+            "placeholder": "Account name",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "focused": true,
+            "rect": { "x": 224, "y": 236, "width": 372, "height": 28 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          },
+          {
+            "type": "AXTextField",
+            "role": "AXTextField",
+            "subrole": "AXSecureTextField",
+            "identifier": "fixture-password-input",
+            "label": "Password",
+            "value": "should-never-appear",
+            "placeholder": "Password",
+            "secure": true,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 224, "y": 280, "width": 372, "height": 28 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          },
+          {
+            "type": "AXCheckBox",
+            "role": "AXCheckBox",
+            "identifier": "fixture-remember-checkbox",
+            "label": "Remember session",
+            "value": "0",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 224, "y": 320, "width": 200, "height": 24 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          },
+          {
+            "type": "AXTabGroup",
+            "role": "AXTabGroup",
+            "label": "Sections",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 224, "y": 350, "width": 200, "height": 24 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": [
+              {
+                "type": "AXRadioButton",
+                "role": "AXRadioButton",
+                "identifier": "tab-general",
+                "label": "General",
+                "selected": true,
+                "secure": false,
+                "enabled": true,
+                "visible": true,
+                "rect": { "x": 224, "y": 350, "width": 90, "height": 24 },
+                "windowId": "4201",
+                "pid": 5100,
+                "children": []
+              }
+            ]
+          },
+          {
+            "type": "AXButton",
+            "role": "AXButton",
+            "identifier": "fixture-submit-button",
+            "label": "Save Changes",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 224, "y": 382, "width": 140, "height": 32 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          },
+          {
+            "type": "AXStaticText",
+            "role": "AXStaticText",
+            "identifier": "fixture-status-label",
+            "label": "Ready",
+            "value": "Ready",
+            "secure": false,
+            "enabled": true,
+            "visible": true,
+            "rect": { "x": 224, "y": 420, "width": 372, "height": 24 },
+            "windowId": "4201",
+            "pid": 5100,
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "nodes": 9,
+  "ms": 12
+}

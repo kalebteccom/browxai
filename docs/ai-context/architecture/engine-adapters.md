@@ -38,9 +38,12 @@ EngineKind = "chromium" | "firefox" | "webkit" | "android" | "safari"
 //   macos-app / windows-app / linux-app: plain DESKTOP apps (RFC 0016) through the OS
 //   accessibility tree, from a native helper per OS. One shared capability row (six
 //   sub-interfaces, deep false, five tools refused by name), behind `native-desktop`. The
-//   session carries `desktop()`, never `page()` or `native()`. No helper ships yet, so
-//   every session refuses at `<kind>-helper-missing`; the policy layer and the protocol
-//   client live in `src/engine/adapters/desktop/` with a fake helper for tests.
+//   session carries `desktop()`, never `page()` or `native()`. macOS ships a
+//   Swift helper in `macos/desktop-helper/` (packaged by `scripts/macos/`) with shared
+//   desktop read and action substrates (`snapshot`, `element`, `capture`, `target`,
+//   `actions`) enforcing all input guard rails. Linux and Windows still refuse at
+//   `<kind>-helper-missing`; the policy layer, socket transport and protocol client live
+//   in `src/engine/adapters/desktop/` with a fake helper for tests.
 //   ios-app / android-app: NATIVE apps (RFC 0008) — no Playwright Page, no CDP, no DOM and no
 //   URL. Both omit `page`, declare `element`, and sit behind the `native-device` capability.
 //   safari: REAL Safari.app over safaridriver — the FIRST non-Playwright engine
@@ -83,6 +86,7 @@ layer and tools call, and that set is satisfied by the handles above.
 | `adapters/playwright-chromium.ts`     | `PlaywrightChromiumAdapter` wraps the Chromium/CDP launch.                                                                                                                                                                                                                    |
 | `adapters/playwright-firefox.ts`      | `PlaywrightFirefoxAdapter`: Juggler Firefox, no CDP; `firefoxChannelFromEnv` (moz-firefox).                                                                                                                                                                                   |
 | `adapters/playwright-webkit.ts`       | `PlaywrightWebKitAdapter`: bundled WebKit build, no CDP (the WebKit-engine lane, RFC D7).                                                                                                                                                                                     |
+| `adapters/fresh-page.ts`              | `freshPersistentPage` and `settlePage`: replaces blank startup tabs on persistent launches best-effort within 1500 ms, and runs a bounded post-launch settle pass (unproven mitigation) across all six Playwright launch paths.                                               |
 | `adapters/android-cdp.ts`             | `AndroidCdpAdapter`: real Chrome-on-Android over adb + CDP; attach-only, `deep: true` (RFC D3/D8).                                                                                                                                                                            |
 | `adapters/ios-app.engine.ts`          | The `ios-app` entry (RFC 0008): the iOS Simulator over `xcrun simctl` for lifecycle plus an operator-run WebDriverAgent for the XCUITest hierarchy and input. No Page, no CDP. Helpers under `adapters/ios/`.                                                                 |
 | `adapters/android-app.engine.ts`      | The `android-app` entry (RFC 0008): an Android emulator over adb's UiAutomator dump and input pipeline. No Page, no CDP. Helpers under `adapters/android-app/`.                                                                                                               |
@@ -92,6 +96,8 @@ layer and tools call, and that set is satisfied by the handles above.
 | `adapters/safari/webdriver-client.ts` | `SafariWebDriverClient`: the WebDriver-Classic HTTP client (the workhorse: navigate/screenshot/element/cookies/execute).                                                                                                                                                      |
 | `adapters/safari/bidi-client.ts`      | `SafariBidiClient`: the BiDi WebSocket client (additive: console/nav events, script), gated behind `safari:experimentalWebSocketUrl`.                                                                                                                                         |
 | `adapters/safari/launch.ts`           | safaridriver spawn + readiness poll + teardown; `safari-unavailable` / `-remote-automation-disabled` / launch-timeout errors.                                                                                                                                                 |
+
+**Persistent startup-tab replacement (`adapters/fresh-page.ts`).** On persistent launches (`launchPersistentContext`), Playwright lets the browser create an initial `about:blank` startup tab. The three Playwright adapters (`playwright-chromium.ts`, `playwright-firefox.ts`, `playwright-webkit.ts`) call `freshPersistentPage(context, engine)` immediately after `launchPersistentContext` resolves and before any CDP session or post-wiring runs: it opens a fresh page via `context.newPage()`, re-reads `context.pages()`, and closes every other `about:blank` page best-effort within 1500 ms (leaving restored tabs and extension pages untouched, and falling back to `pages()[0]` without throwing if `newPage()` fails). All six launch methods (persistent and ephemeral across the three adapters) also run `settlePage(page)` (bounded `domcontentloaded` wait plus one `document.readyState` round trip, all errors swallowed) as an unproven mitigation for intermittent first-navigate stalls on ephemeral launches such as Firefox incognito. Attached, BYOB, Android and Electron paths never call these helpers so a user's own tabs are never closed.
 
 ## The capability dimension
 

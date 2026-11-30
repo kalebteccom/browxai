@@ -1,19 +1,12 @@
 ---
-// Wraps Starlight's head and preloads the two font files the first paint
-// needs: Poppins 600 and 700 (headings and the site title). Body text uses the
-// system font stack, so it needs no file. The ?url imports resolve to the same
-// hashed files the @fontsource CSS points at, so the browser fetches each once.
-// The @font-face rules keep font-display: swap.
+// Wraps Starlight's head and preloads the single primary display face used across
+// headings on every route (Poppins 600). Body text uses the system font stack,
+// and heavier or monospace faces load on use with font-display: swap. The ?url
+// import resolves to the same hashed file the @fontsource CSS points at, so the
+// browser fetches it once.
 import Default from "@astrojs/starlight/components/Head.astro";
 import poppins600 from "@fontsource/poppins/files/poppins-latin-600-normal.woff2?url";
-import poppins700 from "@fontsource/poppins/files/poppins-latin-700-normal.woff2?url";
-
-const fonts = [poppins600, poppins700];
 ---
 
 <Default {...Astro.props}><slot /></Default>
-{
-  fonts.map((href) => (
-    <link rel="preload" as="font" type="font/woff2" href={href} crossorigin="anonymous" />
-  ))
-}
+<link rel="preload" as="font" type="font/woff2" href={poppins600} crossorigin="anonymous" />

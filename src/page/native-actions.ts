@@ -7,17 +7,15 @@
 // call. There is no stored coordinate anywhere in this module — RFC 0008 §3, and
 // the reason the owner's trial rejected the alternative.
 //
-// SECRETS DO NOT MATERIALISE HERE, AND THAT IS THE SAFE STATE. On web,
-// `materialiseValue` substitutes a registered `<NAME>` alias for its real value
-// inside `actions.ts`, which is the Playwright adapter's own internals. A native
-// session never reaches that code, so a `<NAME>` alias is typed literally rather
-// than resolved — the same behaviour the Safari engine has had since it shipped.
-// It matters more here, because RFC 0008 §6 names `adb shell input text <secret>`
-// as a leak sink: the secret would land in the device's shell history and in
-// anything tailing logcat. Since the secret never arrives, the sink does not
-// exist on this engine. `fill` says so in its warning rather than leaving an
-// agent to discover it from a failed login.
+// SECRETS DO NOT MATERIALISE HERE. On web, `materialiseValue` substitutes a
+// registered `<NAME>` alias for its real value inside `actions.ts`. On native
+// engines, when the `secrets` capability is on, `nativeAliasRefusal` refuses a
+// `<NAME>` alias before any tap or key input so neither the real secret nor a
+// literal alias reaches the device (`adb shell input text <secret>` would put
+// the value in host and device argv). When `secrets` is off, strings pass
+// through literally, matching the web action core.
 
+import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
 import type { ActionTarget } from "./actions-types.js";
 import type {
@@ -26,16 +24,18 @@ import type {
   ElementSubstrate,
   Rect,
 } from "./element-substrate-types.js";
+import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
 /** The envelope note every native action carries. A native session has no
  *  protocol-level network tap and no console subscription at action granularity,
- *  so the deltas are empty — and saying so is the difference between "no requests
- *  happened" and "we did not look". */
+ *  so those slices stay empty while `structure` reports landmark regions that
+ *  appeared or went inside the app's hierarchy. */
 export const NATIVE_ENVELOPE_NOTE =
-  "android-app is driven over adb: the action envelope's console and network deltas are not " +
-  "captured on this engine. Read the screen with `snapshot` after an action.";
+  "native action envelope: console and network slices are not captured on this engine. " +
+  "`structure` lists dialogs, menus, tab bars and toolbars that appeared or went inside the " +
+  "app's own hierarchy; call `snapshot` to read the full screen.";
 
 /** The Android key names `press` accepts, mapped onto `KEYCODE_*`. The hardware
  *  keys are the point — `back` and `home` have no web analogue and are how a
@@ -84,13 +84,18 @@ export function descriptorFor(
 export function nativeResult(
   action: DispatchedAction,
   ok: boolean,
-  extra: { error?: string; element?: ElementProbe; warnings?: string[] } = {},
+  extra: {
+    error?: string;
+    element?: ElementProbe;
+    warnings?: string[];
+    structure?: RegionDiff;
+  } = {},
 ): ActionResult {
   return {
     ok,
     action,
     navigation: { changed: false, from: "", to: "", kind: null },
-    structure: { appeared: [], removed: [], newTabs: [] },
+    structure: extra.structure ?? emptyStructure(),
     console: { errors: [], warnings: 0 },
     pageErrors: [],
     network: EMPTY_NETWORK,

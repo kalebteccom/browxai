@@ -1,0 +1,476 @@
+// macOS Accessibility (AXUIElement) and NSWorkspace reads (RFC 0016 section 5.1).
+//
+// Security invariant (RFC 0016 section 9, D17):
+//   Never read kAXValueAttribute on a node whose subrole is AXSecureTextField.
+//   Emit secure: true and value: "<secure>" without asking AX for the value.
+
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+let axMessagingTimeoutSeconds: Float = 2.0
+
+private struct CgWindowRecord {
+    let windowID: UInt32
+    let pid: Int32
+    let title: String
+    let frame: CGRect
+    let onScreen: Bool
+}
+
+private func currentCgWindows(for pid: Int32) -> [CgWindowRecord] {
+    let opts: CGWindowListOption = [.excludeDesktopElements]
+    guard let rawList = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    var out: [CgWindowRecord] = []
+    for entry in rawList {
+        guard let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+            ownerPid == pid,
+            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue,
+            layer == 0,
+            let winNum = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+        else {
+            continue
+        }
+        let title = (entry[kCGWindowName as String] as? String) ?? ""
+        let onScreen = (entry[kCGWindowIsOnscreen as String] as? Bool) ?? false
+        var rect = CGRect.zero
+        if let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary {
+            CGRectMakeWithDictionaryRepresentation(boundsDict, &rect)
+        }
+        out.append(CgWindowRecord(windowID: winNum, pid: ownerPid, title: title, frame: rect, onScreen: onScreen))
+    }
+    return out
+}
+
+private func framesClose(_ a: CGRect, _ b: CGRect) -> Bool {
+    return abs(a.origin.x - b.origin.x) <= 4
+        && abs(a.origin.y - b.origin.y) <= 4
+        && abs(a.size.width - b.size.width) <= 4
+        && abs(a.size.height - b.size.height) <= 4
+}
+
+private func matchWindowId(
+    pid: Int32,
+    index: Int,
+    title: String,
+    frame: CGRect,
+    cgWindows: [CgWindowRecord]
+) -> (id: String, onScreen: Bool) {
+    if let exact = cgWindows.first(where: { $0.title == title && framesClose($0.frame, frame) }) {
+        return (String(exact.windowID), exact.onScreen)
+    }
+    if let byFrame = cgWindows.first(where: { framesClose($0.frame, frame) }) {
+        return (String(byFrame.windowID), byFrame.onScreen)
+    }
+    return ("ax-\(pid)-\(index)", frame.width > 0 && frame.height > 0)
+}
+
+func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
+    var valuesCF: CFArray?
+    let cfAttrs = attributes as CFArray
+    let err = AXUIElementCopyMultipleAttributeValues(element, cfAttrs, [], &valuesCF)
+    guard err == .success, let values = valuesCF as? [AnyObject] else {
+        return [:]
+    }
+    var out: [String: AnyObject] = [:]
+    for (idx, attr) in attributes.enumerated() where idx < values.count {
+        let val = values[idx]
+        // Sentinel AXValue of type .axError means the attribute is absent or unsupported.
+        if CFGetTypeID(val) == AXValueGetTypeID() {
+            let axVal = val as! AXValue
+            if AXValueGetType(axVal) == .axError {
+                continue
+            }
+        }
+        out[attr] = val
+    }
+    return out
+}
+
+private func axPoint(_ raw: AnyObject?) -> CGPoint {
+    guard let obj = raw, CFGetTypeID(obj) == AXValueGetTypeID() else { return .zero }
+    var pt = CGPoint.zero
+    let axVal = obj as! AXValue
+    if AXValueGetType(axVal) == .cgPoint {
+        AXValueGetValue(axVal, .cgPoint, &pt)
+    }
+    return pt
+}
+
+private func axSize(_ raw: AnyObject?) -> CGSize {
+    guard let obj = raw, CFGetTypeID(obj) == AXValueGetTypeID() else { return .zero }
+    var sz = CGSize.zero
+    let axVal = obj as! AXValue
+    if AXValueGetType(axVal) == .cgSize {
+        AXValueGetValue(axVal, .cgSize, &sz)
+    }
+    return sz
+}
+
+func axString(_ raw: AnyObject?) -> String? {
+    guard let str = raw as? String, !str.isEmpty else { return nil }
+    return str
+}
+
+private func axBool(_ raw: AnyObject?) -> Bool? {
+    guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+    return num.boolValue
+}
+
+private func axStringifiableValue(_ raw: AnyObject?) -> String? {
+    if let str = raw as? String { return str }
+    if let num = raw as? NSNumber {
+        if CFGetTypeID(num) == CFBooleanGetTypeID() {
+            return num.boolValue ? "true" : "false"
+        }
+        return num.stringValue
+    }
+    return nil
+}
+
+func requireTrusted() throws {
+    guard AXIsProcessTrusted() else {
+        throw HelperError(
+            code: "macos-app-not-trusted",
+            message: "the desktop helper has no Accessibility permission. Run `browxai desktop permissions` and grant it in System Settings."
+        )
+    }
+}
+
+func appElement(for pid: Int32) -> AXUIElement {
+    let el = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+    return el
+}
+
+func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
+    let app = appElement(for: pid)
+    let attrs = axCopyMultiple(app, attributes: [kAXWindowsAttribute as String, kAXFocusedWindowAttribute as String])
+    guard let rawWindows = attrs[kAXWindowsAttribute as String] as? [AXUIElement] else {
+        return []
+    }
+    let focusedWin = attrs[kAXFocusedWindowAttribute as String]
+    let cgWindows = currentCgWindows(for: pid)
+    var out: [(AXUIElement, WireWindow)] = []
+    for (idx, winEl) in rawWindows.enumerated() {
+        AXUIElementSetMessagingTimeout(winEl, axMessagingTimeoutSeconds)
+        let wAttrs = axCopyMultiple(
+            winEl,
+            attributes: [
+                kAXTitleAttribute as String,
+                kAXPositionAttribute as String,
+                kAXSizeAttribute as String,
+                kAXMinimizedAttribute as String,
+                kAXMainAttribute as String,
+                kAXFocusedAttribute as String,
+            ]
+        )
+        let title = (wAttrs[kAXTitleAttribute as String] as? String) ?? ""
+        let pos = axPoint(wAttrs[kAXPositionAttribute as String])
+        let sz = axSize(wAttrs[kAXSizeAttribute as String])
+        let minimized = axBool(wAttrs[kAXMinimizedAttribute as String]) ?? false
+        let isFocused =
+            (focusedWin != nil && CFEqual(winEl, focusedWin))
+            || (axBool(wAttrs[kAXFocusedAttribute as String]) ?? false)
+            || (axBool(wAttrs[kAXMainAttribute as String]) ?? false)
+        let cgRect = CGRect(origin: pos, size: sz)
+        let matched = matchWindowId(pid: pid, index: idx, title: title, frame: cgRect, cgWindows: cgWindows)
+        let wire = WireWindow(
+            windowId: matched.id,
+            pid: pid,
+            title: title,
+            frame: WireRect(x: pos.x, y: pos.y, width: sz.width, height: sz.height),
+            onScreen: !minimized && matched.onScreen,
+            focused: isFocused,
+            minimized: minimized
+        )
+        out.append((winEl, wire))
+    }
+    return out
+}
+
+func listRunningApps() -> [WireApp] {
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    var out: [WireApp] = []
+    for app in NSWorkspace.shared.runningApplications {
+        guard let bundleId = app.bundleIdentifier, !bundleId.isEmpty else { continue }
+        guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { continue }
+        let name = app.localizedName ?? bundleId
+        out.append(
+            WireApp(
+                identity: bundleId,
+                pid: app.processIdentifier,
+                name: name,
+                frontmost: app.processIdentifier == frontPid
+            )
+        )
+    }
+    return out
+}
+
+func listWindows(pid: Int32) throws -> [WireWindow] {
+    try requireTrusted()
+    return axWindowsFor(pid: pid).map { $0.window }
+}
+
+func readFrontmost() -> WireForeground {
+    guard let front = NSWorkspace.shared.frontmostApplication else {
+        return WireForeground(pid: 0, identity: nil, focusedWindowId: nil)
+    }
+    let pid = front.processIdentifier
+    var focusedId: String? = nil
+    if AXIsProcessTrusted() {
+        let wins = axWindowsFor(pid: pid)
+        focusedId = wins.first(where: { $0.window.focused })?.window.windowId ?? wins.first?.window.windowId
+    }
+    return WireForeground(pid: pid, identity: front.bundleIdentifier, focusedWindowId: focusedId)
+}
+
+func readHumanIdleMs() -> Int {
+    // Use .hidSystemState so hardware HID events are measured independently of
+    // helper events posted from a .privateState CGEventSource (RFC 0016 G8).
+    let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
+    if !seconds.isFinite || seconds < 0 { return 0 }
+    return Int(seconds * 1000.0)
+}
+
+func hitTestPoint(x: Double, y: Double) throws -> WireHit {
+    try requireTrusted()
+    let systemWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(systemWide, axMessagingTimeoutSeconds)
+    var hitEl: AXUIElement?
+    let err = AXUIElementCopyElementAtPosition(systemWide, Float(x), Float(y), &hitEl)
+    guard err == .success, let el = hitEl else {
+        return WireHit(pid: 0, windowId: nil, role: nil)
+    }
+    var pid: pid_t = 0
+    _ = AXUIElementGetPid(el, &pid)
+    let attrs = axCopyMultiple(el, attributes: [kAXRoleAttribute as String])
+    let role = axString(attrs[kAXRoleAttribute as String])
+    var windowId: String? = nil
+    if pid > 0 {
+        let pt = CGPoint(x: x, y: y)
+        let wins = axWindowsFor(pid: pid)
+        if let hitWin = wins.first(where: {
+            let f = $0.window.frame
+            return CGRect(x: f.x, y: f.y, width: f.width, height: f.height).contains(pt)
+        }) {
+            windowId = hitWin.window.windowId
+        }
+    }
+    return WireHit(pid: pid, windowId: windowId, role: role)
+}
+
+private let nodeBaseAttributes: [String] = [
+    kAXRoleAttribute as String,
+    kAXSubroleAttribute as String,
+    kAXIdentifierAttribute as String,
+    kAXTitleAttribute as String,
+    kAXDescriptionAttribute as String,
+    kAXPlaceholderValueAttribute as String,
+    kAXEnabledAttribute as String,
+    kAXFocusedAttribute as String,
+    kAXSelectedAttribute as String,
+    kAXPositionAttribute as String,
+    kAXSizeAttribute as String,
+    kAXChildrenAttribute as String,
+]
+
+private final class WalkState {
+    let budget: TreeBudget
+    let startedAt: CFAbsoluteTime
+    var visitedNodes: Int = 0
+    var truncated: WireTruncation? = nil
+
+    init(budget: TreeBudget) {
+        self.budget = budget
+        self.startedAt = CFAbsoluteTimeGetCurrent()
+    }
+
+    func elapsedMs() -> Int {
+        return max(0, Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0))
+    }
+
+    func checkStop(depth: Int) -> Bool {
+        if truncated != nil { return true }
+        let ms = elapsedMs()
+        if ms >= budget.maxMs {
+            truncated = WireTruncation(reason: "time", nodes: visitedNodes, ms: ms)
+            return true
+        }
+        if visitedNodes >= budget.maxNodes {
+            truncated = WireTruncation(reason: "nodes", nodes: visitedNodes, ms: ms)
+            return true
+        }
+        if depth > budget.maxDepth {
+            truncated = WireTruncation(reason: "depth", nodes: visitedNodes, ms: ms)
+            return true
+        }
+        return false
+    }
+}
+
+private func walkElement(
+    _ element: AXUIElement,
+    pid: Int32,
+    windowId: String,
+    depth: Int,
+    state: WalkState
+) -> WireNode? {
+    if state.checkStop(depth: depth) { return nil }
+    AXUIElementSetMessagingTimeout(element, axMessagingTimeoutSeconds)
+    let attrs = axCopyMultiple(element, attributes: nodeBaseAttributes)
+    let role = axString(attrs[kAXRoleAttribute as String]) ?? "AXUnknown"
+    let subrole = axString(attrs[kAXSubroleAttribute as String])
+    let pos = axPoint(attrs[kAXPositionAttribute as String])
+    let sz = axSize(attrs[kAXSizeAttribute as String])
+    let visible = sz.width > 0 && sz.height > 0
+
+    if !state.budget.includeHidden && !visible && depth > 0 {
+        return nil
+    }
+
+    state.visitedNodes += 1
+    let secure = (subrole == "AXSecureTextField")
+    let value: String?
+    if secure {
+        // Security invariant: never query kAXValueAttribute on a secure text field.
+        value = "<secure>"
+    } else {
+        let valAttrs = axCopyMultiple(element, attributes: [kAXValueAttribute as String])
+        value = axStringifiableValue(valAttrs[kAXValueAttribute as String])
+    }
+
+    let label =
+        axString(attrs[kAXTitleAttribute as String])
+        ?? axString(attrs[kAXDescriptionAttribute as String])
+    let identifier = axString(attrs[kAXIdentifierAttribute as String])
+    let placeholder = axString(attrs[kAXPlaceholderValueAttribute as String])
+    let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
+    let focused = axBool(attrs[kAXFocusedAttribute as String])
+    let selected = axBool(attrs[kAXSelectedAttribute as String])
+
+    var children: [WireNode] = []
+    if let rawChildren = attrs[kAXChildrenAttribute as String] as? [AXUIElement] {
+        for child in rawChildren {
+            if state.checkStop(depth: depth + 1) { break }
+            if let childNode = walkElement(child, pid: pid, windowId: windowId, depth: depth + 1, state: state) {
+                children.append(childNode)
+            }
+        }
+    }
+
+    return WireNode(
+        type: role,
+        role: role,
+        subrole: subrole,
+        identifier: identifier,
+        label: label,
+        value: value,
+        placeholder: placeholder,
+        secure: secure,
+        enabled: enabled,
+        visible: visible,
+        focused: focused,
+        selected: selected,
+        rect: WireRect(x: pos.x, y: pos.y, width: sz.width, height: sz.height),
+        windowId: windowId,
+        pid: pid,
+        children: children
+    )
+}
+
+func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTree {
+    try requireTrusted()
+    let wins = axWindowsFor(pid: pid)
+    guard !wins.isEmpty else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "no window found for pid \(pid)"
+        )
+    }
+    let state = WalkState(budget: budget)
+    if budget.scope == "app" {
+        var windowNodes: [WireNode] = []
+        for entry in wins {
+            if state.checkStop(depth: 1) { break }
+            if let node = walkElement(entry.element, pid: pid, windowId: entry.window.windowId, depth: 1, state: state) {
+                windowNodes.append(node)
+            }
+        }
+        let appRoot = WireNode(
+            type: "AXApplication",
+            role: "AXApplication",
+            subrole: nil,
+            identifier: nil,
+            label: NSRunningApplication(processIdentifier: pid)?.localizedName,
+            value: nil,
+            placeholder: nil,
+            secure: false,
+            enabled: true,
+            visible: true,
+            focused: nil,
+            selected: nil,
+            rect: WireRect(x: 0, y: 0, width: 0, height: 0),
+            windowId: windowId,
+            pid: pid,
+            children: windowNodes
+        )
+        return WireTree(root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
+    }
+
+    guard let target = wins.first(where: { $0.window.windowId == windowId }) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "window '\(windowId)' was not found for pid \(pid)"
+        )
+    }
+    guard let root = walkElement(target.element, pid: pid, windowId: target.window.windowId, depth: 0, state: state) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "could not walk window '\(windowId)' for pid \(pid)"
+        )
+    }
+    return WireTree(root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
+}
+
+func findElements(query: TreeQuery) throws -> [WireMatch] {
+    try requireTrusted()
+    let wins = axWindowsFor(pid: query.pid)
+    let targets = query.windowId != nil ? wins.filter { $0.window.windowId == query.windowId } : wins
+    let budget = TreeBudget(maxNodes: 2000, maxDepth: 40, maxMs: 3000, includeHidden: false, scope: "window")
+    var matches: [WireMatch] = []
+
+    func visit(_ node: WireNode, path: [Int]) {
+        let idOk = query.identifier == nil || node.identifier == query.identifier
+        let roleOk = query.role == nil || node.role == query.role
+        let labelOk = query.label == nil || node.label == query.label
+        if idOk && roleOk && labelOk {
+            matches.append(
+                WireMatch(
+                    path: WireElementPath(
+                        pid: node.pid,
+                        windowId: node.windowId,
+                        indexPath: path,
+                        identifier: node.identifier
+                    ),
+                    node: node
+                )
+            )
+        }
+        for (idx, child) in node.children.enumerated() {
+            visit(child, path: path + [idx])
+        }
+    }
+
+    for entry in targets {
+        let state = WalkState(budget: budget)
+        if let root = walkElement(entry.element, pid: query.pid, windowId: entry.window.windowId, depth: 0, state: state) {
+            visit(root, path: [])
+        }
+    }
+    return matches
+}

@@ -227,3 +227,25 @@ describe("countAddressable", () => {
     });
   });
 });
+
+describe("dialog and menu role mapping", () => {
+  it.each([
+    ["Alert", "alertdialog"],
+    ["Sheet", "dialog"],
+    ["Popover", "dialog"],
+    ["Dialog", "dialog"],
+    ["Menu", "menu"],
+  ] as const)("maps XCUITest %s to %s", (type, expectedRole) => {
+    expect(roleForType(type)).toBe(expectedRole);
+    const tree = toA11yTree(
+      node({
+        type: "Application",
+        children: [node({ type, label: `${type} title` })],
+      }),
+      new RefRegistry(),
+      "app://com.acme.checkout/",
+    );
+    expect(tree.children[0]!.role).toBe(expectedRole);
+    expect(tree.children[0]!.name).toBe(`${type} title`);
+  });
+});

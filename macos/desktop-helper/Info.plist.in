@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for Contents/Info.plist of Browxai Desktop Helper.app (RFC 0016).
+  scripts/macos/build-app.sh fills the placeholders below and lints the result.
+
+    @HELPER_BUNDLE_ID@    com.kalebtec.browxai.desktop-helper (stable TCC identity).
+    @HELPER_APP_NAME@     Browxai Desktop Helper.
+    @HELPER_EXECUTABLE@   browxai-desktop-helper in Contents/MacOS.
+    @VERSION@             the browxai version, equal to package.json#version.
+    @BUNDLE_VERSION@      the numeric part of the version, for CFBundleVersion.
+
+  LSUIElement keeps the helper out of the Dock and the app switcher.
+  LSMinimumSystemVersion is 14.0 because SCScreenshotManager requires macOS 14.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>@HELPER_EXECUTABLE@</string>
+  <key>CFBundleIdentifier</key>
+  <string>@HELPER_BUNDLE_ID@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>@HELPER_APP_NAME@</string>
+  <key>CFBundleDisplayName</key>
+  <string>@HELPER_APP_NAME@</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@BUNDLE_VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

@@ -139,3 +139,6 @@ export async function linuxDesktopDoctorRows(deps: LinuxDoctorDeps = {}): Promis
 
   return rows;
 }
+
+/** Alias matching `doctor-desktop.ts` dispatch. */
+export const linuxDesktopHelperRows = linuxDesktopDoctorRows;

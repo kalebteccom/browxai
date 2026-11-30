@@ -1,28 +1,41 @@
-// The SubstrateBundle for the three desktop-app engines (RFC 0016), as it
-// stands before any helper ships.
+// The SubstrateBundle for the three desktop-app engines (RFC 0016).
 //
-// No desktop session can open in this build: the session open refuses at the
-// helper step on every OS (`<kind>-helper-missing`). So no port here is ever
-// reached on the shipped path, and every one is a proxy that throws on first
-// access, naming the port and the engine. A port that answered an empty tree or
-// an empty screenshot would be a plausible value for a question the session
-// cannot answer, which is the failure `sub-interface-conformance` exists to
-// catch. The slices that ship a helper replace these one port at a time:
-// snapshot, element and capture first (S2), then actions (S3).
+// Real substrates:
+//   - actions: `DesktopActionSubstrate` with daemon + helper guard rails,
+//     `observeStructure` region diffs, and `nativeAliasRefusal` when `secrets` is on.
+//   - snapshot, element, capture (window PNG + region crop via native-png-crop),
+//     target (`app://<identity>` and window title).
+// Clean no-protocol wiring:
+//   - network: `NoProtocolNetworkSubstrate` so session creation's `attach()` and
+//     `setSecrets()` work while `subInterfaceGate` refuses network tools upstream.
+// Unreachable omitted sub-interfaces:
+//   - storage, script, emulation stay throwing proxies behind `subInterfaceGate`.
 
-import type { SubstrateBundle } from "../engine/registry.js";
-import type { SnapshotSubstrate } from "./snapshot-substrate-types.js";
-import type { ElementSubstrate } from "./element-substrate-types.js";
-import type { CaptureSubstrate } from "./capture-substrate-types.js";
+import type { DesktopSessionHandle } from "../engine/index.js";
+import type { SubstrateBundle, SubstrateDeps } from "../engine/registry.js";
+import type { SessionEntry } from "../session/registry.js";
 import type { ActionSubstrate } from "./action-substrate-types.js";
-import type { TargetSubstrate } from "./target-substrate-types.js";
-import type { NetworkSubstrate } from "./network-substrate-types.js";
-import type { StorageSubstrate } from "./storage-substrate-types.js";
-import type { ScriptSubstrate } from "./script-substrate-types.js";
+import { DesktopActionSubstrate } from "./action-substrate-desktop.js";
+import type { CaptureSubstrate } from "./capture-substrate-types.js";
+import { DesktopCaptureSubstrate } from "./capture-substrate-desktop.js";
+import { DesktopScreen } from "./desktop-screen.js";
+import type { ElementSubstrate } from "./element-substrate-types.js";
+import { DesktopElementSubstrate } from "./element-substrate-desktop.js";
 import type { EmulationSubstrate } from "./emulation-substrate-types.js";
+import type { NetworkSubstrate } from "./network-substrate-types.js";
+import { NoProtocolNetworkSubstrate } from "./network-substrate-none.js";
+import type { ScriptSubstrate } from "./script-substrate-types.js";
+import type { SnapshotSubstrate } from "./snapshot-substrate-types.js";
+import { DesktopSnapshotSubstrate } from "./snapshot-substrate-desktop.js";
+import type { StorageSubstrate } from "./storage-substrate-types.js";
+import type { TargetSubstrate } from "./target-substrate-types.js";
+import { DesktopTargetSubstrate } from "./target-substrate-desktop.js";
 
-/** The greppable reason. */
+/** The greppable reason for omitted sub-interface proxies. */
 export const DESKTOP_PORT_NOT_BUILT = "desktop-port-not-built";
+
+const NO_NETWORK =
+  "a desktop session has no protocol-level network tap without a system proxy, and browxai never installs one.";
 
 function notBuilt<T extends object>(engine: string, port: string): T {
   return new Proxy(
@@ -30,26 +43,54 @@ function notBuilt<T extends object>(engine: string, port: string): T {
     {
       get(_target, prop) {
         throw new Error(
-          `${DESKTOP_PORT_NOT_BUILT}: the ${engine} engine has no ${port} substrate in this ` +
-            `build, and no ${engine} session can open without its helper. Reached ` +
-            `${port}.${String(prop)}, which means a session opened that should have refused.`,
+          `${DESKTOP_PORT_NOT_BUILT}: the ${engine} engine declares no "${port}" sub-interface, ` +
+            `so subInterfaceGate refuses its tools first. Reached ${port}.${String(prop)}.`,
         );
       },
     },
   ) as T;
 }
 
+const DEFAULT_SAVE: SubstrateDeps["save"] = () => {
+  throw new Error("screenshot save sink is not wired on this substrate bundle");
+};
+
 /** The desktop bundle for one engine kind. */
-export function desktopSubstrateBundle(engine: string): SubstrateBundle {
+export function desktopSubstrateBundle(
+  engine: string,
+  deps?: Pick<SubstrateDeps, "save" | "secretsFor">,
+): SubstrateBundle {
+  const screens = new WeakMap<DesktopSessionHandle, DesktopScreen>();
+  const handleOf = (e: SessionEntry): DesktopSessionHandle => e.session.desktop!();
+  const screenOf = (e: SessionEntry): DesktopScreen => {
+    const handle = handleOf(e);
+    let screen = screens.get(handle);
+    if (!screen) {
+      screen = new DesktopScreen(handle);
+      screens.set(handle, screen);
+    }
+    return screen;
+  };
+  const elementsOf = (e: SessionEntry): ElementSubstrate =>
+    new DesktopElementSubstrate(screenOf(e), e.refs, engine);
+
   return {
-    actions: () => notBuilt<ActionSubstrate>(engine, "actions"),
-    capture: () => notBuilt<CaptureSubstrate>(engine, "capture"),
-    storage: () => notBuilt<StorageSubstrate>(engine, "storage"),
-    script: () => notBuilt<ScriptSubstrate>(engine, "script"),
-    emulation: () => notBuilt<EmulationSubstrate>(engine, "emulation"),
-    snapshot: () => notBuilt<SnapshotSubstrate>(engine, "snapshot"),
-    network: () => notBuilt<NetworkSubstrate>(engine, "network"),
-    target: () => notBuilt<TargetSubstrate>(engine, "target"),
-    element: () => notBuilt<ElementSubstrate>(engine, "element"),
+    actions: (e: SessionEntry): ActionSubstrate =>
+      new DesktopActionSubstrate(handleOf(e), screenOf(e), e.refs, deps?.secretsFor?.(e)),
+    capture: (e: SessionEntry): CaptureSubstrate =>
+      new DesktopCaptureSubstrate(
+        screenOf(e),
+        elementsOf(e),
+        { save: deps?.save ?? DEFAULT_SAVE },
+        engine,
+      ),
+    snapshot: (e: SessionEntry): SnapshotSubstrate =>
+      new DesktopSnapshotSubstrate(screenOf(e), engine),
+    element: elementsOf,
+    target: (e: SessionEntry): TargetSubstrate => new DesktopTargetSubstrate(handleOf(e)),
+    network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate(engine, NO_NETWORK),
+    storage: (): StorageSubstrate => notBuilt<StorageSubstrate>(engine, "storage"),
+    script: (): ScriptSubstrate => notBuilt<ScriptSubstrate>(engine, "script"),
+    emulation: (): EmulationSubstrate => notBuilt<EmulationSubstrate>(engine, "emulation"),
   };
 }

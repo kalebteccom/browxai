@@ -1,0 +1,27 @@
+# Legacy landing-shot URLs from before the responsive AVIF/WebP width ladder.
+# Redirect each old path to its full-width content-hashed asset so external
+# links stay valid.
+/shots/snapshot.light.1280.6cf90829.png  /shots/snapshot.light.1280.6cf90829-1280.png  301
+/shots/snapshot.light.1280.6cf90829.webp /shots/snapshot.light.1280.6cf90829-1280.webp 301
+/shots/snapshot.light.390.8cbe6c0c.png   /shots/snapshot.light.390.8cbe6c0c-390.png   301
+/shots/snapshot.light.390.8cbe6c0c.webp  /shots/snapshot.light.390.8cbe6c0c-390.webp  301
+/shots/snapshot.dark.1280.91745d99.png   /shots/snapshot.dark.1280.91745d99-1280.png   301
+/shots/snapshot.dark.1280.91745d99.webp  /shots/snapshot.dark.1280.91745d99-1280.webp  301
+/shots/snapshot.dark.390.fc061748.png    /shots/snapshot.dark.390.fc061748-390.png    301
+/shots/snapshot.dark.390.fc061748.webp   /shots/snapshot.dark.390.fc061748-390.webp   301
+/shots/marks.light.1280.318c8fac.png     /shots/marks.light.1280.318c8fac-1280.png     301
+/shots/marks.light.1280.318c8fac.webp    /shots/marks.light.1280.318c8fac-1280.webp    301
+/shots/marks.light.390.53b84266.png      /shots/marks.light.390.53b84266-390.png      301
+/shots/marks.light.390.53b84266.webp     /shots/marks.light.390.53b84266-390.webp     301
+/shots/marks.dark.1280.ac6d80ab.png      /shots/marks.dark.1280.ac6d80ab-1280.png      301
+/shots/marks.dark.1280.ac6d80ab.webp     /shots/marks.dark.1280.ac6d80ab-1280.webp     301
+/shots/marks.dark.390.38e9b879.png       /shots/marks.dark.390.38e9b879-390.png       301
+/shots/marks.dark.390.38e9b879.webp      /shots/marks.dark.390.38e9b879-390.webp      301
+/shots/act-diff.light.1280.05bb02cd.png  /shots/act-diff.light.1280.05bb02cd-1280.png  301
+/shots/act-diff.light.1280.05bb02cd.webp /shots/act-diff.light.1280.05bb02cd-1280.webp 301
+/shots/act-diff.light.390.6ce72c23.png   /shots/act-diff.light.390.6ce72c23-390.png   301
+/shots/act-diff.light.390.6ce72c23.webp  /shots/act-diff.light.390.6ce72c23-390.webp  301
+/shots/act-diff.dark.1280.63c43593.png   /shots/act-diff.dark.1280.63c43593-1280.png   301
+/shots/act-diff.dark.1280.63c43593.webp  /shots/act-diff.dark.1280.63c43593-1280.webp  301
+/shots/act-diff.dark.390.fccebce3.png    /shots/act-diff.dark.390.fccebce3-390.png    301
+/shots/act-diff.dark.390.fccebce3.webp   /shots/act-diff.dark.390.fccebce3-390.webp   301

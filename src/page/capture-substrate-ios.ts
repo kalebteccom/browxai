@@ -41,12 +41,11 @@ export class IosCaptureSubstrate implements CaptureSubstrate {
   ) {}
 
   async screenshot(req: ScreenshotRequest): Promise<CaptureResult> {
-    if (req.resolveTarget) {
+    if (req.resolveTarget || req.clip) {
       return {
         kind: "refusal",
         error:
-          "element-scoped capture is not available on the ios-app engine — cropping the frame to " +
-          "an element's bounds needs a PNG decoder, and browxai bundles no media binaries.",
+          "element-scoped and region capture are not available on the ios-app engine: cropping the frame needs a PNG decoder, and browxai bundles no media binaries.",
         hint:
           "Take the full-screen capture and read the element's bounds separately: `inspect` and " +
           "the verify_* family resolve the same ref through the element substrate.",

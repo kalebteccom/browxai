@@ -1,0 +1,21 @@
+// Per-OS connector table for the three desktop-app engine kinds (RFC 0016).
+//
+// Each OS owns one row here so each platform slice edits only its own line:
+//   - macos-app: connects to the macOS Desktop Helper Unix socket.
+//   - linux-app: placeholder until the Linux helper slice lands.
+//   - windows-app: placeholder until the Windows helper slice lands.
+
+import type { DesktopEngineKind } from "../../desktop-types.js";
+import { connectMacosHelper } from "./connect-macos.js";
+import { missingHelper, type DesktopConnector } from "./desktop-launch.js";
+
+const CONNECTORS: Readonly<Record<DesktopEngineKind, DesktopConnector>> = {
+  "macos-app": () => connectMacosHelper(),
+  "linux-app": missingHelper,
+  "windows-app": missingHelper,
+};
+
+/** Return the helper connector for `kind`. */
+export function connectorFor(kind: DesktopEngineKind): DesktopConnector {
+  return CONNECTORS[kind];
+}

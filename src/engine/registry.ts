@@ -33,6 +33,7 @@ import type { RefRegistry } from "../page/refs.js";
 import type { ScreenshotSaveResult } from "../page/screenshot-save.js";
 import type { Capability, CapabilityConfig } from "../util/capabilities.js";
 import type { ConfigStore } from "../util/config-store.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import type { Workspace } from "../util/workspace.js";
 
 /** The per-capability substrate set a session is wired with. The five
@@ -84,6 +85,9 @@ export interface SubstrateDeps {
     buf: Buffer,
     args: { path: string; format: "png" | "jpeg"; fullPage: boolean },
   ) => ScreenshotSaveResult;
+  /** Per-session secret registry when the `secrets` capability is active on this
+   *  server, else undefined. Optional so existing test stubs stay unchanged. */
+  secretsFor?: (e: SessionEntry) => SecretRegistry | undefined;
 }
 
 /** The per-server host config the `postWire` step needs — the same locals

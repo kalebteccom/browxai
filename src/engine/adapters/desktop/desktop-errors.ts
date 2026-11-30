@@ -69,7 +69,7 @@ export const DESKTOP_EXTRA_CODES = {
   helperInvalidPin: "desktop-helper-invalid-pin",
   /** Helper binary or install directory failed ownership or permission checks. */
   helperUnsafePath: "desktop-helper-unsafe-path",
-  /** Method is not built in this read-only desktop build. */
+  /** An input or lifecycle method was called on a read-only desktop build. */
   inputNotBuilt: "desktop-input-not-built",
   /** Window capture is not built in this read-only desktop build. */
   captureNotBuilt: "desktop-capture-not-built",
@@ -79,6 +79,8 @@ export const DESKTOP_EXTRA_CODES = {
   windowsPipeError: "windows-app-pipe-error",
   /** Connecting client SID did not match the helper's user SID. */
   windowsClientSidMismatch: "windows-app-client-sid-mismatch",
+  /** The helper socket path failed POSIX owner/mode/symlink safety checks. */
+  socketUnsafe: "desktop-helper-socket-unsafe",
 } as const;
 
 export class DesktopError extends Error {
