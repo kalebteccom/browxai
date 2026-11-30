@@ -52,28 +52,33 @@ export const IOS_IDENTIFIER_ATTR = "accessibilityIdentifier";
  *  absent from the table fall through to `generic`, and the raw type is always
  *  preserved on `tag`. */
 const ROLE_BY_TYPE: Readonly<Record<string, string>> = {
+  Alert: "alertdialog",
   Application: "WebArea",
   Button: "button",
   Cell: "listitem",
   CheckBox: "checkbox",
   CollectionView: "list",
   DatePicker: "group",
+  Dialog: "dialog",
   Image: "img",
   Key: "button",
   Keyboard: "group",
   Link: "link",
   Map: "application",
+  Menu: "menu",
   NavigationBar: "navigation",
   Other: "generic",
   PageIndicator: "tablist",
   Picker: "combobox",
   PickerWheel: "listbox",
+  Popover: "dialog",
   ProgressIndicator: "progressbar",
   RadioButton: "radio",
   ScrollView: "group",
   SearchField: "searchbox",
   SecureTextField: "textbox",
   SegmentedControl: "tablist",
+  Sheet: "dialog",
   Slider: "slider",
   // The word collision the header calls out: iOS StaticText is content, web
   // StaticText is furniture the serialiser drops.

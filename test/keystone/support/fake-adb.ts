@@ -1,0 +1,276 @@
+// Shared stand-in `adb` fixture for CI keystones.
+//
+// The `android-app` engine invokes `execFile("adb", argv)` on every call, so
+// placing a POSIX `adb` executable first on `PATH` lets a keystone drive the
+// real `createServer` with `native-device` enabled, without an Android SDK or
+// emulator. Every invocation's exact argv is appended as a JSON line to a log
+// file, and the stand-in answers `devices`, `getprop`, `dumpsys window`,
+// `uiautomator dump`, `screencap`, `wm size`, `pm`, `am`, `cmd package`, and
+// `input` from a mutable JSON state file.
+
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+
+export interface FakeAdbDevice {
+  serial: string;
+  state?: string;
+  model?: string;
+  release?: string;
+  sdk?: number;
+  bootCompleted?: string;
+}
+
+export interface FakeAdbOptions {
+  /** Attached rows returned by `adb devices`. Default: one emulator. */
+  devices?: FakeAdbDevice[];
+  /** `package/activity` for `dumpsys window`, or null for no focus window. */
+  foreground?: string | null;
+  /** UiAutomator XML dump returned by `exec-out uiautomator dump /dev/tty`. */
+  hierarchy?: string;
+  /** Installed third-party packages returned by `pm list packages -3`. */
+  packages?: string[];
+  /** Installed system packages returned by `pm list packages -s`. */
+  systemPackages?: string[];
+  /** Display size returned by `wm size`. Default: `"1080x2220"`. */
+  screenSize?: string;
+}
+
+interface FakeAdbState {
+  devices: FakeAdbDevice[];
+  foreground: string | null;
+  hierarchy: string;
+  packages: string[];
+  systemPackages: string[];
+  screenSize: string;
+}
+
+export interface FakeAdbHandle {
+  readonly binDir: string;
+  readonly logPath: string;
+  readonly statePath: string;
+  /** Prepend `binDir` onto `process.env.PATH` and return a restore function. */
+  installOnPath(): () => void;
+  /** Patch the live state read by subsequent fake `adb` calls. */
+  update(patch: Partial<FakeAdbOptions>): void;
+  /** Every `adb` invocation logged so far, as its exact argv array. */
+  readLog(): string[][];
+  /** Every logged invocation flattened to `"arg1 arg2 ..."` for quick assertions. */
+  readLogLines(): string[];
+  /** Clear the invocation log. */
+  clearLog(): void;
+  /** Restore `PATH` if still installed and remove the temp directory. */
+  cleanup(): void;
+}
+
+/** A realistic UiAutomator dump with a button and a password EditText so
+ *  `snapshot`, `click`, `fill` and `act_and_diff` keystones share one default. */
+export const DEFAULT_FAKE_HIERARCHY =
+  "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+  '<hierarchy rotation="0">' +
+  '<node index="0" text="" resource-id="" class="android.widget.FrameLayout" ' +
+  'package="com.acme.app" content-desc="" checkable="false" checked="false" ' +
+  'clickable="false" enabled="true" focusable="false" focused="false" ' +
+  'scrollable="false" long-clickable="false" password="false" selected="false" ' +
+  'bounds="[0,0][1080,2220]">' +
+  '<node index="0" text="Submit" resource-id="com.acme.app:id/submit-btn" ' +
+  'class="android.widget.Button" package="com.acme.app" content-desc="" ' +
+  'checkable="false" checked="false" clickable="true" enabled="true" ' +
+  'focusable="true" focused="false" scrollable="false" long-clickable="false" ' +
+  'password="false" selected="false" bounds="[100,200][400,300]" />' +
+  '<node index="1" text="" resource-id="com.acme.app:id/password-field" ' +
+  'class="android.widget.EditText" package="com.acme.app" content-desc="Password" ' +
+  'checkable="false" checked="false" clickable="true" enabled="true" ' +
+  'focusable="true" focused="false" scrollable="false" long-clickable="false" ' +
+  'password="true" selected="false" bounds="[100,360][980,460]" />' +
+  "</node></hierarchy>";
+
+/** Minimal valid 1x1 transparent PNG (67 bytes, valid PNG signature). */
+const PNG_1X1_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+function shSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function buildDriverSource(statePath: string, logPath: string): string {
+  return [
+    'import { appendFileSync, readFileSync } from "node:fs";',
+    `const STATE_PATH = ${JSON.stringify(statePath)};`,
+    `const LOG_PATH = ${JSON.stringify(logPath)};`,
+    `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
+    "const args = process.argv.slice(2);",
+    'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
+    'const state = JSON.parse(readFileSync(STATE_PATH, "utf8"));',
+    'let serial = "";',
+    "let rest = args;",
+    'if (args[0] === "-s" && args.length >= 2) {',
+    "  serial = args[1];",
+    "  rest = args.slice(2);",
+    "}",
+    "function unquote(raw) {",
+    '  if (typeof raw !== "string") return "";',
+    '  if (raw.length >= 2 && raw.startsWith("\'") && raw.endsWith("\'")) {',
+    "    return raw.slice(1, -1).replaceAll(\"'\\\\''\", \"'\");",
+    "  }",
+    "  return raw;",
+    "}",
+    'if (rest[0] === "devices") {',
+    '  let out = "List of devices attached\\n";',
+    "  for (const d of state.devices ?? []) {",
+    '    out += `${d.serial}\\t${d.state ?? "device"}\\n`;',
+    "  }",
+    '  process.stdout.write(out + "\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "exec-out" && rest[1] === "uiautomator") {',
+    "  process.stdout.write(`${state.hierarchy}\\nUI hierchary dumped to: /dev/tty\\n`);",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "exec-out" && rest[1] === "screencap") {',
+    "  process.stdout.write(PNG_BYTES);",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "getprop") {',
+    "  const dev = (state.devices ?? []).find((d) => d.serial === serial) ?? {};",
+    "  const prop = unquote(rest[2]);",
+    '  if (prop === "ro.product.model") process.stdout.write(`${dev.model ?? "Pixel 8"}\\n`);',
+    '  else if (prop === "ro.build.version.release") process.stdout.write(`${dev.release ?? "14"}\\n`);',
+    '  else if (prop === "ro.build.version.sdk") process.stdout.write(`${dev.sdk ?? 34}\\n`);',
+    '  else if (prop === "sys.boot_completed") process.stdout.write(`${dev.bootCompleted ?? "1"}\\n`);',
+    '  else process.stdout.write("\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "dumpsys" && rest[2] === "window") {',
+    "  if (state.foreground) {",
+    "    process.stdout.write(`  mCurrentFocus=Window{1234567 u0 ${state.foreground}}\\n`);",
+    "  } else {",
+    '    process.stdout.write("  mCurrentFocus=null\\n");',
+    "  }",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "wm" && rest[2] === "size") {',
+    '  process.stdout.write(`Physical size: ${state.screenSize ?? "1080x2220"}\\n`);',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "pm" && rest[2] === "list" && rest[3] === "packages") {',
+    '  const pkgs = rest.includes("-s")',
+    "    ? (state.systemPackages ?? [])",
+    '    : rest.includes("-3")',
+    "      ? (state.packages ?? [])",
+    "      : [...(state.packages ?? []), ...(state.systemPackages ?? [])];",
+    '  process.stdout.write(pkgs.map((p) => `package:${p}`).join("\\n") + (pkgs.length ? "\\n" : ""));',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "cmd" && rest[2] === "package" && rest[3] === "resolve-activity") {',
+    "  const pkg = unquote(rest[rest.length - 1]);",
+    "  process.stdout.write(`priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\\n${pkg}/.MainActivity\\n`);",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "pm" && rest[2] === "clear") {',
+    '  process.stdout.write("Success\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "am" && rest[2] === "start") {',
+    '  process.stdout.write("Starting: Intent { act=android.intent.action.MAIN }\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "install" || rest[0] === "uninstall") {',
+    '  process.stdout.write("Success\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "emu" && rest[1] === "kill") {',
+    '  process.stdout.write("OK\\n");',
+    "  process.exit(0);",
+    "}",
+    "process.exit(0);",
+    "",
+  ].join("\n");
+}
+
+/** Create an isolated stand-in `adb` fixture directory with an executable `adb`
+ *  wrapper, mutable JSON state, and an argv JSONL log. */
+export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
+  const root = mkdtempSync(join(tmpdir(), "browx-fake-adb-"));
+  const binDir = join(root, "bin");
+  const statePath = join(root, "state.json");
+  const logPath = join(root, "adb.jsonl");
+  const driverPath = join(root, "fake-adb-driver.mjs");
+  const adbPath = join(binDir, "adb");
+
+  let state: FakeAdbState = {
+    devices: options.devices ?? [{ serial: "emulator-5554" }],
+    foreground:
+      options.foreground !== undefined ? options.foreground : "com.acme.app/.MainActivity",
+    hierarchy: options.hierarchy ?? DEFAULT_FAKE_HIERARCHY,
+    packages: options.packages ?? ["com.acme.app"],
+    systemPackages: options.systemPackages ?? ["com.android.settings"],
+    screenSize: options.screenSize ?? "1080x2220",
+  };
+
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(statePath, JSON.stringify(state, null, 2));
+  writeFileSync(logPath, "");
+  writeFileSync(driverPath, buildDriverSource(statePath, logPath));
+  const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
+  writeFileSync(adbPath, binScript);
+  chmodSync(adbPath, 0o755);
+
+  let restorePath: (() => void) | undefined;
+
+  return {
+    binDir,
+    logPath,
+    statePath,
+    installOnPath() {
+      const prior = process.env.PATH;
+      process.env.PATH = prior ? `${binDir}${delimiter}${prior}` : binDir;
+      let restored = false;
+      const restore = () => {
+        if (restored) return;
+        restored = true;
+        if (prior === undefined) delete process.env.PATH;
+        else process.env.PATH = prior;
+        if (restorePath === restore) restorePath = undefined;
+      };
+      restorePath = restore;
+      return restore;
+    },
+    update(patch) {
+      state = {
+        ...state,
+        ...(patch.devices !== undefined ? { devices: patch.devices } : {}),
+        ...(patch.foreground !== undefined ? { foreground: patch.foreground } : {}),
+        ...(patch.hierarchy !== undefined ? { hierarchy: patch.hierarchy } : {}),
+        ...(patch.packages !== undefined ? { packages: patch.packages } : {}),
+        ...(patch.systemPackages !== undefined ? { systemPackages: patch.systemPackages } : {}),
+        ...(patch.screenSize !== undefined ? { screenSize: patch.screenSize } : {}),
+      };
+      writeFileSync(statePath, JSON.stringify(state, null, 2));
+    },
+    readLog() {
+      if (!existsSync(logPath)) return [];
+      const raw = readFileSync(logPath, "utf8").trim();
+      if (!raw) return [];
+      return raw.split("\n").map((line) => JSON.parse(line) as string[]);
+    },
+    readLogLines() {
+      return this.readLog().map((argv) => argv.join(" "));
+    },
+    clearLog() {
+      writeFileSync(logPath, "");
+    },
+    cleanup() {
+      restorePath?.();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}

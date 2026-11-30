@@ -537,9 +537,10 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // Stop any in-flight perf trace BEFORE closing CDP — otherwise the
       // attached Chrome (BYOB) keeps the trace buffer pinned. Best-effort:
       // a stuck Tracing.end won't block teardown (perf state bounds the wait).
-      // Keyed on the Playwright-Page capability (`!e.session.safari`), not an
-      // engine-name branch — Safari has no CDP, so `requireCdp` would refuse.
-      const teardownHasCdp = !e.session.safari;
+      // Keyed on capability (no Safari, a live CDP connection), with no
+      // engine-name branch. Safari and the native engines have no CDP, so
+      // `requireCdp` would refuse and abort teardown before the session closes.
+      const teardownHasCdp = !e.session.safari && typeof e.session.cdp === "function";
       if (teardownHasCdp) await e.perf.closeIfRunning(requireCdp(e.session)).catch(() => undefined);
       // also release any in-flight Profiler/CSS coverage on
       // the attached target so a BYOB Chrome doesn't keep coverage state

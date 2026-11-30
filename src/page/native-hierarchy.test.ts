@@ -332,3 +332,60 @@ describe("hierarchyDigest", () => {
     expect(hierarchyDigest(a)).not.toBe(hierarchyDigest(c));
   });
 });
+
+describe("dialog role heuristics", () => {
+  it("maps a /parentPanel resource id to alertdialog", () => {
+    const xml = dump(
+      node(
+        { class: "android.widget.FrameLayout" },
+        node(
+          {
+            class: "android.widget.LinearLayout",
+            "resource-id": "android:id/parentPanel",
+            "content-desc": "Delete item?",
+          },
+          node({ class: "android.widget.Button", text: "OK", clickable: "true" }),
+        ),
+      ),
+    );
+    const { root } = composeNativeTree(parseHierarchy(xml), new RefRegistry());
+    const alert = [...walk(root)].find((w) => w.node.role === "alertdialog")?.node;
+    expect(alert).toBeDefined();
+    expect(alert!.name).toBe("Delete item?");
+  });
+
+  it("maps a top-level root whose package differs from appPackage to dialog", () => {
+    const xml = dump(
+      node({ class: "android.widget.FrameLayout", package: "com.acme.app" }) +
+        node({
+          class: "android.widget.FrameLayout",
+          package: "com.google.android.permissioncontroller",
+          "content-desc": "Allow notifications",
+        }),
+    );
+    const { root } = composeNativeTree(parseHierarchy(xml), new RefRegistry(), {
+      appPackage: "com.acme.app",
+    });
+    expect(root.children[0]!.role).toBe("group");
+    expect(root.children[1]!.role).toBe("dialog");
+    expect(root.children[1]!.name).toBe("Allow notifications");
+  });
+
+  it("does not reclassify a nested child with a foreign package as a dialog root", () => {
+    const xml = dump(
+      node(
+        { class: "android.widget.FrameLayout", package: "com.acme.app" },
+        node({
+          class: "android.widget.LinearLayout",
+          package: "com.google.android.gms",
+          "content-desc": "Embedded view",
+        }),
+      ),
+    );
+    const { root } = composeNativeTree(parseHierarchy(xml), new RefRegistry(), {
+      appPackage: "com.acme.app",
+    });
+    expect(root.role).toBe("group");
+    expect(root.children[0]!.role).toBe("group");
+  });
+});

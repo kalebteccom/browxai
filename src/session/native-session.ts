@@ -33,7 +33,10 @@ export function buildNativeHandle(
     lifecycle: new AndroidLifecycle(device),
     // One screen per session, shared by all five substrates, so one action costs
     // one `uiautomator dump` rather than one per substrate that wants to look.
-    screen: new NativeScreen({ dump: () => device.dumpHierarchy() }),
+    screen: new NativeScreen({
+      dump: () => device.dumpHierarchy(),
+      appPackage: () => handle.app?.appId,
+    }),
     app,
     close: release,
   };

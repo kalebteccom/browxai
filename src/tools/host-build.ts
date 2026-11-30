@@ -352,6 +352,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     ctxFor,
     describeTarget,
     save: (buf, args) => screenshotSave(buf, workspace.root, args),
+    secretsFor: (e) => (caps.enabled.has("secrets") ? e.secrets : undefined),
   };
   const substratesFor = (e: SessionEntry): SubstrateBundle =>
     engineEntry(e.session.engine).makeSubstrates(serverSubstrateDeps);

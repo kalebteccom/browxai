@@ -70,3 +70,64 @@ describe("PlaywrightWebKitAdapter — missing browser", () => {
     );
   });
 });
+
+describe("PlaywrightWebKitAdapter startup-tab replacement", () => {
+  beforeEach(() => {
+    browserType.launch.mockReset();
+    browserType.launchPersistentContext.mockReset();
+  });
+
+  it("replaces the blank startup tab and settles the new page on persistent launch", async () => {
+    const closed: unknown[] = [];
+    const startup = {
+      url: () => "about:blank",
+      close: vi.fn(async (opts: unknown) => {
+        closed.push(opts);
+      }),
+    };
+    const fresh = {
+      url: () => "about:blank",
+      close: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => "complete"),
+    };
+    const tabs = [startup];
+    browserType.launchPersistentContext.mockResolvedValue({
+      pages: () => [...tabs],
+      newPage: async () => {
+        tabs.push(fresh);
+        return fresh;
+      },
+    });
+
+    const handles = await new PlaywrightWebKitAdapter().launchPersistent(PERSISTENT);
+    expect(handles.page).toBe(fresh);
+    expect(closed).toEqual([{ runBeforeUnload: false }]);
+    expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes nothing and settles the new page on ephemeral launch", async () => {
+    const existing = { url: () => "about:blank", close: vi.fn(async () => undefined) };
+    const fresh = {
+      url: () => "about:blank",
+      close: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => "complete"),
+    };
+    browserType.launch.mockResolvedValue({
+      newContext: async () => ({
+        pages: () => [existing, fresh],
+        newPage: async () => fresh,
+      }),
+    });
+
+    const handles = await new PlaywrightWebKitAdapter().launchEphemeral(EPHEMERAL);
+    expect(handles.page).toBe(fresh);
+    expect(existing.close).not.toHaveBeenCalled();
+    expect(fresh.close).not.toHaveBeenCalled();
+    expect(fresh.waitForLoadState).toHaveBeenCalledTimes(1);
+    expect(fresh.evaluate).toHaveBeenCalledTimes(1);
+  });
+});
