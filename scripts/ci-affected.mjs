@@ -22,8 +22,42 @@ export const VALID_BUCKETS = Object.freeze(["code", "desktop", "website-layout"]
 
 const GIT_TIMEOUT_MS = 15_000;
 const BASE_REF = "origin/main";
+const MAIN_REFSPEC = "+refs/heads/main:refs/remotes/origin/main";
 
 const INFRA_EXACT = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]);
+
+/**
+ * Tracked docs, markdown, and website paths read or executed by unit tests
+ * under `test/architecture/` and `test/scripts/` (derived by scanning every
+ * test file for repo reads). These MUST classify as `code: true` so `tests.yml`
+ * never skips a PR that edits them:
+ * - docs/tool-reference.md: test/architecture/batch-allow-completeness.test.ts,
+ *   test/scripts/first-run-block.test.ts (via scripts/first-run/path-facts.mjs)
+ * - docs/plugins.md: test/scripts/first-run-block.test.ts (path-facts.mjs)
+ * - CHANGELOG.md: test/scripts/upgrading-notes.test.ts
+ * - README.md: test/scripts/first-run-block.test.ts (doc-facts.mjs, path-facts.mjs)
+ * - AGENTS.md: canonical repo policy and frozen surface contract
+ * - website/src/content/docs/getting-started.md & guides/troubleshooting.md:
+ *   test/scripts/first-run-block.test.ts (doc-facts.mjs, path-facts.mjs)
+ * - website/public/_headers: test/scripts/netlify-headers.test.ts
+ * - website/public/_redirects, website/public/llms.txt: published routing & guard contract
+ */
+export const CODE_TRIGGERED_NON_CODE_EXACT = Object.freeze(
+  new Set([
+    "docs/tool-reference.md",
+    "docs/plugins.md",
+    "CHANGELOG.md",
+    "README.md",
+    "AGENTS.md",
+    "website/src/content/docs/getting-started.md",
+    "website/src/content/docs/guides/troubleshooting.md",
+    "website/public/_headers",
+    "website/public/_redirects",
+    "website/public/llms.txt",
+    "website/src/content.config.ts",
+    "website/src/route-data.ts",
+  ]),
+);
 
 /** Normalize a repo-relative path to POSIX forward slashes without leading `./`. */
 export function normalizePath(file) {
@@ -43,10 +77,30 @@ export function isInfraFile(rawFile) {
   return false;
 }
 
-/** Docs, website, markdown, and issue templates that do not affect runtime code. */
+/**
+ * Non-code-looking paths under `docs/`, `website/`, or root `*.md` that are
+ * read/executed by unit tests or are executable website build/runtime/style
+ * files, so they must trigger the `code` bucket.
+ */
+export function isCodeTriggeredNonCode(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (CODE_TRIGGERED_NON_CODE_EXACT.has(p)) return true;
+  if (p.startsWith("website/scripts/")) return true;
+  if (p.startsWith("website/plugins/")) return true;
+  if (p.startsWith("website/src/styles/")) return true;
+  if (p.startsWith("website/src/lib/")) return true;
+  if (p.startsWith("website/src/pages/")) return true;
+  if (p.startsWith("website/src/scripts/")) return true;
+  if (/^website\/[^/]+\.(?:mjs|js|cjs|ts|json|toml)$/.test(p)) return true;
+  return false;
+}
+
+/** Docs, website content, markdown, and issue templates that do not affect unit tests. */
 export function isNonCodeFile(rawFile) {
   const p = normalizePath(rawFile);
   if (!p) return false;
+  if (isCodeTriggeredNonCode(p)) return false;
   if (p.startsWith("docs/")) return true;
   if (p.startsWith("website/")) return true;
   if (p.startsWith(".github/ISSUE_TEMPLATE/")) return true;
@@ -148,6 +202,7 @@ function defaultRunGit(args, cwd) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: GIT_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout };
   } catch (err) {
@@ -171,12 +226,9 @@ export function changedFilesFromGit(opts = {}) {
   let baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
   if (!baseCheck.ok) {
     // Shallow Woodpecker clones often omit origin/main; fetch it with bounded depth.
-    const fetched = runGit(
-      ["fetch", "--no-tags", "--depth=50", "origin", "main:refs/remotes/origin/main"],
-      cwd,
-    );
+    const fetched = runGit(["fetch", "--no-tags", "--depth=50", "origin", MAIN_REFSPEC], cwd);
     if (!fetched.ok) {
-      runGit(["fetch", "--no-tags", "origin", "main"], cwd);
+      runGit(["fetch", "--no-tags", "origin", MAIN_REFSPEC], cwd);
     }
     baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
     if (!baseCheck.ok) {
@@ -188,7 +240,7 @@ export function changedFilesFromGit(opts = {}) {
   if (!mergeBase.ok) {
     // Deepen shallow histories to find the fork point.
     runGit(["fetch", "--no-tags", "--deepen=200", "origin"], cwd);
-    runGit(["fetch", "--no-tags", "--deepen=200", "origin", "main:refs/remotes/origin/main"], cwd);
+    runGit(["fetch", "--no-tags", "--deepen=200", "origin", MAIN_REFSPEC], cwd);
     mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
     if (!mergeBase.ok) {
       const shallow = runGit(["rev-parse", "--is-shallow-repository"], cwd);

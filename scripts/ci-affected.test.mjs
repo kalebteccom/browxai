@@ -89,8 +89,12 @@ describe("classifyFiles", () => {
     }
   });
 
-  it("classifies pure root markdown and issue templates as docs-only with no code or site layout", () => {
-    const res = classifyFiles(["README.md", "CHANGELOG.md", ".github/ISSUE_TEMPLATE/bug.md"]);
+  it("classifies plain non-contract markdown and issue templates as docs-only with no code or site layout", () => {
+    const res = classifyFiles([
+      "CONTRIBUTING.md",
+      "CODE_OF_CONDUCT.md",
+      ".github/ISSUE_TEMPLATE/bug.md",
+    ]);
     expect(res.failOpen).toBe(false);
     expect(res.code).toBe(false);
     expect(res.desktop).toBe(false);
@@ -99,18 +103,60 @@ describe("classifyFiles", () => {
     expect(res.siteOnly).toBe(false);
   });
 
-  it("classifies docs/ and website/ changes as site-only requiring website-layout but not code", () => {
-    const res = classifyFiles([
+  it("classifies plain docs/guide pages and website content pages as site-only requiring website-layout but not code", () => {
+    const pureSiteSamples = [
+      "docs/threat-model.md",
+      "docs/roadmap.md",
+      "docs/ai-context/testing/qa-patterns.md",
+      "website/src/content/docs/guides/recipes.md",
+      "website/src/content/docs/concepts/overview.md",
       "website/src/components/Shot.astro",
+      "website/src/assets/shots/snapshot.dark.1280.png",
+    ];
+    for (const file of pureSiteSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(false);
+      expect(res.desktop, file).toBe(false);
+      expect(res.websiteLayout, file).toBe(true);
+      expect(res.docsOnly, file).toBe(true);
+      expect(res.siteOnly, file).toBe(true);
+    }
+  });
+
+  it("classifies every unit-test-read docs/markdown/website path and website build/style/config file as code", () => {
+    const codeTriggeredSamples = [
       "docs/tool-reference.md",
+      "docs/plugins.md",
+      "CHANGELOG.md",
       "README.md",
-    ]);
-    expect(res.failOpen).toBe(false);
-    expect(res.code).toBe(false);
-    expect(res.desktop).toBe(false);
-    expect(res.websiteLayout).toBe(true);
-    expect(res.docsOnly).toBe(true);
-    expect(res.siteOnly).toBe(true);
+      "AGENTS.md",
+      "website/src/content/docs/getting-started.md",
+      "website/src/content/docs/guides/troubleshooting.md",
+      "website/public/_headers",
+      "website/public/_redirects",
+      "website/public/llms.txt",
+      "website/scripts/doc-pipeline.mjs",
+      "website/scripts/gen-og.mjs",
+      "website/scripts/lib/strip-code.mjs",
+      "website/plugins/rehype-table-wrap.mjs",
+      "website/src/styles/brand.css",
+      "website/src/styles/extra.css",
+      "website/astro.config.mjs",
+      "website/package.json",
+      "website/tsconfig.json",
+      "website/src/content.config.ts",
+      "website/src/route-data.ts",
+      "website/src/lib/package-info.ts",
+      "website/src/pages/[...slug].md.ts",
+      "website/src/scripts/docs-enhance.ts",
+    ];
+    for (const file of codeTriggeredSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+      expect(res.docsOnly, file).toBe(false);
+    }
   });
 
   it("classifies non-desktop src changes as code-only", () => {
@@ -174,7 +220,11 @@ describe("changedFilesFromGit and fail-open behavior", () => {
         if (args[0] === "rev-parse" && args[1] === "--verify") {
           return fetchedBase ? { ok: true, stdout: "abc123\n" } : { ok: false, stdout: "" };
         }
-        if (args[0] === "fetch" && args.includes("main:refs/remotes/origin/main") && !fetchedBase) {
+        if (
+          args[0] === "fetch" &&
+          args.includes("+refs/heads/main:refs/remotes/origin/main") &&
+          !fetchedBase
+        ) {
           fetchedBase = true;
           return { ok: true, stdout: "" };
         }
@@ -186,13 +236,14 @@ describe("changedFilesFromGit and fail-open behavior", () => {
           return { ok: true, stdout: "" };
         }
         if (args[0] === "diff") {
-          return { ok: true, stdout: "website/src/pages/index.astro\n" };
+          return { ok: true, stdout: "website/src/content/docs/guides/recipes.md\n" };
         }
         return { ok: false, stdout: "" };
       },
     });
-    expect(out).toEqual({ ok: true, files: ["website/src/pages/index.astro"] });
+    expect(out).toEqual({ ok: true, files: ["website/src/content/docs/guides/recipes.md"] });
     expect(calls.some((c) => c.includes("--depth=50"))).toBe(true);
+    expect(calls.some((c) => c.includes("+refs/heads/main:refs/remotes/origin/main"))).toBe(true);
     expect(calls.some((c) => c.includes("--deepen=200"))).toBe(true);
   });
 
@@ -215,15 +266,15 @@ describe("changedFilesFromGit and fail-open behavior", () => {
 
   it("diffs across all commits on a branch against origin/main, not just the latest commit", () => {
     const { dir, writeAndCommit } = makeTempRepo();
-    // Commit 1 touches src/; Commit 2 touches only README.md.
+    // Commit 1 touches src/; Commit 2 touches only CONTRIBUTING.md.
     // origin/main...HEAD MUST still see src/a.ts so code tests are never skipped.
     writeAndCommit("src/a.ts", "export const a = 1;\n", "add code");
-    writeAndCommit("README.md", "# updated\n", "docs follow-up");
+    writeAndCommit("CONTRIBUTING.md", "# updated\n", "docs follow-up");
 
     const res = evaluateAffected({ cwd: dir });
     expect(res.failOpen).toBe(false);
     expect(res.code).toBe(true);
-    expect(res.files).toEqual(["README.md", "src/a.ts"]);
+    expect(res.files).toEqual(["CONTRIBUTING.md", "src/a.ts"]);
     expect(needsAnyBucket(res, ["code"])).toBe(true);
     expect(needsAnyBucket(res, ["website-layout"])).toBe(false);
   });
@@ -251,8 +302,8 @@ describe("runCli", () => {
     expect(eitherCheck.code).toBe(0);
   });
 
-  it("returns exit 1 when neither code nor website-layout is needed on root markdown only", () => {
-    const runGit = makeStubGit(["README.md"]);
+  it("returns exit 1 when neither code nor website-layout is needed on non-contract markdown only", () => {
+    const runGit = makeStubGit(["CONTRIBUTING.md"]);
     const eitherCheck = runCli(["needs", "code", "website-layout"], { runGit });
     expect(eitherCheck.code).toBe(1);
     expect(eitherCheck.stdout).toContain("ci-affected: skip code|website-layout");
