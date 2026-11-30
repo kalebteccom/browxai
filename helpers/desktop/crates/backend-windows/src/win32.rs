@@ -47,7 +47,7 @@ use crate::identity::{
 };
 use crate::tree_walk::{match_query_in_tree, materialize_tree_from_walk, RawUiaNode};
 
-struct HandleGuard(HANDLE);
+pub(crate) struct HandleGuard(pub(crate) HANDLE);
 impl Drop for HandleGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -57,9 +57,9 @@ impl Drop for HandleGuard {
     }
 }
 
-struct ComGuard(bool);
+pub(crate) struct ComGuard(bool);
 impl ComGuard {
-    fn init() -> Self {
+    pub(crate) fn init() -> Self {
         // SAFETY: thread-local COM init for UIA; balanced by `CoUninitialize` when S_OK/S_FALSE.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         Self(hr.is_ok())
@@ -187,7 +187,7 @@ pub fn ensure_not_elevated(target_pid: u32) -> HelperResult<()> {
     Ok(())
 }
 
-fn app_identity_for_pid(pid: u32) -> Option<(String, String)> {
+pub(crate) fn app_identity_for_pid(pid: u32) -> Option<(String, String)> {
     // SAFETY: query-only process open to read AUMID or full image path.
     let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let _guard = HandleGuard(proc_handle);
@@ -242,7 +242,7 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..copied as usize])
 }
 
-fn window_rect(hwnd: HWND) -> NativeRect {
+pub(crate) fn window_rect(hwnd: HWND) -> NativeRect {
     let mut r = RECT::default();
     // SAFETY: fills `r` with screen-space bounds of `hwnd`.
     let _ = unsafe { GetWindowRect(hwnd, &mut r) };
@@ -254,7 +254,7 @@ fn window_rect(hwnd: HWND) -> NativeRect {
     }
 }
 
-fn window_pid(hwnd: HWND) -> u32 {
+pub(crate) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid: u32 = 0;
     // SAFETY: writes owning PID into `pid`.
     unsafe {
@@ -263,7 +263,7 @@ fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
-fn collect_top_level_hwnds() -> Vec<HWND> {
+pub(crate) fn collect_top_level_hwnds() -> Vec<HWND> {
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let list = &mut *(lparam.0 as *mut Vec<HWND>);
         list.push(hwnd);

@@ -1,23 +1,27 @@
-//! Windows UI Automation read-only desktop backend (RFC 0016 W1).
+//! Windows UI Automation, `SendInput`, and `PrintWindow` desktop backend (RFC 0016).
 //!
-//! Pure helpers (`pipe`, `identity`, `tree_walk`) compile and run unit tests
-//! on every host OS. Win32 and COM UIA calls live under `win32` (`cfg(windows)`).
-//! Input and lifecycle mutations refuse with `desktop-input-not-built`; window
-//! capture refuses with `desktop-capture-not-built`.
+//! Pure helpers (`pipe`, `identity`, `tree_walk`, `input`, `capture`) compile
+//! and run unit tests on every host OS. Win32, COM UIA, `SendInput`, and GDI
+//! calls live under `win32`, `win32_input`, and `win32_capture` (`cfg(windows)`).
 
+pub mod capture;
 pub mod identity;
+pub mod input;
 pub mod pipe;
 pub mod tree_walk;
 #[cfg(windows)]
 pub mod win32;
+#[cfg(windows)]
+pub mod win32_capture;
+#[cfg(windows)]
+pub mod win32_input;
 
 use browxai_desktop_core::{DesktopBackend, HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopApp, DesktopCaptureResult, DesktopElementAction, DesktopElementPath, DesktopForeground,
     DesktopHello, DesktopHit, DesktopInputTarget, DesktopKeyChord, DesktopMatch,
     DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery, DesktopTree,
-    DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_CAPTURE_NOT_BUILT,
-    DESKTOP_INPUT_NOT_BUILT, DESKTOP_PROTOCOL_VERSION,
+    DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_PROTOCOL_VERSION,
 };
 
 #[derive(Debug, Default)]
@@ -29,18 +33,9 @@ impl WindowsBackend {
     }
 }
 
-fn input_not_built(method: &str) -> HelperError {
-    HelperError::refused(
-        DESKTOP_INPUT_NOT_BUILT,
-        format!("windows-app helper method `{method}` is not built in this read-only helper."),
-    )
-}
-
-fn capture_not_built() -> HelperError {
-    HelperError::refused(
-        DESKTOP_CAPTURE_NOT_BUILT,
-        "windows-app window capture is not built in this read-only helper.",
-    )
+#[cfg(not(windows))]
+fn windows_host_required() -> HelperError {
+    HelperError::not_built("windows-app backend requires a Windows host.")
 }
 
 impl DesktopBackend for WindowsBackend {
@@ -62,7 +57,7 @@ impl DesktopBackend for WindowsBackend {
             platform: DesktopPlatform::Windows,
             os_version,
             permissions: DesktopPermissions::NOT_APPLICABLE,
-            stopped: false,
+            stopped: input::is_operator_stopped(),
         })
     }
 
@@ -73,18 +68,39 @@ impl DesktopBackend for WindowsBackend {
         }
         #[cfg(not(windows))]
         {
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
-    fn launch(&self, _: &str) -> HelperResult<DesktopApp> {
-        Err(input_not_built("launch"))
+    fn launch(&self, identity: &str) -> HelperResult<DesktopApp> {
+        input::require_not_stopped()?;
+        let _ = input::parse_launch_target(identity)?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_launch(identity)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(windows_host_required())
+        }
     }
 
-    fn quit(&self, _: &str) -> HelperResult<()> {
-        Err(input_not_built("quit"))
+    fn quit(&self, identity: &str) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        if input::is_denied_system_surface(identity) {
+            return Err(HelperError::refused(
+                browxai_desktop_protocol::DESKTOP_APP_HIGH_REACH,
+                format!("refusing to quit protected Windows system surface '{identity}'."),
+            ));
+        }
+        #[cfg(windows)]
+        {
+            win32_input::perform_quit(identity)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(windows_host_required())
+        }
     }
 
     fn windows(&self, pid: u32) -> HelperResult<Vec<DesktopWindow>> {
@@ -95,14 +111,23 @@ impl DesktopBackend for WindowsBackend {
         #[cfg(not(windows))]
         {
             let _ = pid;
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
-    fn focus_window(&self, _: &str) -> HelperResult<()> {
-        Err(input_not_built("focusWindow"))
+    fn focus_window(&self, window_id: &str) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        let _ = identity::parse_hwnd(window_id).map_err(|e| {
+            HelperError::refused(browxai_desktop_protocol::DESKTOP_WINDOW_NOT_FOUND, e)
+        })?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_focus_window(window_id)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(windows_host_required())
+        }
     }
 
     fn tree(
@@ -118,9 +143,7 @@ impl DesktopBackend for WindowsBackend {
         #[cfg(not(windows))]
         {
             let _ = (pid, window_id, budget);
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
@@ -132,34 +155,96 @@ impl DesktopBackend for WindowsBackend {
         #[cfg(not(windows))]
         {
             let _ = query;
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
-    fn act(&self, _: &DesktopElementPath, _: DesktopElementAction) -> HelperResult<()> {
-        Err(input_not_built("act"))
+    fn act(&self, path: &DesktopElementPath, action: DesktopElementAction) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_act(path, action)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, action);
+            Err(windows_host_required())
+        }
     }
 
-    fn set_value(&self, _: &DesktopElementPath, _: &str) -> HelperResult<()> {
-        Err(input_not_built("setValue"))
+    fn set_value(&self, path: &DesktopElementPath, text: &str) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_set_value(path, text)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, text);
+            Err(windows_host_required())
+        }
     }
 
-    fn pointer(&self, _: &DesktopInputTarget, _: &DesktopPointerEvent) -> HelperResult<()> {
-        Err(input_not_built("pointer"))
+    fn pointer(
+        &self,
+        target: &DesktopInputTarget,
+        event: &DesktopPointerEvent,
+    ) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_pointer(target, event)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, event);
+            Err(windows_host_required())
+        }
     }
 
-    fn keys(&self, _: &DesktopInputTarget, _: &DesktopKeyChord) -> HelperResult<()> {
-        Err(input_not_built("keys"))
+    fn keys(&self, target: &DesktopInputTarget, chord: &DesktopKeyChord) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_keys(target, chord)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, chord);
+            Err(windows_host_required())
+        }
     }
 
-    fn text(&self, _: &DesktopInputTarget, _: &str) -> HelperResult<TextResult> {
-        Err(input_not_built("text"))
+    fn text(&self, target: &DesktopInputTarget, text: &str) -> HelperResult<TextResult> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_text(target, text)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, text);
+            Err(windows_host_required())
+        }
     }
 
-    fn scroll(&self, _: &DesktopInputTarget, _: NativePoint, _: f64, _: f64) -> HelperResult<()> {
-        Err(input_not_built("scroll"))
+    fn scroll(
+        &self,
+        target: &DesktopInputTarget,
+        at: NativePoint,
+        dx: f64,
+        dy: f64,
+    ) -> HelperResult<()> {
+        input::require_not_stopped()?;
+        #[cfg(windows)]
+        {
+            win32_input::perform_scroll(target, at, dx, dy)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, at, dx, dy);
+            Err(windows_host_required())
+        }
     }
 
     fn frontmost(&self) -> HelperResult<DesktopForeground> {
@@ -169,9 +254,7 @@ impl DesktopBackend for WindowsBackend {
         }
         #[cfg(not(windows))]
         {
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
@@ -183,14 +266,23 @@ impl DesktopBackend for WindowsBackend {
         #[cfg(not(windows))]
         {
             let _ = point;
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 
-    fn capture_window(&self, _: &str) -> HelperResult<DesktopCaptureResult> {
-        Err(capture_not_built())
+    fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult> {
+        input::require_not_stopped()?;
+        let _ = identity::parse_hwnd(window_id).map_err(|e| {
+            HelperError::refused(browxai_desktop_protocol::DESKTOP_WINDOW_NOT_FOUND, e)
+        })?;
+        #[cfg(windows)]
+        {
+            win32_capture::capture_window_png(window_id)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(windows_host_required())
+        }
     }
 
     fn human_idle_ms(&self) -> HelperResult<u64> {
@@ -200,15 +292,17 @@ impl DesktopBackend for WindowsBackend {
         }
         #[cfg(not(windows))]
         {
-            Err(HelperError::not_built(
-                "windows-app backend requires a Windows host.",
-            ))
+            Err(windows_host_required())
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use browxai_desktop_protocol::{
+        DESKTOP_APP_HIGH_REACH, DESKTOP_BACKEND_NOT_BUILT, DESKTOP_WINDOW_NOT_FOUND,
+    };
+
     use super::*;
 
     #[test]
@@ -221,45 +315,43 @@ mod tests {
     }
 
     #[test]
-    fn input_and_capture_refuse_with_stable_codes() {
+    fn enforces_host_independent_guards_before_win32_dispatch() {
         let b = WindowsBackend::new();
-        let target = DesktopInputTarget {
-            pid: 1,
-            window_id: "100".to_string(),
-        };
-        let path = DesktopElementPath {
-            pid: 1,
-            window_id: "100".to_string(),
-            index_path: vec![0],
-            identifier: None,
-        };
+        // G9 protected system/UAC surface refusal fires on every OS.
         assert_eq!(
-            b.act(&path, DesktopElementAction::Press).unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
+            b.launch(r"path:C:\Windows\System32\consent.exe")
+                .unwrap_err()
+                .code,
+            DESKTOP_APP_HIGH_REACH
         );
         assert_eq!(
-            b.set_value(&path, "x").unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
+            b.quit(r"path:C:\Windows\System32\LogonUI.exe")
+                .unwrap_err()
+                .code,
+            DESKTOP_APP_HIGH_REACH
+        );
+        // Invalid HWND refusal fires before Win32 call.
+        assert_eq!(
+            b.focus_window("not-an-hwnd").unwrap_err().code,
+            DESKTOP_WINDOW_NOT_FOUND
         );
         assert_eq!(
-            b.text(&target, "hi").unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
+            b.capture_window("0").unwrap_err().code,
+            DESKTOP_WINDOW_NOT_FOUND
         );
-        assert_eq!(
-            b.launch("aumid:foo").unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
-        );
-        assert_eq!(
-            b.quit("aumid:foo").unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
-        );
-        assert_eq!(
-            b.focus_window("100").unwrap_err().code,
-            DESKTOP_INPUT_NOT_BUILT
-        );
-        assert_eq!(
-            b.capture_window("100").unwrap_err().code,
-            DESKTOP_CAPTURE_NOT_BUILT
-        );
+        // Valid calls on non-Windows host report backend-not-built instead of input-not-built.
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                b.launch(r"path:C:\Program Files\Demo\demo.exe")
+                    .unwrap_err()
+                    .code,
+                DESKTOP_BACKEND_NOT_BUILT
+            );
+            assert_eq!(
+                b.capture_window("12345").unwrap_err().code,
+                DESKTOP_BACKEND_NOT_BUILT
+            );
+        }
     }
 }

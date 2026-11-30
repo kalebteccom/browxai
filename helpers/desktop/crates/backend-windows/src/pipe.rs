@@ -36,6 +36,24 @@ pub fn pipe_name_for_user(username: &str) -> Result<String, String> {
     Ok(path)
 }
 
+/// Derive `\\.\pipe\browxai-desktop-<nonce>` for a per-session helper pipe.
+pub fn pipe_name_with_nonce(nonce: &str) -> Result<String, String> {
+    let trimmed = nonce.trim();
+    if trimmed.len() < 8
+        || trimmed.len() > 64
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!(
+            "Windows pipe nonce must be 8..=64 ASCII alphanumeric characters, got '{trimmed}'."
+        ));
+    }
+    let path = format!("{PIPE_PREFIX}{HELPER_PIPE_STEM}{trimmed}");
+    validate_pipe_name(&path)?;
+    Ok(path)
+}
+
 /// Validate a Windows named pipe path (`\\.\pipe\<leaf>`).
 pub fn validate_pipe_name(path: &str) -> Result<(), String> {
     let Some(leaf) = path.strip_prefix(PIPE_PREFIX) else {
@@ -49,6 +67,9 @@ pub fn validate_pipe_name(path: &str) -> Result<(), String> {
     if leaf.len() > 240 {
         return Err("Windows pipe name exceeds length cap.".to_string());
     }
+    if leaf.chars().any(|c| c.is_control()) {
+        return Err("Windows pipe name must not contain control characters.".to_string());
+    }
     if leaf.contains('\\') || leaf.contains('/') || leaf.contains("..") {
         return Err(format!(
             "Windows pipe name '{leaf}' must not contain path separators or '..'."
@@ -61,7 +82,7 @@ pub fn validate_pipe_name(path: &str) -> Result<(), String> {
 /// Rejects any character that could inject extra ACEs or flags into an SDDL string.
 pub fn is_valid_sid(sid: &str) -> bool {
     let mut parts = sid.split('-');
-    if parts.next() != Some("S") {
+    if !matches!(parts.next(), Some("S" | "s")) {
         return false;
     }
     if parts.next() != Some("1") {
@@ -82,7 +103,35 @@ pub fn build_user_only_sddl(user_sid: &str) -> Result<String, String> {
     if !is_valid_sid(trimmed) {
         return Err(format!("invalid Windows SID for pipe DACL: '{trimmed}'"));
     }
-    Ok(format!("D:P(A;;GA;;;{trimmed})"))
+    let canonical = trimmed.to_ascii_uppercase();
+    Ok(format!("D:P(A;;GA;;;{canonical})"))
+}
+
+/// Build an explicit owner + protected owner-only DACL SDDL string:
+/// `O:<sid>D:P(A;;GA;;;<sid>)`.
+pub fn build_owner_and_dacl_sddl(user_sid: &str) -> Result<String, String> {
+    let trimmed = user_sid.trim();
+    let dacl = build_user_only_sddl(trimmed)?;
+    let canonical = trimmed.to_ascii_uppercase();
+    Ok(format!("O:{canonical}{dacl}"))
+}
+
+/// Verify an SDDL string grants access exclusively to `expected_sid` with a
+/// protected (`P`) DACL and no wildcard/group/secondary ACEs.
+pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
+    let sid = expected_sid.trim();
+    if !is_valid_sid(sid) {
+        return Err(format!("invalid expected Windows SID: '{sid}'"));
+    }
+    let canonical = sid.to_ascii_uppercase();
+    let expected_dacl = format!("D:P(A;;GA;;;{canonical})");
+    let expected_owned = format!("O:{canonical}{expected_dacl}");
+    if sddl == expected_dacl || sddl == expected_owned {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing non-owner-only pipe SDDL '{sddl}' (expected protected owner-only DACL for {canonical})."
+    ))
 }
 
 /// Constant-format check that the connecting client's SID equals our user SID.
@@ -119,13 +168,16 @@ pub mod server {
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+        ProcessIdToSessionId, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     use browxai_desktop_core::{dispatch_line, DesktopBackend};
     use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
-    use super::{build_user_only_sddl, client_sid_matches, validate_pipe_name};
+    use super::{
+        build_owner_and_dacl_sddl, client_sid_matches, validate_pipe_name, validate_user_only_sddl,
+    };
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -185,6 +237,21 @@ pub mod server {
             .map_err(|e| format!("GetNamedPipeClientProcessId failed: {e}"))?;
         if client_pid == 0 {
             return Err("GetNamedPipeClientProcessId returned pid 0.".to_string());
+        }
+        // Require the connecting client to live in the same Windows logon session.
+        let mut self_session: u32 = 0;
+        let mut client_session: u32 = 0;
+        // SAFETY: `GetCurrentProcessId` and `ProcessIdToSessionId` write u32 session IDs.
+        let same_session = unsafe {
+            let self_pid = GetCurrentProcessId();
+            ProcessIdToSessionId(self_pid, &mut self_session).is_ok()
+                && ProcessIdToSessionId(client_pid, &mut client_session).is_ok()
+                && self_session == client_session
+        };
+        if !same_session {
+            return Err(format!(
+                "windows-app-client-sid-mismatch: client pid {client_pid} is outside this interactive session."
+            ));
         }
         // SAFETY: opens the peer process with query-only rights to read its token user SID.
         let proc_handle =
@@ -278,13 +345,14 @@ pub mod server {
         }
     }
 
-    /// Create a user-only DACL named pipe (`D:P(A;;GA;;;<sid>)`), accept one
-    /// local client, verify its process SID, and serve JSON-RPC requests until
-    /// disconnect or `close`.
+    /// Create an owner-only DACL named pipe (`O:<sid>D:P(A;;GA;;;<sid>)`), accept
+    /// one local same-session client, verify its process SID, and serve JSON-RPC
+    /// requests until disconnect or `close`.
     pub fn serve_named_pipe<B: DesktopBackend>(pipe_name: &str, backend: &B) -> Result<(), String> {
         validate_pipe_name(pipe_name)?;
         let own_sid = current_user_sid()?;
-        let sddl = build_user_only_sddl(&own_sid)?;
+        let sddl = build_owner_and_dacl_sddl(&own_sid)?;
+        validate_user_only_sddl(&sddl, &own_sid)?;
         let sddl_wide = to_wide_nul(&sddl);
         let pipe_wide = to_wide_nul(pipe_name);
 
@@ -407,14 +475,34 @@ mod tests {
     #[test]
     fn builds_protected_user_only_sddl_and_rejects_injection() {
         let sid = "S-1-5-21-3623811015-3361044348-30300820-1013";
-        assert_eq!(
-            build_user_only_sddl(sid).unwrap(),
-            format!("D:P(A;;GA;;;{sid})")
-        );
+        let dacl = build_user_only_sddl(sid).unwrap();
+        assert_eq!(dacl, format!("D:P(A;;GA;;;{sid})"));
+        assert!(validate_user_only_sddl(&dacl, sid).is_ok());
+
+        let owned = build_owner_and_dacl_sddl(sid).unwrap();
+        assert_eq!(owned, format!("O:{sid}D:P(A;;GA;;;{sid})"));
+        assert!(validate_user_only_sddl(&owned, sid).is_ok());
+
+        // Reject unprotected DACL, extra ACEs, Everyone (WD), or mismatched SID.
+        assert!(validate_user_only_sddl(&format!("D:(A;;GA;;;{sid})"), sid).is_err());
+        assert!(validate_user_only_sddl(&format!("D:P(A;;GA;;;{sid})(A;;GA;;;WD)"), sid).is_err());
+        assert!(validate_user_only_sddl("D:P(A;;GA;;;S-1-5-21-1-2-3-9999)", sid).is_err());
+
         assert!(build_user_only_sddl("S-1-5-21-1)(A;;GA;;;WD").is_err());
         assert!(build_user_only_sddl("WD").is_err());
         assert!(build_user_only_sddl("S-1-5").is_err());
         assert!(build_user_only_sddl("").is_err());
+    }
+
+    #[test]
+    fn derives_nonce_pipe_and_rejects_control_chars() {
+        assert_eq!(
+            pipe_name_with_nonce("a1b2c3d4e5f6").unwrap(),
+            r"\\.\pipe\browxai-desktop-a1b2c3d4e5f6"
+        );
+        assert!(pipe_name_with_nonce("short").is_err());
+        assert!(pipe_name_with_nonce("bad/nonce123").is_err());
+        assert!(validate_pipe_name("\\\\.\\pipe\\browxai\x00evil").is_err());
     }
 
     #[test]

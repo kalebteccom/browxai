@@ -136,13 +136,19 @@ gatedDescribe(gate)("windows-app UIA read-only helper keystone (manual)", () => 
     expect(await driver!.humanIdleMs()).toBeGreaterThanOrEqual(0);
   });
 
-  it("refuses input and capture methods with stable codes in read-only build", async () => {
+  it("captures the fixture window as PNG and enforces in-helper pointer fences", async () => {
+    const shot = await driver!.captureWindow(windowId);
+    expect(shot.width).toBeGreaterThan(0);
+    expect(shot.height).toBeGreaterThan(0);
+    expect(shot.png.subarray(0, 4).toString("hex")).toBe("89504e47");
+
     await expect(
       driver!.pointer(
-        { pid: fixture!.pid, windowId },
-        { kind: "click", at: { x: 10, y: 10 }, button: "left" },
+        { pid: 1, windowId: "99999999" },
+        { kind: "click", at: { x: 1, y: 1 }, button: "left" },
       ),
-    ).rejects.toThrow(/^desktop-input-not-built: /);
-    await expect(driver!.captureWindow(windowId)).rejects.toThrow(/^desktop-capture-not-built: /);
+    ).rejects.toThrow(
+      /^(desktop-window-not-found|desktop-target-not-frontmost|desktop-human-active|windows-app-elevated-target): /,
+    );
   });
 });

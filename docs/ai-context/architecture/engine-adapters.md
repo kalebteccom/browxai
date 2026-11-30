@@ -39,11 +39,13 @@ EngineKind = "chromium" | "firefox" | "webkit" | "android" | "safari"
 //   accessibility tree, from a native helper per OS. One shared capability row (six
 //   sub-interfaces, deep false, five tools refused by name), behind `native-desktop`. The
 //   session carries `desktop()`, never `page()` or `native()`. macOS ships a
-//   Swift helper in `macos/desktop-helper/` (packaged by `scripts/macos/`) with shared
+//   Swift helper in `macos/desktop-helper/` (packaged by `scripts/macos/`) and
+//   Windows ships the `backend-windows` crate in `helpers/desktop/` (wired via
+//   `connectWindowsHelper`, unverified on Windows hardware yet), both behind shared
 //   desktop read and action substrates (`snapshot`, `element`, `capture`, `target`,
-//   `actions`) enforcing all input guard rails. Linux and Windows still refuse at
-//   `<kind>-helper-missing`; the policy layer, socket transport and protocol client live
-//   in `src/engine/adapters/desktop/` with a fake helper for tests.
+//   `actions`) enforcing all input guard rails. Linux still refuses at
+//   `linux-app-helper-missing`; the policy layer, socket transport and protocol
+//   client live in `src/engine/adapters/desktop/` with a fake helper for tests.
 //   ios-app / android-app: NATIVE apps (RFC 0008) — no Playwright Page, no CDP, no DOM and no
 //   URL. Both omit `page`, declare `element`, and sit behind the `native-device` capability.
 //   safari: REAL Safari.app over safaridriver — the FIRST non-Playwright engine

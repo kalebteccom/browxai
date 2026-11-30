@@ -89,11 +89,8 @@ async function runDesktopPermissions(
     const ok = permissions.accessibility === true && permissions.screenRecording === true;
     if (parsed.json) {
       stdout(
-        JSON.stringify(
-          { ok, platform, helperVersion: hello.helperVersion, permissions },
-          null,
-          2,
-        ) + "\n",
+        JSON.stringify({ ok, platform, helperVersion: hello.helperVersion, permissions }, null, 2) +
+          "\n",
       );
     } else {
       stdout(`Browxai Desktop Helper v${hello.helperVersion} permissions:\n`);

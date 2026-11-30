@@ -75,6 +75,8 @@ export const DESKTOP_EXTRA_CODES = {
   captureNotBuilt: "desktop-capture-not-built",
   /** Windows UIA COM or Win32 error in the helper. */
   windowsUiaError: "windows-app-uia-error",
+  /** Windows window capture failure (minimized, occluded, or GDI/WGC error). */
+  windowsCaptureFailed: "windows-app-capture-failed",
   /** Windows named pipe creation or transport error. */
   windowsPipeError: "windows-app-pipe-error",
   /** Connecting client SID did not match the helper's user SID. */

@@ -247,9 +247,13 @@ export {
 } from "./adapters/desktop/connect-linux.js";
 export {
   connectWindowsHelper,
+  buildWindowsHelperEnv,
+  resolveVerifiedWindowsHelper,
   windowsPipeNameForUser,
+  windowsPipeNameWithNonce,
   windowsHelperPipePath,
   validateWindowsPipePath,
+  WINDOWS_HELPER_ALLOWED_ENV,
   WINDOWS_HELPER_PIPE_ENV,
   WINDOWS_PIPE_PREFIX,
   type ConnectWindowsDeps,

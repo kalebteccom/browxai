@@ -1,0 +1,753 @@
+//! Windows UI Automation actions, `SendInput` pointer/keyboard/text/scroll, and
+//! polite app/window lifecycle (`launch`, `quit`, `focusWindow`) (RFC 0016).
+//! Compiled only on `cfg(windows)`.
+
+use std::ffi::c_void;
+use std::mem::size_of;
+
+use windows::core::{Interface, BSTR, PCWSTR, VARIANT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::{
+    CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+    UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, VIRTUAL_KEY,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, GetSystemMetrics, IsIconic, PostMessageW,
+    SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+};
+
+use browxai_desktop_core::fence::check_human_first;
+use browxai_desktop_core::{HelperError, HelperResult};
+use browxai_desktop_protocol::{
+    DesktopApp, DesktopElementAction, DesktopElementPath, DesktopInputTarget, DesktopKeyChord,
+    DesktopMouseButton, DesktopPointerEvent, DesktopPointerKind, NativePoint, TextResult,
+    DESKTOP_ACTION_FAILED, DESKTOP_APP_HIGH_REACH, DESKTOP_APP_NOT_RUNNING, DESKTOP_KEY_INVALID,
+    DESKTOP_WINDOW_NOT_FOUND, WINDOWS_APP_FOCUS_DENIED, WINDOWS_APP_UIA_ERROR,
+};
+
+use crate::identity::{display_name_from_path, format_hwnd, parse_hwnd};
+use crate::input::{
+    check_not_password_field, configured_human_idle_ms, is_denied_system_surface, modifier_vk,
+    parse_launch_target, point_in_rect, require_not_stopped, scroll_wheel_delta,
+    split_utf16_chunks, to_sendinput_abs, virtual_key_for, LaunchTarget, MAX_TEXT_CHUNK_UTF16,
+};
+use crate::win32::{
+    app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms, window_pid,
+    window_rect, ComGuard, HandleGuard,
+};
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn create_uia() -> HelperResult<IUIAutomation> {
+    // SAFETY: instantiates in-proc COM CUIAutomation8 singleton on an initialized COM thread.
+    unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.map_err(|e| {
+        HelperError::refused(
+            WINDOWS_APP_UIA_ERROR,
+            format!("CoCreateInstance(CUIAutomation8) failed: {e}"),
+        )
+    })
+}
+
+fn parse_target_hwnd(pid: u32, window_id: &str) -> HelperResult<HWND> {
+    let hwnd_val =
+        parse_hwnd(window_id).map_err(|e| HelperError::refused(DESKTOP_WINDOW_NOT_FOUND, e))?;
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    let owner_pid = window_pid(hwnd);
+    if owner_pid == 0 {
+        return Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("window '{window_id}' has no owning process."),
+        ));
+    }
+    ensure_not_elevated(owner_pid)?;
+    if owner_pid != pid {
+        return Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("window '{window_id}' does not belong to pid {pid}."),
+        ));
+    }
+    if let Some((ref id, _)) = app_identity_for_pid(owner_pid) {
+        if is_denied_system_surface(id) {
+            return Err(HelperError::refused(
+                DESKTOP_APP_HIGH_REACH,
+                "target window belongs to a protected Windows system surface.",
+            ));
+        }
+    }
+    Ok(hwnd)
+}
+
+/// Last-moment in-helper security fences before every input event:
+/// G13 Stop latch, UIPI non-elevated check, G8 human-first pause, G5+G9
+/// foreground & system-surface check, and optional G7 window bounds + hit test.
+fn require_input_fences(
+    target: &DesktopInputTarget,
+    point: Option<NativePoint>,
+) -> HelperResult<HWND> {
+    require_not_stopped()?;
+    let target_hwnd = parse_target_hwnd(target.pid, &target.window_id)?;
+
+    let pause_ms = configured_human_idle_ms();
+    let idle_ms = human_idle_ms()?;
+    check_human_first(idle_ms, pause_ms)?;
+
+    // SAFETY: queries current foreground top-level HWND.
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    if fg_hwnd.0.is_null() {
+        return Err(HelperError::not_frontmost(
+            "no foreground window is active; call desktop_window_focus first.",
+        ));
+    }
+    let fg_pid = window_pid(fg_hwnd);
+    if let Some((ref fg_id, _)) = app_identity_for_pid(fg_pid) {
+        if is_denied_system_surface(fg_id) {
+            return Err(HelperError::not_frontmost(
+                "a protected Windows system surface is frontmost; input was not sent.",
+            ));
+        }
+    }
+    ensure_not_elevated(fg_pid)?;
+    if fg_pid != target.pid {
+        return Err(HelperError::not_frontmost(
+            "another application is frontmost; call desktop_window_focus first.",
+        ));
+    }
+    if format_hwnd(fg_hwnd.0 as usize) != target.window_id {
+        return Err(HelperError::not_frontmost(
+            "another window of the target application has focus; call desktop_window_focus first.",
+        ));
+    }
+
+    if let Some(pt) = point {
+        let rect = window_rect(target_hwnd);
+        if !point_in_rect(pt, rect) {
+            return Err(HelperError::point_not_in_target(format!(
+                "point ({}, {}) lies outside the target window.",
+                pt.x.round() as i32,
+                pt.y.round() as i32
+            )));
+        }
+        let win_pt = POINT {
+            x: pt.x.round() as i32,
+            y: pt.y.round() as i32,
+        };
+        // SAFETY: resolves top-level window owning the screen pixel.
+        let hit_hwnd = unsafe { WindowFromPoint(win_pt) };
+        if hit_hwnd.0.is_null() {
+            return Err(HelperError::point_not_in_target(
+                "no window sits at the target screen point.",
+            ));
+        }
+        let root = unsafe { GetAncestor(hit_hwnd, GA_ROOT) };
+        let effective = if root.0.is_null() { hit_hwnd } else { root };
+        if window_pid(effective) != target.pid {
+            return Err(HelperError::point_not_in_target(
+                "the point belongs to another process; pointer event was not sent.",
+            ));
+        }
+    }
+
+    Ok(target_hwnd)
+}
+
+/// Fail-closed G10 check on a single UIA element: only `Ok(false)` passes.
+fn ensure_element_not_password(el: &IUIAutomationElement) -> HelperResult<()> {
+    // SAFETY: reads CurrentIsPassword on a live COM UIA element.
+    let prop = unsafe { el.CurrentIsPassword() }
+        .map(|b| b.as_bool())
+        .map_err(|_| "CurrentIsPassword failed");
+    check_not_password_field(prop)
+}
+
+/// Fail-closed G10 check on the currently focused UIA element before typing.
+fn ensure_focused_not_password(uia: &IUIAutomation) -> HelperResult<()> {
+    // SAFETY: reads the currently focused UIA element; if COM fails, fail closed.
+    let focused = unsafe { uia.GetFocusedElement() }.map_err(|_| HelperError::secure_field())?;
+    ensure_element_not_password(&focused)
+}
+
+fn resolve_uia_element(
+    uia: &IUIAutomation,
+    hwnd: HWND,
+    path: &DesktopElementPath,
+) -> HelperResult<IUIAutomationElement> {
+    // SAFETY: obtains root UIA element for the verified target HWND.
+    let root = unsafe { uia.ElementFromHandle(hwnd) }.map_err(|e| {
+        HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("ElementFromHandle({}) failed: {e}", path.window_id),
+        )
+    })?;
+
+    if let Some(id) = path.identifier.as_deref().filter(|s| !s.is_empty()) {
+        let variant = VARIANT::from(id);
+        // SAFETY: creates a property condition on UIA_AutomationIdPropertyId and queries subtree.
+        if let Ok(cond) =
+            unsafe { uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &variant) }
+        {
+            if let Ok(found) = unsafe { root.FindFirst(TreeScope_Subtree, &cond) } {
+                return Ok(found);
+            }
+        }
+    }
+
+    // Fallback: walk ControlViewWalker along `index_path`.
+    // SAFETY: obtains standard ControlViewWalker and walks child indices bounded by path length.
+    let walker = unsafe { uia.ControlViewWalker() }.map_err(|e| {
+        HelperError::refused(
+            WINDOWS_APP_UIA_ERROR,
+            format!("ControlViewWalker failed: {e}"),
+        )
+    })?;
+    let mut current = root;
+    for &idx in &path.index_path {
+        let mut child = unsafe { walker.GetFirstChildElement(&current) }.map_err(|_| {
+            HelperError::stale_element(format!(
+                "element index path {:?} no longer matches window '{}'.",
+                path.index_path, path.window_id
+            ))
+        })?;
+        for _ in 0..idx {
+            child = unsafe { walker.GetNextSiblingElement(&child) }.map_err(|_| {
+                HelperError::stale_element(format!(
+                    "element index path {:?} out of range in window '{}'.",
+                    path.index_path, path.window_id
+                ))
+            })?;
+        }
+        current = child;
+    }
+    Ok(current)
+}
+
+pub fn perform_act(path: &DesktopElementPath, action: DesktopElementAction) -> HelperResult<()> {
+    let target = DesktopInputTarget {
+        pid: path.pid,
+        window_id: path.window_id.clone(),
+    };
+    let hwnd = require_input_fences(&target, None)?;
+    let _com = ComGuard::init();
+    let uia = create_uia()?;
+    let el = resolve_uia_element(&uia, hwnd, path)?;
+
+    // SAFETY: invokes the requested UI Automation control pattern on the resolved element.
+    unsafe {
+        match action {
+            DesktopElementAction::Focus => {
+                ensure_element_not_password(&el)?;
+                el.SetFocus().map_err(|e| {
+                    HelperError::refused(DESKTOP_ACTION_FAILED, format!("SetFocus failed: {e}"))
+                })?;
+                Ok(())
+            }
+            DesktopElementAction::ScrollToVisible => {
+                let pat = el
+                    .GetCurrentPattern(UIA_ScrollItemPatternId)
+                    .and_then(|u| u.cast::<IUIAutomationScrollItemPattern>())
+                    .map_err(|e| {
+                        HelperError::refused(
+                            DESKTOP_ACTION_FAILED,
+                            format!("element does not support ScrollItemPattern: {e}"),
+                        )
+                    })?;
+                pat.ScrollIntoView().map_err(|e| {
+                    HelperError::refused(
+                        DESKTOP_ACTION_FAILED,
+                        format!("ScrollIntoView failed: {e}"),
+                    )
+                })
+            }
+            DesktopElementAction::ShowMenu => {
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_ExpandCollapsePatternId)
+                    .and_then(|u| u.cast::<IUIAutomationExpandCollapsePattern>())
+                {
+                    if pat.Expand().is_ok() {
+                        return Ok(());
+                    }
+                }
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_InvokePatternId)
+                    .and_then(|u| u.cast::<IUIAutomationInvokePattern>())
+                {
+                    if pat.Invoke().is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    "element supports neither ExpandCollapsePattern nor InvokePattern.",
+                ))
+            }
+            DesktopElementAction::Press | DesktopElementAction::Confirm => {
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_InvokePatternId)
+                    .and_then(|u| u.cast::<IUIAutomationInvokePattern>())
+                {
+                    if pat.Invoke().is_ok() {
+                        return Ok(());
+                    }
+                }
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_TogglePatternId)
+                    .and_then(|u| u.cast::<IUIAutomationTogglePattern>())
+                {
+                    if pat.Toggle().is_ok() {
+                        return Ok(());
+                    }
+                }
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_SelectionItemPatternId)
+                    .and_then(|u| u.cast::<IUIAutomationSelectionItemPattern>())
+                {
+                    if pat.Select().is_ok() {
+                        return Ok(());
+                    }
+                }
+                if let Ok(pat) = el
+                    .GetCurrentPattern(UIA_ExpandCollapsePatternId)
+                    .and_then(|u| u.cast::<IUIAutomationExpandCollapsePattern>())
+                {
+                    if pat.Expand().is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    "element does not support Invoke, Toggle, SelectionItem, or ExpandCollapse pattern.",
+                ))
+            }
+            DesktopElementAction::Increment | DesktopElementAction::Decrement => {
+                Err(HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    "increment/decrement pattern is not wired on Windows UIA yet.",
+                ))
+            }
+        }
+    }
+}
+
+pub fn perform_set_value(path: &DesktopElementPath, text: &str) -> HelperResult<()> {
+    let target = DesktopInputTarget {
+        pid: path.pid,
+        window_id: path.window_id.clone(),
+    };
+    let hwnd = require_input_fences(&target, None)?;
+    let _com = ComGuard::init();
+    let uia = create_uia()?;
+    let el = resolve_uia_element(&uia, hwnd, path)?;
+    // Fail-closed G10 check BEFORE querying or calling ValuePattern::SetValue.
+    ensure_element_not_password(&el)?;
+
+    // SAFETY: calls UIA ValuePattern::SetValue on a verified non-password element.
+    unsafe {
+        let pat = el
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .and_then(|u| u.cast::<IUIAutomationValuePattern>())
+            .map_err(|e| {
+                HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    format!("element does not support ValuePattern: {e}"),
+                )
+            })?;
+        pat.SetValue(&BSTR::from(text)).map_err(|e| {
+            HelperError::refused(
+                DESKTOP_ACTION_FAILED,
+                format!("ValuePattern::SetValue failed: {e}"),
+            )
+        })
+    }
+}
+
+fn send_inputs(inputs: &[INPUT]) -> HelperResult<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `inputs` is a valid contiguous slice of Win32 `INPUT` structs.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(HelperError::refused(
+            DESKTOP_ACTION_FAILED,
+            format!(
+                "SendInput dispatched {sent} of {} events (possible UIPI or desktop lock block).",
+                inputs.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn mouse_input(
+    dx: i32,
+    dy: i32,
+    mouse_data: u32,
+    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: mouse_data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key_vk_input(vk: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key_unicode_input(unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn virtual_screen_abs(pt: NativePoint) -> (i32, i32) {
+    // SAFETY: reads virtual screen bounding box metrics.
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    to_sendinput_abs(pt.x, pt.y, vx, vy, vw, vh)
+}
+
+pub fn perform_pointer(
+    target: &DesktopInputTarget,
+    event: &DesktopPointerEvent,
+) -> HelperResult<()> {
+    let _hwnd = require_input_fences(target, Some(event.at))?;
+    let (ax, ay) = virtual_screen_abs(event.at);
+    let abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    let (down_flag, up_flag) = match event.button {
+        DesktopMouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        DesktopMouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        DesktopMouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
+
+    let inputs = match event.kind {
+        DesktopPointerKind::Move => vec![mouse_input(ax, ay, 0, abs_move)],
+        DesktopPointerKind::Down => vec![
+            mouse_input(ax, ay, 0, abs_move),
+            mouse_input(ax, ay, 0, abs_move | down_flag),
+        ],
+        DesktopPointerKind::Up => vec![
+            mouse_input(ax, ay, 0, abs_move),
+            mouse_input(ax, ay, 0, abs_move | up_flag),
+        ],
+        DesktopPointerKind::Click => vec![
+            mouse_input(ax, ay, 0, abs_move),
+            mouse_input(ax, ay, 0, abs_move | down_flag),
+            mouse_input(ax, ay, 0, abs_move | up_flag),
+        ],
+        DesktopPointerKind::DoubleClick => vec![
+            mouse_input(ax, ay, 0, abs_move),
+            mouse_input(ax, ay, 0, abs_move | down_flag),
+            mouse_input(ax, ay, 0, abs_move | up_flag),
+            mouse_input(ax, ay, 0, abs_move | down_flag),
+            mouse_input(ax, ay, 0, abs_move | up_flag),
+        ],
+    };
+    send_inputs(&inputs)
+}
+
+pub fn perform_scroll(
+    target: &DesktopInputTarget,
+    at: NativePoint,
+    dx: f64,
+    dy: f64,
+) -> HelperResult<()> {
+    let _hwnd = require_input_fences(target, Some(at))?;
+    let (ax, ay) = virtual_screen_abs(at);
+    let abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    let mut inputs = vec![mouse_input(ax, ay, 0, abs_move)];
+    let v_delta = scroll_wheel_delta(dy, true);
+    if v_delta != 0 {
+        inputs.push(mouse_input(0, 0, v_delta as u32, MOUSEEVENTF_WHEEL));
+    }
+    let h_delta = scroll_wheel_delta(dx, false);
+    if h_delta != 0 {
+        inputs.push(mouse_input(0, 0, h_delta as u32, MOUSEEVENTF_HWHEEL));
+    }
+    send_inputs(&inputs)
+}
+
+pub fn perform_keys(target: &DesktopInputTarget, chord: &DesktopKeyChord) -> HelperResult<()> {
+    let _hwnd = require_input_fences(target, None)?;
+    let _com = ComGuard::init();
+    let uia = create_uia()?;
+    ensure_focused_not_password(&uia)?;
+
+    let mut inputs = Vec::new();
+    for &m in &chord.modifiers {
+        inputs.push(key_vk_input(modifier_vk(m), false));
+    }
+
+    if let Some(vk) = virtual_key_for(&chord.key) {
+        inputs.push(key_vk_input(vk, false));
+        inputs.push(key_vk_input(vk, true));
+    } else {
+        let units: Vec<u16> = chord.key.encode_utf16().collect();
+        if units.is_empty() || units.len() > 2 {
+            return Err(HelperError::refused(
+                DESKTOP_KEY_INVALID,
+                format!("unsupported key '{}' on Windows.", chord.key),
+            ));
+        }
+        for unit in units {
+            inputs.push(key_unicode_input(unit, false));
+            inputs.push(key_unicode_input(unit, true));
+        }
+    }
+
+    for &m in chord.modifiers.iter().rev() {
+        inputs.push(key_vk_input(modifier_vk(m), true));
+    }
+    send_inputs(&inputs)
+}
+
+pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<TextResult> {
+    let _hwnd = require_input_fences(target, None)?;
+    let _com = ComGuard::init();
+    let uia = create_uia()?;
+    ensure_focused_not_password(&uia)?;
+
+    let chunks = split_utf16_chunks(text, MAX_TEXT_CHUNK_UTF16);
+    let pause_ms = configured_human_idle_ms();
+    let mut sent = 0usize;
+
+    for chunk in chunks {
+        require_not_stopped()?;
+        check_human_first(human_idle_ms()?, pause_ms)?;
+        ensure_focused_not_password(&uia)?;
+
+        // Re-check foreground HWND before EVERY <=32 UTF-16 chunk (RFC 0016 §5.2).
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let fg_pid = if fg_hwnd.0.is_null() {
+            0
+        } else {
+            window_pid(fg_hwnd)
+        };
+        if fg_pid != target.pid || format_hwnd(fg_hwnd.0 as usize) != target.window_id {
+            return Err(HelperError::focus_moved(sent));
+        }
+
+        let mut inputs = Vec::with_capacity(chunk.len() * 2);
+        for unit in &chunk {
+            inputs.push(key_unicode_input(*unit, false));
+            inputs.push(key_unicode_input(*unit, true));
+        }
+        send_inputs(&inputs)?;
+        sent += chunk.len();
+    }
+
+    Ok(TextResult { sent })
+}
+
+pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
+    require_not_stopped()?;
+    match parse_launch_target(identity)? {
+        LaunchTarget::ExecutablePath(exe_path) => {
+            let app_wide = to_wide_nul(&exe_path);
+            let si = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut pi = PROCESS_INFORMATION::default();
+            // SAFETY: launches explicit executable path with NO command line, NO args, NO shell.
+            unsafe {
+                CreateProcessW(
+                    PCWSTR(app_wide.as_ptr()),
+                    None,
+                    None,
+                    None,
+                    false,
+                    PROCESS_CREATION_FLAGS(0),
+                    None,
+                    PCWSTR::null(),
+                    &si,
+                    &mut pi,
+                )
+            }
+            .map_err(|e| {
+                HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    format!("CreateProcessW failed for '{exe_path}': {e}"),
+                )
+            })?;
+            let _proc_guard = HandleGuard(pi.hProcess);
+            let _thread_guard = HandleGuard(pi.hThread);
+            ensure_not_elevated(pi.dwProcessId)?;
+            let (id, name) = app_identity_for_pid(pi.dwProcessId).unwrap_or_else(|| {
+                (
+                    format!("path:{exe_path}"),
+                    display_name_from_path(&exe_path),
+                )
+            });
+            Ok(DesktopApp {
+                identity: id,
+                pid: pi.dwProcessId,
+                name,
+                frontmost: false,
+            })
+        }
+        LaunchTarget::Aumid(aumid) => {
+            let verb = to_wide_nul("open");
+            let target = to_wide_nul(&format!("shell:AppsFolder\\{aumid}"));
+            // SAFETY: launches validated AUMID via ShellExecuteW with NO arguments.
+            let res = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR(verb.as_ptr()),
+                    PCWSTR(target.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (res.0 as isize) <= 32 {
+                return Err(HelperError::refused(
+                    DESKTOP_ACTION_FAILED,
+                    format!(
+                        "ShellExecuteW failed for AUMID '{aumid}' (code={}).",
+                        res.0 as isize
+                    ),
+                ));
+            }
+            Ok(DesktopApp {
+                identity: format!("aumid:{aumid}"),
+                pid: 0,
+                name: aumid,
+                frontmost: false,
+            })
+        }
+    }
+}
+
+pub fn perform_quit(identity: &str) -> HelperResult<()> {
+    require_not_stopped()?;
+    if is_denied_system_surface(identity) {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("refusing to quit protected Windows system surface '{identity}'."),
+        ));
+    }
+    let want = identity.trim().to_ascii_lowercase();
+    let mut closed_any = false;
+    for hwnd in collect_top_level_hwnds() {
+        let pid = window_pid(hwnd);
+        if pid == 0 {
+            continue;
+        }
+        let Some((id, _)) = app_identity_for_pid(pid) else {
+            continue;
+        };
+        if id.to_ascii_lowercase() != want {
+            continue;
+        }
+        ensure_not_elevated(pid)?;
+        // Polite quit ONLY (RFC 0016 D27): WM_CLOSE to top-level windows, NEVER TerminateProcess.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        closed_any = true;
+    }
+    if !closed_any {
+        return Err(HelperError::refused(
+            DESKTOP_APP_NOT_RUNNING,
+            format!("no running top-level window found for '{identity}'."),
+        ));
+    }
+    Ok(())
+}
+
+pub fn perform_focus_window(window_id: &str) -> HelperResult<()> {
+    require_not_stopped()?;
+    let hwnd_val =
+        parse_hwnd(window_id).map_err(|e| HelperError::refused(DESKTOP_WINDOW_NOT_FOUND, e))?;
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    let owner_pid = window_pid(hwnd);
+    if owner_pid == 0 {
+        return Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("window '{window_id}' has no owning process."),
+        ));
+    }
+    ensure_not_elevated(owner_pid)?;
+    if let Some((ref id, _)) = app_identity_for_pid(owner_pid) {
+        if is_denied_system_surface(id) {
+            return Err(HelperError::refused(
+                DESKTOP_APP_HIGH_REACH,
+                "refusing to focus a window belonging to a protected Windows system surface.",
+            ));
+        }
+    }
+    // SAFETY: restores minimized target window and requests foreground activation.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        if !SetForegroundWindow(hwnd).as_bool() {
+            return Err(HelperError::refused(
+                WINDOWS_APP_FOCUS_DENIED,
+                format!(
+                    "Windows refused SetForegroundWindow for window '{window_id}' (foreground lock)."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}

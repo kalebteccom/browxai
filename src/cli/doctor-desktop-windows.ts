@@ -126,7 +126,7 @@ function captureBuildRow(releaseString: string): Check {
   }
   if (build >= WINDOWS_CAPTURE_MIN_BUILD) {
     return pass(
-      `Windows build ${releaseString}: supports Windows.Graphics.Capture (build >= ${WINDOWS_CAPTURE_MIN_BUILD}; read-only helper does not enable capture yet)`,
+      `Windows build ${releaseString}: meets Windows.Graphics.Capture floor (build >= ${WINDOWS_CAPTURE_MIN_BUILD}; PrintWindow capture and guarded input wired, unverified on Windows hardware)`,
     );
   }
   return warn(

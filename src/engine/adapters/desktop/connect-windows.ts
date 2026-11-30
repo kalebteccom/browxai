@@ -1,15 +1,42 @@
-// Windows desktop helper connector (RFC 0016 section 6.4).
+// Windows desktop helper connector (RFC 0016 section 6.4, D19, D20).
 //
-// Connects to the helper's user-only DACL named pipe (`\\.\pipe\browxai-desktop-<user>`,
-// or override in `BROWX_DESKTOP_HELPER_PIPE`) using `net.createConnection`.
-// Refuses cleanly with `windows-app-helper-missing` when no helper is listening.
+// Supports two connection modes:
+//   1. Explicit standing pipe (`BROWX_DESKTOP_HELPER_PIPE` or `deps.pipePath`)
+//      for scheduled-task / manual interactive helper sessions.
+//   2. Managed per-session spawn of the verified helper binary
+//      (`BROWX_DESKTOP_HELPER_PATH` or digest-pinned release under
+//      `~/.browxai-helpers/bin/`) on a fresh `\\.\pipe\browxai-desktop-<nonce>`
+//      named pipe with a minimal allowlisted environment.
+//   3. Fallback to the default user pipe (`\\.\pipe\browxai-desktop-<user>`)
+//      when neither override nor pinned helper binary is present.
+//
+// Refuses cleanly with `windows-app-helper-missing` when no helper is available.
 
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { userInfo } from "node:os";
 import type { DesktopDriver } from "../../desktop-types.js";
 import { DesktopHelperClient, type DesktopClientOptions } from "./desktop-client.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import type { DesktopTransport } from "./desktop-protocol.js";
+import {
+  helperPaths,
+  inspectHelperDir,
+  realHelperContext,
+  resolveHelperDir,
+  type HelperLayoutContext,
+} from "./helper-layout.js";
+import {
+  assertSafeHelperOverride,
+  HELPER_PATH_ENV,
+  HELPER_PINS,
+  pinFor,
+  verifyHelperDigest,
+  type DesktopHelperTarget,
+  type HelperPin,
+} from "./helper-pins.js";
 
 /** Prefix required on every Windows local named pipe path. */
 export const WINDOWS_PIPE_PREFIX = "\\\\.\\pipe\\";
@@ -17,7 +44,31 @@ export const WINDOWS_PIPE_PREFIX = "\\\\.\\pipe\\";
 /** Env var overriding the Windows helper pipe path (tests and manual verification). */
 export const WINDOWS_HELPER_PIPE_ENV = "BROWX_DESKTOP_HELPER_PIPE";
 
+/** Strict environment allowlist forwarded to a spawned Windows helper process. */
+export const WINDOWS_HELPER_ALLOWED_ENV = [
+  "SYSTEMROOT",
+  "WINDIR",
+  "USERNAME",
+  "USERDOMAIN",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "TEMP",
+  "TMP",
+  "BROWX_DESKTOP_HUMAN_IDLE_MS",
+] as const;
+
 const DEFAULT_CONNECT_TIMEOUT_MS = 3_000;
+const READY_TIMEOUT_MS = 5_000;
+
+/** Build the minimal allowlisted environment for a spawned Windows helper. */
+export function buildWindowsHelperEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of WINDOWS_HELPER_ALLOWED_ENV) {
+    const val = env[key];
+    if (val !== undefined && val !== "") out[key] = val;
+  }
+  return out;
+}
 
 /** Derive `\\.\pipe\browxai-desktop-<user>` matching `backend-windows/src/pipe.rs`. */
 export function windowsPipeNameForUser(username: string): string {
@@ -43,7 +94,29 @@ export function windowsPipeNameForUser(username: string): string {
   return path;
 }
 
-/** Validate that `pipePath` is a local Windows named pipe with no traversal segments. */
+/** Derive a per-session nonce pipe `\\.\pipe\browxai-desktop-<nonce>`. */
+export function windowsPipeNameWithNonce(nonce: string = randomBytes(12).toString("hex")): string {
+  const trimmed = nonce.trim();
+  if (trimmed.length < 8 || trimmed.length > 64 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.windowsPipeError,
+      `invalid Windows named pipe nonce "${trimmed}".`,
+    );
+  }
+  const path = `${WINDOWS_PIPE_PREFIX}browxai-desktop-${trimmed}`;
+  validateWindowsPipePath(path);
+  return path;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Validate that `pipePath` is a local Windows named pipe with no traversal or control chars. */
 export function validateWindowsPipePath(pipePath: string): void {
   if (!pipePath.startsWith(WINDOWS_PIPE_PREFIX)) {
     throw new DesktopError(
@@ -55,6 +128,7 @@ export function validateWindowsPipePath(pipePath: string): void {
   if (
     !leaf ||
     leaf.length > 240 ||
+    hasControlChar(leaf) ||
     leaf.includes("\\") ||
     leaf.includes("/") ||
     leaf.includes("..")
@@ -90,19 +164,135 @@ function safeCurrentUsername(): string {
 
 export type WindowsPipeFactory = (pipePath: string) => Promise<DesktopTransport>;
 
+export type WindowsHelperSpawn = (
+  binary: string,
+  args: readonly string[],
+  env: Record<string, string>,
+) => ChildProcess;
+
 export interface ConnectWindowsDeps {
   pipePath?: string;
   env?: NodeJS.ProcessEnv;
   username?: string;
+  ctx?: HelperLayoutContext;
+  arch?: string;
+  pins?: Readonly<Record<DesktopHelperTarget, HelperPin | null>>;
+  spawn?: WindowsHelperSpawn;
   connectPipe?: WindowsPipeFactory;
   timeoutMs?: number;
+  readyTimeoutMs?: number;
+  nonce?: string;
   client?: DesktopClientOptions;
 }
 
 const MISSING_HINT =
   "the windows-app engine reaches Windows through the browxai desktop helper over its " +
-  "user-only named pipe, and nothing answered. Start browxai-desktop-helper in the logged-on " +
-  "interactive user session, or set BROWX_DESKTOP_HELPER_PIPE.";
+  "user-only named pipe, and nothing answered. Install the helper (`browxai desktop helper install`), " +
+  "start browxai-desktop-helper in the logged-on interactive session, or set BROWX_DESKTOP_HELPER_PATH / BROWX_DESKTOP_HELPER_PIPE.";
+
+/** Resolve and verify the Windows helper binary path (D20 pin or explicit override). */
+export async function resolveVerifiedWindowsHelper(
+  deps: Pick<ConnectWindowsDeps, "ctx" | "arch" | "pins"> = {},
+): Promise<string> {
+  const ctx = deps.ctx ?? realHelperContext();
+  const override = ctx.env[HELPER_PATH_ENV]?.trim();
+  if (override) {
+    return assertSafeHelperOverride(override, { platform: ctx.platform, uid: ctx.uid });
+  }
+
+  const arch = deps.arch ?? process.arch;
+  const pin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS);
+  if (!pin) {
+    throw new DesktopError(
+      "windows-app-helper-missing",
+      `no Windows desktop helper release is pinned for ${ctx.platform}-${arch} yet. ` +
+        `Set ${HELPER_PATH_ENV} to a local helper binary or ${WINDOWS_HELPER_PIPE_ENV} to a running helper pipe.`,
+    );
+  }
+
+  const resolved = resolveHelperDir(ctx);
+  if ("error" in resolved) {
+    throw new DesktopError(DESKTOP_EXTRA_CODES.helperUnsafePath, resolved.error);
+  }
+  const checked = inspectHelperDir(resolved.dir, ctx);
+  if (!checked.ok) {
+    throw new DesktopError(DESKTOP_EXTRA_CODES.helperUnsafePath, checked.reason);
+  }
+  const paths = helperPaths(resolved.dir, ctx.platform);
+  if (!existsSync(paths.binary)) {
+    throw new DesktopError(
+      "windows-app-helper-missing",
+      `Windows desktop helper not installed at ${paths.binary}. Run \`browxai desktop helper install\`.`,
+    );
+  }
+  await verifyHelperDigest(paths.binary, pin);
+  return paths.binary;
+}
+
+function defaultSpawn(
+  binary: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): ChildProcess {
+  return nodeSpawn(binary, [...args], {
+    env,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+}
+
+function waitForHelperListening(child: ChildProcess, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let stderrTail = "";
+    let done = false;
+
+    const finish = (err?: Error): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      child.off("error", onError);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      const detail = stderrTail.trim();
+      finish(
+        new DesktopError(
+          DESKTOP_EXTRA_CODES.helperClosed,
+          `Windows desktop helper exited before listening (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ""}.`,
+        ),
+      );
+    };
+    const onError = (err: Error): void => {
+      finish(
+        new DesktopError(
+          DESKTOP_EXTRA_CODES.helperClosed,
+          `failed to spawn Windows desktop helper: ${err.message}.`,
+        ),
+      );
+    };
+
+    child.on("exit", onExit);
+    child.on("error", onError);
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrTail = (stderrTail + text).slice(-400);
+      if (text.includes("browxai-desktop-helper: listening")) {
+        finish();
+      }
+    });
+
+    const timer = setTimeout(() => {
+      finish(
+        new DesktopError(
+          DESKTOP_EXTRA_CODES.helperTimeout,
+          `Windows desktop helper did not report listening within ${timeoutMs} ms.`,
+        ),
+      );
+    }, timeoutMs);
+  });
+}
 
 function connectNetPipe(pipePath: string, timeoutMs: number): Promise<DesktopTransport> {
   return new Promise<DesktopTransport>((resolve, reject) => {
@@ -170,9 +360,10 @@ function connectNetPipe(pipePath: string, timeoutMs: number): Promise<DesktopTra
   });
 }
 
-/** Connect to the Windows desktop helper named pipe and return a `DesktopDriver`. */
-export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promise<DesktopDriver> {
-  const pipePath = deps.pipePath ?? windowsHelperPipePath(deps.env, deps.username);
+async function connectExistingPipe(
+  pipePath: string,
+  deps: ConnectWindowsDeps,
+): Promise<DesktopDriver> {
   validateWindowsPipePath(pipePath);
   const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   try {
@@ -187,4 +378,73 @@ export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promi
       `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
     );
   }
+}
+
+async function spawnAndConnectWindowsHelper(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  deps: ConnectWindowsDeps,
+): Promise<DesktopDriver> {
+  const pipePath = windowsPipeNameWithNonce(deps.nonce);
+  const childEnv = buildWindowsHelperEnv(env);
+  const spawnFn = deps.spawn ?? defaultSpawn;
+  const child = spawnFn(binary, ["--socket", pipePath], childEnv);
+
+  const cleanup = (): void => {
+    try {
+      if (!child.killed && child.exitCode === null) child.kill();
+    } catch {
+      /* child already exited */
+    }
+  };
+
+  try {
+    if (!deps.connectPipe) {
+      await waitForHelperListening(child, deps.readyTimeoutMs ?? READY_TIMEOUT_MS);
+    }
+    const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    const rawTransport = deps.connectPipe
+      ? await deps.connectPipe(pipePath)
+      : await connectNetPipe(pipePath, timeoutMs);
+    const wrapped: DesktopTransport = {
+      send: (line) => rawTransport.send(line),
+      onData: (listener) => rawTransport.onData(listener),
+      onClose: (listener) => rawTransport.onClose(listener),
+      close: () => {
+        rawTransport.close();
+        cleanup();
+      },
+    };
+    return new DesktopHelperClient(wrapped, deps.client);
+  } catch (err) {
+    cleanup();
+    if (err instanceof DesktopError) throw err;
+    throw new DesktopError(
+      "windows-app-helper-missing",
+      `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+}
+
+/** Connect to the Windows desktop helper named pipe (or spawn the verified binary on a nonce pipe). */
+export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promise<DesktopDriver> {
+  const env = deps.ctx?.env ?? deps.env ?? process.env;
+  const explicitPipe = deps.pipePath ?? env[WINDOWS_HELPER_PIPE_ENV]?.trim();
+  if (explicitPipe) {
+    return connectExistingPipe(explicitPipe, deps);
+  }
+
+  // Try resolving a verified helper binary (BROWX_DESKTOP_HELPER_PATH or pinned D20 binary).
+  const ctx: HelperLayoutContext = deps.ctx ?? { ...realHelperContext(), env };
+  const hasExplicitBinary = Boolean(ctx.env[HELPER_PATH_ENV]?.trim());
+  const arch = deps.arch ?? process.arch;
+  const hasPin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS) !== null;
+  if (hasExplicitBinary || hasPin || deps.spawn) {
+    const binary = await resolveVerifiedWindowsHelper({ ctx, arch: deps.arch, pins: deps.pins });
+    return spawnAndConnectWindowsHelper(binary, env, deps);
+  }
+
+  // Fallback to a standing user pipe (`\\.\pipe\browxai-desktop-<user>`) if already running.
+  const defaultPipe = windowsHelperPipePath(env, deps.username);
+  return connectExistingPipe(defaultPipe, deps);
 }

@@ -192,8 +192,10 @@ dependencies = [
 name = "browxai-desktop-backend-windows"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "browxai-desktop-core",
  "browxai-desktop-protocol",
+ "png",
  "serde_json",
  "windows",
 ]

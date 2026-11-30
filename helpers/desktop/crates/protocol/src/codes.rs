@@ -23,12 +23,18 @@ pub const DESKTOP_SECURE_FIELD: &str = "desktop-secure-field";
 pub const STALE_ELEMENT: &str = "stale-element";
 pub const DESKTOP_HELPER_PROTOCOL_MISMATCH: &str = "desktop-helper-protocol-mismatch";
 pub const DESKTOP_WINDOW_NOT_FOUND: &str = "desktop-window-not-found";
+pub const DESKTOP_ACTION_FAILED: &str = "desktop-action-failed";
+pub const DESKTOP_KEY_INVALID: &str = "desktop-key-invalid";
+pub const DESKTOP_APP_HIGH_REACH: &str = "desktop-app-high-reach";
+pub const DESKTOP_APP_NOT_RUNNING: &str = "desktop-app-not-running";
 pub const DESKTOP_BACKEND_NOT_BUILT: &str = "desktop-backend-not-built";
 pub const DESKTOP_INPUT_NOT_BUILT: &str = "desktop-input-not-built";
 pub const DESKTOP_CAPTURE_NOT_BUILT: &str = "desktop-capture-not-built";
 
 // Windows UIA / Win32 helper refusal codes.
 pub const WINDOWS_APP_ELEVATED_TARGET: &str = "windows-app-elevated-target";
+pub const WINDOWS_APP_FOCUS_DENIED: &str = "windows-app-focus-denied";
+pub const WINDOWS_APP_CAPTURE_FAILED: &str = "windows-app-capture-failed";
 pub const WINDOWS_APP_UIA_ERROR: &str = "windows-app-uia-error";
 pub const WINDOWS_APP_PIPE_ERROR: &str = "windows-app-pipe-error";
 pub const WINDOWS_APP_CLIENT_SID_MISMATCH: &str = "windows-app-client-sid-mismatch";
