@@ -24,6 +24,7 @@ steps:
       PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
       npm_config_store_dir: /pnpm-store
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs code website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - corepack enable
       - bash scripts/gate-slot.sh pnpm install --frozen-lockfile
   # plugin-runtime.keystone.test.ts copies packages/plugins/example/dist/ into a staged workspace and fails with ENOENT without it. No other keystone reads dist/, so only that package is built; the full build stays in gate.yml (package-contents).
@@ -31,15 +32,28 @@ steps:
     name: plugin-build
     depends_on: [install]
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - corepack enable
       - bash scripts/gate-slot.sh pnpm --filter ./packages/plugins/example build
   # WORKAROUND: the only playwright image on the box is older than the playwright-core the lockfile pins, so a plain node image downloads the matching browsers into the cache volume.
+  # Site-only PRs need Chromium for website-layout and skip Firefox and WebKit; docs-only PRs needing neither code nor website-layout skip entirely without acquiring a gate slot.
   - <<: *step
     name: browsers
     depends_on: [install]
     commands:
-      - corepack enable
-      - bash scripts/gate-slot.sh pnpm exec playwright-core install chromium firefox webkit
+      - rc=0; node scripts/ci-affected.mjs needs code website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - |
+        rc=0
+        node scripts/ci-affected.mjs needs code || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          corepack enable
+          bash scripts/gate-slot.sh pnpm exec playwright-core install chromium firefox webkit
+        elif [ "$rc" -eq 1 ]; then
+          corepack enable
+          bash scripts/gate-slot.sh pnpm exec playwright-core install chromium
+        else
+          exit "$rc"
+        fi
   # OS libraries live in the container, not in the browser cache, so each shard installs them itself.
   # SHARDS: the shard number is the digit in the step name and the shard count is the `/4` below, so adding or removing a keystone-N step means changing that denominator in the same commit (a step count below the denominator leaves a slice of test/keystone unrun, and the workflow still passes). Vitest sorts the files by the sha1 of their path and gives shard N the Nth contiguous slice: floor(files / 4) files each, and the first (files mod 4) shards get one more (vitest 4.1.12). 54 files make slices of 14/14/13/13.
   - &shard
@@ -48,6 +62,7 @@ steps:
     image: node:26-bookworm
     depends_on: [plugin-build, browsers]
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
       - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium firefox webkit
@@ -66,6 +81,7 @@ steps:
     image: node:26-bookworm
     depends_on: [browsers]
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
       - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium
