@@ -5,6 +5,7 @@ import type {
   ActionHost,
   ConfigHost,
   ElementHost,
+  TargetHost,
   ServerServicesHost,
 } from "./host.js";
 import { registerActionCoreTools } from "./action-core-tools.js";
@@ -37,6 +38,7 @@ export function registerActionTools(
     ActionHost &
     ConfigHost &
     ElementHost &
+    TargetHost &
     ServerServicesHost,
 ): void {
   registerActionCoreTools(host);

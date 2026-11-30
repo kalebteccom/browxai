@@ -1,13 +1,42 @@
 import { confirmNavigation } from "../policy/confirm.js";
-import { withDeadline } from "../util/deadline.js";
+import { resolveNavigateTimeout, withDeadline } from "../util/deadline.js";
 import { runShortcut } from "../page/shortcut.js";
 import { ACTION_OPTS, REF_OR_SELECTOR, SESSION_ARG, TIMEOUT_ARG } from "./schemas.js";
 import { actionTool, type ActionToolHost } from "./action-tool.js";
-import type { ConfigHost, ServerServicesHost } from "./host.js";
+import type { ConfigHost, ServerServicesHost, TargetHost } from "./host.js";
+import type { SessionEntry } from "../session/registry.js";
 import { requirePage } from "../engine/index.js";
 import { checkLanding, requestedUrlRefusal } from "./navigation-gate.js";
 import { errorResult, jsonResult } from "./json-result.js";
 import { textCutFor } from "../util/frame-cap.js";
+
+function isAboutBlank(raw: string): boolean {
+  return raw.trim().toLowerCase() === "about:blank";
+}
+
+async function resolveNavigateBudget(
+  host: Pick<ActionToolHost, "actionTimeout" | "cfgActionTimeout"> & Partial<TargetHost>,
+  e: SessionEntry,
+  url: string,
+  timeoutMs: number | undefined,
+  navigated: WeakSet<SessionEntry>,
+): Promise<{ ms: number; warning?: string }> {
+  let coldFirstNavigate = false;
+  if (!navigated.has(e) && !isAboutBlank(url)) {
+    const currentUrl = host.targetFor
+      ? await host
+          .targetFor(e)
+          .url()
+          .catch(() => undefined)
+      : undefined;
+    coldFirstNavigate = currentUrl !== undefined && isAboutBlank(currentUrl);
+    navigated.add(e);
+  }
+  if (coldFirstNavigate && timeoutMs === undefined && host.cfgActionTimeout) {
+    return resolveNavigateTimeout(timeoutMs, host.cfgActionTimeout(), true);
+  }
+  return host.actionTimeout({ timeoutMs });
+}
 
 /**
  * Core action verbs: navigate / click / fill / press / shortcut. Split out of
@@ -20,9 +49,10 @@ import { textCutFor } from "../util/frame-cap.js";
  * pipeline.
  */
 export function registerActionCoreTools(
-  host: ActionToolHost & ConfigHost & ServerServicesHost,
+  host: ActionToolHost & TargetHost & ConfigHost & ServerServicesHost,
 ): void {
   const { z } = host;
+  const navigatedSessions = new WeakSet<SessionEntry>();
 
   host.register(
     "navigate",
@@ -53,7 +83,7 @@ export function registerActionCoreTools(
       if (refused) return refused;
       const decision = await confirmNavigation(url, host.confirmCtxFor(e));
       if (!decision.ok) return host.denyContent("navigate", decision);
-      const td = host.actionTimeout({ timeoutMs });
+      const td = await resolveNavigateBudget(host, e, url, timeoutMs, navigatedSessions);
       const result = await host.actionsFor(e).navigate({
         url,
         mode,
