@@ -7,6 +7,7 @@
 // agent is unblocked with a structured error instead of stalling forever.
 
 export const DEFAULT_ACTION_TIMEOUT_MS = 5_000;
+export const COLD_FIRST_NAVIGATE_TIMEOUT_MS = 15_000;
 export const MIN_ACTION_TIMEOUT_MS = 1;
 export const MAX_ACTION_TIMEOUT_MS = 3_600_000; // 1h hard ceiling
 
@@ -50,6 +51,28 @@ export function clampTimeout(
   }
   if (raw < MIN_ACTION_TIMEOUT_MS) return { ms: MIN_ACTION_TIMEOUT_MS };
   return { ms: raw };
+}
+
+/**
+ * Resolve the effective anti-wedge deadline for `navigate`. A session's first
+ * navigation off `about:blank` gets a cold-start floor of
+ * `COLD_FIRST_NAVIGATE_TIMEOUT_MS` when the caller passed no explicit
+ * `timeoutMs` and the configured `fallback` was not lowered below
+ * `DEFAULT_ACTION_TIMEOUT_MS`. Warm navigations, explicit `timeoutMs`, and
+ * lowered configured budgets behave like `clampTimeout`.
+ */
+export function resolveNavigateTimeout(
+  requested: number | undefined,
+  fallback: number,
+  coldFirstNavigate: boolean,
+): {
+  ms: number;
+  warning?: string;
+} {
+  if (coldFirstNavigate && requested === undefined && fallback >= DEFAULT_ACTION_TIMEOUT_MS) {
+    return clampTimeout(undefined, Math.max(fallback, COLD_FIRST_NAVIGATE_TIMEOUT_MS));
+  }
+  return clampTimeout(requested, fallback);
 }
 
 /**

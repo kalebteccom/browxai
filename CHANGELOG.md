@@ -38,6 +38,7 @@ surface" covers.
 
 ### Fixed
 
+- **A session's first `navigate` off `about:blank` gets a 15,000 ms cold-start budget floor.** When no explicit `timeoutMs` is passed and `actionTimeoutMs` has not been lowered below the 5,000 ms default, the first navigation off `about:blank` uses a 15,000 ms deadline floor so cold browser startup and initial content-process commit do not trip the 5,000 ms anti-wedge cutoff under load. Explicit `timeoutMs`, lowered `actionTimeoutMs`, every subsequent navigation and every other action keep their existing deadlines.
 - **`navigate` no longer fails on a page that loaded while Playwright's `goto` stayed pending.** On Firefox and Chromium a first navigation could commit and parse the requested page and still return `ok: false` with the deadline error, because `goto` never resolved. Shortly before the deadline `navigate` now checks the page once, for at most 500ms: when it is on the requested URL (the fragment and a trailing slash are ignored) and `document.readyState` is `interactive` or `complete`, the result is `ok: true` with the warning `navigate: page loaded but the load event did not resolve within the deadline`. A slow server, a page still loading, a landing on another URL or on `about:blank`, a reload of the current URL that never commits, and a redirect or 204 behave as before, and the scheme and landing checks still run on the result.
 - Managed sessions now open their own fresh page at launch and close the browser's blank startup tab.
 

@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   withDeadline,
   clampTimeout,
+  resolveNavigateTimeout,
   DeadlineError,
+  COLD_FIRST_NAVIGATE_TIMEOUT_MS,
   DEFAULT_ACTION_TIMEOUT_MS,
   MAX_ACTION_TIMEOUT_MS,
   MIN_ACTION_TIMEOUT_MS,
@@ -41,5 +43,32 @@ describe("clampTimeout — ceiling", () => {
 
   it("floors a sub-minimum request", () => {
     expect(clampTimeout(0, DEFAULT_ACTION_TIMEOUT_MS).ms).toBe(MIN_ACTION_TIMEOUT_MS);
+  });
+});
+
+describe("resolveNavigateTimeout", () => {
+  it("applies the cold-start floor on a first navigate off about:blank with default budget", () => {
+    expect(resolveNavigateTimeout(undefined, DEFAULT_ACTION_TIMEOUT_MS, true)).toEqual({
+      ms: COLD_FIRST_NAVIGATE_TIMEOUT_MS,
+    });
+  });
+
+  it("keeps the 5s default on warm navigations", () => {
+    expect(resolveNavigateTimeout(undefined, DEFAULT_ACTION_TIMEOUT_MS, false)).toEqual({
+      ms: DEFAULT_ACTION_TIMEOUT_MS,
+    });
+  });
+
+  it("lets an explicit timeoutMs win both below and above the floor", () => {
+    expect(resolveNavigateTimeout(3_000, DEFAULT_ACTION_TIMEOUT_MS, true)).toEqual({ ms: 3_000 });
+    expect(resolveNavigateTimeout(20_000, DEFAULT_ACTION_TIMEOUT_MS, true)).toEqual({ ms: 20_000 });
+  });
+
+  it("does not raise a configured budget lowered below the 5s default", () => {
+    expect(resolveNavigateTimeout(undefined, 2_000, true)).toEqual({ ms: 2_000 });
+  });
+
+  it("preserves a configured budget already above the cold-start floor", () => {
+    expect(resolveNavigateTimeout(undefined, 30_000, true)).toEqual({ ms: 30_000 });
   });
 });
