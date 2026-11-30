@@ -54,6 +54,11 @@ set -euo pipefail
 BUNDLE_ID="com.kalebtec.browxai"
 APP_NAME="Browxai"
 EXECUTABLE="browxai-launcher"
+# Desktop helper (RFC 0016): nested app under Contents/Library/LoginItems, macOS 14+.
+DESKTOP_HELPER_BUNDLE_ID="com.kalebtec.browxai.desktop-helper"
+DESKTOP_HELPER_APP_NAME="Browxai Desktop Helper"
+DESKTOP_HELPER_EXECUTABLE="browxai-desktop-helper"
+DESKTOP_HELPER_TARGET="14.0"
 # Keep equal to NODE_REL in release-app.sh and verify-app.sh.
 NODE_REL="Contents/Resources/node/bin/node"
 # The launcher's deployment target. The app's own floor is LSMinimumSystemVersion in
@@ -110,7 +115,9 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(abs_dir "$SCRIPT_DIR/../..")" || die "cannot resolve the repository root"
 MACOS_DIR="$REPO_ROOT/macos"
-for f in launcher/main.swift Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud; do
+for f in launcher/main.swift Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
+  desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
+  desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/main.swift; do
   [ -f "$MACOS_DIR/$f" ] || die "missing $MACOS_DIR/$f"
 done
 
@@ -207,7 +214,9 @@ trap cleanup EXIT
 APP="$WORK/stage/$APP_NAME.app"
 CONTENTS="$APP/Contents"
 RES="$CONTENTS/Resources"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents" "$RES/bin" "$RES/node/bin" "$RES/app"
+DESKTOP_HELPER_APP="$CONTENTS/Library/LoginItems/$DESKTOP_HELPER_APP_NAME.app"
+DESKTOP_HELPER_CONTENTS="$DESKTOP_HELPER_APP/Contents"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents" "$DESKTOP_HELPER_CONTENTS/MacOS" "$RES/bin" "$RES/node/bin" "$RES/app"
 
 printf 'version:        %s\n' "$VERSION"
 printf 'source:         %s (%s)\n' "$SRC" "$SRC_KIND"
@@ -309,6 +318,30 @@ else
 fi
 chmod 755 "$CONTENTS/MacOS/$EXECUTABLE"
 
+# --- the desktop helper (RFC 0016, macOS 14+) --------------------------------
+
+step "Building the desktop helper with swiftc (macOS $DESKTOP_HELPER_TARGET)"
+DESKTOP_HELPER_SOURCES=(
+  "$MACOS_DIR/desktop-helper/protocol.swift"
+  "$MACOS_DIR/desktop-helper/peer-auth.swift"
+  "$MACOS_DIR/desktop-helper/accessibility.swift"
+  "$MACOS_DIR/desktop-helper/capture.swift"
+  "$MACOS_DIR/desktop-helper/main.swift"
+)
+DESKTOP_HELPER_INPUTS=()
+for arch in $ARCH_LIST; do
+  (cd "$WORK" && swiftc -O -target "$arch-apple-macos$DESKTOP_HELPER_TARGET" \
+    -module-cache-path "$WORK/swift-module-cache" \
+    -o "$WORK/desktop-helper-$arch" "${DESKTOP_HELPER_SOURCES[@]}") || die "swiftc failed for desktop helper ($arch)"
+  DESKTOP_HELPER_INPUTS+=("$WORK/desktop-helper-$arch")
+done
+if [ "$LIPO_NEEDED" -eq 1 ]; then
+  lipo -create "${DESKTOP_HELPER_INPUTS[@]}" -output "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE"
+else
+  cp "$WORK/desktop-helper-$ARCH_LIST" "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE"
+fi
+chmod 755 "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE"
+
 # --- browxai itself: dist, package.json, production node_modules --------------
 
 step "Copying dist and the production dependencies"
@@ -349,6 +382,9 @@ render() {
   sed -e "s|@BUNDLE_ID@|$BUNDLE_ID|g" \
     -e "s|@APP_NAME@|$APP_NAME|g" \
     -e "s|@EXECUTABLE@|$EXECUTABLE|g" \
+    -e "s|@HELPER_BUNDLE_ID@|$DESKTOP_HELPER_BUNDLE_ID|g" \
+    -e "s|@HELPER_APP_NAME@|$DESKTOP_HELPER_APP_NAME|g" \
+    -e "s|@HELPER_EXECUTABLE@|$DESKTOP_HELPER_EXECUTABLE|g" \
     -e "s|@VERSION@|$VERSION|g" \
     -e "s|@BUNDLE_VERSION@|$BUNDLE_VERSION|g" \
     "$1" >"$2"
@@ -356,8 +392,11 @@ render() {
   plutil -lint "$2" >/dev/null || die "$2 is not a valid plist"
 }
 AGENT_PLIST="$CONTENTS/Library/LaunchAgents/$BUNDLE_ID.agent.plist"
+DESKTOP_HELPER_AGENT_PLIST="$CONTENTS/Library/LaunchAgents/$DESKTOP_HELPER_BUNDLE_ID.plist"
 render "$MACOS_DIR/Info.plist.in" "$CONTENTS/Info.plist"
 render "$MACOS_DIR/launchagent.plist.in" "$AGENT_PLIST"
+render "$MACOS_DIR/desktop-helper/Info.plist.in" "$DESKTOP_HELPER_CONTENTS/Info.plist"
+render "$MACOS_DIR/desktop-helper/agent.plist.in" "$DESKTOP_HELPER_AGENT_PLIST"
 
 # Shell wrappers, sealed as resources by the app signature. Copies, not symlinks:
 # release-app.sh refuses symlinks that leave the bundle, and the wrappers find the
@@ -402,12 +441,20 @@ label="$(plutil -extract Label raw -o - "$AGENT_PLIST")"
 [ "$label" = "$BUNDLE_ID.agent" ] || die "the agent plist label is '$label'"
 bundle_program="$(plutil -extract BundleProgram raw -o - "$AGENT_PLIST")"
 [ -f "$APP/$bundle_program" ] && [ -x "$APP/$bundle_program" ] || die "the agent plist's BundleProgram '$bundle_program' is not an executable in the app"
+dh_ident="$(plutil -extract CFBundleIdentifier raw -o - "$DESKTOP_HELPER_CONTENTS/Info.plist")"
+[ "$dh_ident" = "$DESKTOP_HELPER_BUNDLE_ID" ] || die "desktop helper Info.plist bundle id is '$dh_ident'"
+dh_label="$(plutil -extract Label raw -o - "$DESKTOP_HELPER_AGENT_PLIST")"
+[ "$dh_label" = "$DESKTOP_HELPER_BUNDLE_ID" ] || die "desktop helper agent plist label is '$dh_label'"
+dh_program="$(plutil -extract BundleProgram raw -o - "$DESKTOP_HELPER_AGENT_PLIST")"
+[ -f "$APP/$dh_program" ] && [ -x "$APP/$dh_program" ] || die "desktop helper agent plist BundleProgram '$dh_program' is not an executable in the app"
 
 main_archs="$(archs_of "$CONTENTS/MacOS/$EXECUTABLE")" || die "lipo cannot read the launcher"
 node_archs="$(archs_of "$APP/$NODE_REL")" || die "lipo cannot read the bundled node"
+dh_archs="$(archs_of "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE")" || die "lipo cannot read the desktop helper"
 want_archs="$(printf '%s\n' $ARCH_LIST | sort | tr '\n' ' ' | sed 's/ $//')"
 [ "$main_archs" = "$want_archs" ] || die "the launcher has '$main_archs', expected '$want_archs'"
 [ "$node_archs" = "$want_archs" ] || die "node has '$node_archs', expected '$want_archs'"
+[ "$dh_archs" = "$want_archs" ] || die "the desktop helper has '$dh_archs', expected '$want_archs'"
 for f in "$APP/$NODE_REL" "$RES/app/dist/cli.js" "$RES/app/package.json" "$RES/bin/browxai" "$RES/bin/browxai-cloud" "$RES/node-LICENSE"; do
   [ -f "$f" ] || die "missing ${f#"$APP"/}"
 done

@@ -72,7 +72,7 @@ export class NativeCaptureSubstrate implements CaptureSubstrate {
       );
     }
     const full = await this.io.screenshot();
-    const cropped = await this.cropIfTargeted(req, full);
+    const cropped = req.clip ? this.crop(full, req.clip) : await this.cropIfTargeted(req, full);
     if ("refusal" in cropped) return cropped.refusal;
     return req.path ? this.saveTo(req.path, cropped.buf) : this.inline(cropped.buf);
   }

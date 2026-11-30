@@ -18,6 +18,8 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
     z,
     register,
     gateCheck,
+    subInterfaceGate,
+    captureFor,
     entryFor,
     cfgActionTimeout,
     config,
@@ -47,21 +49,32 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
       const g = gateCheck("screenshot_region");
       if (g) return g;
       const e = await entryFor(session);
+      const sg = subInterfaceGate("screenshot_region", "capture", e);
+      if (sg) return sg;
       try {
-        const buf = await withDeadline(
-          requirePage(e.session).screenshot({ clip: box, type: "png" }),
+        const cap = await withDeadline(
+          captureFor(e).screenshot({
+            format: "png",
+            fullPage: false,
+            describe: false,
+            clip: box,
+          }),
           cfgActionTimeout(),
           "screenshot_region",
         );
-        return {
-          content: [
-            {
-              type: "image" as const,
-              data: Buffer.from(buf).toString("base64"),
-              mimeType: "image/png",
-            },
-          ],
-        };
+        if (cap.kind === "image") {
+          return {
+            content: [{ type: "image" as const, data: cap.data, mimeType: cap.mimeType }],
+          };
+        }
+        if (cap.kind === "refusal") {
+          return jsonResult({
+            ok: false,
+            error: cap.error,
+            ...(cap.hint ? { hint: cap.hint } : {}),
+          });
+        }
+        return errorResult(new Error("screenshot_region: unexpected capture response"));
       } catch (err) {
         return errorResult(err);
       }

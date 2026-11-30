@@ -22,6 +22,9 @@ import { walk } from "./a11y-types.js";
 import type { NativeRefRecipe } from "./native-hierarchy.js";
 import type { NativeScreenView } from "./native-screen.js";
 
+/** Minimum view shape the matcher reads. Both phone and desktop screens satisfy it. */
+export type NativeRecipeView = Pick<NativeScreenView, "root" | "recipes">;
+
 /** One matched element: its ref in the current view, the composed node, and the
  *  recipe carrying its bounds. */
 export interface NativeMatch {
@@ -57,9 +60,13 @@ export interface NativeQuery {
 export function parseNativeQuery(raw: string): NativeQuery {
   const s = raw.trim();
   if (s.startsWith("~")) return { tier: "testid", value: s.slice(1) };
+  const attrForm = /^\[identifier="((?:\\.|[^"\\])*)"\]$/.exec(s);
+  if (attrForm) {
+    return { tier: "testid", value: attrForm[1]!.replace(/\\(["\\])/g, "$1") };
+  }
   const roleForm = /^role=([\w-]+)(?:\[name="([^"]*)"])?$/.exec(s);
   if (roleForm) return { tier: "role", value: roleForm[2] ?? "", role: roleForm[1] };
-  const prefixed = /^(testID|testid|id|label|text)=(.*)$/s.exec(s);
+  const prefixed = /^(testID|testid|id|identifier|label|text)=(.*)$/s.exec(s);
   if (prefixed) {
     const key = prefixed[1]!.toLowerCase();
     const tier: NativeQueryTier = key === "label" ? "label" : key === "text" ? "text" : "testid";
@@ -69,7 +76,7 @@ export function parseNativeQuery(raw: string): NativeQuery {
 }
 
 /** Every `(ref, node, recipe)` triple in a view, in document order. */
-function entries(view: NativeScreenView): NativeMatch[] {
+function entries(view: NativeRecipeView): NativeMatch[] {
   const out: NativeMatch[] = [];
   for (const { node } of walk(view.root)) {
     const recipe = view.recipes.get(node.ref);
@@ -84,7 +91,7 @@ function eq(a: string | undefined, b: string): boolean {
 
 /** Match a parsed query against a composed view. Returns every match, because
  *  the count is the caller's decision and hiding it is the defect. */
-export function matchNativeQuery(view: NativeScreenView, query: NativeQuery): NativeMatch[] {
+export function matchNativeQuery(view: NativeRecipeView, query: NativeQuery): NativeMatch[] {
   const all = entries(view);
   switch (query.tier) {
     case "testid":
@@ -121,7 +128,7 @@ function firstNonEmpty(all: NativeMatch[], value: string): NativeMatch[] {
  *  path it was minted at — that last tier is the snapshot-local case and it is
  *  honestly the weakest, which is why `snapshot` warns when an app is thin on
  *  testIDs. */
-export function resolveRecipe(view: NativeScreenView, recipe: NativeRefRecipe): NativeMatch[] {
+export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): NativeMatch[] {
   const all = entries(view);
   if (recipe.testId) {
     const byTestId = all.filter((m) => eq(m.node.testId, recipe.testId!));

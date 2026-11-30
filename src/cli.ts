@@ -94,6 +94,9 @@ Usage: browxai [subcommand]
                                 launcher path that MCP clients name: install,
                                 update, status, rollback, gc, uninstall.
                                 \`browxai runtime --help\` lists them.
+  browxai desktop permissions   check and request macOS Accessibility and Screen
+                                Recording permissions for Browxai Desktop Helper
+                                (operator-run only; never touches TCC or tccutil).
   browxai plugin <sub>          install, remove, list, info, upgrade or sync
                                 plugins. Everything stays in the workspace.
                                 \`browxai plugin help\` lists them.

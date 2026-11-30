@@ -108,6 +108,13 @@ export interface DesktopApp {
   frontmost: boolean;
 }
 
+/** Permission state reported by the desktop helper. macOS reports booleans for
+ *  Accessibility and Screen Recording; other OSes answer `"not-applicable"`. */
+export interface DesktopPermissions {
+  accessibility: boolean | "not-applicable";
+  screenRecording: boolean | "not-applicable";
+}
+
 /** What the helper says about itself when the daemon connects. */
 export interface DesktopHello {
   /** The protocol version the helper speaks. */
@@ -117,10 +124,7 @@ export interface DesktopHello {
   osVersion: string;
   /** macOS: Accessibility and Screen Recording, read inside the helper, which is
    *  the process that holds the grants. Elsewhere `"not-applicable"`. */
-  permissions: {
-    accessibility: boolean | "not-applicable";
-    screenRecording: boolean | "not-applicable";
-  };
+  permissions: DesktopPermissions;
   /** True after the operator pressed Stop: every input refuses until the
    *  helper restarts (RFC 0016 G13). */
   stopped: boolean;
@@ -225,6 +229,11 @@ export interface DesktopCapture {
  *  fake helper in its `__fixtures__` answers it in tests. */
 export interface DesktopDriver {
   hello(): Promise<DesktopHello>;
+  /** Trigger the OS permission prompts (macOS Accessibility + Screen Recording)
+   *  and return the current state. Called only from the operator CLI command,
+   *  never from `hello` or an MCP tool. Helpers on other OSes answer
+   *  `"not-applicable"`. */
+  requestPermissions(): Promise<DesktopPermissions>;
   apps(): Promise<DesktopApp[]>;
   launch(identity: string): Promise<DesktopApp>;
   /** Polite quit: the app may ask to save. Never a forced kill (D27). */

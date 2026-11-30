@@ -70,6 +70,7 @@ describe("subcommand usage registry", () => {
       "bridge",
       "call",
       "chrome",
+      "desktop",
       "doctor",
       "init",
       "plugin",
@@ -81,6 +82,7 @@ describe("subcommand usage registry", () => {
     expect(commandFor("plugin")).toBeDefined();
     for (const name of [
       "chrome",
+      "desktop",
       "doctor",
       "init",
       "serve",

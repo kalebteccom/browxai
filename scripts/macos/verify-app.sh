@@ -36,6 +36,11 @@ NODE_REL="Contents/Resources/node/bin/node"
 JIT_KEY="com.apple.security.cs.allow-jit"
 # Keep equal to HELPER_ID in release-app.sh.
 HELPER_ID="${BROWXAI_CLOUD_HELPER_IDENTIFIER:-com.kalebtec.browxai-cloud}"
+# Keep equal to DESKTOP_HELPER_* in build-app.sh and release-app.sh.
+DESKTOP_HELPER_ID="com.kalebtec.browxai.desktop-helper"
+DESKTOP_HELPER_APP_REL="Contents/Library/LoginItems/Browxai Desktop Helper.app"
+DESKTOP_HELPER_BIN_REL="$DESKTOP_HELPER_APP_REL/Contents/MacOS/browxai-desktop-helper"
+DESKTOP_HELPER_PLIST_REL="Contents/Library/LaunchAgents/$DESKTOP_HELPER_ID.plist"
 
 failures=0
 fail() {
@@ -242,6 +247,37 @@ else
     fi
   else
     fail "Contents/Resources/bundled-helpers.json is missing"
+  fi
+fi
+
+step "Desktop helper"
+DH_APP="$APP/$DESKTOP_HELPER_APP_REL"
+DH_BIN="$APP/$DESKTOP_HELPER_BIN_REL"
+DH_PLIST="$APP/$DESKTOP_HELPER_PLIST_REL"
+if [ ! -d "$DH_APP" ] || [ ! -f "$DH_BIN" ]; then
+  fail "desktop helper is missing ($DESKTOP_HELPER_BIN_REL)"
+else
+  ok "desktop helper present"
+  dhd="$(codesign -dv --verbose=4 "$DH_APP" 2>&1)" || dhd=""
+  dhid="$(printf '%s\n' "$dhd" | sed -n 's/^Identifier=//p' | head -n 1)"
+  dhteam="$(printf '%s\n' "$dhd" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+  [ "$dhid" = "$DESKTOP_HELPER_ID" ] && ok "desktop helper identifier is $dhid" || fail "desktop helper identifier is '$dhid', expected '$DESKTOP_HELPER_ID'"
+  [ -n "$dhteam" ] && [ "$dhteam" = "$team" ] && ok "desktop helper team equals the app's team" || fail "desktop helper team '$dhteam' differs from the app's '$team'"
+  printf '%s\n' "$dhd" | grep -q 'flags=.*runtime' && ok "desktop helper hardened runtime flag is set" || fail "desktop helper hardened runtime flag is missing"
+  dh_ents="$(entitlement_keys "$DH_BIN")"
+  [ -z "$dh_ents" ] && ok "desktop helper carries no entitlements" || fail "desktop helper carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
+  codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
+  codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
+fi
+if [ ! -f "$DH_PLIST" ]; then
+  fail "desktop helper agent plist is missing ($DESKTOP_HELPER_PLIST_REL)"
+else
+  plutil -lint "$DH_PLIST" >/dev/null 2>&1 && ok "desktop helper agent plist parses" || fail "desktop helper agent plist is invalid"
+  dh_prog="$(plutil -extract BundleProgram raw -o - "$DH_PLIST" 2>/dev/null || true)"
+  if [ -n "$dh_prog" ] && [ -f "$APP/$dh_prog" ] && [ -x "$APP/$dh_prog" ]; then
+    ok "desktop helper agent plist BundleProgram resolves ($dh_prog)"
+  else
+    fail "desktop helper agent plist BundleProgram '${dh_prog:-<empty>}' does not resolve to an executable in the app"
   fi
 fi
 

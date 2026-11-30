@@ -51,6 +51,7 @@ describe("framing", () => {
   it("the method table is the driver port plus nothing else", () => {
     expect(DESKTOP_METHODS).toEqual([
       "hello",
+      "requestPermissions",
       "apps",
       "launch",
       "quit",
@@ -82,6 +83,26 @@ describe("DesktopHelperClient against the fake helper", () => {
     expect(helper.calls[0]).toEqual({
       method: "hello",
       params: { protocol: DESKTOP_PROTOCOL_VERSION },
+    });
+  });
+
+  it("requestPermissions returns permission state and answers not-applicable off macOS", async () => {
+    const { helper: linuxHelper, transport: linuxTransport } = fakeHelper();
+    const linuxClient = new DesktopHelperClient(linuxTransport);
+    expect(await linuxClient.requestPermissions()).toEqual({
+      accessibility: "not-applicable",
+      screenRecording: "not-applicable",
+    });
+    expect(linuxHelper.calls[0]).toEqual({ method: "requestPermissions", params: {} });
+
+    const macDesktop = defaultDesktop();
+    macDesktop.hello.platform = "macos";
+    macDesktop.hello.permissions = { accessibility: true, screenRecording: false };
+    const { transport: macTransport } = fakeHelper(macDesktop);
+    const macClient = new DesktopHelperClient(macTransport);
+    expect(await macClient.requestPermissions()).toEqual({
+      accessibility: true,
+      screenRecording: false,
     });
   });
 

@@ -22,6 +22,7 @@ import type {
   DesktopInputTarget,
   DesktopKeyChord,
   DesktopMatch,
+  DesktopPermissions,
   DesktopPointerEvent,
   DesktopQuery,
   DesktopTree,
@@ -41,6 +42,7 @@ export const MAX_FRAME_BYTES = 64 * 1024 * 1024;
  *  wire; the client decodes it. */
 export interface DesktopMethods {
   hello: { params: { protocol: number }; result: DesktopHello };
+  requestPermissions: { params: Record<string, never>; result: DesktopPermissions };
   apps: { params: Record<string, never>; result: DesktopApp[] };
   launch: { params: { identity: string }; result: DesktopApp };
   quit: { params: { identity: string }; result: null };
@@ -75,6 +77,7 @@ export type DesktopMethod = keyof DesktopMethods;
 /** Every method, in `DesktopDriver` order. */
 export const DESKTOP_METHODS: readonly DesktopMethod[] = [
   "hello",
+  "requestPermissions",
   "apps",
   "launch",
   "quit",

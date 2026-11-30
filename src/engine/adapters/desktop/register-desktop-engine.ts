@@ -8,6 +8,7 @@ import { registerEngine } from "../../registry.js";
 import { capabilitiesFor } from "../../capabilities.js";
 import { buildDesktopSession } from "../../../session/desktop-session.js";
 import { desktopSubstrateBundle } from "../../../page/substrate-bundle-desktop.js";
+import { connectorFor } from "./desktop-connect.js";
 import { launchDesktopSession } from "./desktop-launch.js";
 
 export function registerDesktopEngine(kind: DesktopEngineKind): void {
@@ -19,8 +20,9 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
     // allowlist, the OS or a helper without it. `native-device` is not reused:
     // an operator who allows a simulator has not allowed their desktop.
     requiresCapability: "native-desktop",
-    makeAdapter: async (opts) => buildDesktopSession(await launchDesktopSession(kind, opts)),
-    makeSubstrates: () => desktopSubstrateBundle(kind),
+    makeAdapter: async (opts) =>
+      buildDesktopSession(await launchDesktopSession(kind, opts, { connect: connectorFor(kind) })),
+    makeSubstrates: (deps) => desktopSubstrateBundle(kind, deps),
     // Nothing to wire: every Playwright post-creation step needs a `Page` or a
     // `BrowserContext`, and a desktop session has neither.
     postWire: () => {},
