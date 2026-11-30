@@ -9,7 +9,7 @@ import {
 } from "./index.js";
 
 describe("engine port — EngineKind + selection", () => {
-  it("wires all eight engines — safari, both native, and electron", () => {
+  it("wires all eleven engines: safari, both native, electron and the three desktop kinds", () => {
     // safari is the first non-Playwright engine: driven over safaridriver, no
     // Playwright Page, reachable via `--engine safari` / BROWX_ENGINE=safari
     // through the no-Playwright-Page session seam. `ios-app` and `android-app`
@@ -29,6 +29,9 @@ describe("engine port — EngineKind + selection", () => {
       "ios-app",
       "android-app",
       "electron",
+      "macos-app",
+      "windows-app",
+      "linux-app",
     ]);
   });
 

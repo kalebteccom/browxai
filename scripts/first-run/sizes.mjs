@@ -54,6 +54,7 @@ const DOCUMENTED = [
   "canvas",
   "replay",
   "native-device",
+  "native-desktop",
   "self-approval",
   "human-gate-override",
   "operator-channel",

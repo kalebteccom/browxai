@@ -1,0 +1,294 @@
+// The desktop-app vocabulary RFC 0016's three engines share: `macos-app`,
+// `windows-app` and `linux-app`. A tree node, a window, an app, the driver port
+// one helper per OS answers, and the session handle `BrowserSession.desktop?()`
+// returns.
+//
+// A LEAF, like `native-types.ts` beside it. Nothing here imports an OS binding,
+// a helper transport or Playwright, so the session layer, the substrates and the
+// tools can all name these types without a cycle. Every declaration is plain
+// data or a method over plain data.
+//
+// WHY NOT `NativeSessionHandle`. A phone handle has a device, an app and a
+// lifecycle; a desktop handle has a process, its windows, a pointer and a
+// keyboard. Putting window and pointer members on the phone handle would give
+// every phone session members nothing calls (RFC 0016 section 1.2). The two
+// share `NativeRect`, `NativePoint` and the ref rules.
+
+import type { NativePoint, NativeRect } from "./native-types.js";
+
+/** Which desktop OS a session drives. */
+export type DesktopPlatform = "macos" | "windows" | "linux";
+
+/** The three desktop-app engine kinds, one per OS. */
+export type DesktopEngineKind = "macos-app" | "windows-app" | "linux-app";
+
+/** Which engine kind serves which OS, and the reverse. */
+export const DESKTOP_ENGINE_FOR: Readonly<Record<DesktopPlatform, DesktopEngineKind>> = {
+  macos: "macos-app",
+  windows: "windows-app",
+  linux: "linux-app",
+};
+
+export const DESKTOP_PLATFORM_OF: Readonly<Record<DesktopEngineKind, DesktopPlatform>> = {
+  "macos-app": "macos",
+  "windows-app": "windows",
+  "linux-app": "linux",
+};
+
+/** The desktop OS behind a Node `process.platform` value, or undefined for a host
+ *  no desktop engine serves (FreeBSD, AIX and the rest). */
+export function desktopPlatformOf(nodePlatform: string): DesktopPlatform | undefined {
+  if (nodePlatform === "darwin") return "macos";
+  if (nodePlatform === "win32") return "windows";
+  if (nodePlatform === "linux") return "linux";
+  return undefined;
+}
+
+/** One node of a desktop accessibility tree, as the helper reports it.
+ *
+ *  The fields of `NativeNode`, plus what a desktop tree adds. Field names stay
+ *  the platform's own and the snapshot substrate maps them to `A11yNode` in one
+ *  place, as `native-hierarchy.ts` does for phones. */
+export interface DesktopNode {
+  /** The toolkit's class name where the platform reports one (the AppKit class,
+   *  UIA `ClassName`, the AT-SPI toolkit name). Informational. */
+  type: string;
+  /** The platform's raw role or control type: `AXButton`, `Button`,
+   *  `push button`. `desktop-roles.ts` maps it. */
+  role: string;
+  /** The platform's subrole where it has one: macOS `AXSecureTextField`,
+   *  `AXDialog`. The Windows helper reports `IsDialog` here for a window whose
+   *  UIA `IsDialog` is true. */
+  subrole?: string;
+  /** The developer-set identifier: `AXIdentifier`, `AutomationId`, the AT-SPI
+   *  accessible id. The tier-1 selector (RFC 0016 section 3.2). */
+  identifier?: string;
+  /** Title, label or description, in that order. */
+  label?: string;
+  /** Current value. Never read from a `secure` node: the helper reports
+   *  `"<secure>"` there and the daemon masks it again. */
+  value?: string;
+  placeholder?: string;
+  /** A password field. Its value is never read (RFC 0016 section 9). */
+  secure: boolean;
+  enabled: boolean;
+  /** On screen and not zero-size. */
+  visible: boolean;
+  focused?: boolean;
+  selected?: boolean;
+  /** Frame in screen coordinates. */
+  rect: NativeRect;
+  /** The top-level window the node belongs to. A string, because an HWND is
+   *  64 bits wide and a JSON number is not. */
+  windowId: string;
+  /** The process that owns the node. */
+  pid: number;
+  children: DesktopNode[];
+}
+
+/** One top-level window of an app. */
+export interface DesktopWindow {
+  windowId: string;
+  pid: number;
+  /** Set by the app's own content. Never an identity (RFC 0016 section 2.1). */
+  title: string;
+  frame: NativeRect;
+  onScreen: boolean;
+  focused: boolean;
+  minimized: boolean;
+}
+
+/** One running app, as the helper reports it. */
+export interface DesktopApp {
+  /** The platform identity in its allowlist form: a bundle id on macOS,
+   *  `aumid:` or `path:` on Windows, `exe:` or `desktop:` on Linux. */
+  identity: string;
+  pid: number;
+  name: string;
+  frontmost: boolean;
+}
+
+/** What the helper says about itself when the daemon connects. */
+export interface DesktopHello {
+  /** The protocol version the helper speaks. */
+  protocol: number;
+  helperVersion: string;
+  platform: DesktopPlatform;
+  osVersion: string;
+  /** macOS: Accessibility and Screen Recording, read inside the helper, which is
+   *  the process that holds the grants. Elsewhere `"not-applicable"`. */
+  permissions: {
+    accessibility: boolean | "not-applicable";
+    screenRecording: boolean | "not-applicable";
+  };
+  /** True after the operator pressed Stop: every input refuses until the
+   *  helper restarts (RFC 0016 G13). */
+  stopped: boolean;
+}
+
+/** The walk limits for one `tree` call (RFC 0016 section 3.3, D15). */
+export interface DesktopTreeBudget {
+  maxNodes: number;
+  maxDepth: number;
+  maxMs: number;
+  includeHidden: boolean;
+  /** `window` walks the target window, `app` every window of the app. */
+  scope: "window" | "app";
+}
+
+/** A walked tree. `truncated` is set when a limit stopped the walk. */
+export interface DesktopTree {
+  root: DesktopNode;
+  nodes: number;
+  ms: number;
+  truncated?: { reason: "nodes" | "depth" | "time"; nodes: number; ms: number };
+}
+
+/** Where an element sits: the process, the window and the child-index path from
+ *  the window root. `identifier` is carried when the node has one, so the helper
+ *  can re-resolve by it first. */
+export interface DesktopElementPath {
+  pid: number;
+  windowId: string;
+  indexPath: number[];
+  identifier?: string;
+}
+
+/** A tree query. Every set field must match. */
+export interface DesktopQuery {
+  pid: number;
+  windowId?: string;
+  identifier?: string;
+  role?: string;
+  label?: string;
+}
+
+/** One query hit. */
+export interface DesktopMatch {
+  path: DesktopElementPath;
+  node: DesktopNode;
+}
+
+/** The element actions every platform names one way or another
+ *  (`AXPress` / `Invoke` / `DoAction`, and so on). */
+export type DesktopElementAction =
+  "press" | "showMenu" | "confirm" | "increment" | "decrement" | "scrollToVisible" | "focus";
+
+/** The process and window an input event is meant for. The helper fences and
+ *  hit-tests against it immediately before it posts the event (RFC 0016 D11). */
+export interface DesktopInputTarget {
+  pid: number;
+  windowId: string;
+}
+
+export type DesktopMouseButton = "left" | "right" | "middle";
+
+/** One pointer event, in screen coordinates. */
+export interface DesktopPointerEvent {
+  kind: "move" | "down" | "up" | "click" | "doubleClick";
+  at: NativePoint;
+  button: DesktopMouseButton;
+}
+
+export type DesktopModifier = "shift" | "control" | "alt" | "meta";
+
+/** One key chord in the platform key vocabulary. */
+export interface DesktopKeyChord {
+  key: string;
+  modifiers: DesktopModifier[];
+}
+
+/** The frontmost app and its focused window. `identity` is absent when the
+ *  helper could not read one. */
+export interface DesktopForeground {
+  pid: number;
+  identity?: string;
+  focusedWindowId?: string;
+}
+
+/** What sits at a screen point. */
+export interface DesktopHit {
+  pid: number;
+  windowId?: string;
+  role?: string;
+}
+
+/** A window capture. */
+export interface DesktopCapture {
+  png: Buffer;
+  width: number;
+  height: number;
+}
+
+/** The driver port. One method per protocol method; the protocol client in
+ *  `adapters/desktop/desktop-client.ts` implements it over the helper, and the
+ *  fake helper in its `__fixtures__` answers it in tests. */
+export interface DesktopDriver {
+  hello(): Promise<DesktopHello>;
+  apps(): Promise<DesktopApp[]>;
+  launch(identity: string): Promise<DesktopApp>;
+  /** Polite quit: the app may ask to save. Never a forced kill (D27). */
+  quit(identity: string): Promise<void>;
+  windows(pid: number): Promise<DesktopWindow[]>;
+  focusWindow(windowId: string): Promise<void>;
+  tree(pid: number, windowId: string, budget: DesktopTreeBudget): Promise<DesktopTree>;
+  find(query: DesktopQuery): Promise<DesktopMatch[]>;
+  act(path: DesktopElementPath, action: DesktopElementAction): Promise<void>;
+  setValue(path: DesktopElementPath, text: string): Promise<void>;
+  pointer(target: DesktopInputTarget, event: DesktopPointerEvent): Promise<void>;
+  keys(target: DesktopInputTarget, chord: DesktopKeyChord): Promise<void>;
+  /** Typed text, sent in chunks with a focus check between them. Resolves with
+   *  the number of characters sent. */
+  text(target: DesktopInputTarget, text: string): Promise<{ sent: number }>;
+  scroll(target: DesktopInputTarget, at: NativePoint, dx: number, dy: number): Promise<void>;
+  frontmost(): Promise<DesktopForeground>;
+  hitTest(point: NativePoint): Promise<DesktopHit>;
+  captureWindow(windowId: string): Promise<DesktopCapture>;
+  /** Milliseconds since the person last moved the mouse or typed. */
+  humanIdleMs(): Promise<number>;
+  close(): Promise<void>;
+}
+
+/** The verbs the app policy decides on. `open` is a session open on an app. */
+export type DesktopAppVerb = "open" | "launch" | "quit";
+
+/** What the app policy says about one verb on one app (RFC 0016 G1, G3, G4). */
+export type DesktopAppVerdict =
+  | { kind: "allow"; identity: string }
+  /** Allowed once a person approves it, through the `native_desktop_app` hook. */
+  | { kind: "confirm"; identity: string; why: string }
+  | { kind: "refuse"; identity: string; code: string; error: string };
+
+/** The per-session counters (RFC 0016 G11). */
+export type DesktopLimitKind = "input" | "launch" | "focus";
+
+/** The session's policy, bound to the operator's allowlist and limits. */
+export interface DesktopGuard {
+  /** Parse an identity string in this OS's allowlist form, or throw. */
+  canonical(raw: string): string;
+  /** Whether an identity is on BROWX_DESKTOP_APPS. */
+  listed(identity: string): boolean;
+  verdict(verb: DesktopAppVerb, identity: string): DesktopAppVerdict;
+  /** Count one call, or throw `desktop-rate-limit`. A refused call is not counted. */
+  take(kind: DesktopLimitKind): void;
+}
+
+/** The app process a session is bound to. */
+export interface DesktopTarget {
+  identity: string;
+  pid: number;
+  name: string;
+  /** Whether this session started the app. Only then may close quit it, and
+   *  only with BROWX_DESKTOP_QUIT_ON_CLOSE=1. */
+  launched: boolean;
+}
+
+/** The desktop session handle: `BrowserSession.desktop?()`. */
+export interface DesktopSessionHandle {
+  readonly engine: DesktopEngineKind;
+  readonly platform: DesktopPlatform;
+  readonly target: DesktopTarget;
+  readonly driver: DesktopDriver;
+  readonly guard: DesktopGuard;
+  close(): Promise<void>;
+}

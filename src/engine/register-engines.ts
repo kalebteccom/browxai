@@ -18,3 +18,6 @@ import "./adapters/safari.engine.js";
 import "./adapters/ios-app.engine.js";
 import "./adapters/android-app.engine.js";
 import "./adapters/electron.engine.js";
+import "./adapters/macos-app.engine.js";
+import "./adapters/windows-app.engine.js";
+import "./adapters/linux-app.engine.js";

@@ -177,8 +177,8 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       if (engineCapability && capabilityMissing(engineCapability, caps)) {
         throw new EngineCapabilityRefused(
           `capability-required: session "${id}": the "${effectiveEngine}" engine needs the ` +
-            `\`${engineCapability}\` capability, which is off by default. It installs and ` +
-            "launches applications and drives an OS-level input pipeline on a device, so it is " +
+            `\`${engineCapability}\` capability, which is off by default. It launches ` +
+            "applications and drives OS-level input outside the browser, so it is " +
             `opt-in. Add it to BROWX_CAPABILITIES and keep the defaults in the list ` +
             `(${capabilitiesAssignment(engineCapability)}), then restart the server. See ${docsUrl.threatModelConfiguring} ` +
             "for what it grants.",

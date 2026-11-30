@@ -1,0 +1,132 @@
+// RFC 0016 section 4, the refusal table, for all three desktop-app kinds: which
+// tools the engine gate refuses and on which dimension, and which tools it lets
+// through to the (later) desktop substrates.
+//
+// No desktop session can open in this build, so this file asserts the
+// DECLARATION, through the same three gate functions every handler calls: the
+// `refusedTools` dimension (`assertEngineRefuses`), the sub-interface dimension
+// (`assertEngineSubInterface`) and the `deep` dimension (`assertEngineSupports`).
+// The handlers that call them are pinned by `refused-tools-gate`,
+// `sub-interface-conformance` and `deep-tools-engine-matrix`.
+//
+// Rows whose refusal lives in a substrate (the touch tools, `screenshot_marks`,
+// `jpeg` screenshots) land with the substrate that refuses them, in the slices
+// that ship a helper.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import "../../src/tools/tool-metadata.js";
+import {
+  assertEngineRefuses,
+  assertEngineSubInterface,
+  assertEngineSupports,
+  capabilitiesFor,
+  type EngineKind,
+  type EngineSubInterface,
+} from "../../src/engine/index.js";
+import { registeredToolNames, toolRegistrations } from "./_surface.js";
+
+const KINDS: readonly EngineKind[] = ["macos-app", "windows-app", "linux-app"];
+
+/** Refused by name (D24 and the `act_and_diff` row). */
+const BY_NAME = ["navigate", "go_back", "go_forward", "set_viewport", "act_and_diff"];
+
+/** Refused because the sub-interface is omitted. The tool lists match the
+ *  CONSUMERS table in `sub-interface-conformance.test.ts`, which proves each
+ *  handler calls `subInterfaceGate` with that sub-interface. */
+const BY_SUB_INTERFACE: ReadonlyArray<[EngineSubInterface, readonly string[]]> = [
+  ["script", ["eval_js"]],
+  ["network", ["network_read", "ws_read", "network_body", "route", "route_queue", "unroute"]],
+  ["storage", ["cookies_list", "localstorage_list", "idb_list_databases", "caches_list_storages"]],
+  ["emulation", ["set_geolocation", "set_color_scheme", "set_reduced_motion"]],
+  ["page", ["frames_list"]],
+];
+
+/** Refused because the engine has no raw-CDP escape hatch (`deep: false`). */
+const BY_DEEP = [
+  "pdf_save",
+  "shadow_trees",
+  "perf_start",
+  "coverage_start",
+  "heap_snapshot",
+  "cpu_emulate",
+  "network_emulate",
+  "set_locale",
+  "set_timezone",
+  "set_user_agent",
+  "sw_intercept_fetch",
+  "clock",
+];
+
+/** Section 4 says these run. The gate lets each one through on every desktop
+ *  kind, and each needs a sub-interface the row declares. */
+const RUNS: ReadonlyArray<[string, EngineSubInterface]> = [
+  ["snapshot", "snapshot"],
+  ["find", "snapshot"],
+  ["text_search", "snapshot"],
+  ["click", "input"],
+  ["double_click", "input"],
+  ["hover", "input"],
+  ["fill", "input"],
+  ["press", "input"],
+  ["scroll", "input"],
+  ["wait_for", "snapshot"],
+  ["verify_visible", "element"],
+  ["verify_text", "element"],
+  ["verify_count", "element"],
+  ["screenshot", "capture"],
+  ["screenshot_region", "capture"],
+];
+
+beforeAll(async () => {
+  await toolRegistrations();
+});
+
+describe("RFC 0016 section 4: the desktop refusal table", () => {
+  it("every tool named here is a registered tool", async () => {
+    const names = new Set(await registeredToolNames());
+    const all = [
+      ...BY_NAME,
+      ...BY_SUB_INTERFACE.flatMap(([, tools]) => tools),
+      ...BY_DEEP,
+      ...RUNS.map(([t]) => t),
+    ];
+    expect(all.filter((t) => !names.has(t))).toEqual([]);
+  });
+
+  it.each(KINDS)("[%s] declares the shared row: six sub-interfaces, deep false", (kind) => {
+    const caps = capabilitiesFor(kind)!;
+    expect([...caps.subInterfaces].sort()).toEqual(
+      ["capture", "element", "input", "lifecycle", "navigation", "snapshot"].sort(),
+    );
+    expect(caps.deep).toBe(false);
+    expect([...(caps.refusedTools?.keys() ?? [])].sort()).toEqual([...BY_NAME].sort());
+  });
+
+  for (const kind of KINDS) {
+    it.each(BY_NAME)(`[${kind}] %s is refused by name with a hint`, (tool) => {
+      const r = assertEngineRefuses(tool, kind);
+      expect(r?.error).toBe(`tool "${tool}" is refused on the "${kind}" engine`);
+      expect(r?.hint.length).toBeGreaterThan(20);
+    });
+
+    for (const [sub, tools] of BY_SUB_INTERFACE) {
+      it.each(tools)(`[${kind}] %s is refused: no "${sub}" sub-interface`, (tool) => {
+        expect(assertEngineSubInterface(tool, kind, sub)?.error).toBe(
+          `tool "${tool}" is not supported on the "${kind}" engine: it has no "${sub}" sub-interface`,
+        );
+      });
+    }
+
+    it.each(BY_DEEP)(`[${kind}] %s is refused: no raw-CDP escape hatch`, (tool) => {
+      expect(assertEngineSupports(tool, kind)?.error).toBe(
+        `tool "${tool}" is not supported on the "${kind}" engine`,
+      );
+    });
+
+    it.each(RUNS)(`[${kind}] %s passes the engine gate`, (tool, sub) => {
+      expect(assertEngineSupports(tool, kind)).toBeNull();
+      expect(assertEngineRefuses(tool, kind)).toBeNull();
+      expect(assertEngineSubInterface(tool, kind, sub)).toBeNull();
+    });
+  }
+});

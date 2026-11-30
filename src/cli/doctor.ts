@@ -27,6 +27,7 @@ import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
 import { macosAppCheck } from "./doctor-macos-daemon.js";
 import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
+import { desktopChecks } from "./doctor-desktop.js";
 import {
   chromeCheck,
   chromiumCheck,
@@ -308,6 +309,12 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
   // BROWX_IOS_TARGET is `device` or the selected engine is `ios-app`. They warn,
   // they never fail doctor.
   checks.push(...(await iosDeviceChecks({ iosEngineSelected: selectedEngine === "ios-app" })));
+
+  // 8d. The desktop-app engines (RFC 0016 section 11). Rows only when
+  // native-desktop is on or a desktop kind is selected. They never fail doctor.
+  checks.push(
+    ...desktopChecks({ capabilityOn: enabledCapabilities.has("native-desktop"), selectedEngine }),
+  );
 
   // 9. Plugins — declaration / install drift / lock health / manifest
   // sanity. Pure inspection of the same files the runtime's resolution

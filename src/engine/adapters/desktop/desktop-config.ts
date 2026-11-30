@@ -1,0 +1,115 @@
+// The operator's settings for the desktop-app engines (RFC 0016 section 2.2 and
+// G1, G8, G11, D15). All of it is read from the server's environment and none of
+// it is a config-store key, so `set_config` and a saved config layer can neither
+// widen nor narrow it. Every reader fails closed: a value that does not parse
+// refuses the session, and never turns into "no list" or "no limit".
+//
+//   BROWX_DESKTOP_APPS            the allowlist, comma-separated identities
+//   BROWX_DESKTOP_APP             the default target, which must be on the list
+//   BROWX_DESKTOP_QUIT_ON_CLOSE   `1`: closing a session quits an app it launched
+//   BROWX_DESKTOP_HUMAN_IDLE_MS   the human-first pause, default 1500
+//   BROWX_DESKTOP_MAX_*           the rate limits (desktop-limits.ts) and the
+//                                 snapshot ceiling (desktop-budget.ts)
+
+import type { DesktopPlatform } from "../../desktop-types.js";
+import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
+import { parseIdentity, sameIdentity, type DesktopIdentity } from "./desktop-identity.js";
+
+export const APPS_ENV = "BROWX_DESKTOP_APPS";
+export const APP_ENV = "BROWX_DESKTOP_APP";
+export const QUIT_ON_CLOSE_ENV = "BROWX_DESKTOP_QUIT_ON_CLOSE";
+export const HUMAN_IDLE_ENV = "BROWX_DESKTOP_HUMAN_IDLE_MS";
+
+/** RFC 0016 D12. */
+export const DEFAULT_HUMAN_IDLE_MS = 1_500;
+
+/** BROWX_DESKTOP_APPS for `platform`, in order, duplicates dropped. An entry that
+ *  does not parse throws `desktop-app-list-invalid` and the whole list is refused.
+ *  Unset or empty gives `[]`, which refuses every session (G1). */
+export function desktopAppsFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+): DesktopIdentity[] {
+  const out: DesktopIdentity[] = [];
+  for (const part of (env[APPS_ENV] ?? "").split(",")) {
+    if (part.trim() === "") continue;
+    const id = parseIdentity(platform, part);
+    if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
+}
+
+/** Whether `id` is on the list. */
+export function onDesktopList(apps: readonly DesktopIdentity[], id: DesktopIdentity): boolean {
+  return apps.some((entry) => sameIdentity(entry, id));
+}
+
+/** The refusal for an empty list. */
+export function notAllowlistedError(platform: DesktopPlatform): DesktopError {
+  return new DesktopError(
+    DESKTOP_CODES.notAllowlisted,
+    `${APPS_ENV} is unset or empty, so no desktop session may open. The operator lists the ` +
+      `apps a desktop session may reach there, exactly, in the ${platform} form, and restarts ` +
+      "the server.",
+  );
+}
+
+/**
+ * The app a session opens on: BROWX_DESKTOP_APP when it is on the list, else the
+ * only entry when the list has one. Several entries and no BROWX_DESKTOP_APP is
+ * refused: the engine never picks an app because it happens to be first.
+ */
+export function desktopTargetFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  apps: readonly DesktopIdentity[],
+): DesktopIdentity {
+  if (apps.length === 0) throw notAllowlistedError(platform);
+  const raw = env[APP_ENV]?.trim();
+  if (raw) {
+    const wanted = parseIdentity(platform, raw);
+    if (onDesktopList(apps, wanted)) return wanted;
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.defaultNotListed,
+      `${APP_ENV} names "${raw}", which is not on ${APPS_ENV}. The default target must be one ` +
+        "of the listed apps.",
+    );
+  }
+  if (apps.length === 1) return apps[0]!;
+  throw new DesktopError(
+    DESKTOP_EXTRA_CODES.noTarget,
+    `${APPS_ENV} lists ${apps.length} apps and ${APP_ENV} is unset, so there is no app to open ` +
+      `the session on. The operator sets ${APP_ENV} to one of them.`,
+  );
+}
+
+/** BROWX_DESKTOP_QUIT_ON_CLOSE: `1` is on, unset, empty or `0` is off, anything
+ *  else refuses the session. */
+export function quitOnCloseFrom(env: NodeJS.ProcessEnv): boolean {
+  const raw = env[QUIT_ON_CLOSE_ENV]?.trim() ?? "";
+  if (raw === "1") return true;
+  if (raw === "" || raw === "0") return false;
+  throw new DesktopError(
+    DESKTOP_EXTRA_CODES.settingInvalid,
+    `${QUIT_ON_CLOSE_ENV} is "${raw}". It takes 1 or 0.`,
+  );
+}
+
+/** A whole number of zero or more from `name`, or `fallback` when unset. */
+export function wholeNumberFrom(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.settingInvalid,
+      `${name} is "${raw}". It takes a whole number of zero or more (default ${fallback}).`,
+    );
+  }
+  return Number(raw);
+}
+
+/** BROWX_DESKTOP_HUMAN_IDLE_MS. The operator may lower it to 0, which turns the
+ *  pause off, or raise it. A tool call cannot change it. */
+export function humanIdleMsFrom(env: NodeJS.ProcessEnv): number {
+  return wholeNumberFrom(env, HUMAN_IDLE_ENV, DEFAULT_HUMAN_IDLE_MS);
+}

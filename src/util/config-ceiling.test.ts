@@ -160,3 +160,20 @@ describe("policyWidening", () => {
     ).toEqual({});
   });
 });
+
+describe("native_desktop_app ceiling", () => {
+  it("a saved layer may remove it and never add it past the env", () => {
+    const without = ceil({ BROWX_CONFIRM_REQUIRED: "byob_action" });
+    expect(
+      clampPolicy(cfg({ confirmRequired: ["byob_action", "native_desktop_app"] }), without)
+        .confirmRequired,
+    ).toEqual(["byob_action"]);
+    expect(
+      policyWidening({ confirmRequired: ["byob_action", "native_desktop_app"] }, without),
+    ).toEqual({ confirmRequired: ["native_desktop_app"] });
+    const withHook = ceil({});
+    expect(
+      policyWidening({ confirmRequired: ["navigate_off_allowlist", "byob_action"] }, withHook),
+    ).toEqual({});
+  });
+});

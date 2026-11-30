@@ -17,6 +17,7 @@
 import { describe, it, expect } from "vitest";
 import { capabilitiesFor, ENGINE_KINDS } from "../../src/engine/index.js";
 import type {
+  DesktopSessionHandle,
   EngineCapabilities,
   EngineKind,
   NativeSessionHandle,
@@ -32,6 +33,7 @@ import { finalizeAttachedSession } from "../../src/session/byob-attach.js";
 import { buildSafariSession } from "../../src/session/safari-session.js";
 import { buildIosSession } from "../../src/session/ios-session.js";
 import { buildNativeSession } from "../../src/session/native-session.js";
+import { buildDesktopSession } from "../../src/session/desktop-session.js";
 import type { AcquiredTarget } from "../../src/session/attach-pool.js";
 
 /** The handles a session finalizer needs, none of which this test drives. The
@@ -76,7 +78,16 @@ const SESSION_BUILDERS: Record<EngineKind, () => Promise<BrowserSession>> = {
     Promise.resolve(
       finalizeAttachedSession("electron", "S1", stubTarget(), {} as CDPSession, async () => {}),
     ),
+  // The three desktop-app engines (RFC 0016) share one session constructor. It
+  // carries `desktop()` and omits `page()`, `cdp()` and `native()`.
+  "macos-app": () => Promise.resolve(desktopSession("macos-app")),
+  "windows-app": () => Promise.resolve(desktopSession("windows-app")),
+  "linux-app": () => Promise.resolve(desktopSession("linux-app")),
 };
+
+function desktopSession(engine: DesktopSessionHandle["engine"]): BrowserSession {
+  return buildDesktopSession({ engine } as DesktopSessionHandle);
+}
 
 /** Engines that back no Playwright `Page`. It was the literal `engine !== "safari"`
  *  until a second one registered — a hardcoded single name is a ground truth that
@@ -85,6 +96,9 @@ const NO_PLAYWRIGHT_PAGE: ReadonlySet<EngineKind> = new Set<EngineKind>([
   "safari",
   "ios-app",
   "android-app",
+  "macos-app",
+  "windows-app",
+  "linux-app",
 ]);
 
 describe("L5 — every adapter honors its declared port contract", () => {

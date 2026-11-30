@@ -1,0 +1,28 @@
+// The one registration all three desktop-app engines share (RFC 0016 section
+// 1.1). Each kind's own `<kind>.engine.ts` module calls this once, so a kind is
+// still one adapter module plus one barrel line, and the three stay identical
+// where RFC 0016 says they are.
+
+import type { DesktopEngineKind } from "../../desktop-types.js";
+import { registerEngine } from "../../registry.js";
+import { capabilitiesFor } from "../../capabilities.js";
+import { buildDesktopSession } from "../../../session/desktop-session.js";
+import { desktopSubstrateBundle } from "../../../page/substrate-bundle-desktop.js";
+import { launchDesktopSession } from "./desktop-launch.js";
+
+export function registerDesktopEngine(kind: DesktopEngineKind): void {
+  registerEngine({
+    kind,
+    capabilities: capabilitiesFor(kind)!,
+    // Off by default and loud-warned (RFC 0016 section 8.1). Checked by the
+    // session factory before `makeAdapter` runs, so nothing reaches the
+    // allowlist, the OS or a helper without it. `native-device` is not reused:
+    // an operator who allows a simulator has not allowed their desktop.
+    requiresCapability: "native-desktop",
+    makeAdapter: async (opts) => buildDesktopSession(await launchDesktopSession(kind, opts)),
+    makeSubstrates: () => desktopSubstrateBundle(kind),
+    // Nothing to wire: every Playwright post-creation step needs a `Page` or a
+    // `BrowserContext`, and a desktop session has neither.
+    postWire: () => {},
+  });
+}
