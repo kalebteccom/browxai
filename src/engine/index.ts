@@ -44,6 +44,7 @@ export type {
   DesktopLimitKind,
   DesktopMatch,
   DesktopNode,
+  DesktopPermissions,
   DesktopPlatform,
   DesktopPointerEvent,
   DesktopQuery,
@@ -180,7 +181,30 @@ export {
 export { formatIdentity as formatDesktopIdentity } from "./adapters/desktop/desktop-identity.js";
 export { highReachCategory } from "./adapters/desktop/desktop-high-reach.js";
 export { desktopLimitsFrom } from "./adapters/desktop/desktop-limits.js";
-export { treeCeilingFrom } from "./adapters/desktop/desktop-budget.js";
+export {
+  treeCeilingFrom,
+  effectiveTreeBudget,
+  DEFAULT_TREE_BUDGET,
+  type TreeRequest,
+} from "./adapters/desktop/desktop-budget.js";
+export {
+  DesktopError,
+  DESKTOP_CODES,
+  DESKTOP_EXTRA_CODES,
+} from "./adapters/desktop/desktop-errors.js";
+export { DesktopHelperClient } from "./adapters/desktop/desktop-client.js";
+export {
+  connectDesktopSocket,
+  checkPosixSocketSafety,
+  type ConnectSocketOptions,
+} from "./adapters/desktop/desktop-socket-transport.js";
+export {
+  connectMacosHelper,
+  defaultMacosHelperSocketPath,
+  macosHelperSocketPath,
+  MACOS_HELPER_SOCKET_ENV,
+  type ConnectMacosOptions,
+} from "./adapters/desktop/connect-macos.js";
 export {
   HELPER_PINS,
   HELPER_PATH_ENV,
@@ -213,3 +237,4 @@ export {
   LINUX_HELPER_ALLOWED_ENV,
   type ConnectLinuxDeps,
 } from "./adapters/desktop/connect-linux.js";
+export { connectorFor } from "./adapters/desktop/desktop-connect.js";

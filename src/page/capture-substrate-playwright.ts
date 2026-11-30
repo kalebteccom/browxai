@@ -89,12 +89,18 @@ export class PlaywrightCaptureSubstrate implements CaptureSubstrate {
         : "";
       return { buf, caption };
     }
-    const opts: { type: "png" | "jpeg"; quality?: number; scale?: "css" | "device" } = {
+    const opts: {
+      type: "png" | "jpeg";
+      quality?: number;
+      scale?: "css" | "device";
+      clip?: { x: number; y: number; width: number; height: number };
+    } = {
       type: fmt,
     };
     if (fmt === "jpeg") opts.quality = req.quality ?? 80;
     if (req.scale) opts.scale = req.scale;
-    const buf = await page.screenshot({ fullPage: req.fullPage, ...opts });
+    if (req.clip) opts.clip = req.clip;
+    const buf = await page.screenshot({ fullPage: req.clip ? false : req.fullPage, ...opts });
     const caption = req.describe ? `${req.fullPage ? "fullPage" : "viewport"} (${page.url()})` : "";
     return { buf, caption };
   }

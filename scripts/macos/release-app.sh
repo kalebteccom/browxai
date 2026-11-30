@@ -68,6 +68,11 @@ NODE_REL="Contents/Resources/node/bin/node"
 # not derived from the bundle id. Override only to match a different helper release.
 HELPER_ID="${BROWXAI_CLOUD_HELPER_IDENTIFIER:-com.kalebtec.browxai-cloud}"
 
+# The macOS desktop helper (RFC 0016): nested app under Contents/Library/LoginItems.
+DESKTOP_HELPER_ID="com.kalebtec.browxai.desktop-helper"
+DESKTOP_HELPER_APP_REL="Contents/Library/LoginItems/Browxai Desktop Helper.app"
+DESKTOP_HELPER_BIN_REL="$DESKTOP_HELPER_APP_REL/Contents/MacOS/browxai-desktop-helper"
+
 die() {
   printf 'release-app: %s\n' "$1" >&2
   exit 1
@@ -311,6 +316,7 @@ ditto "$APP_IN" "$APP"
 rm -rf "${APP:?}/Contents/_CodeSignature"
 main_exec="$APP/Contents/MacOS/$EXEC_NAME"
 NODE_BIN="$APP/$NODE_REL"
+DESKTOP_HELPER_BIN="$APP/$DESKTOP_HELPER_BIN_REL"
 
 # --- architectures -----------------------------------------------------------
 
@@ -319,6 +325,10 @@ APP_ARCHS="$main_archs"
 if [ -f "$NODE_BIN" ]; then
   node_archs="$(archs_of "$NODE_BIN")" || die "lipo cannot read the bundled node binary's architectures"
   [ "$node_archs" = "$main_archs" ] || die "the launcher has '$main_archs' and the node binary has '$node_archs'. They must match."
+fi
+if [ -f "$DESKTOP_HELPER_BIN" ]; then
+  dh_archs="$(archs_of "$DESKTOP_HELPER_BIN")" || die "lipo cannot read the desktop helper's architectures"
+  [ "$dh_archs" = "$main_archs" ] || die "the launcher has '$main_archs' and the desktop helper has '$dh_archs'. They must match."
 fi
 if [ -n "$helper_archs" ]; then
   for a in $APP_ARCHS; do
@@ -366,6 +376,13 @@ sign_file() {
   fi
 }
 
+if [ -f "$DESKTOP_HELPER_BIN" ]; then
+  step "Signing the desktop helper binary first, with a fixed identifier and no entitlements"
+  codesign --force --sign "$IDENTITY" --options runtime --timestamp \
+    --identifier "$DESKTOP_HELPER_ID" "$DESKTOP_HELPER_BIN"
+  codesign --verify --strict --verbose=2 "$DESKTOP_HELPER_BIN"
+fi
+
 if [ -n "$HELPER" ]; then
   step "Signing the helper first, with a fixed identifier and no entitlements"
   codesign --force --sign "$IDENTITY" --options runtime --timestamp \
@@ -377,6 +394,7 @@ step "Signing nested Mach-O files, deepest first"
 signed=0
 while IFS= read -r f; do
   [ "$f" = "$main_exec" ] && continue
+  [ "$f" = "$DESKTOP_HELPER_BIN" ] && continue
   [ -n "$HELPER" ] && [ "$f" = "$HELPER" ] && continue
   if file -b "$f" | grep -q 'Mach-O'; then
     sign_file "$f"

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for the desktop helper SMAppService agent plist (RFC 0016).
+  scripts/macos/build-app.sh fills the placeholders and writes it to:
+    Contents/Library/LaunchAgents/@HELPER_BUNDLE_ID@.plist
+
+    @BUNDLE_ID@          com.kalebtec.browxai
+    @HELPER_BUNDLE_ID@   com.kalebtec.browxai.desktop-helper
+    @HELPER_APP_NAME@    Browxai Desktop Helper
+    @HELPER_EXECUTABLE@  browxai-desktop-helper
+
+  Socket path rendering choice (unverified on a signed Mac build):
+  A bundled launchd plist cannot expand ~ in Sockets/SockPathName, and
+  SMAppService reads the bundled plist verbatim without per-user templating.
+  Instead of putting a non-portable SockPathName here, this plist declares a
+  MachServices entry for launchd registration and passes `serve` to the helper.
+  When started (by launchd or by the daemon launching the signed helper app),
+  the helper creates ~/Library/Application Support/Browxai/run (mode 0700) and
+  binds desktop-helper.sock (mode 0600) itself, then exits cleanly after 5
+  minutes of idle time.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@HELPER_BUNDLE_ID@</string>
+  <key>BundleProgram</key>
+  <string>Contents/Library/LoginItems/@HELPER_APP_NAME@.app/Contents/MacOS/@HELPER_EXECUTABLE@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@HELPER_EXECUTABLE@</string>
+    <string>serve</string>
+  </array>
+  <key>AssociatedBundleIdentifiers</key>
+  <array>
+    <string>@BUNDLE_ID@</string>
+    <string>@HELPER_BUNDLE_ID@</string>
+  </array>
+  <key>MachServices</key>
+  <dict>
+    <key>@HELPER_BUNDLE_ID@</key>
+    <true/>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+</dict>
+</plist>

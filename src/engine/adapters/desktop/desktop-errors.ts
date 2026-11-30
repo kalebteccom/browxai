@@ -61,6 +61,10 @@ export const DESKTOP_EXTRA_CODES = {
   idInvalid: "desktop-app-id-invalid",
   /** No window of the target app matches the selector. */
   windowNotFound: "desktop-window-not-found",
+  /** An input or lifecycle method was called on a read-only desktop build. */
+  inputNotBuilt: "desktop-input-not-built",
+  /** The helper socket path failed POSIX owner/mode/symlink safety checks. */
+  socketUnsafe: "desktop-helper-socket-unsafe",
   /** No signed release artifact is pinned for this OS and architecture yet. */
   helperNotPublished: "desktop-helper-not-published",
   /** Installed or downloaded helper SHA-256 or byte length disagrees with its pin. */

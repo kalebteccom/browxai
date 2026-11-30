@@ -9,13 +9,13 @@
 
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopDriver } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import type { DesktopTransport } from "./desktop-protocol.js";
+import { connectDesktopSocket } from "./desktop-socket-transport.js";
 import {
   helperPaths,
   inspectHelperDir,
@@ -122,50 +122,6 @@ function defaultSpawn(
   });
 }
 
-function connectUnixSocket(socketPath: string): Promise<DesktopTransport> {
-  return new Promise((resolve, reject) => {
-    const sock: Socket = createConnection(socketPath);
-    let settled = false;
-    const onErr = (err: Error): void => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    };
-    sock.once("error", onErr);
-    sock.once("connect", () => {
-      settled = true;
-      sock.removeListener("error", onErr);
-      sock.setEncoding("utf8");
-      const transport: DesktopTransport = {
-        send(line: string): void {
-          sock.write(line);
-        },
-        onData(listener: (chunk: string) => void): void {
-          sock.on("data", (chunk: string | Buffer) =>
-            listener(typeof chunk === "string" ? chunk : chunk.toString("utf8")),
-          );
-        },
-        onClose(listener: (reason?: Error) => void): void {
-          let closed = false;
-          const finish = (err?: Error): void => {
-            if (closed) return;
-            closed = true;
-            listener(err);
-          };
-          sock.once("error", (err) => finish(err));
-          sock.once("close", () => finish());
-        },
-        close(): void {
-          sock.end();
-          sock.destroy();
-        },
-      };
-      resolve(transport);
-    });
-  });
-}
-
 async function waitForSocketReady(
   child: ChildProcess,
   socketPath: string,
@@ -256,7 +212,10 @@ export async function connectLinuxHelper(deps: ConnectLinuxDeps = {}): Promise<D
     if (!deps.connectSocket) {
       await waitForSocketReady(child, socketPath, deps.readyTimeoutMs ?? READY_TIMEOUT_MS);
     }
-    const rawTransport = await (deps.connectSocket ?? connectUnixSocket)(socketPath);
+    const rawTransport = await (
+      deps.connectSocket ??
+      ((path: string) => connectDesktopSocket(path, { platform: ctx.platform, uid: ctx.uid }))
+    )(socketPath);
     const wrappedTransport: DesktopTransport = {
       send: (line) => rawTransport.send(line),
       onData: (listener) => rawTransport.onData(listener),

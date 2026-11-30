@@ -5,10 +5,6 @@
 // desktop kind. Every row is informational, passing or a warning; none fails
 // doctor. The rows print app identities from the operator's own settings and
 // never a window title or app content.
-//
-// This build ships no helper, so the helper row says so on every OS. The
-// signature, permission and session-type rows of section 11 arrive with the
-// helper they describe.
 
 import type { Check } from "./doctor.js";
 import {
@@ -27,6 +23,9 @@ import {
   type DesktopPlatform,
   type EngineKind,
 } from "../engine/index.js";
+import { linuxDesktopHelperRows, type LinuxDoctorDeps } from "./doctor-desktop-linux.js";
+import { macosDesktopHelperRows, type MacosDesktopDoctorDeps } from "./doctor-desktop-macos.js";
+import { windowsDesktopHelperRows } from "./doctor-desktop-windows.js";
 
 const NAME = "desktop";
 
@@ -36,6 +35,8 @@ export interface DesktopDoctorDeps {
   /** Whether `native-desktop` is in the active capability set. */
   capabilityOn: boolean;
   selectedEngine?: EngineKind;
+  macos?: MacosDesktopDoctorDeps;
+  linux?: LinuxDoctorDeps;
 }
 
 const DESKTOP_KINDS: ReadonlySet<string> = new Set(Object.values(DESKTOP_ENGINE_FOR));
@@ -54,8 +55,22 @@ function message(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").slice(0, 200);
 }
 
+async function helperRowsFor(
+  platform: DesktopPlatform,
+  deps: DesktopDoctorDeps,
+  env: NodeJS.ProcessEnv,
+): Promise<Check[]> {
+  if (platform === "macos") {
+    return macosDesktopHelperRows({ env, ...deps.macos });
+  }
+  if (platform === "linux") {
+    return linuxDesktopHelperRows({ env, ...deps.linux });
+  }
+  return windowsDesktopHelperRows();
+}
+
 /** The desktop rows, or none when nothing asks for them. */
-export function desktopChecks(deps: DesktopDoctorDeps): Check[] {
+export async function desktopChecks(deps: DesktopDoctorDeps): Promise<Check[]> {
   const selected = deps.selectedEngine !== undefined && DESKTOP_KINDS.has(deps.selectedEngine);
   if (!deps.capabilityOn && !selected) return [];
   const env = deps.env ?? process.env;
@@ -75,12 +90,7 @@ export function desktopChecks(deps: DesktopDoctorDeps): Check[] {
   rows.push(info(`${kind} serves this OS; the other two desktop kinds refuse here`));
   rows.push(...allowlistRows(env, platform));
   rows.push(settingsRow(env));
-  rows.push(
-    info(
-      `no desktop helper ships in this build, so ${kind} sessions refuse with ` +
-        `${kind}-helper-missing`,
-    ),
-  );
+  rows.push(...(await helperRowsFor(platform, deps, env)));
   return rows;
 }
 

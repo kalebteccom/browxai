@@ -108,6 +108,25 @@ describe("D20 helper pins and installer", () => {
     expect(existsSync(join(home, ".browxai-helpers", "bin"))).toBe(false);
   });
 
+  it("refuses a download response redirected to a non-HTTPS URL before writing anything", async () => {
+    const home = makeTempDir();
+    const payload = Buffer.from("binary-bytes");
+    const pin = makePin(payload);
+    await expect(
+      installDesktopHelper({
+        ctx: makeCtx(home),
+        arch: "x64",
+        pins: pinTable(pin),
+        fetcher: () => {
+          const res = responseOf([payload]);
+          Object.defineProperty(res, "url", { value: "http://example.invalid/downgraded" });
+          return Promise.resolve(res);
+        },
+      }),
+    ).rejects.toThrow(/^desktop-helper-invalid-pin: .*non-HTTPS/);
+    expect(existsSync(join(home, ".browxai-helpers", "bin", "browxai-desktop-helper"))).toBe(false);
+  });
+
   it("downloads, verifies digest while streaming, installs mode 0755, and passes verifyHelperDigest", async () => {
     const home = makeTempDir();
     const payload = Buffer.from("#!/bin/sh\necho never-executed\n");

@@ -622,12 +622,37 @@ describe("coordinate gesture tools", () => {
 });
 
 describe("marked screenshot tools", () => {
-  it.each([
-    ["screenshot_region", { x: 0, y: 0, width: 10, height: 10 }],
-    ["screenshot_marks", {}],
-  ] as Array<[string, Body]>)("%s renders a thrown error bare", async (tool, args) => {
+  it("screenshot_region renders a thrown error bare", async () => {
+    const h = handlersOf(registerCaptureReportMarksTools, noBrowser, {
+      subInterfaceGate: () => null,
+      captureFor: () => ({
+        screenshot: async () => {
+          throw new Error(NO_PAGE);
+        },
+      }),
+    });
+    bareError(await h.screenshot_region!({ box: { x: 0, y: 0, width: 10, height: 10 } }), NO_PAGE);
+  });
+
+  it("screenshot_region renders a capture refusal bare", async () => {
+    const h = handlersOf(registerCaptureReportMarksTools, noBrowser, {
+      subInterfaceGate: () => null,
+      captureFor: () => ({
+        screenshot: async () => ({
+          kind: "refusal",
+          error: "region out of bounds",
+          hint: "crop within window",
+        }),
+      }),
+    });
+    expect(textOf(await h.screenshot_region!({ box: { x: 0, y: 0, width: 10, height: 10 } }))).toBe(
+      bareText({ ok: false, error: "region out of bounds", hint: "crop within window" }),
+    );
+  });
+
+  it("screenshot_marks renders a thrown error bare", async () => {
     const h = handlersOf(registerCaptureReportMarksTools, noBrowser);
-    bareError(await h[tool]!(args), NO_PAGE);
+    bareError(await h.screenshot_marks!({}), NO_PAGE);
   });
 });
 
