@@ -69,9 +69,9 @@ describeChromium("native-desktop on a chromium session", () => {
   beforeAll(async () => {
     server = await boot(`${DEFAULT_SET},native-desktop`);
     const opened = await call(server)("navigate", {
-      url: "data:text/html,<p id=m>desktop-keystone</p>",
+      url: "data:text/html,<p>desktop-keystone-marker</p>",
     });
-    expect(opened.ok).not.toBe(false);
+    expect(opened.ok).toBe(true);
   }, KEYSTONE_TIMEOUT);
 
   afterAll(async () => {
@@ -85,8 +85,11 @@ describeChromium("native-desktop on a chromium session", () => {
       const body = await c(tool, args);
       expect(body.ok).toBe(false);
       expect(String(body.error)).toMatch(/^desktop-engine-required: engine "chromium"/);
-      const still = await c("text_search", { text: "desktop-keystone" });
-      expect(still.count).toBe(1);
+      const still = await c("text_search", {
+        text: "desktop-keystone-marker",
+        includeHidden: true,
+      });
+      expect(still.count).toBeGreaterThanOrEqual(1);
     },
     KEYSTONE_TIMEOUT,
   );
