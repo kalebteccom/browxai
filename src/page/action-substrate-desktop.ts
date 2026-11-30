@@ -273,6 +273,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
           if (isDesktopElementRefusal(found)) {
             return desktopResult(action, false, { error: `${found.error}. ${found.hint}` });
           }
+          assertNotSecureField(found.raw);
           resolved = found;
           window = found.window;
         } else {

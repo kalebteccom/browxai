@@ -206,6 +206,18 @@ describe("DesktopActionSubstrate: click, fill, press", () => {
     expect(helper.calls.some((c) => c.method === "text")).toBe(false);
   });
 
+  it("refuses press targeting a secure password field before focus or keys", async () => {
+    const { actions, helper } = makeHarness();
+    const res = await actions.press({
+      target: { selector: '[identifier="input-password"]' },
+      key: "Enter",
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^desktop-secure-field: /);
+    expect(helper.calls.some((c) => c.method === "act")).toBe(false);
+    expect(helper.calls.some((c) => c.method === "keys")).toBe(false);
+  });
+
   it("refuses <SECRET> aliases in fill and press BEFORE any tree read or helper call", async () => {
     const { actions, helper } = makeHarness({ secrets: ["API_TOKEN"] });
 

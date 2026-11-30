@@ -75,6 +75,15 @@ private func requireHumanIdle() throws {
     }
 }
 
+private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) throws {
+    if deniedSystemBundleIds.contains(bundleId.lowercased()) {
+        throw HelperError(
+            code: "desktop-app-high-reach",
+            message: "refusing to \(verb) protected system surface '\(bundleId)'."
+        )
+    }
+}
+
 private func requireForeground(target: WireInputTarget) throws {
     guard let front = NSWorkspace.shared.frontmostApplication else {
         throw HelperError(
@@ -95,6 +104,12 @@ private func requireForeground(target: WireInputTarget) throws {
         )
     }
     let wins = axWindowsFor(pid: target.pid)
+    guard wins.contains(where: { $0.window.windowId == target.windowId }) else {
+        throw HelperError(
+            code: "desktop-window-not-found",
+            message: "window '\(target.windowId)' was not found for pid \(target.pid)"
+        )
+    }
     if let focused = wins.first(where: { $0.window.focused })?.window.windowId,
         focused != target.windowId
     {
@@ -502,7 +517,11 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
                 sent: sent
             )
         }
-        let end = min(offset + maxTextChunkUtf16, units.count)
+        var end = min(offset + maxTextChunkUtf16, units.count)
+        // Avoid splitting a UTF-16 surrogate pair across the chunk boundary.
+        if end < units.count && end - offset > 1 && (0xD800...0xDBFF).contains(units[end - 1]) {
+            end -= 1
+        }
         let chunk = Array(units[offset..<end])
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
             let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
@@ -521,6 +540,7 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
 
 func performLaunch(identity: String) throws -> WireApp {
     try requireNotStopped()
+    try requireNotDeniedSystemBundle(identity, verb: "launch")
     guard let appUrl = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identity) else {
         throw HelperError(
             code: "desktop-app-not-running",
@@ -567,6 +587,7 @@ func performLaunch(identity: String) throws -> WireApp {
 
 func performQuit(identity: String) throws {
     try requireNotStopped()
+    try requireNotDeniedSystemBundle(identity, verb: "quit")
     let instances = NSRunningApplication.runningApplications(withBundleIdentifier: identity)
     // Polite quit only (RFC 0016 D27): never call forceTerminate().
     for app in instances {
@@ -579,6 +600,11 @@ func performFocusWindow(windowId: String) throws {
     try requireTrusted()
     for app in NSWorkspace.shared.runningApplications {
         guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { continue }
+        if let bundleId = app.bundleIdentifier?.lowercased(),
+            deniedSystemBundleIds.contains(bundleId)
+        {
+            continue
+        }
         let wins = axWindowsFor(pid: app.processIdentifier)
         if let matched = wins.first(where: { $0.window.windowId == windowId }) {
             _ = app.activate(options: [])
