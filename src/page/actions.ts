@@ -20,7 +20,7 @@ import {
   pressChecked,
 } from "./actions-secrets.js";
 import { directClick } from "./actions-direct-dispatch.js";
-import { gotoWithCommitResend, resentWarning } from "./navigate-commit.js";
+import { gotoWithinDeadline, navigateWarnings } from "./navigate-commit.js";
 import { invariant } from "../util/invariant.js";
 import { textCutFor } from "../util/frame-cap.js";
 // The eleven verb argument shapes live on the vendor-free leaf
@@ -196,13 +196,14 @@ export async function fill(ctx: ActionContext, args: FillArgs): Promise<ActionRe
 export async function navigate(ctx: ActionContext, args: NavigateArgs): Promise<ActionResult> {
   const descriptor: DispatchedAction = { type: "navigate", url: args.url };
   return runInActionWindow(ctx, descriptor, args, async () => {
-    const { resent } = await gotoWithCommitResend(
+    const outcome = await gotoWithinDeadline(
       ctx.page,
       args.url,
       args.deadlineMs ?? DEFAULT_TIMEOUT_MS,
     );
-    // The probe carries the warning only; navigate has no element of its own.
-    return resent ? { stillAttached: true, warnings: [resentWarning()] } : undefined;
+    // The probe carries the warnings only; navigate has no element of its own.
+    const warnings = navigateWarnings(outcome);
+    return warnings.length > 0 ? { stillAttached: true, warnings } : undefined;
   });
 }
 

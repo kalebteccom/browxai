@@ -29,7 +29,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_CLI = join(ROOT, "dist", "cli.js");
-const PROBE_TIMEOUT_MS = 8000;
+// Generous per-probe bound: runProbes launches every CLI probe concurrently, so
+// on a loaded CI runner cold Node startups can exceed an 8 s cap even when
+// dist/cli.js is healthy.
+const PROBE_TIMEOUT_MS = 45_000;
 
 // The files checked first. The first two must each hold an MCP config block.
 const SPEC_FILES = [
