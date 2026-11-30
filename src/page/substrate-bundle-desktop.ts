@@ -55,19 +55,23 @@ const DEFAULT_SAVE: SubstrateDeps["save"] = () => {
   throw new Error("screenshot save sink is not wired on this substrate bundle");
 };
 
+// `host-build.ts` invokes `makeSubstrates` per tool call; keying `DesktopScreen`
+// on the session's `DesktopSessionHandle` lets its short read cache and
+// in-flight deduplication span calls within one session and drop when it closes.
+const screensByHandle = new WeakMap<DesktopSessionHandle, DesktopScreen>();
+
 /** The desktop bundle for one engine kind. */
 export function desktopSubstrateBundle(
   engine: string,
   deps?: Pick<SubstrateDeps, "save" | "secretsFor">,
 ): SubstrateBundle {
-  const screens = new WeakMap<DesktopSessionHandle, DesktopScreen>();
   const handleOf = (e: SessionEntry): DesktopSessionHandle => e.session.desktop!();
   const screenOf = (e: SessionEntry): DesktopScreen => {
     const handle = handleOf(e);
-    let screen = screens.get(handle);
+    let screen = screensByHandle.get(handle);
     if (!screen) {
       screen = new DesktopScreen(handle);
-      screens.set(handle, screen);
+      screensByHandle.set(handle, screen);
     }
     return screen;
   };

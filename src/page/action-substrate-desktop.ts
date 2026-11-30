@@ -65,9 +65,16 @@ export const DESKTOP_INPUT_NOT_BUILT = DESKTOP_EXTRA_CODES.inputNotBuilt;
 
 const DESKTOP_SECRET_WHY = "the desktop helper has no scoped secret materialisation path yet";
 
+// `host-build.ts` builds a fresh `DesktopActionSubstrate` per tool call via
+// `makeSubstrates`, so keeping `lastPointer` on the instance loses it between
+// `mouse_move` and a follow-up no-coords `mouse_down` / `mouse_up`. Keying on
+// `DesktopSessionHandle` preserves per-session pointer position across tool
+// calls (matching Playwright's `page.mouse`) and drops automatically when the
+// session closes.
+const lastPointerByHandle = new WeakMap<DesktopSessionHandle, NativePoint>();
+
 export class DesktopActionSubstrate implements ActionSubstrate {
   readonly engine: string;
-  private lastPointer: NativePoint | undefined;
   private readonly deps: DesktopActionDeps;
 
   constructor(
@@ -79,6 +86,10 @@ export class DesktopActionSubstrate implements ActionSubstrate {
   ) {
     this.engine = handle.engine;
     this.deps = { handle, screen, refs, env };
+  }
+
+  private rememberPointer(pt: NativePoint): void {
+    lastPointerByHandle.set(this.handle, pt);
   }
 
   private readUnprunedTree = async (): Promise<A11yNode | null> => {
@@ -160,7 +171,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const point = windowCoordsToScreen(coords, window);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button });
-    this.lastPointer = point;
+    this.rememberPointer(point);
     return desktopResult(action, true);
   }
 
@@ -181,7 +192,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       const center = rectCenter(resolved.raw);
       const inputTarget = await verifyPointerPoint(this.handle, resolved.window, center);
       await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button });
-      this.lastPointer = center;
+      this.rememberPointer(center);
       return desktopResult(action, true, { element: el });
     }
     const center = rectCenter(resolved.raw);
@@ -189,7 +200,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       point: center,
     });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button });
-    this.lastPointer = center;
+    this.rememberPointer(center);
     return desktopResult(action, true, { element: el });
   }
 
@@ -224,7 +235,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const point = windowCoordsToScreen(coords, window);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button: "left" });
-    this.lastPointer = point;
+    this.rememberPointer(point);
     await this.handle.driver.text(inputTarget, value);
     return desktopResult(action, true);
   }
@@ -246,7 +257,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const center = rectCenter(resolved.raw);
     await verifyPointerPoint(this.handle, resolved.window, center);
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button: "left" });
-    this.lastPointer = center;
+    this.rememberPointer(center);
     await this.handle.driver.text(inputTarget, value);
     return desktopResult(action, true, { element: el });
   }
@@ -300,7 +311,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
         const { point, window, resolved } = await resolvePointTarget(this.deps, args.target);
         const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
         await this.handle.driver.pointer(inputTarget, { kind: "move", at: point, button: "left" });
-        this.lastPointer = point;
+        this.rememberPointer(point);
         return desktopResult(
           action,
           true,
@@ -332,7 +343,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
           point: loc.point,
         });
         await this.handle.driver.scroll(inputTarget, loc.point, dx, dy);
-        this.lastPointer = loc.point;
+        this.rememberPointer(loc.point);
         return desktopResult(action, true);
       } catch (err) {
         return desktopResult(action, false, { error: messageOf(err) });
@@ -401,19 +412,19 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       at: point,
       button: "left",
     });
-    this.lastPointer = point;
+    this.rememberPointer(point);
     return { ok: true, point };
   }
 
   drag(args: SubstrateDragArgs): Promise<SubstrateDragResult> {
     return runDesktopDrag(this.deps, args, (pt) => {
-      this.lastPointer = pt;
+      this.rememberPointer(pt);
     });
   }
 
   mouse(phase: "down" | "move" | "up", coords?: Point): Promise<SubstrateMouseResult> {
-    return runDesktopMouse(this.deps, phase, coords, this.lastPointer, (pt) => {
-      this.lastPointer = pt;
+    return runDesktopMouse(this.deps, phase, coords, lastPointerByHandle.get(this.handle), (pt) => {
+      this.rememberPointer(pt);
     });
   }
 
