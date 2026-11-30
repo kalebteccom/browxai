@@ -18,6 +18,7 @@
 // on, the automation server: `uiautomator dump` answering with a hierarchy.
 
 import { execFileSync } from "node:child_process";
+import { deviceClassOf } from "../../src/engine/adapters/android-app/device-config.js";
 
 export type DeviceGate =
   { kind: "absent" } | { kind: "ready"; serial: string } | { kind: "unusable"; reason: string };
@@ -86,7 +87,9 @@ function probeFailure(run: AdbRun, serial: string): string | undefined {
 }
 
 /** Decide whether the live android-app lane skips, runs, or must fail.
- *  `serial` narrows the check to one device, matching BROWX_ANDROID_APP_SERIAL. */
+ *  `serial` narrows the check to one device, matching BROWX_ANDROID_APP_SERIAL.
+ *  When `serial` is unset, only `emulator-<digits>` rows are considered so a
+ *  plugged-in phone is never probed or targeted by the live lane. */
 export function androidAppDeviceGate(
   serial: string | undefined = process.env.BROWX_ANDROID_APP_SERIAL,
   run: AdbRun = defaultRun,
@@ -98,6 +101,7 @@ export function androidAppDeviceGate(
     return { kind: "absent" };
   }
   if (serial) rows = rows.filter((r) => r.serial === serial);
+  else rows = rows.filter((r) => deviceClassOf(r.serial) === "emulator");
   if (rows.length === 0) return { kind: "absent" };
 
   const listed = rows.filter((r) => r.state === "device");

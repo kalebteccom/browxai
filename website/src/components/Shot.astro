@@ -1,46 +1,79 @@
 ---
-// A product shot for the landing page. The raw captures were burned once per
-// theme (dark, light) and width (1280 wide, 390 narrow), so this renders one
-// <picture> per combination and lets CSS show the one that matches the site's
-// theme (`html[data-theme]`, set by Starlight before first paint) and the
-// viewport. Hidden pictures are `loading="lazy"`, so the browser never fetches
-// them. Each picture carries its own alt text because the narrow capture shows
-// different refs than the wide one.
-import shots from "./shots.json";
+// A product shot for the landing page. Source captures live under
+// src/assets/shots/ per theme (dark, light) and width (1280 wide, 390 narrow);
+// scripts/build-images.mjs emits the responsive AVIF, WebP and PNG ladder and
+// manifest.json into public/shots/. CSS reveals the one frame that matches the
+// site theme (`html[data-theme]`, set before first paint) and the viewport.
+// Hidden frames keep `loading="lazy"`, so the browser fetches only the visible
+// variant. Each variant carries its own alt text because the narrow capture
+// shows different refs than the wide one.
+import manifest from "../../public/shots/manifest.generated.json";
+import { blurrableImageModel, type SrcSetByFormat } from "./blurrable-image/markup";
+
+type ShotName = "snapshot" | "marks" | "act-diff";
+
+interface ManifestEntry {
+  readonly width: number;
+  readonly height: number;
+  readonly color: string;
+  readonly src: string;
+  readonly srcSet: SrcSetByFormat;
+}
 
 interface Props {
-  /** Key in shots.json: snapshot, marks or act-diff. */
-  name: keyof typeof shots;
+  /** Base capture name: snapshot, marks or act-diff. */
+  name: ShotName;
   alt: { wide: string; narrow: string };
   caption: { wide: string; narrow?: string };
 }
 
 const { name, alt, caption } = Astro.props;
 const widths = [
-  { key: "wide", px: "1280" },
-  { key: "narrow", px: "390" },
+  { key: "wide", px: "1280", sizes: "(min-width: 1140px) 1100px, calc(100vw - 2rem)" },
+  { key: "narrow", px: "390", sizes: "(max-width: 360px) 100vw, 344px" },
 ] as const;
 const themes = ["dark", "light"] as const;
-const files = shots[name] as Record<string, { stem: string; width: number; height: number }>;
+const entries = manifest.images as Record<string, ManifestEntry>;
 ---
 
 <figure class="browx-shot">
   {
     widths.map((w) =>
       themes.map((t) => {
-        const f = files[`${t}.${w.px}`];
+        const key = `${name}.${t}.${w.px}.png`;
+        const entry = entries[key];
+        if (!entry) throw new Error(`Shot: missing manifest entry for ${key}`);
+        const model = blurrableImageModel({
+          src: entry.src,
+          alt: alt[w.key],
+          width: entry.width,
+          height: entry.height,
+          color: entry.color,
+          srcSet: entry.srcSet,
+          sizes: w.sizes,
+          fade: false,
+          className: "bs",
+        });
         return (
-          <picture class="bs" data-t={t} data-w={w.key}>
-            <source type="image/webp" srcset={`/shots/${f.stem}.webp`} />
-            <img
-              src={`/shots/${f.stem}.png`}
-              width={f.width}
-              height={f.height}
-              alt={alt[w.key]}
-              loading="lazy"
-              decoding="async"
-            />
-          </picture>
+          <span class={model.className} style={model.style} data-t={t} data-w={w.key}>
+            <picture>
+              {model.sources.map((source) => (
+                <source type={source.type} srcset={source.srcSet} sizes={source.sizes} />
+              ))}
+              <img
+                class="blurrable-image__img"
+                src={model.img.src}
+                srcset={model.img.srcSet ?? undefined}
+                sizes={model.img.sizes ?? undefined}
+                alt={model.img.alt}
+                width={model.img.width}
+                height={model.img.height}
+                loading={model.img.loading}
+                decoding={model.img.decoding}
+                fetchpriority={model.img.fetchPriority ?? undefined}
+              />
+            </picture>
+          </span>
         );
       }),
     )

@@ -1,0 +1,21 @@
+/* Responsive image frame: reserves the intrinsic aspect-ratio box and paints
+   the build-time average colour until the image decodes. UI screenshots swap
+   hard with no blur, no fade and no transform, so the sharp image stays
+   visible when scripting is off or reduced motion is enabled. */
+
+.blurrable-image {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--blurrable-image-color, transparent);
+}
+
+.blurrable-image__img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: var(--blurrable-image-fit, cover);
+}
