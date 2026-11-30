@@ -8,6 +8,14 @@
 // response followed by no commit for `COMMIT_STALL_MS` is treated as stalled:
 // the navigation is sent again once, inside the same deadline. A slow server
 // is never resent, because the stall clock starts only once its response is in.
+//
+// Seen on Firefox and Chromium too: the page commits the requested URL and
+// parses it, yet `goto` never resolves and the action deadline expires. So
+// shortly before the deadline the page is checked once: when it is on the
+// requested URL and `document.readyState` is past `loading`, the navigation is
+// reported as done with a warning. Anything else waits out `goto` as before.
+
+/// <reference lib="dom" />
 
 import type { Frame, Page, Response } from "playwright-core";
 import { log } from "../util/logging.js";
@@ -17,12 +25,26 @@ import { log } from "../util/logging.js";
  *  even on a loaded CI box. */
 export const COMMIT_STALL_MS = 1_500;
 
+/** How far ahead of the deadline the loaded check starts. Clamped to 15% of
+ *  short deadlines so the check never eats most of a small budget. */
+export const LOADED_CHECK_LEAD_MS = 750;
+
+/** Upper bound on the loaded check itself. It reads `page.url()` and one
+ *  `document.readyState`; a page that cannot answer within this is not loaded. */
+export const LOADED_CHECK_MS = 500;
+
 /** The slice of `Page` the resend logic touches, so a unit test can fake it. */
-export type NavigablePage = Pick<Page, "goto" | "mainFrame" | "on" | "off">;
+export type ResendablePage = Pick<Page, "goto" | "mainFrame" | "on" | "off">;
+
+/** The resend slice plus what the loaded check reads. */
+export type NavigablePage = ResendablePage & Pick<Page, "url" | "evaluate">;
 
 export interface GotoOutcome {
   /** True when the first navigation stalled after its response and was sent again. */
   resent: boolean;
+  /** True when `goto` had not resolved near the deadline but the page was
+   *  already on the requested URL with its document parsed. */
+  loadedBeforeGoto: boolean;
 }
 
 /** Responses that never commit a document on any engine: redirects hand off to
@@ -35,7 +57,7 @@ function commitsDocument(res: Response): boolean {
 type FirstAttempt = { kind: "done" } | { kind: "stalled" };
 
 function firstAttempt(
-  page: NavigablePage,
+  page: ResendablePage,
   url: string,
   timeoutMs: number,
   stallMs: number,
@@ -78,13 +100,16 @@ function firstAttempt(
  * the main-frame document response arrives and the frame has not committed
  * `stallMs` later, the navigation is sent again once with the rest of the
  * budget. Errors from `goto` (bad URL, network failure, timeout) propagate.
+ * `onResend` runs just before the second send, so a caller racing this promise
+ * knows about the resend even when the second `goto` never settles.
  */
 export async function gotoWithCommitResend(
-  page: NavigablePage,
+  page: ResendablePage,
   url: string,
   budgetMs: number,
   stallMs: number = COMMIT_STALL_MS,
-): Promise<GotoOutcome> {
+  onResend?: () => void,
+): Promise<Pick<GotoOutcome, "resent">> {
   const started = Date.now();
   const first = await firstAttempt(page, url, budgetMs, stallMs);
   if (first.kind === "done") return { resent: false };
@@ -95,8 +120,109 @@ export async function gotoWithCommitResend(
     stallMs,
     remainingMs: remaining,
   });
+  onResend?.();
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining });
   return { resent: true };
+}
+
+/** `href` without its fragment and without one trailing slash, for comparing a
+ *  landed URL with the requested one. Unparseable input is compared as given. */
+function comparableUrl(raw: string): string {
+  let href: string;
+  try {
+    const u = new URL(raw);
+    u.hash = "";
+    href = u.href;
+  } catch {
+    href = raw.replace(/#.*$/s, "");
+  }
+  return href.endsWith("/") ? href.slice(0, -1) : href;
+}
+
+/** True when `landed` is the document `requested` names: same scheme, origin,
+ *  path and query, ignoring the fragment and a trailing slash. `about:blank`
+ *  never matches, because it is where a navigation that did not happen sits. */
+export function isRequestedDocument(landed: string, requested: string): boolean {
+  if (landed === "" || landed.startsWith("about:")) return false;
+  return comparableUrl(landed) === comparableUrl(requested);
+}
+
+/** Page-side: the main document's parse state. */
+function readyState(): DocumentReadyState {
+  return document.readyState;
+}
+
+/** Whether the page already shows `url` with its document parsed. Bounded by
+ *  `boundMs`; a throw, a timeout or any other state answers false. */
+async function loadedAt(page: NavigablePage, url: string, boundMs: number): Promise<boolean> {
+  try {
+    if (!isRequestedDocument(page.url(), url)) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), boundMs);
+    });
+    const state = page.evaluate(readyState).catch(() => undefined);
+    const answer = await Promise.race([state, bound]).finally(() => clearTimeout(timer));
+    return (
+      (answer === "interactive" || answer === "complete") && isRequestedDocument(page.url(), url)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface DeadlineTiming {
+  stallMs?: number;
+  /** How far ahead of `deadlineMs` the loaded check starts. */
+  leadMs?: number;
+  /** Upper bound on the loaded check. */
+  checkMs?: number;
+}
+
+/**
+ * `gotoWithCommitResend` with a loaded check near the deadline. `goto` keeps the
+ * whole `deadlineMs`. If it has not settled `leadMs` before then, the page is
+ * checked once (bounded by `checkMs`): on the requested URL with
+ * `document.readyState` at `interactive` or `complete`, the navigation counts as
+ * done and `loadedBeforeGoto` is set. Otherwise this waits for `goto`, so its
+ * result, its timeout and the caller's own deadline are exactly what they were.
+ */
+export async function gotoWithinDeadline(
+  page: NavigablePage,
+  url: string,
+  deadlineMs: number,
+  timing: DeadlineTiming = {},
+): Promise<GotoOutcome> {
+  const stallMs = timing.stallMs ?? COMMIT_STALL_MS;
+  const leadMs = Math.min(timing.leadMs ?? LOADED_CHECK_LEAD_MS, Math.floor(deadlineMs * 0.15));
+  const checkMs = Math.min(timing.checkMs ?? LOADED_CHECK_MS, Math.floor((leadMs * 2) / 3));
+  let resent = false;
+  let settled = false;
+  const goto = gotoWithCommitResend(page, url, deadlineMs, stallMs, () => {
+    resent = true;
+  }).finally(() => {
+    settled = true;
+  });
+  // Nobody awaits `goto` when the loaded check answers first; keep a late
+  // rejection handled.
+  goto.catch(() => undefined);
+  if (checkMs < 1) return { ...(await goto), loadedBeforeGoto: false };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const checkpoint = new Promise<"check">((resolve) => {
+    timer = setTimeout(() => resolve("check"), deadlineMs - leadMs);
+  });
+  const first = await Promise.race([goto, checkpoint]).finally(() => clearTimeout(timer));
+  if (first !== "check") return { ...first, loadedBeforeGoto: false };
+
+  const loaded = await loadedAt(page, url, checkMs);
+  // A `goto` that settled while the check ran speaks for itself.
+  if (!loaded || settled) return { ...(await goto), loadedBeforeGoto: false };
+  log.info("navigate: page is on the requested URL and parsed, goto has not resolved", {
+    deadlineMs,
+    resent,
+  });
+  return { resent, loadedBeforeGoto: true };
 }
 
 /** The result warning for a navigation that was sent a second time. */
@@ -105,4 +231,16 @@ export function resentWarning(stallMs: number = COMMIT_STALL_MS): string {
     `navigate: the page received the document response but did not load it within ` +
     `${stallMs}ms, so the navigation was sent again once.`
   );
+}
+
+/** The result warning for a page that loaded while `goto` never resolved. */
+export const LOADED_BEFORE_GOTO_WARNING =
+  "navigate: page loaded but the load event did not resolve within the deadline";
+
+/** The warnings a navigate outcome carries, in the order they happened. */
+export function navigateWarnings(outcome: GotoOutcome): string[] {
+  const warnings: string[] = [];
+  if (outcome.resent) warnings.push(resentWarning());
+  if (outcome.loadedBeforeGoto) warnings.push(LOADED_BEFORE_GOTO_WARNING);
+  return warnings;
 }
