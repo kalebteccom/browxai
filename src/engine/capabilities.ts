@@ -145,6 +145,17 @@ export const SAFARI_CAPABILITIES: EngineCapabilities = {
  *
  *  `deep: false` — no CDP — gates the CDP-deep tools through the existing
  *  `caps.deep` gate with no per-engine edit. */
+/** Tools every phone native-app engine refuses by name. `act_and_diff` diffs a
+ *  DOM (`classDelta`, `styleDelta`, `attrDelta` inside a CSS `scope`), which a
+ *  native app does not have. */
+const PHONE_REFUSED_TOOLS: ReadonlyMap<string, string> = new Map([
+  [
+    "act_and_diff",
+    "act_and_diff diffs a DOM, and an app on a phone has none. Run the action on its own and " +
+      "call `snapshot` before and after it.",
+  ],
+]);
+
 export const IOS_APP_CAPABILITIES: EngineCapabilities = {
   engine: "ios-app",
   subInterfaces: new Set<EngineSubInterface>([
@@ -156,6 +167,7 @@ export const IOS_APP_CAPABILITIES: EngineCapabilities = {
     "element",
   ]),
   deep: false,
+  refusedTools: PHONE_REFUSED_TOOLS,
 };
 
 /** Android-app (a React Native app on an emulator, over adb — RFC 0008 P2). The
@@ -199,6 +211,7 @@ export const ANDROID_APP_CAPABILITIES: EngineCapabilities = {
     "element",
   ]),
   deep: false,
+  refusedTools: PHONE_REFUSED_TOOLS,
 };
 
 /** The one tool `electron` refuses by name. `navigate` would RUN — that is the

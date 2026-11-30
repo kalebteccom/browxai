@@ -11,9 +11,9 @@
 //
 // The action envelope's structure / console / network deltas are NOT captured
 // here. A native session has no protocol-level taps, and the honest empty slices
-// plus a warning are what Safari does for the same reason. `act_and_diff`'s
-// appeared/removed sets come from the snapshot substrate's pre and post trees,
-// which do work on this engine.
+// plus a warning are what Safari does for the same reason. `act_and_diff` diffs
+// a DOM and refuses on `ios-app`; read screen state with `snapshot` before and
+// after an action instead.
 
 import type { IosNativeHandle, NativePoint } from "../engine/native-types.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
@@ -33,8 +33,8 @@ const FILL_SECRETS_NOTE =
 
 const ENVELOPE_NOTE =
   "the ios-app engine drives XCUITest: the action envelope's console and network slices are not " +
-  "captured (a native app has no protocol-level tap). Read screen state with `snapshot` after an " +
-  "action, or use `act_and_diff`, whose structure delta comes from the hierarchy.";
+  "captured (a native app has no protocol-level tap). Read screen state with `snapshot` before " +
+  "and after an action.";
 
 /** What every verb needs. `elements` is the session's own `IosElementSubstrate`,
  *  so re-resolution is the same code path the verify family uses. */

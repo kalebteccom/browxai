@@ -34,6 +34,7 @@ export function registerBatchActTools(
     z,
     register,
     gateCheck,
+    subInterfaceGate,
     entryFor,
     asTarget,
     toolHandlers,
@@ -196,10 +197,14 @@ export function registerBatchActTools(
       const ig = gateCheck(innerTool);
       if (ig) return ig;
       const e = await entryFor(args.session);
-      // An engine may refuse this tool by name: the desktop-app engines have no
-      // DOM to diff (`refusedTools`).
+      // An engine may refuse this tool by name: the phone and desktop engines
+      // have no DOM to diff (`refusedTools`).
       const eg = host.engineGate("act_and_diff", e);
       if (eg) return eg;
+      // Backstop for any Page-free engine without a `refusedTools` entry:
+      // `captureDomMap` needs a Playwright `Page` and must not reach `requirePage`.
+      const sg = subInterfaceGate("act_and_diff", "page", e);
+      if (sg) return sg;
       const parseInner = (resp: { content: Array<{ type: string; text?: string }> }): unknown => {
         const first = resp.content[0];
         if (!first || first.type !== "text" || first.text === undefined) return first ?? null;

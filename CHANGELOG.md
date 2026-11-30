@@ -18,7 +18,8 @@ surface" covers.
 
 ### Changed
 
-- `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser or phone engine does.
+- `go_back`, `go_forward`, `set_viewport` and `act_and_diff` run the engine gate, so an engine can refuse them by name. No shipped browser engine does.
+- **`act_and_diff` on `ios-app` and `android-app` returns the standard engine refusal.** Both phone engines now declare `act_and_diff` in `refusedTools` (`{ ok: false, error, engine, hint }` pointing at `snapshot`), and `act_and_diff` also checks the `page` sub-interface gate as a backstop on any Page-free engine before reaching `requirePage`. A caller that previously matched the raw "has no browser page" text should match `ok: false` and `engine` instead.
 
 ### Fixed
 

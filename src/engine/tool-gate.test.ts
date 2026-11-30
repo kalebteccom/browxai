@@ -3,7 +3,12 @@ import { describe, it, expect } from "vitest";
 // metadata (collected by the tools-layer bootstrap). This standalone gate test
 // loads the bootstrap so the lazy collector is installed and the set is populated.
 import "../tools/tool-metadata.js";
-import { assertEngineSupports, DEEP_TOOLS } from "./tool-gate.js";
+import {
+  assertEngineRefuses,
+  assertEngineSubInterface,
+  assertEngineSupports,
+  DEEP_TOOLS,
+} from "./tool-gate.js";
 
 describe("engine tool-gate — the CDP-deep refusal (firefox)", () => {
   it("refuses every deep tool on firefox with a structured, engine-naming hint", () => {
@@ -52,5 +57,37 @@ describe("engine tool-gate — the CDP-deep refusal (firefox)", () => {
     );
     // pdf_save → page.pdf() is Headless-Chromium-only
     expect(assertEngineSupports("pdf_save", "firefox")!.hint).toContain("Headless-Chromium-only");
+  });
+});
+
+describe("engine tool-gate: act_and_diff refusal on phone engines", () => {
+  it("refuses act_and_diff on ios-app and android-app with a snapshot hint", () => {
+    for (const engine of ["ios-app", "android-app"] as const) {
+      const refusal = assertEngineRefuses("act_and_diff", engine);
+      expect(refusal, `act_and_diff should refuse on ${engine}`).not.toBeNull();
+      expect(refusal!.error).toBe(`tool "act_and_diff" is refused on the "${engine}" engine`);
+      expect(refusal!.hint).toContain("snapshot");
+      expect(refusal!.hint).toMatch(/no|none/i);
+    }
+  });
+
+  it("does not refuse act_and_diff by name on browser engines", () => {
+    for (const engine of [
+      "chromium",
+      "firefox",
+      "webkit",
+      "android",
+      "safari",
+      "electron",
+    ] as const) {
+      expect(assertEngineRefuses("act_and_diff", engine)).toBeNull();
+    }
+  });
+
+  it("gates act_and_diff on the page sub-interface for Page-free engines", () => {
+    const safariRefusal = assertEngineSubInterface("act_and_diff", "safari", "page");
+    expect(safariRefusal).not.toBeNull();
+    expect(safariRefusal!.error).toContain('no "page" sub-interface');
+    expect(assertEngineSubInterface("act_and_diff", "chromium", "page")).toBeNull();
   });
 });
