@@ -42,7 +42,7 @@ export class IosActionSubstrate implements ActionSubstrate {
     this.deps = { handle, elements, ...(secrets ? { secrets } : {}) };
   }
 
-  private observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
+  private async observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
     return this.readTree ? observeStructure(this.readTree, run) : run();
   }
 

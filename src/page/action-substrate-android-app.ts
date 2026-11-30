@@ -97,7 +97,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
     this.engine = engine;
   }
 
-  private observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
+  private async observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
     return this.structure ? observeStructure(this.structure.read, run) : run();
   }
 
