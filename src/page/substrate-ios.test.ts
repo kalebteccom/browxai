@@ -552,3 +552,69 @@ describe("the absent ports refuse, each in the way its port can express", () => 
     expect(() => storage.idbListDatabases("idb_list_databases")).toThrow(/subInterfaceGate/);
   });
 });
+
+describe("IosActionSubstrate structure delta", () => {
+  function screenWithAlert(): NativeNode {
+    const base = screen(600);
+    return {
+      ...base,
+      children: [
+        ...base.children,
+        node({
+          type: "Alert",
+          label: "Payment failed",
+          rect: { x: 40, y: 260, width: 320, height: 180 },
+        }),
+      ],
+    };
+  }
+
+  function rigWithStructure(...trees: NativeNode[]) {
+    const driver = new FakeDriver(...trees);
+    const handle = handleFor(driver);
+    const refs = new RefRegistry();
+    const elements = new IosElementSubstrate(handle, refs);
+    const snap = new IosSnapshotSubstrate(handle);
+    const actions = new IosActionSubstrate(handle, elements, () => snap.a11yTree(refs, []));
+    return { driver, handle, refs, elements, actions };
+  }
+
+  it("reports an Alert that appeared after a tap in structure.appeared", async () => {
+    // 1st read: pre tree (no alert); 2nd read: pointFor bounds; 3rd read: post tree (with alert).
+    const r = rigWithStructure(screen(600), screen(600), screenWithAlert());
+    const res = await r.actions.click({ target: { selector: "~checkout-submit" } });
+    expect(res.ok).toBe(true);
+    expect(res.structure.appeared).toHaveLength(1);
+    expect(res.structure.appeared[0]!.role).toBe("alertdialog");
+    expect(res.structure.appeared[0]!.name).toBe("Payment failed");
+  });
+
+  it("keeps ok:true, empty structure, and one warning when the post-action tree read throws", async () => {
+    const r = rig(screen(600));
+    const snap = new IosSnapshotSubstrate(r.handle);
+    let reads = 0;
+    const actions = new IosActionSubstrate(r.handle, r.elements, async () => {
+      reads += 1;
+      if (reads === 2) throw new Error("ios-device-foreground-not-allowed: SpringBoard");
+      return snap.a11yTree(r.refs, []);
+    });
+    const res = await actions.press({ key: "home" });
+    expect(res.ok).toBe(true);
+    expect(res.structure).toEqual({ appeared: [], removed: [], newTabs: [] });
+    expect(res.warnings.some((w) => w.includes("ios-device-foreground-not-allowed"))).toBe(true);
+  });
+
+  it("reads both sides for press and navigate", async () => {
+    const rPress = rigWithStructure(screen(600), screenWithAlert());
+    const pressed = await rPress.actions.press({ key: "Enter" });
+    expect(pressed.ok).toBe(true);
+    expect(pressed.structure.appeared[0]?.role).toBe("alertdialog");
+    expect(rPress.driver.hierarchyCalls).toBe(2);
+
+    const rNav = rigWithStructure(screenWithAlert(), screen(600));
+    const navigated = await rNav.actions.navigate({ url: "myapp://checkout/done" });
+    expect(navigated.ok).toBe(true);
+    expect(navigated.structure.removed[0]?.role).toBe("alertdialog");
+    expect(rNav.driver.hierarchyCalls).toBe(2);
+  });
+});

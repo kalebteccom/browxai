@@ -1307,7 +1307,7 @@ End-recording output: `{ name, yaml, stepCount }`. The YAML draft is the deliver
 
 ## Action tools
 
-All action tools return an `ActionResult` (text content; JSON-encoded), the same shape regardless of which action you used.
+All action tools return an `ActionResult` (text content; JSON-encoded), the same shape regardless of which action you used. On the native engines (`ios-app`, `android-app`), `structure` lists dialogs, menus, tab bars and toolbars that appeared or went inside the app's own hierarchy, while `console` and `network` slices stay empty (a native session has no protocol-level tap).
 
 **Failure origin.** When `ok:false`, the result carries `failure: { source, hint }`. `source` is `"browxai"` (the context was torn down / detached / hit the anti-wedge deadline, **not** an app crash; re-open the session and retry), `"app"` (a real navigation/renderer failure, a genuine defect signal), or `"unknown"` (verify the session is still open via `list_sessions` before treating it as a defect). This exists because a browxai-side incognito-context teardown otherwise reads identically to "page crashed to about:blank" and produced expensive false CRITICAL defects. Never file an app-crash defect on a `source:"browxai"` failure.
 
@@ -3935,7 +3935,8 @@ These take a session and drive the device it leased. They are ONE surface over b
 
 - **One UiAutomator owner per device.** A session leases a serial; a second session on the same serial gets a structured refusal naming the holder. Two UiAutomator clients on one device make every hierarchy dump fail for both, so this is a correctness gate. Set `BROWX_ANDROID_APP_SERIAL` to pick a device when several are attached. The engine refuses an ambiguous pick.
 - **`uiautomator dump` blocks on window idle and gives up at ~10s.** An app with a running animation or an indeterminate progress spinner, a React Native splash screen reproduces this exactly, never goes idle, and `snapshot` surfaces `native-hierarchy-not-idle`. Wait for the screen to settle and retry. This is a UiAutomator limitation, not a browxai timeout.
-- **A dump costs a few hundred milliseconds**, and every action pays for one. That is the price of never replaying a cached coordinate.
+- **A dump costs a few hundred milliseconds**, and every action pays for one (plus one or two extra hierarchy reads on `press`, `scroll`, `go_back`, `navigate` and `coords` targets to populate `ActionResult.structure`). That is the price of never replaying a cached coordinate and reporting appeared or removed regions.
+- **`ActionResult.structure` on native sessions.** `click`, `fill`, `press`, `scroll`, `go_back` and `navigate` diff landmark regions (dialogs, alert dialogs, menus, tab bars and toolbars) inside the app's own hierarchy; `console` and `network` slices stay empty. A system permission prompt on iOS lives in SpringBoard outside the app's `/source` and will not appear in `structure` (the foreground fence reports it on a real iPhone; on a simulator check `app_foreground`). A failed hierarchy read leaves `structure` empty, appends one warning naming the cause, and never flips `ok`.
 - **Registered secrets do not materialise on either native engine.** Secret substitution lives in the Playwright action core, which a native session never reaches, so a `<NAME>` alias is typed literally. `fill` says so in its warnings.
 - **`android-app` drives emulators only.** Only `emulator-<port>` serials may open a session; non-emulator serials refuse with `android-device-real-refused`, and `device_list` counts them in `androidDevicesNotAllowed` without listing or probing them. A real iPhone needs the setup in [On a real iPhone](#on-a-real-iphone).
 

@@ -26,7 +26,9 @@
 // Dependency direction (architecture doctrine §1): tool handler → ActionSubstrate
 // (the port in `action-substrate-types.ts`) → this implementation → adb.
 
-import type { ActionResult } from "./actionresult-types.js";
+import type { A11yNode } from "./a11y-types.js";
+import type { RegionDiff } from "./actionresult-shape.js";
+import type { ActionResult, ElementProbe } from "./actionresult-types.js";
 import type { ActionSubstrate } from "./action-substrate-types.js";
 import type * as actions from "./actions-types.js";
 import type { ElementSubstrate } from "./element-substrate-types.js";
@@ -38,6 +40,7 @@ import type {
   TouchRequest,
 } from "./gesture-types.js";
 import {
+  NATIVE_ENVELOPE_NOTE,
   androidKeyCode,
   descriptorFor,
   nativeResult,
@@ -45,6 +48,13 @@ import {
   pointFor,
   probeAfter,
 } from "./native-actions.js";
+import {
+  emptyStructure,
+  nativeStructureDelta,
+  observeStructure,
+  structureWarning,
+  type NativeStructureSource,
+} from "./native-structure.js";
 
 /** The device verbs this substrate dispatches. The injected seam is the whole
  *  test strategy: a fake records the argv, and the assertions are on what would
@@ -77,56 +87,123 @@ export class NativeActionSubstrate implements ActionSubstrate {
     private readonly io: NativeInputIO,
     private readonly elements: ElementSubstrate,
     engine = "android-app",
+    private readonly structure?: NativeStructureSource,
   ) {
     this.engine = engine;
   }
 
+  private observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
+    return this.structure ? observeStructure(this.structure.read, run) : run();
+  }
+
+  /** Run the post-action element probe and compute the region delta from the
+   *  fresh tree already read by `pointFor` (pre) and `probeAfter` (post). A
+   *  failed post read never flips `ok`: it leaves `structure` empty and appends
+   *  one warning naming the cause. */
+  private async probeAndDiff(
+    pre: A11yNode | undefined,
+    target: actions.ActionTarget,
+  ): Promise<{ element?: ElementProbe; structure?: RegionDiff; warning?: string }> {
+    if (!this.structure) {
+      return { element: await probeAfter(this.elements, target) };
+    }
+    let element: ElementProbe | undefined;
+    try {
+      element = await probeAfter(this.elements, target);
+    } catch (err) {
+      return { structure: emptyStructure(), warning: structureWarning("after", messageOf(err)) };
+    }
+    const peekedPost = this.structure.peek?.();
+    if (peekedPost && peekedPost !== pre) {
+      return { element, structure: nativeStructureDelta(pre, peekedPost) };
+    }
+    try {
+      const post = await this.structure.read();
+      return { element, structure: nativeStructureDelta(pre, post) };
+    } catch (err) {
+      return {
+        element,
+        structure: emptyStructure(),
+        warning: structureWarning("after", messageOf(err)),
+      };
+    }
+  }
+
   /** `navigate` is a DEEP LINK on a native session. A native screen has no
    *  address bar, so a URL only means anything as an `android.intent.action.VIEW`
-   *  intent — which is exactly how a QA flow reaches a screen directly. */
+   *  intent - which is exactly how a QA flow reaches a screen directly. */
   async navigate(args: actions.NavigateArgs): Promise<ActionResult> {
     const action = { type: "navigate" as const, value: args.url };
-    try {
-      await this.io.openDeepLink(args.url);
-      return nativeResult(action, true);
-    } catch (err) {
-      return nativeResult(action, false, { error: messageOf(err) });
-    }
+    return this.observe(async () => {
+      try {
+        await this.io.openDeepLink(args.url);
+        return nativeResult(action, true);
+      } catch (err) {
+        return nativeResult(action, false, { error: messageOf(err) });
+      }
+    });
   }
 
   /** A tap, at the point a fresh hierarchy read just returned. */
   async click(args: actions.ClickArgs): Promise<ActionResult> {
     const action = descriptorFor("click", args.target);
+    if (args.target.coords) {
+      return this.observe(async () => {
+        try {
+          await this.io.tap(args.target.coords!.x, args.target.coords!.y);
+          return nativeResult(action, true);
+        } catch (err) {
+          return nativeResult(action, false, { error: messageOf(err) });
+        }
+      });
+    }
     const at = await pointFor(this.elements, args.target);
     if ("error" in at) return nativeResult(action, false, { error: at.error });
+    const pre = this.structure?.peek?.();
     try {
       await this.io.tap(at.point.x, at.point.y);
     } catch (err) {
       return nativeResult(action, false, { error: messageOf(err) });
     }
-    return nativeResult(action, true, { element: await probeAfter(this.elements, args.target) });
+    const after = await this.probeAndDiff(pre, args.target);
+    return nativeResult(action, true, {
+      element: after.element,
+      structure: after.structure,
+      warnings: after.warning ? [NATIVE_ENVELOPE_NOTE, after.warning] : [NATIVE_ENVELOPE_NOTE],
+    });
   }
 
   /** Tap the field to focus it, then type. `input text` goes to whatever holds
    *  focus, so the tap is load-bearing and not a convenience. */
   async fill(args: actions.FillArgs): Promise<ActionResult> {
     const action = { ...descriptorFor("fill", args.target), value: args.value };
+    const baseWarnings = [NATIVE_FILL_SECRETS_NOTE, NATIVE_ENVELOPE_NOTE];
+    if (args.target.coords) {
+      return this.observe(async () => {
+        try {
+          await this.io.tap(args.target.coords!.x, args.target.coords!.y);
+          await this.io.typeText(args.value);
+          return nativeResult(action, true, { warnings: baseWarnings });
+        } catch (err) {
+          return nativeResult(action, false, { error: messageOf(err) });
+        }
+      });
+    }
     const at = await pointFor(this.elements, args.target);
     if ("error" in at) return nativeResult(action, false, { error: at.error });
+    const pre = this.structure?.peek?.();
     try {
       await this.io.tap(at.point.x, at.point.y);
       await this.io.typeText(args.value);
     } catch (err) {
       return nativeResult(action, false, { error: messageOf(err) });
     }
-    const probe = await probeAfter(this.elements, args.target);
+    const after = await this.probeAndDiff(pre, args.target);
+    const probe = after.element;
     return nativeResult(action, true, {
       element: probe ? { ...probe, valueRequested: args.value } : probe,
-      warnings: [
-        NATIVE_FILL_SECRETS_NOTE,
-        "android-app is driven over adb: the action envelope's console and network deltas are " +
-          "not captured on this engine.",
-      ],
+      structure: after.structure,
+      warnings: after.warning ? [...baseWarnings, after.warning] : baseWarnings,
     });
   }
 
@@ -134,27 +211,29 @@ export class NativeActionSubstrate implements ActionSubstrate {
    *  typed, matching what the web engines do with `press("a")`. */
   async press(args: actions.PressArgs): Promise<ActionResult> {
     const action = { ...descriptorFor("press", args.target), value: args.key };
-    if (args.target) {
-      const at = await pointFor(this.elements, args.target);
-      if ("error" in at) return nativeResult(action, false, { error: at.error });
-      await this.io.tap(at.point.x, at.point.y).catch(() => undefined);
-    }
     const keycode = androidKeyCode(args.key);
-    try {
-      if (keycode) await this.io.keyEvent(keycode);
-      else if (args.key.length === 1) await this.io.typeText(args.key);
-      else {
-        return nativeResult(action, false, {
-          error:
-            `"${args.key}" is not an Android key. Use a name (\`back\`, \`home\`, \`enter\`, ` +
-            "`tab`, `escape`, `backspace`, `delete`, `menu`, `search`, `appswitch`, the four " +
-            "arrows), a raw `KEYCODE_*`, or a single character to type it.",
-        });
-      }
-    } catch (err) {
-      return nativeResult(action, false, { error: messageOf(err) });
+    if (!keycode && args.key.length !== 1) {
+      return nativeResult(action, false, {
+        error:
+          `"${args.key}" is not an Android key. Use a name (\`back\`, \`home\`, \`enter\`, ` +
+          "`tab`, `escape`, `backspace`, `delete`, `menu`, `search`, `appswitch`, the four " +
+          "arrows), a raw `KEYCODE_*`, or a single character to type it.",
+      });
     }
-    return nativeResult(action, true);
+    return this.observe(async () => {
+      if (args.target) {
+        const at = await pointFor(this.elements, args.target);
+        if ("error" in at) return nativeResult(action, false, { error: at.error });
+        await this.io.tap(at.point.x, at.point.y).catch(() => undefined);
+      }
+      try {
+        if (keycode) await this.io.keyEvent(keycode);
+        else await this.io.typeText(args.key);
+      } catch (err) {
+        return nativeResult(action, false, { error: messageOf(err) });
+      }
+      return nativeResult(action, true);
+    });
   }
 
   /** A swipe in the opposite direction to the requested scroll. Scrolling a list
@@ -163,25 +242,27 @@ export class NativeActionSubstrate implements ActionSubstrate {
   async scroll(args: actions.ScrollArgs): Promise<ActionResult> {
     const action = descriptorFor("scroll", args.target);
     const size = await this.io.screenSize();
-    const centre = await this.scrollCentre(args, size);
-    if ("error" in centre) return nativeResult(action, false, { error: centre.error });
     const delta = scrollDelta(args, size);
     if (!delta) {
       return nativeResult(action, false, {
         error:
           "`scroll` on android-app needs a direction: pass `to` (`top`/`bottom`/`left`/`right`) " +
           "or `by` ({x, y} in device pixels). Scrolling an element into view is not a native " +
-          "primitive — `scroll({by})` until `snapshot` shows it.",
+          "primitive: `scroll({by})` until `snapshot` shows it.",
       });
     }
-    const from = centre.point;
-    const to = { x: from.x - delta.x, y: from.y - delta.y };
-    try {
-      await this.io.swipe(from, clampTo(to, size), SCROLL_DURATION_MS);
-    } catch (err) {
-      return nativeResult(action, false, { error: messageOf(err) });
-    }
-    return nativeResult(action, true);
+    return this.observe(async () => {
+      const centre = await this.scrollCentre(args, size);
+      if ("error" in centre) return nativeResult(action, false, { error: centre.error });
+      const from = centre.point;
+      const to = { x: from.x - delta.x, y: from.y - delta.y };
+      try {
+        await this.io.swipe(from, clampTo(to, size), SCROLL_DURATION_MS);
+      } catch (err) {
+        return nativeResult(action, false, { error: messageOf(err) });
+      }
+      return nativeResult(action, true);
+    });
   }
 
   private async scrollCentre(
@@ -195,12 +276,14 @@ export class NativeActionSubstrate implements ActionSubstrate {
   async goBack(): Promise<ActionResult> {
     // The one navigation verb Android really has. `go_forward` does not exist on
     // the platform at all, which is why it refuses below.
-    try {
-      await this.io.keyEvent("KEYCODE_BACK");
-    } catch (err) {
-      return nativeResult({ type: "goBack" }, false, { error: messageOf(err) });
-    }
-    return nativeResult({ type: "goBack" }, true);
+    return this.observe(async () => {
+      try {
+        await this.io.keyEvent("KEYCODE_BACK");
+      } catch (err) {
+        return nativeResult({ type: "goBack" }, false, { error: messageOf(err) });
+      }
+      return nativeResult({ type: "goBack" }, true);
+    });
   }
 
   async goForward(): Promise<ActionResult> {

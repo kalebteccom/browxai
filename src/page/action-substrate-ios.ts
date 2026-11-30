@@ -24,6 +24,7 @@ import {
   type IosActionDeps,
 } from "./ios-actions.js";
 import { iosGesture, iosScroll } from "./ios-gestures.js";
+import { observeStructure, type TreeReader } from "./native-structure.js";
 
 export class IosActionSubstrate implements ActionSubstrate {
   readonly engine = "ios-app";
@@ -32,12 +33,17 @@ export class IosActionSubstrate implements ActionSubstrate {
   constructor(
     private readonly handle: IosNativeHandle,
     elements: ElementSubstrate,
+    private readonly readTree?: TreeReader,
   ) {
     this.deps = { handle, elements };
   }
 
+  private observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
+    return this.readTree ? observeStructure(this.readTree, run) : run();
+  }
+
   async navigate(args: actions.NavigateArgs): Promise<ActionResult> {
-    return iosNavigate(this.deps, args.url);
+    return this.observe(() => iosNavigate(this.deps, args.url));
   }
 
   async click(args: actions.ClickArgs): Promise<ActionResult> {
@@ -45,19 +51,19 @@ export class IosActionSubstrate implements ActionSubstrate {
       // `direct` means "skip the locator engine's pre-dispatch checks and
       // dispatch at a measured point". Every tap on this engine is already
       // dispatched at a point measured from a fresh resolution, so there is no
-      // second, cheaper path to select — and answering as though there were
+      // second, cheaper path to select - and answering as though there were
       // would be answering a question the engine cannot distinguish.
       return directDispatchUnsupported(args.target, this.engine);
     }
-    return iosClick(this.deps, args.target);
+    return this.observe(() => iosClick(this.deps, args.target));
   }
 
   async fill(args: actions.FillArgs): Promise<ActionResult> {
-    return iosFill(this.deps, args.target, args.value);
+    return this.observe(() => iosFill(this.deps, args.target, args.value));
   }
 
   async press(args: actions.PressArgs): Promise<ActionResult> {
-    return iosPress(this.deps, args.key, args.target);
+    return this.observe(() => iosPress(this.deps, args.key, args.target));
   }
 
   async hover(): Promise<ActionResult> {
@@ -72,13 +78,13 @@ export class IosActionSubstrate implements ActionSubstrate {
   async select(): Promise<ActionResult> {
     return iosUnsupported(
       "select",
-      "there is no `<select>` element. An iOS picker is a `PickerWheel` in the hierarchy — " +
+      "there is no `<select>` element. An iOS picker is a `PickerWheel` in the hierarchy - " +
         "`snapshot` it and act on the wheel's own entries.",
     );
   }
 
   async scroll(args: actions.ScrollArgs): Promise<ActionResult> {
-    return iosScroll(this.handle, args);
+    return this.observe(() => iosScroll(this.handle, args));
   }
 
   async goBack(): Promise<ActionResult> {

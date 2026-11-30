@@ -54,11 +54,15 @@ export function iosSubstrateBundle(deps: SubstrateDeps): SubstrateBundle {
   // code path rather than two that can drift.
   const elementsFor = (e: SessionEntry): ElementSubstrate =>
     new IosElementSubstrate(handleOf(e), e.refs);
+  const snapshotFor = (e: SessionEntry): IosSnapshotSubstrate =>
+    new IosSnapshotSubstrate(handleOf(e));
   return {
     actions: (e: SessionEntry): ActionSubstrate =>
-      new IosActionSubstrate(handleOf(e), elementsFor(e)),
+      new IosActionSubstrate(handleOf(e), elementsFor(e), () =>
+        snapshotFor(e).a11yTree(e.refs, []),
+      ),
     element: elementsFor,
-    snapshot: (e: SessionEntry): SnapshotSubstrate => new IosSnapshotSubstrate(handleOf(e)),
+    snapshot: (e: SessionEntry): SnapshotSubstrate => snapshotFor(e),
     capture: (e: SessionEntry): CaptureSubstrate => new IosCaptureSubstrate(handleOf(e), deps.save),
     target: (e: SessionEntry): TargetSubstrate => new IosTargetSubstrate(handleOf(e)),
     network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate("ios-app", NO_NETWORK),

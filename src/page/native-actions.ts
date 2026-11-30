@@ -18,6 +18,7 @@
 // exist on this engine. `fill` says so in its warning rather than leaving an
 // agent to discover it from a failed login.
 
+import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
 import type { ActionTarget } from "./actions-types.js";
 import type {
@@ -26,16 +27,18 @@ import type {
   ElementSubstrate,
   Rect,
 } from "./element-substrate-types.js";
+import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
 /** The envelope note every native action carries. A native session has no
  *  protocol-level network tap and no console subscription at action granularity,
- *  so the deltas are empty — and saying so is the difference between "no requests
- *  happened" and "we did not look". */
+ *  so those slices stay empty while `structure` reports landmark regions that
+ *  appeared or went inside the app's hierarchy. */
 export const NATIVE_ENVELOPE_NOTE =
-  "android-app is driven over adb: the action envelope's console and network deltas are not " +
-  "captured on this engine. Read the screen with `snapshot` after an action.";
+  "native action envelope: console and network slices are not captured on this engine. " +
+  "`structure` lists dialogs, menus, tab bars and toolbars that appeared or went inside the " +
+  "app's own hierarchy; call `snapshot` to read the full screen.";
 
 /** The Android key names `press` accepts, mapped onto `KEYCODE_*`. The hardware
  *  keys are the point — `back` and `home` have no web analogue and are how a
@@ -84,13 +87,18 @@ export function descriptorFor(
 export function nativeResult(
   action: DispatchedAction,
   ok: boolean,
-  extra: { error?: string; element?: ElementProbe; warnings?: string[] } = {},
+  extra: {
+    error?: string;
+    element?: ElementProbe;
+    warnings?: string[];
+    structure?: RegionDiff;
+  } = {},
 ): ActionResult {
   return {
     ok,
     action,
     navigation: { changed: false, from: "", to: "", kind: null },
-    structure: { appeared: [], removed: [], newTabs: [] },
+    structure: extra.structure ?? emptyStructure(),
     console: { errors: [], warnings: 0 },
     pageErrors: [],
     network: EMPTY_NETWORK,

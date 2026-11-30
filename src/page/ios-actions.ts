@@ -16,10 +16,12 @@
 // after an action instead.
 
 import type { IosNativeHandle, NativePoint } from "../engine/native-types.js";
+import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
+import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
@@ -32,9 +34,10 @@ const FILL_SECRETS_NOTE =
   "never reaches.";
 
 const ENVELOPE_NOTE =
-  "the ios-app engine drives XCUITest: the action envelope's console and network slices are not " +
-  "captured (a native app has no protocol-level tap). Read screen state with `snapshot` before " +
-  "and after an action.";
+  "the ios-app engine drives XCUITest: console and network slices are not captured (a native " +
+  "app has no protocol-level tap). `structure` lists dialogs, menus, tab bars and toolbars that " +
+  "appeared or went inside the app's own hierarchy (system prompts live in SpringBoard and do " +
+  "not appear); call `snapshot` to read the full screen.";
 
 /** What every verb needs. `elements` is the session's own `IosElementSubstrate`,
  *  so re-resolution is the same code path the verify family uses. */
@@ -55,13 +58,19 @@ function descriptorFor(
 export function iosResult(
   action: DispatchedAction,
   ok: boolean,
-  extra: { error?: string; hint?: string; element?: ElementProbe; warnings?: string[] } = {},
+  extra: {
+    error?: string;
+    hint?: string;
+    element?: ElementProbe;
+    warnings?: string[];
+    structure?: RegionDiff;
+  } = {},
 ): ActionResult {
   return {
     ok,
     action,
     navigation: { changed: false, from: "", to: "", kind: null },
-    structure: { appeared: [], removed: [], newTabs: [] },
+    structure: extra.structure ?? emptyStructure(),
     console: { errors: [], warnings: 0 },
     pageErrors: [],
     network: EMPTY_NETWORK,
