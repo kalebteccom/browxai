@@ -34,6 +34,13 @@ engine land as an adapter rather than a rewrite.
 ```
 EngineKind = "chromium" | "firefox" | "webkit" | "android" | "safari"
            | "ios-app" | "android-app" | "electron"
+           | "macos-app" | "windows-app" | "linux-app"
+//   macos-app / windows-app / linux-app: plain DESKTOP apps (RFC 0016) through the OS
+//   accessibility tree, from a native helper per OS. One shared capability row (six
+//   sub-interfaces, deep false, five tools refused by name), behind `native-desktop`. The
+//   session carries `desktop()`, never `page()` or `native()`. No helper ships yet, so
+//   every session refuses at `<kind>-helper-missing`; the policy layer and the protocol
+//   client live in `src/engine/adapters/desktop/` with a fake helper for tests.
 //   ios-app / android-app: NATIVE apps (RFC 0008) — no Playwright Page, no CDP, no DOM and no
 //   URL. Both omit `page`, declare `element`, and sit behind the `native-device` capability.
 //   safari: REAL Safari.app over safaridriver — the FIRST non-Playwright engine
