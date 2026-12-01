@@ -25,7 +25,8 @@ function makeIO(opts: {
       if (args[0] === "devices") {
         return opts.devicesOut ?? `List of devices attached\n${SERIAL}\tdevice\n\n`;
       }
-      if (args.includes("pm") && args.includes("-s")) {
+      const rest = args[0] === "-s" ? args.slice(2) : args;
+      if (rest.includes("pm") && rest.includes("-s")) {
         return (opts.systemPackages ?? ["com.android.settings"])
           .map((p) => `package:${p}`)
           .join("\n");

@@ -45,7 +45,8 @@ function makePhone(opts: FakePhoneOpts = {}) {
         return `${opts.sdk ?? 34}\n`;
       }
       if (args.includes("pm") && args.includes("list") && args.includes("packages")) {
-        const list = args.includes("-s")
+        const rest = args[0] === "-s" ? args.slice(2) : args;
+        const list = rest.includes("-s")
           ? (opts.systemPackages ?? ["com.android.settings", "com.vendor.sys"])
           : [
               ...(opts.packages ?? ["com.acme.app", "com.other.app"]),
@@ -241,7 +242,8 @@ describe("AndroidPhoneDevice G7 deep links", () => {
       // Launching another allowlisted app updates the -p pin.
       await phone.launchApp("com.acme.second");
       await phone.openDeepLink("myapp://second");
-      const lastStart = calls.filter((c) => c.includes("VIEW")).pop()!;
+      const lastStart = calls.filter((c) => c.includes("android.intent.action.VIEW")).pop();
+      expect(lastStart).toBeDefined();
       expect(lastStart).toContain("'com.acme.second'");
     } finally {
       infoSpy.mockRestore();
@@ -257,16 +259,18 @@ describe("AndroidPhoneDevice G7 deep links", () => {
     phone.admitOnce("launch", "com.other.app");
     await phone.launchApp("com.other.app");
     await phone.openDeepLink("myapp://after-unlisted");
-    const afterUnlisted = calls.filter((c) => c.includes("VIEW")).pop()!;
+    const afterUnlisted = calls.filter((c) => c.includes("android.intent.action.VIEW")).pop();
+    expect(afterUnlisted).toBeDefined();
     expect(afterUnlisted).toContain("'com.acme.app'");
-    expect(afterUnlisted).not.toContain("com.other.app");
+    expect(afterUnlisted!.join(" ")).not.toContain("com.other.app");
 
     phone.admitOnce("launch", "com.android.settings");
     await phone.launchApp("com.android.settings");
     await phone.openDeepLink("myapp://after-system");
-    const afterSystem = calls.filter((c) => c.includes("VIEW")).pop()!;
+    const afterSystem = calls.filter((c) => c.includes("android.intent.action.VIEW")).pop();
+    expect(afterSystem).toBeDefined();
     expect(afterSystem).toContain("'com.acme.app'");
-    expect(afterSystem).not.toContain("com.android.settings");
+    expect(afterSystem!.join(" ")).not.toContain("com.android.settings");
   });
 });
 
