@@ -284,7 +284,14 @@ export class NativeActionSubstrate implements ActionSubstrate {
             return nativeResult(action, false, { error: messageOf(err) });
           }
         }
-        await this.io.tap(at.point.x, at.point.y).catch(() => undefined);
+        try {
+          await this.io.tap(at.point.x, at.point.y);
+        } catch (err) {
+          const msg = messageOf(err);
+          if (this.io.refuseSecureField || /^android-device-/.test(msg)) {
+            return nativeResult(action, false, { error: msg });
+          }
+        }
       } else if (!keycode) {
         try {
           const secErr = await this.secureFieldRefusal(undefined, false);

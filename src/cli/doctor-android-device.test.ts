@@ -113,5 +113,26 @@ describe("androidDeviceChecks", () => {
     expect(lowApiAndLocked.every((r) => r.ok)).toBe(true);
     expect(lowApiAndLocked.some((r) => r.warn && /API 29/.test(r.detail))).toBe(true);
     expect(lowApiAndLocked.some((r) => r.warn && /no focus window/.test(r.detail))).toBe(true);
+
+    const shadeOverApp = await androidDeviceChecks({
+      env: FULL_ENV,
+      run: okRun(),
+      io: {
+        text: async (args) => {
+          if (args[0] === "devices") return `List of devices attached\n${SERIAL}\tdevice\n\n`;
+          if (args.includes("dumpsys") && args.includes("window")) {
+            return (
+              "  mCurrentFocus=Window{1 u0 NotificationShade}\n" +
+              "  mFocusedApp=ActivityRecord{2 u0 com.acme.app/.MainActivity t1}\n"
+            );
+          }
+          if (args.includes("'ro.build.version.sdk'")) return "34\n";
+          return "Pixel 8\n";
+        },
+        binary: async () => Buffer.alloc(0),
+      },
+    });
+    expect(shadeOverApp.every((r) => r.ok)).toBe(true);
+    expect(shadeOverApp.some((r) => r.warn && /no focus window/.test(r.detail))).toBe(true);
   });
 });

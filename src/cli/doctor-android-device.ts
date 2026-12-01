@@ -24,11 +24,13 @@ import {
   defaultDeviceIO,
   deviceClassOf,
   devicesArgs,
+  foregroundArgs,
   isSystemAppPrefix,
   maskTransportText,
   namedAndroidDeviceSerial,
   onAndroidAppList,
   parseDevices,
+  parseStrictCurrentFocus,
   partitionAndroidDevices,
   type AdbDevice,
   type AndroidDeviceIO,
@@ -61,9 +63,12 @@ const infoRow = (detail: string, enable?: string): Check => ({
   ...(enable ? { enable } : {}),
 });
 
-function shortError(err: unknown, serial?: string): string {
-  const raw = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim();
-  return maskTransportText(raw, serial).slice(0, 160);
+function shortError(err: unknown, serials: readonly string[] = []): string {
+  let raw = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim();
+  for (const s of serials) {
+    if (s) raw = raw.replaceAll(s, "<device>");
+  }
+  return maskTransportText(raw).slice(0, 160);
 }
 
 /** Return the `android-device` doctor rows, or empty when neither the allowlist
@@ -173,7 +178,12 @@ async function checkListedAndState(
   try {
     rawRows = parseDevices(await io.text(devicesArgs()));
   } catch (err) {
-    rows.push(warnRow(`adb devices failed: ${shortError(err)}`, "check adb and run doctor again"));
+    rows.push(
+      warnRow(
+        `adb devices failed: ${shortError(err, allowlist)}`,
+        "check adb and run doctor again",
+      ),
+    );
     return undefined;
   }
 
@@ -262,9 +272,8 @@ async function checkScreen(
 ): Promise<Check> {
   const apps = androidDeviceAppsFrom(env);
   const appId = env[ANDROID_APP_ID_ENV]?.trim();
-  const device = new AndroidDevice(serial, io);
   try {
-    const fg = await device.foreground();
+    const fg = parseStrictCurrentFocus(await io.text(foregroundArgs(serial)));
     if (!fg) {
       return warnRow(
         "screen: no focus window reported",
@@ -281,7 +290,7 @@ async function checkScreen(
     return okRow(`screen: allowlisted app "${fg.packageName}" is frontmost`);
   } catch (err) {
     return warnRow(
-      `screen: foreground check failed (${shortError(err, serial)})`,
+      `screen: foreground check failed (${shortError(err, [serial])})`,
       "verify adb connectivity and run doctor again",
     );
   }

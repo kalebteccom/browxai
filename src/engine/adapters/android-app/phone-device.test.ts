@@ -147,6 +147,32 @@ describe("AndroidPhoneDevice G5 foreground fence", () => {
     await expect(phone.dumpHierarchy()).resolves.toContain("<hierarchy");
     await expect(phone.screenshot()).resolves.toEqual(PNG_MAGIC);
   });
+
+  it.each([
+    [
+      "NotificationShade over allowlisted mFocusedApp",
+      "  mCurrentFocus=Window{999 u0 NotificationShade}\n" +
+        "  mFocusedApp=ActivityRecord{abc u0 com.acme.app/.MainActivity t1}\n",
+    ],
+    [
+      "mCurrentFocus=null with allowlisted mFocusedApp",
+      "  mCurrentFocus=null\n" +
+        "  mFocusedApp=ActivityRecord{abc u0 com.acme.app/.MainActivity t1}\n",
+    ],
+  ] as const)(
+    "fails closed (no mFocusedApp fallback) on %s for foreground, reads, and input",
+    async (_label, dumpsysOut) => {
+      const { phone, calls } = makePhone({
+        onText: (args) =>
+          args.includes("dumpsys") && args.includes("window") ? dumpsysOut : undefined,
+      });
+      await expect(phone.foreground()).resolves.toBeNull();
+      await expectErrorCode(phone.tap(10, 20), "android-device-foreground-not-allowed");
+      await expectErrorCode(phone.dumpHierarchy(), "android-device-foreground-not-allowed");
+      await expectErrorCode(phone.screenshot(), "android-device-foreground-not-allowed");
+      expect(calls.every((argv) => argv.includes("dumpsys") && argv.includes("window"))).toBe(true);
+    },
+  );
 });
 
 describe("AndroidPhoneDevice G8 keys", () => {
@@ -220,6 +246,27 @@ describe("AndroidPhoneDevice G7 deep links", () => {
     } finally {
       infoSpy.mockRestore();
     }
+  });
+
+  it("never updates the -p deep-link pin to a single-use confirmed unlisted or system app", async () => {
+    const { phone, calls } = makePhone({
+      apps: ["com.acme.app", "com.android.settings"],
+      schemes: ["myapp"],
+    });
+
+    phone.admitOnce("launch", "com.other.app");
+    await phone.launchApp("com.other.app");
+    await phone.openDeepLink("myapp://after-unlisted");
+    const afterUnlisted = calls.filter((c) => c.includes("VIEW")).pop()!;
+    expect(afterUnlisted).toContain("'com.acme.app'");
+    expect(afterUnlisted).not.toContain("com.other.app");
+
+    phone.admitOnce("launch", "com.android.settings");
+    await phone.launchApp("com.android.settings");
+    await phone.openDeepLink("myapp://after-system");
+    const afterSystem = calls.filter((c) => c.includes("VIEW")).pop()!;
+    expect(afterSystem).toContain("'com.acme.app'");
+    expect(afterSystem).not.toContain("com.android.settings");
   });
 });
 
@@ -350,5 +397,19 @@ describe("AndroidPhoneDevice transport masking, read retry, and input no-retry",
     });
     await expectErrorCode(phone.tap(5, 5), "android-device-rate-limit");
     expect(calls).toEqual([]);
+  });
+
+  it("does not burn input quota when the foreground fence refuses an input", async () => {
+    const { phone, setForeground } = makePhone({
+      foreground: "com.bank.app/.Home",
+      limits: { input: 1, inputsPerSecond: 1 },
+    });
+    await expectErrorCode(phone.tap(5, 5), "android-device-foreground-not-allowed");
+    await expectErrorCode(phone.tap(5, 5), "android-device-foreground-not-allowed");
+
+    // Once the allowlisted app returns, the single input unit is still available.
+    setForeground("com.acme.app/.MainActivity");
+    await expect(phone.tap(5, 5)).resolves.toBeUndefined();
+    await expectErrorCode(phone.tap(5, 5), "android-device-rate-limit");
   });
 });

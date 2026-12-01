@@ -12,12 +12,14 @@ import {
   deepLinkArgs,
   firstAdbErrorLine,
   forceStopArgs,
+  foregroundArgs,
   inputTextArgs,
   installArgs,
   installFailure,
   keyEventArgs,
   listSystemPackagesArgs,
   parsePackages,
+  parseStrictCurrentFocus,
   schemeOf,
   type ForegroundApp,
 } from "./adb-commands.js";
@@ -25,6 +27,7 @@ import { defaultAapt2Runner, readApkPackageName, type Aapt2Runner } from "./apk-
 import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import {
   androidAppVerdict,
+  isAndroidSystemApp,
   unapprovedAndroidAppError,
   type AndroidAppVerb,
 } from "./device-app-policy.js";
@@ -33,6 +36,7 @@ import {
   ANDROID_DEVICE_URL_SCHEMES_ENV,
   onAndroidAppList,
 } from "./device-config.js";
+import { isSystemAppPrefix } from "./device-settings.js";
 import type { AndroidDeviceRateLimiter } from "./device-limits.js";
 
 /** Keycodes allowed on a physical Android device (RFC 0017 G8, D8).
@@ -156,7 +160,7 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   }
 
   override async foreground(): Promise<ForegroundApp | null> {
-    return this.readWithRetry(() => super.foreground());
+    return this.readWithRetry(() => this.strictForeground());
   }
 
   // ─── Input primitives (G5 fence + G8 keys + G10 rate limits + no input retry) ──
@@ -264,7 +268,15 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     this.admit("launch", packageName, systemPackages);
     this.deps.limits.take("launch");
     const component = await super.launchApp(packageName);
-    this.currentAppId = packageName;
+    // Only pin subsequent deep links (`am start -p`) to allowlisted non-system
+    // apps: a one-shot human confirmation for an unlisted or system app must
+    // never let later `navigate` calls target it without confirmation.
+    if (
+      onAndroidAppList(this.deps.apps, packageName) &&
+      !isAndroidSystemApp(packageName, systemPackages)
+    ) {
+      this.currentAppId = packageName;
+    }
     log.info("android-device: launched", { packageName });
     return component;
   }
@@ -301,6 +313,15 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
             ? "The list is empty, so every deep link refuses. "
             : `Allowed: ${this.deps.schemes.join(", ")}. `) +
           "On a phone `tel:`, `sms:`, `market:` and `content:` intents leave the app under test.",
+      );
+    }
+    if (
+      !onAndroidAppList(this.deps.apps, this.currentAppId) ||
+      isSystemAppPrefix(this.currentAppId)
+    ) {
+      throw new NativeDeviceError(
+        "android-device-app-not-allowed",
+        `deep links on a physical Android device may only pin to an allowlisted non-system app on ${ANDROID_DEVICE_APPS_ENV}.`,
       );
     }
     this.deps.limits.take("deepLink");
@@ -365,8 +386,12 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     return new Set(parsePackages(out));
   }
 
+  private async strictForeground(): Promise<ForegroundApp | null> {
+    return parseStrictCurrentFocus(await this.phoneIo.text(foregroundArgs(this.serial)));
+  }
+
   private async assertForeground(): Promise<void> {
-    const fg = await super.foreground();
+    const fg = await this.strictForeground();
     if (!fg || !onAndroidAppList(this.deps.apps, fg.packageName)) {
       throw foregroundRefusal(fg);
     }
@@ -383,10 +408,12 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   }
 
   private async runInput(fn: () => Promise<void>): Promise<void> {
-    this.deps.limits.take("input");
-    // A transport error during the foreground read happens before any input is
-    // dispatched, so only the input dispatch itself reports unconfirmed.
+    // Fast-fail if already over cap without mutating counters or touching adb.
+    this.deps.limits.check("input");
+    // A foreground refusal or transport error during the fence happens before
+    // any input is dispatched, so it neither burns input quota nor reports unconfirmed.
     await this.assertForeground();
+    this.deps.limits.take("input");
     try {
       await fn();
     } catch (err) {

@@ -169,7 +169,12 @@ export { SYSTEM_APP_PREFIXES, isSystemAppPrefix } from "./adapters/android-app/d
 export { androidDeviceLimitsFrom } from "./adapters/android-app/device-limits.js";
 export { partitionAndroidDevices } from "./adapters/android-app/device-discovery.js";
 export { aapt2Candidates, aapt2VersionArgs } from "./adapters/android-app/apk-package.js";
-export { adbVersionArgs, maskTransportText } from "./adapters/android-app/adb-commands.js";
+export {
+  adbVersionArgs,
+  foregroundArgs,
+  maskTransportText,
+  parseStrictCurrentFocus,
+} from "./adapters/android-app/adb-commands.js";
 export { warnAndroidDeviceTarget } from "./adapters/android-app/device-startup.js";
 export {
   defaultDevicectlRunner,

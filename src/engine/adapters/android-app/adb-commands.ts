@@ -292,6 +292,23 @@ export function parseForeground(dumpsysWindow: string): ForegroundApp | null {
   );
 }
 
+/** Strict foreground parser for physical Android devices (RFC 0017 G5/G6/G9).
+ *
+ *  Accepts ONLY `mCurrentFocus=Window{... <package>/<activity>}` and NEVER
+ *  falls back to `mFocusedApp`. On a locked phone (`NotificationShade`,
+ *  `Keyguard`, `StatusBar`, `BiometricPrompt`) or mid-transition
+ *  (`mCurrentFocus=null`), `mFocusedApp` can still name the allowlisted app
+ *  behind the lock screen or system overlay; failing closed here prevents reads
+ *  and input from slipping through. */
+export function parseStrictCurrentFocus(dumpsysWindow: string): ForegroundApp | null {
+  const line = /mCurrentFocus=([^\r\n]+)/.exec(dumpsysWindow)?.[1]?.trim();
+  if (!line) return null;
+  return focusFrom(
+    line,
+    /^Window\{[^}]*\s+([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\/([A-Za-z0-9._$]+)\}/,
+  );
+}
+
 function focusFrom(text: string, pattern: RegExp): ForegroundApp | null {
   const m = pattern.exec(text);
   if (!m?.[1] || !m[2]) return null;

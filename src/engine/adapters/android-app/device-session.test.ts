@@ -1,6 +1,7 @@
 // Unit tests for the 5-step physical-device session open order (RFC 0017 section 3).
 
 import { describe, expect, it } from "vitest";
+import { leaseAndroidSerial } from "../android-app.engine.js";
 import { NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import { launchAndroidDeviceSession } from "./device-session.js";
 
@@ -162,5 +163,35 @@ describe("launchAndroidDeviceSession (RFC 0017 section 3)", () => {
     expect(calls).toContainEqual(["-s", SERIAL, "shell", "am", "force-stop", "'com.acme.app'"]);
     expect(held.size).toBe(0);
     expect(released).toEqual([SERIAL]);
+  });
+
+  it("leaseAndroidSerial masks physical serials and host:port on contention while keeping emulator serials named", async () => {
+    const leases = new Map<string, string>();
+    const releasePhone = leaseAndroidSerial(leases, SERIAL, "owner-session");
+    try {
+      let caught: unknown;
+      try {
+        leaseAndroidSerial(leases, SERIAL, "other-session");
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(NativeDeviceError);
+      expect((caught as NativeDeviceError).code).toBe("native-device-leased");
+      expect((caught as NativeDeviceError).message).toContain("the allowlisted physical device");
+      expect((caught as NativeDeviceError).message).toContain("owner-session");
+      expect((caught as NativeDeviceError).message).not.toContain(SERIAL);
+      expect((caught as NativeDeviceError).message).not.toContain("192.168.1.77");
+    } finally {
+      await releasePhone();
+    }
+
+    const releaseEmu = leaseAndroidSerial(leases, "emulator-5554", "emu-owner");
+    try {
+      expect(() => leaseAndroidSerial(leases, "emulator-5554", "emu-other")).toThrow(
+        /device "emulator-5554" is already leased by session "emu-owner"/,
+      );
+    } finally {
+      await releaseEmu();
+    }
   });
 });

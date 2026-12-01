@@ -17,7 +17,7 @@ import { defaultDeviceIO, NativeDeviceError, type AndroidDeviceIO } from "./devi
 import { AndroidDeviceRateLimiter } from "./device-limits.js";
 import { androidDeviceSettingsFrom, type AndroidDeviceSettings } from "./device-settings.js";
 import type { AndroidNativeHandle } from "./handle.js";
-import { AndroidPhoneDevice, type Sleep } from "./phone-device.js";
+import { AndroidPhoneDevice, sanitizePhoneIO, type Sleep } from "./phone-device.js";
 
 export interface AndroidDeviceSessionDeps {
   env: NodeJS.ProcessEnv;
@@ -36,7 +36,8 @@ export async function findReadyAndroidDevice(
   serial: string,
   io: AndroidDeviceIO,
 ): Promise<AdbDevice> {
-  const rows = parseDevices(await io.text(devicesArgs()));
+  const safeIo = sanitizePhoneIO(io, serial);
+  const rows = parseDevices(await safeIo.text(devicesArgs()));
   const row = rows.find((d) => d.serial === serial);
   if (!row || row.state === "offline") {
     throw new NativeDeviceError(

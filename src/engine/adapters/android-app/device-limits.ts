@@ -110,18 +110,28 @@ export class AndroidDeviceRateLimiter {
     private readonly clock: () => number = () => Date.now(),
   ) {}
 
-  /** Consume one unit of `kind`, or throw `android-device-rate-limit` without counting it. */
-  take(kind: AndroidLimitKind): void {
+  /** Check whether `kind` is within limits without mutating any counter. */
+  check(kind: AndroidLimitKind): void {
     if (this.totals[kind] >= this.caps[kind]) {
       throw this.limitExceeded(kind);
     }
     if (kind === "input") {
       const now = this.clock();
       const cutoff = now - ROLLING_WINDOW_MS;
-      this.inputTimestamps = this.inputTimestamps.filter((ts) => ts > cutoff);
-      if (this.inputTimestamps.length >= this.caps.inputsPerSecond) {
+      const active = this.inputTimestamps.filter((ts) => ts > cutoff);
+      if (active.length >= this.caps.inputsPerSecond) {
         throw this.limitExceeded("inputsPerSecond");
       }
+    }
+  }
+
+  /** Consume one unit of `kind`, or throw `android-device-rate-limit` without counting it. */
+  take(kind: AndroidLimitKind): void {
+    this.check(kind);
+    if (kind === "input") {
+      const now = this.clock();
+      const cutoff = now - ROLLING_WINDOW_MS;
+      this.inputTimestamps = this.inputTimestamps.filter((ts) => ts > cutoff);
       this.inputTimestamps.push(now);
     }
     this.totals[kind] += 1;

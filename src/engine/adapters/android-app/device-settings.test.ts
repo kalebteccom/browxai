@@ -98,6 +98,18 @@ describe("androidDeviceSettingsFrom", () => {
     );
   });
 
+  it("refuses a mixed allowlist containing any emulator serial even when BROWX_ANDROID_APP_SERIAL names a physical serial", () => {
+    expectCode(
+      () =>
+        androidDeviceSettingsFrom({
+          ...VALID_ENV,
+          BROWX_ANDROID_DEVICE_ALLOWLIST: "emulator-5554,0123456789ABCDEF",
+          BROWX_ANDROID_APP_SERIAL: "0123456789ABCDEF",
+        }),
+      "android-device-not-allowlisted",
+    );
+  });
+
   it("refuses missing BROWX_ANDROID_APP_ID", () => {
     expectCode(
       () => androidDeviceSettingsFrom({ ...VALID_ENV, BROWX_ANDROID_APP_ID: "" }),

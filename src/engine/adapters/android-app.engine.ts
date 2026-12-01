@@ -29,6 +29,7 @@ import { AndroidDevice, defaultDeviceIO, NativeDeviceError } from "./android-app
 import {
   ANDROID_SERIAL_ENV,
   assertRequestedEmulatorSerial,
+  deviceClassOf,
   pickEmulatorSerial,
 } from "./android-app/device-config.js";
 import { launchAndroidDeviceSession } from "./android-app/device-session.js";
@@ -50,18 +51,27 @@ async function pickSerial(): Promise<string> {
   return pickEmulatorSerial(rows, wanted);
 }
 
-/** Claim the serial for this session, or refuse naming the holder. */
-function lease(serial: string, sessionId: string): () => Promise<void> {
-  const holder = LEASES.get(serial);
+/** Claim `serial` in `leases` for `sessionId`, or refuse naming the holder.
+ *  Physical serials and `host:port` endpoints are never echoed in the refusal. */
+export function leaseAndroidSerial(
+  leases: Map<string, string>,
+  serial: string,
+  sessionId: string,
+): () => Promise<void> {
+  const holder = leases.get(serial);
   if (holder && holder !== sessionId) {
+    const isEmulator = deviceClassOf(serial) === "emulator";
+    const subject = isEmulator ? `device "${serial}"` : "the allowlisted physical device";
+    const next = isEmulator
+      ? `Close that session, or boot a second emulator and point ${ANDROID_SERIAL_ENV} at it.`
+      : "Close that session before opening a new one on this physical device.";
     throw new NativeDeviceError(
       "native-device-leased",
-      `device "${serial}" is already leased by session "${holder}". Only one UiAutomator client ` +
-        "can hold a device: a second `uiautomator dump` fails for both. Close that session, or " +
-        `boot a second emulator and point ${ANDROID_SERIAL_ENV} at it.`,
+      `${subject} is already leased by session "${holder}". Only one UiAutomator client ` +
+        `can hold a device: a second \`uiautomator dump\` fails for both. ${next}`,
     );
   }
-  LEASES.set(serial, sessionId);
+  leases.set(serial, sessionId);
   // Returns `Promise<void>` without being `async`, which is the spelling the
   // substrate-adapter rule warns about — and it is safe HERE for the reason that
   // rule turns on: the hazard is an injected accessor throwing during argument
@@ -69,9 +79,14 @@ function lease(serial: string, sessionId: string): () => Promise<void> {
   // `Map.delete` over an in-process table cannot throw, so there is nothing for
   // an `async` keyword to convert into a rejection.
   return () => {
-    if (LEASES.get(serial) === sessionId) LEASES.delete(serial);
+    if (leases.get(serial) === sessionId) leases.delete(serial);
     return Promise.resolve();
   };
+}
+
+/** Claim the serial for this session, or refuse naming the holder. */
+function lease(serial: string, sessionId: string): () => Promise<void> {
+  return leaseAndroidSerial(LEASES, serial, sessionId);
 }
 
 async function makeAndroidAppAdapter(opts: SessionOptions): Promise<BrowserSession> {

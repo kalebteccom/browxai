@@ -60,6 +60,15 @@ function resolveAllowedPhysicalSerial(env: NodeJS.ProcessEnv): string {
     );
   }
 
+  if (allowlist.some((entry) => deviceClassOf(entry) === "emulator")) {
+    throw new NativeDeviceError(
+      "android-device-not-allowlisted",
+      `${ANDROID_DEVICE_ALLOWLIST_ENV} is for physical devices only and must not contain ` +
+        "`emulator-<port>` serials. Remove emulator entries from it and use " +
+        `${ANDROID_SERIAL_ENV} if several emulators are attached.`,
+    );
+  }
+
   const serial = namedAndroidDeviceSerial(env);
   if (!serial) {
     throw new NativeDeviceError(
@@ -67,15 +76,6 @@ function resolveAllowedPhysicalSerial(env: NodeJS.ProcessEnv): string {
       requested
         ? `${ANDROID_SERIAL_ENV} is not on ${ANDROID_DEVICE_ALLOWLIST_ENV}. Name an exact serial from the allowlist.`
         : `${ANDROID_DEVICE_ALLOWLIST_ENV} lists more than one device. Name one with ${ANDROID_SERIAL_ENV}.`,
-    );
-  }
-
-  if (deviceClassOf(serial) === "emulator") {
-    throw new NativeDeviceError(
-      "android-device-not-allowlisted",
-      `${ANDROID_DEVICE_ALLOWLIST_ENV} is for physical devices, not emulator serials (` +
-        "`emulator-<port>`). Unset it for emulator sessions and use " +
-        `${ANDROID_SERIAL_ENV} if several emulators are attached.`,
     );
   }
 
