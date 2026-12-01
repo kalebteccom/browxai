@@ -1,0 +1,10 @@
+[package]
+name = "browxai-desktop-backend-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+browxai-desktop-core = { path = "../core" }
+browxai-desktop-protocol = { path = "../protocol" }

@@ -1,6 +1,6 @@
 # ci-optimised: v1
-# The one required status check of the branch rule is `ci/woodpecker/push/woodpecker`, which is the status of this file. It runs after the three other workflows and only when all passed, so a merge waits for the whole suite: `gate` (static checks, package build), `tests` (unit suite on Node 22 and 26) and `browser` (real-browser keystones on the browser runner). Push events only; main has no keystone workflow, so this one skips main too.
-depends_on: [gate, browser, tests]
+# The one required status check of the branch rule is `ci/woodpecker/push/woodpecker`, which is the status of this file. It runs after the four other workflows and only when all passed, so a merge waits for the whole suite: `gate` (static checks, package build), `tests` (unit suite on Node 22 and 26), `browser` (real-browser keystones on the browser runner) and `desktop` (Linux X11 helper build and Xvfb keystone). Push events only; main has no keystone workflow, so this one skips main too.
+depends_on: [gate, browser, tests, desktop]
 when:
   - event: push
     branch:
@@ -9,4 +9,4 @@ steps:
   - name: verdict
     image: node:22-bookworm
     commands:
-      - echo "gate, tests and browser workflows passed"
+      - echo "gate, tests, browser and desktop workflows passed"

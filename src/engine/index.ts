@@ -212,4 +212,36 @@ export {
   MACOS_HELPER_SOCKET_ENV,
   type ConnectMacosOptions,
 } from "./adapters/desktop/connect-macos.js";
+export {
+  HELPER_PINS,
+  HELPER_PATH_ENV,
+  helperTargetFor,
+  pinFor,
+  verifyHelperDigest,
+  type DesktopHelperTarget,
+  type HelperPin,
+} from "./adapters/desktop/helper-pins.js";
+export {
+  HELPER_DIR_ENV,
+  DEFAULT_HELPER_DIRNAME,
+  helperPaths,
+  resolveHelperDir,
+  realHelperContext,
+  type HelperLayoutContext,
+  type HelperPaths,
+} from "./adapters/desktop/helper-layout.js";
+export {
+  installDesktopHelper,
+  desktopHelperStatus,
+  type InstallHelperDeps,
+  type InstallHelperResult,
+  type HelperStatusResult,
+} from "./adapters/desktop/helper-installer.js";
+export {
+  connectLinuxHelper,
+  buildLinuxHelperEnv,
+  resolveVerifiedLinuxHelper,
+  LINUX_HELPER_ALLOWED_ENV,
+  type ConnectLinuxDeps,
+} from "./adapters/desktop/connect-linux.js";
 export { connectorFor } from "./adapters/desktop/desktop-connect.js";

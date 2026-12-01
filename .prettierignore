@@ -30,3 +30,6 @@ packages/capability-testbed
 
 # RFC 0002 research archive: imported reports kept verbatim for provenance.
 docs/rfcs/references/0*.md
+
+# Rust desktop helper build output.
+helpers/desktop/target

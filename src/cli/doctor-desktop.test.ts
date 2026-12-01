@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import { desktopChecks } from "./doctor-desktop.js";
 
 const linux = (env: NodeJS.ProcessEnv, capabilityOn = true) =>
-  desktopChecks({ env, hostPlatform: "linux", capabilityOn });
+  desktopChecks({
+    env,
+    hostPlatform: "linux",
+    capabilityOn,
+    linux: {
+      run: () => {
+        throw new Error("stubbed");
+      },
+    },
+  });
 
 describe("desktopChecks (RFC 0016 section 11)", () => {
   it("is silent unless native-desktop is on or a desktop kind is selected", async () => {
@@ -46,10 +55,11 @@ describe("desktopChecks (RFC 0016 section 11)", () => {
     expect(one.some((r) => r.detail === "default target exe:/usr/bin/a")).toBe(true);
   });
 
-  it("says this build has no helper on Linux and Windows", async () => {
+  it("reports Linux helper status rows and the Windows placeholder row", async () => {
     const linuxRows = await linux({ BROWX_DESKTOP_APPS: "exe:/usr/bin/a" });
-    expect(linuxRows.at(-1)).toMatchObject({ info: true });
-    expect(linuxRows.at(-1)?.detail).toContain("linux-app-helper-missing");
+    expect(linuxRows.every((r) => r.ok)).toBe(true);
+    expect(linuxRows.some((r) => r.detail.includes("helper:"))).toBe(true);
+    expect(linuxRows.some((r) => r.detail.includes("session type:"))).toBe(true);
 
     const winRows = await desktopChecks({
       env: { BROWX_DESKTOP_APPS: "path:C:\\Apps\\a.exe" },

@@ -8,7 +8,17 @@ describe("browxai desktop permissions", () => {
     let err = "";
     const code = await runDesktop(["unknown"], { stderr: (s) => (err += s) });
     expect(code).toBe(2);
-    expect(err).toContain("usage: browxai desktop permissions");
+    expect(err).toContain("usage: browxai desktop <permissions|helper>");
+  });
+
+  it("dispatches desktop helper status --json through runDesktop", async () => {
+    let out = "";
+    const code = await runDesktop(["helper", "status", "--json"], {
+      stdout: (s) => (out += s),
+    });
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out) as { source: string; digestState: string };
+    expect(["override", "installed", "missing"]).toContain(parsed.source);
   });
 
   it("reports not-applicable off macOS", async () => {

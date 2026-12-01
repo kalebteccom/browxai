@@ -23,7 +23,7 @@ import {
   type DesktopPlatform,
   type EngineKind,
 } from "../engine/index.js";
-import { linuxDesktopHelperRows } from "./doctor-desktop-linux.js";
+import { linuxDesktopHelperRows, type LinuxDoctorDeps } from "./doctor-desktop-linux.js";
 import { macosDesktopHelperRows, type MacosDesktopDoctorDeps } from "./doctor-desktop-macos.js";
 import { windowsDesktopHelperRows } from "./doctor-desktop-windows.js";
 
@@ -36,6 +36,7 @@ export interface DesktopDoctorDeps {
   capabilityOn: boolean;
   selectedEngine?: EngineKind;
   macos?: MacosDesktopDoctorDeps;
+  linux?: LinuxDoctorDeps;
 }
 
 const DESKTOP_KINDS: ReadonlySet<string> = new Set(Object.values(DESKTOP_ENGINE_FOR));
@@ -62,7 +63,9 @@ async function helperRowsFor(
   if (platform === "macos") {
     return macosDesktopHelperRows({ env, ...deps.macos });
   }
-  if (platform === "linux") return linuxDesktopHelperRows();
+  if (platform === "linux") {
+    return linuxDesktopHelperRows({ env, ...deps.linux });
+  }
   return windowsDesktopHelperRows();
 }
 

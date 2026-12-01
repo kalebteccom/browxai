@@ -97,6 +97,8 @@ Usage: browxai [subcommand]
   browxai desktop permissions   check and request macOS Accessibility and Screen
                                 Recording permissions for Browxai Desktop Helper
                                 (operator-run only; never touches TCC or tccutil).
+  browxai desktop helper <sub>  manage pinned native desktop helpers: \`install\`
+                                and \`status\` (Linux and Windows).
   browxai plugin <sub>          install, remove, list, info, upgrade or sync
                                 plugins. Everything stays in the workspace.
                                 \`browxai plugin help\` lists them.

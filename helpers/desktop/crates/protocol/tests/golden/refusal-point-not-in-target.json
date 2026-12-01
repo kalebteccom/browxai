@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "error": {
+    "code": -32000,
+    "message": "desktop-point-not-in-target: the point belongs to another process, so the pointer event was not sent.",
+    "data": {
+      "code": "desktop-point-not-in-target"
+    }
+  }
+}

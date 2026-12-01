@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "root": {
+      "type": "gtk",
+      "role": "frame",
+      "identifier": "main-window",
+      "label": "Browxai Fixture",
+      "secure": false,
+      "enabled": true,
+      "visible": true,
+      "focused": true,
+      "rect": { "x": 10, "y": 20, "width": 640, "height": 480 },
+      "windowId": "12582913",
+      "pid": 4201,
+      "children": [
+        {
+          "type": "gtk",
+          "role": "push button",
+          "identifier": "btn-submit",
+          "label": "Submit",
+          "secure": false,
+          "enabled": true,
+          "visible": true,
+          "rect": { "x": 30, "y": 80, "width": 120, "height": 36 },
+          "windowId": "12582913",
+          "pid": 4201,
+          "children": []
+        },
+        {
+          "type": "gtk",
+          "role": "password text",
+          "identifier": "input-secret",
+          "label": "Passphrase",
+          "value": "<secure>",
+          "secure": true,
+          "enabled": true,
+          "visible": true,
+          "rect": { "x": 30, "y": 130, "width": 200, "height": 32 },
+          "windowId": "12582913",
+          "pid": 4201,
+          "children": []
+        }
+      ]
+    },
+    "nodes": 3,
+    "ms": 4
+  }
+}

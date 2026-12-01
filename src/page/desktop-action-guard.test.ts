@@ -110,6 +110,9 @@ describe("isActionFallbackError", () => {
     expect(isActionFallbackError(new DesktopError("desktop-action-unsupported", "nope"))).toBe(
       true,
     );
+    expect(isActionFallbackError(new DesktopError("linux-app-action-unsupported", "no act"))).toBe(
+      true,
+    );
 
     // Every guard refusal or transport error must propagate immediately without fallback.
     expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.notFrontmost, "fg"))).toBe(false);

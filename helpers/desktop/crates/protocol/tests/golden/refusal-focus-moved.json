@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "error": {
+    "code": -32000,
+    "message": "desktop-focus-moved: focus left the target after 32 characters.",
+    "data": {
+      "code": "desktop-focus-moved",
+      "sent": 32
+    }
+  }
+}
