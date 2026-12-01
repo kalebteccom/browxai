@@ -384,6 +384,36 @@ describe("NativeActionSubstrate", () => {
     expect(io.calls).toEqual(["key KEYCODE_BACK", "text a"]);
   });
 
+  it.each([
+    "android-device-input-unconfirmed: adb transport failed",
+    "android-device-foreground-not-allowed: wrong app in front",
+    "android-device-rate-limit: input cap exceeded",
+  ])(
+    "press with target propagates physical-device tap failure (%s) and never dispatches keyEvent or typeText",
+    async (tapError) => {
+      const { screen } = screenOver(SCREEN);
+      const baseIo = recordingInput();
+      const io = {
+        ...baseIo,
+        refuseSecureField: true,
+        tap: async () => {
+          throw new Error(tapError);
+        },
+      };
+      const sub = new NativeActionSubstrate(
+        io,
+        new NativeElementSubstrate(screen, new RefRegistry()),
+      );
+      const keyRes = await sub.press({ target: { selector: "~submit" }, key: "enter" });
+      expect(keyRes.ok).toBe(false);
+      expect(keyRes.error).toContain(tapError);
+      const charRes = await sub.press({ target: { selector: "~submit" }, key: "a" });
+      expect(charRes.ok).toBe(false);
+      expect(charRes.error).toContain(tapError);
+      expect(baseIo.calls).toEqual([]);
+    },
+  );
+
   it("scroll drags the content the OPPOSITE way to the requested direction", async () => {
     // Scrolling a list DOWN means dragging the content UP. Getting this
     // backwards is the classic native-automation bug.

@@ -15,7 +15,7 @@
 import type { AndroidDevice } from "../engine/adapters/android-app/device.js";
 import type { AndroidNativeHandle } from "../engine/adapters/android-app/handle.js";
 import { AndroidLifecycle } from "../engine/adapters/android-app/lifecycle.js";
-import type { NativeAppTarget } from "../engine/native-types.js";
+import type { NativeAppGuard, NativeAppTarget } from "../engine/native-types.js";
 import { NativeScreen } from "../page/native-screen.js";
 import type { BrowserSession } from "./types.js";
 
@@ -24,6 +24,7 @@ export function buildNativeHandle(
   device: AndroidDevice,
   app: NativeAppTarget | undefined,
   release: () => Promise<void>,
+  appGuard?: NativeAppGuard,
 ): AndroidNativeHandle {
   const handle: AndroidNativeHandle = {
     engine: "android-app",
@@ -38,6 +39,7 @@ export function buildNativeHandle(
       appPackage: () => handle.app?.appId,
     }),
     app,
+    ...(appGuard ? { appGuard } : {}),
     close: release,
   };
   return handle;

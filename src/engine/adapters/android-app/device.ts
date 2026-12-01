@@ -244,7 +244,7 @@ export class AndroidDevice {
   }
 
   /** Press a hardware or software key by its `KEYCODE_*` name. */
-  async keyEvent(keycode: string): Promise<void> {
+  async keyEvent(keycode: string, _opts?: { raw?: boolean }): Promise<void> {
     await this.io.text(keyEventArgs(keycode, this.serial));
   }
 

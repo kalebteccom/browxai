@@ -41,11 +41,13 @@ import type { ScriptSubstrate } from "./script-substrate-types.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate-types.js";
 import type { StorageSubstrate } from "./storage-substrate-types.js";
 import type { TargetSubstrate } from "./target-substrate-types.js";
-import { NativeActionSubstrate } from "./action-substrate-android-app.js";
+import {
+  NativeActionSubstrate,
+  type AndroidStructureSource,
+} from "./action-substrate-android-app.js";
 import { NativeCaptureSubstrate } from "./capture-substrate-android-app.js";
 import { NativeElementSubstrate } from "./element-substrate-android-app.js";
 import { ACTION_MAX_AGE_MS } from "./native-screen.js";
-import type { NativeStructureSource } from "./native-structure.js";
 import { NativeSnapshotSubstrate } from "./snapshot-substrate-android-app.js";
 import { NativeTargetSubstrate } from "./target-substrate-android-app.js";
 import { NativeNoNetworkSubstrate } from "./network-substrate-android-app.js";
@@ -89,12 +91,15 @@ export function androidAppSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
    *  over one session for no reason. */
   const elementsOf = (e: SessionEntry): NativeElementSubstrate =>
     new NativeElementSubstrate(handleOf(e).screen, e.refs, ANDROID_APP_ENGINE);
-  const structureOf = (e: SessionEntry): NativeStructureSource => {
+  const structureOf = (e: SessionEntry): AndroidStructureSource => {
     const screen = handleOf(e).screen;
     return {
       read: async () =>
         (await screen.read(e.refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).root,
       peek: () => screen.peek()?.root,
+      peekRoots: () => screen.peek()?.roots,
+      readRoots: async () =>
+        (await screen.read(e.refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).roots,
     };
   };
   return {

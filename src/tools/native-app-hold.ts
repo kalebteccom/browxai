@@ -17,7 +17,8 @@ import type { SessionHost } from "./host.js";
 const HINT =
   "A person approves each launch or install of this app on the phone, on the human channel. " +
   "`approve_actions` cannot grant `native_device_app`. To let the agent reach the app without " +
-  "asking, the operator lists its bundle id in BROWX_IOS_DEVICE_APPS.";
+  "asking, the operator lists its app id in the device app allowlist (BROWX_IOS_DEVICE_APPS or " +
+  "BROWX_ANDROID_DEVICE_APPS).";
 
 /** Either the refusal to return, or `release`, which the caller runs in a
  *  `finally` around the lifecycle call. */

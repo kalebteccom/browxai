@@ -41,6 +41,7 @@ import type {
   TouchRequest,
 } from "./gesture-types.js";
 import {
+  ANDROID_KEYS,
   NATIVE_ENVELOPE_NOTE,
   androidKeyCode,
   descriptorFor,
@@ -49,6 +50,7 @@ import {
   pointFor,
   probeAfter,
 } from "./native-actions.js";
+import { hasFocusedPasswordNode, hasPasswordNodeAt, type NativeNode } from "./native-hierarchy.js";
 import { nativeAliasRefusal } from "./native-secrets.js";
 import {
   emptyStructure,
@@ -59,6 +61,10 @@ import {
 } from "./native-structure.js";
 
 const ANDROID_SECRET_WHY = "the value would reach the device as `adb` arguments";
+const ANDROID_SECURE_FIELD_ERROR =
+  "android-device-secure-field: refused to type into a password field on a physical Android " +
+  "device. `adb shell input text` exposes typed values in host and device arguments, so a " +
+  "person enters passwords directly on the phone.";
 
 /** The device verbs this substrate dispatches. The injected seam is the whole
  *  test strategy: a fake records the argv, and the assertions are on what would
@@ -72,10 +78,21 @@ export interface NativeInputIO {
   ): Promise<void>;
   motionEvent(phase: "DOWN" | "MOVE" | "UP", x: number, y: number): Promise<void>;
   typeText(value: string): Promise<void>;
-  keyEvent(keycode: string): Promise<void>;
+  keyEvent(keycode: string, opts?: { raw?: boolean }): Promise<void>;
   openDeepLink(url: string): Promise<void>;
   screenSize(): Promise<{ width: number; height: number }>;
+  /** True on a physical Android device so typing into `password="true"` fields refuses. */
+  readonly refuseSecureField?: boolean;
+  /** Optional synchronous G8 key check run before tapping a target on `press`. */
+  assertKeyAllowed?(keycode: string, opts?: { raw?: boolean }): void;
 }
+
+/** Live hierarchy-node accessor folded into `NativeStructureSource` when
+ *  available so physical-device secure-field checks stay within 5 constructor params. */
+export type AndroidStructureSource = NativeStructureSource & {
+  peekRoots?: () => readonly NativeNode[] | undefined;
+  readRoots?: () => Promise<readonly NativeNode[]>;
+};
 
 /** Default swipe duration. 300ms reads as a scroll to Android's gesture
  *  detectors; much faster registers as a fling and overshoots, much slower as a
@@ -91,10 +108,25 @@ export class NativeActionSubstrate implements ActionSubstrate {
     private readonly io: NativeInputIO,
     private readonly elements: ElementSubstrate,
     engine = "android-app",
-    private readonly structure?: NativeStructureSource,
+    private readonly structure?: AndroidStructureSource,
     private readonly secrets?: Pick<SecretRegistry, "names">,
   ) {
     this.engine = engine;
+  }
+
+  /** On physical devices (`refuseSecureField === true`), check whether `point`
+   *  or the currently focused view is a `password="true"` field before sending
+   *  text input. Returns an error string to refuse, or undefined to proceed. */
+  private async secureFieldRefusal(
+    point?: { x: number; y: number },
+    preferPeek = false,
+  ): Promise<string | undefined> {
+    if (!this.io.refuseSecureField || !this.structure?.readRoots) return undefined;
+    const roots = preferPeek
+      ? (this.structure.peekRoots?.() ?? (await this.structure.readRoots()))
+      : await this.structure.readRoots();
+    const blocked = point ? hasPasswordNodeAt(roots, point) : hasFocusedPasswordNode(roots);
+    return blocked ? ANDROID_SECURE_FIELD_ERROR : undefined;
   }
 
   private async observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
@@ -187,6 +219,8 @@ export class NativeActionSubstrate implements ActionSubstrate {
     if (args.target.coords) {
       return this.observe(async () => {
         try {
+          const secErr = await this.secureFieldRefusal(args.target.coords);
+          if (secErr) return nativeResult(action, false, { error: secErr });
           await this.io.tap(args.target.coords!.x, args.target.coords!.y);
           await this.io.typeText(args.value);
           return nativeResult(action, true);
@@ -199,6 +233,8 @@ export class NativeActionSubstrate implements ActionSubstrate {
     if ("error" in at) return nativeResult(action, false, { error: at.error });
     const pre = this.structure?.peek?.();
     try {
+      const secErr = await this.secureFieldRefusal(at.point, true);
+      if (secErr) return nativeResult(action, false, { error: secErr });
       await this.io.tap(at.point.x, at.point.y);
       await this.io.typeText(args.value);
     } catch (err) {
@@ -220,6 +256,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
     const aliasErr = nativeAliasRefusal(this.secrets, args.key, this.engine, ANDROID_SECRET_WHY);
     if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     const keycode = androidKeyCode(args.key);
+    const isRawKeycode = keycode !== null && ANDROID_KEYS[args.key.toLowerCase()] === undefined;
     if (!keycode && args.key.length !== 1) {
       return nativeResult(action, false, {
         error:
@@ -228,14 +265,43 @@ export class NativeActionSubstrate implements ActionSubstrate {
           "arrows), a raw `KEYCODE_*`, or a single character to type it.",
       });
     }
+    if (keycode) {
+      try {
+        this.io.assertKeyAllowed?.(keycode, { raw: isRawKeycode });
+      } catch (err) {
+        return nativeResult(action, false, { error: messageOf(err) });
+      }
+    }
     return this.observe(async () => {
       if (args.target) {
         const at = await pointFor(this.elements, args.target);
         if ("error" in at) return nativeResult(action, false, { error: at.error });
-        await this.io.tap(at.point.x, at.point.y).catch(() => undefined);
+        if (!keycode) {
+          try {
+            const secErr = await this.secureFieldRefusal(at.point, true);
+            if (secErr) return nativeResult(action, false, { error: secErr });
+          } catch (err) {
+            return nativeResult(action, false, { error: messageOf(err) });
+          }
+        }
+        try {
+          await this.io.tap(at.point.x, at.point.y);
+        } catch (err) {
+          const msg = messageOf(err);
+          if (this.io.refuseSecureField || /^android-device-/.test(msg)) {
+            return nativeResult(action, false, { error: msg });
+          }
+        }
+      } else if (!keycode) {
+        try {
+          const secErr = await this.secureFieldRefusal(undefined, false);
+          if (secErr) return nativeResult(action, false, { error: secErr });
+        } catch (err) {
+          return nativeResult(action, false, { error: messageOf(err) });
+        }
       }
       try {
-        if (keycode) await this.io.keyEvent(keycode);
+        if (keycode) await this.io.keyEvent(keycode, { raw: isRawKeycode });
         else await this.io.typeText(args.key);
       } catch (err) {
         return nativeResult(action, false, { error: messageOf(err) });

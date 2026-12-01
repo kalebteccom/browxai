@@ -192,6 +192,17 @@ export function listPackagesArgs(thirdPartyOnly: boolean, serial?: string): read
   ];
 }
 
+/** `adb -s <serial> shell pm list packages -s` - system packages only, used
+ *  alongside the system-prefix list on physical devices to identify system apps. */
+export function listSystemPackagesArgs(serial?: string): readonly string[] {
+  return [...serialFlag(serial), "shell", "pm", "list", "packages", "-s"];
+}
+
+/** `adb version` - used by `browxai doctor` to check platform-tools availability. */
+export function adbVersionArgs(): readonly string[] {
+  return ["version"];
+}
+
 /** `adb -s <serial> shell cmd package resolve-activity --brief <package>` — the
  *  launcher activity, so launching is a precise `am start -n` rather than a
  *  `monkey` invocation that reports success whatever happened. */
@@ -226,14 +237,21 @@ export function clearAppArgs(packageName: string, serial?: string): readonly str
   return [...serialFlag(serial), "shell", "pm", "clear", shellQuote(packageName)];
 }
 
-/** `adb -s <serial> shell am start -a android.intent.action.VIEW -d <url>` — the
- *  deep-link open that `navigate` maps onto. */
-export function deepLinkArgs(url: string, serial?: string): readonly string[] {
+/** `adb -s <serial> shell am start [-p <package>] -a android.intent.action.VIEW -d <url>` -
+ *  the deep-link open that `navigate` maps onto. On a physical device, `-p <package>`
+ *  pins intent resolution to the app under test so no other installed app claiming
+ *  the scheme can take over. */
+export function deepLinkArgs(
+  url: string,
+  serial?: string,
+  packageName?: string,
+): readonly string[] {
   return [
     ...serialFlag(serial),
     "shell",
     "am",
     "start",
+    ...(packageName ? ["-p", shellQuote(packageName)] : []),
     "-a",
     "android.intent.action.VIEW",
     "-d",
@@ -271,6 +289,23 @@ export function parseForeground(dumpsysWindow: string): ForegroundApp | null {
   return (
     focusFrom(dumpsysWindow, /mCurrentFocus=Window\{[^}]*\s+(\S+)\/(\S+?)\}/) ??
     focusFrom(dumpsysWindow, /mFocusedApp=\S*ActivityRecord\{[^}]*\s+(\S+)\/(\S+?)[\s}]/)
+  );
+}
+
+/** Strict foreground parser for physical Android devices (RFC 0017 G5/G6/G9).
+ *
+ *  Accepts ONLY `mCurrentFocus=Window{... <package>/<activity>}` and NEVER
+ *  falls back to `mFocusedApp`. On a locked phone (`NotificationShade`,
+ *  `Keyguard`, `StatusBar`, `BiometricPrompt`) or mid-transition
+ *  (`mCurrentFocus=null`), `mFocusedApp` can still name the allowlisted app
+ *  behind the lock screen or system overlay; failing closed here prevents reads
+ *  and input from slipping through. */
+export function parseStrictCurrentFocus(dumpsysWindow: string): ForegroundApp | null {
+  const line = /mCurrentFocus=([^\r\n]+)/.exec(dumpsysWindow)?.[1]?.trim();
+  if (!line) return null;
+  return focusFrom(
+    line,
+    /^Window\{[^}]*\s+([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\/([A-Za-z0-9._$]+)\}/,
   );
 }
 
@@ -341,4 +376,37 @@ export function isEmulatorSerial(serial: string): boolean {
 export function installFailure(stdout: string): string | null {
   const m = /\b(Failure|Error)\b\s*\[?([^\]\n]*)\]?/.exec(stdout);
   return m ? `${m[1]}${m[2] ? ` [${m[2].trim()}]` : ""}` : null;
+}
+
+/** Mask network endpoints, wireless-debugging service names, and an optional
+ *  device serial so physical-device transport errors and logs never expose them. */
+export function maskTransportText(text: string, serial?: string): string {
+  let out = text;
+  if (serial) out = out.replaceAll(serial, "<device>");
+  out = out.replace(/\[[0-9a-fA-F:]+\]:\d+/g, "<host:port>");
+  out = out.replace(/\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b/g, "<host:port>");
+  out = out.replace(/\blocalhost:\d+\b/gi, "<host:port>");
+  out = out.replace(/\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:\d+\b/g, "<host:port>");
+  out = out.replace(/\badb-[A-Za-z0-9._-]+\._adb-tls-(?:connect|pairing)\._tcp\.?/g, "<device>");
+  return out;
+}
+
+/** Extract only the first non-empty line of an adb failure, dropping echoed argv
+ *  and masking any serial or `host:port` endpoint. */
+export function firstAdbErrorLine(err: unknown, serial?: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  // Strip `adb-failed: \`adb ...\` failed: ` prefix so full argv never leaks.
+  const withoutArgv = raw.replace(/^adb-failed:\s*`adb[^`]*`\s*failed:\s*/i, "");
+  const first =
+    withoutArgv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? "adb transport error";
+  return maskTransportText(first, serial).slice(0, 300);
+}
+
+/** The scheme of a URL, lowercased, without the trailing colon. */
+export function schemeOf(url: string): string {
+  const m = /^([a-zA-Z][\w+.-]*):/.exec(url.trim());
+  return m ? m[1]!.toLowerCase() : "";
 }

@@ -152,6 +152,31 @@ export {
   type AndroidEmulatorDeps,
 } from "./adapters/android-app/emulator.js";
 export {
+  ANDROID_APP_ID_ENV,
+  ANDROID_DEVICE_ALLOWLIST_ENV,
+  ANDROID_DEVICE_APPS_ENV,
+  ANDROID_DEVICE_URL_SCHEMES_ENV,
+  ANDROID_SERIAL_ENV,
+  androidDeviceAllowlistFrom,
+  androidDeviceAppsFrom,
+  androidDeviceUrlSchemesFrom,
+  deviceClassOf,
+  isAndroidDeviceAllowlisted,
+  namedAndroidDeviceSerial,
+  onAndroidAppList,
+} from "./adapters/android-app/device-config.js";
+export { SYSTEM_APP_PREFIXES, isSystemAppPrefix } from "./adapters/android-app/device-settings.js";
+export { androidDeviceLimitsFrom } from "./adapters/android-app/device-limits.js";
+export { partitionAndroidDevices } from "./adapters/android-app/device-discovery.js";
+export { aapt2Candidates, aapt2VersionArgs } from "./adapters/android-app/apk-package.js";
+export {
+  adbVersionArgs,
+  foregroundArgs,
+  maskTransportText,
+  parseStrictCurrentFocus,
+} from "./adapters/android-app/adb-commands.js";
+export { warnAndroidDeviceTarget } from "./adapters/android-app/device-startup.js";
+export {
   defaultDevicectlRunner,
   listDevicesArgs as devicectlListDevicesArgs,
   versionArgs as devicectlVersionArgs,

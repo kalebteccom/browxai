@@ -18,6 +18,7 @@ import {
   parsePackages,
   parseResolvedActivity,
   parseScreenSize,
+  parseStrictCurrentFocus,
   screencapArgs,
   shellQuote,
   stripDumpTrailer,
@@ -232,6 +233,40 @@ describe("parsers", () => {
       label: "installFailure returns null on success",
       actual: installFailure("Performing Streamed Install\nSuccess"),
       expected: null,
+    },
+    {
+      label: "parseStrictCurrentFocus accepts mCurrentFocus with package/activity",
+      actual: parseStrictCurrentFocus(
+        "  mCurrentFocus=Window{1234567 u0 com.acme.app/.MainActivity}\n",
+      ),
+      expected: { packageName: "com.acme.app", activity: "com.acme.app.MainActivity" },
+    },
+    {
+      label:
+        "parseStrictCurrentFocus fails closed on NotificationShade even with allowlisted mFocusedApp",
+      actual: parseStrictCurrentFocus(
+        "  mCurrentFocus=Window{1234567 u0 NotificationShade}\n" +
+          "  mFocusedApp=ActivityRecord{abc u0 com.acme.app/.MainActivity t42}\n",
+      ),
+      expected: null,
+    },
+    {
+      label:
+        "parseStrictCurrentFocus fails closed on mCurrentFocus=null even with allowlisted mFocusedApp",
+      actual: parseStrictCurrentFocus(
+        "  mCurrentFocus=null\n" +
+          "  mFocusedApp=ActivityRecord{abc u0 com.acme.app/.MainActivity t42}\n",
+      ),
+      expected: null,
+    },
+    {
+      label: "parseStrictCurrentFocus fails closed on Keyguard, StatusBar, and BiometricPrompt",
+      actual: [
+        parseStrictCurrentFocus("  mCurrentFocus=Window{1 u0 Keyguard}\n"),
+        parseStrictCurrentFocus("  mCurrentFocus=Window{1 u0 StatusBar}\n"),
+        parseStrictCurrentFocus("  mCurrentFocus=Window{1 u0 BiometricPrompt}\n"),
+      ],
+      expected: [null, null, null],
     },
   ])("parser: $label", ({ actual, expected }) => {
     expect(actual).toEqual(expected);

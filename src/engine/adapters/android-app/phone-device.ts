@@ -1,0 +1,429 @@
+// `AndroidPhoneDevice`: the single chokepoint subclass of `AndroidDevice` that
+// enforces every physical-device guard rail (RFC 0017 G2 to G14, Install, and
+// Transport) without changing emulator behaviour.
+//
+// `test/architecture/android-phone-device-guard.test.ts` inspects
+// `AndroidDevice.prototype` and fails CI if any non-metadata method is added to
+// `AndroidDevice` without an override here.
+
+import type { NativeAppDecision, NativeAppGuard, NativeAppVerb } from "../../native-types.js";
+import { log } from "../../../util/logging.js";
+import {
+  deepLinkArgs,
+  firstAdbErrorLine,
+  forceStopArgs,
+  foregroundArgs,
+  inputTextArgs,
+  installArgs,
+  installFailure,
+  keyEventArgs,
+  listSystemPackagesArgs,
+  parsePackages,
+  parseStrictCurrentFocus,
+  schemeOf,
+  type ForegroundApp,
+} from "./adb-commands.js";
+import { defaultAapt2Runner, readApkPackageName, type Aapt2Runner } from "./apk-package.js";
+import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
+import {
+  androidAppVerdict,
+  isAndroidSystemApp,
+  unapprovedAndroidAppError,
+  type AndroidAppVerb,
+} from "./device-app-policy.js";
+import {
+  ANDROID_DEVICE_APPS_ENV,
+  ANDROID_DEVICE_URL_SCHEMES_ENV,
+  onAndroidAppList,
+} from "./device-config.js";
+import { isSystemAppPrefix } from "./device-settings.js";
+import type { AndroidDeviceRateLimiter } from "./device-limits.js";
+
+/** Keycodes allowed on a physical Android device (RFC 0017 G8, D8).
+ *  `power`, `menu`, `search`, `appswitch`, and all raw `KEYCODE_*` inputs refuse. */
+export const ALLOWED_PHONE_KEYCODES: ReadonlySet<string> = new Set([
+  "KEYCODE_BACK",
+  "KEYCODE_HOME",
+  "KEYCODE_ENTER",
+  "KEYCODE_TAB",
+  "KEYCODE_ESCAPE",
+  "KEYCODE_DEL",
+  "KEYCODE_FORWARD_DEL",
+  "KEYCODE_SPACE",
+  "KEYCODE_DPAD_UP",
+  "KEYCODE_DPAD_DOWN",
+  "KEYCODE_DPAD_LEFT",
+  "KEYCODE_DPAD_RIGHT",
+  "KEYCODE_VOLUME_UP",
+  "KEYCODE_VOLUME_DOWN",
+]);
+
+const READ_RETRY_MS = 1_000;
+const INSTALL_TIMEOUT_MS = 180_000;
+
+export type Sleep = (ms: number) => Promise<void>;
+
+const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export interface AndroidPhoneDeviceDeps {
+  /** Exact allowlisted `adb devices` serial. */
+  serial: string;
+  /** Raw `adb` IO; wrapped with first-line error sanitization and serial/host masking. */
+  io: AndroidDeviceIO;
+  /** `BROWX_ANDROID_DEVICE_APPS` (exact, case-sensitive). */
+  apps: readonly string[];
+  /** Initial app under test (`BROWX_ANDROID_APP_ID`), used to pin `-p` deep links. */
+  appId: string;
+  /** `BROWX_ANDROID_DEVICE_URL_SCHEMES`. Empty refuses every deep link. */
+  schemes: readonly string[];
+  /** Per-session rate limiter (G10). */
+  limits: AndroidDeviceRateLimiter;
+  /** APK package reader (`aapt2 dump packagename`). */
+  aapt2?: Aapt2Runner;
+  /** Injected sleep for read-retry tests. */
+  sleep?: Sleep;
+}
+
+/** Wrap an `AndroidDeviceIO` so physical-device `adb` failures keep only the
+ *  first line of output and mask serials and `host:port` endpoints instead of
+ *  echoing full argv (RFC 0017 section 2 Transport). */
+export function sanitizePhoneIO(inner: AndroidDeviceIO, serial: string): AndroidDeviceIO {
+  const wrap = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof NativeDeviceError && err.code !== "adb-failed") throw err;
+      throw new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial));
+    }
+  };
+  return {
+    text: (args, timeoutMs) => wrap(() => inner.text(args, timeoutMs)),
+    binary: (args, timeoutMs) => wrap(() => inner.binary(args, timeoutMs)),
+  };
+}
+
+function isTransportError(err: unknown): boolean {
+  return err instanceof NativeDeviceError && err.code === "adb-failed";
+}
+
+function foregroundRefusal(fg: ForegroundApp | null): NativeDeviceError {
+  const shown = fg?.packageName || "unknown";
+  const next = !fg
+    ? "The screen may be locked, transitioning, or covered by a system dialog or permission prompt. " +
+      "A person unlocks the phone or taps the alert, then bring the app under test back with `app_launch`."
+    : "Bring an allowed app to the front with `app_launch`.";
+  return new NativeDeviceError(
+    "android-device-foreground-not-allowed",
+    `the frontmost app is "${shown}", which is not on ${ANDROID_DEVICE_APPS_ENV}, so browxai ` +
+      `neither reads the screen nor sends input on this physical device. ${next}`,
+  );
+}
+
+/** Case-sensitive single-use approval key (`verb:packageName`). */
+function approvalKey(verb: AndroidAppVerb, packageName: string): string {
+  return `${verb}:${packageName}`;
+}
+
+export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard {
+  /** Tells `NativeActionSubstrate` to refuse filling password fields on physical devices. */
+  readonly refuseSecureField = true;
+
+  private readonly phoneIo: AndroidDeviceIO;
+  private readonly aapt2: Aapt2Runner;
+  private readonly sleep: Sleep;
+  private readonly approved = new Set<string>();
+  private currentAppId: string;
+
+  constructor(private readonly deps: AndroidPhoneDeviceDeps) {
+    const safeIo = sanitizePhoneIO(deps.io, deps.serial);
+    super(deps.serial, safeIo);
+    this.phoneIo = safeIo;
+    this.aapt2 = deps.aapt2 ?? defaultAapt2Runner();
+    this.sleep = deps.sleep ?? realSleep;
+    this.currentAppId = deps.appId;
+  }
+
+  // ─── Screen reads (G5 foreground fence + single read retry) ─────────────────
+
+  override async dumpHierarchy(): Promise<string> {
+    return this.readWithRetry(async () => {
+      await this.assertForeground();
+      return super.dumpHierarchy();
+    });
+  }
+
+  override async screenshot(): Promise<Buffer> {
+    return this.readWithRetry(async () => {
+      await this.assertForeground();
+      return super.screenshot();
+    });
+  }
+
+  override async foreground(): Promise<ForegroundApp | null> {
+    return this.readWithRetry(() => this.strictForeground());
+  }
+
+  // ─── Input primitives (G5 fence + G8 keys + G10 rate limits + no input retry) ──
+
+  override async tap(x: number, y: number): Promise<void> {
+    await this.runInput(() => super.tap(x, y));
+  }
+
+  override async swipe(
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    durationMs: number,
+  ): Promise<void> {
+    await this.runInput(() => super.swipe(from, to, durationMs));
+  }
+
+  override async motionEvent(phase: "DOWN" | "MOVE" | "UP", x: number, y: number): Promise<void> {
+    await this.runInput(() => super.motionEvent(phase, x, y));
+  }
+
+  override async typeText(value: string): Promise<void> {
+    await this.runInput(async () => {
+      const lines = value.split("\n");
+      for (const [i, line] of lines.entries()) {
+        if (i > 0) await this.phoneIo.text(keyEventArgs("KEYCODE_ENTER", this.serial));
+        if (line.length > 0) await this.phoneIo.text(inputTextArgs(line, this.serial));
+      }
+    });
+  }
+
+  /** Validate G8 key policy before any target tap, rate-limit charge, or adb call. */
+  assertKeyAllowed(keycode: string, opts?: { raw?: boolean }): void {
+    if (opts?.raw === true) {
+      throw new NativeDeviceError(
+        "android-device-key-refused",
+        `raw KEYCODE_* names ("${keycode}") are refused on a physical Android device. Use the ` +
+          "allowed named keys (back, home, enter, tab, escape, backspace, delete, space, arrows, " +
+          "volumeup, volumedown) or a single character.",
+      );
+    }
+    if (!ALLOWED_PHONE_KEYCODES.has(keycode)) {
+      throw new NativeDeviceError(
+        "android-device-key-refused",
+        `key "${keycode}" is refused on a physical Android device (power, menu, search, appswitch ` +
+          "and arbitrary keycodes are disallowed; browxai never locks or wakes a phone). Allowed: " +
+          "back, home, enter, tab, escape, backspace, delete, space, arrows, volumeup, volumedown.",
+      );
+    }
+  }
+
+  override async keyEvent(keycode: string, opts?: { raw?: boolean }): Promise<void> {
+    this.assertKeyAllowed(keycode, opts);
+    await this.runInput(() => super.keyEvent(keycode));
+  }
+
+  // ─── App lifecycle (G2, G3, G4, G7, G10, G12, G13, G14, Install) ────────────
+
+  /** Installed packages cut strictly to `BROWX_ANDROID_DEVICE_APPS`. Nothing
+   *  else on the phone is reported, not even a count (G2). */
+  override async packages(_thirdPartyOnly = true): Promise<string[]> {
+    const installed = await this.readWithRetry(() => super.packages(false));
+    return installed.filter((pkg) => onAndroidAppList(this.deps.apps, pkg));
+  }
+
+  /** Inspect APK via `aapt2 dump packagename`, enforce G2/G3/G4/G10, then
+   *  install without `-g`, `-d`, or `-t`. */
+  override async install(apkPath: string, reinstall: boolean): Promise<void> {
+    const packageName = await readApkPackageName(apkPath, this.aapt2);
+    const systemPackages = await this.readSystemPackages();
+    this.admit("install", packageName, systemPackages);
+    this.deps.limits.take("install");
+    let out: string;
+    try {
+      out = await this.phoneIo.text(
+        installArgs(apkPath, reinstall, this.serial),
+        INSTALL_TIMEOUT_MS,
+      );
+    } catch (err) {
+      if (err instanceof NativeDeviceError && err.code === "adb-missing") throw err;
+      throw new NativeDeviceError(
+        "android-device-install-failed",
+        `${packageName}: ${firstAdbErrorLine(err, this.serial)}`,
+      );
+    }
+    const failure = installFailure(out);
+    if (failure) {
+      throw new NativeDeviceError("android-device-install-failed", `${packageName}: ${failure}`);
+    }
+    log.info("android-device: installed", { packageName });
+  }
+
+  /** G12: never uninstall on a physical device, allowlisted or not. */
+  override uninstall(_packageName: string): Promise<void> {
+    return Promise.reject(
+      new NativeDeviceError(
+        "android-device-uninstall-refused",
+        "`app_uninstall` is refused on a physical Android device to protect app data. Uninstall " +
+          "apps on the phone by hand.",
+      ),
+    );
+  }
+
+  override async launchApp(packageName: string): Promise<string> {
+    const systemPackages = await this.readSystemPackages();
+    this.admit("launch", packageName, systemPackages);
+    this.deps.limits.take("launch");
+    const component = await super.launchApp(packageName);
+    // Only pin subsequent deep links (`am start -p`) to allowlisted non-system
+    // apps: a one-shot human confirmation for an unlisted or system app must
+    // never let later `navigate` calls target it without confirmation.
+    if (
+      onAndroidAppList(this.deps.apps, packageName) &&
+      !isAndroidSystemApp(packageName, systemPackages)
+    ) {
+      this.currentAppId = packageName;
+    }
+    log.info("android-device: launched", { packageName });
+    return component;
+  }
+
+  override async terminateApp(packageName: string): Promise<void> {
+    const systemPackages = await this.readSystemPackages();
+    this.admit("terminate", packageName, systemPackages);
+    this.deps.limits.take("launch");
+    await super.terminateApp(packageName);
+    log.info("android-device: terminated", { packageName });
+  }
+
+  /** G12: never clear app data on a physical device, allowlisted or not. */
+  override clearApp(_packageName: string): Promise<void> {
+    return Promise.reject(
+      new NativeDeviceError(
+        "android-device-reset-refused",
+        "`app_reset` is refused on a physical Android device because `pm clear` deletes signed-in " +
+          "app data. Reset the app on the phone by hand, or use an emulator for clean-slate runs.",
+      ),
+    );
+  }
+
+  /** G7 + D9: check `BROWX_ANDROID_DEVICE_URL_SCHEMES` (empty refuses all),
+   *  enforce `deepLink` rate limit, and pin `am start -p <currentAppId>`. */
+  override async openDeepLink(url: string): Promise<void> {
+    const scheme = schemeOf(url);
+    if (!scheme || !this.deps.schemes.includes(scheme)) {
+      throw new NativeDeviceError(
+        "android-device-scheme-not-allowed",
+        `the "${scheme || "(none)"}" scheme is not on ${ANDROID_DEVICE_URL_SCHEMES_ENV}, so ` +
+          "`navigate` does not open it on a physical Android device. " +
+          (this.deps.schemes.length === 0
+            ? "The list is empty, so every deep link refuses. "
+            : `Allowed: ${this.deps.schemes.join(", ")}. `) +
+          "On a phone `tel:`, `sms:`, `market:` and `content:` intents leave the app under test.",
+      );
+    }
+    if (
+      !onAndroidAppList(this.deps.apps, this.currentAppId) ||
+      isSystemAppPrefix(this.currentAppId)
+    ) {
+      throw new NativeDeviceError(
+        "android-device-app-not-allowed",
+        `deep links on a physical Android device may only pin to an allowlisted non-system app on ${ANDROID_DEVICE_APPS_ENV}.`,
+      );
+    }
+    this.deps.limits.take("deepLink");
+    const out = await this.phoneIo.text(deepLinkArgs(url, this.serial, this.currentAppId));
+    if (/Error:/i.test(out)) {
+      throw new NativeDeviceError(
+        "native-deep-link-failed",
+        firstAdbErrorLine(new Error(out), this.serial),
+      );
+    }
+    log.info("android-device: opened deep link", { scheme });
+  }
+
+  /** G14: force-stop the app under test on close iff it is allowlisted. Never throws. */
+  async terminateOnClose(packageName: string): Promise<void> {
+    if (!onAndroidAppList(this.deps.apps, packageName)) return;
+    await this.phoneIo.text(forceStopArgs(packageName, this.serial)).catch(() => undefined);
+  }
+
+  // ─── NativeAppGuard (G3 confirmation bridge) ────────────────────────────────
+
+  async check(verb: NativeAppVerb, subject: string): Promise<NativeAppDecision> {
+    let appId: string;
+    try {
+      appId = verb === "install" ? await readApkPackageName(subject, this.aapt2) : subject;
+    } catch (err) {
+      return { kind: "refuse", error: err instanceof Error ? err.message : String(err) };
+    }
+    const systemPackages = await this.readSystemPackages();
+    const verdict = androidAppVerdict(verb, appId, this.deps.apps, systemPackages);
+    if (verdict.kind === "refuse") return { kind: "refuse", error: verdict.error.message };
+    if (verdict.kind === "confirm") return { kind: "confirm", appId, why: verdict.why };
+    return { kind: "allow" };
+  }
+
+  admitOnce(verb: NativeAppVerb, appId: string): void {
+    this.approved.add(approvalKey(verb, appId));
+  }
+
+  forget(verb: NativeAppVerb, appId: string): void {
+    this.approved.delete(approvalKey(verb, appId));
+  }
+
+  // ─── Internal fence, system-package, and transport helpers ──────────────────
+
+  private admit(
+    verb: AndroidAppVerb,
+    packageName: string,
+    systemPackages: ReadonlySet<string>,
+  ): void {
+    const verdict = androidAppVerdict(verb, packageName, this.deps.apps, systemPackages);
+    if (verdict.kind === "allow") return;
+    if (verdict.kind === "refuse") throw verdict.error;
+    if (this.approved.delete(approvalKey(verb, packageName))) return;
+    throw unapprovedAndroidAppError(verb, packageName, verdict.why);
+  }
+
+  private async readSystemPackages(): Promise<Set<string>> {
+    const out = await this.readWithRetry(() =>
+      this.phoneIo.text(listSystemPackagesArgs(this.serial)),
+    );
+    return new Set(parsePackages(out));
+  }
+
+  private async strictForeground(): Promise<ForegroundApp | null> {
+    return parseStrictCurrentFocus(await this.phoneIo.text(foregroundArgs(this.serial)));
+  }
+
+  private async assertForeground(): Promise<void> {
+    const fg = await this.strictForeground();
+    if (!fg || !onAndroidAppList(this.deps.apps, fg.packageName)) {
+      throw foregroundRefusal(fg);
+    }
+  }
+
+  private async readWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isTransportError(err)) throw err;
+      await this.sleep(READ_RETRY_MS);
+      return fn();
+    }
+  }
+
+  private async runInput(fn: () => Promise<void>): Promise<void> {
+    // Fast-fail if already over cap without mutating counters or touching adb.
+    this.deps.limits.check("input");
+    // A foreground refusal or transport error during the fence happens before
+    // any input is dispatched, so it neither burns input quota nor reports unconfirmed.
+    await this.assertForeground();
+    this.deps.limits.take("input");
+    try {
+      await fn();
+    } catch (err) {
+      if (!isTransportError(err)) throw err;
+      throw new NativeDeviceError(
+        "android-device-input-unconfirmed",
+        "the adb transport failed during an input action on the physical device, which may have " +
+          "landed. browxai does not retry input. Read the screen before acting again. " +
+          firstAdbErrorLine(err, this.serial),
+      );
+    }
+  }
+}

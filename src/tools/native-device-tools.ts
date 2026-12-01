@@ -92,7 +92,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        'List what there is to drive on this machine: every Android emulator (`emulator-<port>`) `adb` sees, the AVDs defined here, and every iOS simulator `simctl` knows. Each Android emulator reports serial, state, model and API level; an `unauthorized` or `offline` emulator is listed with that state, since the state is what you need to act on. Non-emulator Android devices are not listed and not probed; `androidDevicesNotAllowed` counts them without naming them. Each simulator reports udid, name, runtime and state. When the server runs with BROWX_IOS_TARGET=device, `iosDevices` lists the iPhones and iPads `devicectl` reports that are on BROWX_IOS_DEVICE_ALLOWLIST (identifier, model, iOS version, pairing, tunnel, transport, Developer Mode), and `iosDevicesNotAllowed` counts the others without naming them; otherwise both are empty and `devicectl` does not run. A platform that is absent (no Android SDK, no Xcode) gives an empty list and never fails the call. Takes no session: call it before `open_session({engine:"android-app"})` or `open_session({engine:"ios-app"})`. Requires the `native-device` capability (off by default).',
+        'List what there is to drive on this machine: every Android emulator (`emulator-<port>`) and allowlisted physical Android device (from BROWX_ANDROID_DEVICE_ALLOWLIST) `adb` sees, the AVDs defined here, and every iOS simulator `simctl` knows. Each listed Android device reports serial, state, model and API level; an `unauthorized` or `offline` device is listed with that state, since the state is what you need to act on. Non-allowlisted physical Android devices are not listed and not probed; `androidDevicesNotAllowed` counts them without naming them. Each simulator reports udid, name, runtime and state. When the server runs with BROWX_IOS_TARGET=device, `iosDevices` lists the iPhones and iPads `devicectl` reports that are on BROWX_IOS_DEVICE_ALLOWLIST (identifier, model, iOS version, pairing, tunnel, transport, Developer Mode), and `iosDevicesNotAllowed` counts the others without naming them; otherwise both are empty and `devicectl` does not run. A platform that is absent (no Android SDK, no Xcode) gives an empty list and never fails the call. Takes no session: call it before `open_session({engine:"android-app"})` or `open_session({engine:"ios-app"})`. Requires the `native-device` capability (off by default).',
       inputSchema: {},
     },
     async () => {
@@ -101,7 +101,7 @@ export function registerNativeDeviceTools(
       try {
         const adapter = emulator();
         const [android, avds, simulators, ios] = await Promise.all([
-          adapter.listDevices(),
+          adapter.listDevices(process.env),
           // A missing `emulator` binary is not a failure of `device_list`: a
           // machine with running emulators and no `emulator` CLI on PATH still
           // has emulators worth listing.
@@ -188,7 +188,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "List the app ids installed on the session's device. On `android-app`, third-party only by default, because the full list is ~200 system packages of noise. On `ios-app`, `simctl listapps` reports user and runtime apps in one list with no flag to separate them, so `includeSystem` has nothing to select on and the full list is what you get. On a real iPhone (BROWX_IOS_TARGET=device) it is `devicectl device info apps` cut to BROWX_IOS_DEVICE_APPS: no other app on the phone is reported, not even as a count. Requires the `native-device` capability (off by default) and a native session.",
+        "List the app ids installed on the session's device. On an `android-app` emulator, third-party only by default, because the full list is ~200 system packages of noise; on a physical Android device it is cut to BROWX_ANDROID_DEVICE_APPS with no other package reported, not even as a count. On `ios-app`, `simctl listapps` reports user and runtime apps in one list with no flag to separate them, so `includeSystem` has nothing to select on and the full list is what you get. On a real iPhone (BROWX_IOS_TARGET=device) it is `devicectl device info apps` cut to BROWX_IOS_DEVICE_APPS: no other app on the phone is reported, not even as a count. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         includeSystem: z
           .boolean()
@@ -217,7 +217,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "Install an app bundle from a path under $BROWX_WORKSPACE onto the session's device: an `.apk` on `android-app`, a `.app` on `ios-app`. `reinstall` keeps the app's data (`adb install -r`); without it, installing over an existing app fails. Installing an app is the broadest thing this engine does: the bundle is arbitrary code that runs on the device with the permissions it declares, so you choose the file and the `native-device` capability says you meant to. Failures report adb's own reason (wrong ABI, insufficient storage, unsigned build). On a real iPhone it is `devicectl device install app`: the bundle id is read from the bundle first, a bundle off BROWX_IOS_DEVICE_APPS needs a person's approval through the `native_device_app` confirm hook, an Apple system app off the list refuses, and installs are rate-limited per session. Requires the `native-device` capability (off by default) and a native session.",
+        "Install an app bundle from a path under $BROWX_WORKSPACE onto the session's device: an `.apk` on `android-app`, a `.app` on `ios-app`. `reinstall` keeps the app's data (`adb install -r`); without it, installing over an existing app fails. Installing an app is the broadest thing this engine does: the bundle is arbitrary code that runs on the device with the permissions it declares, so you choose the file and the `native-device` capability says you meant to. Failures report adb's own reason (wrong ABI, insufficient storage, unsigned build). On a physical Android device the APK package name is read first via `aapt2 dump packagename`, an unreadable APK refuses, a package off BROWX_ANDROID_DEVICE_APPS (or a listed system app) needs a person's approval through `native_device_app`, an unlisted system app refuses, and installs are rate-limited per session. On a real iPhone it is `devicectl device install app`: the bundle id is read from the bundle first, a bundle off BROWX_IOS_DEVICE_APPS needs a person's approval through the `native_device_app` confirm hook, an Apple system app off the list refuses, and installs are rate-limited per session. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         apkPath: z
           .string()
@@ -259,7 +259,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "Uninstall an app from the session's device and remove its data. `android-app` only: on `ios-app` it refuses, naming the engine, because `simctl uninstall` could remove an app installed by hand on a device the session leases and does not own, and on a real iPhone because removing an app deletes its data. Requires the `native-device` capability (off by default) and a native session.",
+        "Uninstall an app from the session's device and remove its data. `android-app` emulator only: refused on a physical Android device (`android-device-uninstall-refused`) and on `ios-app`, to avoid deleting app data on a device the session leases rather than owns. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         appId: z.string().describe("Package id, e.g. `com.acme.app`."),
         ...SESSION_ARG,
@@ -284,7 +284,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "Launch an app and point the session at it. On `android-app` it resolves the declared launcher activity first, so a missing package is reported as missing (`monkey -p <pkg>` reports success having done nothing), and returns the resolved component. On `ios-app` there is no activity. On a real iPhone it is WebDriverAgent's `/wda/apps/launch`: an app off BROWX_IOS_DEVICE_APPS, or an Apple system app listed on it, needs a person's approval through the `native_device_app` confirm hook every time (`approve_actions` cannot grant it), an Apple system app off the list refuses, and launches are rate-limited per session. The app may still be on a splash screen when this returns: follow with `snapshot`, which reports `native-hierarchy-not-idle` while a spinner keeps the window busy. Requires the `native-device` capability (off by default) and a native session.",
+        "Launch an app and point the session at it. On `android-app` it resolves the declared launcher activity first, so a missing package is reported as missing (`monkey -p <pkg>` reports success having done nothing), and returns the resolved component. On a physical Android device a package off BROWX_ANDROID_DEVICE_APPS, or a system app listed on it, needs a person's approval through `native_device_app` every time (`approve_actions` cannot grant it), an unlisted system app refuses, and launches are rate-limited per session. On `ios-app` there is no activity. On a real iPhone it is WebDriverAgent's `/wda/apps/launch`: an app off BROWX_IOS_DEVICE_APPS, or an Apple system app listed on it, needs a person's approval through the `native_device_app` confirm hook every time (`approve_actions` cannot grant it), an Apple system app off the list refuses, and launches are rate-limited per session. The app may still be on a splash screen when this returns: follow with `snapshot`, which reports `native-hierarchy-not-idle` while a spinner keeps the window busy. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         appId: z.string().describe("Package / bundle id, e.g. `com.acme.app`. See `app_list`."),
         ...SESSION_ARG,
@@ -317,7 +317,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "Stop a running app on the session's device. On `android-app` this is `am force-stop`, not `am kill`, because kill only affects background processes and silently does nothing to the foreground app. On `ios-app` it is `simctl terminate`, and on a real iPhone WebDriverAgent's `/wda/apps/terminate`, for apps on BROWX_IOS_DEVICE_APPS only. App data survives; use `app_reset` to clear it where the platform has that. Requires the `native-device` capability (off by default) and a native session.",
+        "Stop a running app on the session's device. On `android-app` this is `am force-stop`, not `am kill`, because kill only affects background processes and silently does nothing to the foreground app; on a physical Android device it is limited to packages on BROWX_ANDROID_DEVICE_APPS and rate-limited per session. On `ios-app` it is `simctl terminate`, and on a real iPhone WebDriverAgent's `/wda/apps/terminate`, for apps on BROWX_IOS_DEVICE_APPS only. App data survives; use `app_reset` to clear it where the platform has that. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         appId: z.string().describe("Package id to stop."),
         ...SESSION_ARG,
@@ -341,7 +341,7 @@ export function registerNativeDeviceTools(
     {
       capability: "native-device",
       description:
-        "Clear an app's data and its granted runtime permissions so a run starts clean. This is the native counterpart of `incognito`, which a native app lacks. Destructive: logins, local databases and cached files are gone. `android-app` only: on `ios-app` it refuses, naming the engine, because iOS has no per-app data clear and `simctl erase` wipes every app on the device. Requires the `native-device` capability (off by default) and a native session.",
+        "Clear an app's data and its granted runtime permissions so a run starts clean. This is the native counterpart of `incognito`, which a native app lacks. Destructive: logins, local databases and cached files are gone. `android-app` emulator only: refused on a physical Android device (`android-device-reset-refused`) and on `ios-app`. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {
         appId: z.string().describe("Package id to clear."),
         ...SESSION_ARG,

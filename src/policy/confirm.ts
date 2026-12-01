@@ -278,7 +278,8 @@ const DEVICE_HOLD: PersonOnlyHold = {
   where: "on a phone",
   summaryWhere: "on the allowlisted phone",
   fix: (appId) =>
-    `Ask the operator to list "${appId}" in BROWX_IOS_DEVICE_APPS if the agent should reach it.`,
+    `Ask the operator to list "${appId}" in the device app allowlist (BROWX_IOS_DEVICE_APPS or ` +
+    "BROWX_ANDROID_DEVICE_APPS) if the agent should reach it.",
 };
 
 const DESKTOP_HOLD: PersonOnlyHold = {

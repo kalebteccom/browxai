@@ -3,7 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { type EngineKind, warnIosDeviceTarget } from "./engine/index.js";
+import { type EngineKind, warnAndroidDeviceTarget, warnIosDeviceTarget } from "./engine/index.js";
 import { engineIsAttachOnly } from "./engine/registry.js";
 import { type SessionMode } from "./session/registry.js";
 import { resolveCredentialsProvider } from "./util/credentials.js";
@@ -213,7 +213,10 @@ export async function createServer(opts: StartOptions = {}): Promise<{
           })
         : message;
     log.warn(text);
-    if (capability === "native-device") warnIosDeviceTarget();
+    if (capability === "native-device") {
+      warnIosDeviceTarget();
+      warnAndroidDeviceTarget();
+    }
   }
   if (diagnosticsEnabled) prepareDiagnosticsRoot(workspace.root, diagRetentionDays);
   const diagnostics = new DiagnosticsRecorder({

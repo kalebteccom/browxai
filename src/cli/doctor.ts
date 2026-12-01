@@ -27,6 +27,7 @@ import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
 import { macosAppCheck } from "./doctor-macos-daemon.js";
 import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
+import { androidDeviceChecks } from "./doctor-android-device.js";
 import { desktopChecks } from "./doctor-desktop.js";
 import {
   chromeCheck,
@@ -309,6 +310,15 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
   // BROWX_IOS_TARGET is `device` or the selected engine is `ios-app`. They warn,
   // they never fail doctor.
   checks.push(...(await iosDeviceChecks({ iosEngineSelected: selectedEngine === "ios-app" })));
+
+  // 8c2. The android-app engine's physical-device lane (RFC 0017 section 5).
+  // Rows only when BROWX_ANDROID_DEVICE_ALLOWLIST is non-empty or the selected
+  // engine is `android-app`. Every row warns or informs; none fails doctor.
+  checks.push(
+    ...(await androidDeviceChecks({
+      androidAppEngineSelected: selectedEngine === "android-app",
+    })),
+  );
 
   // 8d. The desktop-app engines (RFC 0016 section 11). Rows only when
   // native-desktop is on or a desktop kind is selected. They never fail doctor.

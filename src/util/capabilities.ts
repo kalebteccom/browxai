@@ -455,10 +455,11 @@ export function isToolEnabled(tool: string, caps: CapabilityConfig): boolean {
  *  src/policy/confirm.ts). Default: `navigate_off_allowlist,byob_action,
  *  native_device_app,native_desktop_app`. The first acts when
  *  `BROWX_ALLOWED_ORIGINS` is set, the second in a session whose mode is
- *  `attached`, the third in an `ios-app` session on a real phone
- *  (`BROWX_IOS_TARGET=device`), the fourth in a desktop-app session
- *  (`macos-app`, `windows-app`, `linux-app`) on an app off BROWX_DESKTOP_APPS or
- *  on the built-in high-reach list. */
+ *  `attached`, the third in an `ios-app` session on a real iPhone
+ *  (`BROWX_IOS_TARGET=device`) or an `android-app` session on an allowlisted
+ *  physical Android device (`BROWX_ANDROID_DEVICE_ALLOWLIST`), the fourth in a
+ *  desktop-app session (`macos-app`, `windows-app`, `linux-app`) on an app off
+ *  BROWX_DESKTOP_APPS or on the built-in high-reach list. */
 export type ConfirmHook =
   | "navigate_off_allowlist"
   | "file_download"
@@ -486,8 +487,9 @@ const DEFAULT_CONFIRM_HOOKS: readonly ConfirmHook[] = [
 /** Default hooks whose absence makes the server stricter, so leaving one out
  *  of a custom list needs no warning, and a saved config layer may remove one
  *  but never add one the environment left out (`config-ceiling.ts`). Without
- *  `native_device_app` an app off BROWX_IOS_DEVICE_APPS refuses on a phone with
- *  no prompt. Without `native_desktop_app` a desktop session on an app off
+ *  `native_device_app` an app off the device app allowlist (`BROWX_IOS_DEVICE_APPS`
+ *  or `BROWX_ANDROID_DEVICE_APPS`) refuses on a physical phone with no prompt.
+ *  Without `native_desktop_app` a desktop session on an app off
  *  BROWX_DESKTOP_APPS, or on a high-reach app, refuses with no prompt. */
 export const STRICTER_WHEN_ABSENT: readonly ConfirmHook[] = [
   "native_device_app",
