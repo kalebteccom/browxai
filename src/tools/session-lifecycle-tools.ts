@@ -23,6 +23,8 @@ import type {
 import { jsonResult } from "./json-result.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
 import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
+import { NativeVideoRefusalError } from "../page/video-types.js";
+import { buildOpenSessionVideoField } from "./video-tool-helpers.js";
 
 /** Wrap a JSON-serialisable body as a tool text response — the shared shape the
  *  session-lifecycle handlers return. */
@@ -34,6 +36,14 @@ function lifecycleJson(body: object): ToolResponse {
  *  lifted from an Error or stringified. A launch refused over its browser channel
  *  also carries its `code`. */
 function lifecycleError(err: unknown): ToolResponse {
+  if (err instanceof NativeVideoRefusalError) {
+    return lifecycleJson({
+      ok: false,
+      code: err.code,
+      error: err.message,
+      ...(err.hint ? { hint: err.hint } : {}),
+    });
+  }
   const code = err instanceof LaunchChannelRefusal ? { code: err.code } : {};
   return lifecycleJson({
     ok: false,
@@ -75,17 +85,7 @@ function buildOpenSessionResultFields(
       }
     : {};
   const replayField = hars && hars.length ? { harsReplay: hars.length, fulfils: harsFulfils } : {};
-  const videoField =
-    e.video.active && e.video.targetPath
-      ? {
-          video: {
-            path: e.video.targetPath,
-            size: e.video.size,
-            finalizesOn: "close_session" as const,
-          },
-        }
-      : {};
-  return { ...harField, ...replayField, ...videoField };
+  return { ...harField, ...replayField, ...buildOpenSessionVideoField(e.video) };
 }
 
 /** The URL a freshly-opened session landed on. Read through the target port, so
@@ -305,18 +305,18 @@ export function registerSessionLifecycleTools(
               .string()
               .optional()
               .describe(
-                "Workspace-rooted .webm file path. Default: `<workspace>/videos/<session-id>-<ISO>.webm`. A path outside `$BROWX_WORKSPACE` is rejected.",
+                "Workspace-rooted video file path. Default: `<workspace>/videos/<session-id>-<ISO>.webm` on browser engines or `.mp4` on native mobile engines. A path outside `$BROWX_WORKSPACE` is rejected.",
               ),
             size: z
               .object({ width: z.number().int().positive(), height: z.number().int().positive() })
               .optional()
               .describe(
-                "Recorded video frame size. Defaults to the viewport scaled to fit 800x800 (Playwright default).",
+                "Recorded video frame size. Maps to Playwright `recordVideo.size` (defaults to viewport scaled to fit 800x800) or Android `screenrecord --size WxH`. Ignored on iOS Simulator.",
               ),
           })
           .optional()
           .describe(
-            "Record session video for the lifetime of this session through Playwright's `recordVideo`. The .webm is written when the session closes; `stop_video` reserves the path and `get_video` reads the file after `close_session` (both need the `file-io` capability, off by default, and so does `recordVideo`). Honoured on `persistent` and `incognito`; refused on `attached`.",
+            "Record session video (needs the `file-io` capability, off by default). On Chromium/Firefox/WebKit (`persistent`/`incognito`), records `.webm` via Playwright and finalizes on `close_session`. On `android-app` (emulator or allowlisted physical device behind the G5 foreground fence), records segmented H.264 `.mp4` via `adb shell screenrecord --time-limit 180` + `adb pull` (ordered segments returned without ffmpeg concat). On `ios-app` Simulator, records H.264 `.mp4` via `xcrun simctl io recordVideo` (SIGINT to finalize). Both native lanes finalize on `stop_video` or `close_session`. Refused on `attached`, physical iPhones (`ios-device-video-unsupported`), Safari (`safari-video-unsupported`), and desktop engines (`desktop-video-unsupported`). Video is unmasked pixel capture: residual risk includes keyboard character preview bubbles on native screens.",
           ),
       },
     },

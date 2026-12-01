@@ -177,6 +177,17 @@ async function attach(o: Opened, release: () => void): Promise<IosNativeHandle> 
         }),
       parseLine: () => null,
     },
+    videoRecorder: {
+      kind: "unsupported",
+      codec: "mp4/h264",
+      unsupported: {
+        code: "ios-device-video-unsupported",
+        error:
+          "ios-device-video-unsupported: video recording is not supported on a physical iPhone " +
+          "session because neither devicectl nor WebDriverAgent exposes a screen recorder.",
+        hint: "Use an iOS Simulator session for video capture, or use `screenshot` for still captures on a physical iPhone.",
+      },
+    },
     close: async () => {
       // The app under test and the WebDriverAgent session are what this session
       // owns (G14). The runner, and every other app, are the operator's.

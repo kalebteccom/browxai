@@ -43,7 +43,13 @@ import type { VideoRecorderState, VideoRefusal, VideoStartConfig } from "./video
 // this module, in `video-types.ts`, so `CaptureSubstrate.prepareVideoSave` can
 // name them without reaching playwright-core. Re-exported here because this is
 // where every existing importer looks for them. (RFC 0009 P3.)
-export type { VideoRecorderState, VideoStartConfig, VideoRefusal } from "./video-types.js";
+export {
+  NativeVideoRefusalError,
+  type VideoRecorderState,
+  type VideoStartConfig,
+  type VideoRefusal,
+  type VideoSegmentInfo,
+} from "./video-types.js";
 
 /** Maximum size (in bytes) at which a finalized video is returned inline as
  *  base64 (`format:"bytes"`) rather than only by path. Conservative cap —

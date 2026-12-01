@@ -16,6 +16,7 @@
 
 import type { IosNativeHandle } from "../engine/index.js";
 import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
+import { stopNativeVideo } from "../page/native-video.js";
 import type { BrowserSession } from "./types.js";
 
 export function buildIosSession(handle: IosNativeHandle): BrowserSession {
@@ -29,6 +30,7 @@ export function buildIosSession(handle: IosNativeHandle): BrowserSession {
       if (closed) return;
       closed = true;
       stopNativeDeviceLogs(handle);
+      await stopNativeVideo(handle).catch(() => undefined);
       await handle.close();
     },
   };

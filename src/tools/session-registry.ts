@@ -6,6 +6,7 @@ import {
   byobAttachNeedsEndpoint,
   engineIsAttachOnly,
   engineRequiresCapability,
+  engineVideoUnsupported,
   type SubstrateDeps,
   type PostWireDeps,
 } from "../engine/registry.js";
@@ -41,7 +42,8 @@ import { ClipboardBuffer } from "../page/clipboard.js";
 import { ConsoleBuffer } from "../page/console.js";
 import { newHarRecorderState, applyHarReplay } from "../page/har.js";
 import { scrubHarFile } from "../page/har-scrub.js";
-import { newVideoRecorderState } from "../page/video.js";
+import { NativeVideoRefusalError, newVideoRecorderState } from "../page/video.js";
+import { resolveNativeVideoBasePath, startNativeVideo } from "../page/native-video.js";
 import type { CaptureSubstrate } from "../page/capture-substrate.js";
 import { resolveCreationOptions } from "./session-creation-options.js";
 import { BrowxBridge } from "../helper/bridge.js";
@@ -213,13 +215,36 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         device: spec?.device ?? resolvedConfig.defaultDevice,
         viewport: spec?.viewport ?? resolvedConfig.defaultViewport,
       });
+      const hasPageSubInterface =
+        engineEntry(effectiveEngine).capabilities.subInterfaces.has("page");
+      let nativeVideoBasePath: string | undefined;
+      if (spec?.recordVideo) {
+        const videoRefused = engineVideoUnsupported(effectiveEngine);
+        if (videoRefused) {
+          throw new NativeVideoRefusalError(
+            videoRefused.code,
+            videoRefused.error,
+            videoRefused.hint,
+          );
+        }
+        if (!hasPageSubInterface) {
+          // Validate workspace confinement and extension before opening a native
+          // session or claiming a device lease.
+          nativeVideoBasePath = resolveNativeVideoBasePath(
+            workspace.root,
+            id,
+            spec.recordVideo.path,
+            "open_session",
+          );
+        }
+      }
       // Resolve the native context-creation primitives (creation-time
       // storageState w/ storageState⊕authState exclusivity, HAR recording, HAR
       // replay paths, video recording) from the spec. Pure — no browser yet.
       // Resolved EXACTLY ONCE: the helper performs the workspace-path safety
       // checks (parent-dir creation, missing-replay-file errors) as a side
       // effect, so re-calling it would double them.
-      const creationOptions = resolveCreationOptions(id, workspace.root, spec);
+      const creationOptions = resolveCreationOptions(id, workspace.root, spec, hasPageSubInterface);
       const {
         creationStorageState,
         creationReplayHars,
@@ -363,7 +388,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // / workers) has been RELOCATED into the engine's `postWire` (called after the
       // entry is assembled), so the 17 scattered `!== "safari"` guards collapse into
       // one engine-agnostic call — byte-identical, only owned by the engine now.
-      const hasPlaywrightPage = !sess.safari;
+      const hasPlaywrightPage = typeof sess.page === "function";
       if (creationRecordHarResolved && hasPlaywrightPage) {
         harState.active = true;
         harState.nativeRecord = true;
@@ -373,165 +398,187 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         harState.content = creationRecordHarResolved.content;
         harState.startedAt = Date.now();
       }
-      // Initialise video recorder state. If `recordVideo` was wired at
-      // context creation, mark the recorder active so `stop_video` /
-      // `get_video` can refer to the reserved target path. The .webm is
-      // finalized when the context closes (Playwright constraint) —
-      // teardown calls `page.video().saveAs(targetPath)`.
+      // Initialise video recorder state. Playwright wires `recordVideo` at
+      // context creation and finalizes on close; native engines (`android-app`,
+      // `ios-app` simulator) start a child recorder right here and finalize on
+      // `stop_video` or `close_session`. Any refusal or start failure closes
+      // `sess` first so no device lease or driver session is leaked.
       const videoState = newVideoRecorderState();
-      if (creationRecordVideoResolved && hasPlaywrightPage) {
-        videoState.active = true;
-        videoState.targetPath = creationRecordVideoResolved.targetPath;
-        videoState.stagingDir = creationRecordVideoResolved.stagingDir;
-        videoState.size = creationRecordVideoResolved.size;
-        videoState.startedAt = Date.now();
+      try {
+        if (creationRecordVideoResolved && hasPlaywrightPage) {
+          videoState.active = true;
+          videoState.targetPath = creationRecordVideoResolved.targetPath;
+          videoState.stagingDir = creationRecordVideoResolved.stagingDir;
+          videoState.size = creationRecordVideoResolved.size;
+          videoState.startedAt = Date.now();
+        } else if (spec?.recordVideo && !hasPlaywrightPage) {
+          const nativeHandle = sess.native?.();
+          if (!nativeHandle) {
+            throw new NativeVideoRefusalError(
+              "native-video-unsupported",
+              `native-video-unsupported: video recording is not supported on the "${sess.engine}" engine.`,
+              "Use `screenshot` for still captures.",
+            );
+          }
+          await startNativeVideo(nativeHandle, videoState, {
+            workspaceRoot: workspace.root,
+            sessionId: id,
+            cfg: spec.recordVideo,
+            ...(nativeVideoBasePath ? { preResolvedBasePath: nativeVideoBasePath } : {}),
+          });
+        }
+        // Apply HAR replay file(s) post-create. `routeFromHAR` is wired with
+        // `notFound:"fallback"` so a request not in the archive falls through
+        // to live network — the safer default. Replay is honoured on every
+        // session mode (incl. attached: the consumer's Chrome receives the
+        // route handler scoped to its context; warning emitted up-stream).
+        if (creationReplayHars && creationReplayHars.length && hasPlaywrightPage) {
+          await applyHarReplay(requirePage(sess).context(), creationReplayHars, spec?.harsFulfils);
+        }
+        // per-session console buffer. The page/BiDi attach is the engine's job —
+        // it runs in `postWire` (Playwright: `console.attach(page)`; Safari: the
+        // BiDi `log.entryAdded` bridge), so the buffer is built here and wired below.
+        const consoleBuf = new ConsoleBuffer();
+        // The network/WS substrate is selected by engine capability via the bundle:
+        // chromium (CDP present) gets the verbatim CDP NetworkBuffer/WsBuffer/tap;
+        // firefox/webkit get the Playwright context-event buffers; safari the no-op.
+        // The session-wide rings attach once here; the action window mints its
+        // per-action tap from the substrate and `network_body` fetches through it —
+        // so the network tools + the envelope's network slice run on every engine.
+        const networkSub = substrates.network(substrateSeed);
+        await networkSub.attach();
+        const networkBuf = networkSub.http;
+        const wsBuf = networkSub.ws;
+        // per-session secrets registry. Empty until `register_secret` is
+        // called; the egress sinks below all reference this same instance so
+        // a later register-call lights up masking globally for the session.
+        const secretsReg = new SecretRegistry();
+        consoleBuf.setSecrets(secretsReg);
+        networkSub.setSecrets(secretsReg);
+        const br = new BrowxBridge({
+          operator,
+          sessionId: id,
+          mask: (v) => secretsReg.applyMaskDeep(v),
+        });
+        // dialog / permission / notification / fs-picker policy STATES are built
+        // here from the spec (the string parsing happened at the open_session tool
+        // layer); their per-context ATTACH lives in the engine's `postWire`.
+        const dialogState = new DialogPolicyState(spec?.dialogPolicy ?? { mode: "raise" });
+        const permissionState = new PermissionPolicyState(
+          spec?.permissionPolicy ?? { mode: "raise" },
+        );
+        const notificationState = new NotificationPolicyState(
+          spec?.notificationPolicy ?? { mode: "allow" },
+        );
+        const fsPickerState = new FsPickerPolicyState(spec?.fsPickerPolicy ?? { mode: "raise" });
+        // Per-session download capture. Storage dir is workspace-rooted +
+        // per-session — kept off the public profile dir so cleaning up captured
+        // artefacts is a single rmdir without touching the profile. The
+        // registry is off by default; the `downloads_capture` MCP tool toggles
+        // it. The context listener attach lives in the engine's `postWire`.
+        const downloadsDir = workspace.sub(`.downloads/${id}`);
+        const downloadsReg = new DownloadsRegistry(downloadsDir, workspace.root);
+        downloadsReg.setSecrets(secretsReg);
+        // Per-session artifact KV. Storage dir is workspace-rooted +
+        // per-session; the dir itself is created lazily on first save, and
+        // wiped on session teardown (see `teardown` below). Capacity-bounded
+        // — 200 entries / 50 MiB, oldest-write evicted.
+        const artifactsDir = workspace.sub(`.artifacts/${id}`);
+        const artifactsReg = new ArtifactsRegistry(artifactsDir, workspace.root);
+        // Fresh per-primitive device-emulation state (locale, timezone,
+        // geolocation, colour scheme, reduced motion, user-agent, permissions).
+        // Re-applied on every new page in this context so a mid-session-opened
+        // tab inherits the overrides — the page-event re-apply attach lives in the
+        // engine's `postWire`.
+        const deviceEmulation = newEmulationState();
+        // Per-session Web Bluetooth / WebUSB / WebHID synthetic-device catalogs
+        // (capability `device-emulation`). The init-script wrappers install in
+        // `postWire`; the catalog is off by default until the emulate_* tools
+        // populate it.
+        const webDeviceEmulation = new WebDeviceEmulationState(
+          caps.enabled.has("device-emulation"),
+        );
+        const entry: SessionEntry = {
+          id,
+          mode,
+          session: sess,
+          refs: new RefRegistry(),
+          // Engine-agnostic snapshot/a11y substrate, resolved from the engine's
+          // bundle (chromium → the verbatim CDP substrate; firefox/webkit → the
+          // page-side walker; safari → the WebDriver-Classic DOM-walk). Selected by
+          // the engine's capability, never an engine-name check. Captured once here
+          // so the hot snapshot/find path is a direct delegate, no per-call allocation.
+          snapshotSubstrate: substrates.snapshot(substrateSeed),
+          // Engine-agnostic network substrate (also from the bundle). `network` / `ws`
+          // below ARE this substrate's session-wide rings; the action window mints its
+          // per-action tap from it. Captured once here so the hot envelope path is a
+          // captured-handle delegate.
+          networkSubstrate: networkSub,
+          frames: new FrameRegistry(),
+          console: consoleBuf,
+          network: networkBuf,
+          ws: wsBuf,
+          bridge: br,
+          recorder: new Recorder(),
+          feedback: new FeedbackMemory(),
+          clipboard: new ClipboardBuffer(),
+          // The page-side WS-interactive + workers wrappers install EAGERLY — but
+          // that install is a Playwright-Page concern, so it has moved into the
+          // engine's `postWire` (capability-gated on `action` / `read`). Here we
+          // build the empty registries; `postWire` installs the page wrappers before
+          // the session is handed to a tool call (byte-identical eager-install timing).
+          wsInteractive: new WsInteractiveRegistry(),
+          workers: new WorkersRegistry(),
+          regions: new RegionRegistry(),
+          emulation: new EmulationRegistry(),
+          clock: new ClockRegistry(),
+          seededRandom: new SeededRandomRegistry(),
+          perf: new PerfTracingState(),
+          coverage: new CoverageTrackerState(),
+          wedge: new WedgeTracker(),
+          metrics: new SessionMetrics(),
+          dialog: dialogState,
+          permission: permissionState,
+          notification: notificationState,
+          fsPicker: fsPickerState,
+          deviceEmulation,
+          webDeviceEmulation,
+          har: harState,
+          video: videoState,
+          secrets: secretsReg,
+          extensions: newExtensionRegistry(),
+          downloads: downloadsReg,
+          artifacts: artifactsReg,
+          ...(mode === "persistent" && spec?.profile ? { launchProfile: spec.profile } : {}),
+          ...(mode === "persistent" && channel ? { launchChannel: channel } : {}),
+          openedAt: Date.now(),
+          lastActivityAt: Date.now(),
+          // Fresh replay orchestrator per session (capability `replay`). Inactive
+          // until `start_recording({replay})` engages it; assigned after the
+          // literal because it captures `entry` by reference.
+          replay: null as unknown as ReplaySession,
+        };
+        entry.replay = new ReplaySession(entry);
+        // Post-creation wiring — the engine owns its own bookkeeping (RFC 0004 D1).
+        // The four Playwright engines attach the full console/bridge/policy/download/
+        // stealth/device-emulation/ws-interactive/workers set + await it; safari
+        // attaches only its BiDi console bridge; a no-Page engine attaches nothing.
+        // This is the one call the 17 scattered `!== "safari"` guards collapsed into.
+        // The per-server deps are passed explicitly (never a module-global) so a
+        // second server in this process can never wire THIS session with its caps or
+        // sandbox root.
+        await engineEntry(sess.engine).postWire(entry, serverPostWireDeps);
+        // With live-view on, the daemon may ask for this session's frames. An
+        // engine with no CDP handle has no frame source and is refused by name.
+        operator?.liveView?.register(
+          id,
+          entry.session.cdp ? cdpViewSource(() => entry.session.cdp?.()) : null,
+        );
+        return entry;
+      } catch (err) {
+        await sess.close().catch(() => undefined);
+        throw err;
       }
-      // Apply HAR replay file(s) post-create. `routeFromHAR` is wired with
-      // `notFound:"fallback"` so a request not in the archive falls through
-      // to live network — the safer default. Replay is honoured on every
-      // session mode (incl. attached: the consumer's Chrome receives the
-      // route handler scoped to its context; warning emitted up-stream).
-      if (creationReplayHars && creationReplayHars.length && hasPlaywrightPage) {
-        await applyHarReplay(requirePage(sess).context(), creationReplayHars, spec?.harsFulfils);
-      }
-      // per-session console buffer. The page/BiDi attach is the engine's job —
-      // it runs in `postWire` (Playwright: `console.attach(page)`; Safari: the
-      // BiDi `log.entryAdded` bridge), so the buffer is built here and wired below.
-      const consoleBuf = new ConsoleBuffer();
-      // The network/WS substrate is selected by engine capability via the bundle:
-      // chromium (CDP present) gets the verbatim CDP NetworkBuffer/WsBuffer/tap;
-      // firefox/webkit get the Playwright context-event buffers; safari the no-op.
-      // The session-wide rings attach once here; the action window mints its
-      // per-action tap from the substrate and `network_body` fetches through it —
-      // so the network tools + the envelope's network slice run on every engine.
-      const networkSub = substrates.network(substrateSeed);
-      await networkSub.attach();
-      const networkBuf = networkSub.http;
-      const wsBuf = networkSub.ws;
-      // per-session secrets registry. Empty until `register_secret` is
-      // called; the egress sinks below all reference this same instance so
-      // a later register-call lights up masking globally for the session.
-      const secretsReg = new SecretRegistry();
-      consoleBuf.setSecrets(secretsReg);
-      networkSub.setSecrets(secretsReg);
-      const br = new BrowxBridge({
-        operator,
-        sessionId: id,
-        mask: (v) => secretsReg.applyMaskDeep(v),
-      });
-      // dialog / permission / notification / fs-picker policy STATES are built
-      // here from the spec (the string parsing happened at the open_session tool
-      // layer); their per-context ATTACH lives in the engine's `postWire`.
-      const dialogState = new DialogPolicyState(spec?.dialogPolicy ?? { mode: "raise" });
-      const permissionState = new PermissionPolicyState(
-        spec?.permissionPolicy ?? { mode: "raise" },
-      );
-      const notificationState = new NotificationPolicyState(
-        spec?.notificationPolicy ?? { mode: "allow" },
-      );
-      const fsPickerState = new FsPickerPolicyState(spec?.fsPickerPolicy ?? { mode: "raise" });
-      // Per-session download capture. Storage dir is workspace-rooted +
-      // per-session — kept off the public profile dir so cleaning up captured
-      // artefacts is a single rmdir without touching the profile. The
-      // registry is off by default; the `downloads_capture` MCP tool toggles
-      // it. The context listener attach lives in the engine's `postWire`.
-      const downloadsDir = workspace.sub(`.downloads/${id}`);
-      const downloadsReg = new DownloadsRegistry(downloadsDir, workspace.root);
-      downloadsReg.setSecrets(secretsReg);
-      // Per-session artifact KV. Storage dir is workspace-rooted +
-      // per-session; the dir itself is created lazily on first save, and
-      // wiped on session teardown (see `teardown` below). Capacity-bounded
-      // — 200 entries / 50 MiB, oldest-write evicted.
-      const artifactsDir = workspace.sub(`.artifacts/${id}`);
-      const artifactsReg = new ArtifactsRegistry(artifactsDir, workspace.root);
-      // Fresh per-primitive device-emulation state (locale, timezone,
-      // geolocation, colour scheme, reduced motion, user-agent, permissions).
-      // Re-applied on every new page in this context so a mid-session-opened
-      // tab inherits the overrides — the page-event re-apply attach lives in the
-      // engine's `postWire`.
-      const deviceEmulation = newEmulationState();
-      // Per-session Web Bluetooth / WebUSB / WebHID synthetic-device catalogs
-      // (capability `device-emulation`). The init-script wrappers install in
-      // `postWire`; the catalog is off by default until the emulate_* tools
-      // populate it.
-      const webDeviceEmulation = new WebDeviceEmulationState(caps.enabled.has("device-emulation"));
-      const entry: SessionEntry = {
-        id,
-        mode,
-        session: sess,
-        refs: new RefRegistry(),
-        // Engine-agnostic snapshot/a11y substrate, resolved from the engine's
-        // bundle (chromium → the verbatim CDP substrate; firefox/webkit → the
-        // page-side walker; safari → the WebDriver-Classic DOM-walk). Selected by
-        // the engine's capability, never an engine-name check. Captured once here
-        // so the hot snapshot/find path is a direct delegate, no per-call allocation.
-        snapshotSubstrate: substrates.snapshot(substrateSeed),
-        // Engine-agnostic network substrate (also from the bundle). `network` / `ws`
-        // below ARE this substrate's session-wide rings; the action window mints its
-        // per-action tap from it. Captured once here so the hot envelope path is a
-        // captured-handle delegate.
-        networkSubstrate: networkSub,
-        frames: new FrameRegistry(),
-        console: consoleBuf,
-        network: networkBuf,
-        ws: wsBuf,
-        bridge: br,
-        recorder: new Recorder(),
-        feedback: new FeedbackMemory(),
-        clipboard: new ClipboardBuffer(),
-        // The page-side WS-interactive + workers wrappers install EAGERLY — but
-        // that install is a Playwright-Page concern, so it has moved into the
-        // engine's `postWire` (capability-gated on `action` / `read`). Here we
-        // build the empty registries; `postWire` installs the page wrappers before
-        // the session is handed to a tool call (byte-identical eager-install timing).
-        wsInteractive: new WsInteractiveRegistry(),
-        workers: new WorkersRegistry(),
-        regions: new RegionRegistry(),
-        emulation: new EmulationRegistry(),
-        clock: new ClockRegistry(),
-        seededRandom: new SeededRandomRegistry(),
-        perf: new PerfTracingState(),
-        coverage: new CoverageTrackerState(),
-        wedge: new WedgeTracker(),
-        metrics: new SessionMetrics(),
-        dialog: dialogState,
-        permission: permissionState,
-        notification: notificationState,
-        fsPicker: fsPickerState,
-        deviceEmulation,
-        webDeviceEmulation,
-        har: harState,
-        video: videoState,
-        secrets: secretsReg,
-        extensions: newExtensionRegistry(),
-        downloads: downloadsReg,
-        artifacts: artifactsReg,
-        ...(mode === "persistent" && spec?.profile ? { launchProfile: spec.profile } : {}),
-        ...(mode === "persistent" && channel ? { launchChannel: channel } : {}),
-        openedAt: Date.now(),
-        lastActivityAt: Date.now(),
-        // Fresh replay orchestrator per session (capability `replay`). Inactive
-        // until `start_recording({replay})` engages it; assigned after the
-        // literal because it captures `entry` by reference.
-        replay: null as unknown as ReplaySession,
-      };
-      entry.replay = new ReplaySession(entry);
-      // Post-creation wiring — the engine owns its own bookkeeping (RFC 0004 D1).
-      // The four Playwright engines attach the full console/bridge/policy/download/
-      // stealth/device-emulation/ws-interactive/workers set + await it; safari
-      // attaches only its BiDi console bridge; a no-Page engine attaches nothing.
-      // This is the one call the 17 scattered `!== "safari"` guards collapsed into.
-      // The per-server deps are passed explicitly (never a module-global) so a
-      // second server in this process can never wire THIS session with its caps or
-      // sandbox root.
-      await engineEntry(sess.engine).postWire(entry, serverPostWireDeps);
-      // With live-view on, the daemon may ask for this session's frames. An
-      // engine with no CDP handle has no frame source and is refused by name.
-      operator?.liveView?.register(
-        id,
-        entry.session.cdp ? cdpViewSource(() => entry.session.cdp?.()) : null,
-      );
-      return entry;
     },
     async (e): Promise<void> => {
       // Stop any in-flight perf trace BEFORE closing CDP — otherwise the

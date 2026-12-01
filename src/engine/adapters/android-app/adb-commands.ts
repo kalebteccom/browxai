@@ -119,6 +119,66 @@ export function parseLogcatLine(rawLine: string, nowMs: number): NativeLogEntry 
   return { ts: nowMs, type: "log", text: line };
 }
 
+/** Platform maximum duration (seconds) for a single `adb shell screenrecord` run. */
+export const ANDROID_SCREENRECORD_MAX_SEC = 180;
+
+const MANAGED_REMOTE_VIDEO_RE = /^\/data\/local\/tmp\/browx-rec-[A-Za-z0-9_-]+\.mp4$/;
+
+/** Strict confinement check for device-side temporary video segment paths.
+ *  Prevents `pull` / `rm -f` from ever reaching outside browxai's own temp files. */
+export function isManagedRemoteVideoPath(remotePath: string): boolean {
+  return MANAGED_REMOTE_VIDEO_RE.test(remotePath);
+}
+
+/** `adb -s <serial> shell screenrecord --time-limit <sec> [--size WxH] <remotePath>`. */
+export function screenrecordArgs(
+  remotePath: string,
+  opts: { serial?: string; timeLimitSec?: number; size?: { width: number; height: number } } = {},
+): readonly string[] {
+  if (!isManagedRemoteVideoPath(remotePath)) {
+    throw new Error(`android-video-remote-path-invalid: refused remote path "${remotePath}"`);
+  }
+  const rawLimit = opts.timeLimitSec ?? ANDROID_SCREENRECORD_MAX_SEC;
+  const limit = Math.max(1, Math.min(ANDROID_SCREENRECORD_MAX_SEC, Math.floor(rawLimit)));
+  const sizeArgs: string[] = [];
+  if (opts.size) {
+    const w = Math.floor(opts.size.width);
+    const h = Math.floor(opts.size.height);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      sizeArgs.push("--size", `${w}x${h}`);
+    }
+  }
+  return [
+    ...serialFlag(opts.serial),
+    "shell",
+    "screenrecord",
+    "--time-limit",
+    String(limit),
+    ...sizeArgs,
+    shellQuote(remotePath),
+  ];
+}
+
+/** `adb -s <serial> pull <remotePath> <localPath>`. Only accepts managed temp paths. */
+export function pullVideoFileArgs(
+  remotePath: string,
+  localPath: string,
+  serial?: string,
+): readonly string[] {
+  if (!isManagedRemoteVideoPath(remotePath)) {
+    throw new Error(`android-video-remote-path-invalid: refused remote path "${remotePath}"`);
+  }
+  return [...serialFlag(serial), "pull", remotePath, localPath];
+}
+
+/** `adb -s <serial> shell rm -f <remotePath>`. Only accepts managed temp paths. */
+export function removeRemoteVideoFileArgs(remotePath: string, serial?: string): readonly string[] {
+  if (!isManagedRemoteVideoPath(remotePath)) {
+    throw new Error(`android-video-remote-path-invalid: refused remote path "${remotePath}"`);
+  }
+  return [...serialFlag(serial), "shell", "rm", "-f", shellQuote(remotePath)];
+}
+
 /** `adb -s <serial> exec-out uiautomator dump /dev/tty` — the view-hierarchy
  *  dump. `exec-out` (not `shell`) because it is a raw binary-safe stream with no
  *  CRLF translation, and `/dev/tty` streams the XML back instead of writing a

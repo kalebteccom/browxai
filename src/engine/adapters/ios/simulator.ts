@@ -18,8 +18,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NativeAppInfo, NativeDeviceInfo, NativeLogStream } from "../../native-types.js";
+import type {
+  NativeAppInfo,
+  NativeDeviceInfo,
+  NativeLogStream,
+  NativeVideoProcess,
+} from "../../native-types.js";
 import { spawnNativeLogProcess } from "../../native-log-process.js";
+import { spawnNativeVideoProcess } from "../../native-video-process.js";
 import type { IosDeviceHost } from "./device-host.js";
 import {
   bootArgs,
@@ -34,6 +40,7 @@ import {
   parseInstalledApps,
   parseDevices,
   parseLaunchPid,
+  recordVideoArgs,
   screenshotArgs,
   selectDevice,
   terminateArgs,
@@ -61,15 +68,20 @@ export async function resolveSimulator(
 const ALREADY_BOOTED = /current state: Booted/i;
 
 export type SimctlStreamSpawner = (args: readonly string[], scopeKey: string) => NativeLogStream;
+export type SimctlVideoSpawner = (args: readonly string[]) => NativeVideoProcess;
 
 const defaultSimctlStreamSpawner: SimctlStreamSpawner = (args, scopeKey) =>
   spawnNativeLogProcess("xcrun", args, scopeKey);
+
+const defaultSimctlVideoSpawner: SimctlVideoSpawner = (args) =>
+  spawnNativeVideoProcess("xcrun", args);
 
 export class IosSimulator implements IosDeviceHost {
   constructor(
     readonly udid: string,
     private readonly run: SimctlRunner = defaultSimctlRunner,
     private readonly spawnStream: SimctlStreamSpawner = defaultSimctlStreamSpawner,
+    private readonly spawnVideo: SimctlVideoSpawner = defaultSimctlVideoSpawner,
   ) {}
 
   /** Boot the device and WAIT for it to finish booting. `simctl boot` returns as
@@ -131,5 +143,10 @@ export class IosSimulator implements IosDeviceHost {
   openLogStream(processName?: string): NativeLogStream {
     const scopeKey = processName ? `proc:${processName}` : "unscoped";
     return this.spawnStream(logStreamArgs(this.udid, processName), scopeKey);
+  }
+
+  /** Record simulator video via `xcrun simctl io <udid> recordVideo --codec=h264 --force <path>`. */
+  startVideoRecording(outPath: string): NativeVideoProcess {
+    return this.spawnVideo(recordVideoArgs(this.udid, outPath));
   }
 }

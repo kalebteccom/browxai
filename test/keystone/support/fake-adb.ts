@@ -51,6 +51,10 @@ export interface FakeAdbOptions {
   logcatLines?: string[];
   /** Optional PID string -> logcat lines map for `adb logcat --pid=<pid>`. */
   logcatByPid?: Record<string, string[]>;
+  /** How long fake `adb shell screenrecord` runs before exiting naturally (ms). Default 15000. */
+  screenrecordDurationMs?: number;
+  /** Base64 bytes written by fake `adb shell screenrecord`. Defaults to an MP4 ftyp header. */
+  screenrecordPayloadBase64?: string;
 }
 
 interface FakeAdbState {
@@ -64,12 +68,16 @@ interface FakeAdbState {
   pids: Record<string, number | null>;
   logcatLines: string[];
   logcatByPid: Record<string, string[]>;
+  screenrecordDurationMs: number;
+  screenrecordPayloadBase64: string;
 }
 
 export interface FakeAdbHandle {
   readonly binDir: string;
   readonly logPath: string;
   readonly statePath: string;
+  /** Simulated device `/data/local/tmp/` directory for `screenrecord` / `pull` / `rm`. */
+  readonly remoteDir: string;
   /** Prepend `binDir` onto `process.env.PATH` and return a restore function. */
   installOnPath(): () => void;
   /** Patch the live state read by subsequent fake `adb` calls. */
@@ -109,17 +117,22 @@ export const DEFAULT_FAKE_HIERARCHY =
 /** Minimal valid 1x1 transparent PNG (67 bytes, valid PNG signature). */
 const PNG_1X1_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/** Minimal 32-byte ISO BMFF MP4 `ftypisom` header for fake `screenrecord`. */
+const DEFAULT_MP4_BASE64 = "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=";
 
 function shSingleQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function buildDriverSource(statePath: string, logPath: string): string {
+function buildDriverSource(statePath: string, logPath: string, remoteDir: string): string {
   return [
-    'import { appendFileSync, readFileSync } from "node:fs";',
+    'import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
+    'import { basename, dirname, join } from "node:path";',
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
+    `const REMOTE_DIR = ${JSON.stringify(remoteDir)};`,
     `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
+    `const DEFAULT_MP4_B64 = ${JSON.stringify(DEFAULT_MP4_BASE64)};`,
     "function main() {",
     "const args = process.argv.slice(2);",
     'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
@@ -223,6 +236,42 @@ function buildDriverSource(statePath: string, logPath: string): string {
     "  setTimeout(() => process.exit(0), 15_000);",
     "  return;",
     "}",
+    'if (rest[0] === "shell" && rest[1] === "screenrecord") {',
+    "  const remotePath = unquote(rest[rest.length - 1]);",
+    "  const name = basename(remotePath);",
+    '  const payload = Buffer.from(state.screenrecordPayloadBase64 || DEFAULT_MP4_B64, "base64");',
+    "  let done = false;",
+    "  const finish = () => {",
+    "    if (done) return;",
+    "    done = true;",
+    "    mkdirSync(REMOTE_DIR, { recursive: true });",
+    "    writeFileSync(join(REMOTE_DIR, name), payload);",
+    "    process.exit(0);",
+    "  };",
+    '  process.on("SIGINT", finish);',
+    '  process.on("SIGTERM", finish);',
+    '  const ms = typeof state.screenrecordDurationMs === "number" ? state.screenrecordDurationMs : 15_000;',
+    "  setTimeout(finish, ms);",
+    "  return;",
+    "}",
+    'if (rest[0] === "pull") {',
+    '  const remoteName = basename(rest[1] ?? "");',
+    "  const localPath = rest[2];",
+    "  const src = join(REMOTE_DIR, remoteName);",
+    "  if (!localPath || !existsSync(src)) {",
+    '    process.stderr.write("adb: error: failed to stat remote object\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  mkdirSync(dirname(localPath), { recursive: true });",
+    "  copyFileSync(src, localPath);",
+    '  process.stdout.write("1 file pulled.\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "rm") {',
+    "  const target = unquote(rest[rest.length - 1]);",
+    "  rmSync(join(REMOTE_DIR, basename(target)), { force: true });",
+    "  process.exit(0);",
+    "}",
     'if (rest[0] === "emu" && rest[1] === "kill") {',
     '  process.stdout.write("OK\\n");',
     "  process.exit(0);",
@@ -239,6 +288,7 @@ function buildDriverSource(statePath: string, logPath: string): string {
 export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const root = mkdtempSync(join(tmpdir(), "browx-fake-adb-"));
   const binDir = join(root, "bin");
+  const remoteDir = join(root, "remote");
   const statePath = join(root, "state.json");
   const logPath = join(root, "adb.jsonl");
   const driverPath = join(root, "fake-adb-driver.mjs");
@@ -258,12 +308,15 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     pids: options.pids ?? { "com.acme.app": 4242 },
     logcatLines: options.logcatLines ?? [],
     logcatByPid: options.logcatByPid ?? {},
+    screenrecordDurationMs: options.screenrecordDurationMs ?? 15_000,
+    screenrecordPayloadBase64: options.screenrecordPayloadBase64 ?? DEFAULT_MP4_BASE64,
   };
 
   mkdirSync(binDir, { recursive: true });
+  mkdirSync(remoteDir, { recursive: true });
   writeFileSync(statePath, JSON.stringify(state, null, 2));
   writeFileSync(logPath, "");
-  writeFileSync(driverPath, buildDriverSource(statePath, logPath));
+  writeFileSync(driverPath, buildDriverSource(statePath, logPath, remoteDir));
   const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
   writeFileSync(adbPath, binScript);
   chmodSync(adbPath, 0o755);
@@ -303,6 +356,7 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     binDir,
     logPath,
     statePath,
+    remoteDir,
     installOnPath() {
       const prior = process.env.PATH;
       process.env.PATH = prior ? `${binDir}${delimiter}${prior}` : binDir;
@@ -330,6 +384,12 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.pids !== undefined ? { pids: patch.pids } : {}),
         ...(patch.logcatLines !== undefined ? { logcatLines: patch.logcatLines } : {}),
         ...(patch.logcatByPid !== undefined ? { logcatByPid: patch.logcatByPid } : {}),
+        ...(patch.screenrecordDurationMs !== undefined
+          ? { screenrecordDurationMs: patch.screenrecordDurationMs }
+          : {}),
+        ...(patch.screenrecordPayloadBase64 !== undefined
+          ? { screenrecordPayloadBase64: patch.screenrecordPayloadBase64 }
+          : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));
     },

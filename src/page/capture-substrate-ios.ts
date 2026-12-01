@@ -23,6 +23,8 @@ import type {
 } from "./capture-substrate-types.js";
 import type { ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { cropPng, scaleRectToPng } from "./native-png-crop.js";
+import { stopNativeVideo } from "./native-video.js";
+import type { VideoRecorderState } from "./video-types.js";
 
 /** The workspace-rooted write the handler already gated on `file-io`. Taken as a
  *  dependency rather than reached for, so this file performs no path resolution
@@ -151,10 +153,12 @@ export class IosCaptureSubstrate implements CaptureSubstrate {
     };
   }
 
-  /** Segmented simulator video (`simctl io recordVideo`, RFC 0008 section 5) is
-   *  deferred. Null means "nothing to flush", which matches teardown for a
-   *  session with no recorder and never claims a recording was made. */
-  async prepareVideoSave(): Promise<VideoSave | null> {
+  /** Finalize any active iOS Simulator `recordVideo` child via SIGINT BEFORE
+   *  `e.session.close()` tears down WebDriverAgent or terminates the app. Returns
+   *  `null` because no post-close flush remains. */
+  async prepareVideoSave(state?: VideoRecorderState): Promise<VideoSave | null> {
+    if (!state?.active || !state.native) return null;
+    await stopNativeVideo(this.handle, state);
     return null;
   }
 }

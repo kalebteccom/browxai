@@ -52,6 +52,12 @@ async function makeSafariAdapter(opts: SessionOptions): Promise<BrowserSession> 
 registerEngine({
   kind: "safari",
   capabilities: capabilitiesFor("safari")!,
+  videoUnsupported: {
+    code: "safari-video-unsupported",
+    error:
+      "safari-video-unsupported: video recording is not supported on the safari engine because safaridriver exposes no screen recorder.",
+    hint: "Open a chromium, firefox, or webkit session with `open_session({recordVideo})` to record browser video.",
+  },
   makeAdapter: makeSafariAdapter,
   makeSubstrates: (deps) => safariSubstrateBundle(deps),
   postWire: (entry, deps) => safariPostWire(entry, deps),

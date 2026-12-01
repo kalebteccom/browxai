@@ -104,6 +104,12 @@ export function screenshotArgs(udid: string, outPath: string): readonly string[]
   return ["simctl", "io", udid, "screenshot", "--type=png", outPath];
 }
 
+/** `simctl io <udid> recordVideo --codec=h264 --force <path>`. Finalized by
+ *  sending SIGINT to the `xcrun` child process. */
+export function recordVideoArgs(udid: string, outPath: string): readonly string[] {
+  return ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", outPath];
+}
+
 /** Strip ASCII control characters (including CR, LF, NUL) and trim an iOS
  *  process name before inserting it into an NSPredicate literal. Returns
  *  undefined when empty after stripping. */

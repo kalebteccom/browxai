@@ -225,6 +225,8 @@ describe("the phone's identity stays out of results", () => {
     try {
       const r = rig({ BROWX_IOS_DEVICE_ALLOWLIST: PHONE_UDID, BROWX_IOS_APP_PATH: "/w/A.app" });
       const h = await r.launch();
+      expect(h.videoRecorder?.kind).toBe("unsupported");
+      expect(h.videoRecorder?.unsupported?.code).toBe("ios-device-video-unsupported");
       await h.lifecycle.launch(APP_ID);
       await h.lifecycle.terminate(APP_ID);
       await h.lifecycle.apps(false);

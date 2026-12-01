@@ -11,8 +11,8 @@ import type {
   NativeAppGuard,
   NativeAppVerb,
   NativeLogStream,
+  NativeVideoProcess,
 } from "../../native-types.js";
-import { spawnNativeLogProcess } from "../../native-log-process.js";
 import { log } from "../../../util/logging.js";
 import {
   deepLinkArgs,
@@ -22,6 +22,7 @@ import {
   inputTextArgs,
   installArgs,
   installFailure,
+  isManagedRemoteVideoPath,
   keyEventArgs,
   listSystemPackagesArgs,
   parsePackages,
@@ -31,6 +32,8 @@ import {
 } from "./adb-commands.js";
 import { defaultAapt2Runner, readApkPackageName, type Aapt2Runner } from "./apk-package.js";
 import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
+import { sanitizePhoneIO } from "./phone-io.js";
+export { sanitizePhoneIO } from "./phone-io.js";
 import {
   androidAppVerdict,
   isAndroidSystemApp,
@@ -88,46 +91,6 @@ export interface AndroidPhoneDeviceDeps {
   aapt2?: Aapt2Runner;
   /** Injected sleep for read-retry tests. */
   sleep?: Sleep;
-}
-
-/** Wrap an `AndroidDeviceIO` so physical-device `adb` failures keep only the
- *  first line of output and mask serials and `host:port` endpoints instead of
- *  echoing full argv (RFC 0017 section 2 Transport). */
-export function sanitizePhoneIO(
-  inner: AndroidDeviceIO,
-  serial: string,
-  fallbackSpawn: (args: readonly string[], scopeKey: string) => NativeLogStream = (
-    args,
-    scopeKey,
-  ) => spawnNativeLogProcess("adb", args, scopeKey),
-): AndroidDeviceIO {
-  const wrap = async <T>(fn: () => Promise<T>): Promise<T> => {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof NativeDeviceError && err.code !== "adb-failed") throw err;
-      throw new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial));
-    }
-  };
-  return {
-    text: (args, timeoutMs) => wrap(() => inner.text(args, timeoutMs)),
-    binary: (args, timeoutMs) => wrap(() => inner.binary(args, timeoutMs)),
-    spawnStream: (args: readonly string[], scopeKey: string): NativeLogStream => {
-      const raw = inner.spawnStream
-        ? inner.spawnStream(args, scopeKey)
-        : fallbackSpawn(args, scopeKey);
-      return {
-        scopeKey: raw.scopeKey,
-        onLine: (l) => raw.onLine(l),
-        onClose: (l) => raw.onClose(l),
-        stop: () => raw.stop(),
-        onError: (l) =>
-          raw.onError((err) =>
-            l(new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial))),
-          ),
-      };
-    },
-  };
 }
 
 function isTransportError(err: unknown): boolean {
@@ -434,6 +397,72 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     }
     await this.assertForeground();
     return super.openLogcat(pid);
+  }
+
+  /** G5 foreground fence check used before starting and while polling native video
+   *  recording on a physical phone. Fails closed on lock screens, overlays, off-list
+   *  apps, or transport errors, and never echoes the device serial. */
+  async checkForegroundAllowed(): Promise<
+    { allowed: true } | { allowed: false; code: string; reason: string }
+  > {
+    try {
+      const fg = await this.strictForeground();
+      if (!fg || !onAndroidAppList(this.deps.apps, fg.packageName)) {
+        const err = foregroundRefusal(fg);
+        return {
+          allowed: false,
+          code: err.code,
+          reason: err.message.replace(/^[^:]+:\s*/, ""),
+        };
+      }
+      return { allowed: true };
+    } catch (err) {
+      return {
+        allowed: false,
+        code: "android-device-foreground-not-allowed",
+        reason: `could not verify foreground app on the physical device (${firstAdbErrorLine(err, this.serial)}); recording stopped fail-closed.`,
+      };
+    }
+  }
+
+  /** Enforce G5 foreground fence and strict managed remote path confinement before
+   *  starting `screenrecord` on a physical Android device. */
+  override async startScreenRecord(
+    remotePath: string,
+    opts?: { timeLimitSec?: number; size?: { width: number; height: number } },
+  ): Promise<NativeVideoProcess> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      throw new NativeDeviceError(
+        "android-device-video-path-refused",
+        "refused screenrecord path outside browxai's temporary recording directory.",
+      );
+    }
+    await this.assertForeground();
+    return super.startScreenRecord(remotePath, opts);
+  }
+
+  /** Pull ONLY a browxai-managed temporary recording file from `/data/local/tmp/`.
+   *  Allowed even after a G5 truncation stops recording so the already-captured
+   *  prefix can be finalized and cleaned up off the phone. */
+  override async pullVideoFile(remotePath: string, localPath: string): Promise<void> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      throw new NativeDeviceError(
+        "android-device-video-path-refused",
+        "refused video pull outside browxai's temporary recording directory.",
+      );
+    }
+    await super.pullVideoFile(remotePath, localPath);
+  }
+
+  /** Remove ONLY a browxai-managed temporary recording file from `/data/local/tmp/`. */
+  override async removeRemoteVideoFile(remotePath: string): Promise<void> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      throw new NativeDeviceError(
+        "android-device-video-path-refused",
+        "refused remote cleanup outside browxai's temporary recording directory.",
+      );
+    }
+    await super.removeRemoteVideoFile(remotePath);
   }
 
   private async readSystemPackages(): Promise<Set<string>> {

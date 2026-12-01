@@ -26,7 +26,7 @@
 // `open_session({native:{…}})` option instead; that is a wire-schema change both
 // native engines want to make the same way, and neither has made it yet.
 
-import type { IosNativeHandle, NativeLogSource } from "../native-types.js";
+import type { IosNativeHandle, NativeLogSource, NativeVideoSource } from "../native-types.js";
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { log } from "../../util/logging.js";
 import { registerEngine } from "../registry.js";
@@ -126,6 +126,11 @@ export async function launchIosSession(deps: IosAdapterDeps = {}): Promise<IosNa
     driver,
     lifecycle: new IosLifecycle(sim, driver),
     deviceLogs: undefined,
+    videoRecorder: {
+      kind: "direct-file",
+      codec: "mp4/h264",
+      startSegment: ({ localPath }) => Promise.resolve(sim.startVideoRecording(localPath)),
+    } satisfies NativeVideoSource,
     close: async () => {
       // The XCUITest session and the app process are what this session owns. The
       // simulator is not: booting one costs tens of seconds and the operator may
