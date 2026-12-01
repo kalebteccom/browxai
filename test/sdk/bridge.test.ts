@@ -28,7 +28,11 @@ import { SocketTransport } from "../../src/transport/socket-transport.js";
 
 const REPO = join(__dirname, "..", "..");
 const skipIfWindows = process.platform === "win32" ? describe.skip : describe;
-const CHILD_TIMEOUT = 60_000;
+// Cold `tsx src/cli.ts bridge` startup plus daemon reconnect polling can run
+// past the 60s MCP SDK default on a loaded CI box.
+const CHILD_REQUEST_TIMEOUT = 120_000;
+const CHILD_TIMEOUT = 150_000;
+const UNTIL_TIMEOUT = 60_000;
 
 /** An MCP client whose server is the bridge bin, started as a stdio child. */
 async function bridgedClient(socket: string, extraEnv: Record<string, string> = {}) {
@@ -47,7 +51,7 @@ async function bridgedClient(socket: string, extraEnv: Record<string, string> = 
   const stderr: string[] = [];
   transport.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk.toString("utf8")));
   const client = new Client({ name: "bridge-test", version: "0.0.0" });
-  await client.connect(transport);
+  await client.connect(transport, { timeout: CHILD_REQUEST_TIMEOUT });
   return { client, stderr: () => stderr.join("") };
 }
 
@@ -57,7 +61,7 @@ const firstJson = (res: { content?: unknown }): Record<string, unknown> => {
 };
 
 async function until<T>(attempt: () => Promise<T | undefined>, what: string): Promise<T> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + UNTIL_TIMEOUT;
   // cap: ends at `deadline`.
   for (;;) {
     const value = await attempt();

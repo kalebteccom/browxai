@@ -131,6 +131,11 @@ describe(" plugin runtime — keystone", () => {
   });
 
   it("delivers arguments to plugin tools over a real MCP connection", async () => {
+    // Cold `tsx src/cli.ts` startup plus plugin loading can exceed the MCP
+    // SDK's 60s default request timeout on a loaded CI host. Give the stdio
+    // handshake and tool calls a wider request budget inside the test timeout.
+    const STDIO_REQUEST_TIMEOUT_MS = 120_000;
+    const reqOpts = { timeout: STDIO_REQUEST_TIMEOUT_MS };
     const transport = new StdioClientTransport({
       command: join(REPO, "node_modules/.bin/tsx"),
       args: [join(REPO, "src/cli.ts")],
@@ -143,21 +148,29 @@ describe(" plugin runtime — keystone", () => {
       stderr: "ignore",
     });
     const client = new Client({ name: "plugin-runtime-keystone", version: "0.0.0" });
-    await client.connect(transport);
+    await client.connect(transport, reqOpts);
     try {
-      const { tools } = await client.listTools();
+      const { tools } = await client.listTools(undefined, reqOpts);
       const echoTool = tools.find((t) => t.name === "example.echo");
       expect(echoTool?.inputSchema.properties).toHaveProperty("msg");
 
-      const echo = await client.callTool({ name: "example.echo", arguments: { msg: "hi" } });
+      const echo = await client.callTool(
+        { name: "example.echo", arguments: { msg: "hi" } },
+        undefined,
+        reqOpts,
+      );
       const echoText = (echo.content as Array<{ text: string }>)[0]!.text;
       expect(JSON.parse(echoText)).toEqual({ ok: true, result: "hi" });
 
-      const add = await client.callTool({ name: "example.add", arguments: { a: 2, b: 3 } });
+      const add = await client.callTool(
+        { name: "example.add", arguments: { a: 2, b: 3 } },
+        undefined,
+        reqOpts,
+      );
       const addText = (add.content as Array<{ text: string }>)[0]!.text;
       expect(JSON.parse(addText)).toEqual({ ok: true, sum: 5 });
     } finally {
       await client.close();
     }
-  }, 120_000);
+  }, 180_000);
 });
