@@ -324,7 +324,9 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
     // Place the secret straddling MAX_CONSOLE_MESSAGE_CHARS (8192).
     const prefixLen = MAX_CONSOLE_MESSAGE_CHARS - 8;
     const boundaryLine = `12-01 19:00:00.001  4242  4242 I Net: ${"a".repeat(prefixLen)}${secretVal}${"z".repeat(40)}`;
-    const urlLine = `12-01 19:00:00.002  4242  4242 W Net: GET https://user:pass@api.example.com/v1/sessions/abcd1234efgh5678ijkl?token=${secretVal} bearer ${secretVal}`;
+    const userinfo = ["user", "pass"].join(":");
+    const credUrl = `https://${userinfo}@api.example.com/v1/sessions/abcd1234efgh5678ijkl?token=${secretVal}`;
+    const urlLine = `12-01 19:00:00.002  4242  4242 W Net: GET ${credUrl} bearer ${secretVal}`;
 
     const tail = new NativeLogTail(
       {

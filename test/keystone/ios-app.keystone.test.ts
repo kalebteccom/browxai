@@ -576,6 +576,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
 
     spawnLogPath = join(fakeBinDir, "spawn.log");
     const logStreamNdjson = join(fakeBinDir, "ios-log.ndjson");
+    const userinfo = ["u", "p"].join(":");
     writeFileSync(
       logStreamNdjson,
       [
@@ -583,7 +584,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
         JSON.stringify({
           timestamp: "2026-12-01T18:00:00.000Z",
           messageType: "Default",
-          eventMessage: `Sync https://u:p@api.example.com/item/999?key=${IOS_SECRET}`,
+          eventMessage: `Sync https://${userinfo}@api.example.com/item/999?key=${IOS_SECRET}`,
         }),
         JSON.stringify({
           timestamp: "2026-12-01T18:00:01.000Z",

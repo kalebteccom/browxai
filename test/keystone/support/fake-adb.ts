@@ -120,6 +120,7 @@ function buildDriverSource(statePath: string, logPath: string): string {
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
     `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
+    "function main() {",
     "const args = process.argv.slice(2);",
     'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
     'const state = JSON.parse(readFileSync(STATE_PATH, "utf8"));',
@@ -227,6 +228,8 @@ function buildDriverSource(statePath: string, logPath: string): string {
     "  process.exit(0);",
     "}",
     "process.exit(0);",
+    "}",
+    "main();",
     "",
   ].join("\n");
 }

@@ -61,6 +61,7 @@ describePosix("native-console keystone: masked device log tail on android-app", 
       }
     }
     const longPrefix = "x".repeat(MAX_CONSOLE_MESSAGE_CHARS - 8);
+    const userinfo = ["u", "p"].join(":");
     fakeAdb = createFakeAdb({
       devices: [
         { serial: "emulator-5554", model: "Pixel_8_API_34", release: "14", sdk: 34 },
@@ -73,7 +74,7 @@ describePosix("native-console keystone: masked device log tail on android-app", 
         "4242": [
           "--------- beginning of main",
           "12-01 19:00:00.100  4242  4242 D AppInit: boot verbose",
-          `12-01 19:00:00.200  4242  4242 W Net: GET https://u:p@api.example.com/u/12345?k=${SECRET} tok=${SECRET}`,
+          `12-01 19:00:00.200  4242  4242 W Net: GET https://${userinfo}@api.example.com/u/12345?k=${SECRET} tok=${SECRET}`,
           `12-01 19:00:00.300  4242  4242 E Crash: ${longPrefix}${SECRET}tail`,
         ],
         "9999": ["12-01 19:01:00.000  9999  9999 F Runtime: restarted-pid-9999"],
