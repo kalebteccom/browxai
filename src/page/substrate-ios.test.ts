@@ -10,6 +10,7 @@
 // invisible to a fake that always answers the same thing.
 
 import { describe, it, expect } from "vitest";
+import { crc32, deflateSync } from "node:zlib";
 import type {
   NativeAppInfo,
   NativeDriver,
@@ -27,6 +28,41 @@ import { IosTargetSubstrate } from "./target-substrate-ios.js";
 import { IosEmulationSubstrate } from "./emulation-substrate-ios.js";
 import { IosScriptSubstrate } from "./script-substrate-ios.js";
 import { iosStorageSubstrate } from "./storage-substrate-ios.js";
+import { pngSize } from "./native-png-crop.js";
+
+function makeTestPng(width: number, height: number): Buffer {
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0;
+    for (let x = 0; x < width; x++) {
+      const o = y * (stride + 1) + 1 + x * 4;
+      raw[o] = x % 256;
+      raw[o + 1] = y % 256;
+      raw[o + 2] = 128;
+      raw[o + 3] = 255;
+    }
+  }
+  const makeChunk = (type: string, body: Buffer): Buffer => {
+    const out = Buffer.alloc(12 + body.length);
+    out.writeUInt32BE(body.length, 0);
+    out.write(type, 4, "ascii");
+    body.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)), 8 + body.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.writeUInt8(8, 8);
+  ihdr.writeUInt8(6, 9);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makeChunk("IHDR", ihdr),
+    makeChunk("IDAT", deflateSync(raw)),
+    makeChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 interface Dispatched {
   kind: string;
@@ -76,6 +112,7 @@ class FakeDriver implements NativeDriver {
   private readonly queue: NativeNode[];
   hierarchyCalls = 0;
   elementIds: Record<string, string | null> = { "checkout-submit": "E7" };
+  png: Buffer = makeTestPng(400, 800);
 
   constructor(...trees: NativeNode[]) {
     this.queue = trees.length ? trees : [screen(600)];
@@ -87,7 +124,7 @@ class FakeDriver implements NativeDriver {
     return this.queue[at]!;
   }
   async screenshot(): Promise<Buffer> {
-    return Buffer.from("\x89PNG-fake");
+    return this.png;
   }
   async findByIdentifier(identifier: string): Promise<string | null> {
     return this.elementIds[identifier] ?? null;
@@ -483,7 +520,7 @@ describe("IosCaptureSubstrate", () => {
 
   it.each([
     {
-      name: "returns the simulator's PNG inline",
+      name: "returns the simulator's PNG inline without touching hierarchy",
       saver: () => {
         throw new Error("not reached");
       },
@@ -492,25 +529,93 @@ describe("IosCaptureSubstrate", () => {
     },
     {
       name: "writes through the workspace saver in `path` mode",
-      saver: (buf: Buffer, args: { path?: string }) =>
-        ({ ok: true, path: args.path, bytes: buf.length }) as never,
+      saver: (buf: Buffer, args: { path?: string; fullPage?: boolean }) =>
+        ({ ok: true, path: args.path, bytes: buf.length, fullPage: args.fullPage }) as never,
       extra: { path: "shots/a.png" },
-      expected: { kind: "saved" },
+      expected: { kind: "saved", result: { path: "shots/a.png", fullPage: true } },
     },
   ])("$name", async ({ saver, extra, expected }) => {
     const r = rig();
-    const capture = new IosCaptureSubstrate(r.handle, saver);
+    const capture = new IosCaptureSubstrate(r.handle, r.elements, saver);
     expect(await capture.screenshot({ ...req, ...extra })).toMatchObject(expected);
+    expect(r.driver.hierarchyCalls).toBe(0);
   });
 
-  it("refuses element-scoped capture and jpeg, naming the missing decoder", async () => {
+  it("crops screenshot_region (clip) losslessly without touching hierarchy", async () => {
     const r = rig();
-    const capture = new IosCaptureSubstrate(r.handle, () => ({}) as never);
-    const scoped = await capture.screenshot({ ...req, resolveTarget: () => ({ ref: "e1" }) });
-    expect(scoped).toMatchObject({ kind: "refusal" });
-    expect((scoped as { error: string }).error).toMatch(/PNG decoder/);
+    const capture = new IosCaptureSubstrate(r.handle, r.elements, () => ({}) as never);
+    const region = await capture.screenshot({
+      ...req,
+      clip: { x: 10, y: 20, width: 120, height: 80 },
+    });
+    expect(region.kind).toBe("image");
+    if (region.kind !== "image") return;
+    expect(pngSize(Buffer.from(region.data, "base64"))).toEqual({ width: 120, height: 80 });
+    expect(r.driver.hierarchyCalls).toBe(0);
+  });
+
+  it("crops element-scoped screenshots at 1x and Retina 2x scale, and saves cropped bytes in path mode", async () => {
+    const r1x = rig();
+    const capture1x = new IosCaptureSubstrate(r1x.handle, r1x.elements, () => ({}) as never);
+    const scoped1x = await capture1x.screenshot({
+      ...req,
+      resolveTarget: () => ({ selector: "~checkout-submit" }),
+    });
+    expect(scoped1x.kind).toBe("image");
+    if (scoped1x.kind !== "image") return;
+    expect(pngSize(Buffer.from(scoped1x.data, "base64"))).toEqual({ width: 360, height: 48 });
+
+    const r2x = rig();
+    r2x.driver.png = makeTestPng(800, 1600);
+    let savedBuf: Buffer | undefined;
+    let savedFullPage: boolean | undefined;
+    const capture2x = new IosCaptureSubstrate(r2x.handle, r2x.elements, (buf, args) => {
+      savedBuf = buf;
+      savedFullPage = args.fullPage;
+      return {
+        ok: true,
+        path: args.path,
+        bytes: buf.length,
+        format: args.format,
+        fullPage: args.fullPage,
+      };
+    });
+    const scoped2x = await capture2x.screenshot({
+      ...req,
+      path: "shots/btn.png",
+      resolveTarget: () => ({ selector: "~checkout-submit" }),
+    });
+    expect(scoped2x.kind).toBe("saved");
+    expect(savedFullPage).toBe(false);
+    expect(pngSize(savedBuf!)).toEqual({ width: 720, height: 96 });
+  });
+
+  it("refuses out-of-bounds clip, zero-area element, and jpeg", async () => {
+    const zeroTree = node({
+      type: "Application",
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      children: [node({ type: "Button", identifier: "hidden-btn", label: "Hidden" })],
+    });
+    const r = rig(zeroTree);
+    const capture = new IosCaptureSubstrate(r.handle, r.elements, () => ({}) as never);
+
+    const oob = await capture.screenshot({
+      ...req,
+      clip: { x: 900, y: 900, width: 50, height: 50 },
+    });
+    expect(oob).toMatchObject({ kind: "refusal" });
+    expect((oob as { error: string }).error).toMatch(/could not be cropped/);
+
+    const collapsed = await capture.screenshot({
+      ...req,
+      resolveTarget: () => ({ selector: "~hidden-btn" }),
+    });
+    expect(collapsed).toMatchObject({ kind: "refusal" });
+    expect((collapsed as { error: string }).error).toMatch(/no rendered box/);
+
     const jpeg = await capture.screenshot({ ...req, format: "jpeg" });
     expect(jpeg).toMatchObject({ kind: "refusal" });
+    expect((jpeg as { error: string }).error).toMatch(/PNG only/);
   });
 });
 
@@ -679,6 +784,117 @@ describe("IosActionSubstrate secret alias refusal", () => {
     expect(res.ok).toBe(true);
     expect(r.driver.dispatched).toEqual([
       { kind: "setValue", args: { elementId: "E7", text: "<PASSWORD>" } },
+    ]);
+  });
+});
+
+describe("IosElementSubstrate and IosActionSubstrate SecureTextField guards", () => {
+  function secureScreen(focused = false): NativeNode {
+    return node({
+      type: "Application",
+      label: "Login",
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      children: [
+        node({
+          type: "SecureTextField",
+          identifier: "login-pin",
+          label: "Security PIN",
+          value: "987654",
+          placeholder: "Enter PIN",
+          focused,
+          rect: { x: 20, y: 300, width: 360, height: 44 },
+        }),
+        node({
+          type: "SecureTextField",
+          label: "Passcode",
+          value: "4321",
+          rect: { x: 20, y: 380, width: 360, height: 44 },
+        }),
+      ],
+    });
+  }
+
+  it("scrubs SecureTextField values in probe, attribute reads, and [value=...] selectors", async () => {
+    const r = rig(secureScreen());
+    const read = await r.elements.probe(
+      { __brand: "element", query: { kind: "selector", selector: "~login-pin" } },
+      { value: true, attribute: "value" },
+    );
+    expect(read).toEqual({
+      kind: "reading",
+      value: "<secure>",
+      attribute: "<secure>",
+    });
+    expect(await r.elements.count({ kind: "selector", selector: '[value="987654"]' })).toEqual({
+      kind: "count",
+      n: 0,
+    });
+    expect(await r.elements.count({ kind: "selector", selector: '[value="<secure>"]' })).toEqual({
+      kind: "count",
+      n: 2,
+    });
+  });
+
+  it("refuses fill on identified, unidentified, and coords SecureTextField targets with zero writes", async () => {
+    const r = rig(secureScreen());
+    r.driver.elementIds["login-pin"] = "E-PIN";
+
+    const byId = await r.actions.fill({
+      target: { selector: "~login-pin" },
+      value: "top-secret-1",
+    });
+    expect(byId.ok).toBe(false);
+    expect(byId.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(byId)).not.toContain("top-secret-1");
+
+    const byRole = await r.actions.fill({
+      target: { selector: 'role=textbox[name="Passcode"]' },
+      value: "top-secret-2",
+    });
+    expect(byRole.ok).toBe(false);
+    expect(byRole.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(byRole)).not.toContain("top-secret-2");
+
+    const byCoords = await r.actions.fill({
+      target: { coords: { x: 100, y: 320 } },
+      value: "top-secret-3",
+    });
+    expect(byCoords.ok).toBe(false);
+    expect(byCoords.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(byCoords)).not.toContain("top-secret-3");
+
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
+  it("refuses typed press targeting or focusing a SecureTextField, while allowing Enter and hardware buttons", async () => {
+    const r = rig(secureScreen(true));
+
+    const targeted = await r.actions.press({
+      key: "a",
+      target: { selector: "~login-pin" },
+    });
+    expect(targeted.ok).toBe(false);
+    expect(targeted.error).toMatch(/^ios-secure-field:/);
+
+    const targetedCoords = await r.actions.press({
+      key: "b",
+      target: { coords: { x: 100, y: 320 } },
+    });
+    expect(targetedCoords.ok).toBe(false);
+    expect(targetedCoords.error).toMatch(/^ios-secure-field:/);
+
+    const focusedChar = await r.actions.press({ key: "c" });
+    expect(focusedChar.ok).toBe(false);
+    expect(focusedChar.error).toMatch(/^ios-secure-field:/);
+    expect(r.driver.dispatched).toEqual([]);
+
+    const enter = await r.actions.press({ key: "Enter" });
+    expect(enter.ok).toBe(true);
+    const home = await r.actions.press({ key: "home" });
+    expect(home.ok).toBe(true);
+    expect(r.driver.dispatched).toEqual([
+      { kind: "typeText", args: "\n" },
+      { kind: "button", args: "home" },
     ]);
   });
 });

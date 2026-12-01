@@ -22,12 +22,17 @@ import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresul
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
+import { hasFocusedSecureIosNode, hasSecureIosNodeAt, isSecureIosNode } from "./ios-hierarchy.js";
 import { nativeAliasRefusal } from "./native-secrets.js";
 import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
 export const IOS_SECRET_WHY = "the engine has no scoped set-value path for secrets yet";
+
+export const IOS_SECURE_FIELD_ERROR =
+  "ios-secure-field: refused to enter text into a SecureTextField on ios-app. " +
+  "Have a person enter the password directly on the device or simulator.";
 
 const ENVELOPE_NOTE =
   "the ios-app engine drives XCUITest: console and network slices are not captured (a native " +
@@ -160,15 +165,31 @@ export async function iosClick(
   });
 }
 
+/** Check whether a ref, selector, or coords target resolves to a SecureTextField
+ *  before any tap, set-value, or keyboard input is dispatched. */
+async function secureTargetCheck(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+): Promise<{ kind: "ok" } | { kind: "secure" } | { kind: "refusal"; refusal: ElementRefusal }> {
+  const query = elementQueryFor(target);
+  if (query) {
+    const resolved = await deps.elements.resolve(query);
+    if (resolved.kind === "refusal") return { kind: "refusal", refusal: resolved };
+    const typeRead = await deps.elements.probe(resolved.el, { attribute: "type" });
+    if (typeRead.kind === "refusal") return { kind: "refusal", refusal: typeRead };
+    if (isSecureIosNode({ type: typeRead.attribute ?? "" })) return { kind: "secure" };
+    return { kind: "ok" };
+  }
+  if (target.coords) {
+    const tree = await deps.handle.driver.hierarchy();
+    if (hasSecureIosNodeAt(tree, target.coords)) return { kind: "secure" };
+  }
+  return { kind: "ok" };
+}
+
 /** Element-scoped set-value when the element carries an accessibility identifier,
- *  a tap-then-type otherwise.
- *
- *  The split is a SECRETS decision, not a convenience one (RFC 0008 §6). The
- *  set-value path hands the string straight to XCUITest and no keyboard is
- *  involved. The typed path goes through the on-screen keyboard, and the iOS
- *  keyboard draws a character-preview bubble above each pressed key — which a
- *  screen recording catches even for a secure field. When it takes the typed path
- *  it says so in the result. */
+ *  a tap-then-type otherwise. SecureTextField targets always refuse with
+ *  `ios-secure-field` before any input is dispatched. */
 export async function iosFill(
   deps: IosActionDeps,
   target: actions.ActionTarget,
@@ -177,6 +198,11 @@ export async function iosFill(
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
   const aliasErr = nativeAliasRefusal(deps.secrets, value, "ios-app", IOS_SECRET_WHY);
   if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
+  const sec = await secureTargetCheck(deps, target);
+  if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
+  if (sec.kind === "secure") {
+    return iosResult(descriptorFor("fill", target), false, { error: IOS_SECURE_FIELD_ERROR });
+  }
   const query = elementQueryFor(target);
   if (query) {
     const resolved = await deps.elements.resolve(query);
@@ -205,8 +231,8 @@ export async function iosFill(
       ENVELOPE_NOTE,
       "this element carries no accessibility identifier, so the value was TYPED through the " +
         "on-screen keyboard rather than set on the element. The iOS keyboard draws a character " +
-        "preview above each pressed key, which a screen recording captures even for a secure " +
-        "field. Add a `testID` in the app to get the element-scoped set-value path.",
+        "preview above each pressed key, which a screen recording captures. Add a `testID` in " +
+        "the app to get the element-scoped set-value path.",
     ],
   });
 }
@@ -246,6 +272,23 @@ export async function iosPress(
         "edge-swipe gesture.",
     });
   }
+  const isReturn = /^(enter|return)$/i.test(key);
+  if (!isReturn) {
+    if (target) {
+      const sec = await secureTargetCheck(deps, target);
+      if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
+      if (sec.kind === "secure") {
+        return iosResult(descriptorFor("press", target), false, {
+          error: IOS_SECURE_FIELD_ERROR,
+        });
+      }
+    } else {
+      const tree = await deps.handle.driver.hierarchy();
+      if (hasFocusedSecureIosNode(tree)) {
+        return iosResult({ type: "press" }, false, { error: IOS_SECURE_FIELD_ERROR });
+      }
+    }
+  }
   if (target) {
     const point = await pointFor(deps, target);
     if ("kind" in point) return refusedAction(descriptor, point);
@@ -253,6 +296,6 @@ export async function iosPress(
   }
   // Everything else is keyboard input. `Enter` / `Return` is a newline, which is
   // what the software return key sends.
-  await deps.handle.driver.typeText(/^(enter|return)$/i.test(key) ? "\n" : key);
+  await deps.handle.driver.typeText(isReturn ? "\n" : key);
   return iosResult(descriptor, true);
 }

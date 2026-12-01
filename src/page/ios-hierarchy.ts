@@ -38,9 +38,18 @@
 // change that moves the node. Without an identifier the full path key applies and
 // the ref is snapshot-local, which is the honest status of an unlabelled element.
 
-import type { NativeNode } from "../engine/native-types.js";
+import type { NativeNode, NativePoint } from "../engine/native-types.js";
 import type { A11yNode } from "./a11y-types.js";
 import { elementKey, type RefRegistry } from "./refs.js";
+
+/** Placeholder emitted for any iOS secure text field value so password contents
+ *  never enter snapshots, diffs, probes, or selector matches. */
+export const IOS_SECURE_VALUE = "<secure>";
+
+/** True when a native iOS hierarchy node is a password / secure text field. */
+export function isSecureIosNode(node: Pick<NativeNode, "type">): boolean {
+  return node.type === "SecureTextField" || node.type === "XCUIElementTypeSecureTextField";
+}
 
 /** The attribute name the identifier came from. It reaches the agent through
  *  `A11yNode.testIdAttr` and `buildSelectorHint`, so a tier-1 selector hint reads
@@ -190,9 +199,11 @@ export function toA11yTree(
 function a11yNodeFor(entry: NativeWalkEntry, refs: RefRegistry, frameId?: string): A11yNode {
   const { node, key } = entry;
   const role = roleForType(node.type);
-  // A placeholder rides on `value` only when the element has none of its own —
-  // the same thing a web textbox reports.
-  const value = node.value ?? node.placeholder;
+  // SecureTextField values are scrubbed unconditionally so password contents
+  // never enter snapshots, find results, or ActionResult.structure diffs.
+  // For non-secure nodes, a placeholder rides on `value` only when the element
+  // has none of its own.
+  const value = isSecureIosNode(node) ? IOS_SECURE_VALUE : (node.value ?? node.placeholder);
   const ref = refs.forKey(key, {
     role,
     ...(node.label !== undefined ? { name: node.label } : {}),
@@ -238,4 +249,25 @@ export function countAddressable(root: NativeNode): {
     else if (node.label) labelled++;
   }
   return { identified, labelled, total };
+}
+
+/** True when any SecureTextField node in `root` has a non-empty frame containing `point`. */
+export function hasSecureIosNodeAt(root: NativeNode, point: NativePoint): boolean {
+  for (const { node } of walkNative(root)) {
+    if (!isSecureIosNode(node)) continue;
+    const { x, y, width, height } = node.rect;
+    if (width <= 0 || height <= 0) continue;
+    if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when any SecureTextField node in `root` currently holds keyboard focus. */
+export function hasFocusedSecureIosNode(root: NativeNode): boolean {
+  for (const { node } of walkNative(root)) {
+    if (isSecureIosNode(node) && node.focused === true) return true;
+  }
+  return false;
 }

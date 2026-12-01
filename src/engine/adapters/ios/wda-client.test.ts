@@ -258,6 +258,29 @@ describe("source JSON → NativeNode", () => {
     expect(identifierOf({ rawIdentifier: "", name: "x", label: "y" })).toBe("x");
   });
 
+  it("drops raw value from XCUIElementTypeSecureTextField nodes at conversion time", () => {
+    const secureTree = toNativeTree({
+      type: "XCUIElementTypeApplication",
+      children: [
+        {
+          type: "XCUIElementTypeSecureTextField",
+          rawIdentifier: "pin-input",
+          label: "PIN",
+          value: "987654",
+          placeholderValue: "Enter PIN",
+          isEnabled: true,
+          isVisible: true,
+        },
+      ],
+    });
+    const pin = secureTree.children[0]!;
+    expect(pin.type).toBe("SecureTextField");
+    expect(pin.identifier).toBe("pin-input");
+    expect(pin.label).toBe("PIN");
+    expect(pin.placeholder).toBe("Enter PIN");
+    expect(pin.value).toBeUndefined();
+  });
+
   it("truncates a pathological tree at the depth cap instead of walking it out", () => {
     let deep: Record<string, unknown> = { type: "Other", children: [] };
     for (let i = 0; i < 20; i++) deep = { type: "Other", children: [deep] };

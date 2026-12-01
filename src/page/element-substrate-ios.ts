@@ -41,7 +41,7 @@ import type {
   ElementSubstrate,
   ElementToken,
 } from "./element-substrate-types.js";
-import { walkNative } from "./ios-hierarchy.js";
+import { IOS_SECURE_VALUE, isSecureIosNode, walkNative } from "./ios-hierarchy.js";
 import { parseNativeSelector, UnparseableSelectorError } from "./ios-selector.js";
 import type { RefRegistry } from "./refs.js";
 
@@ -204,7 +204,13 @@ function readingFor(node: NativeNode, want: ElementProbeRequest): ElementReading
       : {}),
     ...(want.enabled ? { enabled: node.enabled } : {}),
     ...(want.text ? { text: node.label ?? null } : {}),
-    ...(want.value ? { value: node.value ?? node.placeholder ?? null } : {}),
+    ...(want.value
+      ? {
+          value: isSecureIosNode(node)
+            ? IOS_SECURE_VALUE
+            : (node.value ?? node.placeholder ?? null),
+        }
+      : {}),
     ...(want.attribute !== undefined ? { attribute: attributeOf(node, want.attribute) } : {}),
   };
 }
@@ -219,7 +225,7 @@ const ATTRIBUTE_READERS: Readonly<Record<string, (n: NativeNode) => string | nul
   testid: (n) => n.identifier ?? null,
   label: (n) => n.label ?? null,
   name: (n) => n.label ?? null,
-  value: (n) => n.value ?? null,
+  value: (n) => (isSecureIosNode(n) ? IOS_SECURE_VALUE : (n.value ?? null)),
   placeholder: (n) => n.placeholder ?? null,
   placeholdervalue: (n) => n.placeholder ?? null,
   type: (n) => n.type,
