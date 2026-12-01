@@ -45,7 +45,14 @@ export class NativeLogTail {
   private readonly maxWaitMs: number;
   private stream: NativeLogStream | null = null;
   private activeScopeKey: string | null = null;
+  private activeAppKey: string | null = null;
   private streamClosed = false;
+  private disposed = false;
+  private startSeq = 0;
+  private pendingStart: {
+    scopeKey: string;
+    promise: Promise<NativeLogReadResult | null>;
+  } | null = null;
   private lastError: Error | null = null;
   private getEgress: () => EgressSanitiser;
   private onActivity: (() => void) | null = null;
@@ -63,33 +70,25 @@ export class NativeLogTail {
   }
 
   async read(limit: number, getEgress: () => EgressSanitiser): Promise<NativeLogReadResult> {
+    if (this.disposed) return this.closedRefusal();
     this.getEgress = getEgress;
     const scope = await this.source.resolveScope();
+    if (this.disposed) return this.closedRefusal();
     if (scope.kind === "refusal") {
       this.stopStream();
       return scope;
     }
 
-    const needsStart = !this.stream || this.streamClosed || this.activeScopeKey !== scope.scopeKey;
-    if (needsStart) {
-      this.stopStream();
-      this.lastError = null;
-      let started: NativeLogStream;
-      try {
-        started = await scope.start();
-      } catch (err) {
-        return {
-          kind: "refusal",
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-      this.attachStream(started, scope.scopeKey);
-      await this.waitInitialBurst();
-      const startErr = this.currentError();
-      if (startErr && this.ring.length === 0) {
-        return { kind: "refusal", error: startErr.message };
-      }
+    if (
+      scope.appKey !== undefined &&
+      this.activeAppKey !== null &&
+      this.activeAppKey !== scope.appKey
+    ) {
+      this.ring.length = 0;
     }
+
+    const startErr = await this.ensureStarted(scope.scopeKey, scope.appKey, scope.start);
+    if (startErr) return startErr;
 
     const egress = getEgress();
     const boundedLimit = Math.min(Math.max(1, Math.floor(limit)), this.cap);
@@ -99,17 +98,98 @@ export class NativeLogTail {
     return { kind: "rows", rows };
   }
 
+  private closedRefusal(): NativeLogReadResult {
+    return {
+      kind: "refusal",
+      error: "native-log-closed: session closed while reading device logs.",
+    };
+  }
+
+  private async ensureStarted(
+    scopeKey: string,
+    appKey: string | undefined,
+    start: () => Promise<NativeLogStream>,
+  ): Promise<NativeLogReadResult | null> {
+    const needsStart = !this.stream || this.streamClosed || this.activeScopeKey !== scopeKey;
+    if (!needsStart) {
+      if (appKey !== undefined) this.activeAppKey = appKey;
+      return null;
+    }
+    let startResult: NativeLogReadResult | null;
+    if (this.pendingStart && this.pendingStart.scopeKey === scopeKey) {
+      startResult = await this.pendingStart.promise;
+    } else {
+      const promise = this.startScopedStream(scopeKey, appKey, start);
+      const entry = { scopeKey, promise };
+      this.pendingStart = entry;
+      try {
+        startResult = await promise;
+      } finally {
+        if (this.pendingStart === entry) this.pendingStart = null;
+      }
+    }
+    if (startResult) return startResult;
+    return this.disposed ? this.closedRefusal() : null;
+  }
+
   stop(): void {
+    this.disposed = true;
+    this.startSeq += 1;
     this.stopStream();
+  }
+
+  private async startScopedStream(
+    scopeKey: string,
+    appKey: string | undefined,
+    start: () => Promise<NativeLogStream>,
+  ): Promise<NativeLogReadResult | null> {
+    this.stopStream();
+    this.lastError = null;
+    const mySeq = ++this.startSeq;
+    let started: NativeLogStream;
+    try {
+      started = await start();
+    } catch (err) {
+      return {
+        kind: "refusal",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    if (this.disposed) {
+      started.stop();
+      return {
+        kind: "refusal",
+        error: "native-log-closed: session closed while reading device logs.",
+      };
+    }
+    if (mySeq !== this.startSeq) {
+      started.stop();
+      return null;
+    }
+    this.attachStream(started, scopeKey, appKey);
+    await this.waitInitialBurst();
+    if (this.disposed) {
+      return {
+        kind: "refusal",
+        error: "native-log-closed: session closed while reading device logs.",
+      };
+    }
+    const startErr = this.currentError();
+    if (startErr && this.ring.length === 0) {
+      return { kind: "refusal", error: startErr.message };
+    }
+    return null;
   }
 
   private currentError(): Error | null {
     return this.lastError;
   }
 
-  private attachStream(stream: NativeLogStream, scopeKey: string): void {
+  private attachStream(stream: NativeLogStream, scopeKey: string, appKey?: string): void {
+    if (this.stream) this.stopStream();
     this.stream = stream;
     this.activeScopeKey = scopeKey;
+    if (appKey !== undefined) this.activeAppKey = appKey;
     this.streamClosed = false;
     stream.onLine((raw) => {
       if (this.stream !== stream) return;

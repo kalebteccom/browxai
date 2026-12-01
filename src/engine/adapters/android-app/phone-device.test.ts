@@ -6,7 +6,7 @@ import { log } from "../../../util/logging.js";
 import type { Aapt2Runner } from "./apk-package.js";
 import { NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import { AndroidDeviceRateLimiter, DEFAULT_ANDROID_DEVICE_LIMITS } from "./device-limits.js";
-import { ALLOWED_PHONE_KEYCODES, AndroidPhoneDevice } from "./phone-device.js";
+import { ALLOWED_PHONE_KEYCODES, AndroidPhoneDevice, sanitizePhoneIO } from "./phone-device.js";
 
 const SERIAL = "192.168.1.42:5555";
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -473,5 +473,35 @@ describe("AndroidPhoneDevice transport masking, read retry, and input no-retry",
     expect(seenErrors).toHaveLength(1);
     expect(seenErrors[0]!.message).not.toContain(SERIAL);
     expect(seenErrors[0]!.message).not.toContain("second line");
+  });
+
+  it("always wraps spawnStream in sanitizePhoneIO even when inner IO omits it, masking serial on stream error", () => {
+    let fireError: ((err: Error) => void) | null = null;
+    const wrapped = sanitizePhoneIO(
+      {
+        text: async () => "",
+        binary: async () => Buffer.alloc(0),
+      },
+      SERIAL,
+      (_args, scopeKey) => ({
+        scopeKey,
+        onLine: () => undefined,
+        onClose: () => undefined,
+        onError: (l) => {
+          fireError = l;
+        },
+        stop: () => undefined,
+      }),
+    );
+    expect(typeof wrapped.spawnStream).toBe("function");
+    const stream = wrapped.spawnStream!(["-s", SERIAL, "logcat", "--pid=42"], "pid:42");
+    const seen: Error[] = [];
+    stream.onError((e) => seen.push(e));
+    fireError!(new Error(`adb -s ${SERIAL} failed on 192.168.1.42:5555\nsecond detail line`));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.message).not.toContain(SERIAL);
+    expect(seen[0]!.message).not.toContain("192.168.1.42");
+    expect(seen[0]!.message).not.toContain("second detail line");
+    stream.stop();
   });
 });

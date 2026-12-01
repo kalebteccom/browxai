@@ -12,6 +12,7 @@ import type {
   NativeAppVerb,
   NativeLogStream,
 } from "../../native-types.js";
+import { spawnNativeLogProcess } from "../../native-log-process.js";
 import { log } from "../../../util/logging.js";
 import {
   deepLinkArgs,
@@ -92,7 +93,14 @@ export interface AndroidPhoneDeviceDeps {
 /** Wrap an `AndroidDeviceIO` so physical-device `adb` failures keep only the
  *  first line of output and mask serials and `host:port` endpoints instead of
  *  echoing full argv (RFC 0017 section 2 Transport). */
-export function sanitizePhoneIO(inner: AndroidDeviceIO, serial: string): AndroidDeviceIO {
+export function sanitizePhoneIO(
+  inner: AndroidDeviceIO,
+  serial: string,
+  fallbackSpawn: (args: readonly string[], scopeKey: string) => NativeLogStream = (
+    args,
+    scopeKey,
+  ) => spawnNativeLogProcess("adb", args, scopeKey),
+): AndroidDeviceIO {
   const wrap = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
@@ -104,23 +112,21 @@ export function sanitizePhoneIO(inner: AndroidDeviceIO, serial: string): Android
   return {
     text: (args, timeoutMs) => wrap(() => inner.text(args, timeoutMs)),
     binary: (args, timeoutMs) => wrap(() => inner.binary(args, timeoutMs)),
-    ...(inner.spawnStream
-      ? {
-          spawnStream: (args: readonly string[], scopeKey: string): NativeLogStream => {
-            const raw = inner.spawnStream!(args, scopeKey);
-            return {
-              scopeKey: raw.scopeKey,
-              onLine: (l) => raw.onLine(l),
-              onClose: (l) => raw.onClose(l),
-              stop: () => raw.stop(),
-              onError: (l) =>
-                raw.onError((err) =>
-                  l(new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial))),
-                ),
-            };
-          },
-        }
-      : {}),
+    spawnStream: (args: readonly string[], scopeKey: string): NativeLogStream => {
+      const raw = inner.spawnStream
+        ? inner.spawnStream(args, scopeKey)
+        : fallbackSpawn(args, scopeKey);
+      return {
+        scopeKey: raw.scopeKey,
+        onLine: (l) => raw.onLine(l),
+        onClose: (l) => raw.onClose(l),
+        stop: () => raw.stop(),
+        onError: (l) =>
+          raw.onError((err) =>
+            l(new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial))),
+          ),
+      };
+    },
   };
 }
 

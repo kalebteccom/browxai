@@ -14,7 +14,11 @@ import {
   parsePidof,
   pidOfArgs,
 } from "../engine/adapters/android-app/adb-commands.js";
-import { logStreamArgs, parseIosLogLine } from "../engine/adapters/ios/simctl.js";
+import {
+  logStreamArgs,
+  parseIosLogLine,
+  sanitizeIosProcessName,
+} from "../engine/adapters/ios/simctl.js";
 import { EgressSanitiser } from "../util/egress-sanitiser.js";
 import { SecretRegistry } from "../util/secrets.js";
 import { MAX_CONSOLE_MESSAGE_CHARS } from "./console.js";
@@ -173,6 +177,28 @@ describe("iOS simulator log stream argv builder and parser", () => {
       "--style",
       "ndjson",
     ]);
+    // Control characters (CR/LF/NUL) are stripped; empty after stripping omits --predicate.
+    expect(logStreamArgs("UDID-1", "My\r\n\0App")).toEqual([
+      "simctl",
+      "spawn",
+      "UDID-1",
+      "log",
+      "stream",
+      "--style",
+      "ndjson",
+      "--predicate",
+      'process == "MyApp"',
+    ]);
+    expect(logStreamArgs("UDID-1", "\r\n\0  ")).toEqual([
+      "simctl",
+      "spawn",
+      "UDID-1",
+      "log",
+      "stream",
+      "--style",
+      "ndjson",
+    ]);
+    expect(sanitizeIosProcessName("\r\n\0")).toBeUndefined();
   });
 
   it("classifies iOS Default/Info/Debug -> log and Error/Fault -> error", () => {
@@ -368,5 +394,144 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
     });
     expect(activeStream?.stopped).toBe(true);
     stopNativeDeviceLogs(handle);
+  });
+
+  it("stops a stream that finishes starting after stopNativeDeviceLogs (close-during-start)", async () => {
+    let resolveStart!: (s: NativeLogStream) => void;
+    const spawned: FakeStream[] = [];
+    const handle = fakeHandle({
+      async resolveScope() {
+        return {
+          kind: "ok",
+          scopeKey: "app:com.acme.app:pid:4242",
+          appKey: "com.acme.app",
+          start: () =>
+            new Promise<NativeLogStream>((resolve) => {
+              resolveStart = resolve;
+            }),
+        };
+      },
+      parseLine: parseLogcatLine,
+    });
+    const egress = new EgressSanitiser(null);
+
+    const pendingRead = readNativeDeviceLogs(handle, 10, () => egress);
+    // Let resolveScope() finish so start() is awaiting.
+    await Promise.resolve();
+    await Promise.resolve();
+    stopNativeDeviceLogs(handle);
+
+    const lateStream = new FakeStream("app:com.acme.app:pid:4242", [
+      "12-01 19:00:00.001 4242 4242 I App: too-late",
+    ]);
+    spawned.push(lateStream);
+    resolveStart(lateStream);
+
+    const res = await pendingRead;
+    expect(res).toMatchObject({
+      kind: "refusal",
+      error: expect.stringMatching(/^native-log-closed:/),
+    });
+    expect(lateStream.stopped).toBe(true);
+    expect(spawned.filter((s) => !s.stopped)).toHaveLength(0);
+  });
+
+  it("serialises overlapping console_read calls so exactly one live stream is spawned", async () => {
+    let resolveStart!: (s: NativeLogStream) => void;
+    const spawned: FakeStream[] = [];
+    const tail = new NativeLogTail(
+      {
+        async resolveScope() {
+          return {
+            kind: "ok",
+            scopeKey: "app:com.acme.app:pid:4242",
+            appKey: "com.acme.app",
+            start: () =>
+              new Promise<NativeLogStream>((resolve) => {
+                resolveStart = resolve;
+              }),
+          };
+        },
+        parseLine: parseLogcatLine,
+      },
+      () => new EgressSanitiser(null),
+      { settleMs: 5, maxWaitMs: 30 },
+    );
+    const egress = new EgressSanitiser(null);
+
+    const p1 = tail.read(10, () => egress);
+    const p2 = tail.read(10, () => egress);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const sharedStream = new FakeStream(
+      "app:com.acme.app:pid:4242",
+      ["12-01 19:00:00.001 4242 4242 I App: shared-line"],
+      true,
+    );
+    spawned.push(sharedStream);
+    resolveStart(sharedStream);
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(spawned).toHaveLength(1);
+    expect(r1.kind).toBe("rows");
+    expect(r2.kind).toBe("rows");
+    if (r1.kind === "rows" && r2.kind === "rows") {
+      expect(r1.rows.map((r) => r.text)).toEqual(["App: shared-line"]);
+      expect(r2.rows.map((r) => r.text)).toEqual(["App: shared-line"]);
+    }
+    tail.stop();
+  });
+
+  it("clears buffered lines when switching apps, while preserving lines across a same-app PID restart", async () => {
+    let appId = "com.acme.alpha";
+    let pid = 1001;
+    const tail = new NativeLogTail(
+      {
+        async resolveScope() {
+          const scopeKey = `app:${appId}:pid:${pid}`;
+          return {
+            kind: "ok",
+            scopeKey,
+            appKey: appId,
+            start: async () =>
+              new FakeStream(
+                scopeKey,
+                [`12-01 19:00:00.001 ${pid} ${pid} I Tag: from-${appId}-${pid}`],
+                true,
+              ),
+          };
+        },
+        parseLine: parseLogcatLine,
+      },
+      () => new EgressSanitiser(null),
+      { settleMs: 5, maxWaitMs: 30 },
+    );
+    const egress = new EgressSanitiser(null);
+
+    const r1 = await tail.read(10, () => egress);
+    expect(r1.kind).toBe("rows");
+    if (r1.kind !== "rows") return;
+    expect(r1.rows.map((r) => r.text)).toEqual(["Tag: from-com.acme.alpha-1001"]);
+
+    // Same app restarted under a new PID: earlier crash/startup lines stay in the ring.
+    pid = 1002;
+    const r2 = await tail.read(10, () => egress);
+    expect(r2.kind).toBe("rows");
+    if (r2.kind !== "rows") return;
+    expect(r2.rows.map((r) => r.text)).toEqual([
+      "Tag: from-com.acme.alpha-1001",
+      "Tag: from-com.acme.alpha-1002",
+    ]);
+
+    // Switching to a different app clears the ring so alpha's lines never bleed into beta.
+    appId = "com.acme.beta";
+    pid = 2001;
+    const r3 = await tail.read(10, () => egress);
+    expect(r3.kind).toBe("rows");
+    if (r3.kind !== "rows") return;
+    expect(r3.rows.map((r) => r.text)).toEqual(["Tag: from-com.acme.beta-2001"]);
+    expect(JSON.stringify(r3.rows)).not.toContain("alpha");
+    tail.stop();
   });
 });

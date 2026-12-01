@@ -246,7 +246,7 @@ export interface NativeLogStream {
  *  session close stops any active child. */
 export interface NativeLogSource {
   resolveScope(): Promise<
-    | { kind: "ok"; scopeKey: string; start: () => Promise<NativeLogStream> }
+    | { kind: "ok"; scopeKey: string; appKey?: string; start: () => Promise<NativeLogStream> }
     | { kind: "refusal"; error: string; hint?: string }
   >;
   parseLine(rawLine: string, nowMs: number): NativeLogEntry | null;

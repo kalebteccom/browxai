@@ -34,7 +34,7 @@ import { capabilitiesFor } from "../capabilities.js";
 import { buildIosSession } from "../../session/ios-session.js";
 import { iosSubstrateBundle } from "../../page/substrate-bundle-ios.js";
 import { IosSimulator, resolveSimulator } from "./ios/simulator.js";
-import { parseIosLogLine } from "./ios/simctl.js";
+import { parseIosLogLine, sanitizeIosProcessName } from "./ios/simctl.js";
 import { IosXcuiDriver } from "./ios/xcui-driver.js";
 import { IosLifecycle } from "./ios/lifecycle.js";
 import { DEFAULT_WDA_URL, WdaClient } from "./ios/wda-client.js";
@@ -143,10 +143,22 @@ export async function launchIosSession(deps: IosAdapterDeps = {}): Promise<IosNa
   (handle as { deviceLogs?: NativeLogSource }).deviceLogs = {
     async resolveScope() {
       const fg = await driver.foregroundApp().catch(() => null);
-      const processName = fg?.name?.trim() || fallbackProcess(handle.app?.appId);
+      const processName =
+        sanitizeIosProcessName(fg?.name) ??
+        sanitizeIosProcessName(fallbackProcess(handle.app?.appId));
+      if (!processName) {
+        return {
+          kind: "refusal",
+          error:
+            "ios-simulator-log-unscoped: could not resolve a valid process name for the app under " +
+            "test; unscoped simulator log streaming is refused.",
+          hint: "Ensure the app under test is launched and has a valid bundle id or process name.",
+        };
+      }
       return {
         kind: "ok",
-        scopeKey: processName ? `proc:${processName}` : "unscoped",
+        scopeKey: `proc:${processName}`,
+        appKey: processName,
         start: () => Promise.resolve(sim.openLogStream(processName)),
       };
     },

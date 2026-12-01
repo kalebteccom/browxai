@@ -104,13 +104,29 @@ export function screenshotArgs(udid: string, outPath: string): readonly string[]
   return ["simctl", "io", udid, "screenshot", "--type=png", outPath];
 }
 
+/** Strip ASCII control characters (including CR, LF, NUL) and trim an iOS
+ *  process name before inserting it into an NSPredicate literal. Returns
+ *  undefined when empty after stripping. */
+export function sanitizeIosProcessName(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += raw[i]!;
+  }
+  const trimmed = out.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 /** `simctl spawn <udid> log stream --style ndjson [--predicate 'process == "..."']`.
- *  Passed as fixed argv elements (never a shell string); backslash and quote are
- *  escaped inside the NSPredicate literal. */
+ *  Passed as fixed argv elements (never a shell string); ASCII control chars
+ *  (including CR/LF/NUL) are stripped and backslash/quote are escaped inside
+ *  the NSPredicate literal. Omits `--predicate` when empty after stripping. */
 export function logStreamArgs(udid: string, processName?: string): readonly string[] {
   const base = ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson"];
-  if (processName) {
-    const escaped = processName.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  const cleaned = sanitizeIosProcessName(processName);
+  if (cleaned) {
+    const escaped = cleaned.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
     return [...base, "--predicate", `process == "${escaped}"`];
   }
   return base;

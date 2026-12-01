@@ -56,7 +56,8 @@ function androidLogSource(
         }
         return {
           kind: "ok",
-          scopeKey: `pid:${pid}`,
+          scopeKey: `app:${appId}:pid:${pid}`,
+          appKey: appId,
           start: () => handle.device.openLogcat(pid),
         };
       }
@@ -65,7 +66,8 @@ function androidLogSource(
       const pid = appId ? await handle.device.pidOf(appId) : null;
       return {
         kind: "ok",
-        scopeKey: pid !== null ? `pid:${pid}` : "unscoped",
+        scopeKey: pid !== null ? `app:${appId ?? "unknown"}:pid:${pid}` : "unscoped",
+        appKey: appId ?? "unscoped",
         start: () => handle.device.openLogcat(pid ?? undefined),
       };
     },
