@@ -16,7 +16,11 @@ import type { NativeNode } from "../engine/native-types.js";
 import { RefRegistry } from "./refs.js";
 import {
   IOS_IDENTIFIER_ATTR,
+  IOS_SECURE_VALUE,
   countAddressable,
+  hasFocusedSecureIosNode,
+  hasSecureIosNodeAt,
+  isSecureIosNode,
   nativeElementKey,
   roleForType,
   toA11yTree,
@@ -247,5 +251,79 @@ describe("dialog and menu role mapping", () => {
     );
     expect(tree.children[0]!.role).toBe(expectedRole);
     expect(tree.children[0]!.name).toBe(`${type} title`);
+  });
+});
+
+describe("SecureTextField value scrubbing and hit-testing", () => {
+  it("always scrubs SecureTextField values to <secure>, even with raw value or placeholder", () => {
+    const root = node({
+      type: "Application",
+      children: [
+        node({
+          type: "SecureTextField",
+          label: "Password",
+          value: "s3cr3t",
+          placeholder: "Enter password",
+        }),
+        node({
+          type: "SecureTextField",
+          label: "PIN",
+          placeholder: "4-digit PIN",
+        }),
+        node({
+          type: "XCUIElementTypeSecureTextField",
+          label: "Passcode",
+          value: "9999",
+        }),
+      ],
+    });
+    const tree = toA11yTree(root, new RefRegistry(), "app://com.acme.auth/");
+    expect(tree.children.map((c) => c.value)).toEqual([
+      IOS_SECURE_VALUE,
+      IOS_SECURE_VALUE,
+      IOS_SECURE_VALUE,
+    ]);
+    expect(JSON.stringify(tree)).not.toContain("s3cr3t");
+    expect(JSON.stringify(tree)).not.toContain("9999");
+    expect(isSecureIosNode({ type: "SecureTextField" })).toBe(true);
+    expect(isSecureIosNode({ type: "XCUIElementTypeSecureTextField" })).toBe(true);
+    expect(isSecureIosNode({ type: "TextField" })).toBe(false);
+  });
+
+  it("detects points inside a SecureTextField rect and focused SecureTextField nodes", () => {
+    const root = node({
+      type: "Application",
+      rect: { x: 0, y: 0, width: 393, height: 852 },
+      children: [
+        node({
+          type: "TextField",
+          label: "Email",
+          focused: true,
+          rect: { x: 20, y: 100, width: 350, height: 44 },
+        }),
+        node({
+          type: "SecureTextField",
+          label: "Password",
+          focused: false,
+          rect: { x: 20, y: 200, width: 350, height: 44 },
+        }),
+        node({
+          type: "SecureTextField",
+          label: "Collapsed",
+          rect: { x: 0, y: 0, width: 0, height: 0 },
+        }),
+      ],
+    });
+    expect(hasSecureIosNodeAt(root, { x: 100, y: 220 })).toBe(true);
+    expect(hasSecureIosNodeAt(root, { x: 20, y: 200 })).toBe(true);
+    expect(hasSecureIosNodeAt(root, { x: 100, y: 120 })).toBe(false);
+    expect(hasSecureIosNodeAt(root, { x: 0, y: 0 })).toBe(false);
+    expect(hasFocusedSecureIosNode(root)).toBe(false);
+
+    const focusedRoot = node({
+      type: "Application",
+      children: [node({ type: "SecureTextField", label: "Password", focused: true })],
+    });
+    expect(hasFocusedSecureIosNode(focusedRoot)).toBe(true);
   });
 });

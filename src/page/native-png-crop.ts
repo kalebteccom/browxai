@@ -149,6 +149,16 @@ export function cropPng(
   png: Buffer,
   rect: { x: number; y: number; width: number; height: number },
 ): Buffer {
+  if (
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    throw new PngCropError(`invalid rectangle (${rect.x},${rect.y} ${rect.width}x${rect.height})`);
+  }
   const { header, idat } = readChunks(png);
   const bpp = channelsFor(header.colorType);
   const x0 = Math.max(0, Math.round(rect.x));
@@ -190,4 +200,33 @@ export function cropPng(
 export function pngSize(png: Buffer): { width: number; height: number } {
   const { header } = readChunks(png);
   return { width: header.width, height: header.height };
+}
+
+/** Map a rectangle in logical container coordinates (window or screen points)
+ *  into the pixel coordinates of a captured PNG frame. Falls back to 1:1 when
+ *  `container` has zero dimensions or `png` is not a readable PNG. */
+export function scaleRectToPng(
+  rect: { x: number; y: number; width: number; height: number },
+  container: { x: number; y: number; width: number; height: number },
+  png: Buffer,
+): { x: number; y: number; width: number; height: number } {
+  const relX = rect.x - container.x;
+  const relY = rect.y - container.y;
+  let scaleX = 1;
+  let scaleY = 1;
+  if (container.width > 0 && container.height > 0) {
+    try {
+      const size = pngSize(png);
+      scaleX = size.width / container.width;
+      scaleY = size.height / container.height;
+    } catch {
+      /* fallback to 1:1; cropPng reports an unreadable PNG */
+    }
+  }
+  return {
+    x: relX * scaleX,
+    y: relY * scaleY,
+    width: rect.width * scaleX,
+    height: rect.height * scaleY,
+  };
 }

@@ -22,12 +22,17 @@ import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresul
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
+import { hasFocusedSecureIosNode, hasSecureIosNodeAt, isSecureIosNode } from "./ios-hierarchy.js";
 import { nativeAliasRefusal } from "./native-secrets.js";
 import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
 export const IOS_SECRET_WHY = "the engine has no scoped set-value path for secrets yet";
+
+export const IOS_SECURE_FIELD_ERROR =
+  "ios-secure-field: refused to enter text into a SecureTextField on ios-app. " +
+  "Have a person enter the password directly on the device or simulator.";
 
 const ENVELOPE_NOTE =
   "the ios-app engine drives XCUITest: console and network slices are not captured (a native " +
@@ -160,15 +165,40 @@ export async function iosClick(
   });
 }
 
+function secureFieldResult(
+  type: DispatchedAction["type"],
+  target?: actions.ActionTarget,
+): ActionResult {
+  return iosResult(target ? descriptorFor(type, target) : { type }, false, {
+    error: IOS_SECURE_FIELD_ERROR,
+  });
+}
+
+/** Check whether a ref or selector target is itself a SecureTextField or has a
+ *  centre overlapping a SecureTextField before dispatching set-value or tap. */
+async function secureQueryCheck(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+): Promise<{ kind: "ok" } | { kind: "secure" } | { kind: "refusal"; refusal: ElementRefusal }> {
+  const query = elementQueryFor(target);
+  if (!query) return { kind: "ok" };
+  const resolved = await deps.elements.resolve(query);
+  if (resolved.kind === "refusal") return { kind: "refusal", refusal: resolved };
+  const typeRead = await deps.elements.probe(resolved.el, { attribute: "type" });
+  if (typeRead.kind === "refusal") return { kind: "refusal", refusal: typeRead };
+  if (isSecureIosNode({ type: typeRead.attribute ?? "" })) return { kind: "secure" };
+  const measured = await deps.elements.bounds(resolved.el);
+  if (measured.kind === "bounds" && measured.rect) {
+    const tree = await deps.handle.driver.hierarchy();
+    if (hasSecureIosNodeAt(tree, centreOf(measured.rect))) return { kind: "secure" };
+  }
+  return { kind: "ok" };
+}
+
 /** Element-scoped set-value when the element carries an accessibility identifier,
- *  a tap-then-type otherwise.
- *
- *  The split is a SECRETS decision, not a convenience one (RFC 0008 §6). The
- *  set-value path hands the string straight to XCUITest and no keyboard is
- *  involved. The typed path goes through the on-screen keyboard, and the iOS
- *  keyboard draws a character-preview bubble above each pressed key — which a
- *  screen recording catches even for a secure field. When it takes the typed path
- *  it says so in the result. */
+ *  a tap-then-type otherwise. SecureTextField targets, wrappers overlapping one,
+ *  and keyboard typing while a SecureTextField holds focus always refuse with
+ *  `ios-secure-field`. */
 export async function iosFill(
   deps: IosActionDeps,
   target: actions.ActionTarget,
@@ -177,6 +207,9 @@ export async function iosFill(
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
   const aliasErr = nativeAliasRefusal(deps.secrets, value, "ios-app", IOS_SECRET_WHY);
   if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
+  const sec = await secureQueryCheck(deps, target);
+  if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
+  if (sec.kind === "secure") return secureFieldResult("fill", target);
   const query = elementQueryFor(target);
   if (query) {
     const resolved = await deps.elements.resolve(query);
@@ -197,7 +230,13 @@ export async function iosFill(
   }
   const point = await pointFor(deps, target);
   if ("kind" in point) return refusedAction(descriptor, point);
+  if (hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point)) {
+    return secureFieldResult("fill", target);
+  }
   await deps.handle.driver.tap(point);
+  if (hasFocusedSecureIosNode(await deps.handle.driver.hierarchy())) {
+    return secureFieldResult("fill", target);
+  }
   await deps.handle.driver.typeText(value);
   return iosResult(descriptor, true, {
     element: { ref: target.ref, stillAttached: true, value },
@@ -205,8 +244,8 @@ export async function iosFill(
       ENVELOPE_NOTE,
       "this element carries no accessibility identifier, so the value was TYPED through the " +
         "on-screen keyboard rather than set on the element. The iOS keyboard draws a character " +
-        "preview above each pressed key, which a screen recording captures even for a secure " +
-        "field. Add a `testID` in the app to get the element-scoped set-value path.",
+        "preview above each pressed key, which a screen recording captures. Add a `testID` in " +
+        "the app to get the element-scoped set-value path.",
     ],
   });
 }
@@ -246,13 +285,25 @@ export async function iosPress(
         "edge-swipe gesture.",
     });
   }
+  const isReturn = /^(enter|return)$/i.test(key);
   if (target) {
+    if (!isReturn) {
+      const sec = await secureQueryCheck(deps, target);
+      if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
+      if (sec.kind === "secure") return secureFieldResult("press", target);
+    }
     const point = await pointFor(deps, target);
     if ("kind" in point) return refusedAction(descriptor, point);
+    if (!isReturn && hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point)) {
+      return secureFieldResult("press", target);
+    }
     await deps.handle.driver.tap(point);
+  }
+  if (!isReturn && hasFocusedSecureIosNode(await deps.handle.driver.hierarchy())) {
+    return secureFieldResult("press", target);
   }
   // Everything else is keyboard input. `Enter` / `Return` is a newline, which is
   // what the software return key sends.
-  await deps.handle.driver.typeText(/^(enter|return)$/i.test(key) ? "\n" : key);
+  await deps.handle.driver.typeText(isReturn ? "\n" : key);
   return iosResult(descriptor, true);
 }

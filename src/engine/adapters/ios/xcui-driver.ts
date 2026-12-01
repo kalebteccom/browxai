@@ -101,14 +101,17 @@ export function elementType(raw: string | undefined): string {
  *  a real screen is tens of levels; the cap is there for a malformed dump. */
 export function toNativeTree(raw: unknown, maxDepth = 200): NativeNode {
   const convert = (node: WdaNode, depth: number): NativeNode => {
+    const type = elementType(node.type);
     const label = typeof node.label === "string" && node.label ? node.label : undefined;
-    const value = scalar(node.value);
+    // Never retain raw WDA values on SecureTextField nodes; hierarchy and element
+    // substrates emit "<secure>" instead.
+    const value = type === "SecureTextField" ? undefined : scalar(node.value);
     const placeholder =
       typeof node.placeholderValue === "string" && node.placeholderValue
         ? node.placeholderValue
         : undefined;
     return {
-      type: elementType(node.type),
+      type,
       ...(identifierOf(node) !== undefined ? { identifier: identifierOf(node) } : {}),
       ...(label !== undefined ? { label } : {}),
       ...(value !== undefined ? { value } : {}),
