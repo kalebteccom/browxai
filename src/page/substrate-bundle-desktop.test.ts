@@ -23,7 +23,7 @@ function desktopEntry(): SessionEntry {
     close: () => driver.close(),
   };
   return {
-    session: { engine: "macos-app", desktop: handle },
+    session: { engine: "macos-app", desktop: () => handle },
     refs: new RefRegistry(),
   } as unknown as SessionEntry;
 }
@@ -63,5 +63,29 @@ describe("desktopSubstrateBundle", () => {
     const net = bundle.network({} as SessionEntry);
     await expect(net.attach()).resolves.toBeUndefined();
     expect(() => net.setSecrets({} as never)).not.toThrow();
+  });
+
+  it("retains last pointer position across fresh makeSubstrates calls per session handle", async () => {
+    const entryA = desktopEntry();
+    const entryB = desktopEntry();
+
+    // Separate desktopSubstrateBundle calls mirror host-build.ts calling
+    // makeSubstrates on every tool invocation.
+    const moved = await desktopSubstrateBundle("macos-app").actions(entryA).mouse!("move", {
+      x: 50,
+      y: 50,
+    });
+    expect(moved).toMatchObject({ ok: true, action: "move" });
+
+    const down = await desktopSubstrateBundle("macos-app").actions(entryA).mouse!("down");
+    expect(down).toMatchObject({ ok: true, action: "down" });
+
+    const up = await desktopSubstrateBundle("macos-app").actions(entryA).mouse!("up");
+    expect(up).toMatchObject({ ok: true, action: "up" });
+
+    // A separate session handle does not inherit entryA's pointer state.
+    await expect(
+      desktopSubstrateBundle("macos-app").actions(entryB).mouse!("down"),
+    ).rejects.toThrow(/^desktop-point-not-in-target:/);
   });
 });

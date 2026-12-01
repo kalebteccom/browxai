@@ -23,9 +23,9 @@ import {
   type DesktopPlatform,
   type EngineKind,
 } from "../engine/index.js";
-import { linuxDesktopHelperRows } from "./doctor-desktop-linux.js";
+import { linuxDesktopHelperRows, type LinuxDoctorDeps } from "./doctor-desktop-linux.js";
 import { macosDesktopHelperRows, type MacosDesktopDoctorDeps } from "./doctor-desktop-macos.js";
-import { windowsDesktopHelperRows } from "./doctor-desktop-windows.js";
+import { windowsDesktopHelperRows, type WindowsDoctorDeps } from "./doctor-desktop-windows.js";
 
 const NAME = "desktop";
 
@@ -36,6 +36,8 @@ export interface DesktopDoctorDeps {
   capabilityOn: boolean;
   selectedEngine?: EngineKind;
   macos?: MacosDesktopDoctorDeps;
+  linux?: LinuxDoctorDeps;
+  windows?: WindowsDoctorDeps;
 }
 
 const DESKTOP_KINDS: ReadonlySet<string> = new Set(Object.values(DESKTOP_ENGINE_FOR));
@@ -62,8 +64,10 @@ async function helperRowsFor(
   if (platform === "macos") {
     return macosDesktopHelperRows({ env, ...deps.macos });
   }
-  if (platform === "linux") return linuxDesktopHelperRows();
-  return windowsDesktopHelperRows();
+  if (platform === "linux") {
+    return linuxDesktopHelperRows({ env, ...deps.linux });
+  }
+  return windowsDesktopHelperRows({ env, ...deps.windows });
 }
 
 /** The desktop rows, or none when nothing asks for them. */

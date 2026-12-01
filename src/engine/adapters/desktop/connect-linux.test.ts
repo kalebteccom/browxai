@@ -25,6 +25,11 @@ function makeTempDir(): string {
   return dir;
 }
 
+function testUid(): number | undefined {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === 0 ? undefined : uid;
+}
+
 afterEach(() => {
   while (temps.length > 0) {
     rmSync(temps.pop()!, { recursive: true, force: true });
@@ -63,7 +68,7 @@ describe("connect-linux", () => {
       },
       home: dir,
       platform: "linux",
-      uid: typeof process.getuid === "function" ? process.getuid() : 1000,
+      uid: testUid(),
     };
 
     let spawnedBinary = "";
@@ -122,7 +127,7 @@ describe("connect-linux", () => {
       env: {},
       home: dir,
       platform: "linux",
-      uid: typeof process.getuid === "function" ? process.getuid() : 1000,
+      uid: testUid(),
     };
     await expect(connectLinuxHelper({ ctx, arch: "x64" })).rejects.toThrow(
       /^linux-app-helper-missing: /,

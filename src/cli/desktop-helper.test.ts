@@ -16,6 +16,11 @@ function makeTempDir(): string {
   return dir;
 }
 
+function testUid(): number | undefined {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === 0 ? undefined : uid;
+}
+
 afterEach(() => {
   while (temps.length > 0) rmSync(temps.pop()!, { recursive: true, force: true });
 });
@@ -27,7 +32,7 @@ describe("browxai desktop helper", () => {
       env: {},
       home,
       platform: "linux",
-      uid: typeof process.getuid === "function" ? process.getuid() : 1000,
+      uid: testUid(),
     };
     let out = "";
     const code = await runDesktopHelper(["install", "--json"], {
@@ -49,7 +54,7 @@ describe("browxai desktop helper", () => {
       env: {},
       home,
       platform: "linux",
-      uid: typeof process.getuid === "function" ? process.getuid() : 1000,
+      uid: testUid(),
     };
     let out = "";
     const code = await runDesktopHelper(["status", "--json"], {

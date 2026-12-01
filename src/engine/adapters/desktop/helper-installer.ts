@@ -169,6 +169,13 @@ export async function installDesktopHelper(
   try {
     const fetcher = deps.fetcher ?? fetch;
     const response = await fetcher(pin.url);
+    if (response.url && !response.url.toLowerCase().startsWith("https://")) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.helperInvalidPin,
+        `helper download redirected to non-HTTPS URL "${response.url}".`,
+      );
+    }
     if (!response.ok) {
       throw new DesktopError(
         DESKTOP_EXTRA_CODES.helperDigestMismatch,

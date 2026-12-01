@@ -168,6 +168,11 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn act(&self, path: &DesktopElementPath, action: DesktopElementAction) -> HelperResult<()> {
+        let target = DesktopInputTarget {
+            pid: path.pid,
+            window_id: path.window_id.clone(),
+        };
+        self.enforce_human_and_foreground(&target)?;
         let wins = self
             .with_x11(|x| x.windows_for_pid(path.pid))
             .unwrap_or_default();
@@ -175,6 +180,11 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn set_value(&self, path: &DesktopElementPath, text: &str) -> HelperResult<()> {
+        let target = DesktopInputTarget {
+            pid: path.pid,
+            window_id: path.window_id.clone(),
+        };
+        self.enforce_human_and_foreground(&target)?;
         let wins = self
             .with_x11(|x| x.windows_for_pid(path.pid))
             .unwrap_or_default();

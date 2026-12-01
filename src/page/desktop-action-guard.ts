@@ -40,11 +40,13 @@ import {
 } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
 
-/** Error code helpers emit when a single AX element does not support an action
- *  or writable value, signalling the substrate may try pointer or typed fallback. */
+/** Error code helpers emit when a single accessibility element does not support
+ *  an action or writable value, signalling the substrate may try pointer or
+ *  typed fallback. */
 export const DESKTOP_ACTION_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
   "desktop-action-failed",
   "desktop-action-unsupported",
+  "linux-app-action-unsupported",
 ]);
 
 /** True only when an error explicitly indicates the element lacks an AX action

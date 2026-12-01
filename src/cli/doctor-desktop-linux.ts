@@ -27,6 +27,7 @@ const warn = (detail: string, fix: string): Check => ({
 export type LinuxProbeRunner = (cmd: string, args: readonly string[]) => string;
 
 export interface LinuxDoctorDeps extends Omit<InstallHelperDeps, "fetcher"> {
+  env?: NodeJS.ProcessEnv;
   run?: LinuxProbeRunner;
 }
 
@@ -38,8 +39,9 @@ const defaultRun: LinuxProbeRunner = (cmd, args) =>
   });
 
 /** Build the Linux-specific doctor rows for `linux-app` (RFC 0016 section 11). */
-export async function linuxDesktopDoctorRows(deps: LinuxDoctorDeps = {}): Promise<Check[]> {
-  const ctx = deps.ctx ?? realHelperContext();
+export async function linuxDesktopHelperRows(deps: LinuxDoctorDeps = {}): Promise<Check[]> {
+  const baseCtx = deps.ctx ?? realHelperContext();
+  const ctx = deps.ctx ? baseCtx : { ...baseCtx, env: deps.env ?? baseCtx.env };
   const env = ctx.env;
   const run = deps.run ?? defaultRun;
   const rows: Check[] = [];
@@ -140,5 +142,5 @@ export async function linuxDesktopDoctorRows(deps: LinuxDoctorDeps = {}): Promis
   return rows;
 }
 
-/** Alias matching `doctor-desktop.ts` dispatch. */
-export const linuxDesktopHelperRows = linuxDesktopDoctorRows;
+/** Alias for `linuxDesktopHelperRows`. */
+export const linuxDesktopDoctorRows = linuxDesktopHelperRows;

@@ -212,7 +212,6 @@ export {
   MACOS_HELPER_SOCKET_ENV,
   type ConnectMacosOptions,
 } from "./adapters/desktop/connect-macos.js";
-export { connectorFor } from "./adapters/desktop/desktop-connect.js";
 export {
   HELPER_PINS,
   HELPER_PATH_ENV,
@@ -245,6 +244,7 @@ export {
   LINUX_HELPER_ALLOWED_ENV,
   type ConnectLinuxDeps,
 } from "./adapters/desktop/connect-linux.js";
+export { connectorFor } from "./adapters/desktop/desktop-connect.js";
 export {
   connectWindowsHelper,
   buildWindowsHelperEnv,

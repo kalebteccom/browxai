@@ -130,30 +130,32 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       // 3. Action + ActionResult.structure diff: clicking Save opens dialog "Saved".
       helper.resetDialog();
       const clicked = parseJson(await server.handlers.click!({ session, ref: saveRef }));
-      expect(clicked.ok).toBe(true);
-      expect((clicked.structure as { appeared?: string[] }).appeared).toContain('dialog "Saved"');
+      expect(clicked, JSON.stringify(clicked)).toMatchObject({ ok: true });
+      expect((clicked.structure as { appeared?: unknown[] }).appeared).toEqual([
+        expect.objectContaining({ role: "dialog", name: "Saved" }),
+      ]);
 
       // 4. Fill, press, hover, scroll, double_click, drag (preflight + move), mouse_*.
       const filled = parseJson(
         await server.handlers.fill!({ session, ref: nameRef, value: "Grace" }),
       );
-      expect(filled.ok).toBe(true);
+      expect(filled, JSON.stringify(filled)).toMatchObject({ ok: true });
 
       const pressed = parseJson(
         await server.handlers.press!({ session, ref: nameRef, key: "Control+S" }),
       );
-      expect(pressed.ok).toBe(true);
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: true });
 
       const hovered = parseJson(await server.handlers.hover!({ session, ref: saveRef }));
-      expect(hovered.ok).toBe(true);
+      expect(hovered, JSON.stringify(hovered)).toMatchObject({ ok: true });
 
       const scrolled = parseJson(await server.handlers.scroll!({ session, by: { x: 0, y: 120 } }));
-      expect(scrolled.ok).toBe(true);
+      expect(scrolled, JSON.stringify(scrolled)).toMatchObject({ ok: true });
 
       const dbl = parseJson(
         await server.handlers.double_click!({ session, target: { coords: { x: 30, y: 40 } } }),
       );
-      expect(dbl.ok).toBe(true);
+      expect(dbl, JSON.stringify(dbl)).toMatchObject({ ok: true });
 
       const preDrag = parseJson(
         await server.handlers.drag!({
@@ -162,7 +164,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           preflight: true,
         }),
       );
-      expect(preDrag.ok).toBe(true);
+      expect(preDrag, JSON.stringify(preDrag)).toMatchObject({ ok: true });
 
       const dragged = parseJson(
         await server.handlers.drag!({
@@ -172,14 +174,16 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           steps: 2,
         }),
       );
-      expect(dragged.ok).toBe(true);
+      expect(dragged, JSON.stringify(dragged)).toMatchObject({ ok: true });
 
       const moved = parseJson(
         await server.handlers.mouse_move!({ session, coords: { x: 50, y: 50 } }),
       );
-      expect(moved.ok).toBe(true);
-      expect(parseJson(await server.handlers.mouse_down!({ session })).ok).toBe(true);
-      expect(parseJson(await server.handlers.mouse_up!({ session })).ok).toBe(true);
+      expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true });
+      const down = parseJson(await server.handlers.mouse_down!({ session }));
+      expect(down, JSON.stringify(down)).toMatchObject({ ok: true });
+      const up = parseJson(await server.handlers.mouse_up!({ session }));
+      expect(up, JSON.stringify(up)).toMatchObject({ ok: true });
 
       // 5. Lifecycle + native_desktop_app confirm hook (never grantable via approve_actions).
       const launched = parseJson(
@@ -188,7 +192,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           id: helper.state.secondaryIdentity,
         }),
       );
-      expect(launched.ok).toBe(true);
+      expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true });
 
       const quit = parseJson(
         await server.handlers.desktop_app_quit!({
@@ -196,7 +200,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           id: helper.state.secondaryIdentity,
         }),
       );
-      expect(quit.ok).toBe(true);
+      expect(quit, JSON.stringify(quit)).toMatchObject({ ok: true });
 
       const unlistedLaunch = parseJson(
         await server.handlers.desktop_app_launch!({
@@ -204,7 +208,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           id: helper.state.unlistedIdentity,
         }),
       );
-      expect(unlistedLaunch.ok).toBe(false);
+      expect(unlistedLaunch, JSON.stringify(unlistedLaunch)).toMatchObject({ ok: false });
       expect(String(unlistedLaunch.error)).toMatch(/native_desktop_app|person|human/i);
 
       const highReachLaunch = parseJson(
@@ -213,7 +217,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           id: helper.state.highReachIdentity,
         }),
       );
-      expect(highReachLaunch.ok).toBe(false);
+      expect(highReachLaunch, JSON.stringify(highReachLaunch)).toMatchObject({ ok: false });
       expect(String(highReachLaunch.error)).toMatch(/high-reach/i);
 
       // 6. Guard rail: Foreground fence (G5) redacts unlisted app, focus restores it.
@@ -224,13 +228,13 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       };
       helper.clearCalls();
       const notFront = parseJson(await server.handlers.click!({ session, ref: saveRef }));
-      expect(notFront.ok).toBe(false);
+      expect(notFront, JSON.stringify(notFront)).toMatchObject({ ok: false });
       expect(String(notFront.error)).toMatch(/^desktop-target-not-frontmost: /);
       expect(String(notFront.error)).not.toContain(helper.state.unlistedIdentity);
       expect(helper.calls.some((c) => c.method === "act" || c.method === "pointer")).toBe(false);
 
       const focused = parseJson(await server.handlers.desktop_window_focus!({ session }));
-      expect(focused.ok).toBe(true);
+      expect(focused, JSON.stringify(focused)).toMatchObject({ ok: true });
 
       // 7. Guard rail: Hit-test fence (G7) refuses occluded points.
       helper.state.hit = { pid: 5200, windowId: "other" };
@@ -238,7 +242,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       const occluded = parseJson(
         await server.handlers.click!({ session, coords: { x: 40, y: 40 } }),
       );
-      expect(occluded.ok).toBe(false);
+      expect(occluded, JSON.stringify(occluded)).toMatchObject({ ok: false });
       expect(String(occluded.error)).toMatch(/^desktop-point-not-in-target: /);
       expect(helper.calls.some((c) => c.method === "pointer")).toBe(false);
       helper.state.hit = { pid: 5100, windowId: "w1" };
@@ -247,7 +251,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       helper.state.idleMs = 400;
       helper.clearCalls();
       const humanActive = parseJson(await server.handlers.click!({ session, ref: saveRef }));
-      expect(humanActive.ok).toBe(false);
+      expect(humanActive, JSON.stringify(humanActive)).toMatchObject({ ok: false });
       expect(String(humanActive.error)).toMatch(/^desktop-human-active: /);
       expect(helper.calls.some((c) => c.method === "act")).toBe(false);
       helper.state.idleMs = 60_000;
@@ -257,7 +261,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       const secFill = parseJson(
         await server.handlers.fill!({ session, ref: pwdRef, value: "not-allowed" }),
       );
-      expect(secFill.ok).toBe(false);
+      expect(secFill, JSON.stringify(secFill)).toMatchObject({ ok: false });
       expect(String(secFill.error)).toMatch(/^desktop-secure-field: /);
       expect(helper.calls.some((c) => c.method === "setValue" || c.method === "text")).toBe(false);
 
@@ -269,7 +273,7 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           value: SECRET_VALUE,
         }),
       );
-      expect(reg.ok).toBe(true);
+      expect(reg, JSON.stringify(reg)).toMatchObject({ ok: true });
 
       helper.clearCalls();
       const secretFillRaw = await server.handlers.fill!({
@@ -279,16 +283,19 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       });
       const secretFillText = String((secretFillRaw.content[0] as { text?: string }).text ?? "");
       const secretFill = JSON.parse(secretFillText) as { ok?: boolean; error?: string };
-      expect(secretFill.ok).toBe(false);
+      expect(secretFill, secretFillText).toMatchObject({ ok: false });
       expect(secretFill.error).toMatch(/^native-secret-unsupported:/);
       expect(secretFillText).not.toContain(SECRET_VALUE);
       expect(helper.calls).toHaveLength(0);
 
       // 11. Page sub-interface gates remain closed on desktop sessions.
       const actDiff = parseJson(
-        await server.handlers.act_and_diff!({ session, tool: "click", args: { ref: saveRef } }),
+        await server.handlers.act_and_diff!({
+          session,
+          action: { tool: "click", args: { ref: saveRef } },
+        }),
       );
-      expect(actDiff.ok).toBe(false);
+      expect(actDiff, JSON.stringify(actDiff)).toMatchObject({ ok: false, engine: HOST_ENGINE });
 
       const fillForm = parseJson(
         await server.handlers.fill_form!({
@@ -296,20 +303,23 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
           fields: [{ ref: nameRef, value: "Ada" }],
         }),
       );
-      expect(fillForm.ok).toBe(false);
+      expect(fillForm, JSON.stringify(fillForm)).toMatchObject({ ok: false, engine: HOST_ENGINE });
 
-      const watched = parseJson(
-        await server.handlers.watch!({ session, action: "start", selectors: ["button"] }),
-      );
-      expect(watched.ok).toBe(false);
+      const watched = parseJson(await server.handlers.watch!({ session, durationMs: 250 }));
+      expect(watched, JSON.stringify(watched)).toMatchObject({ ok: false, engine: HOST_ENGINE });
 
       const actSample = parseJson(
         await server.handlers.act_and_sample!({
           session,
           action: { tool: "click", args: { ref: saveRef } },
+          metric: "scrollTop",
+          durationMs: 250,
         }),
       );
-      expect(actSample.ok).toBe(false);
+      expect(actSample, JSON.stringify(actSample)).toMatchObject({
+        ok: false,
+        engine: HOST_ENGINE,
+      });
     } finally {
       await server.shutdown().catch(() => undefined);
     }

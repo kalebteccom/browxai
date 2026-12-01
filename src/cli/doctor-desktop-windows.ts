@@ -35,6 +35,7 @@ export type WindowsProbeRunner = (
 ) => string;
 
 export interface WindowsDoctorDeps extends Omit<InstallHelperDeps, "fetcher"> {
+  env?: NodeJS.ProcessEnv;
   run?: WindowsProbeRunner;
   osRelease?: string;
 }
@@ -137,7 +138,15 @@ function captureBuildRow(releaseString: string): Check {
 
 /** Build the Windows-specific doctor rows for `windows-app` (RFC 0016 section 11). */
 export async function windowsDesktopHelperRows(deps: WindowsDoctorDeps = {}): Promise<Check[]> {
-  const ctx = deps.ctx ?? realHelperContext();
+  const baseCtx = deps.ctx ?? realHelperContext();
+  const ctx = deps.ctx
+    ? baseCtx
+    : {
+        ...baseCtx,
+        platform: "win32" as const,
+        uid: undefined,
+        env: deps.env ?? baseCtx.env,
+      };
   const run = deps.run ?? defaultRun;
   const rows: Check[] = [];
 

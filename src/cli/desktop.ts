@@ -1,6 +1,9 @@
 // `browxai desktop` CLI subcommand dispatcher (RFC 0016):
-//   - `helper install|status` for pinned Linux and Windows desktop helpers
-//   - `permissions [--json]` for operator-run macOS Accessibility / Screen Recording checks
+//   - `permissions [--json]`: operator-run macOS Accessibility and Screen
+//     Recording check/prompt on Browxai Desktop Helper (never touches TCC or
+//     invokes tccutil).
+//   - `helper <install|status> [--json]`: install or inspect the pinned native
+//     desktop helper for Linux or Windows.
 
 import {
   connectMacosHelper,
@@ -9,17 +12,13 @@ import {
 } from "../engine/index.js";
 import { DESKTOP_HELPER_USAGE, runDesktopHelper } from "./desktop-helper.js";
 
-export const DESKTOP_USAGE = `Desktop engine setup and helper management (RFC 0016).
-
-Usage: browxai desktop <subcommand>
-
-  helper install [--json]   install the pinned desktop helper for Linux/Windows
-  helper status [--json]    show helper presence and SHA-256 verification state
-  permissions [--json]      check and request macOS Accessibility and Screen Recording
-                            permissions (operator-run only; never touches TCC or tccutil)
-
-Run \`browxai desktop helper --help\` for helper options.
-`;
+export const DESKTOP_USAGE =
+  "usage: browxai desktop <permissions|helper> [args]\n" +
+  "  permissions [--json]\n" +
+  "    Check and request macOS Accessibility and Screen Recording permissions for\n" +
+  "    Browxai Desktop Helper. Operator-run only: browxai never edits TCC or runs tccutil.\n" +
+  "  helper <install|status> [--json]\n" +
+  "    Install or inspect the pinned native desktop helper for Linux or Windows.\n";
 
 export interface DesktopCliDeps {
   platform?: NodeJS.Platform;
@@ -34,22 +33,34 @@ function formatState(name: string, value: boolean | "not-applicable", guidance: 
   return `  ${name}: not granted (${guidance})\n`;
 }
 
-function parsePermissionsFlags(rest: readonly string[]): { json: boolean } | null {
+function parsePermissionsArgs(args: readonly string[]): { json: boolean } | null {
+  if (args[0] !== "permissions") return null;
   let json = false;
-  for (const flag of rest) {
+  for (const flag of args.slice(1)) {
     if (flag === "--json" && !json) json = true;
     else return null;
   }
   return { json };
 }
 
-async function runDesktopPermissions(
-  rest: readonly string[],
-  deps: DesktopCliDeps,
+/** Run `browxai desktop <subcommand>`. Exit 0 on success, 1 on missing grants/helper/error, 2 on bad args. */
+export async function runDesktop(
+  args: readonly string[],
+  deps: DesktopCliDeps = {},
 ): Promise<number> {
   const stdout = deps.stdout ?? ((s: string) => process.stdout.write(s));
   const stderr = deps.stderr ?? ((s: string) => process.stderr.write(s));
-  const parsed = parsePermissionsFlags(rest);
+
+  if (args[0] === "helper") {
+    const rest = args.slice(1);
+    if (rest.includes("--help") || rest.includes("-h")) {
+      stdout(DESKTOP_HELPER_USAGE);
+      return 0;
+    }
+    return runDesktopHelper(rest, { stdout, stderr });
+  }
+
+  const parsed = parsePermissionsArgs(args);
   if (!parsed) {
     stderr(DESKTOP_USAGE);
     return 2;
@@ -89,8 +100,16 @@ async function runDesktopPermissions(
     const ok = permissions.accessibility === true && permissions.screenRecording === true;
     if (parsed.json) {
       stdout(
-        JSON.stringify({ ok, platform, helperVersion: hello.helperVersion, permissions }, null, 2) +
-          "\n",
+        JSON.stringify(
+          {
+            ok,
+            platform,
+            helperVersion: hello.helperVersion,
+            permissions,
+          },
+          null,
+          2,
+        ) + "\n",
       );
     } else {
       stdout(`Browxai Desktop Helper v${hello.helperVersion} permissions:\n`);
@@ -121,26 +140,4 @@ async function runDesktopPermissions(
   } finally {
     await driver.close().catch(() => undefined);
   }
-}
-
-/** Run `browxai desktop <subcommand>`. */
-export async function runDesktop(
-  args: readonly string[],
-  deps: DesktopCliDeps = {},
-): Promise<number> {
-  const stdout = deps.stdout ?? ((s: string) => process.stdout.write(s));
-  const stderr = deps.stderr ?? ((s: string) => process.stderr.write(s));
-  const [sub, ...rest] = args;
-  if (sub === "helper") {
-    if (rest.includes("--help") || rest.includes("-h")) {
-      stdout(DESKTOP_HELPER_USAGE);
-      return 0;
-    }
-    return runDesktopHelper(rest);
-  }
-  if (sub === "permissions") {
-    return runDesktopPermissions(rest, deps);
-  }
-  stderr(`${sub ? `unknown desktop subcommand "${sub}". ` : ""}${DESKTOP_USAGE}`);
-  return 2;
 }

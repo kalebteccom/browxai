@@ -98,9 +98,9 @@ function buildFixtureTree(platform: DesktopPlatform, withSavedDialog: boolean): 
   const roles = {
     window: isMac ? "AXWindow" : "frame",
     group: isMac ? "AXGroup" : "panel",
-    button: isMac ? "AXButton" : "push-button",
+    button: isMac ? "AXButton" : "push button",
     text: isMac ? "AXTextField" : "text",
-    secure: isMac ? "AXSecureTextField" : "password-text",
+    secure: isMac ? "AXSecureTextField" : "password text",
     dialog: isMac ? "AXSheet" : "dialog",
   };
 
@@ -301,8 +301,9 @@ export async function startFakeDesktopHelper(
         return { jsonrpc: "2.0", id: req.id, result: null };
       }
       case "focusWindow": {
-        const pid = Number(p.pid);
         const windowId = String(p.windowId);
+        const win = state.windows.find((w) => w.windowId === windowId);
+        const pid = win?.pid ?? 5100;
         const app = state.apps.find((a) => a.pid === pid);
         state.frontmost = {
           pid,
@@ -312,15 +313,15 @@ export async function startFakeDesktopHelper(
         return { jsonrpc: "2.0", id: req.id, result: null };
       }
       case "act": {
-        const element = p.element as { identifier?: string } | undefined;
-        if (element?.identifier === "btn-save" && p.action === "press") {
+        const target = (p.path ?? p.element) as { identifier?: string } | undefined;
+        if (target?.identifier === "btn-save" && p.action === "press") {
           state.windows[0]!.tree = buildFixtureTree(state.platform, true);
         }
         return { jsonrpc: "2.0", id: req.id, result: null };
       }
       case "setValue": {
-        const element = p.element as { identifier?: string } | undefined;
-        if (element?.identifier === "input-password") {
+        const target = (p.path ?? p.element) as { identifier?: string } | undefined;
+        if (target?.identifier === "input-password") {
           return errorResponse(
             req.id,
             DESKTOP_CODES.secureField,
