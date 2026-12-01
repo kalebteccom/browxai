@@ -31,15 +31,15 @@ const IFACE_TEXT: &str = "org.a11y.atspi.Text";
 const IFACE_EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 const IFACE_PROPS: &str = "org.freedesktop.DBus.Properties";
 
-// Standard AT-SPI2 state bit indices (atspi-constants.h).
-const STATE_ACTIVE: u32 = 1;
-const STATE_ENABLED: u32 = 7;
-const STATE_FOCUSED: u32 = 11;
-const STATE_ICONIFIED: u32 = 13;
-const STATE_SELECTED: u32 = 24;
-const STATE_SENSITIVE: u32 = 25;
-const STATE_SHOWING: u32 = 26;
-const STATE_VISIBLE: u32 = 30;
+// Standard AT-SPI2 AtspiStateType bit indices (atspi/atspi-constants.h).
+const STATE_ACTIVE: u32 = 1; // ATSPI_STATE_ACTIVE
+const STATE_ENABLED: u32 = 8; // ATSPI_STATE_ENABLED
+const STATE_FOCUSED: u32 = 12; // ATSPI_STATE_FOCUSED (bit 11 is FOCUSABLE)
+const STATE_ICONIFIED: u32 = 15; // ATSPI_STATE_ICONIFIED
+const STATE_SELECTED: u32 = 23; // ATSPI_STATE_SELECTED
+const STATE_SENSITIVE: u32 = 24; // ATSPI_STATE_SENSITIVE
+const STATE_SHOWING: u32 = 25; // ATSPI_STATE_SHOWING
+const STATE_VISIBLE: u32 = 30; // ATSPI_STATE_VISIBLE
 
 const MAX_SECURE_FOCUS_SCAN_NODES: usize = 4096;
 
@@ -258,33 +258,13 @@ impl AtSpiClient {
     ) -> HelperResult<bool> {
         let (app_bus, app_path) = self.find_app_root(pid)?;
         let win_ref = self.find_window_root(&app_bus, app_path.as_str(), window_id, x11_windows)?;
-        let mut stack = vec![win_ref];
-        let mut visited = 0usize;
-        while let Some((bus, path)) = stack.pop() {
-            if visited >= MAX_SECURE_FOCUS_SCAN_NODES {
-                return Err(HelperError::refused(
-                    DESKTOP_SECURE_FIELD,
-                    "AT-SPI2 tree exceeded secure-field scan limit; cannot verify focus is non-secure (G10).",
-                ));
-            }
-            visited += 1;
-            let states = self.try_get_states(&bus, path.as_str())?;
-            if has_state(&states, STATE_FOCUSED) {
-                let Some(role) = self.get_role_name(&bus, path.as_str()) else {
-                    return Err(HelperError::refused(
-                        DESKTOP_SECURE_FIELD,
-                        "cannot read role of focused AT-SPI2 node; refusing keyboard input (G10).",
-                    ));
-                };
-                if is_secure_role(&role) {
-                    return Ok(true);
-                }
-            }
-            for child in self.get_children(&bus, path.as_str())? {
-                stack.push(child);
-            }
-        }
-        Ok(false)
+        scan_secure_focus(
+            win_ref,
+            MAX_SECURE_FOCUS_SCAN_NODES,
+            |(bus, path)| self.try_get_states(bus, path.as_str()),
+            |(bus, path)| self.get_role_name(bus, path.as_str()),
+            |(bus, path)| self.get_children(bus, path.as_str()),
+        )
     }
 
     /// Verify a Wayland `atspi:<path>` window exists and does not belong to a
@@ -936,6 +916,42 @@ impl AtSpiClient {
     }
 }
 
+fn scan_secure_focus<N>(
+    root: N,
+    max_nodes: usize,
+    mut get_states: impl FnMut(&N) -> HelperResult<Vec<u32>>,
+    mut get_role: impl FnMut(&N) -> Option<String>,
+    mut get_children: impl FnMut(&N) -> HelperResult<Vec<N>>,
+) -> HelperResult<bool> {
+    let mut stack = vec![root];
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        if visited >= max_nodes {
+            return Err(HelperError::refused(
+                DESKTOP_SECURE_FIELD,
+                "AT-SPI2 tree exceeded secure-field scan limit; cannot verify focus is non-secure (G10).",
+            ));
+        }
+        visited += 1;
+        let states = get_states(&node)?;
+        if has_state(&states, STATE_FOCUSED) {
+            let Some(role) = get_role(&node) else {
+                return Err(HelperError::refused(
+                    DESKTOP_SECURE_FIELD,
+                    "cannot read role of focused AT-SPI2 node; refusing keyboard input (G10).",
+                ));
+            };
+            if is_secure_role(&role) {
+                return Ok(true);
+            }
+        }
+        for child in get_children(&node)? {
+            stack.push(child);
+        }
+    }
+    Ok(false)
+}
+
 fn has_state(states: &[u32], bit: u32) -> bool {
     let word = (bit / 32) as usize;
     let offset = bit % 32;
@@ -1026,6 +1042,149 @@ mod tests {
         assert!(has_state(&states, STATE_ENABLED));
         assert!(has_state(&states, STATE_VISIBLE));
         assert!(!has_state(&states, STATE_FOCUSED));
+    }
+
+    #[test]
+    fn atspi_state_indices_match_spec_and_distinguish_focusable_from_focused() {
+        // Official GNOME atspi/atspi-constants.h AtspiStateType bit indices.
+        assert_eq!(STATE_ACTIVE, 1);
+        assert_eq!(STATE_ENABLED, 8);
+        assert_eq!(STATE_FOCUSED, 12);
+        assert_eq!(STATE_ICONIFIED, 15);
+        assert_eq!(STATE_SELECTED, 23);
+        assert_eq!(STATE_SENSITIVE, 24);
+        assert_eq!(STATE_SHOWING, 25);
+        assert_eq!(STATE_VISIBLE, 30);
+
+        const STATE_FOCUSABLE: u32 = 11;
+        let focusable_only = vec![1u32 << STATE_FOCUSABLE, 0];
+        assert!(!has_state(&focusable_only, STATE_FOCUSED));
+        let focused = vec![(1u32 << STATE_FOCUSABLE) | (1u32 << STATE_FOCUSED), 0];
+        assert!(has_state(&focused, STATE_FOCUSED));
+    }
+
+    #[test]
+    fn secure_focus_scan_distinguishes_focused_textbox_unfocused_and_focused_password() {
+        struct MockNode {
+            states: Vec<u32>,
+            role: Option<&'static str>,
+            children: Vec<usize>,
+        }
+        const FOCUSABLE_BIT: u32 = 1u32 << 11;
+        const FOCUSED_BIT: u32 = 1u32 << STATE_FOCUSED;
+
+        // 0: frame -> [1: push button, 2: text, 3: password text (focusable only)]
+        let mut nodes = [
+            MockNode {
+                states: vec![1u32 << STATE_ACTIVE],
+                role: Some("frame"),
+                children: vec![1, 2, 3],
+            },
+            MockNode {
+                states: vec![FOCUSABLE_BIT],
+                role: Some("push button"),
+                children: vec![],
+            },
+            MockNode {
+                states: vec![FOCUSABLE_BIT | FOCUSED_BIT],
+                role: Some("text"),
+                children: vec![],
+            },
+            MockNode {
+                states: vec![FOCUSABLE_BIT],
+                role: Some("password text"),
+                children: vec![],
+            },
+        ];
+
+        // Focused text box with an unfocused focusable password sibling is allowed.
+        let is_secure = scan_secure_focus(
+            0usize,
+            64,
+            |&i| Ok(nodes[i].states.clone()),
+            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].children.clone()),
+        )
+        .unwrap();
+        assert!(!is_secure);
+
+        // Nothing focused in the window (password field only focusable) is allowed.
+        nodes[2].states = vec![FOCUSABLE_BIT];
+        let is_secure = scan_secure_focus(
+            0usize,
+            64,
+            |&i| Ok(nodes[i].states.clone()),
+            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].children.clone()),
+        )
+        .unwrap();
+        assert!(!is_secure);
+
+        // Focused password field is detected and refused.
+        nodes[3].states = vec![FOCUSABLE_BIT | FOCUSED_BIT];
+        let is_secure = scan_secure_focus(
+            0usize,
+            64,
+            |&i| Ok(nodes[i].states.clone()),
+            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].children.clone()),
+        )
+        .unwrap();
+        assert!(is_secure);
+    }
+
+    #[test]
+    fn secure_focus_scan_fails_closed_on_atspi_error_unreadable_role_and_cap() {
+        const FOCUSED_BIT: u32 = 1u32 << STATE_FOCUSED;
+
+        // AT-SPI2 GetState error fails closed.
+        let err = scan_secure_focus(
+            0usize,
+            64,
+            |_| Err(HelperError::refused(LINUX_APP_NO_ACCESSIBILITY, "bus err")),
+            |_| Some("text".into()),
+            |_| Ok(vec![]),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY);
+
+        // AT-SPI2 GetChildren error fails closed.
+        let err = scan_secure_focus(
+            0usize,
+            64,
+            |_| Ok(vec![0]),
+            |_| Some("frame".into()),
+            |_| {
+                Err(HelperError::refused(
+                    LINUX_APP_NO_ACCESSIBILITY,
+                    "child err",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY);
+
+        // Focused node with unreadable role fails closed with desktop-secure-field.
+        let err = scan_secure_focus(
+            0usize,
+            64,
+            |_| Ok(vec![FOCUSED_BIT]),
+            |_| None,
+            |_| Ok(vec![]),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, DESKTOP_SECURE_FIELD);
+
+        // Truncated scan hitting node cap fails closed with desktop-secure-field.
+        let err = scan_secure_focus(
+            0usize,
+            2,
+            |_| Ok(vec![0]),
+            |_| Some("panel".into()),
+            |&i| Ok(if i < 5 { vec![i + 1] } else { vec![] }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, DESKTOP_SECURE_FIELD);
     }
 
     #[test]
