@@ -66,7 +66,8 @@ export function iosSubstrateBundle(deps: SubstrateDeps): SubstrateBundle {
       ),
     element: elementsFor,
     snapshot: (e: SessionEntry): SnapshotSubstrate => snapshotFor(e),
-    capture: (e: SessionEntry): CaptureSubstrate => new IosCaptureSubstrate(handleOf(e), deps.save),
+    capture: (e: SessionEntry): CaptureSubstrate =>
+      new IosCaptureSubstrate(handleOf(e), elementsFor(e), deps.save),
     target: (e: SessionEntry): TargetSubstrate => new IosTargetSubstrate(handleOf(e)),
     network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate("ios-app", NO_NETWORK),
     storage: (): StorageSubstrate => iosStorageSubstrate(),

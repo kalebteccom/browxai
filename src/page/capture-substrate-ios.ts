@@ -1,18 +1,16 @@
-// `IosCaptureSubstrate` — screenshots for the ios-app engine, through
-// `xcrun simctl io <udid> screenshot`. That is the one read on this engine that
-// needs no WebDriverAgent: a session whose XCUITest driver is down can still be
-// photographed, which is exactly when a human wants the picture.
+// `IosCaptureSubstrate`: PNG screenshots for the ios-app engine, through
+// `xcrun simctl io <udid> screenshot` (simulator) or WebDriverAgent `/screenshot`
+// (real iPhone), plus lossless element and region cropping via `native-png-crop.ts`.
 //
-// WHAT IT REFUSES AND WHY. Element-scoped and region captures crop a frame, and
-// cropping a PNG means decoding it. browxai bundles no media binaries, by
-// standing policy, so a crop would mean either a new dependency or a wrong
-// answer. RFC 0008 §2 anticipates cropping from hierarchy bounds; it needs a
-// decoder this branch does not add, so the refusal is honest and named rather
-// than a full-screen frame returned as though it were the element.
+// Full-screen and region (`clip`) captures need no WebDriverAgent hierarchy read,
+// so a simulator whose XCUITest driver is down can still be photographed.
+// Element-scoped captures re-resolve the target through `ElementSubstrate` and
+// map its XCUITest point bounds into PNG pixels using the root application frame.
+// `jpeg` stays refused: browxai bundles no image encoder to transcode PNG.
 //
-// Dependency direction (architecture doctrine §1): tool handler → CaptureSubstrate
-// (the port in `capture-substrate-types.ts`) → this implementation → simctl. This
-// file never imports back from the `capture-substrate.js` barrel.
+// Dependency direction (architecture doctrine section 1): tool handler ->
+// CaptureSubstrate (port in `capture-substrate-types.ts`) -> this implementation
+// -> native driver + `native-png-crop.ts`. Never imports back from the barrel.
 
 import type { IosNativeHandle } from "../engine/native-types.js";
 import type { ScreenshotSaveResult } from "./screenshot-save.js";
@@ -23,10 +21,12 @@ import type {
   ScreenshotRequest,
   VideoSave,
 } from "./capture-substrate-types.js";
+import type { ElementSubstrate, Rect } from "./element-substrate-types.js";
+import { cropPng, scaleRectToPng } from "./native-png-crop.js";
 
 /** The workspace-rooted write the handler already gated on `file-io`. Taken as a
  *  dependency rather than reached for, so this file performs no path resolution
- *  of its own — `resolveWorkspacePath` stays the one chokepoint. */
+ *  of its own; `resolveWorkspacePath` stays the one chokepoint. */
 export type SaveScreenshot = (
   buf: Buffer,
   args: { path: string; format: "png" | "jpeg"; fullPage: boolean },
@@ -37,57 +37,123 @@ export class IosCaptureSubstrate implements CaptureSubstrate {
 
   constructor(
     private readonly handle: IosNativeHandle,
+    private readonly elements: ElementSubstrate,
     private readonly save: SaveScreenshot,
   ) {}
 
   async screenshot(req: ScreenshotRequest): Promise<CaptureResult> {
-    if (req.resolveTarget || req.clip) {
-      return {
-        kind: "refusal",
-        error:
-          "element-scoped and region capture are not available on the ios-app engine: cropping the frame needs a PNG decoder, and browxai bundles no media binaries.",
-        hint:
-          "Take the full-screen capture and read the element's bounds separately: `inspect` and " +
-          "the verify_* family resolve the same ref through the element substrate.",
-      };
-    }
     if (req.format === "jpeg") {
       return {
         kind: "refusal",
         error:
-          '`format: "jpeg"` is not available on the ios-app engine — `simctl io screenshot` ' +
-          "encodes PNG and re-encoding would need a media binary browxai does not bundle.",
+          'the "ios-app" engine captures PNG only: `simctl` and WebDriverAgent emit PNG, ' +
+          "and browxai bundles no image encoder to transcode it.",
         hint: 'Request `format: "png"`, which is the default.',
       };
     }
-    const png = await this.handle.driver.screenshot();
+
+    let elementBounds: Rect | undefined;
+    if (!req.clip && req.resolveTarget) {
+      const targetBounds = await this.resolveElementRect(req.resolveTarget);
+      if ("refusal" in targetBounds) return targetBounds.refusal;
+      elementBounds = targetBounds.rect;
+    }
+
+    const fullPng = await this.handle.driver.screenshot();
+    const cropped = await this.applyCrop(fullPng, req.clip, elementBounds);
+    if ("refusal" in cropped) return cropped.refusal;
+
     if (req.path !== undefined) {
-      try {
-        return {
-          kind: "saved",
-          result: this.save(png, { path: req.path, format: "png", fullPage: true }),
-        };
-      } catch (err) {
-        return { kind: "save-error", error: err instanceof Error ? err.message : String(err) };
-      }
+      return this.saveTo(req.path, cropped.buf, !req.clip && !elementBounds);
     }
     // No `pageText`: there is no page to read text off, and offering an empty
     // string would tell the handler's secrets sweep it had swept something.
-    return { kind: "image", data: png.toString("base64"), mimeType: "image/png" };
+    return { kind: "image", data: cropped.buf.toString("base64"), mimeType: "image/png" };
+  }
+
+  private async resolveElementRect(
+    resolveTarget: NonNullable<ScreenshotRequest["resolveTarget"]>,
+  ): Promise<{ rect: Rect } | { refusal: CaptureResult }> {
+    const target = resolveTarget();
+    const query =
+      "ref" in target
+        ? ({ kind: "ref", ref: target.ref } as const)
+        : ({ kind: "selector", selector: target.selector } as const);
+    const resolved = await this.elements.resolve(query);
+    if (resolved.kind === "refusal") {
+      return {
+        refusal: {
+          kind: "refusal",
+          error: resolved.error,
+          ...(resolved.hint ? { hint: resolved.hint } : {}),
+        },
+      };
+    }
+    const measured = await this.elements.bounds(resolved.el);
+    if (measured.kind === "refusal") {
+      return {
+        refusal: {
+          kind: "refusal",
+          error: measured.error,
+          ...(measured.hint ? { hint: measured.hint } : {}),
+        },
+      };
+    }
+    if (!measured.rect || measured.rect.width <= 0 || measured.rect.height <= 0) {
+      return {
+        refusal: {
+          kind: "refusal",
+          error: "the element has no rendered box, so there is nothing to capture",
+          hint: "It may be off-screen or collapsed. Scroll it into view, or omit the target for the full screen.",
+        },
+      };
+    }
+    return { rect: measured.rect };
+  }
+
+  private async applyCrop(
+    fullPng: Buffer,
+    clip: Rect | undefined,
+    elementBounds: Rect | undefined,
+  ): Promise<{ buf: Buffer } | { refusal: CaptureResult }> {
+    if (!clip && !elementBounds) return { buf: fullPng };
+    const cropRect =
+      clip ?? scaleRectToPng(elementBounds!, (await this.handle.driver.hierarchy()).rect, fullPng);
+    try {
+      return { buf: cropPng(fullPng, cropRect) };
+    } catch (err) {
+      return {
+        refusal: {
+          kind: "refusal",
+          error: `the iOS screenshot could not be cropped: ${err instanceof Error ? err.message : String(err)}`,
+          hint: "Verify the region lies inside the screen bounds or omit the target to capture the full screen.",
+        },
+      };
+    }
+  }
+
+  private saveTo(path: string, buf: Buffer, fullPage: boolean): CaptureResult {
+    try {
+      return {
+        kind: "saved",
+        result: this.save(buf, { path, format: "png", fullPage }),
+      };
+    } catch (err) {
+      return { kind: "save-error", error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   async pdf(): Promise<PdfResult> {
     return {
       kind: "refusal",
-      error: "pdf_save is not supported on the ios-app engine — a native app has no print surface.",
+      error: "pdf_save is not supported on the ios-app engine: a native app has no print surface.",
       hint: "Open a chromium session to print a page to PDF.",
     };
   }
 
-  /** Segmented simulator video (`simctl io recordVideo`, RFC 0008 §5) is that
-   *  RFC's P3, not this engine's first landing. Null is "nothing to flush", which
-   *  is what the teardown path already did for a session with no recorder —
-   *  never a claim that a recording was made. */
+  /** Segmented simulator video (`simctl io recordVideo`, RFC 0008 section 5) is
+   *  deferred. Null means "nothing to flush", which matches teardown for a
+   *  session with no recorder and never claims a recording was made. */
   async prepareVideoSave(): Promise<VideoSave | null> {
     return null;
   }

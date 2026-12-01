@@ -23,7 +23,7 @@
 // ranks rather than acts.
 
 import type { NativeNode } from "../engine/native-types.js";
-import { roleForType } from "./ios-hierarchy.js";
+import { IOS_SECURE_VALUE, isSecureIosNode, roleForType } from "./ios-hierarchy.js";
 
 /** A predicate over one hierarchy node, plus the human-readable form of the
  *  query that built it — the refusal text names the latter. */
@@ -102,7 +102,12 @@ function attributeMatcher(
 ): NativeMatcher {
   if (IDENTIFIER_ATTRS.has(attr)) return identifierMatcher(value);
   if (attr === "label" || attr === "name") return labelMatcher(value);
-  if (attr === "value") return { describe, matches: (n) => n.value === value };
+  if (attr === "value") {
+    return {
+      describe,
+      matches: (n) => (isSecureIosNode(n) ? IOS_SECURE_VALUE : n.value) === value,
+    };
+  }
   if (attr === "type") return { describe, matches: (n) => n.type === value };
   throw new UnparseableSelectorError(original);
 }
