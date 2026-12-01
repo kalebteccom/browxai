@@ -165,31 +165,40 @@ export async function iosClick(
   });
 }
 
-/** Check whether a ref, selector, or coords target resolves to a SecureTextField
- *  before any tap, set-value, or keyboard input is dispatched. */
-async function secureTargetCheck(
+function secureFieldResult(
+  type: DispatchedAction["type"],
+  target?: actions.ActionTarget,
+): ActionResult {
+  return iosResult(target ? descriptorFor(type, target) : { type }, false, {
+    error: IOS_SECURE_FIELD_ERROR,
+  });
+}
+
+/** Check whether a ref or selector target is itself a SecureTextField or has a
+ *  centre overlapping a SecureTextField before dispatching set-value or tap. */
+async function secureQueryCheck(
   deps: IosActionDeps,
   target: actions.ActionTarget,
 ): Promise<{ kind: "ok" } | { kind: "secure" } | { kind: "refusal"; refusal: ElementRefusal }> {
   const query = elementQueryFor(target);
-  if (query) {
-    const resolved = await deps.elements.resolve(query);
-    if (resolved.kind === "refusal") return { kind: "refusal", refusal: resolved };
-    const typeRead = await deps.elements.probe(resolved.el, { attribute: "type" });
-    if (typeRead.kind === "refusal") return { kind: "refusal", refusal: typeRead };
-    if (isSecureIosNode({ type: typeRead.attribute ?? "" })) return { kind: "secure" };
-    return { kind: "ok" };
-  }
-  if (target.coords) {
+  if (!query) return { kind: "ok" };
+  const resolved = await deps.elements.resolve(query);
+  if (resolved.kind === "refusal") return { kind: "refusal", refusal: resolved };
+  const typeRead = await deps.elements.probe(resolved.el, { attribute: "type" });
+  if (typeRead.kind === "refusal") return { kind: "refusal", refusal: typeRead };
+  if (isSecureIosNode({ type: typeRead.attribute ?? "" })) return { kind: "secure" };
+  const measured = await deps.elements.bounds(resolved.el);
+  if (measured.kind === "bounds" && measured.rect) {
     const tree = await deps.handle.driver.hierarchy();
-    if (hasSecureIosNodeAt(tree, target.coords)) return { kind: "secure" };
+    if (hasSecureIosNodeAt(tree, centreOf(measured.rect))) return { kind: "secure" };
   }
   return { kind: "ok" };
 }
 
 /** Element-scoped set-value when the element carries an accessibility identifier,
- *  a tap-then-type otherwise. SecureTextField targets always refuse with
- *  `ios-secure-field` before any input is dispatched. */
+ *  a tap-then-type otherwise. SecureTextField targets, wrappers overlapping one,
+ *  and keyboard typing while a SecureTextField holds focus always refuse with
+ *  `ios-secure-field`. */
 export async function iosFill(
   deps: IosActionDeps,
   target: actions.ActionTarget,
@@ -198,11 +207,9 @@ export async function iosFill(
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
   const aliasErr = nativeAliasRefusal(deps.secrets, value, "ios-app", IOS_SECRET_WHY);
   if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
-  const sec = await secureTargetCheck(deps, target);
+  const sec = await secureQueryCheck(deps, target);
   if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
-  if (sec.kind === "secure") {
-    return iosResult(descriptorFor("fill", target), false, { error: IOS_SECURE_FIELD_ERROR });
-  }
+  if (sec.kind === "secure") return secureFieldResult("fill", target);
   const query = elementQueryFor(target);
   if (query) {
     const resolved = await deps.elements.resolve(query);
@@ -223,7 +230,13 @@ export async function iosFill(
   }
   const point = await pointFor(deps, target);
   if ("kind" in point) return refusedAction(descriptor, point);
+  if (hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point)) {
+    return secureFieldResult("fill", target);
+  }
   await deps.handle.driver.tap(point);
+  if (hasFocusedSecureIosNode(await deps.handle.driver.hierarchy())) {
+    return secureFieldResult("fill", target);
+  }
   await deps.handle.driver.typeText(value);
   return iosResult(descriptor, true, {
     element: { ref: target.ref, stillAttached: true, value },
@@ -273,26 +286,21 @@ export async function iosPress(
     });
   }
   const isReturn = /^(enter|return)$/i.test(key);
-  if (!isReturn) {
-    if (target) {
-      const sec = await secureTargetCheck(deps, target);
-      if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
-      if (sec.kind === "secure") {
-        return iosResult(descriptorFor("press", target), false, {
-          error: IOS_SECURE_FIELD_ERROR,
-        });
-      }
-    } else {
-      const tree = await deps.handle.driver.hierarchy();
-      if (hasFocusedSecureIosNode(tree)) {
-        return iosResult({ type: "press" }, false, { error: IOS_SECURE_FIELD_ERROR });
-      }
-    }
-  }
   if (target) {
+    if (!isReturn) {
+      const sec = await secureQueryCheck(deps, target);
+      if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
+      if (sec.kind === "secure") return secureFieldResult("press", target);
+    }
     const point = await pointFor(deps, target);
     if ("kind" in point) return refusedAction(descriptor, point);
+    if (!isReturn && hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point)) {
+      return secureFieldResult("press", target);
+    }
     await deps.handle.driver.tap(point);
+  }
+  if (!isReturn && hasFocusedSecureIosNode(await deps.handle.driver.hierarchy())) {
+    return secureFieldResult("press", target);
   }
   // Everything else is keyboard input. `Enter` / `Return` is a newline, which is
   // what the software return key sends.

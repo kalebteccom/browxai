@@ -897,4 +897,117 @@ describe("IosElementSubstrate and IosActionSubstrate SecureTextField guards", ()
       { kind: "button", args: "home" },
     ]);
   });
+
+  it("refuses fill and press on a non-secure wrapper whose centre overlaps a child SecureTextField", async () => {
+    const wrapped = node({
+      type: "Application",
+      label: "Login",
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      children: [
+        node({
+          type: "Other",
+          label: "PIN Row",
+          rect: { x: 20, y: 300, width: 360, height: 44 },
+          children: [
+            node({
+              type: "SecureTextField",
+              label: "Security PIN",
+              rect: { x: 20, y: 300, width: 360, height: 44 },
+            }),
+          ],
+        }),
+        node({
+          type: "Other",
+          identifier: "pin-wrapper",
+          label: "Identified PIN Row",
+          rect: { x: 20, y: 380, width: 360, height: 44 },
+          children: [
+            node({
+              type: "SecureTextField",
+              label: "Backup PIN",
+              rect: { x: 20, y: 380, width: 360, height: 44 },
+            }),
+          ],
+        }),
+      ],
+    });
+    const r = rig(wrapped);
+    r.driver.elementIds["pin-wrapper"] = "E-WRAP";
+
+    const fillUnidentified = await r.actions.fill({
+      target: { selector: 'role=generic[name="PIN Row"]' },
+      value: "wrap-secret-1",
+    });
+    expect(fillUnidentified.ok).toBe(false);
+    expect(fillUnidentified.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(fillUnidentified)).not.toContain("wrap-secret-1");
+
+    const fillIdentified = await r.actions.fill({
+      target: { selector: "~pin-wrapper" },
+      value: "wrap-secret-2",
+    });
+    expect(fillIdentified.ok).toBe(false);
+    expect(fillIdentified.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(fillIdentified)).not.toContain("wrap-secret-2");
+
+    const pressWrapper = await r.actions.press({
+      target: { selector: 'role=generic[name="PIN Row"]' },
+      key: "wrap-key-3",
+    });
+    expect(pressWrapper.ok).toBe(false);
+    expect(pressWrapper.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(pressWrapper)).not.toContain("wrap-key-3");
+
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
+  it("refuses fill and press targeting blank coords or a non-focusable view while a SecureTextField stays focused", async () => {
+    const focusedWithBlank = node({
+      type: "Application",
+      label: "Login",
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      children: [
+        node({
+          type: "StaticText",
+          label: "Header Spacer",
+          rect: { x: 20, y: 40, width: 200, height: 24 },
+        }),
+        node({
+          type: "SecureTextField",
+          identifier: "login-pin",
+          label: "Security PIN",
+          focused: true,
+          rect: { x: 20, y: 300, width: 360, height: 44 },
+        }),
+      ],
+    });
+    const r = rig(focusedWithBlank);
+
+    const fillBlank = await r.actions.fill({
+      target: { coords: { x: 1, y: 1 } },
+      value: "blank-secret-1",
+    });
+    expect(fillBlank.ok).toBe(false);
+    expect(fillBlank.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(fillBlank)).not.toContain("blank-secret-1");
+
+    const pressBlank = await r.actions.press({
+      target: { coords: { x: 1, y: 1 } },
+      key: "blank-key-2",
+    });
+    expect(pressBlank.ok).toBe(false);
+    expect(pressBlank.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(pressBlank)).not.toContain("blank-key-2");
+
+    const fillStatic = await r.actions.fill({
+      target: { selector: 'role=text[name="Header Spacer"]' },
+      value: "static-secret-3",
+    });
+    expect(fillStatic.ok).toBe(false);
+    expect(fillStatic.error).toMatch(/^ios-secure-field:/);
+    expect(JSON.stringify(fillStatic)).not.toContain("static-secret-3");
+
+    expect(r.driver.dispatched.filter((d) => d.kind === "typeText")).toEqual([]);
+    expect(r.driver.dispatched.filter((d) => d.kind === "setValue")).toEqual([]);
+  });
 });
