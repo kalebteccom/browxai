@@ -46,6 +46,32 @@ updates:
         update-types:
           - version-update:semver-major
 
+  - package-ecosystem: cargo
+    directory: /helpers/desktop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    groups:
+      dev-deps-patch:
+        dependency-type: development
+        update-types:
+          - patch
+      dev-deps-minor:
+        dependency-type: development
+        update-types:
+          - minor
+      prod-deps:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
