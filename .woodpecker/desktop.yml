@@ -3,7 +3,8 @@
 # Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
 # No brace-style variable references (Woodpecker substitutes them before the shell runs).
 # AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs desktop`
-# before `install`, `helper-build`, `helper-check-windows` (rust images without node), and `keystone-linux`.
+# before `install`, `helper-build`, `helper-check-windows`, `helper-audit`, `helper-deny`
+# (rust images without node), and `keystone-linux`.
 # Non-desktop PRs exit 0 holding zero gate slots; git/base errors and infra files fail open.
 when:
   - event: push
@@ -65,6 +66,42 @@ steps:
       - >-
         bash scripts/gate-slot.sh bash -c
         "cd helpers/desktop && cargo check --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper && cargo clippy --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings"
+
+  - name: helper-audit
+    image: rust:1.100.0-bookworm
+    depends_on: [check-affected]
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+    commands:
+      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        'set -e; export PATH="/cargo-cache/bin:$PATH";
+        if ! cargo audit --version 2>/dev/null | grep -q "0\.23\.0"; then
+          cargo install --locked --force --version 0.23.0 --target-dir /tmp/cargo-install-audit cargo-audit;
+        fi;
+        cd helpers/desktop && cargo audit'
+
+  - name: helper-deny
+    image: rust:1.100.0-bookworm
+    depends_on: [check-affected]
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+    commands:
+      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        'set -e; export PATH="/cargo-cache/bin:$PATH";
+        if ! cargo deny --version 2>/dev/null | grep -q "0\.22\.2"; then
+          cargo install --locked --force --version 0.22.2 --target-dir /tmp/cargo-install-deny cargo-deny;
+        fi;
+        cd helpers/desktop && cargo deny --locked check advisories bans licenses sources'
 
   - name: keystone-linux
     image: node:26-bookworm
