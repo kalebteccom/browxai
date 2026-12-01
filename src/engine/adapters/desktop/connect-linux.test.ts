@@ -37,9 +37,11 @@ afterEach(() => {
 });
 
 describe("connect-linux", () => {
-  it("forwards only the 5 allowlisted environment variables to the helper", () => {
+  it("forwards only the 7 allowlisted environment variables to the helper", () => {
     const filtered = buildLinuxHelperEnv({
       DISPLAY: ":99",
+      WAYLAND_DISPLAY: "wayland-0",
+      XDG_SESSION_TYPE: "wayland",
       DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/bus",
       XDG_RUNTIME_DIR: "/run/user/1000",
       XAUTHORITY: "/home/u/.Xauthority",
@@ -49,6 +51,8 @@ describe("connect-linux", () => {
       HOME: "/home/u",
     });
     expect(Object.keys(filtered).sort()).toEqual([...LINUX_HELPER_ALLOWED_ENV].sort());
+    expect(filtered.WAYLAND_DISPLAY).toBe("wayland-0");
+    expect(filtered.XDG_SESSION_TYPE).toBe("wayland");
     expect(filtered.SECRET_TOKEN).toBeUndefined();
     expect(filtered.PATH).toBeUndefined();
   });

@@ -61,7 +61,7 @@ describe("linuxDesktopDoctorRows", () => {
     expect(rows.some((r) => r.detail.includes("at-spi2-core 2.46.0-5"))).toBe(true);
   });
 
-  it("warns without failing doctor on Wayland-only sessions and missing bus", async () => {
+  it("reports Wayland portal session and warns without failing doctor when bus is unset", async () => {
     const dir = makeTempDir();
     const ctx: HelperLayoutContext = {
       env: { WAYLAND_DISPLAY: "wayland-0", XDG_SESSION_TYPE: "wayland" },
@@ -79,9 +79,58 @@ describe("linuxDesktopDoctorRows", () => {
     });
 
     expect(rows.every((r) => r.ok)).toBe(true);
-    expect(rows.some((r) => r.warn && r.detail.includes("Wayland with no X11 DISPLAY"))).toBe(true);
+    expect(
+      rows.some(
+        (r) =>
+          r.info &&
+          r.detail.includes("session type: Wayland") &&
+          r.detail.includes("unverified on a real Wayland compositor"),
+      ),
+    ).toBe(true);
+    expect(rows.some((r) => r.warn && r.detail.includes("desktop portal:"))).toBe(true);
     expect(rows.some((r) => r.warn && r.detail.includes("DBUS_SESSION_BUS_ADDRESS is unset"))).toBe(
       true,
     );
+  });
+
+  it("probes org.freedesktop.portal.Desktop and RemoteDesktop version on Wayland sessions", async () => {
+    const dir = makeTempDir();
+    const ctx: HelperLayoutContext = {
+      env: {
+        WAYLAND_DISPLAY: "wayland-0",
+        XDG_SESSION_TYPE: "wayland",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/bus",
+      },
+      home: dir,
+      platform: "linux",
+      uid: testUid(),
+    };
+
+    const rows = await linuxDesktopDoctorRows({
+      ctx,
+      arch: "x64",
+      run: (cmd, args) => {
+        if (cmd === "dbus-send" && args.includes("org.freedesktop.DBus.NameHasOwner")) {
+          return "   boolean true\n";
+        }
+        if (cmd === "dbus-send" && args.includes("string:org.freedesktop.portal.RemoteDesktop")) {
+          return "   variant       uint32 2\n";
+        }
+        if (cmd === "dbus-send" && args.includes("org.a11y.Bus.GetAddress")) {
+          return "   unix:path=/tmp/atspi\n";
+        }
+        throw new Error("skip");
+      },
+    });
+
+    expect(rows.every((r) => r.ok)).toBe(true);
+    expect(
+      rows.some(
+        (r) =>
+          !r.warn &&
+          r.detail.includes("desktop portal: org.freedesktop.portal.Desktop reachable") &&
+          r.detail.includes("RemoteDesktop v2"),
+      ),
+    ).toBe(true);
   });
 });

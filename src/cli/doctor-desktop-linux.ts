@@ -65,34 +65,89 @@ export async function linuxDesktopHelperRows(deps: LinuxDoctorDeps = {}): Promis
     );
   }
 
-  // 2. Session type (X11, Xwayland, or Wayland-only).
+  // 2. Session type (X11, Wayland with Xwayland, or pure Wayland).
   const display = env.DISPLAY?.trim() ?? "";
   const wayland = env.WAYLAND_DISPLAY?.trim() ?? "";
   const sessionType = env.XDG_SESSION_TYPE?.trim().toLowerCase() ?? "";
-  if (display && (wayland || sessionType === "wayland")) {
+  const isWayland = Boolean(wayland) || sessionType === "wayland";
+  if (isWayland) {
+    const label = display
+      ? `Wayland with Xwayland (WAYLAND_DISPLAY=${wayland || "unset"}, DISPLAY=${display})`
+      : `Wayland (WAYLAND_DISPLAY=${wayland || "unset"})`;
     rows.push(
-      info(`session type: Wayland with Xwayland (DISPLAY=${display}); X11 windows reachable`),
+      info(
+        `session type: ${label}; uses xdg-desktop-portal RemoteDesktop and Screenshot (unverified on a real Wayland compositor)`,
+      ),
     );
   } else if (display) {
     rows.push(pass(`session type: X11 (DISPLAY=${display})`));
-  } else if (wayland || sessionType === "wayland") {
-    rows.push(
-      warn(
-        "session type: Wayland with no X11 DISPLAY (Wayland portal backend not built yet)",
-        "run under X11 or Xwayland with DISPLAY set",
-      ),
-    );
   } else {
     rows.push(
       warn(
         "session type: no DISPLAY or WAYLAND_DISPLAY set",
-        "start an X11 session or run under Xvfb with DISPLAY set",
+        "start an X11 or Wayland desktop session, or run under Xvfb with DISPLAY set",
       ),
     );
   }
 
-  // 3. AT-SPI2 accessibility bus reachability and version.
+  // 2b. On Wayland, probe xdg-desktop-portal presence on the session D-Bus.
   const dbusAddr = env.DBUS_SESSION_BUS_ADDRESS?.trim() ?? "";
+  if (isWayland) {
+    if (!dbusAddr) {
+      rows.push(
+        warn(
+          "desktop portal: DBUS_SESSION_BUS_ADDRESS is unset (cannot probe org.freedesktop.portal.Desktop)",
+          "run inside a graphical Wayland D-Bus session with xdg-desktop-portal running",
+        ),
+      );
+    } else {
+      try {
+        const owned = run("dbus-send", [
+          "--session",
+          "--dest=org.freedesktop.DBus",
+          "--print-reply=literal",
+          "/org/freedesktop/DBus",
+          "org.freedesktop.DBus.NameHasOwner",
+          "string:org.freedesktop.portal.Desktop",
+        ]).trim();
+        if (owned.includes("true")) {
+          let rdDetail = "org.freedesktop.portal.Desktop reachable";
+          try {
+            const verOut = run("dbus-send", [
+              "--session",
+              "--dest=org.freedesktop.portal.Desktop",
+              "--print-reply=literal",
+              "/org/freedesktop/portal/desktop",
+              "org.freedesktop.DBus.Properties.Get",
+              "string:org.freedesktop.portal.RemoteDesktop",
+              "string:version",
+            ]).trim();
+            const m = /uint32\s+(\d+)/.exec(verOut);
+            if (m) rdDetail += ` (RemoteDesktop v${m[1]})`;
+          } catch {
+            /* RemoteDesktop version property optional */
+          }
+          rows.push(pass(`desktop portal: ${rdDetail}; unverified on a real Wayland compositor`));
+        } else {
+          rows.push(
+            warn(
+              "desktop portal: org.freedesktop.portal.Desktop is not active on the session bus",
+              "install and start xdg-desktop-portal and your compositor backend (for example xdg-desktop-portal-gnome or xdg-desktop-portal-kde)",
+            ),
+          );
+        }
+      } catch {
+        rows.push(
+          warn(
+            "desktop portal: could not query org.freedesktop.portal.Desktop",
+            "install and start xdg-desktop-portal and dbus-send in this Wayland session",
+          ),
+        );
+      }
+    }
+  }
+
+  // 3. AT-SPI2 accessibility bus reachability and version.
   if (!dbusAddr) {
     rows.push(
       warn(

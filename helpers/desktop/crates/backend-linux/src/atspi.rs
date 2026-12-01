@@ -9,12 +9,17 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use browxai_desktop_core::budget::{is_secure_role, should_prune, WalkBudget};
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
-    DesktopApp, DesktopElementAction, DesktopElementPath, DesktopMatch, DesktopNode, DesktopQuery,
-    DesktopTree, DesktopTreeBudget, DesktopWindow, NativeRect, TreeScope,
+    DesktopApp, DesktopElementAction, DesktopElementPath, DesktopForeground, DesktopHit,
+    DesktopMatch, DesktopNode, DesktopQuery, DesktopTree, DesktopTreeBudget, DesktopWindow,
+    NativePoint, NativeRect, TreeScope, DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND,
     LINUX_APP_ACTION_UNSUPPORTED, LINUX_APP_NO_ACCESSIBILITY, LINUX_APP_NO_ATSPI_BUS,
+    LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
-use crate::proc::identity_for_pid;
+use crate::proc::{identity_for_pid, is_protected_linux_system_surface};
+
+/// Prefix used for AT-SPI2-backed window identifiers on Wayland sessions.
+pub const ATSPI_WINDOW_ID_PREFIX: &str = "atspi:";
 
 const REGISTRY_BUS: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -27,12 +32,16 @@ const IFACE_EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 const IFACE_PROPS: &str = "org.freedesktop.DBus.Properties";
 
 // Standard AT-SPI2 state bit indices (atspi-constants.h).
+const STATE_ACTIVE: u32 = 1;
 const STATE_ENABLED: u32 = 7;
 const STATE_FOCUSED: u32 = 11;
+const STATE_ICONIFIED: u32 = 13;
 const STATE_SELECTED: u32 = 24;
 const STATE_SENSITIVE: u32 = 25;
 const STATE_SHOWING: u32 = 26;
 const STATE_VISIBLE: u32 = 30;
+
+const MAX_SECURE_FOCUS_SCAN_NODES: usize = 512;
 
 type ObjRef = (String, OwnedObjectPath);
 
@@ -108,6 +117,205 @@ impl AtSpiClient {
             });
         }
         Ok(out)
+    }
+
+    /// List top-level accessible windows for `pid` (used on Wayland where X11
+    /// `_NET_CLIENT_LIST` does not see native Wayland surfaces).
+    pub fn windows_for_pid(&self, pid: u32) -> HelperResult<Vec<DesktopWindow>> {
+        let (app_bus, app_path) = self.find_app_root(pid)?;
+        let children = self.get_children(&app_bus, app_path.as_str())?;
+        let mut out = Vec::with_capacity(children.len());
+        for (bus, path) in children {
+            let states = self.get_states(&bus, path.as_str());
+            let title = self
+                .get_string_prop(&bus, path.as_str(), IFACE_ACCESSIBLE, "Name")
+                .unwrap_or_default();
+            let frame = self.get_extents(&bus, path.as_str());
+            let focused = has_state(&states, STATE_ACTIVE) || has_state(&states, STATE_FOCUSED);
+            let on_screen = has_state(&states, STATE_SHOWING) || has_state(&states, STATE_VISIBLE);
+            let minimized = has_state(&states, STATE_ICONIFIED);
+            out.push(DesktopWindow {
+                window_id: format!("{ATSPI_WINDOW_ID_PREFIX}{}", path.as_str()),
+                pid,
+                title,
+                frame,
+                on_screen,
+                focused,
+                minimized,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Determine the frontmost window from AT-SPI2 `STATE_ACTIVE` on Wayland
+    /// (RFC 0016 section 7.2). Fails closed with
+    /// `linux-app-wayland-foreground-unavailable` if no window is active or if
+    /// active state is ambiguous across different processes.
+    pub fn frontmost(&self) -> HelperResult<DesktopForeground> {
+        let apps = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
+        let mut active: Option<DesktopForeground> = None;
+        for (app_bus, app_path) in apps {
+            let Ok(pid) = self.pid_for_bus(&app_bus) else {
+                continue;
+            };
+            let Ok(windows) = self.get_children(&app_bus, app_path.as_str()) else {
+                continue;
+            };
+            for (win_bus, win_path) in windows {
+                let states = self.get_states(&win_bus, win_path.as_str());
+                if !has_state(&states, STATE_ACTIVE) {
+                    continue;
+                }
+                let candidate = DesktopForeground {
+                    pid,
+                    identity: identity_for_pid(pid),
+                    focused_window_id: Some(format!(
+                        "{ATSPI_WINDOW_ID_PREFIX}{}",
+                        win_path.as_str()
+                    )),
+                };
+                if let Some(prev) = &active {
+                    if prev.pid != candidate.pid {
+                        return Err(HelperError::refused(
+                            LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+                            "AT-SPI2 reported STATE_ACTIVE on windows of multiple processes; refusing to guess foreground app (G5).",
+                        ));
+                    }
+                } else {
+                    active = Some(candidate);
+                }
+            }
+        }
+        active.ok_or_else(|| {
+            HelperError::refused(
+                LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+                "AT-SPI2 reported no active top-level window on Wayland; cannot verify foreground fence (G5).",
+            )
+        })
+    }
+
+    /// Hit-test a screen point on Wayland using AT-SPI2 `Component.GetAccessibleAtPoint`
+    /// on the currently active top-level window (RFC 0016 section 7.2). Fails
+    /// closed (`pid: 0`) when no accessible node answers at the point.
+    pub fn hit_test(&self, point: NativePoint) -> HelperResult<DesktopHit> {
+        let fg = self.frontmost()?;
+        let Some(focused_id) = fg.focused_window_id.as_deref() else {
+            return Ok(DesktopHit {
+                pid: 0,
+                window_id: None,
+                role: None,
+            });
+        };
+        let (app_bus, app_path) = self.find_app_root(fg.pid)?;
+        let win_ref = self.find_window_root(&app_bus, app_path.as_str(), focused_id, &[])?;
+        let x = point.x.round() as i32;
+        let y = point.y.round() as i32;
+        let hit_ref = self
+            .conn
+            .call_method(
+                Some(win_ref.0.as_str()),
+                win_ref.1.as_str(),
+                Some(IFACE_COMPONENT),
+                "GetAccessibleAtPoint",
+                &(x, y, 0u32),
+            )
+            .ok()
+            .and_then(|r| r.body().deserialize::<ObjRef>().ok());
+        match hit_ref {
+            Some((bus, path))
+                if !bus.is_empty()
+                    && !path.as_str().is_empty()
+                    && path.as_str() != "/org/a11y/atspi/null" =>
+            {
+                let role = self.get_role_name(&bus, path.as_str());
+                Ok(DesktopHit {
+                    pid: fg.pid,
+                    window_id: Some(focused_id.to_string()),
+                    role,
+                })
+            }
+            _ => Ok(DesktopHit {
+                pid: 0,
+                window_id: None,
+                role: None,
+            }),
+        }
+    }
+
+    /// Check whether any currently focused node in `(pid, window_id)` has a
+    /// secure password role (RFC 0016 G10). Bounded scan.
+    pub fn focused_node_is_secure(
+        &self,
+        pid: u32,
+        window_id: &str,
+        x11_windows: &[DesktopWindow],
+    ) -> bool {
+        let Ok((app_bus, app_path)) = self.find_app_root(pid) else {
+            return false;
+        };
+        let Ok(win_ref) =
+            self.find_window_root(&app_bus, app_path.as_str(), window_id, x11_windows)
+        else {
+            return false;
+        };
+        let mut stack = vec![win_ref];
+        let mut visited = 0usize;
+        while let Some((bus, path)) = stack.pop() {
+            if visited >= MAX_SECURE_FOCUS_SCAN_NODES {
+                break;
+            }
+            visited += 1;
+            let states = self.get_states(&bus, path.as_str());
+            if has_state(&states, STATE_FOCUSED) {
+                let role = self.get_role_name(&bus, path.as_str()).unwrap_or_default();
+                if is_secure_role(&role) {
+                    return true;
+                }
+            }
+            if let Ok(children) = self.get_children(&bus, path.as_str()) {
+                for child in children {
+                    stack.push(child);
+                }
+            }
+        }
+        false
+    }
+
+    /// Verify a Wayland `atspi:<path>` window exists and does not belong to a
+    /// G9 protected system/portal/polkit surface before allowing capture.
+    pub fn verify_wayland_window_for_capture(&self, window_id: &str) -> HelperResult<u32> {
+        let target_path = window_id
+            .strip_prefix(ATSPI_WINDOW_ID_PREFIX)
+            .ok_or_else(|| {
+                HelperError::refused(
+                    DESKTOP_WINDOW_NOT_FOUND,
+                    format!("invalid Wayland window id {window_id:?}."),
+                )
+            })?;
+        let apps = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
+        for (app_bus, app_path) in apps {
+            let Ok(pid) = self.pid_for_bus(&app_bus) else {
+                continue;
+            };
+            let Ok(windows) = self.get_children(&app_bus, app_path.as_str()) else {
+                continue;
+            };
+            if windows.iter().any(|(_, p)| p.as_str() == target_path) {
+                if let Some(id) = identity_for_pid(pid) {
+                    if is_protected_linux_system_surface(&id) {
+                        return Err(HelperError::refused(
+                            DESKTOP_APP_HIGH_REACH,
+                            "refusing to capture a protected Linux system or portal surface (G9).",
+                        ));
+                    }
+                }
+                return Ok(pid);
+            }
+        }
+        Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("no accessible Wayland window matched {window_id:?}."),
+        ))
     }
 
     /// Walk the AT-SPI2 accessibility tree for `pid` / `window_id` within `budget`.
@@ -413,6 +621,17 @@ impl AtSpiClient {
                 LINUX_APP_NO_ACCESSIBILITY,
                 "target application exposed no top-level accessible windows.",
             ));
+        }
+        if let Some(atspi_path) = window_id.strip_prefix(ATSPI_WINDOW_ID_PREFIX) {
+            return windows
+                .into_iter()
+                .find(|(_, path)| path.as_str() == atspi_path)
+                .ok_or_else(|| {
+                    HelperError::refused(
+                        DESKTOP_WINDOW_NOT_FOUND,
+                        format!("no accessible window matched {window_id:?}."),
+                    )
+                });
         }
         let target_x11 = x11_windows.iter().find(|w| w.window_id == window_id);
         if let Some(xw) = target_x11 {

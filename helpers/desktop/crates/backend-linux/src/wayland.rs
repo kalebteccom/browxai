@@ -1,0 +1,1376 @@
+//! Wayland xdg-desktop-portal backend for `browxai-desktop-helper` (RFC 0016 section 7.2, D21).
+//!
+//! Uses `org.freedesktop.portal.RemoteDesktop` (+ `ScreenCast.SelectSources` on
+//! the same session for window stream coordinate binding) for pointer, keyboard,
+//! text, and scroll input, `org.freedesktop.portal.Screenshot` (`interactive: true`)
+//! for user-consented capture, and `org.gnome.Mutter.IdleMonitor` /
+//! `org.freedesktop.ScreenSaver` for human-first idle detection (G8).
+//!
+//! Security invariants:
+//! - Never uses `uinput` or elevated privileges (D21).
+//! - Always passes `persist_mode = 0` (never persists portal consent across
+//!   sessions, never stores or replays a `restore_token`).
+//! - Closes the portal session on `Drop` (`org.freedesktop.portal.Session.Close`).
+//! - Fails closed when user denies consent (`linux-app-portal-denied`), when no
+//!   idle monitor answers (`linux-app-wayland-idle-unavailable`), or when no
+//!   ScreenCast stream is bound for absolute pointer events (`linux-app-portal-error`).
+//!
+//! Note: runtime behavior against a live GNOME/KDE Wayland compositor has not yet
+//! been verified in CI (CI runs X11/Xvfb only).
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::MatchRule;
+
+use browxai_desktop_core::{HelperError, HelperResult};
+use browxai_desktop_protocol::{
+    DesktopCaptureResult, DesktopKeyChord, DesktopMouseButton, DesktopPointerEvent,
+    DesktopPointerKind, NativePoint, DESKTOP_KEY_INVALID, DESKTOP_POINT_NOT_IN_TARGET,
+    LINUX_APP_CAPTURE_FAILED, LINUX_APP_PORTAL_DENIED, LINUX_APP_PORTAL_ERROR,
+    LINUX_APP_PORTAL_UNAVAILABLE, LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+};
+
+use crate::capture::{validate_and_encode_png_bytes, MAX_CAPTURE_BYTES};
+use crate::keysym::{char_to_keysym, key_name_to_keysym, modifier_keysym};
+
+const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const IFACE_REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
+const IFACE_SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
+const IFACE_SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
+const IFACE_REQUEST: &str = "org.freedesktop.portal.Request";
+const IFACE_SESSION: &str = "org.freedesktop.portal.Session";
+
+const MUTTER_IDLE_BUS: &str = "org.gnome.Mutter.IdleMonitor";
+const MUTTER_IDLE_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
+const FDO_SCREENSAVER_BUS: &str = "org.freedesktop.ScreenSaver";
+const FDO_SCREENSAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
+
+/// RemoteDesktop device bitmask constants (xdg-desktop-portal spec).
+pub const PORTAL_DEVICE_KEYBOARD: u32 = 1;
+pub const PORTAL_DEVICE_POINTER: u32 = 2;
+
+/// ScreenCast source type bitmask (1 = MONITOR, 2 = WINDOW).
+const PORTAL_SOURCE_MONITOR_OR_WINDOW: u32 = 1 | 2;
+
+/// Explicit non-persistent portal consent mode: never cache consent across sessions.
+pub const PORTAL_PERSIST_MODE_NONE: u32 = 0;
+
+/// Linux evdev button codes accepted by `RemoteDesktop.NotifyPointerButton`.
+pub const EVDEV_BTN_LEFT: i32 = 272;
+pub const EVDEV_BTN_RIGHT: i32 = 273;
+pub const EVDEV_BTN_MIDDLE: i32 = 274;
+
+/// RemoteDesktop discrete scroll axes (0 = vertical, 1 = horizontal).
+pub const PORTAL_AXIS_VERTICAL: u32 = 0;
+pub const PORTAL_AXIS_HORIZONTAL: u32 = 1;
+
+const PORTAL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+const PORTAL_CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Display server session detected from the helper environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxSessionMode {
+    X11,
+    Wayland { has_xwayland: bool },
+}
+
+/// Detect X11 vs Wayland from `(DISPLAY, WAYLAND_DISPLAY, XDG_SESSION_TYPE)`.
+pub fn detect_session_mode(
+    display: Option<&str>,
+    wayland_display: Option<&str>,
+    xdg_session_type: Option<&str>,
+) -> LinuxSessionMode {
+    let has_display = display.is_some_and(|v| !v.trim().is_empty());
+    let has_wayland_display = wayland_display.is_some_and(|v| !v.trim().is_empty());
+    let is_wayland_type =
+        xdg_session_type.is_some_and(|v| v.trim().eq_ignore_ascii_case("wayland"));
+    if has_wayland_display || is_wayland_type {
+        LinuxSessionMode::Wayland {
+            has_xwayland: has_display,
+        }
+    } else {
+        LinuxSessionMode::X11
+    }
+}
+
+/// Detect the current process's session mode from environment variables.
+pub fn current_session_mode() -> LinuxSessionMode {
+    let display = std::env::var("DISPLAY").ok();
+    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    detect_session_mode(
+        display.as_deref(),
+        wayland.as_deref(),
+        session_type.as_deref(),
+    )
+}
+
+/// PipeWire stream metadata returned by `RemoteDesktop.Start` when a
+/// `ScreenCast` source is attached to the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalStream {
+    pub node_id: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Active, non-persistent RemoteDesktop portal session bound to one helper lifetime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalSession {
+    pub session_handle: String,
+    pub devices: u32,
+    pub persist_mode: u32,
+    pub stream: Option<PortalStream>,
+}
+
+/// Transport seam isolating D-Bus portal calls for unit testing without a live compositor.
+pub trait PortalTransport {
+    fn create_remote_desktop_session(&self, persist_mode: u32) -> HelperResult<PortalSession>;
+    fn close_session(&self, session_handle: &str);
+    fn notify_pointer_motion_absolute(
+        &self,
+        session_handle: &str,
+        stream_id: u32,
+        x: f64,
+        y: f64,
+    ) -> HelperResult<()>;
+    fn notify_pointer_button(
+        &self,
+        session_handle: &str,
+        button: i32,
+        pressed: bool,
+    ) -> HelperResult<()>;
+    fn notify_pointer_axis_discrete(
+        &self,
+        session_handle: &str,
+        axis: u32,
+        steps: i32,
+    ) -> HelperResult<()>;
+    fn notify_keyboard_keysym(
+        &self,
+        session_handle: &str,
+        keysym: i32,
+        pressed: bool,
+    ) -> HelperResult<()>;
+    fn screenshot_interactive(&self) -> HelperResult<String>;
+    fn query_idle_ms(&self) -> HelperResult<u64>;
+}
+
+/// Stateful Wayland portal client that lazily negotiates one non-persistent
+/// RemoteDesktop session per helper connection and closes it on `Drop`.
+pub struct WaylandPortalClient<T: PortalTransport> {
+    transport: T,
+    session: Option<PortalSession>,
+}
+
+impl<T: PortalTransport> WaylandPortalClient<T> {
+    pub fn new(transport: T) -> Self {
+        Self {
+            transport,
+            session: None,
+        }
+    }
+
+    /// Close any open portal session cleanly when shutting down.
+    pub fn close(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.transport.close_session(&session.session_handle);
+        }
+    }
+
+    fn ensure_session(&mut self) -> HelperResult<&PortalSession> {
+        if self.session.is_none() {
+            let created = self
+                .transport
+                .create_remote_desktop_session(PORTAL_PERSIST_MODE_NONE)?;
+            if created.persist_mode != PORTAL_PERSIST_MODE_NONE {
+                self.transport.close_session(&created.session_handle);
+                return Err(HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    "portal session returned unexpected non-zero persist_mode; refusing.",
+                ));
+            }
+            self.session = Some(created);
+        }
+        Ok(self.session.as_ref().unwrap())
+    }
+
+    pub fn human_idle_ms(&self) -> HelperResult<u64> {
+        self.transport.query_idle_ms()
+    }
+
+    pub fn send_pointer(&mut self, event: &DesktopPointerEvent) -> HelperResult<()> {
+        let session = self.ensure_session()?.clone();
+        if (session.devices & PORTAL_DEVICE_POINTER) == 0 {
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                "RemoteDesktop portal session did not grant pointer access.",
+            ));
+        }
+        let stream = session.stream.as_ref().ok_or_else(|| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                "RemoteDesktop portal session has no ScreenCast stream for absolute pointer targeting; refusing blind pointer input.",
+            )
+        })?;
+        validate_stream_point(event.at, stream)?;
+        self.transport.notify_pointer_motion_absolute(
+            &session.session_handle,
+            stream.node_id,
+            event.at.x,
+            event.at.y,
+        )?;
+        let button = evdev_button(event.button);
+        match event.kind {
+            DesktopPointerKind::Move => Ok(()),
+            DesktopPointerKind::Down => {
+                self.transport
+                    .notify_pointer_button(&session.session_handle, button, true)
+            }
+            DesktopPointerKind::Up => {
+                self.transport
+                    .notify_pointer_button(&session.session_handle, button, false)
+            }
+            DesktopPointerKind::Click => {
+                self.transport
+                    .notify_pointer_button(&session.session_handle, button, true)?;
+                self.transport
+                    .notify_pointer_button(&session.session_handle, button, false)
+            }
+            DesktopPointerKind::DoubleClick => {
+                for _ in 0..2 {
+                    self.transport
+                        .notify_pointer_button(&session.session_handle, button, true)?;
+                    self.transport
+                        .notify_pointer_button(&session.session_handle, button, false)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn send_keys(&mut self, chord: &DesktopKeyChord) -> HelperResult<()> {
+        let key_sym = key_name_to_keysym(&chord.key).ok_or_else(|| {
+            HelperError::refused(
+                DESKTOP_KEY_INVALID,
+                format!("unknown Wayland keysym for key {:?}.", chord.key),
+            )
+        })?;
+        let key_i32 = i32::try_from(key_sym).map_err(|_| {
+            HelperError::refused(
+                DESKTOP_KEY_INVALID,
+                format!("keysym out of i32 range for key {:?}.", chord.key),
+            )
+        })?;
+        let mut mod_syms = Vec::with_capacity(chord.modifiers.len());
+        for &m in &chord.modifiers {
+            let sym = i32::try_from(modifier_keysym(m)).map_err(|_| {
+                HelperError::refused(DESKTOP_KEY_INVALID, "modifier keysym out of range.")
+            })?;
+            mod_syms.push(sym);
+        }
+
+        let session = self.ensure_session()?.clone();
+        if (session.devices & PORTAL_DEVICE_KEYBOARD) == 0 {
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                "RemoteDesktop portal session did not grant keyboard access.",
+            ));
+        }
+
+        for &m in &mod_syms {
+            self.transport
+                .notify_keyboard_keysym(&session.session_handle, m, true)?;
+        }
+        let press_res = self
+            .transport
+            .notify_keyboard_keysym(&session.session_handle, key_i32, true)
+            .and_then(|()| {
+                self.transport
+                    .notify_keyboard_keysym(&session.session_handle, key_i32, false)
+            });
+        for &m in mod_syms.iter().rev() {
+            let _ = self
+                .transport
+                .notify_keyboard_keysym(&session.session_handle, m, false);
+        }
+        press_res
+    }
+
+    pub fn send_text_chunk(&mut self, chunk: &str) -> HelperResult<usize> {
+        let session = self.ensure_session()?.clone();
+        if (session.devices & PORTAL_DEVICE_KEYBOARD) == 0 {
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                "RemoteDesktop portal session did not grant keyboard access.",
+            ));
+        }
+        let mut count = 0usize;
+        for ch in chunk.chars() {
+            let sym = char_to_keysym(ch).ok_or_else(|| {
+                HelperError::refused(
+                    DESKTOP_KEY_INVALID,
+                    format!(
+                        "character U+{:04X} cannot be mapped to a keysym.",
+                        ch as u32
+                    ),
+                )
+            })?;
+            let sym_i32 = i32::try_from(sym).map_err(|_| {
+                HelperError::refused(DESKTOP_KEY_INVALID, "character keysym out of i32 range.")
+            })?;
+            self.transport
+                .notify_keyboard_keysym(&session.session_handle, sym_i32, true)?;
+            self.transport
+                .notify_keyboard_keysym(&session.session_handle, sym_i32, false)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn send_scroll(&mut self, at: NativePoint, dx: f64, dy: f64) -> HelperResult<()> {
+        let session = self.ensure_session()?.clone();
+        if (session.devices & PORTAL_DEVICE_POINTER) == 0 {
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                "RemoteDesktop portal session did not grant pointer access.",
+            ));
+        }
+        let stream = session.stream.as_ref().ok_or_else(|| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                "RemoteDesktop portal session has no ScreenCast stream for scroll targeting.",
+            )
+        })?;
+        validate_stream_point(at, stream)?;
+        self.transport.notify_pointer_motion_absolute(
+            &session.session_handle,
+            stream.node_id,
+            at.x,
+            at.y,
+        )?;
+        let v_steps = scroll_steps(dy);
+        if v_steps != 0 {
+            self.transport.notify_pointer_axis_discrete(
+                &session.session_handle,
+                PORTAL_AXIS_VERTICAL,
+                v_steps,
+            )?;
+        }
+        let h_steps = scroll_steps(dx);
+        if h_steps != 0 {
+            self.transport.notify_pointer_axis_discrete(
+                &session.session_handle,
+                PORTAL_AXIS_HORIZONTAL,
+                h_steps,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn capture_window_png(&self) -> HelperResult<DesktopCaptureResult> {
+        let uri = self.transport.screenshot_interactive()?;
+        let path = parse_local_file_uri(&uri)?;
+        let bytes = read_safe_portal_file(&path)?;
+        validate_and_encode_png_bytes(&bytes)
+    }
+}
+
+impl<T: PortalTransport> Drop for WaylandPortalClient<T> {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub fn evdev_button(button: DesktopMouseButton) -> i32 {
+    match button {
+        DesktopMouseButton::Left => EVDEV_BTN_LEFT,
+        DesktopMouseButton::Right => EVDEV_BTN_RIGHT,
+        DesktopMouseButton::Middle => EVDEV_BTN_MIDDLE,
+    }
+}
+
+fn scroll_steps(delta: f64) -> i32 {
+    if delta.abs() < 1.0 {
+        return 0;
+    }
+    let count = ((delta.abs() / 120.0).ceil() as i32).clamp(1, 20);
+    if delta > 0.0 {
+        count
+    } else {
+        -count
+    }
+}
+
+fn validate_stream_point(point: NativePoint, stream: &PortalStream) -> HelperResult<()> {
+    if !point.x.is_finite() || !point.y.is_finite() || point.x < 0.0 || point.y < 0.0 {
+        return Err(HelperError::refused(
+            DESKTOP_POINT_NOT_IN_TARGET,
+            "pointer coordinates are negative or non-finite.",
+        ));
+    }
+    if let (Some(w), Some(h)) = (stream.width, stream.height) {
+        if point.x >= f64::from(w) || point.y >= f64::from(h) {
+            return Err(HelperError::refused(
+                DESKTOP_POINT_NOT_IN_TARGET,
+                format!(
+                    "pointer point ({:.1}, {:.1}) lies outside portal stream bounds ({w}x{h}).",
+                    point.x, point.y
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Derive the expected XDG portal Request object path per freedesktop.org spec:
+/// `/org/freedesktop/portal/desktop/request/<sender_clean>/<handle_token>`.
+pub fn portal_request_path(unique_name: &str, handle_token: &str) -> HelperResult<String> {
+    let trimmed = unique_name.trim().trim_start_matches(':');
+    if trimmed.is_empty() || handle_token.is_empty() {
+        return Err(HelperError::refused(
+            LINUX_APP_PORTAL_ERROR,
+            "cannot build xdg-desktop-portal request path without bus unique name and token.",
+        ));
+    }
+    let sender = trimmed.replace('.', "_");
+    Ok(format!(
+        "/org/freedesktop/portal/desktop/request/{sender}/{handle_token}"
+    ))
+}
+
+/// Parse a `file://` URI returned by `org.freedesktop.portal.Screenshot`,
+/// percent-decoding cleanly and rejecting non-local schemes or path traversal.
+pub fn parse_local_file_uri(uri: &str) -> HelperResult<PathBuf> {
+    let raw = uri
+        .strip_prefix("file://localhost/")
+        .map(|rest| format!("/{rest}"))
+        .or_else(|| uri.strip_prefix("file:///").map(|rest| format!("/{rest}")))
+        .ok_or_else(|| {
+            HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                format!("Screenshot portal returned unsupported URI scheme: {uri:?}."),
+            )
+        })?;
+    let decoded = percent_decode_utf8(&raw)?;
+    let path = PathBuf::from(&decoded);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!("Screenshot portal returned unsafe file path: {decoded:?}."),
+        ));
+    }
+    Ok(path)
+}
+
+fn percent_decode_utf8(input: &str) -> HelperResult<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(HelperError::refused(
+                    LINUX_APP_CAPTURE_FAILED,
+                    "malformed percent-encoding in Screenshot portal URI.",
+                ));
+            }
+            let hi = hex_nibble(bytes[i + 1]);
+            let lo = hex_nibble(bytes[i + 2]);
+            match (hi, lo) {
+                (Some(h), Some(l)) => {
+                    let b = (h << 4) | l;
+                    if b == 0 {
+                        return Err(HelperError::refused(
+                            LINUX_APP_CAPTURE_FAILED,
+                            "NUL byte in Screenshot portal URI.",
+                        ));
+                    }
+                    out.push(b);
+                    i += 3;
+                }
+                _ => {
+                    return Err(HelperError::refused(
+                        LINUX_APP_CAPTURE_FAILED,
+                        "invalid hex escape in Screenshot portal URI.",
+                    ));
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            "non-UTF-8 path in Screenshot portal URI.",
+        )
+    })
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn read_safe_portal_file(path: &Path) -> HelperResult<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "cannot stat Screenshot portal output {}: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "Screenshot portal output {} must be a regular file, not a symlink.",
+                path.display()
+            ),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(self_meta) = fs::metadata("/proc/self") {
+            if meta.uid() != self_meta.uid() {
+                return Err(HelperError::refused(
+                    LINUX_APP_CAPTURE_FAILED,
+                    "Screenshot portal output is owned by another user.",
+                ));
+            }
+        }
+    }
+    if meta.len() > MAX_CAPTURE_BYTES as u64 {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "Screenshot portal output ({} bytes) exceeds {} byte ceiling.",
+                meta.len(),
+                MAX_CAPTURE_BYTES
+            ),
+        ));
+    }
+    fs::read(path).map_err(|e| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!("cannot read Screenshot portal output: {e}"),
+        )
+    })
+}
+
+/// Concrete D-Bus session-bus implementation of `PortalTransport` reusing the
+/// workspace's pinned `zbus` blocking client (no additional Cargo dependencies).
+pub struct ZbusPortalTransport {
+    conn: Connection,
+}
+
+impl ZbusPortalTransport {
+    pub fn connect() -> HelperResult<Self> {
+        let conn = Connection::session().map_err(|err| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_UNAVAILABLE,
+                format!("cannot connect to D-Bus session bus for Wayland portals: {err}"),
+            )
+        })?;
+        Ok(Self { conn })
+    }
+
+    fn next_token(prefix: &str) -> String {
+        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("browxai_{prefix}_{}_{}", std::process::id(), seq)
+    }
+
+    fn request_call(
+        &self,
+        interface: &str,
+        method: &str,
+        handle_token: &str,
+        timeout: Duration,
+        send: impl FnOnce(&Connection) -> zbus::Result<zbus::Message>,
+    ) -> HelperResult<HashMap<String, OwnedValue>> {
+        let unique = self
+            .conn
+            .unique_name()
+            .map(|u| u.as_str().to_string())
+            .ok_or_else(|| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_UNAVAILABLE,
+                    "D-Bus session connection has no unique name.",
+                )
+            })?;
+        let req_path = portal_request_path(&unique, handle_token)?;
+        let rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .interface(IFACE_REQUEST)
+            .and_then(|b| b.member("Response"))
+            .and_then(|b| b.path(req_path.as_str()))
+            .map(|b| b.build())
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("failed to build portal signal match rule: {e}"),
+                )
+            })?;
+
+        // Subscribe BEFORE calling the portal method to avoid missing fast responses.
+        let mut iter = MessageIterator::for_match_rule(rule, &self.conn, Some(4)).map_err(|e| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_UNAVAILABLE,
+                format!("failed to subscribe to portal Response signal: {e}"),
+            )
+        })?;
+
+        let reply = send(&self.conn).map_err(|err| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_UNAVAILABLE,
+                format!("{interface}.{method} failed (is xdg-desktop-portal running?): {err}"),
+            )
+        })?;
+        let returned_path: OwnedObjectPath = reply.body().deserialize().map_err(|e| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                format!("{interface}.{method} returned invalid Request path: {e}"),
+            )
+        })?;
+
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let msg = iter.next();
+            let _ = tx.send(msg);
+        });
+
+        let signal_msg = match rx.recv_timeout(timeout) {
+            Ok(Some(Ok(msg))) => msg,
+            Ok(Some(Err(err))) => {
+                return Err(HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("D-Bus error awaiting {interface}.{method} response: {err}"),
+                ));
+            }
+            Ok(None) => {
+                return Err(HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("D-Bus stream closed awaiting {interface}.{method} response."),
+                ));
+            }
+            Err(_) => {
+                let _ = self.conn.call_method(
+                    Some(PORTAL_BUS),
+                    returned_path.as_str(),
+                    Some(IFACE_REQUEST),
+                    "Close",
+                    &(),
+                );
+                return Err(HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!(
+                        "timed out after {} s awaiting {interface}.{method} portal response.",
+                        timeout.as_secs()
+                    ),
+                ));
+            }
+        };
+
+        let (code, results): (u32, HashMap<String, OwnedValue>) =
+            signal_msg.body().deserialize().map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("invalid {interface}.{method} Response payload: {e}"),
+                )
+            })?;
+        match code {
+            0 => Ok(results),
+            1 => Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                format!(
+                    "user cancelled or denied xdg-desktop-portal {interface}.{method} consent."
+                ),
+            )),
+            other => Err(HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                format!(
+                    "xdg-desktop-portal {interface}.{method} failed with response code {other}."
+                ),
+            )),
+        }
+    }
+}
+
+impl PortalTransport for ZbusPortalTransport {
+    fn create_remote_desktop_session(&self, persist_mode: u32) -> HelperResult<PortalSession> {
+        let create_token = Self::next_token("rd_create");
+        let session_token = Self::next_token("rd_sess");
+        let mut create_opts: HashMap<&str, Value<'_>> = HashMap::new();
+        create_opts.insert("handle_token", Value::from(create_token.as_str()));
+        create_opts.insert("session_handle_token", Value::from(session_token.as_str()));
+        let create_res = self.request_call(
+            IFACE_REMOTE_DESKTOP,
+            "CreateSession",
+            &create_token,
+            PORTAL_SETUP_TIMEOUT,
+            |conn| {
+                conn.call_method(
+                    Some(PORTAL_BUS),
+                    PORTAL_PATH,
+                    Some(IFACE_REMOTE_DESKTOP),
+                    "CreateSession",
+                    &(create_opts,),
+                )
+            },
+        )?;
+        let session_handle = create_res
+            .get("session_handle")
+            .and_then(|v| String::try_from(v.clone()).ok())
+            .ok_or_else(|| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    "RemoteDesktop.CreateSession response omitted session_handle.",
+                )
+            })?;
+        let session_path = OwnedObjectPath::try_from(session_handle.as_str()).map_err(|e| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                format!("invalid RemoteDesktop session_handle {session_handle:?}: {e}"),
+            )
+        })?;
+
+        let select_token = Self::next_token("rd_dev");
+        let mut dev_opts: HashMap<&str, Value<'_>> = HashMap::new();
+        dev_opts.insert("handle_token", Value::from(select_token.as_str()));
+        dev_opts.insert(
+            "types",
+            Value::from(PORTAL_DEVICE_KEYBOARD | PORTAL_DEVICE_POINTER),
+        );
+        dev_opts.insert("persist_mode", Value::from(persist_mode));
+        if let Err(err) = self.request_call(
+            IFACE_REMOTE_DESKTOP,
+            "SelectDevices",
+            &select_token,
+            PORTAL_SETUP_TIMEOUT,
+            |conn| {
+                conn.call_method(
+                    Some(PORTAL_BUS),
+                    PORTAL_PATH,
+                    Some(IFACE_REMOTE_DESKTOP),
+                    "SelectDevices",
+                    &(&session_path, dev_opts),
+                )
+            },
+        ) {
+            self.close_session(&session_handle);
+            return Err(err);
+        }
+
+        // Attach a ScreenCast window/monitor source to the same session so
+        // RemoteDesktop.Start provides a stream node_id for absolute pointer events.
+        let src_token = Self::next_token("sc_src");
+        let mut src_opts: HashMap<&str, Value<'_>> = HashMap::new();
+        src_opts.insert("handle_token", Value::from(src_token.as_str()));
+        src_opts.insert("types", Value::from(PORTAL_SOURCE_MONITOR_OR_WINDOW));
+        src_opts.insert("multiple", Value::from(false));
+        src_opts.insert("persist_mode", Value::from(persist_mode));
+        let _ = self.request_call(
+            IFACE_SCREENCAST,
+            "SelectSources",
+            &src_token,
+            PORTAL_SETUP_TIMEOUT,
+            |conn| {
+                conn.call_method(
+                    Some(PORTAL_BUS),
+                    PORTAL_PATH,
+                    Some(IFACE_SCREENCAST),
+                    "SelectSources",
+                    &(&session_path, src_opts),
+                )
+            },
+        );
+
+        let start_token = Self::next_token("rd_start");
+        let mut start_opts: HashMap<&str, Value<'_>> = HashMap::new();
+        start_opts.insert("handle_token", Value::from(start_token.as_str()));
+        let start_res = match self.request_call(
+            IFACE_REMOTE_DESKTOP,
+            "Start",
+            &start_token,
+            PORTAL_CONSENT_TIMEOUT,
+            |conn| {
+                conn.call_method(
+                    Some(PORTAL_BUS),
+                    PORTAL_PATH,
+                    Some(IFACE_REMOTE_DESKTOP),
+                    "Start",
+                    &(&session_path, "", start_opts),
+                )
+            },
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                self.close_session(&session_handle);
+                return Err(err);
+            }
+        };
+
+        let devices = start_res
+            .get("devices")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let stream = parse_first_stream(&start_res);
+
+        Ok(PortalSession {
+            session_handle,
+            devices,
+            persist_mode,
+            stream,
+        })
+    }
+
+    fn close_session(&self, session_handle: &str) {
+        let _ = self.conn.call_method(
+            Some(PORTAL_BUS),
+            session_handle,
+            Some(IFACE_SESSION),
+            "Close",
+            &(),
+        );
+    }
+
+    fn notify_pointer_motion_absolute(
+        &self,
+        session_handle: &str,
+        stream_id: u32,
+        x: f64,
+        y: f64,
+    ) -> HelperResult<()> {
+        let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
+            HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
+        })?;
+        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        self.conn
+            .call_method(
+                Some(PORTAL_BUS),
+                PORTAL_PATH,
+                Some(IFACE_REMOTE_DESKTOP),
+                "NotifyPointerMotionAbsolute",
+                &(&session_path, opts, stream_id, x, y),
+            )
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("NotifyPointerMotionAbsolute failed: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn notify_pointer_button(
+        &self,
+        session_handle: &str,
+        button: i32,
+        pressed: bool,
+    ) -> HelperResult<()> {
+        let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
+            HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
+        })?;
+        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let state: u32 = if pressed { 1 } else { 0 };
+        self.conn
+            .call_method(
+                Some(PORTAL_BUS),
+                PORTAL_PATH,
+                Some(IFACE_REMOTE_DESKTOP),
+                "NotifyPointerButton",
+                &(&session_path, opts, button, state),
+            )
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("NotifyPointerButton failed: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn notify_pointer_axis_discrete(
+        &self,
+        session_handle: &str,
+        axis: u32,
+        steps: i32,
+    ) -> HelperResult<()> {
+        let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
+            HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
+        })?;
+        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        self.conn
+            .call_method(
+                Some(PORTAL_BUS),
+                PORTAL_PATH,
+                Some(IFACE_REMOTE_DESKTOP),
+                "NotifyPointerAxisDiscrete",
+                &(&session_path, opts, axis, steps),
+            )
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("NotifyPointerAxisDiscrete failed: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn notify_keyboard_keysym(
+        &self,
+        session_handle: &str,
+        keysym: i32,
+        pressed: bool,
+    ) -> HelperResult<()> {
+        let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
+            HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
+        })?;
+        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let state: u32 = if pressed { 1 } else { 0 };
+        self.conn
+            .call_method(
+                Some(PORTAL_BUS),
+                PORTAL_PATH,
+                Some(IFACE_REMOTE_DESKTOP),
+                "NotifyKeyboardKeysym",
+                &(&session_path, opts, keysym, state),
+            )
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("NotifyKeyboardKeysym failed: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn screenshot_interactive(&self) -> HelperResult<String> {
+        let token = Self::next_token("shot");
+        let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
+        opts.insert("handle_token", Value::from(token.as_str()));
+        opts.insert("interactive", Value::from(true));
+        let res = self.request_call(
+            IFACE_SCREENSHOT,
+            "Screenshot",
+            &token,
+            PORTAL_CONSENT_TIMEOUT,
+            |conn| {
+                conn.call_method(
+                    Some(PORTAL_BUS),
+                    PORTAL_PATH,
+                    Some(IFACE_SCREENSHOT),
+                    "Screenshot",
+                    &("", opts),
+                )
+            },
+        )?;
+        res.get("uri")
+            .and_then(|v| String::try_from(v.clone()).ok())
+            .ok_or_else(|| {
+                HelperError::refused(
+                    LINUX_APP_CAPTURE_FAILED,
+                    "Screenshot portal response omitted image URI.",
+                )
+            })
+    }
+
+    fn query_idle_ms(&self) -> HelperResult<u64> {
+        // 1. GNOME Shell / Mutter exposes idle time in milliseconds.
+        if let Ok(reply) = self.conn.call_method(
+            Some(MUTTER_IDLE_BUS),
+            MUTTER_IDLE_PATH,
+            Some(MUTTER_IDLE_BUS),
+            "GetIdletime",
+            &(),
+        ) {
+            if let Ok(ms) = reply.body().deserialize::<u64>() {
+                return Ok(ms);
+            }
+        }
+        // 2. KDE Plasma / freedesktop ScreenSaver fallback (milliseconds on KWin).
+        if let Ok(reply) = self.conn.call_method(
+            Some(FDO_SCREENSAVER_BUS),
+            FDO_SCREENSAVER_PATH,
+            Some(FDO_SCREENSAVER_BUS),
+            "GetSessionIdleTime",
+            &(),
+        ) {
+            if let Ok(ms) = reply.body().deserialize::<u32>() {
+                return Ok(u64::from(ms));
+            }
+        }
+        Err(HelperError::refused(
+            LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+            "Wayland session exposes no D-Bus idle monitor (org.gnome.Mutter.IdleMonitor or org.freedesktop.ScreenSaver); refusing input to preserve human-first fence (G8).",
+        ))
+    }
+}
+
+fn parse_first_stream(results: &HashMap<String, OwnedValue>) -> Option<PortalStream> {
+    let raw = results.get("streams")?;
+    let streams = Vec::<(u32, HashMap<String, OwnedValue>)>::try_from(raw.clone()).ok()?;
+    let (node_id, props) = streams.into_iter().next()?;
+    let size = props
+        .get("size")
+        .and_then(|v| <(i32, i32)>::try_from(v.clone()).ok())
+        .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)));
+    Some(PortalStream {
+        node_id,
+        width: size.map(|(w, _)| w),
+        height: size.map(|(_, h)| h),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use base64::Engine;
+    use browxai_desktop_protocol::DesktopModifier;
+
+    use super::*;
+    use crate::capture::encode_x11_zpixmap_png;
+
+    #[derive(Debug, PartialEq)]
+    enum Op {
+        CreateSession(u32),
+        CloseSession(String),
+        MoveAbs(u32, i32, i32),
+        Button(i32, bool),
+        Axis(u32, i32),
+        Keysym(i32, bool),
+        Screenshot,
+    }
+
+    struct MockPortal {
+        ops: RefCell<Vec<Op>>,
+        session_result: RefCell<Option<HelperResult<PortalSession>>>,
+        screenshot_result: RefCell<Option<HelperResult<String>>>,
+        idle_result: RefCell<HelperResult<u64>>,
+    }
+
+    impl MockPortal {
+        fn with_session(session: HelperResult<PortalSession>) -> Self {
+            Self {
+                ops: RefCell::new(Vec::new()),
+                session_result: RefCell::new(Some(session)),
+                screenshot_result: RefCell::new(None),
+                idle_result: RefCell::new(Ok(5_000)),
+            }
+        }
+
+        fn default_ok() -> Self {
+            Self::with_session(Ok(PortalSession {
+                session_handle: "/org/freedesktop/portal/desktop/session/1_1/browxai".into(),
+                devices: PORTAL_DEVICE_KEYBOARD | PORTAL_DEVICE_POINTER,
+                persist_mode: PORTAL_PERSIST_MODE_NONE,
+                stream: Some(PortalStream {
+                    node_id: 42,
+                    width: Some(1280),
+                    height: Some(800),
+                }),
+            }))
+        }
+    }
+
+    impl PortalTransport for MockPortal {
+        fn create_remote_desktop_session(&self, persist_mode: u32) -> HelperResult<PortalSession> {
+            self.ops.borrow_mut().push(Op::CreateSession(persist_mode));
+            self.session_result
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| Err(HelperError::refused(LINUX_APP_PORTAL_DENIED, "denied")))
+        }
+
+        fn close_session(&self, session_handle: &str) {
+            self.ops
+                .borrow_mut()
+                .push(Op::CloseSession(session_handle.to_string()));
+        }
+
+        fn notify_pointer_motion_absolute(
+            &self,
+            _session_handle: &str,
+            stream_id: u32,
+            x: f64,
+            y: f64,
+        ) -> HelperResult<()> {
+            self.ops
+                .borrow_mut()
+                .push(Op::MoveAbs(stream_id, x as i32, y as i32));
+            Ok(())
+        }
+
+        fn notify_pointer_button(
+            &self,
+            _session_handle: &str,
+            button: i32,
+            pressed: bool,
+        ) -> HelperResult<()> {
+            self.ops.borrow_mut().push(Op::Button(button, pressed));
+            Ok(())
+        }
+
+        fn notify_pointer_axis_discrete(
+            &self,
+            _session_handle: &str,
+            axis: u32,
+            steps: i32,
+        ) -> HelperResult<()> {
+            self.ops.borrow_mut().push(Op::Axis(axis, steps));
+            Ok(())
+        }
+
+        fn notify_keyboard_keysym(
+            &self,
+            _session_handle: &str,
+            keysym: i32,
+            pressed: bool,
+        ) -> HelperResult<()> {
+            self.ops.borrow_mut().push(Op::Keysym(keysym, pressed));
+            Ok(())
+        }
+
+        fn screenshot_interactive(&self) -> HelperResult<String> {
+            self.ops.borrow_mut().push(Op::Screenshot);
+            self.screenshot_result
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| Err(HelperError::refused(LINUX_APP_PORTAL_DENIED, "cancelled")))
+        }
+
+        fn query_idle_ms(&self) -> HelperResult<u64> {
+            self.idle_result.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn detects_x11_xwayland_and_pure_wayland_sessions() {
+        assert_eq!(
+            detect_session_mode(Some(":99"), None, Some("x11")),
+            LinuxSessionMode::X11
+        );
+        assert_eq!(
+            detect_session_mode(Some(":0"), Some("wayland-0"), Some("wayland")),
+            LinuxSessionMode::Wayland { has_xwayland: true }
+        );
+        assert_eq!(
+            detect_session_mode(None, Some("wayland-0"), None),
+            LinuxSessionMode::Wayland {
+                has_xwayland: false
+            }
+        );
+        assert_eq!(
+            detect_session_mode(None, None, Some("Wayland")),
+            LinuxSessionMode::Wayland {
+                has_xwayland: false
+            }
+        );
+    }
+
+    #[test]
+    fn derives_portal_request_path_and_validates_file_uris() {
+        assert_eq!(
+            portal_request_path(":1.42", "browxai_1_1").unwrap(),
+            "/org/freedesktop/portal/desktop/request/1_42/browxai_1_1"
+        );
+        assert_eq!(
+            parse_local_file_uri("file:///tmp/my%20shot.png").unwrap(),
+            PathBuf::from("/tmp/my shot.png")
+        );
+        assert_eq!(
+            parse_local_file_uri("https://example.com/a.png")
+                .unwrap_err()
+                .code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+        assert_eq!(
+            parse_local_file_uri("file:///tmp/../etc/passwd")
+                .unwrap_err()
+                .code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+    }
+
+    #[test]
+    fn pointer_click_uses_non_persistent_session_and_closes_on_drop() {
+        let mock = MockPortal::default_ok();
+        let mut client = WaylandPortalClient::new(mock);
+        client
+            .send_pointer(&DesktopPointerEvent {
+                kind: DesktopPointerKind::Click,
+                at: NativePoint { x: 100.0, y: 200.0 },
+                button: DesktopMouseButton::Left,
+            })
+            .unwrap();
+        // Second call reuses the same in-process session without prompting again.
+        client
+            .send_pointer(&DesktopPointerEvent {
+                kind: DesktopPointerKind::Up,
+                at: NativePoint { x: 100.0, y: 200.0 },
+                button: DesktopMouseButton::Right,
+            })
+            .unwrap();
+        client.close();
+        let ops = client.transport.ops.borrow();
+        assert_eq!(ops[0], Op::CreateSession(PORTAL_PERSIST_MODE_NONE));
+        assert_eq!(ops[1], Op::MoveAbs(42, 100, 200));
+        assert_eq!(ops[2], Op::Button(EVDEV_BTN_LEFT, true));
+        assert_eq!(ops[3], Op::Button(EVDEV_BTN_LEFT, false));
+        assert_eq!(ops[4], Op::MoveAbs(42, 100, 200));
+        assert_eq!(ops[5], Op::Button(EVDEV_BTN_RIGHT, false));
+        assert!(matches!(ops.last(), Some(Op::CloseSession(_))));
+    }
+
+    #[test]
+    fn portal_denial_fails_closed_and_does_not_cache_session() {
+        let mock = MockPortal::with_session(Err(HelperError::refused(
+            LINUX_APP_PORTAL_DENIED,
+            "user cancelled",
+        )));
+        let mut client = WaylandPortalClient::new(mock);
+        let err = client
+            .send_keys(&DesktopKeyChord {
+                key: "Enter".into(),
+                modifiers: vec![],
+            })
+            .unwrap_err();
+        assert_eq!(err.code, LINUX_APP_PORTAL_DENIED);
+        assert!(client.session.is_none());
+    }
+
+    #[test]
+    fn pointer_refuses_when_stream_missing_or_out_of_bounds() {
+        let no_stream = MockPortal::with_session(Ok(PortalSession {
+            session_handle: "/s/1".into(),
+            devices: PORTAL_DEVICE_POINTER,
+            persist_mode: PORTAL_PERSIST_MODE_NONE,
+            stream: None,
+        }));
+        let mut c1 = WaylandPortalClient::new(no_stream);
+        assert_eq!(
+            c1.send_pointer(&DesktopPointerEvent {
+                kind: DesktopPointerKind::Click,
+                at: NativePoint { x: 10.0, y: 10.0 },
+                button: DesktopMouseButton::Left,
+            })
+            .unwrap_err()
+            .code,
+            LINUX_APP_PORTAL_ERROR
+        );
+
+        let mut c2 = WaylandPortalClient::new(MockPortal::default_ok());
+        assert_eq!(
+            c2.send_pointer(&DesktopPointerEvent {
+                kind: DesktopPointerKind::Click,
+                at: NativePoint { x: 9999.0, y: 10.0 },
+                button: DesktopMouseButton::Left,
+            })
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
+    }
+
+    #[test]
+    fn keyboard_chord_presses_and_releases_modifiers_in_reverse_order() {
+        let mut client = WaylandPortalClient::new(MockPortal::default_ok());
+        client
+            .send_keys(&DesktopKeyChord {
+                key: "a".into(),
+                modifiers: vec![DesktopModifier::Control, DesktopModifier::Shift],
+            })
+            .unwrap();
+        let ops = client.transport.ops.borrow();
+        assert_eq!(
+            &ops[1..],
+            &[
+                Op::Keysym(0xFFE3, true),
+                Op::Keysym(0xFFE1, true),
+                Op::Keysym(b'a' as i32, true),
+                Op::Keysym(b'a' as i32, false),
+                Op::Keysym(0xFFE1, false),
+                Op::Keysym(0xFFE3, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_chunk_and_scroll_dispatch_through_portal() {
+        let mut client = WaylandPortalClient::new(MockPortal::default_ok());
+        assert_eq!(client.send_text_chunk("hi").unwrap(), 2);
+        client
+            .send_scroll(NativePoint { x: 50.0, y: 60.0 }, 0.0, 240.0)
+            .unwrap();
+        let ops = client.transport.ops.borrow();
+        assert!(ops.contains(&Op::Keysym(b'h' as i32, true)));
+        assert!(ops.contains(&Op::Keysym(b'i' as i32, false)));
+        assert!(ops.contains(&Op::MoveAbs(42, 50, 60)));
+        assert!(ops.contains(&Op::Axis(PORTAL_AXIS_VERTICAL, 2)));
+    }
+
+    #[test]
+    fn idle_monitor_absence_fails_closed() {
+        let mock = MockPortal::default_ok();
+        *mock.idle_result.borrow_mut() = Err(HelperError::refused(
+            LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+            "no idle monitor",
+        ));
+        let client = WaylandPortalClient::new(mock);
+        assert_eq!(
+            client.human_idle_ms().unwrap_err().code,
+            LINUX_APP_WAYLAND_IDLE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn screenshot_validates_portal_png_file_and_rejects_denial() {
+        let bgrx = [0u8, 0, 255, 0, 255, 0, 0, 0];
+        let encoded = encode_x11_zpixmap_png(&bgrx, 2, 1, 24).unwrap();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&encoded.png_base64)
+            .unwrap();
+        let tmp =
+            std::env::temp_dir().join(format!("browxai-wayland-shot-{}.png", std::process::id()));
+        fs::write(&tmp, &raw).unwrap();
+
+        let mock = MockPortal::default_ok();
+        *mock.screenshot_result.borrow_mut() = Some(Ok(format!("file://{}", tmp.display())));
+        let client = WaylandPortalClient::new(mock);
+        let cap = client.capture_window_png().unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(cap.width, 2);
+        assert_eq!(cap.height, 1);
+
+        let denied = WaylandPortalClient::new(MockPortal::default_ok());
+        assert_eq!(
+            denied.capture_window_png().unwrap_err().code,
+            LINUX_APP_PORTAL_DENIED
+        );
+    }
+}
