@@ -1,11 +1,12 @@
 // Unit tests for `AndroidPhoneDevice` (RFC 0017 G2-G14, Install, Transport).
 
 import { describe, expect, it, vi } from "vitest";
+import type { NativeLogStream } from "../../native-types.js";
 import { log } from "../../../util/logging.js";
 import type { Aapt2Runner } from "./apk-package.js";
 import { NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import { AndroidDeviceRateLimiter, DEFAULT_ANDROID_DEVICE_LIMITS } from "./device-limits.js";
-import { ALLOWED_PHONE_KEYCODES, AndroidPhoneDevice } from "./phone-device.js";
+import { ALLOWED_PHONE_KEYCODES, AndroidPhoneDevice, sanitizePhoneIO } from "./phone-device.js";
 
 const SERIAL = "192.168.1.42:5555";
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -23,6 +24,7 @@ interface FakePhoneOpts {
   limits?: Partial<typeof DEFAULT_ANDROID_DEVICE_LIMITS>;
   onText?: (args: readonly string[], callIndex: number) => string | Promise<string> | undefined;
   onBinary?: (args: readonly string[], callIndex: number) => Buffer | Promise<Buffer> | undefined;
+  onSpawnStream?: (args: readonly string[], scopeKey: string) => NativeLogStream;
 }
 
 function makePhone(opts: FakePhoneOpts = {}) {
@@ -71,6 +73,14 @@ function makePhone(opts: FakePhoneOpts = {}) {
       if (args.includes("screencap")) return PNG_MAGIC;
       return Buffer.alloc(0);
     },
+    ...(opts.onSpawnStream
+      ? {
+          spawnStream: (args, scopeKey) => {
+            calls.push([...args]);
+            return opts.onSpawnStream!(args, scopeKey);
+          },
+        }
+      : {}),
   };
 
   const limits = new AndroidDeviceRateLimiter({
@@ -415,5 +425,83 @@ describe("AndroidPhoneDevice transport masking, read retry, and input no-retry",
     setForeground("com.acme.app/.MainActivity");
     await expect(phone.tap(5, 5)).resolves.toBeUndefined();
     await expectErrorCode(phone.tap(5, 5), "android-device-rate-limit");
+  });
+
+  it("enforces allowlist, foreground fence, and PID-only scoping on pidOf and openLogcat", async () => {
+    let streamErrHandler: ((err: Error) => void) | null = null;
+    const { phone, calls, setForeground } = makePhone({
+      apps: ["com.acme.app"],
+      onText: (args) => {
+        if (args.includes("pidof")) return "4242\n";
+        return undefined;
+      },
+      onSpawnStream: (_args, scopeKey) => ({
+        scopeKey,
+        onLine: () => undefined,
+        onClose: () => undefined,
+        onError: (l) => {
+          streamErrHandler = l;
+        },
+        stop: () => undefined,
+      }),
+    });
+
+    // Off-list package refuses before any adb call.
+    await expectErrorCode(phone.pidOf("com.other.app"), "android-device-logcat-unscoped");
+    expect(calls).toEqual([]);
+
+    // Unscoped or non-positive PID refuses before any adb call.
+    await expectErrorCode(phone.openLogcat(), "android-device-logcat-unscoped");
+    await expectErrorCode(phone.openLogcat(0), "android-device-logcat-unscoped");
+    expect(calls).toEqual([]);
+
+    // Off-list foreground refuses both pidOf and openLogcat with G5.
+    setForeground("com.bank.private/.Vault");
+    await expectErrorCode(phone.pidOf("com.acme.app"), "android-device-foreground-not-allowed");
+    await expectErrorCode(phone.openLogcat(4242), "android-device-foreground-not-allowed");
+
+    // Allowlisted app in front succeeds with --pid=4242 and masks serial in stream errors.
+    setForeground("com.acme.app/.MainActivity");
+    expect(await phone.pidOf("com.acme.app")).toBe(4242);
+    const stream = await phone.openLogcat(4242);
+    const logcatCall = calls.find((c) => c.includes("logcat"));
+    expect(logcatCall).toEqual(["-s", SERIAL, "logcat", "-v", "threadtime", "--pid=4242"]);
+
+    const seenErrors: Error[] = [];
+    stream.onError((e) => seenErrors.push(e));
+    streamErrHandler!(new Error(`adb -s ${SERIAL} failed on ${SERIAL}\nsecond line`));
+    expect(seenErrors).toHaveLength(1);
+    expect(seenErrors[0]!.message).not.toContain(SERIAL);
+    expect(seenErrors[0]!.message).not.toContain("second line");
+  });
+
+  it("always wraps spawnStream in sanitizePhoneIO even when inner IO omits it, masking serial on stream error", () => {
+    let fireError: ((err: Error) => void) | null = null;
+    const wrapped = sanitizePhoneIO(
+      {
+        text: async () => "",
+        binary: async () => Buffer.alloc(0),
+      },
+      SERIAL,
+      (_args, scopeKey) => ({
+        scopeKey,
+        onLine: () => undefined,
+        onClose: () => undefined,
+        onError: (l) => {
+          fireError = l;
+        },
+        stop: () => undefined,
+      }),
+    );
+    expect(typeof wrapped.spawnStream).toBe("function");
+    const stream = wrapped.spawnStream!(["-s", SERIAL, "logcat", "--pid=42"], "pid:42");
+    const seen: Error[] = [];
+    stream.onError((e) => seen.push(e));
+    fireError!(new Error(`adb -s ${SERIAL} failed on 192.168.1.42:5555\nsecond detail line`));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.message).not.toContain(SERIAL);
+    expect(seen[0]!.message).not.toContain("192.168.1.42");
+    expect(seen[0]!.message).not.toContain("second detail line");
+    stream.stop();
   });
 });

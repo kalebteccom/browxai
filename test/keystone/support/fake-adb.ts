@@ -45,6 +45,12 @@ export interface FakeAdbOptions {
   /** Optional basename -> package name map served by a stand-in `aapt2` binary
    *  installed alongside `adb` in `binDir`. Unknown basenames exit non-zero. */
   aapt2Packages?: Record<string, string>;
+  /** Optional package -> running PID map for `adb shell pidof <pkg>`. */
+  pids?: Record<string, number | null>;
+  /** Lines emitted by `adb logcat` when no PID-specific lines match. */
+  logcatLines?: string[];
+  /** Optional PID string -> logcat lines map for `adb logcat --pid=<pid>`. */
+  logcatByPid?: Record<string, string[]>;
 }
 
 interface FakeAdbState {
@@ -55,6 +61,9 @@ interface FakeAdbState {
   systemPackages: string[];
   screenSize: string;
   aapt2Packages: Record<string, string>;
+  pids: Record<string, number | null>;
+  logcatLines: string[];
+  logcatByPid: Record<string, string[]>;
 }
 
 export interface FakeAdbHandle {
@@ -111,6 +120,7 @@ function buildDriverSource(statePath: string, logPath: string): string {
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
     `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
+    "function main() {",
     "const args = process.argv.slice(2);",
     'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
     'const state = JSON.parse(readFileSync(STATE_PATH, "utf8"));',
@@ -191,11 +201,35 @@ function buildDriverSource(statePath: string, logPath: string): string {
     '  process.stdout.write("Success\\n");',
     "  process.exit(0);",
     "}",
+    'if (rest[0] === "shell" && rest[1] === "pidof") {',
+    "  const pkg = unquote(rest[2]);",
+    "  const pid = (state.pids ?? {})[pkg];",
+    '  if (typeof pid === "number" && pid > 0) {',
+    "    process.stdout.write(`${pid}\\n`);",
+    "    process.exit(0);",
+    "  }",
+    "  process.exit(1);",
+    "}",
+    'if (rest[0] === "logcat") {',
+    '  const pidArg = rest.find((a) => a.startsWith("--pid="));',
+    '  const pidKey = pidArg ? pidArg.slice("--pid=".length) : "";',
+    "  const lines =",
+    "    pidKey && state.logcatByPid && Array.isArray(state.logcatByPid[pidKey])",
+    "      ? state.logcatByPid[pidKey]",
+    "      : (state.logcatLines ?? []);",
+    '  if (lines.length) process.stdout.write(lines.join("\\n") + "\\n");',
+    '  process.on("SIGTERM", () => process.exit(0));',
+    '  process.on("SIGINT", () => process.exit(0));',
+    "  setTimeout(() => process.exit(0), 15_000);",
+    "  return;",
+    "}",
     'if (rest[0] === "emu" && rest[1] === "kill") {',
     '  process.stdout.write("OK\\n");',
     "  process.exit(0);",
     "}",
     "process.exit(0);",
+    "}",
+    "main();",
     "",
   ].join("\n");
 }
@@ -221,6 +255,9 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     systemPackages: options.systemPackages ?? ["com.android.settings"],
     screenSize: options.screenSize ?? "1080x2220",
     aapt2Packages: options.aapt2Packages ?? {},
+    pids: options.pids ?? { "com.acme.app": 4242 },
+    logcatLines: options.logcatLines ?? [],
+    logcatByPid: options.logcatByPid ?? {},
   };
 
   mkdirSync(binDir, { recursive: true });
@@ -290,6 +327,9 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.systemPackages !== undefined ? { systemPackages: patch.systemPackages } : {}),
         ...(patch.screenSize !== undefined ? { screenSize: patch.screenSize } : {}),
         ...(patch.aapt2Packages !== undefined ? { aapt2Packages: patch.aapt2Packages } : {}),
+        ...(patch.pids !== undefined ? { pids: patch.pids } : {}),
+        ...(patch.logcatLines !== undefined ? { logcatLines: patch.logcatLines } : {}),
+        ...(patch.logcatByPid !== undefined ? { logcatByPid: patch.logcatByPid } : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));
     },

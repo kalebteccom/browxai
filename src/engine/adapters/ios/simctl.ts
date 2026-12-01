@@ -15,7 +15,7 @@
 // the Android SDK (RFC 0008 §Honest limits).
 
 import { execFile } from "node:child_process";
-import type { NativeAppInfo, NativeDeviceInfo } from "../../native-types.js";
+import type { NativeAppInfo, NativeDeviceInfo, NativeLogEntry } from "../../native-types.js";
 
 /** Runs an `xcrun simctl …` command and resolves its stdout. Injected so the
  *  pure command-construction and parsing logic tests without Xcode. */
@@ -102,6 +102,74 @@ export function openUrlArgs(udid: string, url: string): readonly string[] {
  *  there is no stdout form — so the caller supplies a path and reads it back. */
 export function screenshotArgs(udid: string, outPath: string): readonly string[] {
   return ["simctl", "io", udid, "screenshot", "--type=png", outPath];
+}
+
+/** Strip ASCII control characters (including CR, LF, NUL) and trim an iOS
+ *  process name before inserting it into an NSPredicate literal. Returns
+ *  undefined when empty after stripping. */
+export function sanitizeIosProcessName(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += raw[i]!;
+  }
+  const trimmed = out.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** `simctl spawn <udid> log stream --style ndjson [--predicate 'process == "..."']`.
+ *  Passed as fixed argv elements (never a shell string); ASCII control chars
+ *  (including CR/LF/NUL) are stripped and backslash/quote are escaped inside
+ *  the NSPredicate literal. Omits `--predicate` when empty after stripping. */
+export function logStreamArgs(udid: string, processName?: string): readonly string[] {
+  const base = ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson"];
+  const cleaned = sanitizeIosProcessName(processName);
+  if (cleaned) {
+    const escaped = cleaned.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    return [...base, "--predicate", `process == "${escaped}"`];
+  }
+  return base;
+}
+
+const IOS_LOG_FILTER_BANNER = /^Filtering the log data using /;
+const IOS_LOG_COMPACT = /^\S+\s+\S+\s+(Df|In|Db|E|F)\s+(.+)$/;
+
+function iosLogLevel(rawType: string | undefined): "log" | "error" {
+  const lower = (rawType ?? "").toLowerCase();
+  if (lower === "error" || lower === "fault" || lower === "e" || lower === "f") return "error";
+  return "log";
+}
+
+/** Parse one line from `xcrun simctl spawn <udid> log stream --style ndjson`
+ *  (with compact-text fallback): Default/Info/Debug -> `log`, Error/Fault -> `error`. */
+export function parseIosLogLine(rawLine: string, nowMs: number): NativeLogEntry | null {
+  const line = rawLine.trim();
+  if (!line || IOS_LOG_FILTER_BANNER.test(line)) return null;
+  if (line.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(line) as {
+        eventMessage?: unknown;
+        messageType?: unknown;
+        timestamp?: unknown;
+      };
+      if (typeof parsed.eventMessage !== "string" || !parsed.eventMessage) return null;
+      const parsedTs =
+        typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : Number.NaN;
+      const ts = Number.isFinite(parsedTs) ? parsedTs : nowMs;
+      const type = iosLogLevel(
+        typeof parsed.messageType === "string" ? parsed.messageType : undefined,
+      );
+      return { ts, type, text: parsed.eventMessage };
+    } catch {
+      /* fall through to plain-text parsing */
+    }
+  }
+  const compact = IOS_LOG_COMPACT.exec(line);
+  if (compact) {
+    return { ts: nowMs, type: iosLogLevel(compact[1]), text: compact[2]! };
+  }
+  return { ts: nowMs, type: "log", text: line };
 }
 
 // ─── PURE: parsers ────────────────────────────────────────────────────────────

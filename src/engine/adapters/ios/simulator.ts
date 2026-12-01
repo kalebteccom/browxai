@@ -18,7 +18,8 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NativeAppInfo, NativeDeviceInfo } from "../../native-types.js";
+import type { NativeAppInfo, NativeDeviceInfo, NativeLogStream } from "../../native-types.js";
+import { spawnNativeLogProcess } from "../../native-log-process.js";
 import type { IosDeviceHost } from "./device-host.js";
 import {
   bootArgs,
@@ -28,6 +29,7 @@ import {
   launchArgs,
   listAppsArgs,
   listDevicesArgs,
+  logStreamArgs,
   openUrlArgs,
   parseInstalledApps,
   parseDevices,
@@ -58,10 +60,16 @@ export async function resolveSimulator(
  *  idempotent without a state read that would race the boot itself. */
 const ALREADY_BOOTED = /current state: Booted/i;
 
+export type SimctlStreamSpawner = (args: readonly string[], scopeKey: string) => NativeLogStream;
+
+const defaultSimctlStreamSpawner: SimctlStreamSpawner = (args, scopeKey) =>
+  spawnNativeLogProcess("xcrun", args, scopeKey);
+
 export class IosSimulator implements IosDeviceHost {
   constructor(
     readonly udid: string,
     private readonly run: SimctlRunner = defaultSimctlRunner,
+    private readonly spawnStream: SimctlStreamSpawner = defaultSimctlStreamSpawner,
   ) {}
 
   /** Boot the device and WAIT for it to finish booting. `simctl boot` returns as
@@ -117,5 +125,11 @@ export class IosSimulator implements IosDeviceHost {
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  /** Stream simulator unified logs via `xcrun simctl spawn <udid> log stream`. */
+  openLogStream(processName?: string): NativeLogStream {
+    const scopeKey = processName ? `proc:${processName}` : "unscoped";
+    return this.spawnStream(logStreamArgs(this.udid, processName), scopeKey);
   }
 }

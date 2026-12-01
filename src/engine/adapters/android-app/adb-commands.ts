@@ -14,6 +14,8 @@
 // thin seam that actually spawns adb. Every parser here takes a string and
 // returns data — no IO, no clock, no environment.
 
+import type { NativeLogEntry } from "../../native-types.js";
+
 /** What is on screen right now: the package and the activity that owns focus. */
 export interface ForegroundApp {
   packageName: string;
@@ -63,6 +65,58 @@ export function encodeInputText(value: string): string {
 
 function serialFlag(serial?: string): readonly string[] {
   return serial ? ["-s", serial] : [];
+}
+
+/** `adb -s <serial> shell pidof <package>` to locate the running app PID for
+ *  scoped `logcat --pid=<pid>` streaming. */
+export function pidOfArgs(packageName: string, serial?: string): readonly string[] {
+  return [...serialFlag(serial), "shell", "pidof", shellQuote(packageName)];
+}
+
+/** `adb -s <serial> logcat -v threadtime [--pid=<pid>]`. */
+export function logcatArgs(serial?: string, pid?: number): readonly string[] {
+  return [
+    ...serialFlag(serial),
+    "logcat",
+    "-v",
+    "threadtime",
+    ...(pid !== undefined ? [`--pid=${pid}`] : []),
+  ];
+}
+
+/** Parse `pidof <package>` output into the first positive integer PID, or null. */
+export function parsePidof(stdout: string): number | null {
+  for (const token of stdout.trim().split(/\s+/)) {
+    if (/^[1-9]\d*$/.test(token)) return Number(token);
+  }
+  return null;
+}
+
+const LOGCAT_THREADTIME =
+  /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+\d+\s+\d+\s+([VDIWEF])\s+([^:]+?)\s*:\s?(.*)$/;
+const LOGCAT_BRIEF = /^\s*([VDIWEF])\/([^(]+)\(\s*\d+\):\s?(.*)$/;
+const LOGCAT_BANNER = /^-{5,}\s+beginning of /;
+
+function logcatLevel(letter: string): "log" | "warn" | "error" {
+  if (letter === "W") return "warn";
+  if (letter === "E" || letter === "F") return "error";
+  return "log";
+}
+
+/** Parse one `adb logcat -v threadtime` (or brief) line into a classified
+ *  console entry (`V`/`D`/`I` -> `log`, `W` -> `warn`, `E`/`F` -> `error`).
+ *  Blank lines and `--------- beginning of ...` headers return null. */
+export function parseLogcatLine(rawLine: string, nowMs: number): NativeLogEntry | null {
+  const line = rawLine.replace(/\r$/, "");
+  if (!line.trim() || LOGCAT_BANNER.test(line)) return null;
+  const match = LOGCAT_THREADTIME.exec(line) ?? LOGCAT_BRIEF.exec(line);
+  if (match) {
+    const level = logcatLevel(match[1]!);
+    const tag = match[2]!.trim();
+    const msg = match[3] ?? "";
+    return { ts: nowMs, type: level, text: tag ? `${tag}: ${msg}` : msg };
+  }
+  return { ts: nowMs, type: "log", text: line };
 }
 
 /** `adb -s <serial> exec-out uiautomator dump /dev/tty` — the view-hierarchy
