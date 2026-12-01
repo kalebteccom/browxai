@@ -25,6 +25,8 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Workspace members depend on each other by path with no version; those are not registry wildcards.
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
