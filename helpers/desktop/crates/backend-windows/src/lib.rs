@@ -299,9 +299,9 @@ impl DesktopBackend for WindowsBackend {
 
 #[cfg(test)]
 mod tests {
-    use browxai_desktop_protocol::{
-        DESKTOP_APP_HIGH_REACH, DESKTOP_BACKEND_NOT_BUILT, DESKTOP_WINDOW_NOT_FOUND,
-    };
+    #[cfg(not(windows))]
+    use browxai_desktop_protocol::DESKTOP_BACKEND_NOT_BUILT;
+    use browxai_desktop_protocol::{DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND};
 
     use super::*;
 
