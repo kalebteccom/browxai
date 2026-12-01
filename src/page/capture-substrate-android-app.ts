@@ -28,6 +28,7 @@ import type {
 } from "./capture-substrate-types.js";
 import type { ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { cropPng } from "./native-png-crop.js";
+import type { VideoRecorderState } from "./video-types.js";
 
 /** The device reads this substrate needs. */
 export interface NativeCaptureIO {
@@ -59,6 +60,7 @@ export class NativeCaptureSubstrate implements CaptureSubstrate {
     private readonly elements: ElementSubstrate,
     private readonly deps: NativeCaptureDeps,
     engine = "android-app",
+    private readonly stopVideo?: (state: VideoRecorderState) => Promise<void>,
   ) {
     this.engine = engine;
   }
@@ -147,13 +149,12 @@ export class NativeCaptureSubstrate implements CaptureSubstrate {
     };
   }
 
-  /** No video yet. `screenrecord` is real, and RFC 0008 §5 designs the SEGMENTED
-   *  writer it needs: Android's recorder stops at 180 seconds, so a QA session
-   *  produces several files plus the `capture/segment` events that record the gap
-   *  between them. That lands with the native capture path (RFC 0008 P3). `null`
-   *  means "nothing to flush", which is exactly what teardown already does for a
-   *  session with no recorder — it is no claim that a recording was made. */
-  async prepareVideoSave(): Promise<VideoSave | null> {
+  /** Finalize any active Android `screenrecord` segments BEFORE `e.session.close()`
+   *  releases the device lease or terminates the app under test. Returns `null`
+   *  because no post-close flush step remains (unlike Playwright). */
+  async prepareVideoSave(state?: VideoRecorderState): Promise<VideoSave | null> {
+    if (!state?.active || !state.native || !this.stopVideo) return null;
+    await this.stopVideo(state);
     return null;
   }
 

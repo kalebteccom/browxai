@@ -6,6 +6,7 @@ import {
   byobAttachNeedsEndpoint,
   engineIsAttachOnly,
   engineRequiresCapability,
+  engineVideoUnsupported,
   type SubstrateDeps,
   type PostWireDeps,
 } from "../engine/registry.js";
@@ -41,7 +42,8 @@ import { ClipboardBuffer } from "../page/clipboard.js";
 import { ConsoleBuffer } from "../page/console.js";
 import { newHarRecorderState, applyHarReplay } from "../page/har.js";
 import { scrubHarFile } from "../page/har-scrub.js";
-import { newVideoRecorderState } from "../page/video.js";
+import { NativeVideoRefusalError, newVideoRecorderState } from "../page/video.js";
+import { resolveNativeVideoBasePath, startNativeVideo } from "../page/native-video.js";
 import type { CaptureSubstrate } from "../page/capture-substrate.js";
 import { resolveCreationOptions } from "./session-creation-options.js";
 import { BrowxBridge } from "../helper/bridge.js";
@@ -213,13 +215,36 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         device: spec?.device ?? resolvedConfig.defaultDevice,
         viewport: spec?.viewport ?? resolvedConfig.defaultViewport,
       });
+      const hasPageSubInterface =
+        engineEntry(effectiveEngine).capabilities.subInterfaces.has("page");
+      let nativeVideoBasePath: string | undefined;
+      if (spec?.recordVideo) {
+        const videoRefused = engineVideoUnsupported(effectiveEngine);
+        if (videoRefused) {
+          throw new NativeVideoRefusalError(
+            videoRefused.code,
+            videoRefused.error,
+            videoRefused.hint,
+          );
+        }
+        if (!hasPageSubInterface) {
+          // Validate workspace confinement and extension before opening a native
+          // session or claiming a device lease.
+          nativeVideoBasePath = resolveNativeVideoBasePath(
+            workspace.root,
+            id,
+            spec.recordVideo.path,
+            "open_session",
+          );
+        }
+      }
       // Resolve the native context-creation primitives (creation-time
       // storageState w/ storageState⊕authState exclusivity, HAR recording, HAR
       // replay paths, video recording) from the spec. Pure — no browser yet.
       // Resolved EXACTLY ONCE: the helper performs the workspace-path safety
       // checks (parent-dir creation, missing-replay-file errors) as a side
       // effect, so re-calling it would double them.
-      const creationOptions = resolveCreationOptions(id, workspace.root, spec);
+      const creationOptions = resolveCreationOptions(id, workspace.root, spec, hasPageSubInterface);
       const {
         creationStorageState,
         creationReplayHars,
@@ -363,7 +388,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // / workers) has been RELOCATED into the engine's `postWire` (called after the
       // entry is assembled), so the 17 scattered `!== "safari"` guards collapse into
       // one engine-agnostic call — byte-identical, only owned by the engine now.
-      const hasPlaywrightPage = !sess.safari;
+      const hasPlaywrightPage = typeof sess.page === "function";
       if (creationRecordHarResolved && hasPlaywrightPage) {
         harState.active = true;
         harState.nativeRecord = true;
@@ -373,11 +398,11 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         harState.content = creationRecordHarResolved.content;
         harState.startedAt = Date.now();
       }
-      // Initialise video recorder state. If `recordVideo` was wired at
-      // context creation, mark the recorder active so `stop_video` /
-      // `get_video` can refer to the reserved target path. The .webm is
-      // finalized when the context closes (Playwright constraint) —
-      // teardown calls `page.video().saveAs(targetPath)`.
+      // Initialise video recorder state. Playwright wires `recordVideo` at
+      // context creation and finalizes on close; native engines (`android-app`,
+      // `ios-app` simulator) start a child recorder right here and finalize on
+      // `stop_video` or `close_session`. Any refusal or start failure closes
+      // `sess` first so no device lease or driver session is leaked.
       const videoState = newVideoRecorderState();
       if (creationRecordVideoResolved && hasPlaywrightPage) {
         videoState.active = true;
@@ -385,6 +410,27 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         videoState.stagingDir = creationRecordVideoResolved.stagingDir;
         videoState.size = creationRecordVideoResolved.size;
         videoState.startedAt = Date.now();
+      } else if (spec?.recordVideo && !hasPlaywrightPage) {
+        const nativeHandle = sess.native?.();
+        if (!nativeHandle) {
+          await sess.close().catch(() => undefined);
+          throw new NativeVideoRefusalError(
+            "native-video-unsupported",
+            `native-video-unsupported: video recording is not supported on the "${sess.engine}" engine.`,
+            "Use `screenshot` for still captures.",
+          );
+        }
+        try {
+          await startNativeVideo(nativeHandle, videoState, {
+            workspaceRoot: workspace.root,
+            sessionId: id,
+            cfg: spec.recordVideo,
+            ...(nativeVideoBasePath ? { preResolvedBasePath: nativeVideoBasePath } : {}),
+          });
+        } catch (err) {
+          await sess.close().catch(() => undefined);
+          throw err;
+        }
       }
       // Apply HAR replay file(s) post-create. `routeFromHAR` is wired with
       // `notFound:"fallback"` so a request not in the archive falls through

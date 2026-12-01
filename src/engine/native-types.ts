@@ -252,6 +252,57 @@ export interface NativeLogSource {
   parseLine(rawLine: string, nowMs: number): NativeLogEntry | null;
 }
 
+/** Exit metadata reported when a native video recorder process ends. */
+export interface NativeVideoExit {
+  code: number | null;
+  signal: string | null;
+  stderr: string;
+}
+
+/** A running child process recording one video segment (e.g. `adb shell screenrecord`
+ *  or `xcrun simctl io recordVideo`). Fixed argv, never a shell. */
+export interface NativeVideoProcess {
+  /** Signal the recorder to finalize cleanly (SIGINT so MP4 moov atom flushes),
+   *  escalating to SIGTERM then SIGKILL after a bounded grace period. Idempotent. */
+  stop(): Promise<NativeVideoExit>;
+  /** Resolves when the child exits on its own (segment limit, stop, or error). */
+  readonly exited: Promise<NativeVideoExit>;
+  /** True once the child process has exited. */
+  readonly done: boolean;
+}
+
+/** Platform video recorder seam attached to a `NativeSessionHandle`. */
+export interface NativeVideoSource {
+  /** Capture strategy:
+   *  - `segmented-pull`: Android (`adb shell screenrecord` + `adb pull` + `adb shell rm -f`).
+   *  - `direct-file`: iOS Simulator (`xcrun simctl io <udid> recordVideo --codec=h264`).
+   *  - `unsupported`: physical iPhone (`ios-device-video-unsupported`). */
+  readonly kind: "segmented-pull" | "direct-file" | "unsupported";
+  /** Precise refusal metadata when `kind === "unsupported"`. */
+  readonly unsupported?: { code: string; error: string; hint: string };
+  /** Codec label recorded on every produced segment (e.g. `"mp4/h264"`). */
+  readonly codec: string;
+  /** Per-segment platform time limit in seconds (180 for Android `screenrecord`). */
+  readonly segmentTimeLimitSec?: number;
+  /** Optional physical-device foreground fence check (RFC 0017 G5). Checked
+   *  before starting each segment and polled while recording; returning
+   *  `{ allowed: false }` stops immediately and marks the segment truncated. */
+  checkForeground?: () => Promise<
+    { allowed: true } | { allowed: false; code: string; reason: string }
+  >;
+  /** Start recording one segment. */
+  startSegment?: (opts: {
+    localPath: string;
+    remotePath?: string;
+    timeLimitSec?: number;
+    size?: { width: number; height: number };
+  }) => Promise<NativeVideoProcess>;
+  /** Pull a completed remote segment to a workspace-rooted local file (Android). */
+  pullSegment?: (remotePath: string, localPath: string) => Promise<void>;
+  /** Best-effort delete of the device-side temp file (Android). */
+  removeRemoteSegment?: (remotePath: string) => Promise<void>;
+}
+
 export interface NativeSessionHandle {
   readonly engine: EngineKind;
   readonly platform: NativePlatform;
@@ -269,6 +320,9 @@ export interface NativeSessionHandle {
   readonly appGuard?: NativeAppGuard;
   /** Optional lazy device log source backing `console_read` on native engines. */
   readonly deviceLogs?: NativeLogSource;
+  /** Optional screen-video recorder seam backing `open_session({recordVideo})`,
+   *  `stop_video`, and `get_video` on native engines. */
+  readonly videoRecorder?: NativeVideoSource;
   close(): Promise<void>;
 }
 

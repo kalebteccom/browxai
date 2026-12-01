@@ -504,4 +504,98 @@ describe("AndroidPhoneDevice transport masking, read retry, and input no-retry",
     expect(seen[0]!.message).not.toContain("second detail line");
     stream.stop();
   });
+
+  it("guards startScreenRecord, pullVideoFile, and removeRemoteVideoFile with G5 fence, path confinement, and serial masking", async () => {
+    const { phone, calls, setForeground } = makePhone({
+      apps: ["com.acme.app"],
+      onText: (args) => {
+        if (args.includes("pull") || args.includes("rm")) return "ok\n";
+        return undefined;
+      },
+    });
+
+    // Rejects any path outside /data/local/tmp/browx-rec-*.mp4 before touching adb.
+    await expectErrorCode(
+      phone.startScreenRecord("/sdcard/private.mp4"),
+      "android-device-video-path-refused",
+    );
+    await expectErrorCode(
+      phone.pullVideoFile("/data/data/com.bank/db.sqlite", "/ws/out.mp4"),
+      "android-device-video-path-refused",
+    );
+    await expectErrorCode(
+      phone.removeRemoteVideoFile("/sdcard/DCIM/photo.jpg"),
+      "android-device-video-path-refused",
+    );
+    expect(calls).toEqual([]);
+
+    // Enforces strict G5 foreground fence on startScreenRecord and checkForegroundAllowed.
+    setForeground("com.bank.private/.Vault");
+    await expectErrorCode(
+      phone.startScreenRecord("/data/local/tmp/browx-rec-abc-000.mp4"),
+      "android-device-foreground-not-allowed",
+    );
+    const disallowed = await phone.checkForegroundAllowed();
+    expect(disallowed.allowed).toBe(false);
+    if (!disallowed.allowed) {
+      expect(disallowed.code).toBe("android-device-foreground-not-allowed");
+      expect(disallowed.reason).not.toContain(SERIAL);
+    }
+
+    // Locked / null focus also fails closed.
+    setForeground(null);
+    const locked = await phone.checkForegroundAllowed();
+    expect(locked.allowed).toBe(false);
+
+    // Allowlisted foreground passes and pull/rm work on managed temp paths.
+    setForeground("com.acme.app/.MainActivity");
+    expect(await phone.checkForegroundAllowed()).toEqual({ allowed: true });
+    await phone.pullVideoFile("/data/local/tmp/browx-rec-abc-000.mp4", "/ws/out.mp4");
+    await phone.removeRemoteVideoFile("/data/local/tmp/browx-rec-abc-000.mp4");
+    expect(calls).toContainEqual([
+      "-s",
+      SERIAL,
+      "pull",
+      "/data/local/tmp/browx-rec-abc-000.mp4",
+      "/ws/out.mp4",
+    ]);
+    expect(calls).toContainEqual([
+      "-s",
+      SERIAL,
+      "shell",
+      "rm",
+      "-f",
+      "'/data/local/tmp/browx-rec-abc-000.mp4'",
+    ]);
+  });
+
+  it("masks serial and host:port in spawnVideo stderr via sanitizePhoneIO", async () => {
+    const exit = {
+      code: 1,
+      signal: null,
+      stderr: `error: device ${SERIAL} at 192.168.1.9:5555 offline`,
+    };
+    const wrapped = sanitizePhoneIO(
+      {
+        text: async () => "",
+        binary: async () => Buffer.alloc(0),
+        spawnVideo: () => ({
+          done: true,
+          exited: Promise.resolve(exit),
+          stop: () => Promise.resolve(exit),
+        }),
+      },
+      SERIAL,
+    );
+    const proc = wrapped.spawnVideo!([
+      "-s",
+      SERIAL,
+      "shell",
+      "screenrecord",
+      "/data/local/tmp/browx-rec-1.mp4",
+    ]);
+    const res = await proc.stop();
+    expect(res.stderr).not.toContain(SERIAL);
+    expect(res.stderr).not.toContain("192.168.1.9");
+  });
 });

@@ -6,7 +6,7 @@ import {
   harWritesBodies,
   HAR_INLINE_CAP_BYTES,
 } from "../page/har.js";
-import { stopVideo, readVideoIfReady, VIDEO_INLINE_CAP_BYTES } from "../page/video.js";
+import { executeGetVideo, executeStopVideo } from "./video-tool-helpers.js";
 import { SESSION_ARG } from "./schemas.js";
 import { fileWriteGate } from "./file-write-gate.js";
 import type {
@@ -37,7 +37,17 @@ export function registerStorageArtifactHarVideoTools(
     ActionHost &
     ServerServicesHost,
 ): void {
-  const { z, register, gateCheck, entryFor, okText, errText, workspace, cfgActionTimeout } = host;
+  const {
+    z,
+    register,
+    gateCheck,
+    entryFor,
+    registry,
+    okText,
+    errText,
+    workspace,
+    cfgActionTimeout,
+  } = host;
 
   // ---- per-session artifact KV ----------------------------------------------
   //
@@ -318,45 +328,14 @@ export function registerStorageArtifactHarVideoTools(
       byobConfirm: false,
       batchable: true,
       description:
-        "Mark the session's video recording to be finalized. The .webm is written only when the session closes (`close_session`); Playwright has no mid-session flush, so this sets `pendingFinalize:true` and returns the reserved target path. After `close_session`, read the file with `get_video`. Returns a structured error if no recorder is active (`recordVideo` was not passed to `open_session`). Requires the `file-io` capability (off by default).",
+        "Stop or mark the session's video recording for finalization. On browser engines, Playwright writes the .webm only when the session closes (`close_session`), so this sets `pendingFinalize:true` and returns the reserved target path. On native mobile engines (`android-app`, `ios-app` Simulator), this stops the recorder immediately, pulls and cleans up Android segments (ordered MP4 files, no ffmpeg concat), and returns the finalized segment list. Refused on attached sessions, physical iPhones (`ios-device-video-unsupported`), Safari, and desktop engines (`desktop-video-unsupported`). Requires the `file-io` capability (off by default).",
       inputSchema: { ...SESSION_ARG },
     },
     async ({ session }) => {
       const g = gateCheck("stop_video");
       if (g) return g;
       try {
-        const e = await entryFor(session);
-        if (e.mode === "attached") {
-          return errText(
-            "stop_video",
-            new Error(
-              "stop_video: not supported on attached sessions. recordVideo is applied when a " +
-                "browser context is created, and browxai does not create the context for " +
-                'your own Chrome. Open a session with {mode:"persistent"} or ' +
-                '{mode:"incognito"} and {recordVideo:{...}}, then run it again.',
-            ),
-          );
-        }
-        if (!e.video.active) {
-          return errText(
-            "stop_video",
-            new Error(
-              "stop_video: no video recorder is active on this session. Recording can only " +
-                "be set up when the session opens: use `open_session({recordVideo:{...}})`.",
-            ),
-          );
-        }
-        const r = stopVideo(e.video);
-        return okText({
-          ok: true,
-          session: e.id,
-          wasActive: r.wasActive,
-          ...(r.targetPath ? { path: r.targetPath } : {}),
-          pendingFinalize: r.pendingFinalize,
-          finalized: r.finalized,
-          finalizesOn: "close_session",
-          hint: "Playwright finalizes the .webm only when the context closes. Call `close_session` to flush; then `get_video` to read the file. Playwright has no mid-context flush for `recordVideo`, the same as for `open_session({har})`.",
-        });
+        return await executeStopVideo(await entryFor(session), { okText, errText });
       } catch (err) {
         return errText("stop_video", err);
       }
@@ -371,13 +350,13 @@ export function registerStorageArtifactHarVideoTools(
       byobConfirm: false,
       batchable: true,
       description:
-        'Read the session\'s recorded video. The .webm exists only after `close_session`; an earlier call returns a structured error saying so. `format:"path"` (default) returns the absolute path and size. `format:"bytes"` also inlines the file as base64 when it is under about 1 MiB; larger files return the path with `tooLargeToInline:true`, so read them from disk. Returns a structured error if the session had no `recordVideo`. Requires the `file-io` capability (off by default).',
+        'Read the session\'s recorded video. Browser `.webm` exists after `close_session`; native mobile `.mp4` segments exist after `stop_video` or `close_session`. `format:"path"` (default) returns path(s) and byte sizes (`segments[]` in capture order on native engines, with no ffmpeg concat). `format:"bytes"` also inlines a single file as base64 when under ~1 MiB; larger or multi-segment captures return `tooLargeToInline:true`. Refused on attached sessions, physical iPhones (`ios-device-video-unsupported`), Safari, and desktop engines (`desktop-video-unsupported`). Requires the `file-io` capability (off by default).',
       inputSchema: {
         format: z
           .enum(["path", "bytes"])
           .optional()
           .describe(
-            "`path` (default) returns absolute path + size. `bytes` additionally inlines the file as base64 when under ~1 MiB.",
+            "`path` (default) returns absolute path + size. `bytes` additionally inlines a single file as base64 when under ~1 MiB.",
           ),
         ...SESSION_ARG,
       },
@@ -386,52 +365,7 @@ export function registerStorageArtifactHarVideoTools(
       const g = gateCheck("get_video");
       if (g) return g;
       try {
-        const e = await entryFor(session);
-        if (e.mode === "attached") {
-          return errText(
-            "get_video",
-            new Error(
-              "get_video: not supported on attached sessions, which cannot record video. " +
-                'Open a session with {mode:"persistent"} or {mode:"incognito"} and ' +
-                "{recordVideo:{...}} to record.",
-            ),
-          );
-        }
-        if (!e.video.active || !e.video.targetPath) {
-          return errText(
-            "get_video",
-            new Error(
-              "get_video: no video recorder is active on this session. Recording can only " +
-                "be set up when the session opens: use `open_session({recordVideo:{...}})`.",
-            ),
-          );
-        }
-        const r = readVideoIfReady(e.video.targetPath, format ?? "path", VIDEO_INLINE_CAP_BYTES);
-        if (!r.exists) {
-          return errText(
-            "get_video",
-            new Error(
-              `get_video: the .webm is not yet on disk at "${e.video.targetPath}". ` +
-                "Playwright finalizes recordVideo only when the context closes. " +
-                "Call `close_session` to flush, then re-call `get_video`.",
-            ),
-          );
-        }
-        return okText({
-          ok: true,
-          session: e.id,
-          path: r.path,
-          bytes: r.bytes ?? 0,
-          format: format ?? "path",
-          ...(r.inlineBase64 !== undefined ? { videoBase64: r.inlineBase64 } : {}),
-          ...(r.tooLargeToInline ? { tooLargeToInline: true } : {}),
-          hint:
-            r.inlineBase64 !== undefined
-              ? "Video bytes inlined as base64 (under the 1 MiB inline cap). Decode and pipe to a .webm consumer."
-              : r.tooLargeToInline
-                ? "Video exceeds the 1 MiB inline cap. Read it off disk at `path`."
-                : 'Video on disk. Read it at `path`, or re-call with `format:"bytes"` for inline base64 (under-cap files only).',
-        });
+        return await executeGetVideo({ format, session }, { registry, entryFor, okText, errText });
       } catch (err) {
         return errText("get_video", err);
       }

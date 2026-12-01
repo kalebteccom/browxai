@@ -108,6 +108,13 @@ export interface PostWireDeps {
  *  session registry, or host-build. This is the single `EngineEntry` shape the
  *  whole RFC 0004 suite standardizes on (0004-03 §1) — over the real session
  *  types, not placeholders. */
+/** Static refusal metadata for engines that never support session video recording. */
+export interface EngineVideoUnsupported {
+  readonly code: string;
+  readonly error: string;
+  readonly hint: string;
+}
+
 export interface EngineEntry {
   readonly kind: EngineKind;
   /** The static capability declaration (deep / sub-interfaces) — today this is
@@ -126,6 +133,10 @@ export interface EngineEntry {
    *  ungated. Declared here so a new engine gets the gate by registering, with no
    *  edit to the session factory. */
   readonly requiresCapability?: Capability;
+  /** Set by engines that have no video recorder at all (desktop engines, Safari)
+   *  so `open_session({recordVideo})`, `stop_video`, and `get_video` refuse with
+   *  a precise code without launching a session or branching on engine literals. */
+  readonly videoUnsupported?: EngineVideoUnsupported;
   /** Launch + return the lifecycle session for one of the session modes. Subsumes
    *  the per-engine launch/attach branching the three session factories carried;
    *  the factories keep only their MODE concern (the launch mode is threaded
@@ -252,4 +263,10 @@ export function engineIsAttachOnly(kind: EngineKind): boolean {
  *  tests. */
 export function engineRequiresCapability(kind: EngineKind): Capability | undefined {
   return REGISTRY.get(kind)?.requiresCapability;
+}
+
+/** Static video-unsupported refusal declared by an engine at registration, or
+ *  undefined when the engine supports video (or decides dynamically per session). */
+export function engineVideoUnsupported(kind: EngineKind): EngineVideoUnsupported | undefined {
+  return REGISTRY.get(kind)?.videoUnsupported;
 }

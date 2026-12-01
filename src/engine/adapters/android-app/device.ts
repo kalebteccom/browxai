@@ -17,8 +17,9 @@
 // names the fix instead of surfacing adb's stderr.
 
 import { execFile } from "node:child_process";
-import type { NativeLogStream } from "../../native-types.js";
+import type { NativeLogStream, NativeVideoProcess } from "../../native-types.js";
 import { spawnNativeLogProcess } from "../../native-log-process.js";
+import { spawnNativeVideoProcess } from "../../native-video-process.js";
 import {
   clearAppArgs,
   deepLinkArgs,
@@ -29,6 +30,7 @@ import {
   inputTextArgs,
   installArgs,
   installFailure,
+  isManagedRemoteVideoPath,
   keyEventArgs,
   listPackagesArgs,
   logcatArgs,
@@ -39,8 +41,11 @@ import {
   parseResolvedActivity,
   parseScreenSize,
   pidOfArgs,
+  pullVideoFileArgs,
+  removeRemoteVideoFileArgs,
   resolveActivityArgs,
   screencapArgs,
+  screenrecordArgs,
   screenSizeArgs,
   startActivityArgs,
   stripDumpTrailer,
@@ -53,11 +58,13 @@ import {
 /** The injected IO seam. `text` is every command whose output is a string;
  *  `binary` is the two (`screencap`, the hierarchy dump) whose output must not be
  *  decoded as UTF-8 before the caller decides. Both take an argv array; optional
- *  `spawnStream` opens a long-lived `adb logcat` child for `console_read`. */
+ *  `spawnStream` opens a long-lived `adb logcat` child for `console_read` and
+ *  `spawnVideo` opens a long-lived `adb shell screenrecord` child. */
 export interface AndroidDeviceIO {
   text(args: readonly string[], timeoutMs?: number): Promise<string>;
   binary(args: readonly string[], timeoutMs?: number): Promise<Buffer>;
   spawnStream?(args: readonly string[], scopeKey: string): NativeLogStream;
+  spawnVideo?(args: readonly string[]): NativeVideoProcess;
 }
 
 /** A named device failure. `code` is the greppable reason a handler renders; the
@@ -78,6 +85,8 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const DUMP_TIMEOUT_MS = 30_000;
 /** `adb install` pushes an APK and runs the package manager over it. */
 const INSTALL_TIMEOUT_MS = 180_000;
+/** `adb pull` transfers a recorded MP4 segment from the device to the workspace. */
+const PULL_VIDEO_TIMEOUT_MS = 60_000;
 /** `input motionevent` — the raw touch pipeline — arrived in API 30. */
 const MIN_SDK_FOR_MOTION_EVENT = 30;
 
@@ -122,6 +131,7 @@ export function defaultDeviceIO(adbPath = "adb"): AndroidDeviceIO {
     binary: async (args, timeoutMs = DEFAULT_TIMEOUT_MS) =>
       Buffer.from((await run(args, timeoutMs, "buffer")) as Buffer),
     spawnStream: (args, scopeKey) => spawnNativeLogProcess(adbPath, args, scopeKey),
+    spawnVideo: (args) => spawnNativeVideoProcess(adbPath, args),
   };
 }
 
@@ -339,5 +349,54 @@ export class AndroidDevice {
       ? this.io.spawnStream(args, scopeKey)
       : spawnNativeLogProcess("adb", args, scopeKey);
     return Promise.resolve(stream);
+  }
+
+  /** Start one `adb shell screenrecord` segment into a managed temp path. */
+  startScreenRecord(
+    remotePath: string,
+    opts?: { timeLimitSec?: number; size?: { width: number; height: number } },
+  ): Promise<NativeVideoProcess> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      return Promise.reject(
+        new NativeDeviceError(
+          "android-video-remote-path-invalid",
+          `refused screenrecord remote path "${remotePath}".`,
+        ),
+      );
+    }
+    const args = screenrecordArgs(remotePath, {
+      serial: this.serial,
+      ...(opts?.timeLimitSec !== undefined ? { timeLimitSec: opts.timeLimitSec } : {}),
+      ...(opts?.size ? { size: opts.size } : {}),
+    });
+    const proc = this.io.spawnVideo
+      ? this.io.spawnVideo(args)
+      : spawnNativeVideoProcess("adb", args);
+    return Promise.resolve(proc);
+  }
+
+  /** Pull a finished managed screenrecord segment into a workspace-rooted path. */
+  async pullVideoFile(remotePath: string, localPath: string): Promise<void> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      throw new NativeDeviceError(
+        "android-video-remote-path-invalid",
+        `refused video pull remote path "${remotePath}".`,
+      );
+    }
+    await this.io.text(
+      pullVideoFileArgs(remotePath, localPath, this.serial),
+      PULL_VIDEO_TIMEOUT_MS,
+    );
+  }
+
+  /** Remove a managed temporary screenrecord file from `/data/local/tmp/`. */
+  async removeRemoteVideoFile(remotePath: string): Promise<void> {
+    if (!isManagedRemoteVideoPath(remotePath)) {
+      throw new NativeDeviceError(
+        "android-video-remote-path-invalid",
+        `refused remote video cleanup path "${remotePath}".`,
+      );
+    }
+    await this.io.text(removeRemoteVideoFileArgs(remotePath, this.serial));
   }
 }

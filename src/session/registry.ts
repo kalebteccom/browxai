@@ -13,6 +13,7 @@
 
 import type { SessionEntry, OpenSpec } from "./session-entry-types.js";
 import { holdsAskHuman } from "../policy/ask-human-guard.js";
+import type { VideoRecorderState } from "../page/video-types.js";
 import type { PermissionPolicy } from "./permission-policy.js";
 import type { NotificationPolicy } from "./notification-policy.js";
 import type { FsPickerPolicy } from "./fs-picker-policy.js";
@@ -36,6 +37,9 @@ export type {
 } from "./session-entry-types.js";
 
 export const DEFAULT_SESSION_ID = "default";
+
+/** Maximum closed-session finalized video records retained for post-close `get_video`. */
+const MAX_CLOSED_VIDEO_RECORDS = 64;
 
 /** The `ask-human` policies a session name held when it last closed. Only the
  *  policies that held something for a human are present. */
@@ -75,6 +79,9 @@ export class SessionRegistry {
    *  policy the caller leaves out, and `open_session` refuses to replace them
    *  without `human-gate-override`. Lives for the server process. */
   private held = new Map<string, HeldAskHuman>();
+  /** Bounded post-close video metadata cache so `get_video({session})` works
+   *  after `close_session` without lazily reopening a fresh session. */
+  private closedVideos = new Map<string, VideoRecorderState>();
 
   constructor(
     private factory: (id: string, spec?: OpenSpec) => Promise<SessionEntry>,
@@ -94,6 +101,7 @@ export class SessionRegistry {
     if (inflight) return inflight;
     const p = this.factory(id, this.inheritHeld(id, spec))
       .then((e) => {
+        this.closedVideos.delete(id);
         this.entries.set(id, e);
         this.creating.delete(id);
         return e;
@@ -152,6 +160,29 @@ export class SessionRegistry {
     return [...this.entries.values()];
   }
 
+  /** Finalized video metadata left by the last closed session with this id, if any. */
+  lastClosedVideo(id: string): VideoRecorderState | undefined {
+    return this.closedVideos.get(id);
+  }
+
+  /** Record (or clear) post-close finalized video metadata for `get_video`. */
+  private rememberClosedVideo(e: SessionEntry): void {
+    if (!e.video.active || !e.video.targetPath) {
+      this.closedVideos.delete(e.id);
+      return;
+    }
+    const snapshot: VideoRecorderState = {
+      ...e.video,
+      ...(e.video.segments ? { segments: e.video.segments.map((s) => ({ ...s })) } : {}),
+    };
+    this.closedVideos.delete(e.id);
+    this.closedVideos.set(e.id, snapshot);
+    if (this.closedVideos.size > MAX_CLOSED_VIDEO_RECORDS) {
+      const oldest = this.closedVideos.keys().next().value;
+      if (oldest !== undefined) this.closedVideos.delete(oldest);
+    }
+  }
+
   /** Tear down + remove one session. Returns false if it wasn't open. */
   async close(id: string): Promise<boolean> {
     const e = this.entries.get(id);
@@ -159,6 +190,7 @@ export class SessionRegistry {
     this.remember(e);
     this.entries.delete(id);
     await this.teardown(e);
+    this.rememberClosedVideo(e);
     return true;
   }
 
@@ -183,6 +215,7 @@ export class SessionRegistry {
       this.remember(e);
       this.entries.delete(e.id);
       await this.teardown(e).catch(() => undefined);
+      this.rememberClosedVideo(e);
       closed.push(e.id);
     }
     return closed;

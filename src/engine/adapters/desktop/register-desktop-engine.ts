@@ -20,6 +20,11 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
     // allowlist, the OS or a helper without it. `native-device` is not reused:
     // an operator who allows a simulator has not allowed their desktop.
     requiresCapability: "native-desktop",
+    videoUnsupported: {
+      code: "desktop-video-unsupported",
+      error: `desktop-video-unsupported: video recording is not supported on the "${kind}" engine yet.`,
+      hint: "Use `screenshot` or `screenshot_region` for desktop visual evidence, or use a browser or mobile engine for video capture.",
+    },
     makeAdapter: async (opts) =>
       buildDesktopSession(await launchDesktopSession(kind, opts, { connect: connectorFor(kind) })),
     makeSubstrates: (deps) => desktopSubstrateBundle(kind, deps),

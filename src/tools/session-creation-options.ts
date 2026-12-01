@@ -54,6 +54,7 @@ export function resolveCreationOptions(
   id: string,
   workspaceRoot: string,
   spec: OpenSpec | undefined,
+  playwrightVideo = true,
 ): ResolvedCreationOptions {
   // Resolve creation-time storageState (inline blob, workspace path, OR
   // named slot). Mutually exclusive. `attached`/BYOB sessions ignore it
@@ -104,7 +105,7 @@ export function resolveCreationOptions(
   let creationRecordVideoResolved:
     | { targetPath: string; stagingDir: string; size?: { width: number; height: number } }
     | undefined;
-  if (spec?.recordVideo) {
+  if (spec?.recordVideo && playwrightVideo) {
     const built = buildRecordVideoOption(workspaceRoot, id, spec.recordVideo);
     creationRecordVideo = built.recordVideo;
     creationRecordVideoResolved = {

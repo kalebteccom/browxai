@@ -594,6 +594,32 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
       ].join("\n") + "\n",
     );
 
+    const fixtureMp4 = join(fakeBinDir, "fixture.mp4");
+    writeFileSync(
+      fixtureMp4,
+      Buffer.from("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=", "base64"),
+    );
+    const recordHelper = join(fakeBinDir, "record-video.mjs");
+    writeFileSync(
+      recordHelper,
+      [
+        'import { copyFileSync } from "node:fs";',
+        `const src = ${JSON.stringify(fixtureMp4)};`,
+        "const dst = process.argv[2];",
+        "let done = false;",
+        "const finish = () => {",
+        "  if (done) return;",
+        "  done = true;",
+        "  if (dst) copyFileSync(src, dst);",
+        "  process.exit(0);",
+        "};",
+        'process.on("SIGINT", finish);',
+        'process.on("SIGTERM", finish);',
+        "setTimeout(finish, 15_000);",
+        "",
+      ].join("\n"),
+    );
+
     const fakeXcrun = join(fakeBinDir, "xcrun");
     writeFileSync(
       fakeXcrun,
@@ -614,6 +640,10 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
         "    ;;",
         "  io)",
         "    for last; do :; done",
+        '    if [ "$4" = "recordVideo" ]; then',
+        `      printf '%s\\n' "$*" >> '${spawnLogPath}'`,
+        `      exec '${process.execPath}' '${recordHelper}' "$last"`,
+        "    fi",
         `    cp '${fixturePng}' "$last"`,
         "    exit 0",
         "    ;;",
@@ -634,7 +664,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
 
     posixWorkspace = mkdtempSync(join(tmpdir(), "browx-ios-posix-ws-"));
     process.env.BROWX_WORKSPACE = posixWorkspace;
-    process.env.BROWX_CAPABILITIES = "read,navigation,action,human,native-device,secrets";
+    process.env.BROWX_CAPABILITIES = "read,navigation,action,human,native-device,secrets,file-io";
     posixWda = await startFakeWda();
     process.env.BROWX_IOS_DEVICE = "SIM-FAKE-1";
     process.env.BROWX_IOS_APP_ID = SYSTEM_APP;
@@ -793,5 +823,49 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     expect(spawnLog).toContain(
       'simctl spawn SIM-FAKE-1 log stream --style ndjson --predicate process == "Preferences"',
     );
+  });
+
+  it("records iOS Simulator H.264 video via simctl io recordVideo and finalizes on SIGINT", async () => {
+    const vidSession = "ios-posix-video";
+    const opened = await callPosixJson<{
+      ok: boolean;
+      video?: { relativePath?: string; codec?: string; native?: boolean; finalizesOn?: string };
+    }>("open_session", {
+      session: vidSession,
+      profile: vidSession,
+      recordVideo: { path: "videos/ios-sim.mp4" },
+    });
+    expect(opened.ok, JSON.stringify(opened)).toBe(true);
+    expect(opened.video?.native, JSON.stringify(opened)).toBe(true);
+    expect(opened.video?.codec, JSON.stringify(opened)).toBe("mp4/h264");
+    expect(opened.video?.relativePath, JSON.stringify(opened)).toBe("videos/ios-sim.mp4");
+    expect(opened.video?.finalizesOn, JSON.stringify(opened)).toBe("stop_video");
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    const stopped = await callPosixJson<{
+      ok: boolean;
+      finalized?: boolean;
+      segmentCount?: number;
+      segments?: Array<{ relativePath: string; bytes: number; codec: string }>;
+    }>("stop_video", { session: vidSession });
+    expect(stopped.ok, JSON.stringify(stopped)).toBe(true);
+    expect(stopped.finalized, JSON.stringify(stopped)).toBe(true);
+    expect(stopped.segmentCount, JSON.stringify(stopped)).toBe(1);
+    expect(stopped.segments?.[0]?.relativePath, JSON.stringify(stopped)).toBe("videos/ios-sim.mp4");
+    expect(stopped.segments?.[0]?.bytes, JSON.stringify(stopped)).toBeGreaterThan(0);
+
+    const got = await callPosixJson<{ ok: boolean; videoBase64?: string; bytes?: number }>(
+      "get_video",
+      { session: vidSession, format: "bytes" },
+    );
+    expect(got.ok, JSON.stringify(got)).toBe(true);
+    expect(got.videoBase64, JSON.stringify(got)).toBeTruthy();
+    expect(Buffer.from(got.videoBase64!, "base64").includes(Buffer.from("ftyp"))).toBe(true);
+
+    const spawnLog = readFileSync(spawnLogPath, "utf8");
+    expect(spawnLog).toContain("simctl io SIM-FAKE-1 recordVideo --codec=h264 --force");
+
+    await callPosixJson("close_session", { session: vidSession });
   });
 });

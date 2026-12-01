@@ -12,12 +12,22 @@
 // What it supplies instead is `native()`, carrying the device lease, the shared
 // view-hierarchy source and the app under test.
 
-import { parseLogcatLine } from "../engine/adapters/android-app/adb-commands.js";
+import {
+  ANDROID_SCREENRECORD_MAX_SEC,
+  parseLogcatLine,
+} from "../engine/adapters/android-app/adb-commands.js";
 import { NativeDeviceError, type AndroidDevice } from "../engine/adapters/android-app/device.js";
 import type { AndroidNativeHandle } from "../engine/adapters/android-app/handle.js";
 import { AndroidLifecycle } from "../engine/adapters/android-app/lifecycle.js";
-import type { NativeAppGuard, NativeAppTarget, NativeLogSource } from "../engine/native-types.js";
+import type { AndroidPhoneDevice } from "../engine/adapters/android-app/phone-device.js";
+import type {
+  NativeAppGuard,
+  NativeAppTarget,
+  NativeLogSource,
+  NativeVideoSource,
+} from "../engine/native-types.js";
 import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
+import { stopNativeVideo } from "../page/native-video.js";
 import { NativeScreen } from "../page/native-screen.js";
 import type { BrowserSession } from "./types.js";
 
@@ -75,6 +85,38 @@ function androidLogSource(
   };
 }
 
+function androidVideoSource(
+  handle: Pick<AndroidNativeHandle, "device" | "appGuard">,
+): NativeVideoSource {
+  const device = handle.device;
+  const phoneDevice =
+    handle.appGuard &&
+    typeof (device as Partial<AndroidPhoneDevice>).checkForegroundAllowed === "function"
+      ? (device as AndroidPhoneDevice)
+      : undefined;
+  return {
+    kind: "segmented-pull",
+    codec: "mp4/h264",
+    segmentTimeLimitSec: ANDROID_SCREENRECORD_MAX_SEC,
+    ...(phoneDevice ? { checkForeground: () => phoneDevice.checkForegroundAllowed() } : {}),
+    startSegment: ({ remotePath, timeLimitSec, size }) => {
+      if (!remotePath) {
+        return Promise.reject(
+          new Error(
+            "android-video-remote-path-missing: segmented Android capture requires a remote path.",
+          ),
+        );
+      }
+      return device.startScreenRecord(remotePath, {
+        ...(timeLimitSec !== undefined ? { timeLimitSec } : {}),
+        ...(size ? { size } : {}),
+      });
+    },
+    pullSegment: (remotePath, localPath) => device.pullVideoFile(remotePath, localPath),
+    removeRemoteSegment: (remotePath) => device.removeRemoteVideoFile(remotePath),
+  };
+}
+
 /** Build the native session handle for one device lease. */
 export function buildNativeHandle(
   device: AndroidDevice,
@@ -97,12 +139,15 @@ export function buildNativeHandle(
     app,
     ...(appGuard ? { appGuard } : {}),
     deviceLogs: undefined,
+    videoRecorder: undefined,
     close: async () => {
       stopNativeDeviceLogs(handle);
+      await stopNativeVideo(handle).catch(() => undefined);
       await release();
     },
   };
   (handle as { deviceLogs?: NativeLogSource }).deviceLogs = androidLogSource(handle);
+  (handle as { videoRecorder?: NativeVideoSource }).videoRecorder = androidVideoSource(handle);
   return handle;
 }
 
@@ -122,6 +167,7 @@ export function buildNativeSession(handle: AndroidNativeHandle): BrowserSession 
     native: () => handle,
     close: async () => {
       stopNativeDeviceLogs(handle);
+      await stopNativeVideo(handle).catch(() => undefined);
       await handle.close();
     },
   };

@@ -48,6 +48,7 @@ import {
 import { NativeCaptureSubstrate } from "./capture-substrate-android-app.js";
 import { NativeElementSubstrate } from "./element-substrate-android-app.js";
 import { ACTION_MAX_AGE_MS } from "./native-screen.js";
+import { stopNativeVideo } from "./native-video.js";
 import { NativeSnapshotSubstrate } from "./snapshot-substrate-android-app.js";
 import { NativeTargetSubstrate } from "./target-substrate-android-app.js";
 import { NativeNoNetworkSubstrate } from "./network-substrate-android-app.js";
@@ -117,6 +118,9 @@ export function androidAppSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
         elementsOf(e),
         { save: deps.save },
         ANDROID_APP_ENGINE,
+        async (state) => {
+          await stopNativeVideo(handleOf(e), state);
+        },
       ),
     snapshot: (e: SessionEntry): SnapshotSubstrate =>
       new NativeSnapshotSubstrate(handleOf(e).screen, ANDROID_APP_ENGINE),
