@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   gotoWithCommitResend,
   gotoWithinDeadline,
@@ -108,9 +108,19 @@ const DEADLINE = 500;
 const TIMING = { stallMs: 20, leadMs: 75, checkMs: 50 };
 
 describe("gotoWithCommitResend", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("navigates once when the frame commits", async () => {
     const page = new FakePage([healthy]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).resolves.toEqual({
+    const pending = gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({
       resent: false,
     });
     expect(page.calls).toHaveLength(1);
@@ -120,7 +130,9 @@ describe("gotoWithCommitResend", () => {
 
   it("sends the navigation again when the response arrived and the frame never committed", async () => {
     const page = new FakePage([stalls(200), healthy]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).resolves.toEqual({
+    const pending = gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({
       resent: true,
     });
     expect(page.calls.map((c) => c.url)).toEqual(["http://x/", "http://x/"]);
@@ -131,9 +143,11 @@ describe("gotoWithCommitResend", () => {
 
   it("sends it again only once", async () => {
     const page = new FakePage([stalls(200), stalls(30)]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).rejects.toThrow(
-      /Timeout exceeded/,
-    );
+    const assertion = expect(
+      gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20),
+    ).rejects.toThrow(/Timeout exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(2);
   });
 
@@ -144,9 +158,11 @@ describe("gotoWithCommitResend", () => {
         throw new Error("page.goto: Timeout exceeded");
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).rejects.toThrow(
-      /Timeout exceeded/,
-    );
+    const assertion = expect(
+      gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20),
+    ).rejects.toThrow(/Timeout exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(1);
   });
 
@@ -163,9 +179,11 @@ describe("gotoWithCommitResend", () => {
         throw new Error("page.goto: Timeout exceeded");
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).rejects.toThrow(
-      /Timeout exceeded/,
-    );
+    const assertion = expect(
+      gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20),
+    ).rejects.toThrow(/Timeout exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(1);
   });
 
@@ -176,9 +194,11 @@ describe("gotoWithCommitResend", () => {
         throw new Error("page.goto: net::ERR_CONNECTION_REFUSED");
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20)).rejects.toThrow(
-      /ERR_CONNECTION_REFUSED/,
-    );
+    const assertion = expect(
+      gotoWithCommitResend(page.asPage(), "http://x/", 5000, 20),
+    ).rejects.toThrow(/ERR_CONNECTION_REFUSED/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(1);
   });
 
@@ -207,7 +227,9 @@ describe("gotoWithCommitResend", () => {
         );
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), url, 5000, 20)).resolves.toEqual({
+    const pending = gotoWithCommitResend(page.asPage(), url, 5000, 20);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({
       resent: true,
     });
     expect(page.calls).toHaveLength(2);
@@ -232,10 +254,16 @@ describe("gotoWithCommitResend", () => {
       },
     ]);
     const started = Date.now();
-    await expect(gotoWithCommitResend(page.asPage(), url, 5000, 20)).resolves.toEqual({
+    let settledAt: number | undefined;
+    const pending = gotoWithCommitResend(page.asPage(), url, 5000, 20).then((res) => {
+      settledAt = Date.now();
+      return res;
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(pending).resolves.toEqual({
       resent: true,
     });
-    expect(Date.now() - started).toBeLessThan(250);
+    expect(settledAt! - started).toBeLessThan(250);
   });
 
   it("recovers from mutual same-URL interruption when the page commits and loads the URL", async () => {
@@ -257,7 +285,9 @@ describe("gotoWithCommitResend", () => {
         throw new Error(err);
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), url, 500, 20)).resolves.toEqual({
+    const pending = gotoWithCommitResend(page.asPage(), url, 500, 20);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({
       resent: true,
     });
     expect(page.calls).toHaveLength(2);
@@ -276,9 +306,11 @@ describe("gotoWithCommitResend", () => {
         );
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), url, 500, 20)).rejects.toThrow(
+    const assertion = expect(gotoWithCommitResend(page.asPage(), url, 500, 20)).rejects.toThrow(
       /interrupted by another navigation to "http:\/\/127\.0\.0\.1:35617\/login"/,
     );
+    await vi.runAllTimersAsync();
+    await assertion;
   });
 
   it("propagates mutual same-URL interruption when the page stays on about:blank", async () => {
@@ -296,9 +328,11 @@ describe("gotoWithCommitResend", () => {
         throw new Error(err);
       },
     ]);
-    await expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
+    const assertion = expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
       /interrupted by another navigation/,
     );
+    await vi.runAllTimersAsync();
+    await assertion;
   });
 
   it("does not mistake an uncommitted reload for a recovered same-URL interruption", async () => {
@@ -317,9 +351,11 @@ describe("gotoWithCommitResend", () => {
       },
     ]);
     page.currentUrl = url;
-    await expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
+    const assertion = expect(gotoWithCommitResend(page.asPage(), url, 150, 20)).rejects.toThrow(
       /interrupted by another navigation/,
     );
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.readyStateReads).toBe(0);
   });
 });
@@ -353,11 +389,19 @@ describe("isSameUrlInterruption", () => {
 });
 
 describe("gotoWithinDeadline", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("returns as soon as goto resolves and never reads the page", async () => {
     const page = new FakePage([healthy]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).resolves.toEqual(
-      { resent: false, loadedBeforeGoto: false },
-    );
+    const pending = gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({ resent: false, loadedBeforeGoto: false });
     expect(page.readyStateReads).toBe(0);
     // goto keeps the whole deadline.
     expect(page.calls[0]!.timeout).toBe(DEADLINE);
@@ -369,18 +413,26 @@ describe("gotoWithinDeadline", () => {
       const page = new FakePage([commitsThenHangs("http://x/page")]);
       page.readyState = async () => state;
       const started = Date.now();
-      await expect(
-        gotoWithinDeadline(page.asPage(), "http://x/page", DEADLINE, TIMING),
-      ).resolves.toEqual({ resent: false, loadedBeforeGoto: true });
+      let settledAt: number | undefined;
+      const pending = gotoWithinDeadline(page.asPage(), "http://x/page", DEADLINE, TIMING).then(
+        (res) => {
+          settledAt = Date.now();
+          return res;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+      await expect(pending).resolves.toEqual({ resent: false, loadedBeforeGoto: true });
       // Answered before the deadline, so the caller's own race does not fire.
-      expect(Date.now() - started).toBeLessThan(DEADLINE);
+      expect(settledAt! - started).toBeLessThan(DEADLINE);
       expect(page.readyStateReads).toBe(1);
     },
   );
 
   it("ignores the fragment and a trailing slash when matching the URL", async () => {
     const page = new FakePage([commitsThenHangs("http://x/#top")]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x", DEADLINE, TIMING)).resolves.toEqual({
+    const pending = gotoWithinDeadline(page.asPage(), "http://x", DEADLINE, TIMING);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({
       resent: false,
       loadedBeforeGoto: true,
     });
@@ -388,18 +440,20 @@ describe("gotoWithinDeadline", () => {
 
   it("reports the resend alongside the loaded check", async () => {
     const page = new FakePage([stalls(DEADLINE), commitsThenHangs("http://x/")]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).resolves.toEqual(
-      { resent: true, loadedBeforeGoto: true },
-    );
+    const pending = gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({ resent: true, loadedBeforeGoto: true });
     expect(page.calls).toHaveLength(2);
   });
 
   it("propagates the goto timeout when the document is still loading", async () => {
     const page = new FakePage([commitsThenHangs("http://x/")]);
     page.readyState = async () => "loading";
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      `page.goto: Timeout ${DEADLINE}ms exceeded.`,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(`page.goto: Timeout ${DEADLINE}ms exceeded.`);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.readyStateReads).toBe(1);
   });
 
@@ -410,9 +464,11 @@ describe("gotoWithinDeadline", () => {
     ["about:blank", "about:blank"],
   ])("propagates the goto timeout when the page is on %s", async (_label, landed) => {
     const page = new FakePage([commitsThenHangs(landed)]);
-    await expect(
+    const assertion = expect(
       gotoWithinDeadline(page.asPage(), "http://x/?a=1", DEADLINE, TIMING),
     ).rejects.toThrow(/Timeout \d+ms exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     // The URL decides first; the page is not asked for its readyState.
     expect(page.readyStateReads).toBe(0);
   });
@@ -422,32 +478,40 @@ describe("gotoWithinDeadline", () => {
     page.readyState = async () => {
       throw new Error("Execution context was destroyed");
     };
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      `page.goto: Timeout ${DEADLINE}ms exceeded.`,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(`page.goto: Timeout ${DEADLINE}ms exceeded.`);
+    await vi.runAllTimersAsync();
+    await assertion;
   });
 
   it("bounds a readyState read that never answers", async () => {
     const page = new FakePage([commitsThenHangs("http://x/")]);
     page.readyState = () => new Promise(() => undefined);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      `page.goto: Timeout ${DEADLINE}ms exceeded.`,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(`page.goto: Timeout ${DEADLINE}ms exceeded.`);
+    await vi.runAllTimersAsync();
+    await assertion;
   });
 
   it("leaves a redirect that lands elsewhere to the timeout", async () => {
     const page = new FakePage([noDocumentThenHangs(302, "http://x/login")]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      /Timeout \d+ms exceeded/,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(/Timeout \d+ms exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(1);
   });
 
   it("leaves a 204 that keeps the page on about:blank to the timeout", async () => {
     const page = new FakePage([noDocumentThenHangs(204)]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      /Timeout \d+ms exceeded/,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(/Timeout \d+ms exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.calls).toHaveLength(1);
     expect(page.readyStateReads).toBe(0);
   });
@@ -459,9 +523,11 @@ describe("gotoWithinDeadline", () => {
         throw new Error("page.goto: net::ERR_CONNECTION_REFUSED");
       },
     ]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      "page.goto: net::ERR_CONNECTION_REFUSED",
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow("page.goto: net::ERR_CONNECTION_REFUSED");
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.readyStateReads).toBe(0);
   });
 
@@ -475,29 +541,32 @@ describe("gotoWithinDeadline", () => {
       },
     ]);
     page.currentUrl = "http://x/";
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).rejects.toThrow(
-      `page.goto: Timeout ${DEADLINE}ms exceeded.`,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING),
+    ).rejects.toThrow(`page.goto: Timeout ${DEADLINE}ms exceeded.`);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.readyStateReads).toBe(0);
   });
 
   it("counts a reload of the current URL that committed", async () => {
     const page = new FakePage([commitsThenHangs("http://x/")]);
     page.currentUrl = "http://x/";
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING)).resolves.toEqual(
-      { resent: false, loadedBeforeGoto: true },
-    );
+    const pending = gotoWithinDeadline(page.asPage(), "http://x/", DEADLINE, TIMING);
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({ resent: false, loadedBeforeGoto: true });
     // Every listener is gone once the abandoned goto has timed out.
-    await tick(DEADLINE);
     expect(page.listenerCount("framenavigated")).toBe(0);
     expect(page.listenerCount("response")).toBe(0);
   });
 
   it("skips the check on a deadline too short to hold one", async () => {
     const page = new FakePage([commitsThenHangs("http://x/")]);
-    await expect(gotoWithinDeadline(page.asPage(), "http://x/", 5, TIMING)).rejects.toThrow(
-      /Timeout 5ms exceeded/,
-    );
+    const assertion = expect(
+      gotoWithinDeadline(page.asPage(), "http://x/", 5, TIMING),
+    ).rejects.toThrow(/Timeout 5ms exceeded/);
+    await vi.runAllTimersAsync();
+    await assertion;
     expect(page.readyStateReads).toBe(0);
   });
 });

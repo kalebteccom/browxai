@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   withDeadline,
   clampTimeout,
@@ -16,8 +16,17 @@ describe("withDeadline", () => {
   });
 
   it("rejects with DeadlineError when the op exceeds the deadline", async () => {
-    const slow = new Promise((r) => setTimeout(r, 50));
-    await expect(withDeadline(slow, 5, "click")).rejects.toBeInstanceOf(DeadlineError);
+    vi.useFakeTimers();
+    try {
+      const slow = new Promise((r) => setTimeout(r, 50));
+      const assertion = expect(withDeadline(slow, 5, "click")).rejects.toBeInstanceOf(
+        DeadlineError,
+      );
+      await vi.advanceTimersByTimeAsync(50);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("propagates the op's own rejection (not masked by the timer)", async () => {
