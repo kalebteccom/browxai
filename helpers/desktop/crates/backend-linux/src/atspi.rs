@@ -11,12 +11,12 @@ use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopApp, DesktopElementAction, DesktopElementPath, DesktopForeground, DesktopHit,
     DesktopMatch, DesktopNode, DesktopQuery, DesktopTree, DesktopTreeBudget, DesktopWindow,
-    NativePoint, NativeRect, TreeScope, DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND,
-    LINUX_APP_ACTION_UNSUPPORTED, LINUX_APP_NO_ACCESSIBILITY, LINUX_APP_NO_ATSPI_BUS,
-    LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+    NativePoint, NativeRect, TreeScope, DESKTOP_APP_HIGH_REACH, DESKTOP_SECURE_FIELD,
+    DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_ACTION_UNSUPPORTED, LINUX_APP_NO_ACCESSIBILITY,
+    LINUX_APP_NO_ATSPI_BUS, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
-use crate::proc::{identity_for_pid, is_protected_linux_system_surface};
+use crate::proc::{identity_for_pid, is_protected_linux_system_surface, is_protected_pid};
 
 /// Prefix used for AT-SPI2-backed window identifiers on Wayland sessions.
 pub const ATSPI_WINDOW_ID_PREFIX: &str = "atspi:";
@@ -41,7 +41,7 @@ const STATE_SENSITIVE: u32 = 25;
 const STATE_SHOWING: u32 = 26;
 const STATE_VISIBLE: u32 = 30;
 
-const MAX_SECURE_FOCUS_SCAN_NODES: usize = 512;
+const MAX_SECURE_FOCUS_SCAN_NODES: usize = 4096;
 
 type ObjRef = (String, OwnedObjectPath);
 
@@ -195,8 +195,12 @@ impl AtSpiClient {
     }
 
     /// Hit-test a screen point on Wayland using AT-SPI2 `Component.GetAccessibleAtPoint`
-    /// on the currently active top-level window (RFC 0016 section 7.2). Fails
-    /// closed (`pid: 0`) when no accessible node answers at the point.
+    /// (coord_type = 0, screen coordinates) on the currently active top-level window
+    /// (RFC 0016 section 7.2). Note: `NotifyPointerMotionAbsolute` dispatches in
+    /// ScreenCast stream-local coordinates, which align with screen coordinates for a
+    /// full-monitor stream (coordinate alignment across multi-monitor/window streams is
+    /// still unverified on a live Wayland compositor). Fails closed (`pid: 0`) when no
+    /// accessible node answers at the point.
     pub fn hit_test(&self, point: NativePoint) -> HelperResult<DesktopHit> {
         let fg = self.frontmost()?;
         let Some(focused_id) = fg.focused_window_id.as_deref() else {
@@ -243,42 +247,44 @@ impl AtSpiClient {
     }
 
     /// Check whether any currently focused node in `(pid, window_id)` has a
-    /// secure password role (RFC 0016 G10). Bounded scan.
+    /// secure password role (RFC 0016 G10). Fails closed when AT-SPI2 cannot
+    /// be queried, when a focused node's role cannot be read, or when the scan
+    /// reaches `MAX_SECURE_FOCUS_SCAN_NODES` before finishing the tree.
     pub fn focused_node_is_secure(
         &self,
         pid: u32,
         window_id: &str,
         x11_windows: &[DesktopWindow],
-    ) -> bool {
-        let Ok((app_bus, app_path)) = self.find_app_root(pid) else {
-            return false;
-        };
-        let Ok(win_ref) =
-            self.find_window_root(&app_bus, app_path.as_str(), window_id, x11_windows)
-        else {
-            return false;
-        };
+    ) -> HelperResult<bool> {
+        let (app_bus, app_path) = self.find_app_root(pid)?;
+        let win_ref = self.find_window_root(&app_bus, app_path.as_str(), window_id, x11_windows)?;
         let mut stack = vec![win_ref];
         let mut visited = 0usize;
         while let Some((bus, path)) = stack.pop() {
             if visited >= MAX_SECURE_FOCUS_SCAN_NODES {
-                break;
+                return Err(HelperError::refused(
+                    DESKTOP_SECURE_FIELD,
+                    "AT-SPI2 tree exceeded secure-field scan limit; cannot verify focus is non-secure (G10).",
+                ));
             }
             visited += 1;
-            let states = self.get_states(&bus, path.as_str());
+            let states = self.try_get_states(&bus, path.as_str())?;
             if has_state(&states, STATE_FOCUSED) {
-                let role = self.get_role_name(&bus, path.as_str()).unwrap_or_default();
+                let Some(role) = self.get_role_name(&bus, path.as_str()) else {
+                    return Err(HelperError::refused(
+                        DESKTOP_SECURE_FIELD,
+                        "cannot read role of focused AT-SPI2 node; refusing keyboard input (G10).",
+                    ));
+                };
                 if is_secure_role(&role) {
-                    return true;
+                    return Ok(true);
                 }
             }
-            if let Ok(children) = self.get_children(&bus, path.as_str()) {
-                for child in children {
-                    stack.push(child);
-                }
+            for child in self.get_children(&bus, path.as_str())? {
+                stack.push(child);
             }
         }
-        false
+        Ok(false)
     }
 
     /// Verify a Wayland `atspi:<path>` window exists and does not belong to a
@@ -301,13 +307,15 @@ impl AtSpiClient {
                 continue;
             };
             if windows.iter().any(|(_, p)| p.as_str() == target_path) {
-                if let Some(id) = identity_for_pid(pid) {
-                    if is_protected_linux_system_surface(&id) {
-                        return Err(HelperError::refused(
-                            DESKTOP_APP_HIGH_REACH,
-                            "refusing to capture a protected Linux system or portal surface (G9).",
-                        ));
-                    }
+                if is_protected_pid(pid)
+                    || identity_for_pid(pid)
+                        .as_deref()
+                        .is_some_and(is_protected_linux_system_surface)
+                {
+                    return Err(HelperError::refused(
+                        DESKTOP_APP_HIGH_REACH,
+                        "refusing to capture a protected Linux system or portal surface (G9).",
+                    ));
                 }
                 return Ok(pid);
             }
@@ -807,11 +815,25 @@ impl AtSpiClient {
     }
 
     fn get_states(&self, bus: &str, path: &str) -> Vec<u32> {
-        self.conn
+        self.try_get_states(bus, path).unwrap_or_default()
+    }
+
+    fn try_get_states(&self, bus: &str, path: &str) -> HelperResult<Vec<u32>> {
+        let reply = self
+            .conn
             .call_method(Some(bus), path, Some(IFACE_ACCESSIBLE), "GetState", &())
-            .ok()
-            .and_then(|r| r.body().deserialize::<Vec<u32>>().ok())
-            .unwrap_or_default()
+            .map_err(|err| {
+                HelperError::refused(
+                    LINUX_APP_NO_ACCESSIBILITY,
+                    format!("Accessible.GetState failed on {bus}{path}: {err}"),
+                )
+            })?;
+        reply.body().deserialize::<Vec<u32>>().map_err(|err| {
+            HelperError::refused(
+                LINUX_APP_NO_ACCESSIBILITY,
+                format!("failed to decode GetState reply: {err}"),
+            )
+        })
     }
 
     fn get_extents(&self, bus: &str, path: &str) -> NativeRect {

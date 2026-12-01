@@ -10,8 +10,9 @@
 //!   compositor in CI).
 //!
 //! Every synthetic input call enforces the foreground fence (G5), hit test (G7),
-//! human-first pause (G8), secure-field check (G10), and operator Stop state (G13)
-//! inside the helper immediately before posting input.
+//! human-first pause (G8), protected-surface fence (G9), secure-field check
+//! (G10), and operator Stop state (G13) inside the helper immediately before
+//! posting input.
 
 pub mod atspi;
 pub mod capture;
@@ -32,12 +33,12 @@ use browxai_desktop_protocol::{
     DesktopApp, DesktopCaptureResult, DesktopElementAction, DesktopElementPath, DesktopForeground,
     DesktopHello, DesktopHit, DesktopInputTarget, DesktopKeyChord, DesktopMatch,
     DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery, DesktopTree,
-    DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_PROTOCOL_VERSION,
-    DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_UNSUPPORTED_METHOD,
+    DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_APP_HIGH_REACH,
+    DESKTOP_PROTOCOL_VERSION, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_UNSUPPORTED_METHOD,
 };
 
 use crate::atspi::AtSpiClient;
-use crate::proc::os_version;
+use crate::proc::{is_protected_linux_system_surface, is_protected_pid, os_version};
 use crate::wayland::{
     current_session_mode, LinuxSessionMode, WaylandPortalClient, ZbusPortalTransport,
 };
@@ -142,6 +143,10 @@ impl LinuxBackend {
         }
     }
 
+    fn ensure_wayland_session(&self) -> HelperResult<bool> {
+        self.with_wayland(|w| w.ensure_session())
+    }
+
     fn enforce_human_first(&self) -> HelperResult<()> {
         if self.human_idle_pause_ms == 0 {
             return Ok(());
@@ -150,19 +155,51 @@ impl LinuxBackend {
         check_human_first(idle, self.human_idle_pause_ms)
     }
 
+    fn enforce_not_protected_surface(
+        &self,
+        target_pid: u32,
+        fg: &DesktopForeground,
+    ) -> HelperResult<()> {
+        if fg
+            .identity
+            .as_deref()
+            .is_some_and(is_protected_linux_system_surface)
+            || is_protected_pid(fg.pid)
+            || is_protected_pid(target_pid)
+        {
+            return Err(HelperError::refused(
+                DESKTOP_APP_HIGH_REACH,
+                "refusing input on a protected Linux system or portal surface (G9).",
+            ));
+        }
+        Ok(())
+    }
+
     fn enforce_human_and_foreground(&self, target: &DesktopInputTarget) -> HelperResult<()> {
         self.ensure_not_stopped()?;
         self.enforce_human_first()?;
         let fg = self.frontmost()?;
+        self.enforce_not_protected_surface(target.pid, &fg)?;
+        check_foreground(target, &fg)?;
+        Ok(())
+    }
+
+    /// Re-verify non-idle fences immediately after a newly negotiated Wayland
+    /// portal session returns from its OS consent dialog (which can block up to
+    /// 60s and shift focus). G8 human-idle is checked prior to opening the
+    /// dialog so the operator's own Allow click does not trip an idle pause.
+    fn recheck_post_consent_foreground(&self, target: &DesktopInputTarget) -> HelperResult<()> {
+        self.ensure_not_stopped()?;
+        let fg = self.frontmost()?;
+        self.enforce_not_protected_surface(target.pid, &fg)?;
         check_foreground(target, &fg)?;
         Ok(())
     }
 
     fn enforce_not_secure_focus(&self, target: &DesktopInputTarget) -> HelperResult<()> {
         let wins = self.windows_for_tree(target.pid);
-        let is_secure = self
-            .with_atspi(|a| Ok(a.focused_node_is_secure(target.pid, &target.window_id, &wins)))
-            .unwrap_or(false);
+        let is_secure =
+            self.with_atspi(|a| a.focused_node_is_secure(target.pid, &target.window_id, &wins))?;
         if is_secure {
             return Err(HelperError::secure_field());
         }
@@ -272,6 +309,11 @@ impl DesktopBackend for LinuxBackend {
         let hit = self.hit_test(event.at)?;
         check_hit_test(target, &hit)?;
         if self.is_wayland() {
+            if self.ensure_wayland_session()? {
+                self.recheck_post_consent_foreground(target)?;
+                let hit = self.hit_test(event.at)?;
+                check_hit_test(target, &hit)?;
+            }
             self.with_wayland(|w| w.send_pointer(event))
         } else {
             self.with_x11(|x| x.send_pointer(event))
@@ -282,6 +324,10 @@ impl DesktopBackend for LinuxBackend {
         self.enforce_human_and_foreground(target)?;
         self.enforce_not_secure_focus(target)?;
         if self.is_wayland() {
+            if self.ensure_wayland_session()? {
+                self.recheck_post_consent_foreground(target)?;
+                self.enforce_not_secure_focus(target)?;
+            }
             self.with_wayland(|w| w.send_keys(chord))
         } else {
             self.with_x11(|x| x.send_keys(chord))
@@ -289,19 +335,23 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn text(&self, target: &DesktopInputTarget, text: &str) -> HelperResult<TextResult> {
-        self.ensure_not_stopped()?;
-        self.enforce_human_first()?;
+        self.enforce_human_and_foreground(target)?;
         self.enforce_not_secure_focus(target)?;
+        if self.is_wayland() && !text.is_empty() {
+            let _ = self.ensure_wayland_session()?;
+        }
         let mut sent = 0usize;
         for chunk in split_text_chunks(text, TEXT_CHUNK_SIZE) {
             self.ensure_not_stopped()?;
             let fg = self.frontmost()?;
+            self.enforce_not_protected_surface(target.pid, &fg)?;
             if check_foreground(target, &fg).is_err() {
                 if sent == 0 {
                     check_foreground(target, &fg)?;
                 }
                 return Err(HelperError::focus_moved(sent));
             }
+            self.enforce_not_secure_focus(target)?;
             sent += if self.is_wayland() {
                 self.with_wayland(|w| w.send_text_chunk(chunk))?
             } else {
@@ -322,6 +372,11 @@ impl DesktopBackend for LinuxBackend {
         let hit = self.hit_test(at)?;
         check_hit_test(target, &hit)?;
         if self.is_wayland() {
+            if self.ensure_wayland_session()? {
+                self.recheck_post_consent_foreground(target)?;
+                let hit = self.hit_test(at)?;
+                check_hit_test(target, &hit)?;
+            }
             self.with_wayland(|w| w.send_scroll(at, dx, dy))
         } else {
             self.with_x11(|x| x.send_scroll(at, dx, dy))
@@ -345,6 +400,7 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult> {
+        self.ensure_not_stopped()?;
         if self.is_wayland() {
             self.with_atspi(|a| a.verify_wayland_window_for_capture(window_id))?;
             self.with_wayland(|w| w.capture_window_png())
@@ -392,5 +448,35 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, DESKTOP_STOPPED_BY_OPERATOR);
+        let cap_err = backend.capture_window("atspi:/win").unwrap_err();
+        assert_eq!(cap_err.code, DESKTOP_STOPPED_BY_OPERATOR);
+    }
+
+    #[test]
+    fn protected_surface_fence_refuses_high_reach_identities() {
+        let backend = LinuxBackend::with_mode(
+            LinuxSessionMode::Wayland {
+                has_xwayland: false,
+            },
+            1500,
+        );
+        let fg = DesktopForeground {
+            pid: 999_999,
+            identity: Some("exe:/usr/bin/swaylock".into()),
+            focused_window_id: Some("atspi:/lock".into()),
+        };
+        let err = backend
+            .enforce_not_protected_surface(999_999, &fg)
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
+
+        let safe_fg = DesktopForeground {
+            pid: 999_999,
+            identity: Some("exe:/usr/bin/gedit".into()),
+            focused_window_id: Some("atspi:/doc".into()),
+        };
+        backend
+            .enforce_not_protected_surface(999_999, &safe_fg)
+            .unwrap();
     }
 }

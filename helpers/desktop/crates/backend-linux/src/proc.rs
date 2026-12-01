@@ -45,7 +45,10 @@ pub fn parse_pretty_name(content: &str) -> Option<String> {
 pub fn is_protected_linux_system_surface(identity_or_path: &str) -> bool {
     let raw = identity_or_path
         .strip_prefix("exe:")
-        .unwrap_or(identity_or_path);
+        .unwrap_or(identity_or_path)
+        .trim();
+    // Linux appends " (deleted)" to /proc/<pid>/exe when a binary is upgraded in place.
+    let raw = raw.strip_suffix(" (deleted)").unwrap_or(raw);
     let base = Path::new(raw)
         .file_name()
         .and_then(|s| s.to_str())
@@ -68,6 +71,19 @@ pub fn is_protected_linux_system_surface(identity_or_path: &str) -> bool {
                 | "mate-screensaver"
                 | "lxqt-policykit-agent"
         )
+}
+
+/// Check `/proc/<pid>/exe` directly (including upgraded-in-place `" (deleted)"`
+/// targets) to determine whether `pid` is a G9 protected Linux system surface.
+pub fn is_protected_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let link = format!("/proc/{pid}/exe");
+    let Ok(target) = fs::read_link(Path::new(&link)) else {
+        return false;
+    };
+    is_protected_linux_system_surface(&target.to_string_lossy())
 }
 
 #[cfg(test)]
@@ -93,6 +109,12 @@ mod tests {
         ));
         assert!(is_protected_linux_system_surface("/usr/bin/pinentry-gtk-2"));
         assert!(is_protected_linux_system_surface("exe:/usr/bin/swaylock"));
+        assert!(is_protected_linux_system_surface(
+            "/usr/bin/swaylock (deleted)"
+        ));
+        assert!(is_protected_linux_system_surface(
+            "exe:/usr/bin/gcr-prompter (deleted)"
+        ));
         assert!(!is_protected_linux_system_surface("exe:/usr/bin/gedit"));
         assert!(!is_protected_linux_system_surface(""));
     }

@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -189,29 +190,51 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
         }
     }
 
-    fn ensure_session(&mut self) -> HelperResult<&PortalSession> {
-        if self.session.is_none() {
-            let created = self
-                .transport
-                .create_remote_desktop_session(PORTAL_PERSIST_MODE_NONE)?;
-            if created.persist_mode != PORTAL_PERSIST_MODE_NONE {
-                self.transport.close_session(&created.session_handle);
-                return Err(HelperError::refused(
-                    LINUX_APP_PORTAL_ERROR,
-                    "portal session returned unexpected non-zero persist_mode; refusing.",
-                ));
-            }
-            self.session = Some(created);
+    /// Lazily negotiate one non-persistent RemoteDesktop session for this helper
+    /// connection. Returns `Ok(true)` when a new session was just negotiated
+    /// (meaning the OS consent dialog may have blocked and shifted focus), or
+    /// `Ok(false)` when reusing the already-open session.
+    pub fn ensure_session(&mut self) -> HelperResult<bool> {
+        if self.session.is_some() {
+            return Ok(false);
         }
-        Ok(self.session.as_ref().unwrap())
+        let created = self
+            .transport
+            .create_remote_desktop_session(PORTAL_PERSIST_MODE_NONE)?;
+        if created.persist_mode != PORTAL_PERSIST_MODE_NONE {
+            self.transport.close_session(&created.session_handle);
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                "portal session returned unexpected non-zero persist_mode; refusing.",
+            ));
+        }
+        if created.devices == 0 {
+            self.transport.close_session(&created.session_handle);
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_DENIED,
+                "RemoteDesktop portal session granted no input devices; refusing.",
+            ));
+        }
+        self.session = Some(created);
+        Ok(true)
+    }
+
+    fn active_session(&mut self) -> HelperResult<PortalSession> {
+        let _ = self.ensure_session()?;
+        Ok(self.session.as_ref().unwrap().clone())
     }
 
     pub fn human_idle_ms(&self) -> HelperResult<u64> {
         self.transport.query_idle_ms()
     }
 
+    /// Dispatch a pointer event through the RemoteDesktop portal.
+    /// Note: `NotifyPointerMotionAbsolute` uses ScreenCast stream-local
+    /// coordinates, which align with AT-SPI2 screen coordinates for a
+    /// full-monitor stream (multi-monitor / single-window stream alignment is
+    /// still unverified on a live Wayland compositor).
     pub fn send_pointer(&mut self, event: &DesktopPointerEvent) -> HelperResult<()> {
-        let session = self.ensure_session()?.clone();
+        let session = self.active_session()?;
         if (session.devices & PORTAL_DEVICE_POINTER) == 0 {
             return Err(HelperError::refused(
                 LINUX_APP_PORTAL_DENIED,
@@ -281,7 +304,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             mod_syms.push(sym);
         }
 
-        let session = self.ensure_session()?.clone();
+        let session = self.active_session()?;
         if (session.devices & PORTAL_DEVICE_KEYBOARD) == 0 {
             return Err(HelperError::refused(
                 LINUX_APP_PORTAL_DENIED,
@@ -309,7 +332,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
     }
 
     pub fn send_text_chunk(&mut self, chunk: &str) -> HelperResult<usize> {
-        let session = self.ensure_session()?.clone();
+        let session = self.active_session()?;
         if (session.devices & PORTAL_DEVICE_KEYBOARD) == 0 {
             return Err(HelperError::refused(
                 LINUX_APP_PORTAL_DENIED,
@@ -340,7 +363,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
     }
 
     pub fn send_scroll(&mut self, at: NativePoint, dx: f64, dy: f64) -> HelperResult<()> {
-        let session = self.ensure_session()?.clone();
+        let session = self.active_session()?;
         if (session.devices & PORTAL_DEVICE_POINTER) == 0 {
             return Err(HelperError::refused(
                 LINUX_APP_PORTAL_DENIED,
@@ -534,7 +557,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn read_safe_portal_file(path: &Path) -> HelperResult<Vec<u8>> {
-    let meta = fs::symlink_metadata(path).map_err(|e| {
+    read_safe_portal_file_with_limit(path, MAX_CAPTURE_BYTES)
+}
+
+fn read_safe_portal_file_with_limit(path: &Path, max_bytes: usize) -> HelperResult<Vec<u8>> {
+    let lmeta = fs::symlink_metadata(path).map_err(|e| {
         HelperError::refused(
             LINUX_APP_CAPTURE_FAILED,
             format!(
@@ -543,7 +570,7 @@ fn read_safe_portal_file(path: &Path) -> HelperResult<Vec<u8>> {
             ),
         )
     })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
         return Err(HelperError::refused(
             LINUX_APP_CAPTURE_FAILED,
             format!(
@@ -552,34 +579,85 @@ fn read_safe_portal_file(path: &Path) -> HelperResult<Vec<u8>> {
             ),
         ));
     }
+    let file = fs::OpenOptions::new().read(true).open(path).map_err(|e| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "cannot open Screenshot portal output {}: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    let fmeta = file.metadata().map_err(|e| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "cannot fstat Screenshot portal output {}: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if !fmeta.is_file() {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "Screenshot portal output {} is not a regular file after open.",
+                path.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (lmeta.dev(), lmeta.ino()) != (fmeta.dev(), fmeta.ino()) {
+            return Err(HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                "Screenshot portal output changed identity between stat and open; refusing.",
+            ));
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
-        if let Ok(self_meta) = fs::metadata("/proc/self") {
-            if meta.uid() != self_meta.uid() {
-                return Err(HelperError::refused(
-                    LINUX_APP_CAPTURE_FAILED,
-                    "Screenshot portal output is owned by another user.",
-                ));
-            }
+        let self_meta = fs::metadata("/proc/self").map_err(|e| {
+            HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                format!("cannot verify process UID against /proc/self: {e}"),
+            )
+        })?;
+        if fmeta.uid() != self_meta.uid() {
+            return Err(HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                "Screenshot portal output is owned by another user.",
+            ));
         }
     }
-    if meta.len() > MAX_CAPTURE_BYTES as u64 {
+    if fmeta.len() > max_bytes as u64 {
         return Err(HelperError::refused(
             LINUX_APP_CAPTURE_FAILED,
             format!(
                 "Screenshot portal output ({} bytes) exceeds {} byte ceiling.",
-                meta.len(),
-                MAX_CAPTURE_BYTES
+                fmeta.len(),
+                max_bytes
             ),
         ));
     }
-    fs::read(path).map_err(|e| {
-        HelperError::refused(
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| {
+            HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                format!("cannot read Screenshot portal output: {e}"),
+            )
+        })?;
+    if buf.len() > max_bytes {
+        return Err(HelperError::refused(
             LINUX_APP_CAPTURE_FAILED,
-            format!("cannot read Screenshot portal output: {e}"),
-        )
-    })
+            format!("Screenshot portal output exceeded {max_bytes} byte ceiling while reading."),
+        ));
+    }
+    Ok(buf)
 }
 
 /// Concrete D-Bus session-bus implementation of `PortalTransport` reusing the
@@ -625,7 +703,8 @@ impl ZbusPortalTransport {
         let req_path = portal_request_path(&unique, handle_token)?;
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
-            .interface(IFACE_REQUEST)
+            .sender(PORTAL_BUS)
+            .and_then(|b| b.interface(IFACE_REQUEST))
             .and_then(|b| b.member("Response"))
             .and_then(|b| b.path(req_path.as_str()))
             .map(|b| b.build())
@@ -656,6 +735,23 @@ impl ZbusPortalTransport {
                 format!("{interface}.{method} returned invalid Request path: {e}"),
             )
         })?;
+        if returned_path.as_str() != req_path {
+            let _ = self.conn.call_method(
+                Some(PORTAL_BUS),
+                returned_path.as_str(),
+                Some(IFACE_REQUEST),
+                "Close",
+                &(),
+            );
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                format!(
+                    "{interface}.{method} returned unexpected Request path {:?} (expected {:?}); refusing.",
+                    returned_path.as_str(),
+                    req_path
+                ),
+            ));
+        }
 
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
@@ -678,6 +774,10 @@ impl ZbusPortalTransport {
                 ));
             }
             Err(_) => {
+                // `Request.Close` cancels the portal dialog without emitting a
+                // `Response` signal, so the detached waiter thread stays parked
+                // on the match-rule iterator until the D-Bus connection drops or
+                // the helper process exits.
                 let _ = self.conn.call_method(
                     Some(PORTAL_BUS),
                     returned_path.as_str(),
@@ -1372,5 +1472,57 @@ mod tests {
             denied.capture_window_png().unwrap_err().code,
             LINUX_APP_PORTAL_DENIED
         );
+    }
+
+    #[test]
+    fn ensure_session_reports_new_vs_reused_and_rejects_zero_devices() {
+        let mut ok_client = WaylandPortalClient::new(MockPortal::default_ok());
+        assert!(ok_client.ensure_session().unwrap());
+        assert!(!ok_client.ensure_session().unwrap());
+
+        let zero_dev = MockPortal::with_session(Ok(PortalSession {
+            session_handle: "/s/zero".into(),
+            devices: 0,
+            persist_mode: PORTAL_PERSIST_MODE_NONE,
+            stream: None,
+        }));
+        let mut bad_client = WaylandPortalClient::new(zero_dev);
+        let err = bad_client.ensure_session().unwrap_err();
+        assert_eq!(err.code, LINUX_APP_PORTAL_DENIED);
+        assert!(bad_client.session.is_none());
+        let ops = bad_client.transport.ops.borrow();
+        assert!(ops.contains(&Op::CloseSession("/s/zero".into())));
+    }
+
+    #[test]
+    fn read_safe_portal_file_enforces_size_limit_and_rejects_symlinks() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let big = dir.join(format!("browxai-wayland-big-{pid}.bin"));
+        fs::write(&big, vec![0x42u8; 32]).unwrap();
+        assert_eq!(
+            read_safe_portal_file_with_limit(&big, 16).unwrap_err().code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+        assert_eq!(
+            read_safe_portal_file_with_limit(&big, 32).unwrap().len(),
+            32
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join(format!("browxai-wayland-link-{pid}.bin"));
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(&big, &link).unwrap();
+            assert_eq!(
+                read_safe_portal_file_with_limit(&link, 64)
+                    .unwrap_err()
+                    .code,
+                LINUX_APP_CAPTURE_FAILED
+            );
+            let _ = fs::remove_file(&link);
+        }
+
+        let _ = fs::remove_file(&big);
     }
 }
