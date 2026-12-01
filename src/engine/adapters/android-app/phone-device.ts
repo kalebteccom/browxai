@@ -6,7 +6,12 @@
 // `AndroidDevice.prototype` and fails CI if any non-metadata method is added to
 // `AndroidDevice` without an override here.
 
-import type { NativeAppDecision, NativeAppGuard, NativeAppVerb } from "../../native-types.js";
+import type {
+  NativeAppDecision,
+  NativeAppGuard,
+  NativeAppVerb,
+  NativeLogStream,
+} from "../../native-types.js";
 import { log } from "../../../util/logging.js";
 import {
   deepLinkArgs,
@@ -99,6 +104,23 @@ export function sanitizePhoneIO(inner: AndroidDeviceIO, serial: string): Android
   return {
     text: (args, timeoutMs) => wrap(() => inner.text(args, timeoutMs)),
     binary: (args, timeoutMs) => wrap(() => inner.binary(args, timeoutMs)),
+    ...(inner.spawnStream
+      ? {
+          spawnStream: (args: readonly string[], scopeKey: string): NativeLogStream => {
+            const raw = inner.spawnStream!(args, scopeKey);
+            return {
+              scopeKey: raw.scopeKey,
+              onLine: (l) => raw.onLine(l),
+              onClose: (l) => raw.onClose(l),
+              stop: () => raw.stop(),
+              onError: (l) =>
+                raw.onError((err) =>
+                  l(new NativeDeviceError("adb-failed", firstAdbErrorLine(err, serial))),
+                ),
+            };
+          },
+        }
+      : {}),
   };
 }
 
@@ -377,6 +399,35 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     if (verdict.kind === "refuse") throw verdict.error;
     if (this.approved.delete(approvalKey(verb, packageName))) return;
     throw unapprovedAndroidAppError(verb, packageName, verdict.why);
+  }
+
+  /** Resolve PID only for an allowlisted package, behind the G5 foreground fence. */
+  override async pidOf(packageName: string): Promise<number | null> {
+    if (!onAndroidAppList(this.deps.apps, packageName)) {
+      throw new NativeDeviceError(
+        "android-device-logcat-unscoped",
+        `refused to read logs for "${packageName}", which is not on ${ANDROID_DEVICE_APPS_ENV}. ` +
+          "Physical Android devices only stream logs scoped to an allowlisted app's PID.",
+      );
+    }
+    return this.readWithRetry(async () => {
+      await this.assertForeground();
+      return super.pidOf(packageName);
+    });
+  }
+
+  /** Physical Android devices NEVER stream unscoped logcat (other apps' private
+   *  data lives in the global ring). Requires a positive PID and G5 foreground fence. */
+  override async openLogcat(pid?: number): Promise<NativeLogStream> {
+    if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
+      throw new NativeDeviceError(
+        "android-device-logcat-unscoped",
+        "unscoped logcat is refused on a physical Android device because the global device log " +
+          "contains other apps' data. Launch an allowlisted app so its PID can be resolved.",
+      );
+    }
+    await this.assertForeground();
+    return super.openLogcat(pid);
   }
 
   private async readSystemPackages(): Promise<Set<string>> {

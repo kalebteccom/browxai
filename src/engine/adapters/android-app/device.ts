@@ -17,6 +17,8 @@
 // names the fix instead of surfacing adb's stderr.
 
 import { execFile } from "node:child_process";
+import type { NativeLogStream } from "../../native-types.js";
+import { spawnNativeLogProcess } from "../../native-log-process.js";
 import {
   clearAppArgs,
   deepLinkArgs,
@@ -29,11 +31,14 @@ import {
   installFailure,
   keyEventArgs,
   listPackagesArgs,
+  logcatArgs,
   motionEventArgs,
   parseForeground,
   parsePackages,
+  parsePidof,
   parseResolvedActivity,
   parseScreenSize,
+  pidOfArgs,
   resolveActivityArgs,
   screencapArgs,
   screenSizeArgs,
@@ -47,11 +52,12 @@ import {
 
 /** The injected IO seam. `text` is every command whose output is a string;
  *  `binary` is the two (`screencap`, the hierarchy dump) whose output must not be
- *  decoded as UTF-8 before the caller decides. Both take an argv array — there is
- *  no string-command entry point, by construction. */
+ *  decoded as UTF-8 before the caller decides. Both take an argv array; optional
+ *  `spawnStream` opens a long-lived `adb logcat` child for `console_read`. */
 export interface AndroidDeviceIO {
   text(args: readonly string[], timeoutMs?: number): Promise<string>;
   binary(args: readonly string[], timeoutMs?: number): Promise<Buffer>;
+  spawnStream?(args: readonly string[], scopeKey: string): NativeLogStream;
 }
 
 /** A named device failure. `code` is the greppable reason a handler renders; the
@@ -115,6 +121,7 @@ export function defaultDeviceIO(adbPath = "adb"): AndroidDeviceIO {
       String(await run(args, timeoutMs, "utf8")),
     binary: async (args, timeoutMs = DEFAULT_TIMEOUT_MS) =>
       Buffer.from((await run(args, timeoutMs, "buffer")) as Buffer),
+    spawnStream: (args, scopeKey) => spawnNativeLogProcess(adbPath, args, scopeKey),
   };
 }
 
@@ -310,5 +317,27 @@ export class AndroidDevice {
     if (/Error:/i.test(out)) {
       throw new NativeDeviceError("native-deep-link-failed", `${url}: ${out.trim()}`);
     }
+  }
+
+  /** Locate the running PID of `packageName` via `adb shell pidof <pkg>`, or
+   *  null when no matching process is running (`pidof` exits non-zero). */
+  async pidOf(packageName: string): Promise<number | null> {
+    try {
+      const out = await this.io.text(pidOfArgs(packageName, this.serial));
+      return parsePidof(out);
+    } catch (err) {
+      if (err instanceof NativeDeviceError && err.code === "adb-failed") return null;
+      throw err;
+    }
+  }
+
+  /** Start an `adb logcat -v threadtime [--pid=<pid>]` child stream. */
+  openLogcat(pid?: number): Promise<NativeLogStream> {
+    const args = logcatArgs(this.serial, pid);
+    const scopeKey = pid !== undefined ? `pid:${pid}` : "unscoped";
+    const stream = this.io.spawnStream
+      ? this.io.spawnStream(args, scopeKey)
+      : spawnNativeLogProcess("adb", args, scopeKey);
+    return Promise.resolve(stream);
   }
 }

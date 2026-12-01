@@ -76,6 +76,10 @@ describe("launchIosDeviceSession: the order", () => {
     const r = rig();
     const h = await r.launch();
     expect(h.appGuard).toBeDefined();
+    expect(await h.deviceLogs!.resolveScope()).toMatchObject({
+      kind: "refusal",
+      error: expect.stringMatching(/^ios-device-log-unsupported:/),
+    });
     r.state.front = { bundleId: "com.apple.springboard" };
     await expect(h.driver.hierarchy()).rejects.toThrow(/^ios-device-foreground-not-allowed:/);
     await expect(h.driver.pressButton("lock")).rejects.toThrow(/^ios-device-button-refused:/);

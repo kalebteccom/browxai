@@ -166,6 +166,17 @@ async function attach(o: Opened, release: () => void): Promise<IosNativeHandle> 
     driver,
     lifecycle: new IosLifecycle(host, driver, "device"),
     appGuard: host,
+    deviceLogs: {
+      resolveScope: () =>
+        Promise.resolve({
+          kind: "refusal",
+          error:
+            "ios-device-log-unsupported: console_read is not available on a physical iPhone " +
+            "session because RFC 0014 ships no syslog transport over devicectl or WebDriverAgent.",
+          hint: "Use Xcode Console or an iOS Simulator session to tail device logs.",
+        }),
+      parseLine: () => null,
+    },
     close: async () => {
       // The app under test and the WebDriverAgent session are what this session
       // owns (G14). The runner, and every other app, are the operator's.

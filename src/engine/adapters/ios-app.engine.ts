@@ -26,7 +26,7 @@
 // `open_session({native:{…}})` option instead; that is a wire-schema change both
 // native engines want to make the same way, and neither has made it yet.
 
-import type { IosNativeHandle } from "../native-types.js";
+import type { IosNativeHandle, NativeLogSource } from "../native-types.js";
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { log } from "../../util/logging.js";
 import { registerEngine } from "../registry.js";
@@ -34,6 +34,7 @@ import { capabilitiesFor } from "../capabilities.js";
 import { buildIosSession } from "../../session/ios-session.js";
 import { iosSubstrateBundle } from "../../page/substrate-bundle-ios.js";
 import { IosSimulator, resolveSimulator } from "./ios/simulator.js";
+import { parseIosLogLine } from "./ios/simctl.js";
 import { IosXcuiDriver } from "./ios/xcui-driver.js";
 import { IosLifecycle } from "./ios/lifecycle.js";
 import { DEFAULT_WDA_URL, WdaClient } from "./ios/wda-client.js";
@@ -117,13 +118,14 @@ export async function launchIosSession(deps: IosAdapterDeps = {}): Promise<IosNa
     pid: app.pid,
   });
   const driver = new IosXcuiDriver(wda, sim);
-  return {
+  const handle: IosNativeHandle = {
     engine: "ios-app",
     platform: "ios",
     deviceId: device.id,
     app: { appId: env.appId },
     driver,
     lifecycle: new IosLifecycle(sim, driver),
+    deviceLogs: undefined,
     close: async () => {
       // The XCUITest session and the app process are what this session owns. The
       // simulator is not: booting one costs tens of seconds and the operator may
@@ -133,6 +135,24 @@ export async function launchIosSession(deps: IosAdapterDeps = {}): Promise<IosNa
       await sim.terminate(env.appId!).catch(() => undefined);
     },
   };
+  const fallbackProcess = (bundleId: string | undefined): string | undefined => {
+    if (!bundleId) return undefined;
+    const tail = bundleId.split(".").pop()?.trim();
+    return tail || undefined;
+  };
+  (handle as { deviceLogs?: NativeLogSource }).deviceLogs = {
+    async resolveScope() {
+      const fg = await driver.foregroundApp().catch(() => null);
+      const processName = fg?.name?.trim() || fallbackProcess(handle.app?.appId);
+      return {
+        kind: "ok",
+        scopeKey: processName ? `proc:${processName}` : "unscoped",
+        start: () => Promise.resolve(sim.openLogStream(processName)),
+      };
+    },
+    parseLine: parseIosLogLine,
+  };
+  return handle;
 }
 
 async function makeIosAdapter(opts: SessionOptions): Promise<BrowserSession> {

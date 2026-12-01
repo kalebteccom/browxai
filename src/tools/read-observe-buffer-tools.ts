@@ -1,5 +1,6 @@
 import { inspectElement } from "../page/inspect.js";
 import { generateLocator } from "../page/generate-locator.js";
+import { readNativeDeviceLogs } from "../page/native-log-tail.js";
 import { watchWindow } from "../page/watch.js";
 import { pointProbe } from "../page/point_probe.js";
 import { sampleMetric, ELEMENT_METRICS } from "../page/sample.js";
@@ -72,6 +73,29 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       const g = gateCheck("console_read");
       if (g) return g;
       const e = await entryFor(session);
+      const native = e.session.native?.();
+      if (native?.deviceLogs) {
+        try {
+          const out = await withDeadline(
+            readNativeDeviceLogs(native, limit ?? 50, () => egressFor(e)),
+            cfgActionTimeout(),
+            "console_read",
+          );
+          if (out.kind === "refusal") {
+            return jsonResult({
+              ok: false,
+              error: out.error,
+              ...(out.hint ? { hint: out.hint } : {}),
+            });
+          }
+          return jsonResult(out.rows);
+        } catch (err) {
+          return jsonResult({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       const rows = e.console.recent(limit ?? 50);
       return jsonResult(rows);
     },

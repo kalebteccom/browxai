@@ -225,6 +225,33 @@ export interface NativeAppGuard {
  *
  *  The native substrate bundle reads it the way the Safari bundle reads
  *  `e.session.safari!()`. */
+/** A single line parsed from a native device log stream, before egress masking. */
+export interface NativeLogEntry {
+  ts: number;
+  type: "log" | "warn" | "error";
+  text: string;
+}
+
+/** A live, stoppable stream of raw log lines scoped to the app under test. */
+export interface NativeLogStream {
+  readonly scopeKey: string;
+  onLine(listener: (rawLine: string) => void): void;
+  onError(listener: (err: Error) => void): void;
+  onClose(listener: () => void): void;
+  stop(): void;
+}
+
+/** Platform-provided factory for a lazy per-session device log tail.
+ *  No child process runs until `console_read` resolves a scope and starts it;
+ *  session close stops any active child. */
+export interface NativeLogSource {
+  resolveScope(): Promise<
+    | { kind: "ok"; scopeKey: string; start: () => Promise<NativeLogStream> }
+    | { kind: "refusal"; error: string; hint?: string }
+  >;
+  parseLine(rawLine: string, nowMs: number): NativeLogEntry | null;
+}
+
 export interface NativeSessionHandle {
   readonly engine: EngineKind;
   readonly platform: NativePlatform;
@@ -240,6 +267,8 @@ export interface NativeSessionHandle {
   /** Present on a session that drives a real phone, absent on a simulator or an
    *  emulator, where no app needs a person's approval. */
   readonly appGuard?: NativeAppGuard;
+  /** Optional lazy device log source backing `console_read` on native engines. */
+  readonly deviceLogs?: NativeLogSource;
   close(): Promise<void>;
 }
 

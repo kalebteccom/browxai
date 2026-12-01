@@ -15,6 +15,7 @@
 // simulator, no WebDriverAgent.
 
 import type { IosNativeHandle } from "../engine/index.js";
+import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
 import type { BrowserSession } from "./types.js";
 
 export function buildIosSession(handle: IosNativeHandle): BrowserSession {
@@ -27,6 +28,7 @@ export function buildIosSession(handle: IosNativeHandle): BrowserSession {
     close: async () => {
       if (closed) return;
       closed = true;
+      stopNativeDeviceLogs(handle);
       await handle.close();
     },
   };

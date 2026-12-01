@@ -12,12 +12,66 @@
 // What it supplies instead is `native()`, carrying the device lease, the shared
 // view-hierarchy source and the app under test.
 
-import type { AndroidDevice } from "../engine/adapters/android-app/device.js";
+import { parseLogcatLine } from "../engine/adapters/android-app/adb-commands.js";
+import { NativeDeviceError, type AndroidDevice } from "../engine/adapters/android-app/device.js";
 import type { AndroidNativeHandle } from "../engine/adapters/android-app/handle.js";
 import { AndroidLifecycle } from "../engine/adapters/android-app/lifecycle.js";
-import type { NativeAppGuard, NativeAppTarget } from "../engine/native-types.js";
+import type { NativeAppGuard, NativeAppTarget, NativeLogSource } from "../engine/native-types.js";
+import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
 import { NativeScreen } from "../page/native-screen.js";
 import type { BrowserSession } from "./types.js";
+
+function androidLogSource(
+  handle: Pick<AndroidNativeHandle, "device" | "app" | "appGuard">,
+): NativeLogSource {
+  const isPhysical = Boolean(handle.appGuard);
+  return {
+    async resolveScope() {
+      if (isPhysical) {
+        const appId = handle.app?.appId;
+        if (!appId) {
+          return {
+            kind: "refusal",
+            error:
+              "android-device-logcat-unscoped: no allowlisted app is active on this physical " +
+              "Android session; unscoped logcat is refused.",
+            hint: "Launch an allowlisted app with `app_launch` first.",
+          };
+        }
+        let pid: number | null;
+        try {
+          pid = await handle.device.pidOf(appId);
+        } catch (err) {
+          if (err instanceof NativeDeviceError) return { kind: "refusal", error: err.message };
+          throw err;
+        }
+        if (pid === null) {
+          return {
+            kind: "refusal",
+            error:
+              `android-device-logcat-unscoped: could not resolve a running PID for "${appId}" ` +
+              "via pidof; unscoped logcat is refused on a physical Android device.",
+            hint: "Ensure the allowlisted app is running in the foreground and retry.",
+          };
+        }
+        return {
+          kind: "ok",
+          scopeKey: `pid:${pid}`,
+          start: () => handle.device.openLogcat(pid),
+        };
+      }
+      const appId =
+        handle.app?.appId ?? (await handle.device.foreground().catch(() => null))?.packageName;
+      const pid = appId ? await handle.device.pidOf(appId) : null;
+      return {
+        kind: "ok",
+        scopeKey: pid !== null ? `pid:${pid}` : "unscoped",
+        start: () => handle.device.openLogcat(pid ?? undefined),
+      };
+    },
+    parseLine: parseLogcatLine,
+  };
+}
 
 /** Build the native session handle for one device lease. */
 export function buildNativeHandle(
@@ -40,8 +94,13 @@ export function buildNativeHandle(
     }),
     app,
     ...(appGuard ? { appGuard } : {}),
-    close: release,
+    deviceLogs: undefined,
+    close: async () => {
+      stopNativeDeviceLogs(handle);
+      await release();
+    },
   };
+  (handle as { deviceLogs?: NativeLogSource }).deviceLogs = androidLogSource(handle);
   return handle;
 }
 
@@ -59,6 +118,9 @@ export function buildNativeSession(handle: AndroidNativeHandle): BrowserSession 
     ownsBrowser: false,
     engine: "android-app",
     native: () => handle,
-    close: () => handle.close(),
+    close: async () => {
+      stopNativeDeviceLogs(handle);
+      await handle.close();
+    },
   };
 }

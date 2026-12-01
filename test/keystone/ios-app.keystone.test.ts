@@ -25,7 +25,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -541,8 +541,10 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
   let posixWda: FakeWda;
   let posixWorkspace: string;
   let fakeBinDir: string;
+  let spawnLogPath: string;
   let savedPath: string | undefined;
   const savedPosixEnv: Record<string, string | undefined> = {};
+  const IOS_SECRET = "ios-live-secret-554433";
 
   beforeAll(async () => {
     for (const k of Object.keys(process.env)) {
@@ -572,6 +574,25 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     const fixturePng = join(fakeBinDir, "screen.png");
     writeFileSync(fixturePng, makeFixturePng(786, 1704));
 
+    spawnLogPath = join(fakeBinDir, "spawn.log");
+    const logStreamNdjson = join(fakeBinDir, "ios-log.ndjson");
+    writeFileSync(
+      logStreamNdjson,
+      [
+        'Filtering the log data using "process == \\"Preferences\\""',
+        JSON.stringify({
+          timestamp: "2026-12-01T18:00:00.000Z",
+          messageType: "Default",
+          eventMessage: `Sync https://u:p@api.example.com/item/999?key=${IOS_SECRET}`,
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-01T18:00:01.000Z",
+          messageType: "Error",
+          eventMessage: `Auth failed with ${IOS_SECRET}`,
+        }),
+      ].join("\n") + "\n",
+    );
+
     const fakeXcrun = join(fakeBinDir, "xcrun");
     writeFileSync(
       fakeXcrun,
@@ -595,6 +616,11 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
         `    cp '${fixturePng}' "$last"`,
         "    exit 0",
         "    ;;",
+        "  spawn)",
+        `    printf '%s\\n' "$*" >> '${spawnLogPath}'`,
+        `    cat '${logStreamNdjson}'`,
+        "    exit 0",
+        "    ;;",
         "esac",
         "exit 1",
         "",
@@ -607,7 +633,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
 
     posixWorkspace = mkdtempSync(join(tmpdir(), "browx-ios-posix-ws-"));
     process.env.BROWX_WORKSPACE = posixWorkspace;
-    process.env.BROWX_CAPABILITIES = "read,navigation,action,human,native-device";
+    process.env.BROWX_CAPABILITIES = "read,navigation,action,human,native-device,secrets";
     posixWda = await startFakeWda();
     process.env.BROWX_IOS_DEVICE = "SIM-FAKE-1";
     process.env.BROWX_IOS_APP_ID = SYSTEM_APP;
@@ -742,5 +768,29 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     });
     expect(jpegBody.ok, JSON.stringify(jpegBody)).toBe(false);
     expect(jpegBody.error).toMatch(/PNG only/);
+  });
+
+  it("tails simulator unified logs via console_read with process predicate, URL redaction, and secret masking", async () => {
+    const reg = await callPosixJson<{ ok: boolean }>("register_secret", {
+      session: SESSION,
+      name: "IOS_KEY",
+      value: IOS_SECRET,
+    });
+    expect(reg.ok, JSON.stringify(reg)).toBe(true);
+
+    const rowsRes = await posixHandlers.console_read({ session: SESSION, limit: 10 });
+    const rawText = (rowsRes.content[0] as { text: string }).text;
+    const rows = JSON.parse(rawText) as Array<{ ts: number; type: string; text: string }>;
+    expect(Array.isArray(rows), rawText).toBe(true);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.type)).toEqual(["log", "error"]);
+    expect(rows[0]!.text).toBe("Sync https://api.example.com/item/:id?…");
+    expect(rows[1]!.text).toBe("Auth failed with <IOS_KEY>");
+    expect(rawText).not.toContain(IOS_SECRET);
+
+    const spawnLog = readFileSync(spawnLogPath, "utf8");
+    expect(spawnLog).toContain(
+      'simctl spawn SIM-FAKE-1 log stream --style ndjson --predicate process == "Preferences"',
+    );
   });
 });
