@@ -78,6 +78,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     line: "name = name.slice(0, 200)",
     why: "the download name, masked before `sanitiseFilename` runs",
   },
+  {
+    file: "src/page/downloads.ts",
+    line: "disk = disk.slice(0, 200)",
+    why: "the on-disk download name, taken from a name masked before `sanitiseFilename` runs",
+  },
   // Named lengths.
   { file: "src/page/actions-probe.ts", line: "t.slice(0, read)", why: SLACK_READ },
   { file: "src/page/actions-probe.ts", line: "txt.slice(0, TEXT_READ)", why: SLACK_READ },
@@ -125,6 +130,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     file: "src/page/asset-export-naming.ts",
     line: "name.slice(0, FILENAME_MAX_CHARS)",
     why: "a file name from a URL, masked in `filenameFromUrl` before it is sanitised",
+  },
+  {
+    file: "src/page/asset-export-naming.ts",
+    line: "disk = disk.slice(0, FILENAME_MAX_CHARS)",
+    why: "an on-disk file name from a URL, masked in `filenameFromUrl` before it is sanitised",
   },
   {
     file: "src/page/asset-export-naming.ts",

@@ -38,6 +38,25 @@ describe("sanitiseFilename", () => {
     expect(out.length).toBeLessThanOrEqual(200);
   });
 
+  it("prefixes Windows reserved device names on disk while preserving caller form", () => {
+    expect(sanitiseFilename("CON")).toBe("_CON");
+    expect(sanitiseFilename("con.txt")).toBe("_con.txt");
+    expect(sanitiseFilename("NUL.tar.gz")).toBe("_NUL.tar.gz");
+    expect(sanitiseFilename("COM1")).toBe("_COM1");
+    expect(sanitiseFilename("lpt9.pdf")).toBe("_lpt9.pdf");
+    expect(sanitiseFilename("CON.txt", "caller")).toBe("CON.txt");
+    expect(sanitiseFilename("COM0.txt")).toBe("COM0.txt");
+    expect(sanitiseFilename("console.txt")).toBe("console.txt");
+  });
+
+  it("strips trailing dots and spaces exposed by the 200-char cap", () => {
+    expect(sanitiseFilename("a".repeat(199) + ".pdf")).toBe("a".repeat(199));
+    expect(sanitiseFilename("a".repeat(199) + " tail.pdf")).toBe("a".repeat(199));
+    const cappedReserved = sanitiseFilename("CON." + "a".repeat(250));
+    expect(cappedReserved.length).toBeLessThanOrEqual(200);
+    expect(cappedReserved.startsWith("_CON.")).toBe(true);
+  });
+
   it('falls back to "download" on empty / all-stripped input', () => {
     expect(sanitiseFilename("")).toBe("download");
     expect(sanitiseFilename("/")).toBe("download");
@@ -305,6 +324,30 @@ describe("attachDownloadCapture", () => {
       expect(entry!.mimeType).toBe("text/csv");
       expect(entry!.path.endsWith("-q1_ _draft__.csv")).toBe(true);
       expect(existsSync(entry!.path)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefixes a reserved Windows device name containing a masked secret on disk", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const secrets = new SecretRegistry();
+      secrets.register({ name: "TOKEN", value: "sec_abcdef123456" });
+      const reg = new DownloadsRegistry(dir);
+      reg.setSecrets(secrets);
+      reg.captureOn = true;
+      const f = fakeContextAndDownload("CON.sec_abcdef123456");
+
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await new Promise((r) => setTimeout(r, 10));
+      const [entry] = reg.list();
+      expect(entry!.suggestedFilename).toBe("CON.<TOKEN>");
+      expect(entry!.rawSuggestedFilename).toBeUndefined();
+      expect(entry!.path.endsWith("-_CON._TOKEN_")).toBe(true);
+      expect(existsSync(entry!.path)).toBe(true);
+      expect(JSON.stringify(entry)).not.toContain("sec_abcdef123456");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
