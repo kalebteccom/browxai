@@ -3,9 +3,10 @@
 // Resolves the helper binary (env-only `BROWX_DESKTOP_HELPER_PATH` or the
 // digest-verified binary under `~/.browxai-helpers/bin/`), creates a private
 // 0700 temp directory for its Unix socket, spawns the helper with a strictly
-// allowlisted environment (only DISPLAY, DBUS_SESSION_BUS_ADDRESS,
-// XDG_RUNTIME_DIR, XAUTHORITY and BROWX_DESKTOP_HUMAN_IDLE_MS), connects over
-// the socket, and cleans up the child and socket directory on close.
+// allowlisted environment (only DISPLAY, WAYLAND_DISPLAY, XDG_SESSION_TYPE,
+// DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR, XAUTHORITY and
+// BROWX_DESKTOP_HUMAN_IDLE_MS), connects over the socket, and cleans up the
+// child and socket directory on close.
 
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -36,6 +37,8 @@ import {
 /** The exact environment variables forwarded to the spawned Linux helper. */
 export const LINUX_HELPER_ALLOWED_ENV = [
   "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XDG_SESSION_TYPE",
   "DBUS_SESSION_BUS_ADDRESS",
   "XDG_RUNTIME_DIR",
   "XAUTHORITY",

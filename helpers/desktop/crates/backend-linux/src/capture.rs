@@ -1,10 +1,70 @@
-//! Pure-Rust X11 pixel conversion and PNG encoding for `captureWindow`.
+//! Pure-Rust pixel conversion and PNG validation/encoding for `captureWindow`.
+
+use std::io::Cursor;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{DesktopCaptureResult, LINUX_APP_CAPTURE_FAILED};
+
+/// Upper bound on a captured PNG payload (16 MiB) to keep helper memory bounded.
+pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound on PNG dimensions (16,384 px per side).
+pub const MAX_CAPTURE_DIMENSION: u32 = 16_384;
+
+/// Validate an existing PNG byte buffer (for example from the Wayland
+/// Screenshot portal), extract its dimensions, and base64-encode it.
+pub fn validate_and_encode_png_bytes(png_bytes: &[u8]) -> HelperResult<DesktopCaptureResult> {
+    if png_bytes.is_empty() {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            "captured PNG is empty.",
+        ));
+    }
+    if png_bytes.len() > MAX_CAPTURE_BYTES {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "captured PNG ({} bytes) exceeds {} byte ceiling.",
+                png_bytes.len(),
+                MAX_CAPTURE_BYTES
+            ),
+        ));
+    }
+    if png_bytes.len() < 8 || &png_bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            "captured image does not have a valid PNG signature.",
+        ));
+    }
+    let decoder = png::Decoder::new(Cursor::new(png_bytes));
+    let reader = decoder.read_info().map_err(|e| {
+        HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!("captured PNG header is invalid: {e}"),
+        )
+    })?;
+    let info = reader.info();
+    if info.width == 0
+        || info.height == 0
+        || info.width > MAX_CAPTURE_DIMENSION
+        || info.height > MAX_CAPTURE_DIMENSION
+    {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "captured PNG dimensions {}x{} are out of bounds.",
+                info.width, info.height
+            ),
+        ));
+    }
+    Ok(DesktopCaptureResult {
+        png_base64: STANDARD.encode(png_bytes),
+        width: info.width,
+        height: info.height,
+    })
+}
 
 /// Convert an X11 ZPixmap pixel buffer (32-bit BGRA/BGRX or 24-bit BGR) to
 /// tightly packed 8-bit RGBA and encode as a base64 PNG.
@@ -106,5 +166,27 @@ mod tests {
     fn rejects_zero_dimension_capture() {
         let err = encode_x11_zpixmap_png(&[], 0, 10, 24).unwrap_err();
         assert_eq!(err.code, LINUX_APP_CAPTURE_FAILED);
+    }
+
+    #[test]
+    fn validates_and_encodes_portal_png_bytes() {
+        let bgrx = [0u8, 0, 255, 0, 255, 0, 0, 0];
+        let encoded = encode_x11_zpixmap_png(&bgrx, 2, 1, 24).unwrap();
+        let raw = STANDARD.decode(&encoded.png_base64).unwrap();
+        let checked = validate_and_encode_png_bytes(&raw).unwrap();
+        assert_eq!(checked.width, 2);
+        assert_eq!(checked.height, 1);
+        assert_eq!(checked.png_base64, encoded.png_base64);
+
+        assert_eq!(
+            validate_and_encode_png_bytes(b"not-a-png")
+                .unwrap_err()
+                .code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+        assert_eq!(
+            validate_and_encode_png_bytes(&[]).unwrap_err().code,
+            LINUX_APP_CAPTURE_FAILED
+        );
     }
 }

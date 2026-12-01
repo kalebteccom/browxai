@@ -17,14 +17,14 @@ use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopCaptureResult, DesktopForeground, DesktopHit, DesktopKeyChord, DesktopMouseButton,
     DesktopPointerEvent, DesktopPointerKind, DesktopWindow, NativePoint, NativeRect,
-    DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_CAPTURE_FAILED, LINUX_APP_NO_X11,
+    DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_CAPTURE_FAILED, LINUX_APP_NO_X11,
 };
 
 use crate::capture::encode_x11_zpixmap_png;
 use crate::keysym::{
     char_to_keysym, key_name_to_keysym, lookup_keycode, modifier_keysym, ResolvedKey, XK_SHIFT_L,
 };
-use crate::proc::identity_for_pid;
+use crate::proc::{identity_for_pid, is_protected_pid};
 
 const KEY_PRESS: u8 = 2;
 const KEY_RELEASE: u8 = 3;
@@ -165,6 +165,14 @@ impl X11Client {
 
     pub fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult> {
         let win = parse_window_id(window_id)?;
+        if let Ok(Some(pid)) = self.window_pid(win) {
+            if is_protected_pid(pid) {
+                return Err(HelperError::refused(
+                    DESKTOP_APP_HIGH_REACH,
+                    "refusing to capture a protected Linux system, lock-screen, polkit, or portal surface (G9).",
+                ));
+            }
+        }
         let geom = await_reply(self.conn.get_geometry(win)).map_err(|err| {
             HelperError::refused(
                 DESKTOP_WINDOW_NOT_FOUND,
