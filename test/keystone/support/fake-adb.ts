@@ -42,6 +42,9 @@ export interface FakeAdbOptions {
   systemPackages?: string[];
   /** Display size returned by `wm size`. Default: `"1080x2220"`. */
   screenSize?: string;
+  /** Optional basename -> package name map served by a stand-in `aapt2` binary
+   *  installed alongside `adb` in `binDir`. Unknown basenames exit non-zero. */
+  aapt2Packages?: Record<string, string>;
 }
 
 interface FakeAdbState {
@@ -51,6 +54,7 @@ interface FakeAdbState {
   packages: string[];
   systemPackages: string[];
   screenSize: string;
+  aapt2Packages: Record<string, string>;
 }
 
 export interface FakeAdbHandle {
@@ -204,7 +208,9 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const statePath = join(root, "state.json");
   const logPath = join(root, "adb.jsonl");
   const driverPath = join(root, "fake-adb-driver.mjs");
+  const aapt2DriverPath = join(root, "fake-aapt2-driver.mjs");
   const adbPath = join(binDir, "adb");
+  const aapt2Path = join(binDir, "aapt2");
 
   let state: FakeAdbState = {
     devices: options.devices ?? [{ serial: "emulator-5554" }],
@@ -214,6 +220,7 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     packages: options.packages ?? ["com.acme.app"],
     systemPackages: options.systemPackages ?? ["com.android.settings"],
     screenSize: options.screenSize ?? "1080x2220",
+    aapt2Packages: options.aapt2Packages ?? {},
   };
 
   mkdirSync(binDir, { recursive: true });
@@ -223,6 +230,35 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
   writeFileSync(adbPath, binScript);
   chmodSync(adbPath, 0o755);
+
+  const aapt2DriverSource = [
+    'import { readFileSync } from "node:fs";',
+    'import { basename } from "node:path";',
+    `const STATE_PATH = ${JSON.stringify(statePath)};`,
+    "const args = process.argv.slice(2);",
+    'const state = JSON.parse(readFileSync(STATE_PATH, "utf8"));',
+    'if (args[0] === "version" || args[0] === "--version") {',
+    '  process.stdout.write("Android Asset Packaging Tool (aapt) 2:19-fake\\n");',
+    "  process.exit(0);",
+    "}",
+    'if (args[0] === "dump" && args[1] === "packagename" && args[2]) {',
+    "  const map = state.aapt2Packages ?? {};",
+    "  const pkg = map[basename(args[2])];",
+    "  if (pkg) {",
+    '    process.stdout.write(pkg + "\\n");',
+    "    process.exit(0);",
+    "  }",
+    "}",
+    'process.stderr.write("error: failed to open APK\\n");',
+    "process.exit(1);",
+    "",
+  ].join("\n");
+  writeFileSync(aapt2DriverPath, aapt2DriverSource);
+  writeFileSync(
+    aapt2Path,
+    `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(aapt2DriverPath)} "$@"\n`,
+  );
+  chmodSync(aapt2Path, 0o755);
 
   let restorePath: (() => void) | undefined;
 
@@ -253,6 +289,7 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.packages !== undefined ? { packages: patch.packages } : {}),
         ...(patch.systemPackages !== undefined ? { systemPackages: patch.systemPackages } : {}),
         ...(patch.screenSize !== undefined ? { screenSize: patch.screenSize } : {}),
+        ...(patch.aapt2Packages !== undefined ? { aapt2Packages: patch.aapt2Packages } : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));
     },

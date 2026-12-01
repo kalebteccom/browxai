@@ -27,7 +27,8 @@ import {
   type AndroidDeviceInfo,
 } from "./adb-commands.js";
 import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
-import { deviceClassOf } from "./device-config.js";
+import { androidDeviceAllowlistFrom } from "./device-config.js";
+import { partitionAndroidDevices } from "./device-discovery.js";
 
 /** Result of listing Android devices: emulators with probed properties, plus a
  *  count of non-emulator devices that are neither listed nor probed. */
@@ -85,21 +86,26 @@ export class AndroidEmulatorAdapter {
     return parseDevices(await this.io.text(devicesArgs()));
   }
 
-  /** Every attached Android emulator (`emulator-<port>`), with model and API
-   *  level, plus a count of non-emulator devices without probing them. No
-   *  `getprop` runs against a physical device. */
-  async listDevices(): Promise<AndroidDeviceListing> {
+  /** Every attached Android emulator (`emulator-<port>`) and every physical
+   *  device listed on `BROWX_ANDROID_DEVICE_ALLOWLIST`, with model and API
+   *  level, plus a count of non-allowlisted physical devices without probing
+   *  them. No `getprop` runs against a device off the allowlist. */
+  async listDevices(env: NodeJS.ProcessEnv = process.env): Promise<AndroidDeviceListing> {
     const rows = await this.rawDevices();
-    const emulators = rows.filter((row) => deviceClassOf(row.serial) === "emulator");
-    const androidDevicesNotAllowed = rows.length - emulators.length;
-    const devices = await Promise.all(emulators.map((row) => this.describe(row.serial, row.state)));
-    return { devices, androidDevicesNotAllowed };
+    const { emulators, allowedPhysical, notAllowedCount } = partitionAndroidDevices(
+      rows,
+      androidDeviceAllowlistFrom(env),
+    );
+    const visible = [...emulators, ...allowedPhysical];
+    const devices = await Promise.all(visible.map((row) => this.describe(row.serial, row.state)));
+    return { devices, androidDevicesNotAllowed: notAllowedCount };
   }
 
-  /** Every attached Android emulator, with the model and API level an agent
-   *  needs to pick one. Non-emulator devices are excluded without probing them. */
-  async devices(): Promise<AndroidDeviceInfo[]> {
-    return (await this.listDevices()).devices;
+  /** Every attached Android emulator (and allowlisted physical device when
+   *  present), with model and API level. Non-allowlisted devices are excluded
+   *  without probing them. */
+  async devices(env: NodeJS.ProcessEnv = process.env): Promise<AndroidDeviceInfo[]> {
+    return (await this.listDevices(env)).devices;
   }
 
   private async describe(serial: string, state: string): Promise<AndroidDeviceInfo> {
@@ -143,7 +149,7 @@ export class AndroidEmulatorAdapter {
           "the system image, device profile and disk allocation are the operator's choice.",
       );
     }
-    const before = new Set((await this.devices()).map((d) => d.serial));
+    const before = new Set((await this.devices({})).map((d) => d.serial));
     this.startEmulator([
       "-avd",
       avd,
@@ -160,7 +166,7 @@ export class AndroidEmulatorAdapter {
     const deadline = this.now() + BOOT_TIMEOUT_MS;
     while (this.now() < deadline) {
       await this.sleep(BOOT_POLL_MS);
-      const fresh = (await this.devices().catch(() => [])).filter(
+      const fresh = (await this.devices({}).catch(() => [])).filter(
         (d) => !before.has(d.serial) && d.state === "device",
       );
       for (const candidate of fresh) {

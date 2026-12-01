@@ -320,6 +320,8 @@ export interface NativeRefRecipe {
   path: string;
   frameId?: string;
   bounds: NativeRect | null;
+  /** True when the underlying UiAutomator node carries `password="true"`. */
+  password?: boolean;
 }
 
 /** The composed native tree plus the per-ref recipes. */
@@ -388,6 +390,7 @@ export function composeNativeTree(
       path,
       frameId: opts.frameId,
       bounds: node.bounds,
+      ...(node.password ? { password: true } : {}),
     };
     const ref = refs.forKey(nativeElementKey(recipe), {
       role,
@@ -483,4 +486,27 @@ export function hierarchyDigest(roots: NativeNode[]): string {
   };
   for (const r of roots) walk(r);
   return h.digest("hex").slice(0, 16);
+}
+
+/** True when any node in `roots` with `password="true"` has bounds containing `point`. */
+export function hasPasswordNodeAt(
+  roots: readonly NativeNode[],
+  point: { x: number; y: number },
+): boolean {
+  const hit = (n: NativeNode): boolean => {
+    if (n.password && n.bounds && n.bounds.width > 0 && n.bounds.height > 0) {
+      const { x, y, width, height } = n.bounds;
+      if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height) {
+        return true;
+      }
+    }
+    return n.children.some(hit);
+  };
+  return roots.some(hit);
+}
+
+/** True when any node in `roots` with `password="true"` currently holds focus. */
+export function hasFocusedPasswordNode(roots: readonly NativeNode[]): boolean {
+  const check = (n: NativeNode): boolean => (n.password && n.focused) || n.children.some(check);
+  return roots.some(check);
 }

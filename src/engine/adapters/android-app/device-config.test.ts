@@ -3,8 +3,14 @@
 import { describe, expect, it } from "vitest";
 import { NativeDeviceError } from "./device.js";
 import {
+  androidDeviceAllowlistFrom,
+  androidDeviceAppsFrom,
+  androidDeviceUrlSchemesFrom,
   assertRequestedEmulatorSerial,
   deviceClassOf,
+  isAndroidDeviceAllowlisted,
+  namedAndroidDeviceSerial,
+  onAndroidAppList,
   pickEmulatorSerial,
 } from "./device-config.js";
 
@@ -136,5 +142,55 @@ describe("pickEmulatorSerial", () => {
     expect(err.message).toContain("emulator-5554");
     expect(err.message).toContain("emulator-5556");
     expect(err.message).not.toContain("0123456789ABCDEF");
+  });
+});
+
+describe("physical-device allowlist and app-list helpers", () => {
+  it("parses exact comma-separated allowlist, case-sensitive apps, and lowercased schemes", () => {
+    expect(
+      androidDeviceAllowlistFrom({
+        BROWX_ANDROID_DEVICE_ALLOWLIST: " 0123456789ABCDEF , 192.168.1.5:5555 , 0123456789ABCDEF ",
+      }),
+    ).toEqual(["0123456789ABCDEF", "192.168.1.5:5555"]);
+    expect(
+      androidDeviceAppsFrom({
+        BROWX_ANDROID_DEVICE_APPS: " com.acme.App , com.acme.app ",
+      }),
+    ).toEqual(["com.acme.App", "com.acme.app"]);
+    expect(
+      androidDeviceUrlSchemesFrom({
+        BROWX_ANDROID_DEVICE_URL_SCHEMES: " MyApp:, HTTPS ",
+      }),
+    ).toEqual(["myapp", "https"]);
+  });
+
+  it("matches packages case-sensitively and serials exactly", () => {
+    expect(onAndroidAppList(["com.acme.app"], "com.acme.app")).toBe(true);
+    expect(onAndroidAppList(["com.acme.app"], "com.Acme.app")).toBe(false);
+    expect(isAndroidDeviceAllowlisted("0123456789ABCDEF", ["0123456789ABCDEF"])).toBe(true);
+    expect(isAndroidDeviceAllowlisted("0123456789abcdef", ["0123456789ABCDEF"])).toBe(false);
+  });
+
+  it("uses single-entry allowlist shortcut only when BROWX_ANDROID_APP_SERIAL is unset", () => {
+    expect(namedAndroidDeviceSerial({ BROWX_ANDROID_DEVICE_ALLOWLIST: "0123456789ABCDEF" })).toBe(
+      "0123456789ABCDEF",
+    );
+    expect(
+      namedAndroidDeviceSerial({
+        BROWX_ANDROID_DEVICE_ALLOWLIST: "0123456789ABCDEF,FEDCBA9876543210",
+      }),
+    ).toBeUndefined();
+    expect(
+      namedAndroidDeviceSerial({
+        BROWX_ANDROID_DEVICE_ALLOWLIST: "0123456789ABCDEF,FEDCBA9876543210",
+        BROWX_ANDROID_APP_SERIAL: "FEDCBA9876543210",
+      }),
+    ).toBe("FEDCBA9876543210");
+    expect(
+      namedAndroidDeviceSerial({
+        BROWX_ANDROID_DEVICE_ALLOWLIST: "0123456789ABCDEF",
+        BROWX_ANDROID_APP_SERIAL: "OFFLIST",
+      }),
+    ).toBeUndefined();
   });
 });

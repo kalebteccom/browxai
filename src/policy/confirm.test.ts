@@ -644,17 +644,18 @@ describe("confirmNativeDesktopApp: an app the desktop allowlist sends to a perso
     expect(approvals.list().every((g) => g.uses === 0)).toBe(true);
   });
 
-  it("keeps the phone hook's own wording", async () => {
+  it("keeps the phone hook's own platform-neutral wording", async () => {
     const d = await confirmNativeDeviceApp(
       "app_launch",
       "com.bank.app",
-      "not on BROWX_IOS_DEVICE_APPS",
+      "not on BROWX_ANDROID_DEVICE_APPS",
       ctx({ hooks: new Set(), bridge: null, isByob: false }),
     );
     expect(d.reason).toBe(
-      'native_device_app: "com.bank.app" is not on BROWX_IOS_DEVICE_APPS, and native_device_app ' +
+      'native_device_app: "com.bank.app" is not on BROWX_ANDROID_DEVICE_APPS, and native_device_app ' +
         "is not in BROWX_CONFIRM_REQUIRED, so app_launch refuses on a phone. Ask the operator to " +
-        'list "com.bank.app" in BROWX_IOS_DEVICE_APPS if the agent should reach it.',
+        'list "com.bank.app" in the device app allowlist (BROWX_IOS_DEVICE_APPS or ' +
+        "BROWX_ANDROID_DEVICE_APPS) if the agent should reach it.",
     );
   });
 });

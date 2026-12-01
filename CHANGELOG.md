@@ -10,6 +10,8 @@ surface" covers.
 
 ### Added
 
+- **Opt-in guarded physical Android device lane for `android-app` (RFC 0017 S2, unverified on real phone hardware).** Physical Android devices stay refused by default; operators can opt in one exact `adb devices` serial via env-only `BROWX_ANDROID_DEVICE_ALLOWLIST`, `BROWX_ANDROID_DEVICE_APPS` (exact case-sensitive packages), and `BROWX_ANDROID_APP_ID` (plus optional `BROWX_ANDROID_DEVICE_URL_SCHEMES` and `BROWX_ANDROID_DEVICE_MAX_*` rate limits). Guarded sessions run through `AndroidPhoneDevice` (pinned against `AndroidDevice.prototype` by `test/architecture/android-phone-device-guard.test.ts`), enforcing the foreground fence before reads and input, key and `-p`-pinned deep-link allowlists, `aapt2 dump packagename` APK verification before `app_install`, `native_device_app` person-only confirmation (non-grantable via `approve_actions`, now with platform-neutral wording), system-app dual checks (`pm list packages -s` plus system prefixes), `password="true"` secure-field refusal (`android-device-secure-field`), `app_uninstall` and `app_reset` refusals, first-line masked transport errors with no input retry (`android-device-input-unconfirmed`), force-stop on session close, startup warnings, and `browxai doctor` `android-device` checks without exposing serials or `host:port` addresses. Emulator sessions are unchanged. Tested only against unit fakes and a POSIX stand-in `adb`/`aapt2` keystone; not yet verified on a physical Android phone.
+
 ### Changed
 
 ### Fixed

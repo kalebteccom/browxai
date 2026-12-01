@@ -19,6 +19,7 @@ const AREAS: ReadonlyArray<readonly [label: string, rows: readonly string[]]> = 
   ["plugins", ["plugins"]],
   ["engine", ["engine", "firefox", "webkit", "android", "safari", "electron"]],
   ["ios-device", ["ios-device"]],
+  ["android-device", ["android-device"]],
 ];
 
 type State = "fail" | "warn" | "ok";

@@ -281,7 +281,9 @@ const NATIVE_ATTRIBUTES: Readonly<Record<string, (n: NativeMatch["node"]) => str
 };
 
 function nativeAttribute(match: NativeMatch, name: string): string | null {
-  return NATIVE_ATTRIBUTES[name.toLowerCase()]?.(match.node) ?? null;
+  const key = name.toLowerCase();
+  if (key === "password") return match.recipe.password ? "true" : "false";
+  return NATIVE_ATTRIBUTES[key]?.(match.node) ?? null;
 }
 
 function describe(query: ElementQuery): string {

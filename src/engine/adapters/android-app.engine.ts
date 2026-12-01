@@ -31,6 +31,8 @@ import {
   assertRequestedEmulatorSerial,
   pickEmulatorSerial,
 } from "./android-app/device-config.js";
+import { launchAndroidDeviceSession } from "./android-app/device-session.js";
+import { resolveAndroidSessionTarget } from "./android-app/device-settings.js";
 import { AndroidEmulatorAdapter } from "./android-app/emulator.js";
 
 /** serial → the session id holding it. In-process, because a device lease is
@@ -81,8 +83,19 @@ async function makeAndroidAppAdapter(opts: SessionOptions): Promise<BrowserSessi
         "state, use `app_reset`, which clears the app's data and its granted runtime permissions.",
     );
   }
-  const serial = await pickSerial();
   const sessionId = opts.sessionId ?? "default";
+  const target = resolveAndroidSessionTarget(process.env);
+  if (target.kind === "device") {
+    return buildNativeSession(
+      await launchAndroidDeviceSession({
+        env: process.env,
+        sessionId,
+        lease,
+        settings: target.settings,
+      }),
+    );
+  }
+  const serial = await pickSerial();
   const release = lease(serial, sessionId);
   try {
     const device = new AndroidDevice(serial, defaultDeviceIO());

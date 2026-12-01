@@ -85,6 +85,8 @@ describe("holdNativeApp", () => {
     expect(r?.ok).toBe(false);
     expect(String(r?.error)).toMatch(/^policy: native_device_app:/);
     expect(String(r?.hint)).toContain("approve_actions` cannot grant");
+    expect(String(r?.hint)).toContain("BROWX_ANDROID_DEVICE_APPS");
+    expect(String(r?.hint)).toContain("BROWX_IOS_DEVICE_APPS");
     expect(g.admitted).toEqual([]);
   });
 
