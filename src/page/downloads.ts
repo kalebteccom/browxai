@@ -78,11 +78,12 @@ export class DownloadsRegistry {
 
   /** A page-supplied name, masked, then made safe for disk. `name` is the form
    *  the caller sees, `disk` the form the file is written under (`<>:"|?*`
-   *  become `_`). */
+   *  become `_`, trailing dots/spaces are stripped, and Windows reserved device
+   *  names get a leading `_`). */
   safeName(raw: string): { name: string; disk: string; masked: string } {
     const masked = this.nameMask ? this.nameMask(raw) : raw;
     const name = sanitiseFilename(masked, "caller");
-    return { name, disk: toDiskName(name), masked };
+    return { name, disk: sanitiseFilename(masked, "disk"), masked };
   }
 
   constructor(
@@ -160,8 +161,10 @@ export class DownloadsRegistry {
  *      with 255-byte name limits).
  *    - empty / all-stripped → fall back to `"download"`.
  *    - for `"disk"` (the default), replace the characters Windows refuses in a
- *      file name (`<>:"|?*`) with `_`. `"caller"` keeps them, for the name
- *      returned to the agent.
+ *      file name (`<>:"|?*`) with `_`, strip trailing dots and spaces, and
+ *      prefix Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
+ *      `COM1`-`COM9`, `LPT1`-`LPT9`) with `_`. `"caller"` keeps them, for the
+ *      name returned to the agent.
  *  Exported for unit tests. */
 export function sanitiseFilename(raw: string, form: "disk" | "caller" = "disk"): string {
   if (typeof raw !== "string") return "download";
@@ -183,7 +186,10 @@ export function sanitiseFilename(raw: string, form: "disk" | "caller" = "disk"):
   // cap length.
   if (name.length > 200) name = name.slice(0, 200);
   if (!name) return "download";
-  return form === "disk" ? toDiskName(name) : name;
+  if (form === "caller") return name;
+  let disk = toDiskName(name);
+  if (disk.length > 200) disk = disk.slice(0, 200).replace(/[. ]+$/, "");
+  return disk || "download";
 }
 
 /** Best-effort MIME type from a filename extension. Tiny built-in table; this

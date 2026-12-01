@@ -36,6 +36,20 @@ describe("sanitiseAssetFilename", () => {
     const long = "a".repeat(500) + ".png";
     expect(sanitiseAssetFilename(long).length).toBeLessThanOrEqual(200);
   });
+  it("prefixes Windows reserved device names and strips trailing dots or spaces after capping", () => {
+    expect(sanitiseAssetFilename("CON")).toBe("_CON");
+    expect(sanitiseAssetFilename("nul.png")).toBe("_nul.png");
+    expect(sanitiseAssetFilename("COM1.json")).toBe("_COM1.json");
+    expect(sanitiseAssetFilename("lpt9")).toBe("_lpt9");
+    expect(sanitiseAssetFilename("console.png")).toBe("console.png");
+    expect(sanitiseAssetFilename("COM0.png")).toBe("COM0.png");
+    expect(sanitiseAssetFilename("a".repeat(199) + ".png")).toBe("a".repeat(199));
+    expect(sanitiseAssetFilename("a".repeat(199) + " tail.png")).toBe("a".repeat(199));
+    const cappedReserved = sanitiseAssetFilename("CON." + "a".repeat(250));
+    expect(cappedReserved.length).toBeLessThanOrEqual(200);
+    expect(cappedReserved.startsWith("_CON.")).toBe(true);
+  });
+
   it('falls back to "asset" on empty / all-stripped input', () => {
     expect(sanitiseAssetFilename("")).toBe("asset");
     expect(sanitiseAssetFilename("/")).toBe("asset");
@@ -53,6 +67,9 @@ describe("filenameFromUrl with a secrets mask", () => {
     expect(filenameFromUrl(url, (s) => secrets.applyMaskInText(s))).toBe(
       "a".repeat(190) + "_TOKEN_.bi",
     );
+    expect(
+      filenameFromUrl(`https://x.test/files/CON.${value}`, (s) => secrets.applyMaskInText(s)),
+    ).toBe("_CON._TOKEN_");
   });
 });
 

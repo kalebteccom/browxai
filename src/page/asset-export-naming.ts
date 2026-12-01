@@ -23,6 +23,8 @@ const FILENAME_MAX_CHARS = 200;
  *    - cap length (leaves room for a `-N` collision suffix).
  *    - empty / all-stripped → fall back to `"asset"`.
  *    - replace the characters Windows refuses in a file name (`<>:"|?*`) with
+ *      `_`, strip trailing dots and spaces, and prefix Windows reserved device
+ *      names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`) with
  *      `_`, so a masked name `<NAME>` is written as `_NAME_`. The manifest's
  *      `savedAs` is this on-disk name; the masked form stays in `url`.
  *  Exported for unit tests. */
@@ -44,7 +46,11 @@ export function sanitiseAssetFilename(raw: string): string {
   name = name.replace(/^[._\s]+|[._\s]+$/g, "");
   if (name.length > FILENAME_MAX_CHARS) name = name.slice(0, FILENAME_MAX_CHARS);
   if (!name) return "asset";
-  return toDiskName(name);
+  let disk = toDiskName(name);
+  if (disk.length > FILENAME_MAX_CHARS) {
+    disk = disk.slice(0, FILENAME_MAX_CHARS).replace(/[. ]+$/, "");
+  }
+  return disk || "asset";
 }
 
 /** Derive a base filename from a URL: take the last path segment, decode
