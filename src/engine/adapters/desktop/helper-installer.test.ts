@@ -36,12 +36,24 @@ function makeTempDir(): string {
   return dir;
 }
 
-function makeCtx(home: string, env: NodeJS.ProcessEnv = {}): HelperLayoutContext {
+/** Non-root uid for fs-backed installer tests (matches `src/cli/__fixtures__/runtime-tree.ts`).
+ *  CI containers run as uid 0, which the installer refuses; leaving uid undefined
+ *  there skips only the root/owner check while dedicated tests pin both refusals. */
+function testUid(): number | undefined {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === 0 ? undefined : uid;
+}
+
+function makeCtx(
+  home: string,
+  env: NodeJS.ProcessEnv = {},
+  uid: number | undefined = testUid(),
+): HelperLayoutContext {
   return {
     env: { BROWX_WORKSPACE: join(home, ".browxai"), ...env },
     home,
     platform: "linux",
-    uid: typeof process.getuid === "function" ? process.getuid() : 1000,
+    uid,
   };
 }
 
@@ -214,7 +226,45 @@ describe("D20 helper pins and installer", () => {
     ).rejects.toThrow(/^desktop-helper-unsafe-path: .*overlaps the workspace/);
   });
 
-  it("refuses BROWX_DESKTOP_HELPER_PATH when group- or world-writable on POSIX", () => {
+  it("refuses installing as root (uid 0) before fetching or writing anything", async () => {
+    const home = makeTempDir();
+    const payload = Buffer.from("binary-bytes");
+    const pin = makePin(payload);
+    let fetched = false;
+    await expect(
+      installDesktopHelper({
+        ctx: makeCtx(home, {}, 0),
+        arch: "x64",
+        pins: pinTable(pin),
+        fetcher: () => {
+          fetched = true;
+          return Promise.resolve(responseOf([payload]));
+        },
+      }),
+    ).rejects.toThrow(/^desktop-helper-unsafe-path: .*does not run as root/);
+    expect(fetched).toBe(false);
+    expect(existsSync(join(home, ".browxai-helpers"))).toBe(false);
+  });
+
+  it("refuses a helper directory owned by another user", async () => {
+    if (process.platform === "win32") return;
+    const home = makeTempDir();
+    const helperDir = join(home, ".browxai-helpers");
+    mkdirSync(helperDir, { mode: 0o700 });
+    const payload = Buffer.from("binary-bytes");
+    const pin = makePin(payload);
+    const foreignUid = (typeof process.getuid === "function" ? process.getuid() : 0) + 1;
+    await expect(
+      installDesktopHelper({
+        ctx: makeCtx(home, {}, foreignUid),
+        arch: "x64",
+        pins: pinTable(pin),
+        fetcher: () => Promise.resolve(responseOf([payload])),
+      }),
+    ).rejects.toThrow(/^desktop-helper-unsafe-path: .*owned by another user/);
+  });
+
+  it("refuses BROWX_DESKTOP_HELPER_PATH when group- or world-writable or owned by another user on POSIX", () => {
     if (process.platform === "win32") return;
     const dir = makeTempDir();
     const bin = join(dir, "helper");
@@ -225,6 +275,9 @@ describe("D20 helper pins and installer", () => {
       new RegExp(`^desktop-helper-unsafe-path: .*${HELPER_PATH_ENV}`),
     );
     chmodSync(bin, 0o755);
+    expect(() => assertSafeHelperOverride(bin, { platform: "linux", uid: (uid ?? 0) + 1 })).toThrow(
+      /^desktop-helper-unsafe-path: .*owned by another user/,
+    );
     expect(assertSafeHelperOverride(bin, { platform: "linux", uid })).toBe(bin);
   });
 });
