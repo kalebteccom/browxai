@@ -128,6 +128,9 @@ export function resolveNativeVideoBasePath(
   }
   const rel = userPath ?? `videos/${defaultNativeVideoFilename(sessionId)}`;
   const resolved = resolveWorkspaceWritePath(workspaceRoot, rel, tool);
+  // `resolved` is BROWX_WORKSPACE-derived by construction via
+  // `resolveWorkspaceWritePath`; `dirname(resolved)` stays inside the
+  // workspace root and never touches cwd.
   const parent = dirname(resolved);
   if (parent && parent !== resolved && !existsSync(parent)) {
     mkdirSync(parent, { recursive: true });

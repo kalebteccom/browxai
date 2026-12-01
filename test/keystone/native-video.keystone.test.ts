@@ -22,6 +22,15 @@ function parseText<T>(res: { content: Array<{ type: string; text?: string }> }):
   return { text, body: JSON.parse(text) as T };
 }
 
+async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return predicate();
+}
+
 interface VideoSegmentEnvelope {
   index: number;
   relativePath: string;
@@ -146,8 +155,12 @@ describePosix("native-video keystone: Android emulator/device recording and refu
       expect(early.body.ok, early.text).toBe(false);
       expect(early.body.error, early.text).toMatch(/still in progress/i);
 
-      // Give the fake screenrecord process a brief moment to register its SIGINT handler.
-      await new Promise((r) => setTimeout(r, 80));
+      // Wait for fake screenrecord to start and register its SIGINT handler (same sync tick as log append).
+      const recReady = await waitForCondition(() =>
+        fakeAdb.readLog().some((argv) => argv.includes("screenrecord")),
+      );
+      expect(recReady, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      await new Promise((r) => setTimeout(r, 25));
 
       const stopped = parseText<{
         ok?: boolean;
@@ -202,7 +215,8 @@ describePosix("native-video keystone: Android emulator/device recording and refu
     process.env.BROWX_WORKSPACE = workspace;
     process.env.BROWX_CAPABILITIES = "read,navigation,action,human,native-device,file-io";
     process.env.BROWX_ANDROID_APP_SERIAL = "emulator-5554";
-    fakeAdb.update({ foreground: `${APP_ID}/.MainActivity`, screenrecordDurationMs: 120 });
+    fakeAdb.update({ foreground: `${APP_ID}/.MainActivity`, screenrecordDurationMs: 250 });
+    fakeAdb.clearLog();
 
     const server = await createServer({ headless: true, browserType: "android-app" });
     try {
@@ -216,8 +230,12 @@ describePosix("native-video keystone: Android emulator/device recording and refu
       );
       expect(opened.body.ok, opened.text).toBe(true);
 
-      // Wait long enough for segment 0 to rotate into segment 1 even under CI load.
-      await new Promise((r) => setTimeout(r, 450));
+      // Wait until segment 0 exits naturally, gets pulled, and segment 1 starts.
+      const rotated = await waitForCondition(
+        () => fakeAdb.readLog().filter((argv) => argv.includes("screenrecord")).length >= 2,
+      );
+      expect(rotated, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      await new Promise((r) => setTimeout(r, 25));
 
       // Close directly without calling stop_video; teardown finalizes and caches segments.
       const closed = parseText<{ ok?: boolean; wasOpen?: boolean }>(
@@ -253,6 +271,7 @@ describePosix("native-video keystone: Android emulator/device recording and refu
     process.env.BROWX_ANDROID_DEVICE_APPS = APP_ID;
     process.env.BROWX_ANDROID_APP_ID = APP_ID;
     fakeAdb.update({ foreground: `${APP_ID}/.MainActivity`, screenrecordDurationMs: 15_000 });
+    fakeAdb.clearLog();
 
     const server = await createServer({ headless: true, browserType: "android-app" });
     try {
@@ -267,7 +286,11 @@ describePosix("native-video keystone: Android emulator/device recording and refu
       expect(opened.body.ok, opened.text).toBe(true);
       expect(opened.text).not.toContain(PHONE_SERIAL);
 
-      await new Promise((r) => setTimeout(r, 80));
+      const phoneRecReady = await waitForCondition(() =>
+        fakeAdb.readLog().some((argv) => argv.includes("screenrecord")),
+      );
+      expect(phoneRecReady, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      await new Promise((r) => setTimeout(r, 25));
 
       // Leave the allowlisted app mid-recording -> G5 poll (1s) must stop and
       // discard the tainted segment without pulling it into $BROWX_WORKSPACE.

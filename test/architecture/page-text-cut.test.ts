@@ -151,6 +151,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     line: "entry.path.slice(0, cut)",
     why: "an index cut: the parent's tree path",
   },
+  {
+    file: "src/page/native-video-paths.ts",
+    line: 'token.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)',
+    why: "internal random temp-file token for on-device /data/local/tmp segment names, never page text or emitted in a tool result",
+  },
   { file: "src/page/perf-audit.ts", line: "sortedIssues.slice(0, n)", why: "an array of issues" },
   { file: "src/page/find.ts", line: "scored.slice(0, max)", why: "an array of candidates" },
   {

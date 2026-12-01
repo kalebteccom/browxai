@@ -592,6 +592,10 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
 
   it("closes newly spawned child and removes remote temp file when stop() races start()", async () => {
     let releaseStart!: (proc: NativeVideoProcess) => void;
+    let markStartEntered!: () => void;
+    const startEntered = new Promise<void>((resolve) => {
+      markStartEntered = resolve;
+    });
     const lateProc = makeFakeProc();
     const removed: string[] = [];
     const basePath = resolveNativeVideoBasePath(ws, "race", "videos/race.mp4", "open_session");
@@ -604,6 +608,7 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
         startSegment: () =>
           new Promise<NativeVideoProcess>((resolve) => {
             releaseStart = resolve;
+            markStartEntered();
           }),
         pullSegment: async () => undefined,
         removeRemoteSegment: async (remote) => {
@@ -615,6 +620,7 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     );
 
     const startPromise = ctrl.start();
+    await startEntered;
     const stopPromise = ctrl.stop();
     releaseStart(lateProc);
 

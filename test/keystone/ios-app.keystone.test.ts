@@ -25,7 +25,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -542,6 +542,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
   let posixWorkspace: string;
   let fakeBinDir: string;
   let spawnLogPath: string;
+  let recordReadyPath: string;
   let savedPath: string | undefined;
   const savedPosixEnv: Record<string, string | undefined> = {};
   const IOS_SECRET = "ios-live-secret-554433";
@@ -599,12 +600,14 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
       fixtureMp4,
       Buffer.from("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=", "base64"),
     );
+    recordReadyPath = join(fakeBinDir, "record-ready");
     const recordHelper = join(fakeBinDir, "record-video.mjs");
     writeFileSync(
       recordHelper,
       [
-        'import { copyFileSync } from "node:fs";',
+        'import { copyFileSync, writeFileSync } from "node:fs";',
         `const src = ${JSON.stringify(fixtureMp4)};`,
+        `const readyFile = ${JSON.stringify(recordReadyPath)};`,
         "const dst = process.argv[2];",
         "let done = false;",
         "const finish = () => {",
@@ -615,6 +618,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
         "};",
         'process.on("SIGINT", finish);',
         'process.on("SIGTERM", finish);',
+        'writeFileSync(readyFile, "ready");',
         "setTimeout(finish, 15_000);",
         "",
       ].join("\n"),
@@ -826,6 +830,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
   });
 
   it("records iOS Simulator H.264 video via simctl io recordVideo and finalizes on SIGINT", async () => {
+    rmSync(recordReadyPath, { force: true });
     const vidSession = "ios-posix-video";
     const opened = await callPosixJson<{
       ok: boolean;
@@ -841,7 +846,15 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     expect(opened.video?.relativePath, JSON.stringify(opened)).toBe("videos/ios-sim.mp4");
     expect(opened.video?.finalizesOn, JSON.stringify(opened)).toBe("stop_video");
 
-    await new Promise((r) => setTimeout(r, 80));
+    // Wait for the stand-in recorder process to finish Node startup and register
+    // its SIGINT handler before sending stop_video (avoids cold-start flake under CI load).
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(recordReadyPath) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(existsSync(recordReadyPath), "record-video helper never signaled SIGINT readiness").toBe(
+      true,
+    );
 
     const stopped = await callPosixJson<{
       ok: boolean;
