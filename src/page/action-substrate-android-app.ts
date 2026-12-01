@@ -213,15 +213,18 @@ export class NativeActionSubstrate implements ActionSubstrate {
   /** Tap the field to focus it, then type. `input text` goes to whatever holds
    *  focus, so the tap is load-bearing and not a convenience. */
   async fill(args: actions.FillArgs): Promise<ActionResult> {
-    const action = { ...descriptorFor("fill", args.target), value: args.value };
+    const safeAction = descriptorFor("fill", args.target);
+    const action = { ...safeAction, value: args.value };
     const aliasErr = nativeAliasRefusal(this.secrets, args.value, this.engine, ANDROID_SECRET_WHY);
     if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     if (args.target.coords) {
       return this.observe(async () => {
         try {
           const secErr = await this.secureFieldRefusal(args.target.coords);
-          if (secErr) return nativeResult(action, false, { error: secErr });
+          if (secErr) return nativeResult(safeAction, false, { error: secErr });
           await this.io.tap(args.target.coords!.x, args.target.coords!.y);
+          const focusErr = await this.secureFieldRefusal(undefined, false);
+          if (focusErr) return nativeResult(safeAction, false, { error: focusErr });
           await this.io.typeText(args.value);
           return nativeResult(action, true);
         } catch (err) {
@@ -234,8 +237,10 @@ export class NativeActionSubstrate implements ActionSubstrate {
     const pre = this.structure?.peek?.();
     try {
       const secErr = await this.secureFieldRefusal(at.point, true);
-      if (secErr) return nativeResult(action, false, { error: secErr });
+      if (secErr) return nativeResult(safeAction, false, { error: secErr });
       await this.io.tap(at.point.x, at.point.y);
+      const focusErr = await this.secureFieldRefusal(undefined, false);
+      if (focusErr) return nativeResult(safeAction, false, { error: focusErr });
       await this.io.typeText(args.value);
     } catch (err) {
       return nativeResult(action, false, { error: messageOf(err) });
@@ -252,7 +257,8 @@ export class NativeActionSubstrate implements ActionSubstrate {
   /** A hardware or software key. A single printable character is TEXT and is
    *  typed, matching what the web engines do with `press("a")`. */
   async press(args: actions.PressArgs): Promise<ActionResult> {
-    const action = { ...descriptorFor("press", args.target), value: args.key };
+    const safeAction = descriptorFor("press", args.target);
+    const action = { ...safeAction, value: args.key };
     const aliasErr = nativeAliasRefusal(this.secrets, args.key, this.engine, ANDROID_SECRET_WHY);
     if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     const keycode = androidKeyCode(args.key);
@@ -279,7 +285,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
         if (!keycode) {
           try {
             const secErr = await this.secureFieldRefusal(at.point, true);
-            if (secErr) return nativeResult(action, false, { error: secErr });
+            if (secErr) return nativeResult(safeAction, false, { error: secErr });
           } catch (err) {
             return nativeResult(action, false, { error: messageOf(err) });
           }
@@ -292,10 +298,11 @@ export class NativeActionSubstrate implements ActionSubstrate {
             return nativeResult(action, false, { error: msg });
           }
         }
-      } else if (!keycode) {
+      }
+      if (!keycode) {
         try {
           const secErr = await this.secureFieldRefusal(undefined, false);
-          if (secErr) return nativeResult(action, false, { error: secErr });
+          if (secErr) return nativeResult(safeAction, false, { error: secErr });
         } catch (err) {
           return nativeResult(action, false, { error: messageOf(err) });
         }
