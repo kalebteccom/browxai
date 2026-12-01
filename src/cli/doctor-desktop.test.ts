@@ -55,7 +55,7 @@ describe("desktopChecks (RFC 0016 section 11)", () => {
     expect(one.some((r) => r.detail === "default target exe:/usr/bin/a")).toBe(true);
   });
 
-  it("reports Linux helper status rows and the Windows placeholder row", async () => {
+  it("reports Linux and Windows helper status rows", async () => {
     const linuxRows = await linux({ BROWX_DESKTOP_APPS: "exe:/usr/bin/a" });
     expect(linuxRows.every((r) => r.ok)).toBe(true);
     expect(linuxRows.some((r) => r.detail.includes("helper:"))).toBe(true);
@@ -65,9 +65,20 @@ describe("desktopChecks (RFC 0016 section 11)", () => {
       env: { BROWX_DESKTOP_APPS: "path:C:\\Apps\\a.exe" },
       hostPlatform: "win32",
       capabilityOn: true,
+      windows: {
+        arch: "x64",
+        osRelease: "10.0.22631",
+        run: () => {
+          throw new Error("stubbed");
+        },
+      },
     });
-    expect(winRows.at(-1)).toMatchObject({ info: true });
-    expect(winRows.at(-1)?.detail).toContain("windows-app-helper-missing");
+    expect(winRows.every((r) => r.ok)).toBe(true);
+    expect(winRows.some((r) => r.detail.includes("helper:"))).toBe(true);
+    expect(winRows.some((r) => r.detail.includes("Authenticode signer:"))).toBe(true);
+    expect(winRows.some((r) => r.detail.includes("Windows session:"))).toBe(true);
+    expect(winRows.some((r) => r.detail.includes("elevation:"))).toBe(true);
+    expect(winRows.some((r) => r.detail.includes("unverified on Windows hardware"))).toBe(true);
   });
 
   it("warns when a desktop kind is selected and the capability is off", async () => {

@@ -1,0 +1,455 @@
+//! Pure-Rust Windows input guards, G9 system/UAC deny lists, G13 operator Stop
+//! latch, UTF-16 surrogate-safe chunking, Win32 virtual-key mapping, and
+//! coordinate projection (RFC 0016). Compiles and runs unit tests on every OS.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use browxai_desktop_core::fence::{parse_human_idle_env, HUMAN_IDLE_ENV};
+use browxai_desktop_core::{HelperError, HelperResult};
+use browxai_desktop_protocol::{
+    DesktopModifier, NativePoint, NativeRect, DESKTOP_APP_HIGH_REACH, DESKTOP_STOPPED_BY_OPERATOR,
+};
+
+/// Maximum UTF-16 code units sent per `SendInput` text chunk before re-checking
+/// focus, human idle, secure field state, and operator Stop.
+pub const MAX_TEXT_CHUNK_UTF16: usize = 32;
+
+/// Win32 `WHEEL_DELTA` (120 units per standard wheel notch).
+pub const WHEEL_DELTA: i32 = 120;
+
+/// Protected Windows system, UAC, lock-screen, and credential surfaces (G9).
+/// The helper never launches, quits, focuses, captures, or sends input while
+/// any of these binaries is target or frontmost.
+const DENIED_SYSTEM_SURFACES: &[&str] = &[
+    "consent.exe",
+    "logonui.exe",
+    "lockapp.exe",
+    "credentialuibroker.exe",
+    "winlogon.exe",
+    "csrss.exe",
+    "lsass.exe",
+    "smss.exe",
+    "services.exe",
+    "useraccountcontrolsettings.exe",
+    "credwiz.exe",
+    "netplwiz.exe",
+];
+
+/// Additional elevated/high-reach system binaries refused directly on `launch`
+/// inside the helper as defense-in-depth alongside daemon policy.
+const DENIED_LAUNCH_BINARIES: &[&str] = &[
+    "runas.exe",
+    "msiexec.exe",
+    "regedit.exe",
+    "mmc.exe",
+    "taskmgr.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+];
+
+static OPERATOR_STOPPED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_operator_stopped() -> bool {
+    OPERATOR_STOPPED.load(Ordering::Acquire)
+}
+
+pub fn trigger_operator_stop() {
+    OPERATOR_STOPPED.store(true, Ordering::Release);
+}
+
+pub fn check_not_stopped(stopped: bool) -> HelperResult<()> {
+    if stopped {
+        return Err(HelperError::refused(
+            DESKTOP_STOPPED_BY_OPERATOR,
+            "the operator stopped the desktop helper; restart the helper before sending input.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn require_not_stopped() -> HelperResult<()> {
+    check_not_stopped(is_operator_stopped())
+}
+
+/// Read the human-first idle pause threshold from `BROWX_DESKTOP_HUMAN_IDLE_MS`
+/// (defaults to 1500 ms; 0 disables pause).
+pub fn configured_human_idle_ms() -> u64 {
+    let raw = std::env::var(HUMAN_IDLE_ENV).ok();
+    parse_human_idle_env(raw.as_deref())
+}
+
+fn normalized_exe_basename(identity_or_path: &str) -> String {
+    let stripped = identity_or_path
+        .trim()
+        .strip_prefix("path:")
+        .or_else(|| identity_or_path.trim().strip_prefix("aumid:"))
+        .unwrap_or_else(|| identity_or_path.trim());
+    let leaf = stripped
+        .rsplit(['\\', '/', '!'])
+        .next()
+        .unwrap_or(stripped)
+        .trim();
+    leaf.to_ascii_lowercase()
+}
+
+/// True when `identity_or_path` names a protected Windows system/UAC surface (G9).
+pub fn is_denied_system_surface(identity_or_path: &str) -> bool {
+    let base = normalized_exe_basename(identity_or_path);
+    DENIED_SYSTEM_SURFACES.iter().any(|&d| d == base)
+}
+
+/// True when `identity_or_path` is refused for direct helper `launch`.
+pub fn is_denied_launch_binary(identity_or_path: &str) -> bool {
+    let base = normalized_exe_basename(identity_or_path);
+    DENIED_SYSTEM_SURFACES.iter().any(|&d| d == base)
+        || DENIED_LAUNCH_BINARIES.iter().any(|&d| d == base)
+}
+
+/// Parsed, validated Windows launch target (never accepts shell metacharacters,
+/// arguments, UNC paths, or denied system/elevation binaries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchTarget {
+    ExecutablePath(String),
+    Aumid(String),
+}
+
+/// Parse and validate a Windows launch identity (`path:<drive>:\...` or `aumid:<id>`).
+pub fn parse_launch_target(identity: &str) -> HelperResult<LaunchTarget> {
+    let trimmed = identity.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err(HelperError::refused(
+            "desktop-app-id-invalid",
+            "Windows launch identity is empty or contains control characters.",
+        ));
+    }
+    if is_denied_launch_binary(trimmed) {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("refusing to launch protected or high-reach Windows binary '{trimmed}'."),
+        ));
+    }
+    if let Some(raw_path) = trimmed.strip_prefix("path:") {
+        let p = raw_path.trim();
+        let bytes = p.as_bytes();
+        if bytes.len() < 4
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || (bytes[2] != b'\\' && bytes[2] != b'/')
+            || p.contains("..")
+            || p.contains('"')
+        {
+            return Err(HelperError::refused(
+                "desktop-app-id-invalid",
+                format!("Windows launch path must be an absolute drive-letter path, got '{p}'."),
+            ));
+        }
+        return Ok(LaunchTarget::ExecutablePath(p.replace('/', "\\")));
+    }
+    if let Some(raw_aumid) = trimmed.strip_prefix("aumid:") {
+        let aumid = raw_aumid.trim();
+        if aumid.is_empty()
+            || aumid.len() > 256
+            || !aumid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'!'))
+        {
+            return Err(HelperError::refused(
+                "desktop-app-id-invalid",
+                format!("invalid Windows AppUserModelID '{aumid}'."),
+            ));
+        }
+        return Ok(LaunchTarget::Aumid(aumid.to_string()));
+    }
+    Err(HelperError::refused(
+        "desktop-app-id-invalid",
+        format!("Windows app identity must start with 'path:' or 'aumid:', got '{trimmed}'."),
+    ))
+}
+
+/// Fail-closed check for UI Automation `IsPassword` property (G10).
+/// Only `Ok(false)` permits input; `Ok(true)` and `Err(_)` both refuse with
+/// `desktop-secure-field`.
+pub fn check_not_password_field(is_password: Result<bool, &str>) -> HelperResult<()> {
+    match is_password {
+        Ok(false) => Ok(()),
+        Ok(true) | Err(_) => Err(HelperError::secure_field()),
+    }
+}
+
+/// True when `point` lies strictly inside `rect` (`[x, x+width) x [y, y+height)`).
+pub fn point_in_rect(point: NativePoint, rect: NativeRect) -> bool {
+    rect.width > 0.0
+        && rect.height > 0.0
+        && point.x >= rect.x
+        && point.x < rect.x + rect.width
+        && point.y >= rect.y
+        && point.y < rect.y + rect.height
+}
+
+/// Split `text` into UTF-16 code-unit chunks of at most `max_units`, never
+/// splitting a UTF-16 surrogate pair (`0xD800..=0xDBFF` followed by
+/// `0xDC00..=0xDFFF`) across a chunk boundary.
+pub fn split_utf16_chunks(text: &str, max_units: usize) -> Vec<Vec<u16>> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let cap = max_units.max(2);
+    let mut chunks = Vec::new();
+    let mut offset = 0usize;
+    while offset < units.len() {
+        let mut end = (offset + cap).min(units.len());
+        if end < units.len() && end - offset > 1 && (0xD800..=0xDBFF).contains(&units[end - 1]) {
+            end -= 1;
+        }
+        chunks.push(units[offset..end].to_vec());
+        offset = end;
+    }
+    chunks
+}
+
+/// Map a `DesktopModifier` to its standard Win32 virtual-key code (`VK_*`).
+pub fn modifier_vk(modifier: DesktopModifier) -> u16 {
+    match modifier {
+        DesktopModifier::Shift => 0x10,   // VK_SHIFT
+        DesktopModifier::Control => 0x11, // VK_CONTROL
+        DesktopModifier::Alt => 0x12,     // VK_MENU
+        DesktopModifier::Meta => 0x5B,    // VK_LWIN
+    }
+}
+
+/// Map a Playwright/DOM key name to a Win32 virtual-key code (`VK_*`).
+/// Returns `None` for non-ASCII / Unicode characters that should be sent via
+/// `KEYEVENTF_UNICODE`.
+pub fn virtual_key_for(key: &str) -> Option<u16> {
+    let lower = key.trim().to_ascii_lowercase();
+    let vk = match lower.as_str() {
+        "enter" | "return" => 0x0D,
+        "tab" => 0x09,
+        "space" | " " => 0x20,
+        "backspace" => 0x08,
+        "delete" => 0x2E,
+        "escape" | "esc" => 0x1B,
+        "arrowleft" | "left" => 0x25,
+        "arrowup" | "up" => 0x26,
+        "arrowright" | "right" => 0x27,
+        "arrowdown" | "down" => 0x28,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "insert" => 0x2D,
+        "f1" => 0x70,
+        "f2" => 0x71,
+        "f3" => 0x72,
+        "f4" => 0x73,
+        "f5" => 0x74,
+        "f6" => 0x75,
+        "f7" => 0x76,
+        "f8" => 0x77,
+        "f9" => 0x78,
+        "f10" => 0x79,
+        "f11" => 0x7A,
+        "f12" => 0x7B,
+        ";" => 0xBA,
+        "=" => 0xBB,
+        "," => 0xBC,
+        "-" => 0xBD,
+        "." => 0xBE,
+        "/" => 0xBF,
+        "`" => 0xC0,
+        "[" => 0xDB,
+        "\\" => 0xDC,
+        "]" => 0xDD,
+        "'" => 0xDE,
+        _ => {
+            let bytes = lower.as_bytes();
+            if bytes.len() == 1 {
+                match bytes[0] {
+                    b'a'..=b'z' => u16::from(bytes[0].to_ascii_uppercase()),
+                    b'0'..=b'9' => u16::from(bytes[0]),
+                    _ => return None,
+                }
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(vk)
+}
+
+/// Project a physical screen point `(x, y)` into Win32 `SendInput` absolute
+/// virtual-desktop coordinates (`0..=65535`).
+pub fn to_sendinput_abs(
+    x: f64,
+    y: f64,
+    virtual_left: i32,
+    virtual_top: i32,
+    virtual_width: i32,
+    virtual_height: i32,
+) -> (i32, i32) {
+    let w = f64::from(virtual_width.max(1));
+    let h = f64::from(virtual_height.max(1));
+    let nx = (((x - f64::from(virtual_left)) * 65535.0) / (w - 1.0).max(1.0))
+        .round()
+        .clamp(0.0, 65535.0) as i32;
+    let ny = (((y - f64::from(virtual_top)) * 65535.0) / (h - 1.0).max(1.0))
+        .round()
+        .clamp(0.0, 65535.0) as i32;
+    (nx, ny)
+}
+
+/// Convert a pixel scroll delta into clamped Win32 wheel delta units.
+/// `invert = true` is used for vertical `MOUSEEVENTF_WHEEL` where positive
+/// scroll-down corresponds to a negative wheel delta.
+pub fn scroll_wheel_delta(delta_px: f64, invert: bool) -> i32 {
+    if delta_px.abs() < 0.5 {
+        return 0;
+    }
+    let notches = (delta_px / 40.0).clamp(-30.0, 30.0);
+    let raw = (notches * f64::from(WHEEL_DELTA)).round() as i32;
+    let non_zero = if raw == 0 {
+        if delta_px > 0.0 {
+            WHEEL_DELTA
+        } else {
+            -WHEEL_DELTA
+        }
+    } else {
+        raw
+    };
+    if invert {
+        -non_zero
+    } else {
+        non_zero
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use browxai_desktop_protocol::DESKTOP_SECURE_FIELD;
+
+    use super::*;
+
+    #[test]
+    fn denies_system_and_uac_surfaces_case_insensitively() {
+        assert!(is_denied_system_surface(
+            r"path:C:\Windows\System32\Consent.exe"
+        ));
+        assert!(is_denied_system_surface(r"C:\Windows\System32\LogonUI.exe"));
+        assert!(is_denied_system_surface("LockApp.exe"));
+        assert!(!is_denied_system_surface(r"path:C:\Apps\Demo\demo.exe"));
+
+        assert!(is_denied_launch_binary(
+            r"path:C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        ));
+        assert!(is_denied_launch_binary(r"path:C:\Windows\System32\cmd.exe"));
+        assert!(!is_denied_launch_binary(
+            r"path:C:\Program Files\Demo\demo.exe"
+        ));
+    }
+
+    #[test]
+    fn validates_launch_targets_and_rejects_traversal_or_shells() {
+        assert_eq!(
+            parse_launch_target(r"path:C:/Program Files/Demo/demo.exe").unwrap(),
+            LaunchTarget::ExecutablePath(r"C:\Program Files\Demo\demo.exe".to_string())
+        );
+        assert_eq!(
+            parse_launch_target("aumid:Contoso.Demo_8wekyb3d8bbwe!App").unwrap(),
+            LaunchTarget::Aumid("Contoso.Demo_8wekyb3d8bbwe!App".to_string())
+        );
+        assert_eq!(
+            parse_launch_target(r"path:C:\Windows\System32\consent.exe")
+                .unwrap_err()
+                .code,
+            DESKTOP_APP_HIGH_REACH
+        );
+        assert!(parse_launch_target(r"path:C:\Apps\..\Windows\app.exe").is_err());
+        assert!(parse_launch_target(r"path:\\server\share\app.exe").is_err());
+        assert!(parse_launch_target("aumid:Bad App; calc.exe").is_err());
+        assert!(parse_launch_target("notepad.exe").is_err());
+    }
+
+    #[test]
+    fn stop_latch_check_refuses_when_stopped() {
+        assert!(check_not_stopped(false).is_ok());
+        assert_eq!(
+            check_not_stopped(true).unwrap_err().code,
+            DESKTOP_STOPPED_BY_OPERATOR
+        );
+    }
+
+    #[test]
+    fn password_check_is_fail_closed() {
+        assert!(check_not_password_field(Ok(false)).is_ok());
+        assert_eq!(
+            check_not_password_field(Ok(true)).unwrap_err().code,
+            DESKTOP_SECURE_FIELD
+        );
+        assert_eq!(
+            check_not_password_field(Err("COM error")).unwrap_err().code,
+            DESKTOP_SECURE_FIELD
+        );
+    }
+
+    #[test]
+    fn utf16_chunker_preserves_surrogate_pairs_at_boundary() {
+        assert!(split_utf16_chunks("", 32).is_empty());
+        // 31 ASCII chars + 1 emoji (2 UTF-16 code units = 33 total).
+        // Naive split at 32 would cleave the surrogate pair; chunker must back up to 31.
+        let mut s = "a".repeat(31);
+        s.push('🚀');
+        s.push('z');
+        let chunks = split_utf16_chunks(&s, MAX_TEXT_CHUNK_UTF16);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), 31);
+        assert_eq!(chunks[1].len(), 3);
+        assert_eq!(String::from_utf16(&chunks[0]).unwrap(), "a".repeat(31));
+        assert_eq!(String::from_utf16(&chunks[1]).unwrap(), "🚀z");
+    }
+
+    #[test]
+    fn maps_virtual_keys_and_modifiers() {
+        assert_eq!(virtual_key_for("Enter"), Some(0x0D));
+        assert_eq!(virtual_key_for("ArrowDown"), Some(0x28));
+        assert_eq!(virtual_key_for("a"), Some(0x41));
+        assert_eq!(virtual_key_for("9"), Some(0x39));
+        assert_eq!(virtual_key_for("F12"), Some(0x7B));
+        assert_eq!(virtual_key_for("é"), None);
+        assert_eq!(modifier_vk(DesktopModifier::Control), 0x11);
+        assert_eq!(modifier_vk(DesktopModifier::Meta), 0x5B);
+    }
+
+    #[test]
+    fn projects_virtual_desktop_coords_and_bounds() {
+        let rect = NativeRect {
+            x: 100.0,
+            y: 50.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert!(point_in_rect(NativePoint { x: 100.0, y: 50.0 }, rect));
+        assert!(!point_in_rect(NativePoint { x: 500.0, y: 50.0 }, rect));
+        assert!(!point_in_rect(NativePoint { x: 99.0, y: 50.0 }, rect));
+
+        assert_eq!(to_sendinput_abs(0.0, 0.0, 0, 0, 1920, 1080), (0, 0));
+        assert_eq!(
+            to_sendinput_abs(1919.0, 1079.0, 0, 0, 1920, 1080),
+            (65535, 65535)
+        );
+        // Multi-monitor negative left origin.
+        assert_eq!(to_sendinput_abs(-1920.0, 0.0, -1920, 0, 3840, 1080), (0, 0));
+    }
+
+    #[test]
+    fn converts_scroll_deltas() {
+        assert_eq!(scroll_wheel_delta(0.0, true), 0);
+        assert!(scroll_wheel_delta(120.0, true) < 0);
+        assert!(scroll_wheel_delta(-120.0, true) > 0);
+        assert!(scroll_wheel_delta(120.0, false) > 0);
+    }
+}

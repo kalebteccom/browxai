@@ -1,9 +1,9 @@
 # ci-optimised: v1
-# Linux X11 + AT-SPI2 desktop helper build and Xvfb keystone (RFC 0016 section 7.3).
+# Linux X11 + AT-SPI2 desktop helper build, Windows cross-check, and Xvfb keystone (RFC 0016 section 7.3).
 # Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
 # No brace-style variable references (Woodpecker substitutes them before the shell runs).
 # AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs desktop`
-# before `install`, `helper-build` (rust image without node), and `keystone-linux`.
+# before `install`, `helper-build`, `helper-check-windows` (rust images without node), and `keystone-linux`.
 # Non-desktop PRs exit 0 holding zero gate slots; git/base errors and infra files fail open.
 when:
   - event: push
@@ -48,6 +48,23 @@ steps:
       - >-
         bash scripts/gate-slot.sh bash -c
         "cd helpers/desktop && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --release --locked --bin browxai-desktop-helper && mkdir -p target/release && cp /cargo-target/release/browxai-desktop-helper target/release/browxai-desktop-helper"
+
+  - name: helper-check-windows
+    image: rust:1.100.0-bookworm
+    depends_on: [check-affected]
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /home/gitops/cache/browxai/cargo-target:/cargo-target
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+      CARGO_TARGET_DIR: /cargo-target
+    commands:
+      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
+      - rustup target add x86_64-pc-windows-msvc
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        "cd helpers/desktop && cargo check --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper && cargo clippy --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings"
 
   - name: keystone-linux
     image: node:26-bookworm

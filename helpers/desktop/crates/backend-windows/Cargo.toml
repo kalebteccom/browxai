@@ -6,5 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64.workspace = true
 browxai-desktop-core = { path = "../core" }
 browxai-desktop-protocol = { path = "../protocol" }
+png.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -3,17 +3,18 @@
 // Each OS owns one row here so each platform slice edits only its own line:
 //   - macos-app: connects to the macOS Desktop Helper Unix socket.
 //   - linux-app: spawns and connects to the verified Linux desktop helper.
-//   - windows-app: placeholder until the Windows helper slice lands.
+//   - windows-app: connects to the Windows Desktop Helper named pipe.
 
 import type { DesktopEngineKind } from "../../desktop-types.js";
 import { connectLinuxHelper } from "./connect-linux.js";
 import { connectMacosHelper } from "./connect-macos.js";
-import { missingHelper, type DesktopConnector } from "./desktop-launch.js";
+import { connectWindowsHelper } from "./connect-windows.js";
+import type { DesktopConnector } from "./desktop-launch.js";
 
 const CONNECTORS: Readonly<Record<DesktopEngineKind, DesktopConnector>> = {
   "macos-app": () => connectMacosHelper(),
   "linux-app": () => connectLinuxHelper(),
-  "windows-app": missingHelper,
+  "windows-app": () => connectWindowsHelper(),
 };
 
 /** Return the helper connector for `kind`. */
