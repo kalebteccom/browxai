@@ -24,7 +24,6 @@ function parseText<T>(res: { content: Array<{ type: string; text?: string }> }):
 
 interface VideoSegmentEnvelope {
   index: number;
-  path: string;
   relativePath: string;
   bytes: number;
   codec: string;
@@ -162,6 +161,7 @@ describePosix("native-video keystone: Android emulator/device recording and refu
       expect(stopped.body.segmentCount, stopped.text).toBe(1);
       expect(stopped.body.totalBytes, stopped.text).toBeGreaterThan(0);
       expect(stopped.body.segments?.[0]?.relativePath, stopped.text).toBe("videos/emu.mp4");
+      expect("path" in (stopped.body.segments?.[0] ?? {})).toBe(false);
       expect(existsSync(join(workspace, "videos/emu.mp4"))).toBe(true);
       expect(readdirSync(fakeAdb.remoteDir)).toEqual([]);
 
@@ -269,13 +269,16 @@ describePosix("native-video keystone: Android emulator/device recording and refu
 
       await new Promise((r) => setTimeout(r, 80));
 
-      // Leave the allowlisted app mid-recording -> G5 poll (1s) must stop and truncate.
+      // Leave the allowlisted app mid-recording -> G5 poll (1s) must stop and
+      // discard the tainted segment without pulling it into $BROWX_WORKSPACE.
+      fakeAdb.clearLog();
       fakeAdb.update({ foreground: "com.bank.private/.VaultActivity" });
       await new Promise((r) => setTimeout(r, 1_350));
 
       const stopped = parseText<{
         ok?: boolean;
         finalized?: boolean;
+        segmentCount?: number;
         truncated?: boolean;
         truncatedCode?: string;
         segments?: VideoSegmentEnvelope[];
@@ -286,16 +289,23 @@ describePosix("native-video keystone: Android emulator/device recording and refu
       expect(stopped.body.truncatedCode, stopped.text).toBe(
         "android-device-foreground-not-allowed",
       );
-      expect(stopped.body.segments?.[0]?.truncated, stopped.text).toBe(true);
-      expect(stopped.body.segments?.[0]?.truncatedCode, stopped.text).toBe(
-        "android-device-foreground-not-allowed",
-      );
+      expect(stopped.body.segmentCount, stopped.text).toBe(0);
+      expect(stopped.body.segments, stopped.text).toEqual([]);
+      expect(existsSync(join(workspace, "videos/phone.mp4"))).toBe(false);
+      expect(fakeAdb.readLog().some((argv) => argv.includes("pull"))).toBe(false);
       expect(stopped.text).not.toContain(PHONE_SERIAL);
 
-      const got = parseText<{ ok?: boolean; truncatedCode?: string }>(
-        await server.handlers.get_video!({ session }),
-      );
+      const got = parseText<{
+        ok?: boolean;
+        segmentCount?: number;
+        segments?: VideoSegmentEnvelope[];
+        truncated?: boolean;
+        truncatedCode?: string;
+      }>(await server.handlers.get_video!({ session }));
       expect(got.body.ok, got.text).toBe(true);
+      expect(got.body.segmentCount, got.text).toBe(0);
+      expect(got.body.segments, got.text).toEqual([]);
+      expect(got.body.truncated, got.text).toBe(true);
       expect(got.body.truncatedCode, got.text).toBe("android-device-foreground-not-allowed");
       expect(got.text).not.toContain(PHONE_SERIAL);
       expect(readdirSync(fakeAdb.remoteDir)).toEqual([]);
@@ -306,7 +316,7 @@ describePosix("native-video keystone: Android emulator/device recording and refu
     }
   });
 
-  it("refuses desktop engines, .webm native paths, and workspace escapes with precise codes", async () => {
+  it("refuses desktop engines, non-mp4/mov native paths, and workspace escapes with precise codes", async () => {
     clearBrowxEnv();
     process.env.BROWX_WORKSPACE = workspace;
     process.env.BROWX_CAPABILITIES =
@@ -328,15 +338,17 @@ describePosix("native-video keystone: Android emulator/device recording and refu
         expect(res.body.code, res.text).toBe("desktop-video-unsupported");
       }
 
-      const webm = parseText<{ ok?: boolean; code?: string }>(
-        await server.handlers.open_session!({
-          session: "bad-ext",
-          engine: "android-app",
-          recordVideo: { path: "videos/bad.webm" },
-        }),
-      );
-      expect(webm.body.ok, webm.text).toBe(false);
-      expect(webm.body.code, webm.text).toBe("native-video-format-unsupported");
+      for (const badExt of ["videos/bad.webm", "videos/bad.mkv", "videos/noext"]) {
+        const bad = parseText<{ ok?: boolean; code?: string }>(
+          await server.handlers.open_session!({
+            session: "bad-ext",
+            engine: "android-app",
+            recordVideo: { path: badExt },
+          }),
+        );
+        expect(bad.body.ok, bad.text).toBe(false);
+        expect(bad.body.code, bad.text).toBe("native-video-format-unsupported");
+      }
 
       const escape = parseText<{ ok?: boolean; error?: string }>(
         await server.handlers.open_session!({

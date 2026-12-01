@@ -365,7 +365,10 @@ export function registerStorageArtifactHarVideoTools(
       const g = gateCheck("get_video");
       if (g) return g;
       try {
-        return await executeGetVideo({ format, session }, { registry, entryFor, okText, errText });
+        return await executeGetVideo(
+          { format, session },
+          { registry, entryFor, workspaceRoot: workspace.root, okText, errText },
+        );
       } catch (err) {
         return errText("get_video", err);
       }

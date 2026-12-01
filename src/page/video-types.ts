@@ -8,12 +8,11 @@
 // can reach it without reaching playwright-core. `video.ts` re-exports every
 // name, so existing importers are unchanged. (RFC 0009 P3.)
 
-/** One finalized video segment on disk. Workspace-rooted; never contains a device serial. */
+/** One finalized video segment on disk. Workspace-relative only; never exposes
+ *  host paths or device serials in public segment listings. */
 export interface VideoSegmentInfo {
   /** Zero-based segment order index. */
   index: number;
-  /** Workspace-rooted absolute file path on disk. */
-  path: string;
   /** Portable workspace-relative artifact path (forward-slashed, serial-free). */
   relativePath: string;
   /** On-disk byte size of this segment. */
@@ -28,7 +27,7 @@ export interface VideoSegmentInfo {
   gapMs: number;
   /** True when this segment was cut short by a guard rail or cap. */
   truncated?: boolean;
-  /** Precise machine-readable truncation code (e.g. `android-device-foreground-not-allowed`). */
+  /** Precise machine-readable truncation code (e.g. `native-video-time-cap`). */
   truncatedCode?: string;
   /** Human-readable truncation reason (serial-free). */
   truncatedReason?: string;

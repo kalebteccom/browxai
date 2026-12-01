@@ -12,6 +12,7 @@ import {
   type SessionEntry,
   type SessionRegistry,
 } from "../session/registry.js";
+import { resolveWorkspaceReadPath } from "../util/workspace.js";
 import type { EnvelopeHost, ToolResponse } from "./host.js";
 
 type VideoTool = "stop_video" | "get_video";
@@ -108,7 +109,7 @@ function nativeVideoHint(
   if (segmentCount > 1) {
     return (
       `Segmented native capture produced ${segmentCount} ordered ${codec} files ` +
-      "(no ffmpeg concatenation is performed). Read each segment in order from `segments[i].path`."
+      "(no ffmpeg concatenation is performed). Read each segment in order from `segments[i].relativePath` under `$BROWX_WORKSPACE`."
     );
   }
   if (inlineBase64 !== undefined) {
@@ -118,28 +119,44 @@ function nativeVideoHint(
   return 'Native video finalized on disk. Read it at `path` (or `segments`), or re-call with `format:"bytes"` for inline base64 when under 1 MiB.';
 }
 
+function truncatedEmptyHint(video: VideoRecorderState): string {
+  return video.truncatedCode === "android-device-foreground-not-allowed"
+    ? "Recording stopped because the foreground left the allowlisted app; the in-flight segment was discarded and never pulled into the workspace."
+    : "Recording was truncated before any segment could be finalized on disk.";
+}
+
 function formatBrowserVideoGet(
-  sessionId: string,
-  targetPath: string,
-  format: "path" | "bytes",
+  opts: {
+    sessionId: string;
+    targetPath: string;
+    format: "path" | "bytes";
+    workspaceRoot: string;
+    closed: boolean;
+  },
   env: VideoEnvelope,
-  closed: boolean,
 ): ToolResponse {
-  const r = readVideoIfReady(targetPath, format, VIDEO_INLINE_CAP_BYTES);
+  // Re-validate workspace containment at read time to close symlink-swap TOCTOU.
+  let safePath: string;
+  try {
+    safePath = resolveWorkspaceReadPath(opts.workspaceRoot, opts.targetPath, "get_video");
+  } catch (err) {
+    return env.errText("get_video", err);
+  }
+  const r = readVideoIfReady(safePath, opts.format, VIDEO_INLINE_CAP_BYTES);
   if (!r.exists) {
-    const msg = closed
-      ? `get_video: the .webm is not on disk at "${targetPath}".`
-      : `get_video: the .webm is not yet on disk at "${targetPath}". ` +
+    const msg = opts.closed
+      ? `get_video: the .webm is not on disk at "${safePath}".`
+      : `get_video: the .webm is not yet on disk at "${safePath}". ` +
         "Playwright finalizes recordVideo only when the context closes. " +
         "Call `close_session` to flush, then re-call `get_video`.";
     return env.errText("get_video", new Error(msg));
   }
   return env.okText({
     ok: true,
-    session: sessionId,
+    session: opts.sessionId,
     path: r.path,
     bytes: r.bytes ?? 0,
-    format,
+    format: opts.format,
     ...(r.inlineBase64 !== undefined ? { videoBase64: r.inlineBase64 } : {}),
     ...(r.tooLargeToInline ? { tooLargeToInline: true } : {}),
     hint: browserVideoHint(r.inlineBase64, r.tooLargeToInline),
@@ -147,14 +164,35 @@ function formatBrowserVideoGet(
 }
 
 function formatNativeVideoGet(
-  sessionId: string,
-  video: VideoRecorderState,
-  format: "path" | "bytes",
+  opts: {
+    sessionId: string;
+    video: VideoRecorderState;
+    format: "path" | "bytes";
+    workspaceRoot: string;
+  },
   env: VideoEnvelope,
 ): ToolResponse {
+  const { sessionId, video, format, workspaceRoot } = opts;
   const segments = video.segments ?? [];
   const first = segments[0];
   if (!first) {
+    if (video.truncated) {
+      return env.okText({
+        ok: true,
+        session: sessionId,
+        native: true,
+        bytes: 0,
+        totalBytes: 0,
+        totalGapMs: 0,
+        format,
+        codec: video.codec ?? "mp4/h264",
+        segmented: Boolean(video.segmented),
+        segmentCount: 0,
+        segments: [],
+        ...truncationFields(video),
+        hint: truncatedEmptyHint(video),
+      });
+    }
     return env.errText(
       "get_video",
       new Error(
@@ -162,8 +200,15 @@ function formatNativeVideoGet(
       ),
     );
   }
+  // Resolve workspace-relative segment path and re-verify symlink containment at read time.
+  let firstAbsPath: string;
+  try {
+    firstAbsPath = resolveWorkspaceReadPath(workspaceRoot, first.relativePath, "get_video");
+  } catch (err) {
+    return env.errText("get_video", err);
+  }
   const firstRead = readVideoIfReady(
-    first.path,
+    firstAbsPath,
     segments.length === 1 ? format : "path",
     VIDEO_INLINE_CAP_BYTES,
   );
@@ -182,7 +227,7 @@ function formatNativeVideoGet(
     ok: true,
     session: sessionId,
     native: true,
-    path: first.path,
+    path: firstAbsPath,
     relativePath: first.relativePath,
     bytes: firstRead.bytes ?? first.bytes,
     totalBytes,
@@ -197,6 +242,14 @@ function formatNativeVideoGet(
     ...(tooLarge ? { tooLargeToInline: true } : {}),
     hint: nativeVideoHint(codec, segments.length, firstRead.inlineBase64, tooLarge),
   });
+}
+
+function nativeStopHint(segments: readonly VideoSegmentInfo[], video: VideoRecorderState): string {
+  if (segments.length === 0 && video.truncated) return truncatedEmptyHint(video);
+  if (segments.length > 1) {
+    return `Native recording finalized into ${segments.length} ordered segments (no ffmpeg concat). Call \`get_video\` or read each segment from \`segments[i].relativePath\` under \`$BROWX_WORKSPACE\`.`;
+  }
+  return "Native recording finalized on disk. Call `get_video` to inspect or inline bytes (when under 1 MiB).";
 }
 
 export async function executeStopVideo(e: SessionEntry, env: VideoEnvelope): Promise<ToolResponse> {
@@ -227,13 +280,14 @@ export async function executeStopVideo(e: SessionEntry, env: VideoEnvelope): Pro
     if (handle) await stopNativeVideo(handle, e.video);
     const segments = e.video.segments ?? [];
     const { totalBytes, totalGapMs } = segmentTotals(segments);
+    const first = segments[0];
     return env.okText({
       ok: true,
       session: e.id,
       native: true,
       wasActive: true,
-      ...(e.video.targetPath ? { path: e.video.targetPath } : {}),
-      ...(e.video.relativePath ? { relativePath: e.video.relativePath } : {}),
+      ...(first && e.video.targetPath ? { path: e.video.targetPath } : {}),
+      ...(first ? { relativePath: first.relativePath } : {}),
       pendingFinalize: false,
       finalized: e.video.finalized,
       finalizesOn: "stop_video",
@@ -244,10 +298,7 @@ export async function executeStopVideo(e: SessionEntry, env: VideoEnvelope): Pro
       totalGapMs,
       segments,
       ...truncationFields(e.video),
-      hint:
-        segments.length > 1
-          ? `Native recording finalized into ${segments.length} ordered segments (no ffmpeg concat). Call \`get_video\` or read each segment from \`segments[i].path\`.`
-          : "Native recording finalized on disk. Call `get_video` to inspect or inline bytes (when under 1 MiB).",
+      hint: nativeStopHint(segments, e.video),
     });
   }
   const r = stopVideo(e.video);
@@ -268,6 +319,7 @@ export async function executeGetVideo(
   deps: {
     registry: SessionRegistry;
     entryFor: (session?: string) => Promise<SessionEntry>;
+    workspaceRoot: string;
   } & VideoEnvelope,
 ): Promise<ToolResponse> {
   const format = args.format ?? "path";
@@ -276,9 +328,23 @@ export async function executeGetVideo(
   if (!live) {
     const closed = deps.registry.lastClosedVideo(sessionId);
     if (closed) {
-      if (closed.native) return formatNativeVideoGet(sessionId, closed, format, deps);
+      if (closed.native) {
+        return formatNativeVideoGet(
+          { sessionId, video: closed, format, workspaceRoot: deps.workspaceRoot },
+          deps,
+        );
+      }
       if (closed.targetPath) {
-        return formatBrowserVideoGet(sessionId, closed.targetPath, format, deps, true);
+        return formatBrowserVideoGet(
+          {
+            sessionId,
+            targetPath: closed.targetPath,
+            format,
+            workspaceRoot: deps.workspaceRoot,
+            closed: true,
+          },
+          deps,
+        );
       }
     }
   }
@@ -316,7 +382,19 @@ export async function executeGetVideo(
         ),
       );
     }
-    return formatNativeVideoGet(e.id, e.video, format, deps);
+    return formatNativeVideoGet(
+      { sessionId: e.id, video: e.video, format, workspaceRoot: deps.workspaceRoot },
+      deps,
+    );
   }
-  return formatBrowserVideoGet(e.id, e.video.targetPath, format, deps, false);
+  return formatBrowserVideoGet(
+    {
+      sessionId: e.id,
+      targetPath: e.video.targetPath,
+      format,
+      workspaceRoot: deps.workspaceRoot,
+      closed: false,
+    },
+    deps,
+  );
 }

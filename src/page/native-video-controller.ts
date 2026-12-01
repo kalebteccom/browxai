@@ -3,54 +3,32 @@
 // cleanup) and `ios-app` Simulator (`xcrun simctl io <udid> recordVideo`).
 
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { NativeVideoProcess, NativeVideoSource } from "../engine/native-types.js";
+import { resolveWorkspaceWritePath } from "../session/storage.js";
 import {
+  NATIVE_VIDEO_FG_POLL_MS,
+  NATIVE_VIDEO_MAX_DURATION_MS,
+  NATIVE_VIDEO_MAX_SEGMENTS,
+  NATIVE_VIDEO_MAX_TOTAL_BYTES,
+  NATIVE_VIDEO_SIZE_POLL_MS,
+  checkVideoCaps,
   fileSizeOrZero,
   formatByteCap,
   formatDurationCap,
   makeRemoteAndroidVideoPath,
   segmentPathFor,
   toRelativeArtifactPath,
+  unlinkLocalQuiet,
+  unsupportedVideoError,
+  type NativeVideoControllerOptions,
+  type NativeVideoSummary,
 } from "./native-video-paths.js";
 import {
   NativeVideoRefusalError,
   type VideoRecorderState,
   type VideoSegmentInfo,
 } from "./video-types.js";
-
-/** Android `screenrecord` platform per-segment maximum duration (seconds). */
-export const ANDROID_SEGMENT_TIME_LIMIT_SEC = 180;
-/** Default maximum total recording duration across all segments (15 minutes). */
-export const NATIVE_VIDEO_MAX_DURATION_MS = 15 * 60 * 1000;
-/** Default maximum segment count per session. */
-export const NATIVE_VIDEO_MAX_SEGMENTS = 10;
-/** Default maximum cumulative byte budget across segments (250 MiB). */
-export const NATIVE_VIDEO_MAX_TOTAL_BYTES = 250 * 1024 * 1024;
-/** Default G5 foreground fence poll interval on physical Android devices (1 s). */
-export const NATIVE_VIDEO_FG_POLL_MS = 1_000;
-/** Default direct-file size cap poll interval on iOS Simulator (2 s). */
-export const NATIVE_VIDEO_SIZE_POLL_MS = 2_000;
-
-export interface NativeVideoSummary {
-  segments: VideoSegmentInfo[];
-  totalBytes: number;
-  totalGapMs: number;
-  truncated: boolean;
-  truncatedCode?: string;
-  truncatedReason?: string;
-}
-
-export interface NativeVideoControllerOptions {
-  segmentTimeLimitSec?: number;
-  maxDurationMs?: number;
-  maxSegments?: number;
-  maxTotalBytes?: number;
-  foregroundPollMs?: number;
-  sizePollMs?: number;
-  now?: () => number;
-  token?: string;
-  state?: VideoRecorderState;
-}
 
 interface ActiveSegment {
   index: number;
@@ -59,18 +37,6 @@ interface ActiveSegment {
   startedAt: number;
   proc: NativeVideoProcess;
   seq: number;
-}
-
-export function unsupportedVideoError(
-  source: NativeVideoSource,
-  engine?: string,
-): NativeVideoRefusalError {
-  const u = source.unsupported ?? {
-    code: "native-video-unsupported",
-    error: `native-video-unsupported: video recording is not supported on ${engine ? `"${engine}"` : "this target"}.`,
-    hint: "Use `screenshot` for still captures.",
-  };
-  return new NativeVideoRefusalError(u.code, u.error, u.hint);
 }
 
 export class NativeVideoController {
@@ -270,25 +236,14 @@ export class NativeVideoController {
   }
 
   private capExceeded(): { code: string; reason: string } | null {
-    if (this.totalBytes >= this.maxTotalBytes) {
-      return {
-        code: "native-video-size-cap",
-        reason: `recording reached the ${formatByteCap(this.maxTotalBytes)} total size cap.`,
-      };
-    }
-    if (this.segments.length >= this.maxSegments) {
-      return {
-        code: "native-video-segment-cap",
-        reason: `recording reached the ${this.maxSegments}-segment limit.`,
-      };
-    }
-    if (this.now() - this.sessionStartedAt >= this.maxDurationMs) {
-      return {
-        code: "native-video-time-cap",
-        reason: `recording reached the ${formatDurationCap(this.maxDurationMs)} duration cap.`,
-      };
-    }
-    return null;
+    return checkVideoCaps({
+      totalBytes: this.totalBytes,
+      maxTotalBytes: this.maxTotalBytes,
+      segmentCount: this.segments.length,
+      maxSegments: this.maxSegments,
+      elapsedMs: this.now() - this.sessionStartedAt,
+      maxDurationMs: this.maxDurationMs,
+    });
   }
 
   private onNaturalSegmentExit(seg: ActiveSegment, code: number | null, stderr: string): void {
@@ -319,10 +274,10 @@ export class NativeVideoController {
     await this.finalizeSegment(seg, endedAt, crashed);
     if (this.disposed || this.stopping) return;
 
-    if (crashed) {
+    if (this.truncated) {
       this.stopAfterNaturalBoundary(
-        "native-video-recorder-exited",
-        this.truncatedReason ?? "native video recorder exited unexpectedly.",
+        this.truncatedCode ?? "native-video-recorder-exited",
+        this.truncatedReason ?? "native video recording stopped early.",
       );
       return;
     }
@@ -352,22 +307,69 @@ export class NativeVideoController {
     this.syncState();
   }
 
+  /** Re-verify the physical Android G5 foreground fence before pulling a stopped
+   *  segment. Returns true when the segment is tainted and must be discarded
+   *  instead of pulled into `$BROWX_WORKSPACE`. */
+  private async isForegroundBreachedBeforePull(): Promise<boolean> {
+    if (this.truncatedCode === "android-device-foreground-not-allowed") return true;
+    if (!this.source.checkForeground) return false;
+    try {
+      const fg = await this.source.checkForeground();
+      if (!fg.allowed) {
+        this.recordTruncation(fg.code, fg.reason);
+        return true;
+      }
+      return false;
+    } catch {
+      this.recordTruncation(
+        "android-device-foreground-not-allowed",
+        "could not verify foreground app on the physical device; segment discarded.",
+      );
+      return true;
+    }
+  }
+
+  private async pullOrDiscardRemoteSegment(seg: ActiveSegment): Promise<boolean> {
+    if (this.source.kind !== "segmented-pull" || !seg.remotePath) return true;
+    try {
+      if (await this.isForegroundBreachedBeforePull()) {
+        unlinkLocalQuiet(seg.localPath);
+        return false;
+      }
+      const safeLocal = resolveWorkspaceWritePath(
+        this.cfg.workspaceRoot,
+        seg.localPath,
+        "stop_video",
+      );
+      if (this.source.pullSegment) await this.source.pullSegment(seg.remotePath, safeLocal);
+      return true;
+    } catch (err) {
+      unlinkLocalQuiet(seg.localPath);
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordTruncation("native-video-pull-failed", `failed to pull segment: ${msg}`);
+      return false;
+    } finally {
+      if (this.source.removeRemoteSegment) {
+        await this.source.removeRemoteSegment(seg.remotePath).catch(() => undefined);
+      }
+    }
+  }
+
   private async finalizeSegment(
     seg: ActiveSegment,
     endedAt: number,
     markTruncated: boolean,
   ): Promise<void> {
-    if (this.source.kind === "segmented-pull" && seg.remotePath) {
-      try {
-        if (this.source.pullSegment) await this.source.pullSegment(seg.remotePath, seg.localPath);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.recordTruncation("native-video-pull-failed", `failed to pull segment: ${msg}`);
-      } finally {
-        if (this.source.removeRemoteSegment) {
-          await this.source.removeRemoteSegment(seg.remotePath).catch(() => undefined);
-        }
+    const kept = await this.pullOrDiscardRemoteSegment(seg);
+    if (!kept || !existsSync(seg.localPath)) {
+      if (kept && !existsSync(seg.localPath)) {
+        this.recordTruncation(
+          "native-video-missing-output",
+          "native video recorder exited without writing a segment file to disk.",
+        );
       }
+      this.syncState();
+      return;
     }
 
     const bytes = fileSizeOrZero(seg.localPath);
@@ -378,7 +380,6 @@ export class NativeVideoController {
     const isTruncated = markTruncated || this.truncated;
     this.segments.push({
       index: seg.index,
-      path: seg.localPath,
       relativePath: toRelativeArtifactPath(this.cfg.workspaceRoot, seg.localPath),
       bytes,
       codec: this.source.codec,
@@ -485,8 +486,7 @@ export class NativeVideoController {
     const s = this.state;
     if (!s) return;
     s.segments = this.segments.map((seg) => ({ ...seg }));
-    if (this.segments[0]?.path) {
-      s.targetPath = this.segments[0].path;
+    if (this.segments[0]?.relativePath) {
       s.relativePath = this.segments[0].relativePath;
     }
     s.finalized = this.finalized;

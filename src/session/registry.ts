@@ -99,9 +99,11 @@ export class SessionRegistry {
     }
     const inflight = this.creating.get(id);
     if (inflight) return inflight;
+    // Drop any prior closed-session video record as soon as a reopen begins so a
+    // refused or failed open_session never leaves stale video metadata cached.
+    this.closedVideos.delete(id);
     const p = this.factory(id, this.inheritHeld(id, spec))
       .then((e) => {
-        this.closedVideos.delete(id);
         this.entries.set(id, e);
         this.creating.delete(id);
         return e;

@@ -149,20 +149,32 @@ describe("native video argv and workspace path helpers", () => {
     ]);
   });
 
-  it("resolves workspace-rooted .mp4 base and segment paths and rejects .webm and traversal", () => {
+  it("resolves workspace-rooted .mp4/.mov base and segment paths and strictly rejects other extensions and traversal", () => {
     const base = resolveNativeVideoBasePath(ws, "mob-1", "videos/demo.mp4", "open_session");
     expect(base).toBe(join(ws, "videos/demo.mp4"));
     expect(segmentPathFor(ws, base, 0)).toBe(base);
     expect(segmentPathFor(ws, base, 1)).toBe(join(ws, "videos/demo-seg001.mp4"));
     expect(segmentPathFor(ws, base, 12)).toBe(join(ws, "videos/demo-seg012.mp4"));
 
+    const mov = resolveNativeVideoBasePath(ws, "mob-1", "videos/demo.MOV", "open_session");
+    expect(mov).toBe(join(ws, "videos/demo.MOV"));
+
     const auto = resolveNativeVideoBasePath(ws, "mob-1", undefined, "open_session");
     expect(auto.startsWith(join(ws, "videos"))).toBe(true);
     expect(auto.endsWith(".mp4")).toBe(true);
 
-    expect(() =>
-      resolveNativeVideoBasePath(ws, "mob-1", "videos/out.webm", "open_session"),
-    ).toThrow(NativeVideoRefusalError);
+    for (const badPath of ["videos/out.webm", "videos/out.mkv", "videos/out.sh", "videos/noext"]) {
+      let caught: unknown;
+      try {
+        resolveNativeVideoBasePath(ws, "mob-1", badPath, "open_session");
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, badPath).toBeInstanceOf(NativeVideoRefusalError);
+      expect((caught as NativeVideoRefusalError).code, badPath).toBe(
+        "native-video-format-unsupported",
+      );
+    }
     expect(() =>
       resolveNativeVideoBasePath(ws, "mob-1", "../escape.mp4", "open_session"),
     ).toThrow();
@@ -241,6 +253,8 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     });
     expect(summary.segments[0]!.bytes).toBeGreaterThan(0);
     expect(summary.segments[1]!.bytes).toBeGreaterThan(0);
+    expect("path" in summary.segments[0]!).toBe(false);
+    expect("path" in summary.segments[1]!).toBe(false);
     expect(removed).toEqual([
       "/data/local/tmp/browx-rec-tok123-000.mp4",
       "/data/local/tmp/browx-rec-tok123-001.mp4",
@@ -271,11 +285,11 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     expect(summary.segments).toHaveLength(1);
     expect(summary.segments[0]).toMatchObject({
       index: 0,
-      path: basePath,
       relativePath: "videos/sim.mp4",
       codec: "mp4/h264",
       bytes: Buffer.byteLength("ios-h264-bytes"),
     });
+    expect("path" in summary.segments[0]!).toBe(false);
   });
 
   it("refuses real iPhone unsupported source with ios-device-video-unsupported", async () => {
@@ -296,9 +310,11 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     });
   });
 
-  it("enforces physical Android G5 foreground fence at start and truncates mid-recording", async () => {
+  it("enforces physical Android G5 foreground fence: discards tainted segment without pulling and preserves earlier clean segments", async () => {
     let allowed = false;
     let startedCount = 0;
+    let pullCount = 0;
+    const procs: FakeVideoProc[] = [];
     const removed: string[] = [];
     const basePath = resolveNativeVideoBasePath(ws, "phone", "videos/phone.mp4", "open_session");
 
@@ -316,10 +332,13 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
             },
       startSegment: async () => {
         startedCount += 1;
-        return makeFakeProc();
+        const p = makeFakeProc();
+        procs.push(p);
+        return p;
       },
       pullSegment: async (_r, local) => {
-        writeFileSync(local, Buffer.from("partial-mp4"));
+        pullCount += 1;
+        writeFileSync(local, Buffer.from(`clean-seg-${pullCount}`));
       },
       removeRemoteSegment: async (remote) => {
         removed.push(remote);
@@ -333,7 +352,8 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     });
     expect(startedCount).toBe(0);
 
-    // Mid-recording foreground drop triggers truncation, pulls prefix, and cleans remote file.
+    // Mid-recording foreground drop on seg 0: stops child, deletes remote file,
+    // NEVER calls pullSegment, and omits the tainted segment from segments[].
     allowed = true;
     const state = newVideoRecorderState();
     const ctrl = new NativeVideoController(
@@ -347,15 +367,141 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     allowed = false;
     await new Promise((r) => setTimeout(r, 60));
     const summary = await ctrl.stop();
+    expect(pullCount).toBe(0);
+    expect(existsSync(basePath)).toBe(false);
     expect(summary.truncated).toBe(true);
     expect(summary.truncatedCode).toBe("android-device-foreground-not-allowed");
-    expect(summary.segments).toHaveLength(1);
-    expect(summary.segments[0]!.truncated).toBe(true);
-    expect(summary.segments[0]!.truncatedCode).toBe("android-device-foreground-not-allowed");
+    expect(summary.segments).toEqual([]);
     expect(state.finalized).toBe(true);
+    expect(state.segments).toEqual([]);
     expect(state.truncatedCode).toBe("android-device-foreground-not-allowed");
     expect(removed).toEqual(["/data/local/tmp/browx-rec-fg1-000.mp4"]);
     expect(startedCount).toBe(1);
+
+    // Earlier clean segment 0 is preserved when segment 1 suffers a G5 breach right
+    // before normal stop() (without waiting for the poll timer).
+    allowed = true;
+    const base2 = resolveNativeVideoBasePath(ws, "phone2", "videos/phone2.mp4", "open_session");
+    const ctrl2 = new NativeVideoController(
+      source,
+      { workspaceRoot: ws, basePath: base2 },
+      { foregroundPollMs: 60_000, token: "fg2" },
+    );
+    await ctrl2.start();
+    const seg0Proc = procs.at(-1)!;
+    seg0Proc.finish(0);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(pullCount).toBe(1);
+    expect(existsSync(base2)).toBe(true);
+
+    // Foreground flips <1s before normal stop(): pre-pull check discards seg 1!
+    allowed = false;
+    const summary2 = await ctrl2.stop();
+    expect(pullCount).toBe(1);
+    expect(existsSync(join(ws, "videos/phone2-seg001.mp4"))).toBe(false);
+    expect(summary2.truncated).toBe(true);
+    expect(summary2.truncatedCode).toBe("android-device-foreground-not-allowed");
+    expect(summary2.segments).toHaveLength(1);
+    expect(summary2.segments[0]!.relativePath).toBe("videos/phone2.mp4");
+    expect(removed).toContain("/data/local/tmp/browx-rec-fg2-001.mp4");
+  });
+
+  it("discards tainted segment on natural rotation pre-pull G5 breach and does not start next segment", async () => {
+    let allowed = true;
+    let startedCount = 0;
+    let pullCount = 0;
+    let firstProc!: FakeVideoProc;
+    const removed: string[] = [];
+    const basePath = resolveNativeVideoBasePath(ws, "rotfg", "videos/rotfg.mp4", "open_session");
+
+    const ctrl = new NativeVideoController(
+      {
+        kind: "segmented-pull",
+        codec: "mp4/h264",
+        segmentTimeLimitSec: 180,
+        checkForeground: async () =>
+          allowed
+            ? { allowed: true }
+            : {
+                allowed: false,
+                code: "android-device-foreground-not-allowed",
+                reason: "locked right before segment exit",
+              },
+        startSegment: async () => {
+          startedCount += 1;
+          firstProc = makeFakeProc();
+          return firstProc;
+        },
+        pullSegment: async () => {
+          pullCount += 1;
+        },
+        removeRemoteSegment: async (remote) => {
+          removed.push(remote);
+        },
+      },
+      { workspaceRoot: ws, basePath },
+      { foregroundPollMs: 60_000, token: "rotfg" },
+    );
+
+    await ctrl.start();
+    expect(startedCount).toBe(1);
+    allowed = false;
+    firstProc.finish(0);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const summary = await ctrl.stop();
+    expect(pullCount).toBe(0);
+    expect(startedCount).toBe(1);
+    expect(summary.segments).toEqual([]);
+    expect(summary.truncated).toBe(true);
+    expect(summary.truncatedCode).toBe("android-device-foreground-not-allowed");
+    expect(removed).toEqual(["/data/local/tmp/browx-rec-rotfg-000.mp4"]);
+  });
+
+  it("unlinks partial local file and pushes no ghost segment on pull failure or missing output", async () => {
+    const removed: string[] = [];
+    const pullBase = resolveNativeVideoBasePath(ws, "pf", "videos/pullfail.mp4", "open_session");
+    const pullCtrl = new NativeVideoController(
+      {
+        kind: "segmented-pull",
+        codec: "mp4/h264",
+        segmentTimeLimitSec: 180,
+        startSegment: async () => makeFakeProc(),
+        pullSegment: async (_r, local) => {
+          writeFileSync(local, Buffer.from("partial-corrupt"));
+          throw new Error("adb transport reset");
+        },
+        removeRemoteSegment: async (remote) => {
+          removed.push(remote);
+        },
+      },
+      { workspaceRoot: ws, basePath: pullBase },
+      { token: "pf1" },
+    );
+
+    await pullCtrl.start();
+    const pullSummary = await pullCtrl.stop();
+    expect(pullSummary.segments).toEqual([]);
+    expect(pullSummary.truncated).toBe(true);
+    expect(pullSummary.truncatedCode).toBe("native-video-pull-failed");
+    expect(existsSync(pullBase)).toBe(false);
+    expect(removed).toEqual(["/data/local/tmp/browx-rec-pf1-000.mp4"]);
+
+    // Direct-file recorder exits without writing the output file -> no ghost segment.
+    const missBase = resolveNativeVideoBasePath(ws, "miss", "videos/missing.mp4", "open_session");
+    const missCtrl = new NativeVideoController(
+      {
+        kind: "direct-file",
+        codec: "mp4/h264",
+        startSegment: async () => makeFakeProc(),
+      },
+      { workspaceRoot: ws, basePath: missBase },
+    );
+    await missCtrl.start();
+    const missSummary = await missCtrl.stop();
+    expect(missSummary.segments).toEqual([]);
+    expect(missSummary.truncated).toBe(true);
+    expect(missSummary.truncatedCode).toBe("native-video-missing-output");
   });
 
   it("enforces time cap, segment cap, and size cap with precise truncation codes", async () => {

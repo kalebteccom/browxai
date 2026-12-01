@@ -2,10 +2,101 @@
 // Split out of `native-video.ts` to keep path resolution separate from the
 // recording lifecycle state machine.
 
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
+import type { NativeVideoSource } from "../engine/native-types.js";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
-import { NativeVideoRefusalError } from "./video-types.js";
+import {
+  NativeVideoRefusalError,
+  type VideoRecorderState,
+  type VideoSegmentInfo,
+} from "./video-types.js";
+
+/** Android `screenrecord` platform per-segment maximum duration (seconds). */
+export const ANDROID_SEGMENT_TIME_LIMIT_SEC = 180;
+/** Default maximum total recording duration across all segments (15 minutes). */
+export const NATIVE_VIDEO_MAX_DURATION_MS = 15 * 60 * 1000;
+/** Default maximum segment count per session. */
+export const NATIVE_VIDEO_MAX_SEGMENTS = 10;
+/** Default maximum cumulative byte budget across segments (250 MiB). */
+export const NATIVE_VIDEO_MAX_TOTAL_BYTES = 250 * 1024 * 1024;
+/** Default G5 foreground fence poll interval on physical Android devices (1 s). */
+export const NATIVE_VIDEO_FG_POLL_MS = 1_000;
+/** Default direct-file size cap poll interval on iOS Simulator (2 s). */
+export const NATIVE_VIDEO_SIZE_POLL_MS = 2_000;
+
+export interface NativeVideoSummary {
+  segments: VideoSegmentInfo[];
+  totalBytes: number;
+  totalGapMs: number;
+  truncated: boolean;
+  truncatedCode?: string;
+  truncatedReason?: string;
+}
+
+export interface NativeVideoControllerOptions {
+  segmentTimeLimitSec?: number;
+  maxDurationMs?: number;
+  maxSegments?: number;
+  maxTotalBytes?: number;
+  foregroundPollMs?: number;
+  sizePollMs?: number;
+  now?: () => number;
+  token?: string;
+  state?: VideoRecorderState;
+}
+
+export function unsupportedVideoError(
+  source: NativeVideoSource,
+  engine?: string,
+): NativeVideoRefusalError {
+  const u = source.unsupported ?? {
+    code: "native-video-unsupported",
+    error: `native-video-unsupported: video recording is not supported on ${engine ? `"${engine}"` : "this target"}.`,
+    hint: "Use `screenshot` for still captures.",
+  };
+  return new NativeVideoRefusalError(u.code, u.error, u.hint);
+}
+
+export function unlinkLocalQuiet(localPath: string): void {
+  try {
+    rmSync(localPath, { force: true });
+  } catch {
+    /* best-effort cleanup */
+  }
+}
+
+export function checkVideoCaps(cur: {
+  totalBytes: number;
+  maxTotalBytes: number;
+  segmentCount: number;
+  maxSegments: number;
+  elapsedMs: number;
+  maxDurationMs: number;
+}): { code: string; reason: string } | null {
+  if (cur.totalBytes >= cur.maxTotalBytes) {
+    return {
+      code: "native-video-size-cap",
+      reason: `recording reached the ${formatByteCap(cur.maxTotalBytes)} total size cap.`,
+    };
+  }
+  if (cur.segmentCount >= cur.maxSegments) {
+    return {
+      code: "native-video-segment-cap",
+      reason: `recording reached the ${cur.maxSegments}-segment limit.`,
+    };
+  }
+  if (cur.elapsedMs >= cur.maxDurationMs) {
+    return {
+      code: "native-video-time-cap",
+      reason: `recording reached the ${formatDurationCap(cur.maxDurationMs)} duration cap.`,
+    };
+  }
+  return null;
+}
+
+/** Extensions accepted for explicit native `recordVideo.path` values. */
+const ALLOWED_NATIVE_VIDEO_EXTS: ReadonlySet<string> = new Set([".mp4", ".mov"]);
 
 /** Default serial-free filename for an auto-named native recording (`.mp4`). */
 export function defaultNativeVideoFilename(sessionId: string, now: Date = new Date()): string {
@@ -15,21 +106,25 @@ export function defaultNativeVideoFilename(sessionId: string, now: Date = new Da
 }
 
 /** Resolve and validate the base workspace-rooted `.mp4`/`.mov` path for a
- *  native recording. Rejects workspace escapes and `.webm` (native recorders
- *  emit H.264 MP4 with no ffmpeg transcode). */
+ *  native recording. Rejects workspace escapes and any extension outside
+ *  `.mp4`/`.mov` (including extensionless paths) because native recorders emit
+ *  H.264 MP4 with no ffmpeg transcode. */
 export function resolveNativeVideoBasePath(
   workspaceRoot: string,
   sessionId: string,
   userPath: string | undefined,
   tool: string,
 ): string {
-  if (userPath !== undefined && extname(userPath).toLowerCase() === ".webm") {
-    throw new NativeVideoRefusalError(
-      "native-video-format-unsupported",
-      "native-video-format-unsupported: native screen recording emits H.264 MP4 (browxai " +
-        "bundles no ffmpeg to transcode to .webm); pass a .mp4 or .mov path, or omit path.",
-      'Pass `recordVideo: { path: "videos/run.mp4" }` or omit `path` for the default `.mp4`.',
-    );
+  if (userPath !== undefined) {
+    const ext = extname(userPath).toLowerCase();
+    if (!ALLOWED_NATIVE_VIDEO_EXTS.has(ext)) {
+      throw new NativeVideoRefusalError(
+        "native-video-format-unsupported",
+        "native-video-format-unsupported: native screen recording emits H.264 MP4 (browxai " +
+          "bundles no ffmpeg to transcode); pass a .mp4 or .mov path, or omit path.",
+        'Pass `recordVideo: { path: "videos/run.mp4" }` or omit `path` for the default `.mp4`.',
+      );
+    }
   }
   const rel = userPath ?? `videos/${defaultNativeVideoFilename(sessionId)}`;
   const resolved = resolveWorkspaceWritePath(workspaceRoot, rel, tool);

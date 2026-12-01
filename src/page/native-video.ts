@@ -3,18 +3,20 @@
 // from one module while keeping each file focused and bounded.
 
 import type { NativeSessionHandle } from "../engine/native-types.js";
+import { NativeVideoController } from "./native-video-controller.js";
 import {
-  NativeVideoController,
+  resolveNativeVideoBasePath,
+  toRelativeArtifactPath,
   unsupportedVideoError,
   type NativeVideoSummary,
-} from "./native-video-controller.js";
-import { resolveNativeVideoBasePath, toRelativeArtifactPath } from "./native-video-paths.js";
+} from "./native-video-paths.js";
 import {
   NativeVideoRefusalError,
   type VideoRecorderState,
   type VideoStartConfig,
 } from "./video-types.js";
 
+export { NativeVideoController } from "./native-video-controller.js";
 export {
   ANDROID_SEGMENT_TIME_LIMIT_SEC,
   NATIVE_VIDEO_FG_POLL_MS,
@@ -22,16 +24,13 @@ export {
   NATIVE_VIDEO_MAX_SEGMENTS,
   NATIVE_VIDEO_MAX_TOTAL_BYTES,
   NATIVE_VIDEO_SIZE_POLL_MS,
-  NativeVideoController,
-  type NativeVideoControllerOptions,
-  type NativeVideoSummary,
-} from "./native-video-controller.js";
-export {
   defaultNativeVideoFilename,
   makeRemoteAndroidVideoPath,
   resolveNativeVideoBasePath,
   segmentPathFor,
   toRelativeArtifactPath,
+  type NativeVideoControllerOptions,
+  type NativeVideoSummary,
 } from "./native-video-paths.js";
 
 export interface StartNativeVideoOptions {
