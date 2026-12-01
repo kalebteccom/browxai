@@ -335,28 +335,28 @@ export class NativeReplayRecorder {
 
   private emitVideoSegment(seg: VideoSegmentInfo): void {
     if (this.disposed || this.emittedSegments.has(seg.index)) return;
-    this.emittedSegments.add(seg.index);
-    this.videoSegmentCount += 1;
-    this.videoTotalGapMs += Math.max(0, seg.gapMs);
     const startOffsetMs = this.ctx.clock.at(seg.startedAt);
     const durationMs = Math.max(0, seg.endedAt - seg.startedAt);
-    this.rlog.append(
-      captureSegmentEvent(
-        this.ctx,
-        {
-          index: seg.index,
-          relativePath: seg.relativePath,
-          codec: seg.codec,
-          bytes: seg.bytes,
-          startOffsetMs,
-          durationMs,
-          gapMs: Math.max(0, seg.gapMs),
-          ...(seg.truncated ? { truncated: true } : {}),
-          ...(seg.truncatedCode ? { truncatedCode: seg.truncatedCode } : {}),
-        },
-        seg.endedAt,
-      ),
+    const gapMs = Math.max(0, seg.gapMs);
+    const ev = captureSegmentEvent(
+      this.ctx,
+      {
+        index: seg.index,
+        relativePath: seg.relativePath,
+        codec: seg.codec,
+        bytes: seg.bytes,
+        startOffsetMs,
+        durationMs,
+        gapMs,
+        ...(seg.truncated ? { truncated: true } : {}),
+        ...(seg.truncatedCode ? { truncatedCode: seg.truncatedCode } : {}),
+      },
+      seg.endedAt,
     );
+    this.emittedSegments.add(seg.index);
+    this.videoSegmentCount += 1;
+    this.videoTotalGapMs += gapMs;
+    this.rlog.append(ev);
   }
 
   private async captureKeyframeNow(

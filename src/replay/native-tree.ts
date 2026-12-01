@@ -3,6 +3,7 @@
 // thinning, and chronological JSONL merge on `end()`.
 
 import type { A11yNode } from "../page/a11y-types.js";
+import { isSecureIosNode } from "../page/ios-hierarchy.js";
 import { capMasked, PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 
@@ -46,11 +47,17 @@ export interface CompactTreeOptions {
   maxTextChars?: number;
 }
 
+const DESKTOP_SECURE_TAGS = new Set(["AXSecureTextField", "password text"]);
+
 function isSecureNode(node: A11yNode): boolean {
   if (node.value === "<secure>") return true;
-  if (node.tag === "XCUIElementTypeSecureTextField") return true;
+  if (node.role === "password" || node.role === "password text") return true;
+  if (node.tag && (isSecureIosNode({ type: node.tag }) || DESKTOP_SECURE_TAGS.has(node.tag))) {
+    return true;
+  }
   if (node.inputType === "password") return true;
-  return (node as A11yNode & { password?: boolean }).password === true;
+  const extra = node as A11yNode & { password?: boolean; secure?: boolean };
+  return extra.password === true || extra.secure === true;
 }
 
 function cleanText(

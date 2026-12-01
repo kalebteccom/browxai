@@ -185,11 +185,7 @@ export class ReplaySession {
     // we roll back below.
     this.replayLog = rlog;
     try {
-      await this.attachSources(
-        tier,
-        opts.maskSelectors ?? [],
-        () => this.startSeq !== seq || this.closed,
-      );
+      await this.attachSources(tier, opts.maskSelectors ?? [], () => this.startSeq !== seq);
     } catch (err) {
       // Best-effort rollback: detach whatever partially attached, close the
       // log, unlink the JSONL, and reset state so the next `start()` succeeds.
@@ -207,7 +203,7 @@ export class ReplaySession {
   /** Called by the dispatch wrapper for every tool call once a replay is
    *  active. Emits action/call. Cheap when inactive — the ctx check gates. */
   noteCall(tool: string, args: unknown): void {
-    if (!this.ctx || !this.replayLog) return;
+    if (!this.ctx || !this.replayLog || this.closed) return;
     const ev = actionCallEvent(this.ctx, { tool, args });
     this.replayLog.append(ev);
   }
@@ -215,7 +211,7 @@ export class ReplaySession {
   /** Emits action/result or assert/result. `outcome` is the parsed handler
    *  return; `undefined` when the result was not JSON. */
   noteResult(tool: string, outcome: ToolOutcome | undefined, args?: unknown): void {
-    if (!this.ctx || !this.replayLog) return;
+    if (!this.ctx || !this.replayLog || this.closed) return;
     const resolved = outcome ?? { ok: true };
     const ev = resultEvent(this.ctx, tool, resolved);
     this.replayLog.append(ev);
@@ -223,7 +219,7 @@ export class ReplaySession {
   }
 
   annotate(args: AnnotateSource): void {
-    if (!this.ctx || !this.replayLog) return;
+    if (!this.ctx || !this.replayLog || this.closed) return;
     const ev = annotateSpanEvent(this.ctx, args);
     this.replayLog.append(ev);
   }
@@ -272,8 +268,7 @@ export class ReplaySession {
   }
 
   async end(workspace: Workspace): Promise<ReplayEndResult> {
-    if (!this.replayLog || !this.ctx) throw new Error("replay: no active recording");
-    this.startSeq += 1;
+    if (!this.replayLog || !this.ctx || this.closed) throw new Error("replay: no active recording");
     this.closed = true;
     // Detach subscriptions and the DOM stream FIRST so no new events land on
     // the log while we're closing it. In-flight body fetches
@@ -290,9 +285,13 @@ export class ReplaySession {
     }
     let nativeSummary: NativeReplayFinalizeResult | undefined;
     if (this.nativeCapture) {
+      // Finalize BEFORE incrementing `startSeq` so queued post-action
+      // `native/hierarchy` keyframes flush cleanly into the archive, while an
+      // explicit `abort()` still increments `startSeq` and cancels them.
       nativeSummary = await this.nativeCapture.finalize();
       this.nativeCapture = undefined;
     }
+    this.startSeq += 1;
     const stats = await this.replayLog.close();
     const jsonlPath = this.jsonlPath;
     const artifactPath = this.artifactPath;

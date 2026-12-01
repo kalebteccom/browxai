@@ -26,6 +26,7 @@ import {
   NATIVE_LOG_RING_CAP,
   NativeLogTail,
   readNativeDeviceLogs,
+  refreshNativeDeviceLogs,
   stopNativeDeviceLogs,
   subscribeNativeDeviceLogs,
 } from "./native-log-tail.js";
@@ -597,6 +598,65 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
     );
     unsub();
     expect(startCalls).toBe(0);
+    stopNativeDeviceLogs(handle);
+  });
+
+  it("evicts stale ring lines on refreshScope() across an app switch while keeping lines on same-app PID restart", async () => {
+    let appId = "com.acme.alpha";
+    let pid = 1001;
+    const handle = fakeHandle({
+      async resolveScope() {
+        const scopeKey = `app:${appId}:pid:${pid}`;
+        return {
+          kind: "ok",
+          scopeKey,
+          appKey: appId,
+          start: async () =>
+            new FakeStream(
+              scopeKey,
+              [`12-01 19:00:00.001 ${pid} ${pid} I Tag: from-${appId}-${pid}`],
+              false,
+            ),
+        };
+      },
+      parseLine: parseLogcatLine,
+    });
+    const egress = new EgressSanitiser(null);
+
+    // 1. console_read populates the ring on alpha (PID 1001).
+    const r1 = await readNativeDeviceLogs(handle, 10, () => egress);
+    expect(r1.kind).toBe("rows");
+    if (r1.kind !== "rows") return;
+    expect(r1.rows.map((r) => r.text)).toEqual(["Tag: from-com.acme.alpha-1001"]);
+
+    // 2. Replay subscribes; same-app PID restart to 1002 keeps alpha's earlier lines.
+    const unsub = await subscribeNativeDeviceLogs(
+      handle,
+      () => undefined,
+      () => egress,
+    );
+    pid = 1002;
+    await refreshNativeDeviceLogs(handle);
+    const r2 = await readNativeDeviceLogs(handle, 10, () => egress);
+    expect(r2.kind).toBe("rows");
+    if (r2.kind !== "rows") return;
+    expect(r2.rows.map((r) => r.text)).toEqual([
+      "Tag: from-com.acme.alpha-1001",
+      "Tag: from-com.acme.alpha-1002",
+    ]);
+
+    // 3. app_launch switches to beta (PID 2001) and calls refreshNativeDeviceLogs:
+    //    must evict alpha's lines so a later console_read never leaks alpha under beta.
+    appId = "com.acme.beta";
+    pid = 2001;
+    await refreshNativeDeviceLogs(handle);
+    const r3 = await readNativeDeviceLogs(handle, 10, () => egress);
+    expect(r3.kind).toBe("rows");
+    if (r3.kind !== "rows") return;
+    expect(r3.rows.map((r) => r.text)).toEqual(["Tag: from-com.acme.beta-2001"]);
+    expect(JSON.stringify(r3.rows)).not.toContain("alpha");
+
+    unsub();
     stopNativeDeviceLogs(handle);
   });
 });

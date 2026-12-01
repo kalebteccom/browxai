@@ -85,6 +85,7 @@ describePosix("native-replay keystone: Android .browx archive capture and gates"
       },
       screenrecordDurationMs: 15_000,
     });
+    fakeAdb.installOnPath();
   });
 
   afterAll(() => {

@@ -138,23 +138,86 @@ describe("compactNativeTree, KeyframeRing, and source adapters", () => {
           text: "hunter2",
           children: [],
         },
+        {
+          ref: "e4",
+          role: "textbox",
+          name: "Short iOS PIN",
+          tag: "SecureTextField",
+          value: "445566",
+          text: "445566",
+          children: [],
+        },
+        {
+          ref: "e5",
+          role: "textbox",
+          name: "macOS Keychain",
+          tag: "AXSecureTextField",
+          value: "mac-pass-1",
+          text: "mac-pass-1",
+          children: [],
+        },
+        {
+          ref: "e6",
+          role: "textbox",
+          name: "Linux ATSPI Secret",
+          tag: "password text",
+          value: "linux-pass-2",
+          text: "linux-pass-2",
+          children: [],
+        },
+        {
+          ref: "e7",
+          role: "password",
+          name: "Role Password",
+          value: "role-pass-3",
+          text: "role-pass-3",
+          children: [],
+        },
+        {
+          ref: "e8",
+          role: "textbox",
+          name: "Windows UIA Secure",
+          value: "win-pass-4",
+          text: "win-pass-4",
+          children: [],
+          secure: true,
+        } as A11yNode,
+        {
+          ref: "e9",
+          role: "textbox",
+          name: "Android Password Flag",
+          value: "droid-pass-5",
+          text: "droid-pass-5",
+          children: [],
+          password: true,
+        } as A11yNode,
       ],
     };
 
     const res = compactNativeTree(tree, textCutFor(secrets));
-    expect(res.nodeCount).toBe(4);
+    expect(res.nodeCount).toBe(10);
     expect(res.truncated).toBe(true);
     const json = JSON.stringify(res.tree);
     expect(json).not.toContain(secretVal);
     expect(json).not.toContain("TOP_SECRET");
-    expect(json).not.toContain("987654");
-    expect(json).not.toContain("hunter2");
+    for (const rawPass of [
+      "987654",
+      "hunter2",
+      "445566",
+      "mac-pass-1",
+      "linux-pass-2",
+      "role-pass-3",
+      "win-pass-4",
+      "droid-pass-5",
+    ]) {
+      expect(json, `raw password ${rawPass} must not appear`).not.toContain(rawPass);
+    }
     expect(json).not.toContain("alice:s3cret");
     expect(res.tree.children?.[0]?.value).toBe("bearer <APP_KEY>");
-    expect(res.tree.children?.[1]?.value).toBe("<secure>");
-    expect(res.tree.children?.[1]?.text).toBeUndefined();
-    expect(res.tree.children?.[2]?.value).toBe("<secure>");
-    expect(res.tree.children?.[2]?.text).toBeUndefined();
+    for (let i = 1; i <= 8; i++) {
+      expect(res.tree.children?.[i]?.value).toBe("<secure>");
+      expect(res.tree.children?.[i]?.text).toBeUndefined();
+    }
   });
 
   it("bounds node count and depth on deep/wide trees", () => {
@@ -659,5 +722,177 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
     expect(activeNativeReplayFor(session)).toBeUndefined();
     expect(lateStream.stopped).toBe(true);
     stopNativeDeviceLogs(handle);
+  });
+
+  it("flushes a queued in-flight post-action keyframe on end() while abort() cancels it", async () => {
+    let composeCount = 0;
+    let releaseActionCompose!: () => void;
+    let markActionComposeEntered!: () => void;
+    let actionComposeEntered = new Promise<void>((resolve) => {
+      markActionComposeEntered = resolve;
+    });
+
+    const desktopHandle: DesktopSessionHandle = {
+      engine: "macos-app",
+      platform: "macos",
+      target: { identity: "com.apple.Notes", pid: 4001, name: "Notes", launched: false },
+      driver: {} as DesktopDriver,
+      guard: {} as DesktopGuard,
+      close: async () => undefined,
+    };
+    const session: BrowserSession = {
+      mode: "managed",
+      ownsBrowser: false,
+      engine: "macos-app",
+      desktop: () => desktopHandle,
+      close: async () => undefined,
+    };
+    const entry = {
+      id: "flush-s1",
+      secrets: new SecretRegistry(),
+      session,
+      refs: new RefRegistry(),
+      snapshotSubstrate: {
+        engine: "macos-app",
+        compose: async () => {
+          composeCount += 1;
+          const idx = composeCount;
+          if (idx === 2 || idx === 4) {
+            await new Promise<void>((resolve) => {
+              releaseActionCompose = resolve;
+              markActionComposeEntered();
+            });
+          }
+          return {
+            tree: {
+              ref: "e0",
+              role: "window",
+              name: `Screen-${idx}`,
+              children: [],
+            },
+            stats: {
+              tier: "a11y" as const,
+              a11yInteractive: 1,
+              domWalkEntries: 0,
+              domWalkNew: 0,
+              domWalkCombined: 0,
+            },
+            warnings: [],
+          };
+        },
+        a11yTree: async () => null,
+      },
+    } as unknown as SessionEntry;
+
+    // 1. Graceful end(): queued post-action keyframe (Screen-2) resolves AFTER end() begins and MUST land in archive.
+    const replay = new ReplaySession(entry);
+    await replay.start({ tier: "replay" }, ws.workspace);
+    replay.noteCall("click", { ref: "e0" });
+    replay.noteResult("click", { ok: true }, { ref: "e0" });
+    await actionComposeEntered;
+
+    const endP = replay.end(ws.workspace);
+    releaseActionCompose();
+    const ended = await endP;
+
+    const art = await readArtifact(ws.workspace.root, ended.path);
+    const hierarchies = art.events.filter((e) => e.type === "native/hierarchy");
+    expect(hierarchies).toHaveLength(2);
+    expect(JSON.stringify(hierarchies[1]?.payload)).toContain("Screen-2");
+
+    // 2. abort(): queued post-action keyframe (Screen-4) is cancelled cleanly and recorder leaves WeakMap.
+    actionComposeEntered = new Promise<void>((resolve) => {
+      markActionComposeEntered = resolve;
+    });
+    await replay.start({ tier: "replay" }, ws.workspace);
+    replay.noteCall("click", { ref: "e0" });
+    replay.noteResult("click", { ok: true }, { ref: "e0" });
+    await actionComposeEntered;
+
+    const abortP = replay.abort();
+    releaseActionCompose();
+    await abortP;
+    expect(replay.active()).toBe(false);
+    expect(activeNativeReplayFor(session)).toBeUndefined();
+  });
+
+  it("leaves segment counters untouched if captureSegmentEvent rejects a non-relative path", async () => {
+    const handle: NativeSessionHandle = {
+      engine: "android-app",
+      platform: "android",
+      deviceId: "emulator-5554",
+      app: { appId: "com.acme.badseg" },
+      lifecycle: {} as NativeLifecycle,
+      close: async () => undefined,
+    };
+    const session: BrowserSession = {
+      mode: "managed",
+      ownsBrowser: false,
+      engine: "android-app",
+      native: () => handle,
+      close: async () => undefined,
+    };
+    const videoState = newVideoRecorderState();
+    videoState.native = true;
+    videoState.segments = [
+      {
+        index: 0,
+        relativePath: "/etc/passwd",
+        bytes: 42,
+        codec: "mp4/h264",
+        startedAt: Date.now(),
+        endedAt: Date.now() + 100,
+        gapMs: 250,
+      },
+    ];
+    const entry = {
+      id: "badseg-s1",
+      secrets: new SecretRegistry(),
+      session,
+      refs: new RefRegistry(),
+      video: videoState,
+    } as unknown as SessionEntry;
+
+    const replay = new ReplaySession(entry);
+    await expect(replay.start({ tier: "actions" }, ws.workspace)).rejects.toThrow(
+      /workspace-relative path/,
+    );
+    expect(replay.active()).toBe(false);
+    expect(activeNativeReplayFor(session)).toBeUndefined();
+
+    // Now start cleanly, then inject an invalid path on stop_video -> rejects without corrupting counters,
+    // and replacing with a valid relative path emits index 0 cleanly.
+    videoState.segments = [];
+    await replay.start({ tier: "actions" }, ws.workspace);
+    videoState.segments = [
+      {
+        index: 0,
+        relativePath: "../escape.mp4",
+        bytes: 42,
+        codec: "mp4/h264",
+        startedAt: Date.now(),
+        endedAt: Date.now() + 100,
+        gapMs: 500,
+      },
+    ];
+    expect(() => replay.noteResult("stop_video", { ok: true }, {})).toThrow(
+      /workspace-relative path/,
+    );
+
+    videoState.segments = [
+      {
+        index: 0,
+        relativePath: "videos/clean.mp4",
+        bytes: 64,
+        codec: "mp4/h264",
+        startedAt: Date.now(),
+        endedAt: Date.now() + 100,
+        gapMs: 12,
+      },
+    ];
+    const ended = await replay.end(ws.workspace);
+    const art = await readArtifact(ws.workspace.root, ended.path);
+    expect(art.manifest.videoTotalGapMs).toBe(12);
+    expect(art.manifest.counts["capture/segment"]).toBe(1);
   });
 });

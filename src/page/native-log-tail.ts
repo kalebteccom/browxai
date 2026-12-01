@@ -84,14 +84,6 @@ export class NativeLogTail {
       return scope;
     }
 
-    if (
-      scope.appKey !== undefined &&
-      this.activeAppKey !== null &&
-      this.activeAppKey !== scope.appKey
-    ) {
-      this.ring.length = 0;
-    }
-
     const startErr = await this.ensureStarted(scope.scopeKey, scope.appKey, scope.start, true);
     if (startErr) return startErr;
 
@@ -161,6 +153,9 @@ export class NativeLogTail {
     start: () => Promise<NativeLogStream>,
     waitBurst: boolean,
   ): Promise<NativeLogReadResult | null> {
+    if (appKey !== undefined && this.activeAppKey !== null && this.activeAppKey !== appKey) {
+      this.ring.length = 0;
+    }
     const needsStart = !this.stream || this.streamClosed || this.activeScopeKey !== scopeKey;
     if (!needsStart) {
       if (appKey !== undefined) this.activeAppKey = appKey;
