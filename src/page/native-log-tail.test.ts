@@ -27,6 +27,7 @@ import {
   NativeLogTail,
   readNativeDeviceLogs,
   stopNativeDeviceLogs,
+  subscribeNativeDeviceLogs,
 } from "./native-log-tail.js";
 
 class FakeStream implements NativeLogStream {
@@ -535,5 +536,67 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
     expect(r3.rows.map((r) => r.text)).toEqual(["Tag: from-com.acme.beta-2001"]);
     expect(JSON.stringify(r3.rows)).not.toContain("alpha");
     tail.stop();
+  });
+
+  it("streams masked live rows to replay subscribers and stops the child on unsubscribe when console_read never ran", async () => {
+    const secrets = new SecretRegistry();
+    const secretVal = "LIVE_SUB_SECRET_778899";
+    secrets.register({ name: "SUB_KEY", value: secretVal });
+    const egress = new EgressSanitiser(secrets);
+
+    let activeStream: FakeStream | undefined;
+    const handle = fakeHandle({
+      async resolveScope() {
+        return {
+          kind: "ok",
+          scopeKey: "app:com.acme.app:pid:5050",
+          appKey: "com.acme.app",
+          start: async () => {
+            activeStream = new FakeStream("pid:5050", []);
+            return activeStream;
+          },
+        };
+      },
+      parseLine: parseLogcatLine,
+    });
+
+    const received: Array<{ type: string; text: string }> = [];
+    const unsub = await subscribeNativeDeviceLogs(
+      handle,
+      (row) => received.push({ type: row.type, text: row.text }),
+      () => egress,
+    );
+    expect(activeStream).toBeDefined();
+    expect(activeStream!.stopped).toBe(false);
+
+    activeStream!.push(`12-01 19:00:00.001  5050  5050 W Auth: leaked ${secretVal}`);
+    expect(received).toEqual([{ type: "warn", text: "Auth: leaked <SUB_KEY>" }]);
+
+    unsub();
+    expect(activeStream!.stopped).toBe(true);
+    stopNativeDeviceLogs(handle);
+  });
+
+  it("returns a no-op unsubscribe on scope refusal without spawning a stream", async () => {
+    let startCalls = 0;
+    const handle = fakeHandle({
+      async resolveScope() {
+        return {
+          kind: "refusal",
+          error: "ios-device-log-unsupported: real device has no log stream",
+        };
+      },
+      parseLine: parseLogcatLine,
+    });
+    const unsub = await subscribeNativeDeviceLogs(
+      handle,
+      () => {
+        startCalls += 1;
+      },
+      () => new EgressSanitiser(null),
+    );
+    unsub();
+    expect(startCalls).toBe(0);
+    stopNativeDeviceLogs(handle);
   });
 });

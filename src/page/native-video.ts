@@ -13,6 +13,7 @@ import {
 import {
   NativeVideoRefusalError,
   type VideoRecorderState,
+  type VideoSegmentInfo,
   type VideoStartConfig,
 } from "./video-types.js";
 
@@ -116,6 +117,17 @@ export async function stopNativeVideo(
   const summary = await controller.stop();
   if (RECORDERS.get(handle) === controller) RECORDERS.delete(handle);
   return summary;
+}
+
+/** Subscribe to newly finalized native video segments for `handle`. Safe no-op
+ *  when no native video controller is active. */
+export function subscribeNativeVideoSegments(
+  handle: NativeSessionHandle,
+  listener: (seg: VideoSegmentInfo) => void,
+): () => void {
+  const controller = RECORDERS.get(handle);
+  if (!controller) return () => undefined;
+  return controller.onSegment(listener);
 }
 
 /** Await an in-flight stop (e.g. G5 truncation or cap) and sync `state`. */

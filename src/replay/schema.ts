@@ -61,7 +61,66 @@ export type ReplayEventType =
   // so a panel written later has data to render.
   | "framework/react-commit"
   | "framework/redux-action"
-  | "framework/vue-event";
+  | "framework/vue-event"
+  // Native mobile and desktop app replay events (RFC 0008 section 4, RFC 0016).
+  | "native/hierarchy"
+  | "native/touch"
+  | "app/lifecycle"
+  | "capture/segment";
+
+export interface NativeHierarchyPayload {
+  /** What triggered this keyframe: recording start, an action, or an explicit snapshot. */
+  trigger: "start" | "action" | "snapshot";
+  /** Tool name that triggered this keyframe, when triggered by a tool call. */
+  tool?: string;
+  /** Target platform (`"android"`, `"ios"`, `"macos"`, `"windows"`, `"linux"`). */
+  platform: string;
+  /** Active application identifier when known (never a device serial). */
+  appId?: string;
+  /** Compact, password-scrubbed, masked, bounded accessibility tree. */
+  tree: unknown;
+  /** True when the tree was capped by node count, depth, or text length (mask-before-cut). */
+  truncated?: boolean;
+  nodeCount: number;
+}
+
+export interface NativeTouchPayload {
+  /** Action verb that dispatched the touch or pointer gesture. */
+  kind: string;
+  target?: { ref?: string; selector?: string; bbox?: [number, number, number, number] };
+  point?: { x: number; y: number };
+  to?: { x: number; y: number };
+}
+
+export interface AppLifecyclePayload {
+  /** Lifecycle transition (`"session-start"`, `"session-end"`, `"launch"`, `"foreground"`, `"background"`, `"terminate"`, `"reset"`, `"install"`, `"uninstall"`). */
+  event: string;
+  appId?: string;
+  platform?: string;
+  activity?: string;
+}
+
+export interface CaptureSegmentPayload {
+  index: number;
+  /** Workspace-relative path only (never an absolute host path, never inline pixels). */
+  relativePath: string;
+  codec: string;
+  bytes: number;
+  /** Segment start offset in ms relative to `manifest.clockOrigin`. */
+  startOffsetMs: number;
+  durationMs: number;
+  gapMs: number;
+  truncated?: boolean;
+  truncatedCode?: string;
+}
+
+export interface ReplayDeviceInfo {
+  platform: string;
+  model?: string;
+  osVersion?: string;
+  appId?: string;
+  appVersion?: string;
+}
 
 export interface ActionCallPayload {
   tool: string;
@@ -127,6 +186,12 @@ export interface ReplayManifest {
   engine: string;
   viewport?: { width: number; height: number };
   userAgent?: string;
+  /** Additive device metadata for native mobile and desktop sessions (never carries a serial or UDID). */
+  device?: ReplayDeviceInfo;
+  /** Cumulative inter-segment gap in ms when native video segments were referenced. */
+  videoTotalGapMs?: number;
+  /** Count of oldest `native/hierarchy` keyframes evicted to stay within keyframe caps. */
+  thinnedKeyframes?: number;
   /** Present when capture stopped or dropped events. A silently short replay is
    *  worse than a refused one, so this is load-bearing and the player surfaces
    *  it.
