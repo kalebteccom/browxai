@@ -414,6 +414,101 @@ describe("NativeActionSubstrate", () => {
     },
   );
 
+  it("refuses fill and press on a non-secure wrapper over a password field and when a password field stays focused after tapping elsewhere", async () => {
+    const dump = dumpOf(
+      nodeXml(
+        { class: "android.widget.FrameLayout", bounds: "[0,0][1080,2220]" },
+        nodeXml({
+          class: "android.widget.TextView",
+          text: "Header Spacer",
+          bounds: "[20,40][300,100]",
+        }) +
+          nodeXml(
+            {
+              class: "android.view.ViewGroup",
+              "content-desc": "PIN Row",
+              bounds: "[100,400][700,520]",
+            },
+            nodeXml({
+              class: "android.widget.EditText",
+              "resource-id": "com.acme.app:id/pin",
+              "content-desc": "Password",
+              password: "true",
+              focused: "true",
+              bounds: "[100,400][700,520]",
+            }),
+          ),
+      ),
+    );
+    const { screen } = screenOver(dump);
+    const refs = new RefRegistry();
+    const baseIo = recordingInput();
+    const io = { ...baseIo, refuseSecureField: true };
+    const sub = new NativeActionSubstrate(
+      io,
+      new NativeElementSubstrate(screen, refs),
+      "android-app",
+      {
+        read: async () =>
+          (await screen.read(refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).root,
+        peek: () => screen.peek()?.root,
+        peekRoots: () => screen.peek()?.roots,
+        readRoots: async () =>
+          (await screen.read(refs, { maxAgeMs: ACTION_MAX_AGE_MS, prune: false })).roots,
+      },
+    );
+
+    // Wrapper container over a password field: refused before tap or typeText.
+    const wrapFill = await sub.fill({
+      target: { selector: "label=PIN Row" },
+      value: "wrap-secret",
+    });
+    expect(wrapFill.ok).toBe(false);
+    expect(wrapFill.error).toMatch(/^android-device-secure-field:/);
+    expect(JSON.stringify(wrapFill)).not.toContain("wrap-secret");
+
+    const wrapPress = await sub.press({
+      target: { selector: "label=PIN Row" },
+      key: "x",
+    });
+    expect(wrapPress.ok).toBe(false);
+    expect(wrapPress.error).toMatch(/^android-device-secure-field:/);
+    expect(wrapPress.action.value).toBeUndefined();
+    expect(baseIo.calls).toEqual([]);
+
+    // Blank coords or non-focusable view while password field remains focused: 0 typeText.
+    const blankFill = await sub.fill({
+      target: { coords: { x: 1, y: 1 } },
+      value: "blank-secret",
+    });
+    expect(blankFill.ok).toBe(false);
+    expect(blankFill.error).toMatch(/^android-device-secure-field:/);
+    expect(JSON.stringify(blankFill)).not.toContain("blank-secret");
+
+    const blankPress = await sub.press({
+      target: { coords: { x: 1, y: 1 } },
+      key: "z",
+    });
+    expect(blankPress.ok).toBe(false);
+    expect(blankPress.error).toMatch(/^android-device-secure-field:/);
+    expect(blankPress.action.value).toBeUndefined();
+
+    const spacerFill = await sub.fill({
+      target: { selector: "text=Header Spacer" },
+      value: "spacer-secret",
+    });
+    expect(spacerFill.ok).toBe(false);
+    expect(spacerFill.error).toMatch(/^android-device-secure-field:/);
+    expect(JSON.stringify(spacerFill)).not.toContain("spacer-secret");
+
+    expect(baseIo.calls.filter((c) => c.startsWith("text "))).toEqual([]);
+
+    // Non-text keyEvent (enter) still works while password field is focused.
+    const enterRes = await sub.press({ key: "enter" });
+    expect(enterRes.ok).toBe(true);
+    expect(baseIo.calls.at(-1)).toBe("key KEYCODE_ENTER");
+  });
+
   it("scroll drags the content the OPPOSITE way to the requested direction", async () => {
     // Scrolling a list DOWN means dragging the content UP. Getting this
     // backwards is the classic native-automation bug.
