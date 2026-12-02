@@ -47,7 +47,9 @@ Triggered only by tags matching `helpers-v*` (never `pull_request` or branches):
 
 ## Procedure: cut `helpers-v0.1.0` and fill pin tables
 
-1. Confirm `main` is green across desktop and android-helper CI gates.
+1. Confirm `main` is green across desktop and android-helper CI gates, and
+   confirm GitHub's `release` environment deployment branch/tag policy allows
+   `helpers-v*` tags (in addition to `v*.*.*`).
 2. Create and push the tag on the reviewed `main` commit:
    ```bash
    git checkout main && git pull --ff-only
@@ -85,9 +87,11 @@ Triggered only by tags matching `helpers-v*` (never `pull_request` or branches):
 - `linux-arm64` is cross-compiled on `ubuntu-24.04`; unit tests execute on
   `linux-x64` only, and runtime execution of the cross-compiled binary on real
   ARM64 Linux hardware is unverified.
-- `actions/attest-build-provenance` and GitHub's repository-level Immutable
-  Releases toggle on `kalebteccom/browxai` (draft-then-publish avoids partial
-  public releases; enable Immutable Releases in repository settings to lock
-  published assets against post-publish replacement).
+- `actions/attest-build-provenance`, GitHub's `release` environment tag policy
+  allowing `helpers-v*`, and GitHub's repository-level Immutable Releases toggle
+  on `kalebteccom/browxai` (`publish-release` refuses to overwrite an
+  already-published release and uses draft-then-publish to avoid partial public
+  releases; enable Immutable Releases in repository settings to lock published
+  assets against post-publish replacement).
 - Android V1 to V10 real-device runs remain required before flipping
   `ANDROID_PINCH_HELPER_PIN` from `null`.
