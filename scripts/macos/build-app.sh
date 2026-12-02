@@ -119,7 +119,8 @@ ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
 ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
 [ -x "$ICON_SCRIPT" ] || die "missing executable $ICON_SCRIPT"
 [ -f "$ICON_SOURCE" ] || die "missing icon source $ICON_SOURCE"
-for f in launcher/main.swift Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
+for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-bar.swift launcher/main.swift \
+  Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
   desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/input.swift desktop-helper/main.swift; do
   [ -f "$MACOS_DIR/$f" ] || die "missing $MACOS_DIR/$f"
@@ -308,11 +309,17 @@ cp "$NODE_LICENSE" "$RES/node-LICENSE"
 # --- the launcher ------------------------------------------------------------
 
 step "Building the launcher with swiftc"
+LAUNCHER_SOURCES=(
+  "$MACOS_DIR/launcher/status-model.swift"
+  "$MACOS_DIR/launcher/status-probes.swift"
+  "$MACOS_DIR/launcher/status-bar.swift"
+  "$MACOS_DIR/launcher/main.swift"
+)
 LAUNCHER_INPUTS=()
 for arch in $ARCH_LIST; do
   (cd "$WORK" && swiftc -O -target "$arch-apple-macos$LAUNCHER_TARGET" \
     -module-cache-path "$WORK/swift-module-cache" \
-    -o "$WORK/launcher-$arch" "$MACOS_DIR/launcher/main.swift") || die "swiftc failed for $arch"
+    -o "$WORK/launcher-$arch" "${LAUNCHER_SOURCES[@]}") || die "swiftc failed for $arch"
   LAUNCHER_INPUTS+=("$WORK/launcher-$arch")
 done
 if [ "$LIPO_NEEDED" -eq 1 ]; then
