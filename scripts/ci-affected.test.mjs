@@ -184,7 +184,25 @@ describe("classifyFiles", () => {
       expect(res.failOpen, file).toBe(false);
       expect(res.code, file).toBe(true);
       expect(res.desktop, file).toBe(true);
+      expect(res.androidHelper, file).toBe(false);
       expect(res.websiteLayout, file).toBe(false);
+    }
+  });
+
+  it("classifies helpers/android paths into android-helper + code without triggering desktop", () => {
+    const androidHelperSamples = [
+      "helpers/android/pinch/src/com/kalebtec/browxai/pinch/PinchMain.java",
+      "helpers/android/pinch/build.sh",
+      "helpers/android/pinch/stubs/android/view/MotionEvent.java",
+    ];
+    for (const file of androidHelperSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+      expect(res.desktop, file).toBe(false);
+      expect(res.androidHelper, file).toBe(true);
+      expect(res.websiteLayout, file).toBe(false);
+      expect(needsAnyBucket(res, ["android-helper"]), file).toBe(true);
     }
   });
 
@@ -319,5 +337,19 @@ describe("runCli", () => {
     expect(runCli(["needs", "bogus"]).code).toBe(2);
     expect(runCli(["needs"]).code).toBe(2);
     expect(runCli([]).code).toBe(2);
+  });
+
+  it("gates android-helper bucket on helpers/android changes and skips unrelated code", () => {
+    const runHelper = runCli(["needs", "android-helper"], {
+      runGit: makeStubGit(["helpers/android/pinch/build.sh"]),
+    });
+    expect(runHelper.code).toBe(0);
+    expect(runHelper.stdout).toContain("ci-affected: run android-helper");
+
+    const skipHelper = runCli(["needs", "android-helper"], {
+      runGit: makeStubGit(["src/page/actions.ts"]),
+    });
+    expect(skipHelper.code).toBe(1);
+    expect(skipHelper.stdout).toContain("ci-affected: skip android-helper");
   });
 });
