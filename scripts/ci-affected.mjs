@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|website-layout> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|android-helper|website-layout> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -18,7 +18,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VALID_BUCKETS = Object.freeze(["code", "desktop", "website-layout"]);
+export const VALID_BUCKETS = Object.freeze(["code", "desktop", "android-helper", "website-layout"]);
 
 const GIT_TIMEOUT_MS = 15_000;
 const BASE_REF = "origin/main";
@@ -124,6 +124,15 @@ export function isDesktopFile(rawFile) {
   return false;
 }
 
+/** Android multi-touch helper source, build script, and workflow paths. */
+export function isAndroidHelperFile(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (p.startsWith("helpers/android/")) return true;
+  if (p === ".woodpecker/android-helper.yml") return true;
+  return false;
+}
+
 /** Files that affect the built docs site or layout audit. */
 export function isWebsiteLayoutFile(rawFile) {
   const p = normalizePath(rawFile);
@@ -141,6 +150,7 @@ function makeFailOpen(reason, files = []) {
     reason,
     code: true,
     desktop: true,
+    androidHelper: true,
     websiteLayout: true,
     docsOnly: false,
     siteOnly: false,
@@ -167,11 +177,13 @@ export function classifyFiles(rawFiles) {
 
   let code = false;
   let desktop = false;
+  let androidHelper = false;
   let websiteLayout = false;
 
   for (const file of files) {
     if (!isNonCodeFile(file)) code = true;
     if (isDesktopFile(file)) desktop = true;
+    if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
   }
 
@@ -180,6 +192,7 @@ export function classifyFiles(rawFiles) {
   const buckets = [];
   if (code) buckets.push("code");
   if (desktop) buckets.push("desktop");
+  if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
 
   return {
@@ -187,6 +200,7 @@ export function classifyFiles(rawFiles) {
     reason: null,
     code,
     desktop,
+    androidHelper,
     websiteLayout,
     docsOnly,
     siteOnly,
@@ -286,6 +300,7 @@ export function needsAnyBucket(result, requested) {
   for (const bucket of requested) {
     if (bucket === "code" && result.code) return true;
     if (bucket === "desktop" && result.desktop) return true;
+    if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
   }
   return false;

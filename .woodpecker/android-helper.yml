@@ -1,0 +1,27 @@
+# ci-optimised: v1
+# Android multi-touch pinch helper compile and reproducibility check (RFC 0018 D3).
+# Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
+# No brace-style variable references (Woodpecker substitutes them before the shell runs).
+# AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs android-helper`
+# before `helper-compile-check`. Non-android-helper PRs exit 0 holding zero gate slots;
+# git/base errors and infra files fail open.
+when:
+  - event: push
+    branch:
+      exclude: [main]
+steps:
+  - name: check-affected
+    image: node:22-bookworm
+    depends_on: []
+    commands:
+      - rm -f .ci-skip-android-helper
+      - rc=0; node scripts/ci-affected.mjs needs android-helper || rc=$?; if [ "$rc" -eq 1 ]; then touch .ci-skip-android-helper; exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+
+  - name: helper-compile-check
+    image: eclipse-temurin:21-jdk-jammy
+    depends_on: [check-affected]
+    volumes:
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    commands:
+      - 'if [ -f .ci-skip-android-helper ]; then echo "ci-affected: skip android-helper"; exit 0; fi'
+      - bash scripts/gate-slot.sh bash helpers/android/pinch/build.sh --compile-only
