@@ -1,13 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import {
+  ChromeSocketUnreachableError,
+  extractWsUrl,
   parseAllPids,
   parseWebViewSocketPids,
   pickWebViewSocket,
   unixSocketsArgs,
   webviewSocketForPid,
 } from "./adb.js";
-import { AndroidCdpAdapter } from "./android-cdp.js";
+import { AndroidCdpAdapter, type AndroidAttachHandles } from "./android-cdp.js";
 import {
   androidCdpEndpointKey,
   assertPhysicalAndroidCdpGuards,
@@ -19,10 +21,13 @@ import {
 import {
   acquireAndroidTarget,
   androidTargetUrlsMatch,
+  inspectAndroidBrowserTargets,
+  isIncognitoTarget,
   type AndroidCdpBrowserSnapshot,
 } from "./android-cdp-target.js";
 import { AndroidDeviceLeaseTable } from "./android-app/device-leases.js";
 import { AttachLeaseTable } from "../../session/attach-pool.js";
+import { bindAndroidSessionHandles } from "../../session/byob-attach.js";
 import { SessionRegistry, type SessionEntry } from "../../session/registry.js";
 
 function fakePage(url = "about:blank"): Page {
@@ -147,6 +152,28 @@ describe("Android CDP policy: allowlist, G5 foreground fence, WebView guards, ma
     await expect(
       assertPhysicalAndroidCdpGuards(runBanking, "ZY223ALLOW", { kind: "chrome" }, {}),
     ).rejects.toThrow(/android-device-foreground-not-allowed/);
+
+    // Non-browser app listed on BROWX_ANDROID_DEVICE_APPS must NOT satisfy Chrome G5 fence.
+    const runAllowedApp = vi.fn(
+      async () => "  mCurrentFocus=Window{1 u0 com.acme.hybrid/.MainActivity}\n",
+    );
+    await expect(
+      assertPhysicalAndroidCdpGuards(
+        runAllowedApp,
+        "ZY223ALLOW",
+        { kind: "chrome" },
+        { BROWX_ANDROID_DEVICE_APPS: "com.acme.hybrid" },
+      ),
+    ).rejects.toThrow(/android-device-foreground-not-allowed/);
+
+    // Chrome itself frontmost passes the Chrome G5 fence.
+    const runChrome = vi.fn(
+      async () =>
+        "  mCurrentFocus=Window{1 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity}\n",
+    );
+    await expect(
+      assertPhysicalAndroidCdpGuards(runChrome, "ZY223ALLOW", { kind: "chrome" }, {}),
+    ).resolves.toBeUndefined();
   });
 
   it("discovers WebView socket via pidof + /proc/net/unix and refuses when app or socket is absent", async () => {
@@ -401,6 +428,247 @@ describe("acquireAndroidTarget: tab isolation, incognito refusal, zero enumerati
     expect(acquired.targetId).toBe("wv-1");
     expect(acquired.created).toBe(false);
     expect(leases.get("s-wv")?.owned).toBe(false);
+  });
+
+  it("allows normal Chrome tabs when Target.getBrowserContexts returns [] with non-empty default browserContextId, and fails closed when getBrowserContexts fails", async () => {
+    // 1. Real Chromium/Android Chrome returns { browserContextIds: [] } when 0 incognito
+    //    windows are open, while default-context pages still carry a non-empty browserContextId.
+    const defaultPage = fakePage("https://example.com/");
+    const freshPage = fakePage("about:blank");
+    const pageCdp = {
+      send: vi.fn(async () => ({
+        targetInfo: {
+          targetId: "t-default",
+          type: "page",
+          url: "https://example.com/",
+          browserContextId: "DEFAULT-CTX-1",
+        },
+      })),
+      detach: vi.fn(async () => undefined),
+    };
+    const defaultContext = {
+      pages: () => [defaultPage],
+      newCDPSession: vi.fn(async () => pageCdp),
+    } as unknown as BrowserContext;
+    (defaultPage as unknown as { context: () => BrowserContext }).context = () => defaultContext;
+
+    const browserZeroIncognito = {
+      contexts: () => [defaultContext],
+      newBrowserCDPSession: vi.fn(async () => ({
+        send: vi.fn(async (method: string) => {
+          if (method === "Target.getBrowserContexts") return { browserContextIds: [] };
+          if (method === "Target.getTargets") {
+            return {
+              targetInfos: [
+                {
+                  targetId: "t-default",
+                  type: "page",
+                  url: "https://example.com/",
+                  browserContextId: "DEFAULT-CTX-1",
+                },
+              ],
+            };
+          }
+          return {};
+        }),
+        detach: vi.fn(async () => undefined),
+      })),
+    } as unknown as Browser;
+
+    const snapZero = await inspectAndroidBrowserTargets(browserZeroIncognito);
+    expect(snapZero.browserContextsKnown).toBe(true);
+    expect(snapZero.incognitoContextIds.size).toBe(0);
+    expect(snapZero.defaultContext).toBe(defaultContext);
+    expect(
+      isIncognitoTarget({ browserContextId: "DEFAULT-CTX-1" }, snapZero.incognitoContextIds, {
+        browserContextsKnown: true,
+      }),
+    ).toBe(false);
+
+    const leases = new AttachLeaseTable();
+    const opened = await acquireAndroidTarget(leases, browserZeroIncognito, {
+      sessionId: "s-zero-incog",
+      endpointKey: "android://emulator-5554",
+      mode: { kind: "chrome" },
+      selector: {},
+      inspect: async () => snapZero,
+      createPage: async () => ({
+        targetId: "t-new",
+        page: freshPage,
+        browserContextId: "DEFAULT-CTX-1",
+      }),
+    });
+    expect(opened.targetId).toBe("t-new");
+    expect(opened.created).toBe(true);
+
+    // 2. When Target.getBrowserContexts itself fails (returns null), fail closed in Chrome mode.
+    const browserCtxFailed = {
+      contexts: () => [defaultContext],
+      newBrowserCDPSession: vi.fn(async () => ({
+        send: vi.fn(async (method: string) => {
+          if (method === "Target.getBrowserContexts") throw new Error("CDP error");
+          if (method === "Target.getTargets") {
+            return {
+              targetInfos: [
+                {
+                  targetId: "t-default",
+                  type: "page",
+                  url: "https://example.com/",
+                  browserContextId: "DEFAULT-CTX-1",
+                },
+              ],
+            };
+          }
+          return {};
+        }),
+        detach: vi.fn(async () => undefined),
+      })),
+    } as unknown as Browser;
+
+    const snapFailed = await inspectAndroidBrowserTargets(browserCtxFailed);
+    expect(snapFailed.browserContextsKnown).toBe(false);
+    expect(
+      isIncognitoTarget({ browserContextId: "DEFAULT-CTX-1" }, snapFailed.incognitoContextIds, {
+        browserContextsKnown: false,
+      }),
+    ).toBe(true);
+    await expect(
+      acquireAndroidTarget(leases, browserCtxFailed, {
+        sessionId: "s-fail-closed",
+        endpointKey: "android://emulator-5554",
+        mode: { kind: "chrome" },
+        selector: {},
+        inspect: async () => snapFailed,
+      }),
+    ).rejects.toThrow(/android-incognito-refused/);
+
+    // 3. WebView targets without browserContextId still attach even if getBrowserContexts is absent,
+    //    and non-page targets like service_worker are ignored.
+    const wvPage = fakePage("https://hybrid.example/wv");
+    const snapWvNoCtx: AndroidCdpBrowserSnapshot = {
+      incognitoContextIds: new Set(),
+      browserContextsKnown: false,
+      targets: [
+        { targetId: "sw-1", type: "service_worker", url: "https://hybrid.example/sw.js" },
+        { targetId: "wv-2", type: "webview", url: "https://hybrid.example/wv" },
+      ],
+      pagesByTargetId: new Map([["wv-2", wvPage]]),
+    };
+    const wvPicked = await acquireAndroidTarget(leases, fakeBrowser, {
+      sessionId: "s-wv-nocontext",
+      endpointKey: "android-webview://emulator-5554/com.acme.hybrid",
+      mode: { kind: "webview", appId: "com.acme.hybrid" },
+      selector: {},
+      inspect: async () => snapWvNoCtx,
+    });
+    expect(wvPicked.targetId).toBe("wv-2");
+  });
+});
+
+describe("extractWsUrl validation and Android WebView normalization", () => {
+  it("normalizes portless localhost and IPv6 loopback URLs to the forwarded port and refuses hostile endpoints", () => {
+    expect(
+      extractWsUrl({ webSocketDebuggerUrl: "ws://localhost/devtools/browser/wv-1?foo=bar" }, 9333),
+    ).toBe("ws://127.0.0.1:9333/devtools/browser/wv-1?foo=bar");
+
+    expect(
+      extractWsUrl({ webSocketDebuggerUrl: "ws://[::1]:9333/devtools/browser/v6" }, 9333),
+    ).toBe("ws://127.0.0.1:9333/devtools/browser/v6");
+
+    // Hostile non-loopback host refused.
+    expect(() =>
+      extractWsUrl({ webSocketDebuggerUrl: "ws://evil.example:9333/devtools/browser/x" }, 9333),
+    ).toThrow(ChromeSocketUnreachableError);
+
+    // Mismatched local port refused (SSRF to another local service).
+    expect(() =>
+      extractWsUrl({ webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/x" }, 9333),
+    ).toThrow(ChromeSocketUnreachableError);
+
+    // Non-ws schemes refused.
+    expect(() =>
+      extractWsUrl({ webSocketDebuggerUrl: "wss://127.0.0.1:9333/devtools/browser/x" }, 9333),
+    ).toThrow(ChromeSocketUnreachableError);
+    expect(() =>
+      extractWsUrl({ webSocketDebuggerUrl: "http://127.0.0.1:9333/devtools/browser/x" }, 9333),
+    ).toThrow(ChromeSocketUnreachableError);
+  });
+});
+
+describe("mid-attach failure cleanup and adb devices transport masking", () => {
+  it("closes created owned tab and drops attachLeases entry BEFORE teardown when newCDPSession rejects", async () => {
+    const order: string[] = [];
+    const leases = new AttachLeaseTable();
+    const createdPage = {
+      isClosed: () => false,
+      url: () => "about:blank",
+      close: vi.fn(async () => {
+        order.push("page.close");
+      }),
+      context: () => ({
+        newCDPSession: vi.fn(async () => {
+          throw new Error("Target closed mid-attach");
+        }),
+      }),
+    } as unknown as Page;
+
+    const handles: AndroidAttachHandles = {
+      browser: {
+        close: vi.fn(async () => {
+          order.push("browser.close");
+        }),
+      } as unknown as Browser,
+      localPort: 9444,
+      serial: "emulator-5554",
+      deviceClass: "emulator",
+      endpointKey: "android://emulator-5554",
+      mode: { kind: "chrome" },
+      socket: "localabstract:chrome_devtools_remote",
+      removeForward: vi.fn(async () => {
+        order.push("removeForward");
+      }),
+      releaseLease: vi.fn(async () => {
+        order.push("releaseLease");
+      }),
+    };
+
+    await expect(
+      bindAndroidSessionHandles(handles, {
+        sessionId: "s-mid-fail",
+        selector: {},
+        leases,
+        acquire: async (tbl, _browser, opts) => {
+          tbl.claim({
+            sessionId: opts.sessionId,
+            targetId: "t-owned-new",
+            endpoint: opts.endpointKey,
+            owned: true,
+          });
+          return { targetId: "t-owned-new", page: createdPage, created: true };
+        },
+      }),
+    ).rejects.toThrow(/Target closed mid-attach/);
+
+    expect(leases.get("s-mid-fail")).toBeUndefined();
+    expect(order).toEqual(["page.close", "browser.close", "removeForward", "releaseLease"]);
+  });
+
+  it("masks wireless host:port errors from adb devices before device selection", async () => {
+    const adapter = new AndroidCdpAdapter({
+      runAdb: vi.fn(async () => {
+        throw new Error("adb devices failed: cannot connect to 192.168.1.99:5555");
+      }),
+      env: {},
+    });
+
+    let errMsg = "";
+    try {
+      await adapter.discoverDevice();
+    } catch (err) {
+      errMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(errMsg).not.toContain("192.168.1.99:5555");
+    expect(errMsg).toContain("<host:port>");
   });
 });
 

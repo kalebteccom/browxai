@@ -22,6 +22,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
 import {
+  AdbNotInstalledError,
   CHROME_ANDROID_SOCKET,
   defaultAdbRunner,
   defaultFetcher,
@@ -105,6 +106,18 @@ function sanitizeAttachError(err: unknown, serial: string, deviceClass: AndroidD
   return wrapped;
 }
 
+async function runMaskedDevicesAdb(runAdb: AdbRunner): Promise<string> {
+  try {
+    return await runAdb(devicesArgs());
+  } catch (err) {
+    if (err instanceof AdbNotInstalledError) throw err;
+    const raw = err instanceof Error ? err.message : String(err);
+    const wrapped = new Error(maskTransportText(raw));
+    if (err instanceof Error) wrapped.name = err.name;
+    throw wrapped;
+  }
+}
+
 export class AndroidCdpAdapter {
   readonly engine: EngineKind = "android";
   readonly capabilities: EngineCapabilities;
@@ -130,7 +143,7 @@ export class AndroidCdpAdapter {
    *  RFC 0017 `BROWX_ANDROID_DEVICE_ALLOWLIST` before returning a serial. */
   async discoverDevice(serial?: string): Promise<string> {
     validateAndroidCdpPolicyBeforeAdb(this.env, serial);
-    const stdout = await this.runAdb(devicesArgs());
+    const stdout = await runMaskedDevicesAdb(this.runAdb);
     const resolved = selectAndroidCdpDevice(parseDevices(stdout), this.env, serial);
     return resolved.serial;
   }
@@ -142,7 +155,7 @@ export class AndroidCdpAdapter {
     const { mode } = validateAndroidCdpPolicyBeforeAdb(this.env, opts.serial);
     throwIfAborted(opts.signal);
 
-    const devicesOut = await this.runAdb(devicesArgs());
+    const devicesOut = await runMaskedDevicesAdb(this.runAdb);
     const resolved = selectAndroidCdpDevice(parseDevices(devicesOut), this.env, opts.serial);
     const { serial, deviceClass, endpointKey } = resolved;
     throwIfAborted(opts.signal);
@@ -204,7 +217,7 @@ export class AndroidCdpAdapter {
       const versionBody = await this.fetchJson(versionUrl(localPort));
       throwIfAborted(opts.signal);
 
-      const wsUrl = extractWsUrl(versionBody);
+      const wsUrl = extractWsUrl(versionBody, localPort);
       browser = await this.connectOverCdp(wsUrl);
       throwIfAborted(opts.signal);
 

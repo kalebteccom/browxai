@@ -239,19 +239,55 @@ export function versionUrl(localPort: number): string {
   return `${devToolsBaseUrl(localPort)}/json/version`;
 }
 
-/** Extract the `webSocketDebuggerUrl` from a parsed /json/version body. Throws
- *  `ChromeSocketUnreachableError` when the field is absent (Chrome closed, or an
- *  HTML error page came back instead of JSON). This is the field
- *  `chromium.connectOverCDP` attaches to — the same browser-level ws endpoint the
- *  desktop BYOB path uses. */
-export function extractWsUrl(versionBody: unknown): string {
+const WS_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** Extract and validate `webSocketDebuggerUrl` from a parsed `/json/version` body.
+ *
+ *  Enforces `ws:` scheme, no userinfo, and a loopback host (`127.0.0.1`,
+ *  `localhost`, `[::1]`) so a hostile WebView or proxy cannot redirect CDP to
+ *  a remote host or another local port. When `localPort` is provided, requires
+ *  either an empty port (common for Android WebViews returning
+ *  `ws://localhost/devtools/browser/...`) or `localPort`, and normalizes to
+ *  `ws://127.0.0.1:<localPort><pathname><search>`. */
+export function extractWsUrl(versionBody: unknown, localPort?: number): string {
   const ws = (versionBody as { webSocketDebuggerUrl?: unknown } | null)?.webSocketDebuggerUrl;
-  if (typeof ws !== "string" || !ws) {
+  if (typeof ws !== "string" || !ws.trim()) {
     throw new ChromeSocketUnreachableError(
       "/json/version returned no webSocketDebuggerUrl (Chrome may be closed or web-debugging off)",
     );
   }
-  return ws;
+  let parsed: URL;
+  try {
+    parsed = new URL(ws.trim());
+  } catch {
+    throw new ChromeSocketUnreachableError(
+      "/json/version returned an invalid webSocketDebuggerUrl",
+    );
+  }
+  if (parsed.protocol !== "ws:") {
+    throw new ChromeSocketUnreachableError(
+      `refusing non-ws webSocketDebuggerUrl scheme "${parsed.protocol}" (expected "ws:")`,
+    );
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new ChromeSocketUnreachableError(
+      "refusing webSocketDebuggerUrl containing userinfo credentials",
+    );
+  }
+  if (!WS_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new ChromeSocketUnreachableError(
+      "refusing non-loopback webSocketDebuggerUrl host (only 127.0.0.1, localhost, and [::1] are allowed)",
+    );
+  }
+  if (localPort !== undefined) {
+    if (parsed.port !== "" && Number(parsed.port) !== localPort) {
+      throw new ChromeSocketUnreachableError(
+        `refusing webSocketDebuggerUrl pointing at port ${parsed.port} (expected forwarded port ${localPort})`,
+      );
+    }
+    return `ws://127.0.0.1:${localPort}${parsed.pathname}${parsed.search}`;
+  }
+  return parsed.href;
 }
 
 // ─── IO seam: the default runners ─────────────────────────────────────────────

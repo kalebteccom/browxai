@@ -21,6 +21,8 @@ import {
   parseAndroidTargetSelector,
   profileAttachedBrowser,
   safeAndroidDeviceLabel,
+  type AndroidAttachHandles,
+  type AndroidCdpTargetSelector,
   type AttachedBrowserProfile,
 } from "../engine/index.js";
 import { acquireConnection, browserTargetSource } from "./attach-endpoint.js";
@@ -30,6 +32,7 @@ import {
   attachTargetGone,
   releaseTarget,
   type AcquiredTarget,
+  type AttachLeaseTable,
 } from "./attach-pool.js";
 import type { BrowserSession, SessionOptions } from "./types.js";
 import { docsUrl } from "../util/docs-links.js";
@@ -161,6 +164,59 @@ export function finalizeAttachedSession(
   };
 }
 
+/** Bind an already-attached Android CDP browser handle to an isolated target
+ *  and eager `CDPSession`. If `newCDPSession` fails after a target was leased
+ *  (and possibly created), `releaseTarget` closes the created tab and drops the
+ *  lease BEFORE closing the CDP browser connection and removing `adb forward`. */
+export async function bindAndroidSessionHandles(
+  handles: AndroidAttachHandles,
+  spec: {
+    readonly sessionId: string;
+    readonly selector: AndroidCdpTargetSelector;
+    readonly leases?: AttachLeaseTable;
+    readonly acquire?: typeof acquireAndroidTarget;
+  },
+): Promise<BrowserSession> {
+  const leases = spec.leases ?? attachLeases;
+  const acquire = spec.acquire ?? acquireAndroidTarget;
+  const teardown = async (): Promise<void> => {
+    await handles.browser.close().catch(() => undefined);
+    await handles.removeForward();
+    await handles.releaseLease();
+  };
+
+  let target: AcquiredTarget | undefined;
+  let cdp: CDPSession;
+  try {
+    target = await acquire(leases, handles.browser, {
+      sessionId: spec.sessionId,
+      endpointKey: handles.endpointKey,
+      mode: handles.mode,
+      selector: spec.selector,
+    });
+    cdp = await target.page.context().newCDPSession(target.page);
+  } catch (err) {
+    if (target) {
+      await releaseTarget(leases, spec.sessionId, target.page).catch(() => undefined);
+    }
+    await teardown();
+    throw err;
+  }
+  log.info("session.byob: attached to Android CDP target", {
+    device: safeAndroidDeviceLabel(handles.serial),
+    deviceClass: handles.deviceClass,
+    mode: handles.mode.kind,
+    ...(handles.mode.kind === "webview" ? { appId: handles.mode.appId } : {}),
+    localPort: handles.localPort,
+    engine: "android",
+    targetId: target.targetId,
+    createdTarget: target.created,
+  });
+  await ensureViewport(cdp);
+
+  return finalizeAttachedSession("android", spec.sessionId, target, cdp, teardown);
+}
+
 /** Android BYOB: discover Chrome-on-Android or an allowlisted app's WebView
  *  over adb + CDP and attach.
  *
@@ -186,40 +242,7 @@ export async function openAndroidByobSession(opts: SessionOptions = {}): Promise
     sessionId,
     leaseTable: androidDeviceLeases,
   });
-
-  const teardown = async (): Promise<void> => {
-    await handles.browser.close().catch(() => undefined);
-    await handles.removeForward();
-    await handles.releaseLease();
-  };
-
-  let target: AcquiredTarget;
-  let cdp: CDPSession;
-  try {
-    target = await acquireAndroidTarget(attachLeases, handles.browser, {
-      sessionId,
-      endpointKey: handles.endpointKey,
-      mode: handles.mode,
-      selector,
-    });
-    cdp = await target.page.context().newCDPSession(target.page);
-  } catch (err) {
-    await teardown();
-    throw err;
-  }
-  log.info("session.byob: attached to Android CDP target", {
-    device: safeAndroidDeviceLabel(handles.serial),
-    deviceClass: handles.deviceClass,
-    mode: handles.mode.kind,
-    ...(handles.mode.kind === "webview" ? { appId: handles.mode.appId } : {}),
-    localPort: handles.localPort,
-    engine: "android",
-    targetId: target.targetId,
-    createdTarget: target.created,
-  });
-  await ensureViewport(cdp);
-
-  return finalizeAttachedSession("android", sessionId, target, cdp, teardown);
+  return bindAndroidSessionHandles(handles, { sessionId, selector });
 }
 
 /** Assert the BYOB attach endpoint is present + loopback, returning it as a

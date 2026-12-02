@@ -226,7 +226,7 @@ export async function androidCheck(): Promise<Check> {
     localPort = await pickFreePort();
     await defaultAdbRunner(forwardArgs(localPort, serial));
     const body = await defaultFetcher(versionUrl(localPort));
-    extractWsUrl(body);
+    extractWsUrl(body, localPort);
     const browser = (body as { Browser?: string }).Browser ?? "unknown";
     return {
       name,

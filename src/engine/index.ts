@@ -145,6 +145,7 @@ export {
   type AndroidCdpTargetInfo,
   type AndroidCdpBrowserSnapshot,
   type AcquireAndroidTargetOptions,
+  type IncognitoCheckOptions,
 } from "./adapters/android-cdp-target.js";
 export {
   AndroidDeviceLeaseTable,

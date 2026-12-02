@@ -41,6 +41,12 @@ export interface AndroidCdpTargetInfo {
 export interface AndroidCdpBrowserSnapshot {
   /** Non-default (incognito / isolated) browser context IDs from `Target.getBrowserContexts`. */
   readonly incognitoContextIds: ReadonlySet<string>;
+  /** True when `Target.getBrowserContexts` succeeded; false fails closed for
+   *  targets carrying a `browserContextId` and for Chrome mode. Defaults to true
+   *  in synthetic snapshots that omit it. */
+  readonly browserContextsKnown?: boolean;
+  /** Optional `defaultBrowserContextId` returned by `Target.getBrowserContexts`. */
+  readonly defaultBrowserContextId?: string;
   /** All protocol targets from `Target.getTargets`. */
   readonly targets: readonly AndroidCdpTargetInfo[];
   /** Live Playwright pages indexed by their CDP `targetId`. */
@@ -88,12 +94,44 @@ export function androidTargetUrlsMatch(candidateUrl: string, wantedUrl: string):
   }
 }
 
+export interface IncognitoCheckOptions {
+  readonly browserContextsKnown?: boolean;
+  readonly defaultBrowserContextId?: string;
+}
+
+/** Decide whether a CDP target belongs to an incognito / non-default context.
+ *
+ *  In Chromium CDP, `Target.getBrowserContexts` returns ONLY non-default
+ *  (incognito) context IDs, so `{ browserContextIds: [] }` is normal when zero
+ *  incognito windows are open, even though default-context pages still carry a
+ *  non-empty `browserContextId`. When `Target.getBrowserContexts` succeeded
+ *  (`browserContextsKnown !== false`), a target is incognito iff its
+ *  `browserContextId` is listed in `incognitoContextIds` (and is not
+ *  `defaultBrowserContextId`). When `Target.getBrowserContexts` failed
+ *  (`browserContextsKnown === false`), any target with a `browserContextId`
+ *  fails closed as incognito. */
 export function isIncognitoTarget(
   target: { readonly browserContextId?: string },
   incognitoContextIds: ReadonlySet<string>,
+  opts: IncognitoCheckOptions = {},
 ): boolean {
   if (!target.browserContextId) return false;
-  return incognitoContextIds.size === 0 || incognitoContextIds.has(target.browserContextId);
+  if (opts.browserContextsKnown === false) return true;
+  if (opts.defaultBrowserContextId && target.browserContextId === opts.defaultBrowserContextId) {
+    return false;
+  }
+  return incognitoContextIds.has(target.browserContextId);
+}
+
+function snapshotIncognitoOpts(snapshot: AndroidCdpBrowserSnapshot): IncognitoCheckOptions {
+  return {
+    ...(snapshot.browserContextsKnown !== undefined
+      ? { browserContextsKnown: snapshot.browserContextsKnown }
+      : {}),
+    ...(snapshot.defaultBrowserContextId !== undefined
+      ? { defaultBrowserContextId: snapshot.defaultBrowserContextId }
+      : {}),
+  };
 }
 
 function matchesSelector(
@@ -128,14 +166,23 @@ export async function inspectAndroidBrowserTargets(
 ): Promise<AndroidCdpBrowserSnapshot> {
   const incognitoContextIds = new Set<string>();
   const targets: AndroidCdpTargetInfo[] = [];
+  let browserContextsKnown = false;
+  let defaultBrowserContextId: string | undefined;
 
   const browserCdp = await browser.newBrowserCDPSession();
   try {
     const ctxResp = (await browserCdp.send("Target.getBrowserContexts").catch(() => null)) as {
       browserContextIds?: string[];
+      defaultBrowserContextId?: string;
     } | null;
-    for (const id of ctxResp?.browserContextIds ?? []) {
-      if (id) incognitoContextIds.add(id);
+    if (ctxResp !== null && Array.isArray(ctxResp.browserContextIds)) {
+      browserContextsKnown = true;
+      if (typeof ctxResp.defaultBrowserContextId === "string" && ctxResp.defaultBrowserContextId) {
+        defaultBrowserContextId = ctxResp.defaultBrowserContextId;
+      }
+      for (const id of ctxResp.browserContextIds) {
+        if (id && id !== defaultBrowserContextId) incognitoContextIds.add(id);
+      }
     }
 
     const targetsResp = (await browserCdp.send("Target.getTargets").catch(() => null)) as {
@@ -159,6 +206,10 @@ export async function inspectAndroidBrowserTargets(
     await browserCdp.detach().catch(() => undefined);
   }
 
+  const incognitoOpts: IncognitoCheckOptions = {
+    browserContextsKnown,
+    ...(defaultBrowserContextId ? { defaultBrowserContextId } : {}),
+  };
   const pagesByTargetId = new Map<string, Page>();
   const incognitoContexts = new Set<BrowserContext>();
   const contexts = browser.contexts();
@@ -169,7 +220,7 @@ export async function inspectAndroidBrowserTargets(
       const info = await pageTargetInfo(page).catch(() => undefined);
       if (!info) continue;
       pagesByTargetId.set(info.targetId, page);
-      if (isIncognitoTarget(info, incognitoContextIds)) {
+      if (isIncognitoTarget(info, incognitoContextIds, incognitoOpts)) {
         incognitoContexts.add(ctx);
       }
       if (!targets.some((t) => t.targetId === info.targetId)) {
@@ -181,6 +232,8 @@ export async function inspectAndroidBrowserTargets(
   const defaultContext = contexts.find((ctx) => !incognitoContexts.has(ctx));
   return {
     incognitoContextIds,
+    browserContextsKnown,
+    ...(defaultBrowserContextId ? { defaultBrowserContextId } : {}),
     targets,
     pagesByTargetId,
     ...(defaultContext ? { defaultContext } : {}),
@@ -220,12 +273,18 @@ function holderForTarget(held: readonly AttachLease[], targetId: string): Attach
   return held.find((lease) => lease.targetId === targetId);
 }
 
+function isAttachableTargetType(type: string, mode: AndroidCdpTargetMode): boolean {
+  if (type === "page") return true;
+  return mode.kind === "webview" && type === "webview";
+}
+
 function selectExplicitTarget(
   snapshot: AndroidCdpBrowserSnapshot,
   held: readonly AttachLease[],
+  mode: AndroidCdpTargetMode,
   selector: AndroidCdpTargetSelector,
 ): { targetId: string; page: Page } {
-  const pageTargets = snapshot.targets.filter((t) => t.type === "page");
+  const pageTargets = snapshot.targets.filter((t) => isAttachableTargetType(t.type, mode));
   const matching = pageTargets.filter((t) => matchesSelector(t, selector));
 
   if (matching.length === 0) {
@@ -238,7 +297,10 @@ function selectExplicitTarget(
 
   // Check for an incognito match first so explicitly targeting an incognito
   // tab always produces an explicit incognito refusal.
-  const nonIncognito = matching.filter((t) => !isIncognitoTarget(t, snapshot.incognitoContextIds));
+  const incognitoOpts = snapshotIncognitoOpts(snapshot);
+  const nonIncognito = matching.filter(
+    (t) => !isIncognitoTarget(t, snapshot.incognitoContextIds, incognitoOpts),
+  );
   if (nonIncognito.length === 0) {
     throw new Error(
       "android-incognito-refused: refused to attach to an incognito context on Android. " +
@@ -276,7 +338,7 @@ function selectWebViewTarget(
   held: readonly AttachLease[],
   endpointKey: string,
 ): { targetId: string; page: Page } {
-  const pageTargets = snapshot.targets.filter((t) => t.type === "page");
+  const pageTargets = snapshot.targets.filter((t) => t.type === "page" || t.type === "webview");
   if (pageTargets.length === 0) {
     throw new Error(
       "android-webview-no-target: the WebView DevTools socket is open, but no active WebView " +
@@ -284,8 +346,9 @@ function selectWebViewTarget(
     );
   }
 
+  const incognitoOpts = snapshotIncognitoOpts(snapshot);
   const nonIncognito = pageTargets.filter(
-    (t) => !isIncognitoTarget(t, snapshot.incognitoContextIds),
+    (t) => !isIncognitoTarget(t, snapshot.incognitoContextIds, incognitoOpts),
   );
   if (nonIncognito.length === 0) {
     throw new Error(
@@ -335,10 +398,17 @@ export function acquireAndroidTarget(
 
     const inspect = opts.inspect ?? inspectAndroidBrowserTargets;
     const snapshot = await inspect(browser);
+    const incognitoOpts = snapshotIncognitoOpts(snapshot);
+    if (opts.mode.kind === "chrome" && snapshot.browserContextsKnown === false) {
+      throw new Error(
+        "android-incognito-refused: could not verify non-incognito browser contexts via CDP " +
+          "`Target.getBrowserContexts`; failing closed to keep incognito tabs isolated.",
+      );
+    }
     const hasSelector = Boolean(opts.selector.targetId || opts.selector.targetUrl);
 
     if (hasSelector) {
-      const picked = selectExplicitTarget(snapshot, held, opts.selector);
+      const picked = selectExplicitTarget(snapshot, held, opts.mode, opts.selector);
       if (picked.page.isClosed()) throw attachTargetGone(opts.sessionId, picked.targetId);
       leases.claim({
         sessionId: opts.sessionId,
@@ -365,7 +435,7 @@ export function acquireAndroidTarget(
     // context, never touching the user's existing tabs.
     const createPage = opts.createPage ?? defaultCreateChromePage;
     const created = await createPage(browser, snapshot);
-    if (isIncognitoTarget(created, snapshot.incognitoContextIds)) {
+    if (isIncognitoTarget(created, snapshot.incognitoContextIds, incognitoOpts)) {
       await created.page.close().catch(() => undefined);
       throw new Error(
         "android-incognito-refused: newly created tab resolved into an incognito browser context " +

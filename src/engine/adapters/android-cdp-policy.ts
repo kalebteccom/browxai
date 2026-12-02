@@ -382,10 +382,7 @@ export async function assertPhysicalAndroidCdpGuards(
     return;
   }
 
-  const extraBrowsers = androidDeviceAppsFrom(env);
-  const chromeAllowed =
-    ANDROID_CHROME_PACKAGES.has(focus.packageName) || extraBrowsers.includes(focus.packageName);
-  if (!chromeAllowed) {
+  if (!ANDROID_CHROME_PACKAGES.has(focus.packageName)) {
     throw new NativeDeviceError(
       "android-device-foreground-not-allowed",
       `refused to attach to Chrome because "${focus.packageName}" is frontmost on the physical ` +

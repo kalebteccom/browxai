@@ -197,8 +197,8 @@ beforeAll(async () => {
   });
   await waitForCdp(cdpEndpoint, chrome, () => stderr);
 
-  // Seed realistic phone Chrome tabs: a banking tab, an explicitly named tab,
-  // and a separate incognito context tab.
+  // Seed realistic phone Chrome tabs with ZERO incognito contexts open first so
+  // the default attach test exercises Target.getBrowserContexts() === [].
   const setupBrowser = await chromium.connectOverCDP(cdpEndpoint);
   try {
     const defaultCtx = setupBrowser.contexts()[0]!;
@@ -206,18 +206,6 @@ beforeAll(async () => {
     await firstPage.goto(`${baseUrl}/banking`, { waitUntil: "domcontentloaded" });
     const namedPage = await defaultCtx.newPage();
     await namedPage.goto(`${baseUrl}/named`, { waitUntil: "domcontentloaded" });
-
-    const browserCdp = await setupBrowser.newBrowserCDPSession();
-    try {
-      const { browserContextId } = await browserCdp.send("Target.createBrowserContext");
-      const { targetId } = await browserCdp.send("Target.createTarget", {
-        url: `${baseUrl}/incognito`,
-        browserContextId,
-      });
-      incognitoTargetId = targetId;
-    } finally {
-      await browserCdp.detach().catch(() => undefined);
-    }
   } finally {
     await setupBrowser.close();
   }
@@ -391,9 +379,27 @@ describeAndroidCdp("Android Chrome + WebView lane (fake-adb + real Chromium)", (
   );
 
   it(
-    "attaches to an explicitly named tab without closing it, refuses incognito, and never enumerates other tabs",
+    "opens an incognito context, attaches to an explicitly named tab without closing it, refuses incognito, and never enumerates other tabs",
     async () => {
       clearAndroidEnv();
+      // Create an incognito context now so this suite exercises BOTH zero-incognito
+      // (previous test) and with-incognito real Chromium states.
+      const setupBrowser = await chromium.connectOverCDP(cdpEndpoint);
+      try {
+        const browserCdp = await setupBrowser.newBrowserCDPSession();
+        try {
+          const { browserContextId } = await browserCdp.send("Target.createBrowserContext");
+          const { targetId } = await browserCdp.send("Target.createTarget", {
+            url: `${baseUrl}/incognito`,
+            browserContextId,
+          });
+          incognitoTargetId = targetId;
+        } finally {
+          await browserCdp.detach().catch(() => undefined);
+        }
+      } finally {
+        await setupBrowser.close();
+      }
       try {
         // 1. Explicitly named non-incognito tab attaches and outlives session close.
         process.env.BROWX_ANDROID_TARGET_URL = `${baseUrl}/named`;
