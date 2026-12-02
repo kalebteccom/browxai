@@ -128,6 +128,18 @@ describe("computePinchGeometry", () => {
         appBounds,
       }),
     ).toThrow(/android-pinch-out-of-bounds/);
+
+    // App bounds refusal also wins even when another endpoint sits in an edge strip:
+    // p0Start.x = 50 (in left edge strip < 54), p0End.x = 10 (< appBounds.x = 200).
+    expect(() =>
+      computePinchGeometry({
+        coords: { x: 90, y: 1000 },
+        scale: 2,
+        startOffset: 40,
+        displaySize: PHONE_1080,
+        appBounds,
+      }),
+    ).toThrow(/android-pinch-out-of-bounds/);
   });
 
   it("refuses endpoints inside left, right, top, and bottom system-gesture edge strips", () => {

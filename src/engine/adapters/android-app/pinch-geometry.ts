@@ -190,11 +190,18 @@ export function computePinchGeometry(input: PinchGeometryInput): PinchGeometryPl
     ["p1End", p1End],
   ];
 
+  // Validate G6 bounds across ALL four endpoints before G7 system-gesture
+  // edge strips so an out-of-display or out-of-window endpoint always yields
+  // `android-pinch-out-of-bounds` even if another endpoint sits in an edge strip.
   for (const [name, point] of namedEndpoints) {
     assertInsideRect(point, displayRect, name, "display bounds");
-    if (input.appBounds) {
+  }
+  if (input.appBounds) {
+    for (const [name, point] of namedEndpoints) {
       assertInsideRect(point, input.appBounds, name, "app window bounds");
     }
+  }
+  for (const [name, point] of namedEndpoints) {
     assertOutsideSystemEdges(point, displayRect, margins, name);
   }
 
