@@ -1,9 +1,10 @@
-// Blocking read-only probes for the Browxai.app menu bar status item.
+// Blocking read-only probes and shared low-level transport helpers for the
+// Browxai.app menu bar status item (S1 + S2).
 //
 // Every probe runs off the main thread with a hard deadline so the menu bar
 // never hangs. No shell is invoked: launchctl uses fixed argv, the helper probe
-// speaks JSON-RPC 2.0 directly over AF_UNIX, and signature/node info reads
-// local metadata only.
+// speaks JSON-RPC 2.0 directly over AF_UNIX with POSIX socket safety checks,
+// and signature/node info reads local metadata only.
 
 import Darwin
 import Foundation
@@ -13,13 +14,21 @@ import ServiceManagement
 private let helperSocketFileName = "desktop-helper.sock"
 private let maxHelperResponseBytes = 64 * 1024
 
-// MARK: - Daemon probe (`launchctl print`)
+// MARK: - Bounded /bin/launchctl runner
 
-func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonState {
-    let target = "gui/\(getuid())/\(label)"
+struct LaunchctlResult {
+    let exitCode: Int32
+    let stdout: String
+    let stderr: String
+    let timedOut: Bool
+}
+
+/// Run `/bin/launchctl` with fixed arguments (no shell) and a hard deadline
+/// with SIGTERM -> SIGKILL escalation.
+func runLaunchctl(arguments: [String], timeoutSec: TimeInterval = 2.0) -> LaunchctlResult {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-    proc.arguments = ["print", target]
+    proc.arguments = arguments
     let outPipe = Pipe()
     let errPipe = Pipe()
     proc.standardOutput = outPipe
@@ -33,10 +42,14 @@ func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonS
     do {
         try proc.run()
     } catch {
-        return .unknown("launchctl unavailable")
+        return LaunchctlResult(
+            exitCode: -1,
+            stdout: "",
+            stderr: "launchctl unavailable: \(error.localizedDescription)",
+            timedOut: false
+        )
     }
 
-    // Drain pipes concurrently on utility threads so a full pipe buffer cannot deadlock.
     var outData = Data()
     var errData = Data()
     let ioGroup = DispatchGroup()
@@ -61,37 +74,56 @@ func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonS
             }
             _ = done.wait(timeout: .now() + 0.2)
         }
-        return .unknown("launchctl timed out")
+        return LaunchctlResult(exitCode: -1, stdout: "", stderr: "launchctl timed out", timedOut: true)
     }
     _ = ioGroup.wait(timeout: .now() + 0.3)
 
     let stdout = String(data: outData, encoding: .utf8) ?? ""
     let stderr = String(data: errData, encoding: .utf8) ?? ""
-    return parseLaunchctlPrint(exitCode: proc.terminationStatus, stdout: stdout, stderr: stderr)
+    return LaunchctlResult(
+        exitCode: proc.terminationStatus,
+        stdout: stdout,
+        stderr: stderr,
+        timedOut: false
+    )
+}
+
+// MARK: - Daemon probe (`launchctl print`)
+
+func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonState {
+    let args = launchctlPrintArgs(uid: getuid(), label: label)
+    let res = runLaunchctl(arguments: args, timeoutSec: timeoutSec)
+    if res.timedOut {
+        return .unknown("launchctl timed out")
+    }
+    if res.exitCode == -1 {
+        return .unknown("launchctl unavailable")
+    }
+    return parseLaunchctlPrint(exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr)
 }
 
 // MARK: - Login item status (SMAppService on macOS 13+)
 
-func probeLoginItemSummary(plistName: String) -> String {
+func probeLoginItemState(plistName: String) -> LoginItemState {
     guard #available(macOS 13.0, *) else {
-        return "macOS 13+ required (use launchctl)"
+        return .unsupportedMacOS12
     }
     let service = SMAppService.agent(plistName: plistName)
     switch service.status {
     case .enabled:
-        return "Enabled"
+        return .enabled
     case .requiresApproval:
-        return "Requires Approval (System Settings)"
+        return .requiresApproval
     case .notRegistered:
-        return "Not Registered"
+        return .notRegistered
     case .notFound:
-        return "Not Found (needs signed app)"
+        return .notFound
     @unknown default:
-        return "Unknown (\(service.status.rawValue))"
+        return .unknown("status \(service.status.rawValue)")
     }
 }
 
-// MARK: - Desktop helper socket `hello` probe
+// MARK: - Shared POSIX AF_UNIX JSON-RPC helper client
 
 func resolveDesktopHelperSocketPath() -> String {
     if let raw = ProcessInfo.processInfo.environment["BROWX_DESKTOP_HELPER_SOCKET"],
@@ -117,14 +149,24 @@ private func waitForSocketReady(fd: Int32, events: Int16, deadline: TimeInterval
     }
 }
 
-/// Connect to the macOS desktop helper Unix domain socket and issue one read-only
-/// `hello` JSON-RPC 2.0 request using this launcher's own process signature.
-func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0) -> HelperProbeState {
+enum HelperSocketCallResult {
+    case response(Data)
+    case notRunning
+    case failed(String)
+}
+
+/// Verify POSIX socket/parent safety (`checkPosixSocketSafety` parity), connect to
+/// the helper socket, send one JSON-RPC 2.0 line, and read one response line within `timeoutSec`.
+func sendDesktopHelperRPC(
+    socketPath: String,
+    requestLine: String,
+    timeoutSec: TimeInterval = 1.0
+) -> HelperSocketCallResult {
     guard socketPath.hasPrefix("/") else {
-        return .unreachable("socket path is not safe: path is not absolute")
+        return .failed("socket path is not safe: path is not absolute")
     }
     guard socketPath.utf8.count <= maxSocketPathBytes else {
-        return .unreachable("socket path is not safe: path exceeds \(maxSocketPathBytes) bytes")
+        return .failed("socket path is not safe: path exceeds \(maxSocketPathBytes) bytes")
     }
 
     let uid = getuid()
@@ -133,41 +175,40 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
     if lstat(parentDir, &parentStat) != 0 {
         return errno == ENOENT
             ? .notRunning
-            : .unreachable("socket path is not safe: cannot stat parent directory")
+            : .failed("socket path is not safe: cannot stat parent directory")
     }
     guard (parentStat.st_mode & S_IFMT) == S_IFDIR else {
-        return .unreachable("socket path is not safe: parent is not a plain directory")
+        return .failed("socket path is not safe: parent is not a plain directory")
     }
     guard parentStat.st_uid == uid else {
-        return .unreachable("socket path is not safe: parent directory owned by another user")
+        return .failed("socket path is not safe: parent directory owned by another user")
     }
     guard (parentStat.st_mode & 0o077) == 0 else {
-        return .unreachable("socket path is not safe: parent directory accessible to group or others")
+        return .failed("socket path is not safe: parent directory accessible to group or others")
     }
 
     var st = stat()
     if lstat(socketPath, &st) != 0 {
         return errno == ENOENT
             ? .notRunning
-            : .unreachable("socket path is not safe: cannot stat socket")
+            : .failed("socket path is not safe: cannot stat socket")
     }
     guard (st.st_mode & S_IFMT) == S_IFSOCK else {
-        return .unreachable("socket path is not safe: path is not a socket")
+        return .failed("socket path is not safe: path is not a socket")
     }
     guard st.st_uid == uid else {
-        return .unreachable("socket path is not safe: socket owned by another user")
+        return .failed("socket path is not safe: socket owned by another user")
     }
     guard (st.st_mode & 0o077) == 0 else {
-        return .unreachable("socket path is not safe: socket accessible to group or others")
+        return .failed("socket path is not safe: socket accessible to group or others")
     }
 
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else {
-        return .unreachable("socket create failed")
+        return .failed("socket create failed")
     }
     defer { close(fd) }
 
-    // Never terminate on SIGPIPE if the helper rejects an unsigned peer and closes immediately.
     var noSigPipe: Int32 = 1
     _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
@@ -199,27 +240,27 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
         let err = errno
         if err == EINPROGRESS {
             guard waitForSocketReady(fd: fd, events: Int16(POLLOUT), deadline: deadline) else {
-                return .unreachable("connect timed out")
+                return .failed("connect timed out")
             }
             var soErr: Int32 = 0
             var soLen = socklen_t(MemoryLayout<Int32>.size)
             _ = getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen)
             if soErr != 0 {
-                return (soErr == ECONNREFUSED || soErr == ENOENT) ? .notRunning : .unreachable("connect error \(soErr)")
+                return (soErr == ECONNREFUSED || soErr == ENOENT)
+                    ? .notRunning : .failed("connect error \(soErr)")
             }
         } else if err == ECONNREFUSED || err == ENOENT {
             return .notRunning
         } else {
-            return .unreachable("connect error \(err)")
+            return .failed("connect error \(err)")
         }
     }
 
-    // Write one JSON-RPC 2.0 `hello` line.
-    let request = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}\n".utf8)
+    let request = Data(requestLine.utf8)
     var sent = 0
     while sent < request.count {
         guard waitForSocketReady(fd: fd, events: Int16(POLLOUT), deadline: deadline) else {
-            return .unreachable("write timed out")
+            return .failed("write timed out")
         }
         let n = request.withUnsafeBytes { raw -> Int in
             guard let base = raw.baseAddress else { return 0 }
@@ -230,23 +271,22 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
         } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             continue
         } else {
-            return .unreachable("peer closed on write")
+            return .failed("peer closed on write")
         }
     }
 
-    // Read response line up to `\n`, enforcing maxHelperResponseBytes strictly before appending.
     var response = Data()
     var chunk = [UInt8](repeating: 0, count: 4096)
     while true {
         guard waitForSocketReady(fd: fd, events: Int16(POLLIN), deadline: deadline) else {
-            return .unreachable("hello timed out")
+            return .failed("helper timed out")
         }
         let n = read(fd, &chunk, chunk.count)
         if n > 0 {
             let nlIndex = chunk[0..<n].firstIndex(of: 0x0a)
             let takeCount = nlIndex ?? n
             if response.count + takeCount > maxHelperResponseBytes {
-                return .unreachable("hello response too large")
+                return .failed("helper response too large")
             }
             response.append(contentsOf: chunk[0..<takeCount])
             if nlIndex != nil {
@@ -254,22 +294,37 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
             }
         } else if n == 0 {
             if response.isEmpty {
-                return .unreachable("peer rejected or closed")
+                return .failed("peer rejected or closed")
             }
             break
         } else if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
             continue
         } else {
-            return .unreachable("read error \(errno)")
+            return .failed("read error \(errno)")
         }
     }
 
-    return parseHelperHelloResponse(response)
+    return .response(response)
+}
+
+func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0) -> HelperProbeState {
+    let call = sendDesktopHelperRPC(
+        socketPath: socketPath,
+        requestLine: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}\n",
+        timeoutSec: timeoutSec
+    )
+    switch call {
+    case .notRunning:
+        return .notRunning
+    case .failed(let reason):
+        return .unreachable(reason)
+    case .response(let data):
+        return parseHelperHelloResponse(data)
+    }
 }
 
 // MARK: - Code signature & local bundle metadata
 
-/// Read the Apple Team ID from this launcher's own code signature, or nil if unsigned / ad-hoc.
 func readOwnTeamID() -> String? {
     var selfCode: SecCode?
     guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let code = selfCode else {
@@ -292,8 +347,6 @@ func readOwnTeamID() -> String? {
     return team
 }
 
-/// Read bundled Node version cheaply from Contents/Resources/THIRD_PARTY_NOTICES.md
-/// without spawning node. Returns nil if not present.
 func readBundledNodeVersion(_ layout: Layout) -> String? {
     let noticesPath = layout.contents.appendingPathComponent("Resources/THIRD_PARTY_NOTICES.md").path
     guard let text = try? String(contentsOfFile: noticesPath, encoding: .utf8) else {
@@ -310,7 +363,6 @@ func readBundledNodeVersion(_ layout: Layout) -> String? {
     return nil
 }
 
-/// Resolve the daemon socket path without mutating directories or failing on bad env.
 func resolveDaemonSocketDisplayPath() -> String {
     if let fromEnv = ProcessInfo.processInfo.environment["BROWX_SOCKET"],
         !fromEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -320,7 +372,6 @@ func resolveDaemonSocketDisplayPath() -> String {
     return defaultSocketPath()
 }
 
-/// Run all read-only probes (must be called off the main thread).
 func collectStatusSnapshot(_ layout: Layout) -> StatusSnapshot {
     let bundleID = infoValue(layout, "CFBundleIdentifier") ?? defaultBundleID
     let agentLabel = bundleID + ".agent"
@@ -328,7 +379,7 @@ func collectStatusSnapshot(_ layout: Layout) -> StatusSnapshot {
     let appVersion = infoValue(layout, "CFBundleShortVersionString") ?? "unknown"
 
     let daemon = probeDaemonStatus(label: agentLabel)
-    let loginItem = probeLoginItemSummary(plistName: agentPlistName)
+    let loginItem = probeLoginItemState(plistName: agentPlistName)
     let helperSocket = resolveDesktopHelperSocketPath()
     let helper = probeDesktopHelperHello(socketPath: helperSocket)
     let nodeVersion = readBundledNodeVersion(layout)
@@ -337,7 +388,7 @@ func collectStatusSnapshot(_ layout: Layout) -> StatusSnapshot {
 
     return StatusSnapshot(
         daemon: daemon,
-        loginItemSummary: loginItem,
+        loginItem: loginItem,
         helper: helper,
         appVersion: appVersion,
         nodeVersion: nodeVersion,

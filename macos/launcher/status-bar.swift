@@ -1,9 +1,10 @@
-// AppKit-only accessory menu bar UI for Browxai.app (S1: read-only status rows).
+// AppKit-only accessory menu bar UI for Browxai.app (S1 read-only + S2 actions).
 //
-// Runs only when browxai-launcher is started with no CLI arguments and non-TTY
-// stdin. No SwiftUI, no WebKit, no background timers while the menu is closed.
-// Refreshes on menuWillOpen and every 3 seconds while open; probes run on a
-// dedicated serial background queue so the menu never blocks.
+// Runs only when browxai-launcher is started with no CLI arguments (or only
+// `-psn_*`) and non-TTY stdin. No SwiftUI, no WebKit, no deprecated
+// NSUserNotification, no timers while the menu is closed. Refreshes on
+// menuWillOpen and every 3 seconds while open; all probes and actions run off
+// the main thread on a dedicated serial queue so the menu never blocks.
 
 import AppKit
 import Foundation
@@ -22,6 +23,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var refreshTimer: Timer?
     private var isMenuOpen = false
     private var isRefreshing = false
+    private var pendingAction: PendingAction? = nil
+    private var lastFeedback: ActionFeedback? = nil
+    private var lastSnapshot: StatusSnapshot? = nil
     private var lastDaemonSocketPath: String
 
     init(layout: Layout) {
@@ -91,7 +95,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func triggerRefresh() {
-        guard !isRefreshing else { return }
+        guard !isRefreshing, pendingAction == nil else { return }
         isRefreshing = true
         let layoutCopy = layout
         probeQueue.async { [weak self] in
@@ -99,13 +103,47 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isRefreshing = false
+                self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
-                self.renderRows(buildStatusMenuRows(snapshot))
+                self.renderCurrentState()
+            }
+        }
+    }
+
+    private func runAsyncAction(_ action: PendingAction, work: @escaping () -> String) {
+        guard pendingAction == nil else { return }
+        pendingAction = action
+        lastFeedback = nil
+        renderCurrentState()
+        let layoutCopy = layout
+        probeQueue.async { [weak self] in
+            let message = work()
+            let snapshot = collectStatusSnapshot(layoutCopy)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.pendingAction = nil
+                self.lastFeedback = ActionFeedback(message: message)
+                self.lastSnapshot = snapshot
+                self.lastDaemonSocketPath = snapshot.daemonSocketPath
+                self.renderCurrentState()
             }
         }
     }
 
     // MARK: - Menu rendering
+
+    private func renderCurrentState() {
+        guard let snapshot = lastSnapshot else {
+            renderLoadingMenu()
+            return
+        }
+        let rows = buildStatusMenuRows(
+            snapshot,
+            pendingAction: pendingAction,
+            feedback: lastFeedback
+        )
+        renderRows(rows)
+    }
 
     private func renderLoadingMenu() {
         menu.removeAllItems()
@@ -133,6 +171,58 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             switch row.action {
             case .none:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
+            case .daemonStart:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(startDaemon(_:)), keyEquivalent: "")
+                item.target = self
+            case .daemonStop:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(stopDaemon(_:)), keyEquivalent: "")
+                item.target = self
+            case .daemonRestart:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(restartDaemon(_:)), keyEquivalent: "")
+                item.target = self
+            case .loginItemRegister:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(enableLoginItem(_:)), keyEquivalent: "")
+                item.target = self
+            case .loginItemUnregister:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(disableLoginItem(_:)), keyEquivalent: "")
+                item.target = self
+            case .openLoginItemsSettings:
+                item = NSMenuItem(
+                    title: row.title,
+                    action: #selector(openLoginItemsSettings(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+            case .startHelper:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(startDesktopHelper(_:)), keyEquivalent: "")
+                item.target = self
+            case .requestPermissions:
+                item = NSMenuItem(
+                    title: row.title,
+                    action: #selector(requestHelperPermissions(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+            case .openAccessibilitySettings:
+                item = NSMenuItem(
+                    title: row.title,
+                    action: #selector(openAccessibilitySettings(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+            case .openScreenRecordingSettings:
+                item = NSMenuItem(
+                    title: row.title,
+                    action: #selector(openScreenRecordingSettings(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
             case .copySocket:
                 item = NSMenuItem(
                     title: row.title,
@@ -156,10 +246,66 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     // MARK: - Actions
 
+    private func currentAgentLabel() -> String {
+        let bundleID = infoValue(layout, "CFBundleIdentifier") ?? defaultBundleID
+        return bundleID + ".agent"
+    }
+
+    @objc private func startDaemon(_ sender: Any?) {
+        let label = currentAgentLabel()
+        runAsyncAction(.daemonStart) { performDaemonStart(label: label) }
+    }
+
+    @objc private func stopDaemon(_ sender: Any?) {
+        let label = currentAgentLabel()
+        runAsyncAction(.daemonStop) { performDaemonStop(label: label) }
+    }
+
+    @objc private func restartDaemon(_ sender: Any?) {
+        let label = currentAgentLabel()
+        runAsyncAction(.daemonRestart) { performDaemonRestart(label: label) }
+    }
+
+    @objc private func enableLoginItem(_ sender: Any?) {
+        let plistName = currentAgentLabel() + ".plist"
+        runAsyncAction(.loginItemRegister) { performLoginItemRegister(plistName: plistName) }
+    }
+
+    @objc private func disableLoginItem(_ sender: Any?) {
+        let plistName = currentAgentLabel() + ".plist"
+        runAsyncAction(.loginItemUnregister) { performLoginItemUnregister(plistName: plistName) }
+    }
+
+    @objc private func openLoginItemsSettings(_ sender: Any?) {
+        openLoginItemsSettingsOnMain()
+    }
+
+    @objc private func startDesktopHelper(_ sender: Any?) {
+        let socketPath = resolveDesktopHelperSocketPath()
+        runAsyncAction(.startHelper) { performStartDesktopHelper(socketPath: socketPath) }
+    }
+
+    @objc private func requestHelperPermissions(_ sender: Any?) {
+        let socketPath = resolveDesktopHelperSocketPath()
+        runAsyncAction(.requestPermissions) {
+            performRequestHelperPermissions(socketPath: socketPath)
+        }
+    }
+
+    @objc private func openAccessibilitySettings(_ sender: Any?) {
+        openSystemSettingsPaneOnMain(accessibilitySettingsURLString)
+    }
+
+    @objc private func openScreenRecordingSettings(_ sender: Any?) {
+        openSystemSettingsPaneOnMain(screenRecordingSettingsURLString)
+    }
+
     @objc private func copySocketPath(_ sender: Any?) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(lastDaemonSocketPath, forType: .string)
+        lastFeedback = ActionFeedback(message: "Copied daemon socket path")
+        renderCurrentState()
     }
 
     @objc private func quitApp(_ sender: Any?) {

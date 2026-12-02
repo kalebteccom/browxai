@@ -4,7 +4,7 @@
 //   1. The same effective UID as the helper process.
 //   2. A process whose code signature matches one of Browxai.app's two fixed
 //      identifiers ("com.kalebtec.browxai.node" for the bundled Node binary, or
-//      "com.kalebtec.browxai" for the menu-bar launcher's read-only status probe)
+//      "com.kalebtec.browxai" for the menu-bar launcher's status/permission UI)
 //      signed by the same Apple Team ID as this helper.
 //
 // Escape hatch for development and manual verification:
@@ -25,11 +25,11 @@ let allowUnsignedPeerEnv = "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER"
 enum PeerRole: Equatable {
     /// Bundled Node daemon (`com.kalebtec.browxai.node`) or unsigned-dev override: full helper surface.
     case full
-    /// Menu-bar launcher (`com.kalebtec.browxai`): read-only status probe (`hello`, `close`) only.
+    /// Menu-bar launcher (`com.kalebtec.browxai`): status & permission trigger (`hello`, `close`, `requestPermissions`) only.
     case launcherStatus
 }
 
-let launcherStatusAllowedMethods: Set<String> = ["hello", "close"]
+let launcherStatusAllowedMethods: Set<String> = ["hello", "close", "requestPermissions"]
 
 /// Pure per-role method allowlist predicate.
 func peerMayCall(role: PeerRole, method: String) -> Bool {

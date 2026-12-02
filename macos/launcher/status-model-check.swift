@@ -66,7 +66,73 @@ enum StatusModelCheck {
             "--help must dispatch to CLI"
         )
 
-        // 2. launchctl print parser
+        // 2. Pure launchctl argv builders
+        check(
+            launchctlPrintArgs(uid: 501, label: "com.kalebtec.browxai.agent")
+                == ["print", "gui/501/com.kalebtec.browxai.agent"],
+            "launchctlPrintArgs exact argv"
+        )
+        check(
+            launchctlStartArgs(uid: 501, label: "com.kalebtec.browxai.agent")
+                == ["kickstart", "gui/501/com.kalebtec.browxai.agent"],
+            "launchctlStartArgs exact argv"
+        )
+        check(
+            launchctlStopArgs(uid: 501, label: "com.kalebtec.browxai.agent")
+                == ["kill", "SIGTERM", "gui/501/com.kalebtec.browxai.agent"],
+            "launchctlStopArgs must use kill SIGTERM (never bootout)"
+        )
+
+        // 3. Pure nested helper bundle validation
+        let appURL = URL(fileURLWithPath: "/Applications/Browxai.app", isDirectory: true)
+        let expectedHelperPath =
+            "/Applications/Browxai.app/Contents/Library/LoginItems/Browxai Desktop Helper.app"
+        let validHelper = validateNestedDesktopHelperBundle(
+            appBundleURL: appURL,
+            fileExists: { path in (path == expectedHelperPath, true) },
+            readBundleID: { plist in
+                plist == expectedHelperPath + "/Contents/Info.plist"
+                    ? "com.kalebtec.browxai.desktop-helper" : nil
+            }
+        )
+        check(
+            validHelper == .valid(URL(fileURLWithPath: expectedHelperPath, isDirectory: true)),
+            "valid nested helper bundle should pass"
+        )
+        check(
+            validateNestedDesktopHelperBundle(
+                appBundleURL: appURL,
+                fileExists: { _ in (false, false) },
+                readBundleID: { _ in "com.kalebtec.browxai.desktop-helper" }
+            ) == .invalid("desktop helper bundle missing inside app"),
+            "missing helper bundle must fail"
+        )
+        check(
+            validateNestedDesktopHelperBundle(
+                appBundleURL: appURL,
+                fileExists: { _ in (true, false) },
+                readBundleID: { _ in "com.kalebtec.browxai.desktop-helper" }
+            ) == .invalid("desktop helper bundle missing inside app"),
+            "non-directory helper path must fail"
+        )
+        check(
+            validateNestedDesktopHelperBundle(
+                appBundleURL: appURL,
+                fileExists: { _ in (true, true) },
+                readBundleID: { _ in "com.evil.other" }
+            ) == .invalid("desktop helper bundle id mismatch (com.evil.other)"),
+            "wrong CFBundleIdentifier must fail"
+        )
+        check(
+            validateNestedDesktopHelperBundle(
+                appBundleURL: appURL,
+                fileExists: { _ in (true, true) },
+                readBundleID: { _ in nil }
+            ) == .invalid("desktop helper Info.plist missing CFBundleIdentifier"),
+            "missing Info.plist CFBundleIdentifier must fail"
+        )
+
+        // 4. launchctl print parser
         let runningSample = """
             gui/501/com.kalebtec.browxai.agent = {
             \tactive count = 1
@@ -110,7 +176,7 @@ enum StatusModelCheck {
             "unexpected launchctl exit code must report unknown"
         )
 
-        // 3. Desktop helper hello parser
+        // 5. Desktop helper hello & requestPermissions parsers (strict booleans)
         let okHello = Data(
             """
             {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":false},"stopped":false}}
@@ -138,18 +204,15 @@ enum StatusModelCheck {
             parseHelperHelloResponse(rpcErr) == .unreachable("desktop-stopped-by-operator"),
             "RPC error should surface error code"
         )
-
         check(
             parseHelperHelloResponse(Data("not json".utf8)) == .unreachable("invalid JSON response"),
             "malformed JSON should return unreachable"
         )
-
         check(
             parseHelperHelloResponse(Data()) == .unreachable("empty response"),
             "empty data should return unreachable"
         )
 
-        // Numeric 0/1 must NOT bridge as Bool via NSNumber.
         let numericAx = Data(
             """
             {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":1,"screenRecording":false},"stopped":false}}
@@ -177,25 +240,28 @@ enum StatusModelCheck {
             parseHelperHelloResponse(numericStopped) == .unreachable("unexpected hello payload"),
             "numeric stopped 1 must be rejected as non-boolean"
         )
-        let omittedStopped = Data(
+
+        let okPerms = Data(
             """
-            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":true}}}
+            {"jsonrpc":"2.0","id":1,"result":{"accessibility":true,"screenRecording":false}}
             """.utf8
         )
         check(
-            parseHelperHelloResponse(omittedStopped)
-                == .reachable(
-                    HelperHelloSummary(
-                        helperVersion: "0.1.0",
-                        accessibility: true,
-                        screenRecording: true,
-                        stopped: false
-                    )
-                ),
-            "omitted stopped field should default to false"
+            parseHelperPermissionsResponse(okPerms)
+                == .ok(HelperPermissionsResult(accessibility: true, screenRecording: false)),
+            "valid requestPermissions response should parse"
+        )
+        let numPerms = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"accessibility":1,"screenRecording":0}}
+            """.utf8
+        )
+        check(
+            parseHelperPermissionsResponse(numPerms) == .error("unexpected permissions payload"),
+            "numeric requestPermissions values must be rejected"
         )
 
-        // 3b. Per-peer method allowlist in peer-auth.swift
+        // 6. Per-peer method allowlist in peer-auth.swift (S2: hello, close, requestPermissions ONLY)
         let allHelperMethods = [
             "hello", "requestPermissions", "apps", "windows", "tree", "find",
             "frontmost", "hitTest", "humanIdleMs", "captureWindow", "pointer",
@@ -206,7 +272,8 @@ enum StatusModelCheck {
                 peerMayCall(role: .full, method: method),
                 ".full role must retain access to \(method)"
             )
-            let expectedLauncher = (method == "hello" || method == "close")
+            let expectedLauncher =
+                (method == "hello" || method == "close" || method == "requestPermissions")
             check(
                 peerMayCall(role: .launcherStatus, method: method) == expectedLauncher,
                 ".launcherStatus role access mismatch for \(method)"
@@ -217,10 +284,10 @@ enum StatusModelCheck {
             ".launcherStatus must refuse unknown methods"
         )
 
-        // 4. Row model (all three helper states: running+ready, running+permissions missing, not running)
+        // 7. Row model across S2 states
         let readySnapshot = StatusSnapshot(
             daemon: .running(pid: 1234),
-            loginItemSummary: "Enabled",
+            loginItem: .enabled,
             helper: .reachable(
                 HelperHelloSummary(
                     helperVersion: "0.1.0",
@@ -235,30 +302,39 @@ enum StatusModelCheck {
             daemonSocketPath: "/Users/alice/Library/Application Support/Browxai/run/browxai.sock"
         )
         let readyRows = buildStatusMenuRows(readySnapshot, homeDirectory: "/Users/alice")
-        check(readyRows.count == 9, "expected 9 menu rows, got \(readyRows.count)")
-        check(readyRows[0].title == "Daemon: Running (PID 1234)", "row 0 daemon title")
-        check(readyRows[1].title == "Login Item: Enabled", "row 1 login item title")
-        check(readyRows[2].title == "Desktop Helper: Running (v0.1.0)", "row 2 helper ready title")
-        check(readyRows[3].title == "Accessibility: Granted", "row 3 accessibility title")
-        check(readyRows[4].title == "Screen Recording: Granted", "row 4 screen recording title")
-        check(readyRows[5].title == "Version: 0.24.0 (Node 26.13.1)", "row 5 version title")
-        check(readyRows[6].title == "Signature: Team FPXHC732KA", "row 6 signature title")
-        check(
-            readyRows[7].title
-                == "Copy Socket Path (~/Library/Application Support/Browxai/run/browxai.sock)"
-                && readyRows[7].enabled
-                && readyRows[7].action == .copySocket,
-            "row 7 copy socket row"
+        check(readyRows.contains { $0.action == .daemonStop && $0.enabled }, "running daemon shows Stop")
+        check(readyRows.contains { $0.action == .daemonRestart && $0.enabled }, "running daemon shows Restart")
+        check(!readyRows.contains { $0.action == .daemonStart }, "running daemon hides Start")
+        check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item shows Disable")
+        check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
+        check(!readyRows.contains { $0.action == .requestPermissions }, "all-granted helper hides Request Permissions")
+        check(readyRows.contains { $0.action == .openAccessibilitySettings }, "shows Open Accessibility Settings")
+        check(readyRows.contains { $0.action == .openScreenRecordingSettings }, "shows Open Screen Recording Settings")
+
+        // Pending action disables action rows and updates title
+        let busyRows = buildStatusMenuRows(
+            readySnapshot,
+            pendingAction: .daemonRestart,
+            feedback: ActionFeedback(message: "Daemon restarted"),
+            homeDirectory: "/Users/alice"
         )
         check(
-            readyRows[8].title == "Quit Browxai" && readyRows[8].enabled
-                && readyRows[8].action == .quit,
-            "row 8 quit row"
+            busyRows.contains { $0.title == "Restarting Daemon..." && !$0.enabled },
+            "pending restart disables row with progress title"
+        )
+        check(
+            busyRows.contains { $0.title == "Stop Daemon" && !$0.enabled },
+            "other blocking actions disabled while busy"
+        )
+        check(
+            busyRows.contains { $0.title == "Status: Daemon restarted" && !$0.enabled },
+            "inline feedback row displays last action result"
         )
 
+        // Helper running + permissions missing shows Request Permissions, hides Start Helper
         let missingPermSnapshot = StatusSnapshot(
-            daemon: .running(pid: 1234),
-            loginItemSummary: "Enabled",
+            daemon: .stopped,
+            loginItem: .requiresApproval,
             helper: .reachable(
                 HelperHelloSummary(
                     helperVersion: "0.1.0",
@@ -270,41 +346,54 @@ enum StatusModelCheck {
             appVersion: "0.24.0",
             nodeVersion: "26.13.1",
             teamID: "FPXHC732KA",
-            daemonSocketPath: "/Users/alice/Library/Application Support/Browxai/run/browxai.sock"
+            daemonSocketPath: "/tmp/browxai.sock"
         )
         let missingPermRows = buildStatusMenuRows(missingPermSnapshot, homeDirectory: "/Users/alice")
+        check(missingPermRows.contains { $0.action == .daemonStart && $0.enabled }, "stopped daemon shows Start")
+        check(!missingPermRows.contains { $0.action == .daemonStop }, "stopped daemon hides Stop")
         check(
-            missingPermRows[2].title == "Desktop Helper: Running (permissions missing)",
-            "missing-permission helper title"
+            missingPermRows.contains { $0.action == .openLoginItemsSettings && $0.enabled },
+            "requiresApproval shows Open Login Items Settings"
         )
-        check(missingPermRows[3].title == "Accessibility: Granted", "missing-perm row 3")
-        check(missingPermRows[4].title == "Screen Recording: Not granted", "missing-perm row 4")
+        check(
+            missingPermRows.contains { $0.action == .requestPermissions && $0.enabled },
+            "missing permissions shows Request Accessibility / Screen Recording"
+        )
+        check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
 
-        let unsignedSnapshot = StatusSnapshot(
+        // Helper not running + macOS 12 shows Start Helper & launchctl hint
+        let coldStartMac12 = StatusSnapshot(
             daemon: .stopped,
-            loginItemSummary: "Not Registered",
+            loginItem: .unsupportedMacOS12,
             helper: .notRunning,
             appVersion: "0.24.0",
             nodeVersion: nil,
             teamID: nil,
             daemonSocketPath: "/tmp/browxai.sock"
         )
-        let unsignedRows = buildStatusMenuRows(unsignedSnapshot, homeDirectory: "/Users/alice")
-        check(unsignedRows[0].title == "Daemon: Stopped", "unsigned row 0")
+        let coldRows = buildStatusMenuRows(coldStartMac12, homeDirectory: "/Users/alice")
+        check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start Helper")
+        check(!coldRows.contains { $0.action == .requestPermissions }, "not-running helper hides Request Permissions")
         check(
-            unsignedRows[2].title == "Desktop Helper: Not running (socket not active)",
-            "unsigned row 2 not running"
+            coldRows.contains { $0.title.contains("launchctl") && !$0.enabled },
+            "macOS 12 login item shows launchctl hint"
         )
         check(
-            unsignedRows[3].title == "Accessibility: Unknown (helper not running)",
-            "unsigned row 3 must not read launcher permissions"
+            !coldRows.contains { $0.action == .loginItemRegister || $0.action == .loginItemUnregister },
+            "macOS 12 hides SMAppService toggle"
+        )
+
+        // Fixed Settings URL constants sanity
+        check(
+            accessibilitySettingsURLString
+                == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "accessibility settings URL constant"
         )
         check(
-            unsignedRows[4].title == "Screen Recording: Unknown (helper not running)",
-            "unsigned row 4 must not read launcher permissions"
+            screenRecordingSettingsURLString
+                == "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "screen recording settings URL constant"
         )
-        check(unsignedRows[5].title == "Version: 0.24.0", "unsigned row 5 without node version")
-        check(unsignedRows[6].title == "Signature: unsigned", "unsigned row 6")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
