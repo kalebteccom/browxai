@@ -96,6 +96,24 @@ describe("extractAppWindowBoundsFromHierarchy", () => {
     expect(extractAppWindowBoundsFromHierarchy(APP_HIERARCHY, "com.other.app")).toBeNull();
     expect(extractAppWindowBoundsFromHierarchy("", "com.acme.app")).toBeNull();
   });
+
+  it("descends past zero-area wrapper nodes while still failing closed when no positive bounds exist", () => {
+    const wrapped =
+      '<hierarchy rotation="0">' +
+      '<node index="0" package="com.acme.app" bounds="[0,0][0,0]">' +
+      '<node index="0" package="com.acme.app" bounds="[50,150][1000,1900]" />' +
+      "</node></hierarchy>";
+    expect(extractAppWindowBoundsFromHierarchy(wrapped, "com.acme.app")).toEqual({
+      x: 50,
+      y: 150,
+      width: 950,
+      height: 1750,
+    });
+
+    const zeroOnly =
+      '<hierarchy rotation="0"><node index="0" package="com.acme.app" bounds="[0,0][0,0]" /></hierarchy>';
+    expect(extractAppWindowBoundsFromHierarchy(zeroOnly, "com.acme.app")).toBeNull();
+  });
 });
 
 describe("AndroidDevice.pinch (emulator lane and close-during-start)", () => {
@@ -400,16 +418,105 @@ describe("AndroidPhoneDevice.pinch (physical device G2/G3/G5/G6/G7/G10)", () => 
 
     // App window in APP_HIERARCHY is x=[100..979], y=[200..1999].
     // coords (120, 1100) with startOffset 40 -> p0Start.x = 80 < 100 (outside app window, inside display).
+    // Even if a caller supplies a spoofed wide req.appBounds, live hierarchy bounds MUST win.
     const { phone: boundsPhone, calls: boundsCalls } = makePhone();
     await expect(
       boundsPhone.pinch({
         coords: { x: 120, y: 1100 },
         scale: 1,
         startOffset: 40,
+        appBounds: { x: 0, y: 0, width: 1080, height: 2220 },
         env: { [ANDROID_PINCH_DEX_PATH_ENV]: dexPath },
       }),
     ).rejects.toThrow(/android-pinch-out-of-bounds/);
     expect(boundsCalls.some((c) => c.includes("push"))).toBe(false);
+  });
+
+  it("issues remote kill -TERM immediately in parallel without waiting for local proc.stop() to settle", async () => {
+    const dexPath = makeValidOverrideDex();
+    let fgText = "  mCurrentFocus=Window{1 u0 com.acme.app/.Main}\n";
+    let termObservedBeforeLocalExit = false;
+    let releaseLocalStop!: () => void;
+    const localStopGate = new Promise<void>((resolve) => {
+      releaseLocalStop = resolve;
+    });
+    let localStopSettled = false;
+
+    const listeners: Array<(line: string) => void> = [];
+    const seen: string[] = [];
+    let resolveExit!: (exit: AndroidPinchExit) => void;
+    const exited = new Promise<AndroidPinchExit>((resolve) => {
+      resolveExit = resolve;
+    });
+    const slowStopProc: AndroidPinchProcess = {
+      get done() {
+        return localStopSettled;
+      },
+      exited,
+      onStdoutLine(l) {
+        listeners.push(l);
+        for (const s of seen) l(s);
+      },
+      stop() {
+        void localStopGate.then(() => {
+          localStopSettled = true;
+          resolveExit({ code: 143, signal: "SIGTERM", stdout: seen.join("\n"), stderr: "" });
+        });
+        return exited;
+      },
+    };
+
+    const io: AndroidDeviceIO = {
+      text: async (args) => {
+        const joined = args.join(" ");
+        if (joined.includes("kill -TERM") && joined.endsWith("6161")) {
+          termObservedBeforeLocalExit = !localStopSettled;
+          releaseLocalStop();
+        }
+        if (args.includes("dumpsys") && args.includes("window")) return fgText;
+        if (args.includes("'ro.build.version.sdk'")) return "34\n";
+        if (args.includes("wm") && args.includes("size")) return "Physical size: 1080x2220\n";
+        return "";
+      },
+      binary: async (args) =>
+        args.includes("uiautomator")
+          ? Buffer.from(`${APP_HIERARCHY}\nUI hierchary dumped to: /dev/tty\n`, "utf8")
+          : Buffer.alloc(0),
+      spawnPinch: () => {
+        seen.push("PID:6161");
+        for (const l of listeners) l("PID:6161");
+        fgText = "  mCurrentFocus=Window{2 u0 com.android.settings/.Settings}\n";
+        return slowStopProc;
+      },
+    };
+
+    const phone = new AndroidPhoneDevice({
+      serial: PHYSICAL_SERIAL,
+      io,
+      apps: ["com.acme.app"],
+      appId: "com.acme.app",
+      schemes: [],
+      limits: new AndroidDeviceRateLimiter({
+        input: 10,
+        inputsPerSecond: 10,
+        launch: 10,
+        install: 10,
+        deepLink: 10,
+      }),
+      sleep: async () => {},
+      pinchPollIntervalMs: 15,
+      pinchTermGraceMs: 0,
+    });
+
+    await expect(
+      phone.pinch({
+        coords: { x: 540, y: 1100 },
+        scale: 2,
+        steps: 12,
+        env: { [ANDROID_PINCH_DEX_PATH_ENV]: dexPath },
+      }),
+    ).rejects.toThrow(/android-device-foreground-not-allowed/);
+    expect(termObservedBeforeLocalExit).toBe(true);
   });
 
   it("aborts mid-gesture on G3 foreground switch with PID-verified TERM -> KILL and zero serial leak", async () => {

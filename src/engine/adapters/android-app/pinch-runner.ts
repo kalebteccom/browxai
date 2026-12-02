@@ -193,10 +193,19 @@ function triggerAbort(
   const proc = state.activeProcess;
   state.abortPromise = (async () => {
     const pidAtStart = state.activeRemotePid;
+    if (pidAtStart !== null) {
+      // Send PID-verified remote SIGTERM -> SIGKILL in parallel with stopping the
+      // local adb client so a slow local client exit never delays stopping app_process.
+      await Promise.all([
+        proc?.stop().catch(() => undefined),
+        stopRemotePinchPid((args) => io.text(args), serial, pidAtStart, opts.graceMs, opts.sleep),
+      ]);
+      return;
+    }
     await proc?.stop().catch(() => undefined);
-    const pid = state.activeRemotePid ?? pidAtStart;
-    if (pid !== null) {
-      await stopRemotePinchPid((args) => io.text(args), serial, pid, opts.graceMs, opts.sleep);
+    const latePid = state.activeRemotePid;
+    if (latePid !== null) {
+      await stopRemotePinchPid((args) => io.text(args), serial, latePid, opts.graceMs, opts.sleep);
     }
   })();
   return state.abortPromise;

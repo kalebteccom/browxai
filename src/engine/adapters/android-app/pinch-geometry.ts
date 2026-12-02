@@ -275,6 +275,7 @@ export function extractAppWindowBoundsFromHierarchy(
       const pkg = PKG_ATTR_RE.exec(attrs)?.[1];
       if (pkg === packageName) {
         const b = BOUNDS_ATTR_RE.exec(attrs);
+        let hasPositiveBounds = false;
         if (b) {
           const x1 = Number(b[1]);
           const y1 = Number(b[2]);
@@ -293,9 +294,12 @@ export function extractAppWindowBoundsFromHierarchy(
             maxX = Math.max(maxX, x2);
             maxY = Math.max(maxY, y2);
             found = true;
+            hasPositiveBounds = true;
           }
         }
-        if (!selfClosing) matchedDepth = currentDepth;
+        // Only lock matchedDepth when this node produced valid positive bounds so a
+        // zero-area wrapper node does not mask valid child bounds.
+        if (hasPositiveBounds && !selfClosing) matchedDepth = currentDepth;
       }
     }
     if (!selfClosing) depth = currentDepth;

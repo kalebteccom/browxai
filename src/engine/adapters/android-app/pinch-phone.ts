@@ -58,17 +58,15 @@ export async function runPhonePinch(
     throw ctx.foregroundRefusal(fg);
   }
 
-  let appBounds = req.appBounds;
+  // RFC 0018 G6: physical-device chokepoint ALWAYS extracts live frontmost
+  // app root window bounds from the hierarchy, ignoring any caller-supplied appBounds.
+  const xml = await ctx.dumpRawHierarchy();
+  const appBounds = extractAppWindowBoundsFromHierarchy(xml, fg.packageName);
   if (!appBounds) {
-    const xml = await ctx.dumpRawHierarchy();
-    const extracted = extractAppWindowBoundsFromHierarchy(xml, fg.packageName);
-    if (!extracted) {
-      throw new NativeDeviceError(
-        "android-pinch-out-of-bounds",
-        "could not determine frontmost allowlisted app root window bounds from the view hierarchy.",
-      );
-    }
-    appBounds = extracted;
+    throw new NativeDeviceError(
+      "android-pinch-out-of-bounds",
+      "could not determine frontmost allowlisted app root window bounds from the view hierarchy.",
+    );
   }
 
   return runAndroidPinch(
