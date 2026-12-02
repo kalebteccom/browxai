@@ -1,10 +1,31 @@
-// Pure status-item logic for Browxai.app: launch-mode dispatch, launchctl print
-// parser, desktop helper `hello` response parser, and menu row model.
+// Pure status-item logic for Browxai.app: launch-mode dispatch, launchctl argv
+// builders and print parser, helper bundle validation, desktop helper JSON-RPC
+// response parsers, and menu row model (S1 + S2).
 //
-// Foundation only (no AppKit, no processes, no sockets) so this file compiles
-// standalone with status-model-check.swift for local verification.
+// Foundation + Darwin POSIX stat/realpath only (no AppKit, no processes, no
+// sockets) so this file compiles standalone with status-model-check.swift for
+// local verification.
 
+import Darwin
 import Foundation
+
+// MARK: - Fixed constants
+
+let pinnedAppBundleID = "com.kalebtec.browxai"
+let pinnedAgentLabel = "com.kalebtec.browxai.agent"
+let pinnedAgentPlistName = "com.kalebtec.browxai.agent.plist"
+let desktopHelperPathComponents = [
+    "Contents",
+    "Library",
+    "LoginItems",
+    "Browxai Desktop Helper.app",
+]
+let desktopHelperBundleRelativePath = desktopHelperPathComponents.joined(separator: "/")
+let desktopHelperExpectedBundleID = "com.kalebtec.browxai.desktop-helper"
+let accessibilitySettingsURLString =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+let screenRecordingSettingsURLString =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 
 // MARK: - Launch-mode dispatch
 
@@ -28,6 +49,173 @@ func decideLaunchMode(arguments: [String], stdinIsTTY: Bool) -> LaunchMode {
         return .usageError
     }
     return .cliCommand(command: first, rest: Array(arguments.dropFirst()))
+}
+
+// MARK: - Pinned launchctl label & argv builders
+
+/// Only the fixed Browxai launchd agent label is permitted as a launchctl or
+/// SMAppService target from the status bar UI.
+func validateAgentLabel(_ label: String) -> String? {
+    return label == pinnedAgentLabel ? pinnedAgentLabel : nil
+}
+
+/// Validate Info.plist `CFBundleIdentifier` against `pinnedAppBundleID` before
+/// returning the pinned launchd agent label. Rejects tampered or missing values.
+func validatedAgentLabel(forBundleID bundleID: String?) -> String? {
+    guard bundleID == pinnedAppBundleID else { return nil }
+    return pinnedAgentLabel
+}
+
+/// Fixed launchd service target for the current user's GUI domain.
+/// Returns nil if `label` does not match `pinnedAgentLabel`.
+func launchctlServiceTarget(uid: UInt32, label: String = pinnedAgentLabel) -> String? {
+    guard let validLabel = validateAgentLabel(label) else { return nil }
+    return "gui/\(uid)/\(validLabel)"
+}
+
+func launchctlPrintArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["print", target]
+}
+
+/// Start an already-registered agent without re-registering or killing an active instance.
+func launchctlStartArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["kickstart", target]
+}
+
+/// Stop the running daemon cleanly via SIGTERM so `browxai serve` exits 0
+/// (keeping KeepAlive.SuccessfulExit=false quiet AND keeping SMAppService registered).
+func launchctlStopArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["kill", "SIGTERM", target]
+}
+
+// MARK: - Symlink-safe nested helper bundle validation
+
+enum HelperBundleValidation: Equatable {
+    case valid(URL)
+    case invalid(String)
+}
+
+func resolveRealPath(_ path: String) -> String? {
+    guard let resolved = path.withCString({ realpath($0, nil) }) else {
+        return nil
+    }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+
+/// Check that `childPath` is strictly contained within `insideBasePath`, using
+/// a trailing slash boundary so sibling directories sharing a prefix (such as
+/// `/Applications/Browxai.app2/...`) never match `/Applications/Browxai.app`.
+func isResolvedPathContained(childPath: String, insideBasePath: String) -> Bool {
+    guard childPath.hasPrefix("/"), insideBasePath.hasPrefix("/") else {
+        return false
+    }
+    let normalizedBase: String
+    if insideBasePath == "/" {
+        normalizedBase = "/"
+    } else if insideBasePath.hasSuffix("/") {
+        normalizedBase = String(insideBasePath.dropLast())
+    } else {
+        normalizedBase = insideBasePath
+    }
+    let requiredPrefix = normalizedBase == "/" ? "/" : normalizedBase + "/"
+    return childPath.hasPrefix(requiredPrefix) && childPath.count > requiredPrefix.count
+}
+
+private func lstatFileType(_ path: String) -> mode_t? {
+    var st = stat()
+    guard lstat(path, &st) == 0 else { return nil }
+    return st.st_mode & S_IFMT
+}
+
+private func readBundleIdentifierFromPlist(_ path: String) -> String? {
+    guard let data = FileManager.default.contents(atPath: path),
+        let obj = try? PropertyListSerialization.propertyList(
+            from: data, options: [], format: nil),
+        let dict = obj as? [String: Any]
+    else { return nil }
+    return dict["CFBundleIdentifier"] as? String
+}
+
+/// Verify that the nested Desktop Helper `.app` exists inside `appBundleURL`,
+/// contains no symlinks along `Contents/Library/LoginItems/Browxai Desktop Helper.app`
+/// (or its `Contents/Info.plist`), resolves via `realpath(3)` strictly inside the
+/// resolved app bundle root (`resolvedBase + "/"`), and carries the expected
+/// `CFBundleIdentifier` (`com.kalebtec.browxai.desktop-helper`).
+/// Returns the symlink-resolved helper bundle URL on success.
+func validateNestedDesktopHelperBundle(
+    appBundleURL: URL,
+    readBundleID: ((String) -> String?)? = nil
+) -> HelperBundleValidation {
+    guard let resolvedBase = resolveRealPath(appBundleURL.path) else {
+        return .invalid("app bundle path cannot be resolved")
+    }
+    guard lstatFileType(resolvedBase) == S_IFDIR else {
+        return .invalid("app bundle is not a directory")
+    }
+
+    var currentURL = URL(fileURLWithPath: resolvedBase, isDirectory: true)
+    for component in desktopHelperPathComponents {
+        currentURL = currentURL.appendingPathComponent(component, isDirectory: true)
+        guard let mode = lstatFileType(currentURL.path) else {
+            return .invalid("desktop helper bundle missing inside app")
+        }
+        if mode == S_IFLNK {
+            return .invalid("desktop helper path contains symlink (\(component))")
+        }
+        guard mode == S_IFDIR else {
+            return .invalid("desktop helper bundle missing inside app")
+        }
+    }
+
+    guard let resolvedHelper = resolveRealPath(currentURL.path) else {
+        return .invalid("desktop helper path cannot be resolved")
+    }
+    guard isResolvedPathContained(childPath: resolvedHelper, insideBasePath: resolvedBase) else {
+        return .invalid("helper path escapes app bundle")
+    }
+    // `realpath(3)` already returns a canonical, symlink-free path; do not call
+    // `.standardizedFileURL`, which rewrites `/private/var` back to the `/var` symlink.
+    let resolvedHelperURL = URL(fileURLWithPath: resolvedHelper, isDirectory: true)
+
+    let helperContentsURL = resolvedHelperURL.appendingPathComponent("Contents", isDirectory: true)
+    guard let helperContentsMode = lstatFileType(helperContentsURL.path) else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+    if helperContentsMode == S_IFLNK {
+        return .invalid("desktop helper path contains symlink (Contents)")
+    }
+    guard helperContentsMode == S_IFDIR else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+
+    let plistURL = helperContentsURL.appendingPathComponent("Info.plist", isDirectory: false)
+    guard let plistMode = lstatFileType(plistURL.path) else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+    if plistMode == S_IFLNK {
+        return .invalid("desktop helper path contains symlink (Info.plist)")
+    }
+    guard plistMode == S_IFREG else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+    guard let resolvedPlist = resolveRealPath(plistURL.path),
+        isResolvedPathContained(childPath: resolvedPlist, insideBasePath: resolvedHelper)
+    else {
+        return .invalid("desktop helper Info.plist escapes helper bundle")
+    }
+
+    let reader = readBundleID ?? readBundleIdentifierFromPlist
+    guard let bundleID = reader(resolvedPlist), !bundleID.isEmpty else {
+        return .invalid("desktop helper Info.plist missing CFBundleIdentifier")
+    }
+    guard bundleID == desktopHelperExpectedBundleID else {
+        return .invalid("desktop helper bundle id mismatch (\(bundleID))")
+    }
+    return .valid(resolvedHelperURL)
 }
 
 // MARK: - launchctl print parser
@@ -84,7 +272,35 @@ func parseLaunchctlPrint(exitCode: Int32, stdout: String, stderr: String) -> Dae
     return .unknown(state)
 }
 
-// MARK: - Desktop helper `hello` response parser
+// MARK: - Login item state
+
+enum LoginItemState: Equatable {
+    case enabled
+    case requiresApproval
+    case notRegistered
+    case notFound
+    case unsupportedMacOS12
+    case unknown(String)
+
+    var summary: String {
+        switch self {
+        case .enabled:
+            return "Enabled"
+        case .requiresApproval:
+            return "Requires Approval (System Settings)"
+        case .notRegistered:
+            return "Not Registered"
+        case .notFound:
+            return "Not Found (needs signed app)"
+        case .unsupportedMacOS12:
+            return "macOS 13+ required (use launchctl)"
+        case .unknown(let detail):
+            return "Unknown (\(detail))"
+        }
+    }
+}
+
+// MARK: - Desktop helper JSON-RPC response parsers
 
 struct HelperHelloSummary: Equatable {
     let helperVersion: String
@@ -99,6 +315,16 @@ enum HelperProbeState: Equatable {
     case unreachable(String)
 }
 
+struct HelperPermissionsResult: Equatable {
+    let accessibility: Bool
+    let screenRecording: Bool
+}
+
+enum HelperPermissionsParseResult: Equatable {
+    case ok(HelperPermissionsResult)
+    case error(String)
+}
+
 private func extractStrictBool(_ dict: [String: Any], _ key: String) -> Bool? {
     guard let num = dict[key] as? NSNumber,
         CFGetTypeID(num) == CFBooleanGetTypeID()
@@ -106,6 +332,19 @@ private func extractStrictBool(_ dict: [String: Any], _ key: String) -> Bool? {
         return nil
     }
     return num.boolValue
+}
+
+private func extractRPCError(_ dict: [String: Any]) -> String? {
+    guard let errObj = dict["error"] as? [String: Any] else { return nil }
+    if let errData = errObj["data"] as? [String: Any],
+        let code = errData["code"] as? String, !code.isEmpty
+    {
+        return code
+    }
+    if let message = errObj["message"] as? String, !message.isEmpty {
+        return message
+    }
+    return "helper RPC error"
 }
 
 /// Parse one JSON-RPC 2.0 response line returned by the desktop helper's `hello` method.
@@ -118,16 +357,8 @@ func parseHelperHelloResponse(_ data: Data) -> HelperProbeState {
     else {
         return .unreachable("invalid JSON response")
     }
-    if let errObj = dict["error"] as? [String: Any] {
-        if let errData = errObj["data"] as? [String: Any],
-            let code = errData["code"] as? String, !code.isEmpty
-        {
-            return .unreachable(code)
-        }
-        if let message = errObj["message"] as? String, !message.isEmpty {
-            return .unreachable(message)
-        }
-        return .unreachable("helper RPC error")
+    if let err = extractRPCError(dict) {
+        return .unreachable(err)
     }
     guard let result = dict["result"] as? [String: Any],
         let proto = result["protocol"] as? NSNumber,
@@ -159,11 +390,50 @@ func parseHelperHelloResponse(_ data: Data) -> HelperProbeState {
     )
 }
 
-// MARK: - Menu row model
+/// Parse one JSON-RPC 2.0 response line returned by `requestPermissions`.
+func parseHelperPermissionsResponse(_ data: Data) -> HelperPermissionsParseResult {
+    guard !data.isEmpty else { return .error("empty response") }
+    guard let object = try? JSONSerialization.jsonObject(with: data, options: []),
+        let dict = object as? [String: Any]
+    else {
+        return .error("invalid JSON response")
+    }
+    if let err = extractRPCError(dict) {
+        return .error(err)
+    }
+    guard let result = dict["result"] as? [String: Any],
+        let accessibility = extractStrictBool(result, "accessibility"),
+        let screenRecording = extractStrictBool(result, "screenRecording")
+    else {
+        return .error("unexpected permissions payload")
+    }
+    return .ok(
+        HelperPermissionsResult(
+            accessibility: accessibility,
+            screenRecording: screenRecording
+        )
+    )
+}
+
+// MARK: - Menu row model (S1 + S2)
+
+enum PendingAction: Equatable {
+    case daemonStart
+    case daemonStop
+    case daemonRestart
+    case loginItemRegister
+    case loginItemUnregister
+    case startHelper
+    case requestPermissions
+}
+
+struct ActionFeedback: Equatable {
+    let message: String
+}
 
 struct StatusSnapshot: Equatable {
     let daemon: DaemonState
-    let loginItemSummary: String
+    let loginItem: LoginItemState
     let helper: HelperProbeState
     let appVersion: String
     let nodeVersion: String?
@@ -174,6 +444,16 @@ struct StatusSnapshot: Equatable {
 struct MenuRow: Equatable {
     enum Action: Equatable {
         case none
+        case daemonStart
+        case daemonStop
+        case daemonRestart
+        case loginItemRegister
+        case loginItemUnregister
+        case openLoginItemsSettings
+        case startHelper
+        case requestPermissions
+        case openAccessibilitySettings
+        case openScreenRecordingSettings
         case copySocket
         case quit
     }
@@ -197,25 +477,108 @@ func abbreviateHomePath(_ path: String, homeDirectory: String) -> String {
 
 func buildStatusMenuRows(
     _ snapshot: StatusSnapshot,
+    pendingAction: PendingAction? = nil,
+    feedback: ActionFeedback? = nil,
     homeDirectory: String = NSHomeDirectory()
 ) -> [MenuRow] {
+    var rows: [MenuRow] = []
+    let busy = pendingAction != nil
+
+    // 1. Daemon status & actions
     let daemonTitle: String
     switch snapshot.daemon {
     case .running(let pid):
-        if let pid = pid {
-            daemonTitle = "Daemon: Running (PID \(pid))"
-        } else {
-            daemonTitle = "Daemon: Running"
-        }
+        daemonTitle = pid != nil ? "Daemon: Running (PID \(pid!))" : "Daemon: Running"
     case .stopped:
         daemonTitle = "Daemon: Stopped"
     case .unknown(let detail):
         daemonTitle = "Daemon: Unknown (\(detail))"
     }
+    rows.append(MenuRow(title: daemonTitle, enabled: false, action: .none, separatorBefore: false))
 
+    switch snapshot.daemon {
+    case .running:
+        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        let restartTitle =
+            pendingAction == .daemonRestart ? "Restarting Daemon..." : "Restart Daemon"
+        rows.append(
+            MenuRow(title: stopTitle, enabled: !busy, action: .daemonStop, separatorBefore: false))
+        rows.append(
+            MenuRow(
+                title: restartTitle, enabled: !busy, action: .daemonRestart, separatorBefore: false)
+        )
+    case .stopped:
+        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
+        rows.append(
+            MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
+        )
+    case .unknown:
+        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
+        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        rows.append(
+            MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
+        )
+        rows.append(
+            MenuRow(title: stopTitle, enabled: !busy, action: .daemonStop, separatorBefore: false))
+    }
+
+    // 2. Login Item status & actions
+    rows.append(
+        MenuRow(
+            title: "Login Item: \(snapshot.loginItem.summary)",
+            enabled: false,
+            action: .none,
+            separatorBefore: true
+        )
+    )
+    switch snapshot.loginItem {
+    case .enabled:
+        let title =
+            pendingAction == .loginItemUnregister
+            ? "Disabling Login Item..." : "Disable Login Item"
+        rows.append(
+            MenuRow(
+                title: title, enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
+    case .notRegistered:
+        let title =
+            pendingAction == .loginItemRegister ? "Enabling Login Item..." : "Enable Login Item"
+        rows.append(
+            MenuRow(
+                title: title, enabled: !busy, action: .loginItemRegister, separatorBefore: false))
+    case .requiresApproval:
+        rows.append(
+            MenuRow(
+                title: "Open Login Items Settings",
+                enabled: true,
+                action: .openLoginItemsSettings,
+                separatorBefore: false
+            )
+        )
+        let title =
+            pendingAction == .loginItemUnregister
+            ? "Disabling Login Item..." : "Disable Login Item"
+        rows.append(
+            MenuRow(
+                title: title, enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
+    case .unsupportedMacOS12:
+        rows.append(
+            MenuRow(
+                title: "Hint: run 'browxai-launcher login-item register' for launchctl setup",
+                enabled: false,
+                action: .none,
+                separatorBefore: false
+            )
+        )
+    case .notFound, .unknown:
+        break
+    }
+
+    // 3. Desktop Helper & Permissions
     let helperTitle: String
     let axTitle: String
     let srTitle: String
+    var showStartHelper = false
+    var showRequestPermissions = false
     switch snapshot.helper {
     case .reachable(let summary):
         if summary.stopped {
@@ -227,51 +590,102 @@ func buildStatusMenuRows(
         }
         axTitle = "Accessibility: " + (summary.accessibility ? "Granted" : "Not granted")
         srTitle = "Screen Recording: " + (summary.screenRecording ? "Granted" : "Not granted")
+        showRequestPermissions = !summary.accessibility || !summary.screenRecording
     case .notRunning:
         helperTitle = "Desktop Helper: Not running (socket not active)"
         axTitle = "Accessibility: Unknown (helper not running)"
         srTitle = "Screen Recording: Unknown (helper not running)"
+        showStartHelper = true
     case .unreachable(let reason):
         helperTitle = "Desktop Helper: Unreachable (\(reason))"
         axTitle = "Accessibility: Unknown (helper unreachable)"
         srTitle = "Screen Recording: Unknown (helper unreachable)"
     }
 
+    rows.append(MenuRow(title: helperTitle, enabled: false, action: .none, separatorBefore: true))
+    if showStartHelper {
+        let startHelperTitle =
+            pendingAction == .startHelper ? "Starting Helper..." : "Start Helper"
+        rows.append(
+            MenuRow(
+                title: startHelperTitle,
+                enabled: !busy,
+                action: .startHelper,
+                separatorBefore: false
+            )
+        )
+    }
+    rows.append(MenuRow(title: axTitle, enabled: false, action: .none, separatorBefore: false))
+    rows.append(MenuRow(title: srTitle, enabled: false, action: .none, separatorBefore: false))
+    if showRequestPermissions {
+        let reqTitle =
+            pendingAction == .requestPermissions
+            ? "Requesting Permissions..." : "Request Accessibility / Screen Recording"
+        rows.append(
+            MenuRow(
+                title: reqTitle,
+                enabled: !busy,
+                action: .requestPermissions,
+                separatorBefore: false
+            )
+        )
+    }
+    rows.append(
+        MenuRow(
+            title: "Open Accessibility Settings",
+            enabled: true,
+            action: .openAccessibilitySettings,
+            separatorBefore: false
+        )
+    )
+    rows.append(
+        MenuRow(
+            title: "Open Screen Recording Settings",
+            enabled: true,
+            action: .openScreenRecordingSettings,
+            separatorBefore: false
+        )
+    )
+
+    // Optional inline feedback row (replaces deprecated NSUserNotification)
+    if let feedback = feedback, !feedback.message.isEmpty {
+        rows.append(
+            MenuRow(
+                title: "Status: \(feedback.message)",
+                enabled: false,
+                action: .none,
+                separatorBefore: true
+            )
+        )
+    }
+
+    // 4. Version, Signature, Socket, Quit
     let versionTitle: String
     if let nodeVer = snapshot.nodeVersion, !nodeVer.isEmpty {
         versionTitle = "Version: \(snapshot.appVersion) (Node \(nodeVer))"
     } else {
         versionTitle = "Version: \(snapshot.appVersion)"
     }
-
     let signatureTitle: String
     if let team = snapshot.teamID, !team.isEmpty {
         signatureTitle = "Signature: Team \(team)"
     } else {
         signatureTitle = "Signature: unsigned"
     }
-
     let displaySocket = abbreviateHomePath(snapshot.daemonSocketPath, homeDirectory: homeDirectory)
 
-    return [
-        MenuRow(title: daemonTitle, enabled: false, action: .none, separatorBefore: false),
-        MenuRow(
-            title: "Login Item: \(snapshot.loginItemSummary)",
-            enabled: false,
-            action: .none,
-            separatorBefore: false
-        ),
-        MenuRow(title: helperTitle, enabled: false, action: .none, separatorBefore: true),
-        MenuRow(title: axTitle, enabled: false, action: .none, separatorBefore: false),
-        MenuRow(title: srTitle, enabled: false, action: .none, separatorBefore: false),
-        MenuRow(title: versionTitle, enabled: false, action: .none, separatorBefore: true),
-        MenuRow(title: signatureTitle, enabled: false, action: .none, separatorBefore: false),
+    rows.append(MenuRow(title: versionTitle, enabled: false, action: .none, separatorBefore: true))
+    rows.append(
+        MenuRow(title: signatureTitle, enabled: false, action: .none, separatorBefore: false))
+    rows.append(
         MenuRow(
             title: "Copy Socket Path (\(displaySocket))",
             enabled: true,
             action: .copySocket,
             separatorBefore: false
-        ),
-        MenuRow(title: "Quit Browxai", enabled: true, action: .quit, separatorBefore: true),
-    ]
+        )
+    )
+    rows.append(MenuRow(title: "Quit Browxai", enabled: true, action: .quit, separatorBefore: true))
+
+    return rows
 }
