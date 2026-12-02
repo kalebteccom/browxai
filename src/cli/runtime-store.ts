@@ -81,14 +81,17 @@ export function readCurrent(paths: RuntimePaths): string | undefined {
   return m && isVersion(m[1]!) ? m[1] : undefined;
 }
 
-/** `readlink`, tried up to three times: on APFS a lookup that races a switch of
- *  the link can fail with EINVAL. */
+/** `readlink`, tried up to three times: a lookup that races an atomic rename of
+ *  `current` can fail transiently (EINVAL on APFS, or ESTALE/ENOENT on some
+ *  Linux filesystems). A genuinely missing link still returns undefined after
+ *  three local tries. */
 function readLinkSettled(path: string): string | undefined {
   for (let i = 0; i < 3; i++) {
     try {
       return readlinkSync(path);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EINVAL") return undefined;
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "EINVAL" && code !== "ESTALE" && code !== "ENOENT") return undefined;
     }
   }
   return undefined;
