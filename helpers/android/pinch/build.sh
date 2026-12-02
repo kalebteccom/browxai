@@ -17,6 +17,7 @@
 #   ANDROID_SDK_JAR  Optional path to an Android platform android.jar (else stubs/ is used).
 #   ANDROID_HOME     Used to locate android.jar and build-tools/*/d8 when not on PATH.
 #   D8_BIN           Explicit path to Android build-tools d8 binary.
+#   D8_JAR           Explicit path to pinned Google r8/d8 JAR (via helpers/android/pinch/fetch-d8.sh).
 
 set -euo pipefail
 
@@ -180,8 +181,22 @@ if [ "$COMPILE_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-if ! D8_CMD="$(resolve_d8)"; then
-  echo "build.sh: Android build-tools d8 not found (set D8_BIN or ANDROID_HOME, or pass --compile-only)." >&2
+D8_MODE=""
+D8_CMD=""
+if [ -n "${D8_JAR:-}" ]; then
+  if [ -L "$D8_JAR" ] || [ ! -f "$D8_JAR" ]; then
+    echo "build.sh: D8_JAR must be a regular non-symlink file: $D8_JAR" >&2
+    exit 1
+  fi
+  if ! command -v java >/dev/null 2>&1; then
+    echo "build.sh: java not found on PATH (required with D8_JAR)." >&2
+    exit 1
+  fi
+  D8_MODE="jar"
+elif D8_CMD="$(resolve_d8)"; then
+  D8_MODE="bin"
+else
+  echo "build.sh: Android d8 not found (run helpers/android/pinch/fetch-d8.sh and set D8_JAR, or set D8_BIN / ANDROID_HOME, or pass --compile-only)." >&2
   exit 1
 fi
 
@@ -193,13 +208,23 @@ run_d8() {
   while IFS= read -r file; do
     class_files+=("$file")
   done < <(find "$class_dir" -name '*.class' | sort)
-  "$D8_CMD" --min-api 29 --release --output "$dex_dir" "${class_files[@]}"
+  if [ "$D8_MODE" = "jar" ]; then
+    java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 29 --release --output "$dex_dir" "${class_files[@]}"
+  else
+    "$D8_CMD" --min-api 29 --release --output "$dex_dir" "${class_files[@]}"
+  fi
 }
 
 DEX_DIR_1="$WORK_DIR/run1/dex"
 DEX_DIR_2="$WORK_DIR/run2/dex"
 run_d8 "$CLASSES_1" "$DEX_DIR_1"
 run_d8 "$CLASSES_2" "$DEX_DIR_2"
+
+MAGIC_1="$(od -An -tx1 -N4 "$DEX_DIR_1/classes.dex" | tr -d '[:space:]')"
+if [ "$MAGIC_1" != "6465780a" ]; then
+  echo "build.sh: output does not start with Android DEX magic (got $MAGIC_1)" >&2
+  exit 1
+fi
 
 SHA_1="$(sha256_file "$DEX_DIR_1/classes.dex")"
 SHA_2="$(sha256_file "$DEX_DIR_2/classes.dex")"

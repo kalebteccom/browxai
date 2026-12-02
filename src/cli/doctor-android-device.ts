@@ -353,8 +353,8 @@ export function androidPinchChecks(
       ok: true,
       info: true,
       detail:
-        "pinch helper: unconfigured (no published DEX pin yet; gesture_pinch refuses with native-pinch-needs-multitouch-driver unless overridden)",
-      enable: `${ANDROID_PINCH_DEX_PATH_ENV}=/path/to/browxai-pinch.dex`,
+        "pinch helper: unconfigured (no published DEX pin yet; gesture_pinch refuses with native-pinch-needs-multitouch-driver). Build locally with helpers/android/pinch/fetch-d8.sh + build.sh and set BROWX_ANDROID_PINCH_DEX_PATH",
+      enable: `D8_JAR="$(bash helpers/android/pinch/fetch-d8.sh)" bash helpers/android/pinch/build.sh && ${ANDROID_PINCH_DEX_PATH_ENV}="$PWD/helpers/android/pinch/build/browxai-pinch.dex"`,
     },
   ];
 }

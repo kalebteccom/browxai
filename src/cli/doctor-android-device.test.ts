@@ -155,7 +155,9 @@ describe("androidPinchChecks", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ name: "android-pinch", ok: true, info: true });
     expect(rows[0]!.detail).toContain("native-pinch-needs-multitouch-driver");
+    expect(rows[0]!.detail).toContain("helpers/android/pinch/fetch-d8.sh");
     expect(rows[0]!.enable).toContain(ANDROID_PINCH_DEX_PATH_ENV);
+    expect(rows[0]!.enable).toContain("helpers/android/pinch/build.sh");
   });
 
   it("reports ok for a valid read-only override and warns without failing on an unsafe path", () => {

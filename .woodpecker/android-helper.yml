@@ -1,10 +1,10 @@
 # ci-optimised: v1
-# Android multi-touch pinch helper compile and reproducibility check (RFC 0018 D3).
+# Android multi-touch pinch helper reproducible javac + d8 build check (RFC 0018 D3/S3).
 # Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
 # No brace-style variable references (Woodpecker substitutes them before the shell runs).
 # AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs android-helper`
 # before `helper-compile-check`. Non-android-helper PRs exit 0 holding zero gate slots;
-# git/base errors and infra files fail open.
+# git/base errors and infra files fail open. Kept out of verdict depends_on.
 when:
   - event: push
     branch:
@@ -24,4 +24,11 @@ steps:
       - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
     commands:
       - 'if [ -f .ci-skip-android-helper ]; then echo "ci-affected: skip android-helper"; exit 0; fi'
-      - bash scripts/gate-slot.sh bash helpers/android/pinch/build.sh --compile-only
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        'set -euo pipefail;
+        bash helpers/android/pinch/build.sh --compile-only;
+        D8_JAR="$(bash helpers/android/pinch/fetch-d8.sh --out /tmp/browxai-r8-9.5.34.jar)";
+        D8_JAR="$D8_JAR" bash helpers/android/pinch/build.sh --out /tmp/browxai-pinch.dex;
+        bash helpers/android/pinch/print-pin.sh --dex /tmp/browxai-pinch.dex --version 0.0.0-ci --url https://github.com/kalebteccom/browxai/releases/download/v0.0.0-ci/browxai-pinch.dex;
+        rm -f /tmp/browxai-pinch.dex'
