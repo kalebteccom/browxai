@@ -14,6 +14,8 @@ surface" covers.
 
 ### Fixed
 
+- `Browxai.app` status item: Start Helper no longer reports "timed out waiting for LaunchServices" when the helper did start. It now polls the helper socket straight away and succeeds as soon as `hello` answers.
+
 ## [0.25.0] - 2026-12-02
 
 **Upgrading from 0.24.0.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged. The new `Browxai.app` menu bar status item and app icon ship in the separate macOS app bundle (outside the npm tarball) and run only when `browxai-launcher` starts with no CLI arguments (or only `-psn_*`) and non-TTY stdin. Android multi-touch `gesture_pinch` helper groundwork remains off by default (`ANDROID_PINCH_HELPER_PIN` is `null` and no `.dex` binary is bundled in the npm package); set env-only `BROWX_ANDROID_PINCH_DEX_PATH` to a locally built read-only DEX to opt in on `android-app` (`native-device`).
