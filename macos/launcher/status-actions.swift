@@ -32,8 +32,11 @@ private func waitForDaemonState(
     return false
 }
 
-func performDaemonStart(label: String) -> String {
-    let res = runLaunchctl(arguments: launchctlStartArgs(uid: getuid(), label: label), timeoutSec: 3.0)
+func performDaemonStart(label: String = pinnedAgentLabel) -> String {
+    guard let args = launchctlStartArgs(uid: getuid(), label: label) else {
+        return "Start refused (unexpected agent label)"
+    }
+    let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
     if res.timedOut { return "Start daemon timed out" }
     if res.exitCode != 0 {
         let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,8 +49,11 @@ func performDaemonStart(label: String) -> String {
         : "Start requested (waiting for daemon)"
 }
 
-func performDaemonStop(label: String) -> String {
-    let res = runLaunchctl(arguments: launchctlStopArgs(uid: getuid(), label: label), timeoutSec: 3.0)
+func performDaemonStop(label: String = pinnedAgentLabel) -> String {
+    guard let args = launchctlStopArgs(uid: getuid(), label: label) else {
+        return "Stop refused (unexpected agent label)"
+    }
+    let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
     if res.timedOut { return "Stop daemon timed out" }
     if res.exitCode != 0 {
         let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,9 +66,13 @@ func performDaemonStop(label: String) -> String {
         : "Stop requested (daemon still exiting)"
 }
 
-func performDaemonRestart(label: String) -> String {
-    let stopRes = runLaunchctl(
-        arguments: launchctlStopArgs(uid: getuid(), label: label), timeoutSec: 3.0)
+func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
+    guard let stopArgs = launchctlStopArgs(uid: getuid(), label: label),
+        let startArgs = launchctlStartArgs(uid: getuid(), label: label)
+    else {
+        return "Restart refused (unexpected agent label)"
+    }
+    let stopRes = runLaunchctl(arguments: stopArgs, timeoutSec: 3.0)
     if stopRes.timedOut { return "Restart failed (stop timed out)" }
     if stopRes.exitCode != 0 {
         let detail = stopRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,8 +83,7 @@ func performDaemonRestart(label: String) -> String {
     guard waitForDaemonState(label: label, wantRunning: false, deadlineSec: 5.0) else {
         return "Restart aborted (daemon did not stop within 5s)"
     }
-    let startRes = runLaunchctl(
-        arguments: launchctlStartArgs(uid: getuid(), label: label), timeoutSec: 3.0)
+    let startRes = runLaunchctl(arguments: startArgs, timeoutSec: 3.0)
     if startRes.timedOut { return "Restart failed (start timed out)" }
     if startRes.exitCode != 0 {
         let detail = startRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -89,7 +98,10 @@ func performDaemonRestart(label: String) -> String {
 
 // MARK: - Login Item Register / Unregister (macOS 13+)
 
-func performLoginItemRegister(plistName: String) -> String {
+func performLoginItemRegister(plistName: String = pinnedAgentPlistName) -> String {
+    guard plistName == pinnedAgentPlistName else {
+        return "Login item register refused (unexpected plist)"
+    }
     guard #available(macOS 13.0, *) else {
         return "macOS 13+ required; run 'browxai-launcher login-item register' in Terminal"
     }
@@ -102,7 +114,10 @@ func performLoginItemRegister(plistName: String) -> String {
     return "Login item: \(probeLoginItemState(plistName: plistName).summary)"
 }
 
-func performLoginItemUnregister(plistName: String) -> String {
+func performLoginItemUnregister(plistName: String = pinnedAgentPlistName) -> String {
+    guard plistName == pinnedAgentPlistName else {
+        return "Login item unregister refused (unexpected plist)"
+    }
     guard #available(macOS 13.0, *) else {
         return "macOS 13+ required; unload via launchctl bootout in Terminal"
     }
@@ -121,31 +136,18 @@ func openLoginItemsSettingsOnMain() {
     }
 }
 
-// MARK: - Start Desktop Helper (strictly from Bundle.main)
+// MARK: - Start Desktop Helper (strictly inside realpath-resolved app bundle)
 
-private func readPlistString(at path: String, key: String) -> String? {
-    guard let data = FileManager.default.contents(atPath: path),
-        let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-        let dict = obj as? [String: Any]
-    else { return nil }
-    return dict[key] as? String
-}
-
-/// Launch the nested `Browxai Desktop Helper.app` inside `Bundle.main` with
-/// `arguments = ["serve"]`, `activates = false` (same as `open -g -a ... --args serve`),
-/// then poll `desktop-helper.sock` up to `pollTimeoutSec`.
-func performStartDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval = 5.0) -> String {
-    let validation = validateNestedDesktopHelperBundle(
-        appBundleURL: Bundle.main.bundleURL,
-        fileExists: { path in
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-            return (exists, isDir.boolValue)
-        },
-        readBundleID: { plistPath in
-            readPlistString(at: plistPath, key: "CFBundleIdentifier")
-        }
-    )
+/// Launch the nested `Browxai Desktop Helper.app` strictly inside `appBundleURL`
+/// (derived from the realpath-resolved `layout.contents.deletingLastPathComponent()`)
+/// with `arguments = ["serve"]`, `activates = false`, then poll `desktop-helper.sock`
+/// up to `pollTimeoutSec`.
+func performStartDesktopHelper(
+    appBundleURL: URL,
+    socketPath: String,
+    pollTimeoutSec: TimeInterval = 5.0
+) -> String {
+    let validation = validateNestedDesktopHelperBundle(appBundleURL: appBundleURL)
 
     let helperURL: URL
     switch validation {

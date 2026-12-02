@@ -90,8 +90,10 @@ func runLaunchctl(arguments: [String], timeoutSec: TimeInterval = 2.0) -> Launch
 
 // MARK: - Daemon probe (`launchctl print`)
 
-func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonState {
-    let args = launchctlPrintArgs(uid: getuid(), label: label)
+func probeDaemonStatus(label: String = pinnedAgentLabel, timeoutSec: TimeInterval = 1.5) -> DaemonState {
+    guard let args = launchctlPrintArgs(uid: getuid(), label: label) else {
+        return .unknown("unexpected agent label")
+    }
     let res = runLaunchctl(arguments: args, timeoutSec: timeoutSec)
     if res.timedOut {
         return .unknown("launchctl timed out")
@@ -104,7 +106,10 @@ func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonS
 
 // MARK: - Login item status (SMAppService on macOS 13+)
 
-func probeLoginItemState(plistName: String) -> LoginItemState {
+func probeLoginItemState(plistName: String = pinnedAgentPlistName) -> LoginItemState {
+    guard plistName == pinnedAgentPlistName else {
+        return .unknown("unexpected agent plist")
+    }
     guard #available(macOS 13.0, *) else {
         return .unsupportedMacOS12
     }
@@ -373,13 +378,19 @@ func resolveDaemonSocketDisplayPath() -> String {
 }
 
 func collectStatusSnapshot(_ layout: Layout) -> StatusSnapshot {
-    let bundleID = infoValue(layout, "CFBundleIdentifier") ?? defaultBundleID
-    let agentLabel = bundleID + ".agent"
-    let agentPlistName = agentLabel + ".plist"
+    let bundleID = infoValue(layout, "CFBundleIdentifier")
     let appVersion = infoValue(layout, "CFBundleShortVersionString") ?? "unknown"
 
-    let daemon = probeDaemonStatus(label: agentLabel)
-    let loginItem = probeLoginItemState(plistName: agentPlistName)
+    let daemon: DaemonState
+    let loginItem: LoginItemState
+    if let agentLabel = validatedAgentLabel(forBundleID: bundleID) {
+        daemon = probeDaemonStatus(label: agentLabel)
+        loginItem = probeLoginItemState(plistName: agentLabel + ".plist")
+    } else {
+        let actual = bundleID ?? "missing"
+        daemon = .unknown("unexpected bundle id (\(actual))")
+        loginItem = .unknown("unexpected bundle id (\(actual))")
+    }
     let helperSocket = resolveDesktopHelperSocketPath()
     let helper = probeDesktopHelperHello(socketPath: helperSocket)
     let nodeVersion = readBundledNodeVersion(layout)

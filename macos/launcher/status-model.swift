@@ -2,14 +2,25 @@
 // builders and print parser, helper bundle validation, desktop helper JSON-RPC
 // response parsers, and menu row model (S1 + S2).
 //
-// Foundation only (no AppKit, no processes, no sockets) so this file compiles
-// standalone with status-model-check.swift for local verification.
+// Foundation + Darwin POSIX stat/realpath only (no AppKit, no processes, no
+// sockets) so this file compiles standalone with status-model-check.swift for
+// local verification.
 
+import Darwin
 import Foundation
 
 // MARK: - Fixed constants
 
-let desktopHelperBundleRelativePath = "Contents/Library/LoginItems/Browxai Desktop Helper.app"
+let pinnedAppBundleID = "com.kalebtec.browxai"
+let pinnedAgentLabel = "com.kalebtec.browxai.agent"
+let pinnedAgentPlistName = "com.kalebtec.browxai.agent.plist"
+let desktopHelperPathComponents = [
+    "Contents",
+    "Library",
+    "LoginItems",
+    "Browxai Desktop Helper.app",
+]
+let desktopHelperBundleRelativePath = desktopHelperPathComponents.joined(separator: "/")
 let desktopHelperExpectedBundleID = "com.kalebtec.browxai.desktop-helper"
 let accessibilitySettingsURLString =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -40,62 +51,171 @@ func decideLaunchMode(arguments: [String], stdinIsTTY: Bool) -> LaunchMode {
     return .cliCommand(command: first, rest: Array(arguments.dropFirst()))
 }
 
-// MARK: - Pure launchctl argv builders
+// MARK: - Pinned launchctl label & argv builders
 
-/// Fixed launchd service target for the current user's GUI domain.
-func launchctlServiceTarget(uid: UInt32, label: String) -> String {
-    return "gui/\(uid)/\(label)"
+/// Only the fixed Browxai launchd agent label is permitted as a launchctl or
+/// SMAppService target from the status bar UI.
+func validateAgentLabel(_ label: String) -> String? {
+    return label == pinnedAgentLabel ? pinnedAgentLabel : nil
 }
 
-func launchctlPrintArgs(uid: UInt32, label: String) -> [String] {
-    return ["print", launchctlServiceTarget(uid: uid, label: label)]
+/// Validate Info.plist `CFBundleIdentifier` against `pinnedAppBundleID` before
+/// returning the pinned launchd agent label. Rejects tampered or missing values.
+func validatedAgentLabel(forBundleID bundleID: String?) -> String? {
+    guard bundleID == pinnedAppBundleID else { return nil }
+    return pinnedAgentLabel
+}
+
+/// Fixed launchd service target for the current user's GUI domain.
+/// Returns nil if `label` does not match `pinnedAgentLabel`.
+func launchctlServiceTarget(uid: UInt32, label: String = pinnedAgentLabel) -> String? {
+    guard let validLabel = validateAgentLabel(label) else { return nil }
+    return "gui/\(uid)/\(validLabel)"
+}
+
+func launchctlPrintArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["print", target]
 }
 
 /// Start an already-registered agent without re-registering or killing an active instance.
-func launchctlStartArgs(uid: UInt32, label: String) -> [String] {
-    return ["kickstart", launchctlServiceTarget(uid: uid, label: label)]
+func launchctlStartArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["kickstart", target]
 }
 
 /// Stop the running daemon cleanly via SIGTERM so `browxai serve` exits 0
 /// (keeping KeepAlive.SuccessfulExit=false quiet AND keeping SMAppService registered).
-func launchctlStopArgs(uid: UInt32, label: String) -> [String] {
-    return ["kill", "SIGTERM", launchctlServiceTarget(uid: uid, label: label)]
+func launchctlStopArgs(uid: UInt32, label: String = pinnedAgentLabel) -> [String]? {
+    guard let target = launchctlServiceTarget(uid: uid, label: label) else { return nil }
+    return ["kill", "SIGTERM", target]
 }
 
-// MARK: - Pure nested helper bundle validation
+// MARK: - Symlink-safe nested helper bundle validation
 
 enum HelperBundleValidation: Equatable {
     case valid(URL)
     case invalid(String)
 }
 
+func resolveRealPath(_ path: String) -> String? {
+    guard let resolved = path.withCString({ realpath($0, nil) }) else {
+        return nil
+    }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+
+/// Check that `childPath` is strictly contained within `insideBasePath`, using
+/// a trailing slash boundary so sibling directories sharing a prefix (such as
+/// `/Applications/Browxai.app2/...`) never match `/Applications/Browxai.app`.
+func isResolvedPathContained(childPath: String, insideBasePath: String) -> Bool {
+    guard childPath.hasPrefix("/"), insideBasePath.hasPrefix("/") else {
+        return false
+    }
+    let normalizedBase: String
+    if insideBasePath == "/" {
+        normalizedBase = "/"
+    } else if insideBasePath.hasSuffix("/") {
+        normalizedBase = String(insideBasePath.dropLast())
+    } else {
+        normalizedBase = insideBasePath
+    }
+    let requiredPrefix = normalizedBase == "/" ? "/" : normalizedBase + "/"
+    return childPath.hasPrefix(requiredPrefix) && childPath.count > requiredPrefix.count
+}
+
+private func lstatFileType(_ path: String) -> mode_t? {
+    var st = stat()
+    guard lstat(path, &st) == 0 else { return nil }
+    return st.st_mode & S_IFMT
+}
+
+private func readBundleIdentifierFromPlist(_ path: String) -> String? {
+    guard let data = FileManager.default.contents(atPath: path),
+        let obj = try? PropertyListSerialization.propertyList(
+            from: data, options: [], format: nil),
+        let dict = obj as? [String: Any]
+    else { return nil }
+    return dict["CFBundleIdentifier"] as? String
+}
+
 /// Verify that the nested Desktop Helper `.app` exists inside `appBundleURL`,
-/// is a directory, stays inside the app bundle path, and carries the expected
+/// contains no symlinks along `Contents/Library/LoginItems/Browxai Desktop Helper.app`
+/// (or its `Contents/Info.plist`), resolves via `realpath(3)` strictly inside the
+/// resolved app bundle root (`resolvedBase + "/"`), and carries the expected
 /// `CFBundleIdentifier` (`com.kalebtec.browxai.desktop-helper`).
+/// Returns the symlink-resolved helper bundle URL on success.
 func validateNestedDesktopHelperBundle(
     appBundleURL: URL,
-    fileExists: (String) -> (exists: Bool, isDirectory: Bool),
-    readBundleID: (String) -> String?
+    readBundleID: ((String) -> String?)? = nil
 ) -> HelperBundleValidation {
-    let baseURL = appBundleURL.standardizedFileURL
-    let basePath = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
-    let helperURL = baseURL.appendingPathComponent(desktopHelperBundleRelativePath, isDirectory: true)
-        .standardizedFileURL
-    guard helperURL.path.hasPrefix(basePath) else {
+    guard let resolvedBase = resolveRealPath(appBundleURL.path) else {
+        return .invalid("app bundle path cannot be resolved")
+    }
+    guard lstatFileType(resolvedBase) == S_IFDIR else {
+        return .invalid("app bundle is not a directory")
+    }
+
+    var currentURL = URL(fileURLWithPath: resolvedBase, isDirectory: true)
+    for component in desktopHelperPathComponents {
+        currentURL = currentURL.appendingPathComponent(component, isDirectory: true)
+        guard let mode = lstatFileType(currentURL.path) else {
+            return .invalid("desktop helper bundle missing inside app")
+        }
+        if mode == S_IFLNK {
+            return .invalid("desktop helper path contains symlink (\(component))")
+        }
+        guard mode == S_IFDIR else {
+            return .invalid("desktop helper bundle missing inside app")
+        }
+    }
+
+    guard let resolvedHelper = resolveRealPath(currentURL.path) else {
+        return .invalid("desktop helper path cannot be resolved")
+    }
+    guard isResolvedPathContained(childPath: resolvedHelper, insideBasePath: resolvedBase) else {
         return .invalid("helper path escapes app bundle")
     }
-    let check = fileExists(helperURL.path)
-    guard check.exists, check.isDirectory else {
-        return .invalid("desktop helper bundle missing inside app")
+    // `realpath(3)` already returns a canonical, symlink-free path; do not call
+    // `.standardizedFileURL`, which rewrites `/private/var` back to the `/var` symlink.
+    let resolvedHelperURL = URL(fileURLWithPath: resolvedHelper, isDirectory: true)
+
+    let helperContentsURL = resolvedHelperURL.appendingPathComponent("Contents", isDirectory: true)
+    guard let helperContentsMode = lstatFileType(helperContentsURL.path) else {
+        return .invalid("desktop helper Info.plist missing")
     }
-    let plistPath = helperURL.appendingPathComponent("Contents/Info.plist").path
-    guard let bundleID = readBundleID(plistPath), !bundleID.isEmpty else {
+    if helperContentsMode == S_IFLNK {
+        return .invalid("desktop helper path contains symlink (Contents)")
+    }
+    guard helperContentsMode == S_IFDIR else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+
+    let plistURL = helperContentsURL.appendingPathComponent("Info.plist", isDirectory: false)
+    guard let plistMode = lstatFileType(plistURL.path) else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+    if plistMode == S_IFLNK {
+        return .invalid("desktop helper path contains symlink (Info.plist)")
+    }
+    guard plistMode == S_IFREG else {
+        return .invalid("desktop helper Info.plist missing")
+    }
+    guard let resolvedPlist = resolveRealPath(plistURL.path),
+        isResolvedPathContained(childPath: resolvedPlist, insideBasePath: resolvedHelper)
+    else {
+        return .invalid("desktop helper Info.plist escapes helper bundle")
+    }
+
+    let reader = readBundleID ?? readBundleIdentifierFromPlist
+    guard let bundleID = reader(resolvedPlist), !bundleID.isEmpty else {
         return .invalid("desktop helper Info.plist missing CFBundleIdentifier")
     }
     guard bundleID == desktopHelperExpectedBundleID else {
         return .invalid("desktop helper bundle id mismatch (\(bundleID))")
     }
-    return .valid(helperURL)
+    return .valid(resolvedHelperURL)
 }
 
 // MARK: - launchctl print parser

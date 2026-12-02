@@ -21,6 +21,34 @@ enum StatusModelCheck {
         }
     }
 
+    static func writePlist(at path: String, bundleID: String?) {
+        let fm = FileManager.default
+        let dir = (path as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: nil)
+        let body: String
+        if let bundleID = bundleID {
+            body = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                  <key>CFBundleIdentifier</key>
+                  <string>\(bundleID)</string>
+                </dict>
+                </plist>
+                """
+        } else {
+            body = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict/>
+                </plist>
+                """
+        }
+        try? Data(body.utf8).write(to: URL(fileURLWithPath: path))
+    }
+
     static func main() {
         // 1. Dispatch decision (table cases including LaunchServices `-psn_*`)
         check(
@@ -66,7 +94,35 @@ enum StatusModelCheck {
             "--help must dispatch to CLI"
         )
 
-        // 2. Pure launchctl argv builders
+        // 2. Pinned launchctl label validation & argv builders
+        check(
+            validateAgentLabel("com.kalebtec.browxai.agent") == "com.kalebtec.browxai.agent",
+            "pinned agent label should validate"
+        )
+        check(
+            validateAgentLabel("com.apple.Finder") == nil,
+            "unexpected agent label must be rejected"
+        )
+        check(
+            validateAgentLabel("com.kalebtec.browxai.agent.extra") == nil,
+            "suffixed agent label must be rejected"
+        )
+        check(
+            validateAgentLabel("") == nil,
+            "empty agent label must be rejected"
+        )
+        check(
+            validatedAgentLabel(forBundleID: "com.kalebtec.browxai") == "com.kalebtec.browxai.agent",
+            "expected bundle ID must map to pinned agent label"
+        )
+        check(
+            validatedAgentLabel(forBundleID: "com.evil.spoof") == nil,
+            "tampered CFBundleIdentifier must be rejected"
+        )
+        check(
+            validatedAgentLabel(forBundleID: nil) == nil,
+            "missing CFBundleIdentifier must be rejected"
+        )
         check(
             launchctlPrintArgs(uid: 501, label: "com.kalebtec.browxai.agent")
                 == ["print", "gui/501/com.kalebtec.browxai.agent"],
@@ -82,53 +138,248 @@ enum StatusModelCheck {
                 == ["kill", "SIGTERM", "gui/501/com.kalebtec.browxai.agent"],
             "launchctlStopArgs must use kill SIGTERM (never bootout)"
         )
+        check(
+            launchctlPrintArgs(uid: 501, label: "com.apple.Finder") == nil,
+            "launchctlPrintArgs must reject unexpected label"
+        )
+        check(
+            launchctlStartArgs(uid: 501, label: "com.apple.Finder") == nil,
+            "launchctlStartArgs must reject unexpected label"
+        )
+        check(
+            launchctlStopArgs(uid: 501, label: "com.apple.Finder") == nil,
+            "launchctlStopArgs must reject unexpected label"
+        )
+        check(
+            launchctlServiceTarget(uid: 501, label: "com.kalebtec.browxai.agent2") == nil,
+            "launchctlServiceTarget must reject prefix-matching unexpected label"
+        )
 
-        // 3. Pure nested helper bundle validation
-        let appURL = URL(fileURLWithPath: "/Applications/Browxai.app", isDirectory: true)
-        let expectedHelperPath =
-            "/Applications/Browxai.app/Contents/Library/LoginItems/Browxai Desktop Helper.app"
-        let validHelper = validateNestedDesktopHelperBundle(
-            appBundleURL: appURL,
-            fileExists: { path in (path == expectedHelperPath, true) },
-            readBundleID: { plist in
-                plist == expectedHelperPath + "/Contents/Info.plist"
-                    ? "com.kalebtec.browxai.desktop-helper" : nil
-            }
+        // 3. Symlink-safe nested helper bundle validation (real temp directory tree)
+        check(
+            isResolvedPathContained(
+                childPath: "/Applications/Browxai.app/Contents/Library/LoginItems/Browxai Desktop Helper.app",
+                insideBasePath: "/Applications/Browxai.app"
+            ),
+            "path strictly inside base with slash boundary should be contained"
         )
         check(
-            validHelper == .valid(URL(fileURLWithPath: expectedHelperPath, isDirectory: true)),
-            "valid nested helper bundle should pass"
+            !isResolvedPathContained(
+                childPath: "/Applications/Browxai.app2/Contents/Library/LoginItems/Browxai Desktop Helper.app",
+                insideBasePath: "/Applications/Browxai.app"
+            ),
+            "sibling directory sharing prefix (/Browxai.app2) must NOT match /Browxai.app"
         )
         check(
-            validateNestedDesktopHelperBundle(
-                appBundleURL: appURL,
-                fileExists: { _ in (false, false) },
-                readBundleID: { _ in "com.kalebtec.browxai.desktop-helper" }
-            ) == .invalid("desktop helper bundle missing inside app"),
+            !isResolvedPathContained(
+                childPath: "/Applications/Browxai.app",
+                insideBasePath: "/Applications/Browxai.app"
+            ),
+            "base directory itself must not count as strictly contained child"
+        )
+
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent(
+            "browxai-status-check-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true, attributes: nil)
+        } catch {
+            check(false, "failed to create temp test dir: \(error)")
+        }
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // 3a. Normal valid bundle
+        let validApp = tempRoot.appendingPathComponent("valid/Browxai.app", isDirectory: true)
+        let validHelper = validApp.appendingPathComponent(
+            desktopHelperBundleRelativePath, isDirectory: true)
+        writePlist(
+            at: validHelper.appendingPathComponent("Contents/Info.plist").path,
+            bundleID: desktopHelperExpectedBundleID
+        )
+        let expectedResolvedHelperPath = resolveRealPath(validHelper.path) ?? ""
+        check(!expectedResolvedHelperPath.isEmpty, "valid helper realpath should resolve")
+        let validResult = validateNestedDesktopHelperBundle(appBundleURL: validApp)
+        check(
+            validResult == .valid(URL(fileURLWithPath: expectedResolvedHelperPath, isDirectory: true)),
+            "valid nested helper bundle should return resolved helper URL"
+        )
+
+        // 3b. Symlinked helper bundle pointing outside
+        let outsideHelper = tempRoot.appendingPathComponent("outside/Evil.app", isDirectory: true)
+        writePlist(
+            at: outsideHelper.appendingPathComponent("Contents/Info.plist").path,
+            bundleID: desktopHelperExpectedBundleID
+        )
+        let symHelperApp = tempRoot.appendingPathComponent("sym-helper/Browxai.app", isDirectory: true)
+        let symHelperLoginItems = symHelperApp.appendingPathComponent(
+            "Contents/Library/LoginItems", isDirectory: true)
+        try? fm.createDirectory(
+            at: symHelperLoginItems, withIntermediateDirectories: true, attributes: nil)
+        let symHelperLink = symHelperLoginItems.appendingPathComponent("Browxai Desktop Helper.app")
+        try? fm.createSymbolicLink(atPath: symHelperLink.path, withDestinationPath: outsideHelper.path)
+        if case .invalid(let reason) = validateNestedDesktopHelperBundle(appBundleURL: symHelperApp) {
+            check(reason.contains("symlink"), "symlinked helper bundle should report symlink rejection")
+        } else {
+            check(false, "symlinked helper bundle pointing outside must be rejected")
+        }
+
+        // 3c. Symlinked LoginItems directory pointing outside
+        let outsideLoginItems = tempRoot.appendingPathComponent(
+            "outside-loginitems", isDirectory: true)
+        writePlist(
+            at: outsideLoginItems.appendingPathComponent(
+                "Browxai Desktop Helper.app/Contents/Info.plist"
+            ).path,
+            bundleID: desktopHelperExpectedBundleID
+        )
+        let symLoginApp = tempRoot.appendingPathComponent(
+            "sym-loginitems/Browxai.app", isDirectory: true)
+        let symLoginLibrary = symLoginApp.appendingPathComponent("Contents/Library", isDirectory: true)
+        try? fm.createDirectory(
+            at: symLoginLibrary, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createSymbolicLink(
+            atPath: symLoginLibrary.appendingPathComponent("LoginItems").path,
+            withDestinationPath: outsideLoginItems.path
+        )
+        if case .invalid(let reason) = validateNestedDesktopHelperBundle(appBundleURL: symLoginApp) {
+            check(
+                reason.contains("symlink"),
+                "symlinked LoginItems directory should report symlink rejection"
+            )
+        } else {
+            check(false, "symlinked LoginItems directory must be rejected")
+        }
+
+        // 3d. Symlinked Library directory pointing outside
+        let outsideLibrary = tempRoot.appendingPathComponent("outside-library", isDirectory: true)
+        writePlist(
+            at: outsideLibrary.appendingPathComponent(
+                "LoginItems/Browxai Desktop Helper.app/Contents/Info.plist"
+            ).path,
+            bundleID: desktopHelperExpectedBundleID
+        )
+        let symLibApp = tempRoot.appendingPathComponent("sym-library/Browxai.app", isDirectory: true)
+        let symLibContents = symLibApp.appendingPathComponent("Contents", isDirectory: true)
+        try? fm.createDirectory(
+            at: symLibContents, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createSymbolicLink(
+            atPath: symLibContents.appendingPathComponent("Library").path,
+            withDestinationPath: outsideLibrary.path
+        )
+        if case .invalid(let reason) = validateNestedDesktopHelperBundle(appBundleURL: symLibApp) {
+            check(
+                reason.contains("symlink"),
+                "symlinked Library directory should report symlink rejection"
+            )
+        } else {
+            check(false, "symlinked Library directory must be rejected")
+        }
+
+        // 3e. Sibling directory sharing the exact bundle path prefix (/Browxai.app vs /Browxai.app2)
+        let prefixApp = tempRoot.appendingPathComponent("prefix/Browxai.app", isDirectory: true)
+        let siblingApp = tempRoot.appendingPathComponent("prefix/Browxai.app2", isDirectory: true)
+        let siblingHelper = siblingApp.appendingPathComponent(
+            desktopHelperBundleRelativePath, isDirectory: true)
+        writePlist(
+            at: siblingHelper.appendingPathComponent("Contents/Info.plist").path,
+            bundleID: desktopHelperExpectedBundleID
+        )
+        let prefixLoginItems = prefixApp.appendingPathComponent(
+            "Contents/Library/LoginItems", isDirectory: true)
+        try? fm.createDirectory(
+            at: prefixLoginItems, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createSymbolicLink(
+            atPath: prefixLoginItems.appendingPathComponent("Browxai Desktop Helper.app").path,
+            withDestinationPath: siblingHelper.path
+        )
+        if let resolvedPrefixApp = resolveRealPath(prefixApp.path),
+            let resolvedSiblingHelper = resolveRealPath(siblingHelper.path)
+        {
+            check(
+                !isResolvedPathContained(
+                    childPath: resolvedSiblingHelper, insideBasePath: resolvedPrefixApp),
+                "real sibling /Browxai.app2 helper must fail trailing-slash containment against /Browxai.app"
+            )
+        } else {
+            check(false, "prefix/sibling temp directories should resolve")
+        }
+        if case .invalid = validateNestedDesktopHelperBundle(appBundleURL: prefixApp) {
+            // rejected as expected
+        } else {
+            check(false, "helper escaping into sibling prefix dir Browxai.app2 must be rejected")
+        }
+
+        // 3f. Symlinked Info.plist inside helper bundle
+        let symPlistApp = tempRoot.appendingPathComponent("sym-plist/Browxai.app", isDirectory: true)
+        let symPlistHelperContents = symPlistApp.appendingPathComponent(
+            desktopHelperBundleRelativePath + "/Contents", isDirectory: true)
+        try? fm.createDirectory(
+            at: symPlistHelperContents, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createSymbolicLink(
+            atPath: symPlistHelperContents.appendingPathComponent("Info.plist").path,
+            withDestinationPath: outsideHelper.appendingPathComponent("Contents/Info.plist").path
+        )
+        if case .invalid(let reason) = validateNestedDesktopHelperBundle(appBundleURL: symPlistApp) {
+            check(
+                reason.contains("symlink"),
+                "symlinked helper Info.plist should report symlink rejection"
+            )
+        } else {
+            check(false, "symlinked helper Info.plist must be rejected")
+        }
+
+        // 3g. Missing helper bundle
+        let missingApp = tempRoot.appendingPathComponent("missing/Browxai.app", isDirectory: true)
+        try? fm.createDirectory(
+            at: missingApp.appendingPathComponent("Contents/Library/LoginItems", isDirectory: true),
+            withIntermediateDirectories: true,
+            attributes: nil
+        )
+        check(
+            validateNestedDesktopHelperBundle(appBundleURL: missingApp)
+                == .invalid("desktop helper bundle missing inside app"),
             "missing helper bundle must fail"
         )
+
+        // 3h. Non-directory helper path (regular file)
+        let fileHelperApp = tempRoot.appendingPathComponent("file-helper/Browxai.app", isDirectory: true)
+        let fileHelperLoginItems = fileHelperApp.appendingPathComponent(
+            "Contents/Library/LoginItems", isDirectory: true)
+        try? fm.createDirectory(
+            at: fileHelperLoginItems, withIntermediateDirectories: true, attributes: nil)
+        try? Data("not a bundle".utf8).write(
+            to: fileHelperLoginItems.appendingPathComponent("Browxai Desktop Helper.app"))
         check(
-            validateNestedDesktopHelperBundle(
-                appBundleURL: appURL,
-                fileExists: { _ in (true, false) },
-                readBundleID: { _ in "com.kalebtec.browxai.desktop-helper" }
-            ) == .invalid("desktop helper bundle missing inside app"),
+            validateNestedDesktopHelperBundle(appBundleURL: fileHelperApp)
+                == .invalid("desktop helper bundle missing inside app"),
             "non-directory helper path must fail"
         )
-        check(
-            validateNestedDesktopHelperBundle(
-                appBundleURL: appURL,
-                fileExists: { _ in (true, true) },
-                readBundleID: { _ in "com.evil.other" }
-            ) == .invalid("desktop helper bundle id mismatch (com.evil.other)"),
-            "wrong CFBundleIdentifier must fail"
+
+        // 3i. Wrong CFBundleIdentifier
+        let wrongIDApp = tempRoot.appendingPathComponent("wrong-id/Browxai.app", isDirectory: true)
+        writePlist(
+            at: wrongIDApp.appendingPathComponent(
+                desktopHelperBundleRelativePath + "/Contents/Info.plist"
+            ).path,
+            bundleID: "com.evil.other"
         )
         check(
-            validateNestedDesktopHelperBundle(
-                appBundleURL: appURL,
-                fileExists: { _ in (true, true) },
-                readBundleID: { _ in nil }
-            ) == .invalid("desktop helper Info.plist missing CFBundleIdentifier"),
+            validateNestedDesktopHelperBundle(appBundleURL: wrongIDApp)
+                == .invalid("desktop helper bundle id mismatch (com.evil.other)"),
+            "wrong CFBundleIdentifier must fail"
+        )
+
+        // 3j. Missing CFBundleIdentifier
+        let missingIDApp = tempRoot.appendingPathComponent("missing-id/Browxai.app", isDirectory: true)
+        writePlist(
+            at: missingIDApp.appendingPathComponent(
+                desktopHelperBundleRelativePath + "/Contents/Info.plist"
+            ).path,
+            bundleID: nil
+        )
+        check(
+            validateNestedDesktopHelperBundle(appBundleURL: missingIDApp)
+                == .invalid("desktop helper Info.plist missing CFBundleIdentifier"),
             "missing Info.plist CFBundleIdentifier must fail"
         )
 

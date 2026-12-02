@@ -246,33 +246,54 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     // MARK: - Actions
 
-    private func currentAgentLabel() -> String {
-        let bundleID = infoValue(layout, "CFBundleIdentifier") ?? defaultBundleID
-        return bundleID + ".agent"
+    private func validatedCurrentAgentLabel() -> String? {
+        return validatedAgentLabel(forBundleID: infoValue(layout, "CFBundleIdentifier"))
+    }
+
+    private func refuseInvalidBundleID() {
+        lastFeedback = ActionFeedback(message: "Refused: unexpected CFBundleIdentifier in Info.plist")
+        renderCurrentState()
     }
 
     @objc private func startDaemon(_ sender: Any?) {
-        let label = currentAgentLabel()
+        guard let label = validatedCurrentAgentLabel() else {
+            refuseInvalidBundleID()
+            return
+        }
         runAsyncAction(.daemonStart) { performDaemonStart(label: label) }
     }
 
     @objc private func stopDaemon(_ sender: Any?) {
-        let label = currentAgentLabel()
+        guard let label = validatedCurrentAgentLabel() else {
+            refuseInvalidBundleID()
+            return
+        }
         runAsyncAction(.daemonStop) { performDaemonStop(label: label) }
     }
 
     @objc private func restartDaemon(_ sender: Any?) {
-        let label = currentAgentLabel()
+        guard let label = validatedCurrentAgentLabel() else {
+            refuseInvalidBundleID()
+            return
+        }
         runAsyncAction(.daemonRestart) { performDaemonRestart(label: label) }
     }
 
     @objc private func enableLoginItem(_ sender: Any?) {
-        let plistName = currentAgentLabel() + ".plist"
+        guard let label = validatedCurrentAgentLabel() else {
+            refuseInvalidBundleID()
+            return
+        }
+        let plistName = label + ".plist"
         runAsyncAction(.loginItemRegister) { performLoginItemRegister(plistName: plistName) }
     }
 
     @objc private func disableLoginItem(_ sender: Any?) {
-        let plistName = currentAgentLabel() + ".plist"
+        guard let label = validatedCurrentAgentLabel() else {
+            refuseInvalidBundleID()
+            return
+        }
+        let plistName = label + ".plist"
         runAsyncAction(.loginItemUnregister) { performLoginItemUnregister(plistName: plistName) }
     }
 
@@ -281,8 +302,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func startDesktopHelper(_ sender: Any?) {
+        let appBundleURL = layout.contents.deletingLastPathComponent()
         let socketPath = resolveDesktopHelperSocketPath()
-        runAsyncAction(.startHelper) { performStartDesktopHelper(socketPath: socketPath) }
+        runAsyncAction(.startHelper) {
+            performStartDesktopHelper(appBundleURL: appBundleURL, socketPath: socketPath)
+        }
     }
 
     @objc private func requestHelperPermissions(_ sender: Any?) {
