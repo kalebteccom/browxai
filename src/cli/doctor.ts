@@ -27,7 +27,7 @@ import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
 import { macosAppCheck } from "./doctor-macos-daemon.js";
 import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
-import { androidDeviceChecks } from "./doctor-android-device.js";
+import { androidDeviceChecks, androidPinchChecks } from "./doctor-android-device.js";
 import { desktopChecks } from "./doctor-desktop.js";
 import {
   chromeCheck,
@@ -318,6 +318,11 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
     ...(await androidDeviceChecks({
       androidAppEngineSelected: selectedEngine === "android-app",
     })),
+  );
+  checks.push(
+    ...androidPinchChecks({
+      androidAppEngineSelected: selectedEngine === "android-app",
+    }),
   );
 
   // 8d. The desktop-app engines (RFC 0016 section 11). Rows only when

@@ -36,6 +36,7 @@ import type { ElementSubstrate } from "./element-substrate-types.js";
 import type {
   GestureRequest,
   GestureResult,
+  PinchReport,
   PinchRequest,
   SwipeRequest,
   TouchRequest,
@@ -85,6 +86,10 @@ export interface NativeInputIO {
   readonly refuseSecureField?: boolean;
   /** Optional synchronous G8 key check run before tapping a target on `press`. */
   assertKeyAllowed?(keycode: string, opts?: { raw?: boolean }): void;
+  /** Optional two-finger pinch helper dispatch (RFC 0018). When absent or when
+   *  the helper pin/override is unconfigured, `gesture_pinch` keeps its
+   *  `native-pinch-needs-multitouch-driver` refusal. */
+  pinch?(req: PinchRequest): Promise<PinchReport>;
 }
 
 /** Live hierarchy-node accessor folded into `NativeStructureSource` when
@@ -426,7 +431,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
       case "touch":
         return this.dispatchTouch(req);
       case "pinch":
-        return this.refusePinch(req);
+        return this.dispatchPinch(req);
     }
   }
 
@@ -465,6 +470,19 @@ export class NativeActionSubstrate implements ActionSubstrate {
       kind: "dispatched",
       report: { ok: true, action: req.phase, coords: req.coords, identifier: req.identifier ?? 1 },
     };
+  }
+
+  private async dispatchPinch(req: PinchRequest): Promise<GestureResult> {
+    if (!this.io.pinch) return this.refusePinch(req);
+    try {
+      const report = await this.io.pinch(req);
+      return { kind: "dispatched", report };
+    } catch (err) {
+      if (messageOf(err).includes(NATIVE_PINCH_REFUSAL)) {
+        return this.refusePinch(req);
+      }
+      throw err;
+    }
   }
 
   private async refusePinch(req: PinchRequest): Promise<GestureResult> {

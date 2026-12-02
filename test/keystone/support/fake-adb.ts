@@ -63,6 +63,14 @@ export interface FakeAdbOptions {
   forwardTargets?: Record<string, number>;
   /** Packages that should fail `run-as <pkg>` with `package not debuggable`. */
   nonDebuggablePackages?: string[];
+  /** Outcome simulated by fake `app_process` pinch helper (`"ok"` by default). */
+  pinchMode?: "ok" | "inject-denied" | "api-unsupported" | "timeout" | "digest-unverifiable";
+  /** Fake PID printed on line 1 (`PID:<n>`) by fake `app_process`. Default 9191. */
+  pinchFakePid?: number;
+  /** Optional delay in ms before fake `app_process` prints `OK` (for mid-gesture abort tests). */
+  pinchDelayMs?: number;
+  /** Optional host file written as soon as fake `app_process` emits `PID:<n>` (ready sentinel). */
+  pinchStartedSentinelPath?: string | null;
 }
 
 interface FakeAdbState {
@@ -81,6 +89,10 @@ interface FakeAdbState {
   unixSockets: string[];
   forwardTargets: Record<string, number>;
   nonDebuggablePackages: string[];
+  pinchMode: "ok" | "inject-denied" | "api-unsupported" | "timeout" | "digest-unverifiable";
+  pinchFakePid: number;
+  pinchDelayMs: number;
+  pinchStartedSentinelPath: string | null;
 }
 
 export interface FakeAdbHandle {
@@ -190,7 +202,8 @@ function buildDriverSource(
 ): string {
   return [
     'import { spawn } from "node:child_process";',
-    'import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
+    'import { createHash } from "node:crypto";',
+    'import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
     'import { basename, dirname, join } from "node:path";',
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
@@ -344,8 +357,102 @@ function buildDriverSource(
     "  mkdirSync(hostDevicePath(target), { recursive: true });",
     "  process.exit(0);",
     "}",
+    'if (rest[0] === "shell" && rest[1] === "chmod") {',
+    "  const mode = Number.parseInt(unquote(rest[2]), 8);",
+    "  const target = unquote(rest[3]);",
+    "  if (Number.isFinite(mode) && target) {",
+    "    chmodSync(hostDevicePath(target), mode);",
+    "  }",
+    "  process.exit(0);",
+    "}",
     'if (rest[0] === "shell" && rest[1] === "sh" && rest[2] === "-c") {',
+    "  const script = unquote(rest[3]);",
     "  const posArgs = rest.slice(5).map(unquote);",
+    '  if (script.includes(\'mkdir "$1" && chmod 0700 "$1"\')) {',
+    "    const targetDir = hostDevicePath(posArgs[0]);",
+    "    mkdirSync(dirname(targetDir), { recursive: true });",
+    "    try {",
+    "      mkdirSync(targetDir);",
+    "      chmodSync(targetDir, 0o700);",
+    "    } catch {",
+    '      process.stderr.write("mkdir: cannot create directory: File exists\\n");',
+    "      process.exit(1);",
+    "    }",
+    "    process.exit(0);",
+    "  }",
+    '  if (script.includes(\'[ ! -L "$1" ] && [ -d "$1" ]\') && script.includes(\'rm -rf "$1"\')) {',
+    "    const targetDir = hostDevicePath(posArgs[0]);",
+    "    try {",
+    "      const st = lstatSync(targetDir);",
+    "      if (!st.isSymbolicLink() && st.isDirectory()) {",
+    "        rmSync(targetDir, { recursive: true, force: true });",
+    "      }",
+    "    } catch {}",
+    "    process.exit(0);",
+    "  }",
+    '  if (script.includes("/proc/$pid/cmdline") && script.includes("app_process")) {',
+    "    process.exit(0);",
+    "  }",
+    '  if (script.includes("com.kalebtec.browxai.pinch.PinchMain")) {',
+    "    const [dir, dex, wantSha, wantBytesRaw] = posArgs;",
+    "    const hostDir = hostDevicePath(dir);",
+    "    const hostDex = hostDevicePath(dex);",
+    "    let dirSt;",
+    "    let dexSt;",
+    "    try {",
+    "      dirSt = lstatSync(hostDir);",
+    "      dexSt = lstatSync(hostDex);",
+    "    } catch {",
+    '      process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
+    "      process.exit(1);",
+    "    }",
+    "    if (dirSt.isSymbolicLink() || !dirSt.isDirectory() || dexSt.isSymbolicLink() || !dexSt.isFile() || (dexSt.mode & 0o222) !== 0) {",
+    '      process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    if (state.pinchMode === "digest-unverifiable") {',
+    '      process.stdout.write("ERR:digest-unverifiable:sha256sum-missing\\n");',
+    "      process.exit(1);",
+    "    }",
+    "    const bytes = readFileSync(hostDex);",
+    "    if (bytes.length !== Number(wantBytesRaw)) {",
+    '      process.stdout.write("ERR:digest-mismatch:size-mismatch\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    const gotSha = createHash("sha256").update(bytes).digest("hex");',
+    "    if (gotSha !== wantSha) {",
+    '      process.stdout.write("ERR:digest-mismatch:sha256-mismatch\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    const fakePid = typeof state.pinchFakePid === "number" ? state.pinchFakePid : 9191;',
+    "    process.stdout.write(`PID:${fakePid}\\n`);",
+    "    if (state.pinchStartedSentinelPath) {",
+    "      writeFileSync(state.pinchStartedSentinelPath, `${fakePid}\\n`);",
+    "    }",
+    '    if (state.pinchMode === "inject-denied") {',
+    '      process.stdout.write("ERR:inject-denied:SecurityException\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    if (state.pinchMode === "api-unsupported") {',
+    '      process.stdout.write("ERR:api-unsupported:sdk below minimum\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    if (state.pinchMode === "timeout") {',
+    '      process.stdout.write("ERR:timeout:deadline exceeded\\n");',
+    "      process.exit(1);",
+    "    }",
+    '    const delayMs = typeof state.pinchDelayMs === "number" ? state.pinchDelayMs : 0;',
+    "    if (delayMs > 0) {",
+    '      process.on("SIGTERM", () => process.exit(143));',
+    "      setTimeout(() => {",
+    '        process.stdout.write("OK\\n");',
+    "        process.exit(0);",
+    "      }, delayMs);",
+    "      return;",
+    "    }",
+    '    process.stdout.write("OK\\n");',
+    "    process.exit(0);",
+    "  }",
     "  const target = posArgs[0];",
     "  const prefixes = posArgs.slice(1);",
     "  for (const p of prefixes) {",
@@ -609,6 +716,10 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     unixSockets: options.unixSockets ?? [],
     forwardTargets: options.forwardTargets ?? {},
     nonDebuggablePackages: options.nonDebuggablePackages ?? [],
+    pinchMode: options.pinchMode ?? "ok",
+    pinchFakePid: options.pinchFakePid ?? 9191,
+    pinchDelayMs: options.pinchDelayMs ?? 0,
+    pinchStartedSentinelPath: options.pinchStartedSentinelPath ?? null,
   };
 
   mkdirSync(binDir, { recursive: true });
@@ -700,6 +811,12 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.forwardTargets !== undefined ? { forwardTargets: patch.forwardTargets } : {}),
         ...(patch.nonDebuggablePackages !== undefined
           ? { nonDebuggablePackages: patch.nonDebuggablePackages }
+          : {}),
+        ...(patch.pinchMode !== undefined ? { pinchMode: patch.pinchMode } : {}),
+        ...(patch.pinchFakePid !== undefined ? { pinchFakePid: patch.pinchFakePid } : {}),
+        ...(patch.pinchDelayMs !== undefined ? { pinchDelayMs: patch.pinchDelayMs } : {}),
+        ...(patch.pinchStartedSentinelPath !== undefined
+          ? { pinchStartedSentinelPath: patch.pinchStartedSentinelPath }
           : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));

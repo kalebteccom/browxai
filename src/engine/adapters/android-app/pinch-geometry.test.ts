@@ -198,5 +198,23 @@ describe("computePinchGeometry", () => {
         displaySize: PHONE_1080,
       }),
     ).toThrow(/android-pinch-invalid-args/);
+
+    expect(() =>
+      computePinchGeometry({
+        coords: { x: 500, y: 500 },
+        scale: 2,
+        displaySize: PHONE_1080,
+        appBounds: { x: Number.NaN, y: 0, width: 1000, height: 2000 },
+      }),
+    ).toThrow(/android-pinch-invalid-args/);
+
+    expect(() =>
+      computePinchGeometry({
+        coords: { x: 500, y: 500 },
+        scale: 2,
+        displaySize: PHONE_1080,
+        appBounds: { x: 0, y: Number.POSITIVE_INFINITY, width: 1000, height: 2000 },
+      }),
+    ).toThrow(/android-pinch-invalid-args/);
   });
 });

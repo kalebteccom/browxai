@@ -215,6 +215,7 @@ if [ "$BYTES" -le 0 ] || [ "$BYTES" -gt "$MAX_DEX_BYTES" ]; then
 fi
 
 mkdir -p "$(dirname "$OUT_PATH")"
+rm -f "$OUT_PATH"
 cp "$DEX_DIR_1/classes.dex" "$OUT_PATH"
 chmod 0444 "$OUT_PATH"
 printf '%s  %s  %s\n' "$SHA_1" "$BYTES" "$OUT_PATH"

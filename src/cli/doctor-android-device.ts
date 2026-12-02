@@ -13,6 +13,8 @@ import {
   ANDROID_APP_ID_ENV,
   ANDROID_DEVICE_ALLOWLIST_ENV,
   ANDROID_DEVICE_APPS_ENV,
+  ANDROID_PINCH_DEX_PATH_ENV,
+  ANDROID_PINCH_HELPER_PIN,
   ANDROID_SERIAL_ENV,
   AndroidDevice,
   aapt2Candidates,
@@ -26,6 +28,7 @@ import {
   devicesArgs,
   foregroundArgs,
   isSystemAppPrefix,
+  loadVerifiedPinchDex,
   maskTransportText,
   namedAndroidDeviceSerial,
   onAndroidAppList,
@@ -294,4 +297,64 @@ async function checkScreen(
       "verify adb connectivity and run doctor again",
     );
   }
+}
+
+const PINCH_GROUP = "android-pinch";
+
+/** Return the `android-pinch` helper doctor row (RFC 0018), or empty when
+ *  neither `android-app`, `BROWX_ANDROID_DEVICE_ALLOWLIST`, nor
+ *  `BROWX_ANDROID_PINCH_DEX_PATH` is active. Never fails doctor. */
+export function androidPinchChecks(
+  deps: Pick<AndroidDeviceDoctorDeps, "env" | "androidAppEngineSelected"> = {},
+): Check[] {
+  const env = deps.env ?? process.env;
+  const overridePath = env[ANDROID_PINCH_DEX_PATH_ENV]?.trim();
+  const hasAllowlist = androidDeviceAllowlistFrom(env).length > 0;
+  if (!overridePath && !deps.androidAppEngineSelected && !hasAllowlist) {
+    return [];
+  }
+
+  if (overridePath) {
+    try {
+      const dex = loadVerifiedPinchDex(overridePath);
+      return [
+        {
+          name: PINCH_GROUP,
+          ok: true,
+          detail: `pinch helper override valid (${dex.bytes} bytes, sha256 ${dex.sha256.slice(0, 12)}...)`,
+        },
+      ];
+    } catch (err) {
+      return [
+        {
+          name: PINCH_GROUP,
+          ok: true,
+          warn: true,
+          detail: `pinch helper override rejected (${shortError(err)})`,
+          fix: `point ${ANDROID_PINCH_DEX_PATH_ENV} at a read-only (chmod 0444) regular .dex file <= 64 KiB owned by the current user inside a non-symlink private directory`,
+        },
+      ];
+    }
+  }
+
+  if (ANDROID_PINCH_HELPER_PIN !== null) {
+    return [
+      {
+        name: PINCH_GROUP,
+        ok: true,
+        detail: `pinch helper pin configured (v${ANDROID_PINCH_HELPER_PIN.version}, ${ANDROID_PINCH_HELPER_PIN.bytes} bytes)`,
+      },
+    ];
+  }
+
+  return [
+    {
+      name: PINCH_GROUP,
+      ok: true,
+      info: true,
+      detail:
+        "pinch helper: unconfigured (no published DEX pin yet; gesture_pinch refuses with native-pinch-needs-multitouch-driver unless overridden)",
+      enable: `${ANDROID_PINCH_DEX_PATH_ENV}=/path/to/browxai-pinch.dex`,
+    },
+  ];
 }

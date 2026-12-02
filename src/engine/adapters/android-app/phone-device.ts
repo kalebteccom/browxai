@@ -38,8 +38,8 @@ import {
   type AndroidRunAsOp,
   type AndroidScratchOp,
 } from "./device.js";
-import { sanitizePhoneIO } from "./phone-io.js";
-export { sanitizePhoneIO } from "./phone-io.js";
+import { ALLOWED_PHONE_KEYCODES, foregroundRefusal, sanitizePhoneIO } from "./phone-io.js";
+export { ALLOWED_PHONE_KEYCODES, sanitizePhoneIO } from "./phone-io.js";
 import {
   androidAppVerdict,
   isAndroidSystemApp,
@@ -53,25 +53,8 @@ import {
 } from "./device-config.js";
 import { isSystemAppPrefix } from "./device-settings.js";
 import type { AndroidDeviceRateLimiter } from "./device-limits.js";
-
-/** Keycodes allowed on a physical Android device (RFC 0017 G8, D8).
- *  `power`, `menu`, `search`, `appswitch`, and all raw `KEYCODE_*` inputs refuse. */
-export const ALLOWED_PHONE_KEYCODES: ReadonlySet<string> = new Set([
-  "KEYCODE_BACK",
-  "KEYCODE_HOME",
-  "KEYCODE_ENTER",
-  "KEYCODE_TAB",
-  "KEYCODE_ESCAPE",
-  "KEYCODE_DEL",
-  "KEYCODE_FORWARD_DEL",
-  "KEYCODE_SPACE",
-  "KEYCODE_DPAD_UP",
-  "KEYCODE_DPAD_DOWN",
-  "KEYCODE_DPAD_LEFT",
-  "KEYCODE_DPAD_RIGHT",
-  "KEYCODE_VOLUME_UP",
-  "KEYCODE_VOLUME_DOWN",
-]);
+import { runPhonePinch } from "./pinch-phone.js";
+import type { AndroidPinchReport, AndroidPinchRequest } from "./pinch-runner.js";
 
 const READ_RETRY_MS = 1_000;
 const INSTALL_TIMEOUT_MS = 180_000;
@@ -95,25 +78,16 @@ export interface AndroidPhoneDeviceDeps {
   limits: AndroidDeviceRateLimiter;
   /** APK package reader (`aapt2 dump packagename`). */
   aapt2?: Aapt2Runner;
-  /** Injected sleep for read-retry tests. */
+  /** Injected sleep for read-retry and pinch teardown tests. */
   sleep?: Sleep;
+  /** Optional override for mid-gesture G3 foreground poll interval (default 100 ms). */
+  pinchPollIntervalMs?: number;
+  /** Optional override for remote PID SIGTERM-to-SIGKILL grace window (default 250 ms). */
+  pinchTermGraceMs?: number;
 }
 
 function isTransportError(err: unknown): boolean {
   return err instanceof NativeDeviceError && err.code === "adb-failed";
-}
-
-function foregroundRefusal(fg: ForegroundApp | null): NativeDeviceError {
-  const shown = fg?.packageName || "unknown";
-  const next = !fg
-    ? "The screen may be locked, transitioning, or covered by a system dialog or permission prompt. " +
-      "A person unlocks the phone or taps the alert, then bring the app under test back with `app_launch`."
-    : "Bring an allowed app to the front with `app_launch`.";
-  return new NativeDeviceError(
-    "android-device-foreground-not-allowed",
-    `the frontmost app is "${shown}", which is not on ${ANDROID_DEVICE_APPS_ENV}, so browxai ` +
-      `neither reads the screen nor sends input on this physical device. ${next}`,
-  );
 }
 
 /** Case-sensitive single-use approval key (`verb:packageName`). */
@@ -211,6 +185,31 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   override async keyEvent(keycode: string, opts?: { raw?: boolean }): Promise<void> {
     this.assertKeyAllowed(keycode, opts);
     await this.runInput(() => super.keyEvent(keycode));
+  }
+
+  /** Guarded two-finger pinch on a physical Android device (RFC 0018 G1-G10). */
+  override async pinch(req: AndroidPinchRequest): Promise<AndroidPinchReport> {
+    return runPhonePinch(
+      {
+        device: this,
+        io: this.phoneIo,
+        apps: this.deps.apps,
+        limits: this.deps.limits,
+        sleep: this.sleep,
+        strictForeground: () => this.strictForeground(),
+        assertForeground: () => this.assertForeground(),
+        foregroundRefusal,
+        dumpRawHierarchy: () => super.dumpHierarchy(),
+        checkForegroundAllowed: () => this.checkForegroundAllowed(),
+        ...(this.deps.pinchPollIntervalMs !== undefined
+          ? { pollIntervalMs: this.deps.pinchPollIntervalMs }
+          : {}),
+        ...(this.deps.pinchTermGraceMs !== undefined
+          ? { termGraceMs: this.deps.pinchTermGraceMs }
+          : {}),
+      },
+      req,
+    );
   }
 
   // ─── App lifecycle (G2, G3, G4, G7, G10, G12, G13, G14, Install) ────────────

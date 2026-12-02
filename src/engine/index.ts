@@ -222,6 +222,20 @@ export {
 } from "./adapters/android-app/adb-commands.js";
 export { warnAndroidDeviceTarget } from "./adapters/android-app/device-startup.js";
 export {
+  ANDROID_PINCH_DEX_PATH_ENV,
+  ANDROID_PINCH_HELPER_PIN,
+  loadVerifiedPinchDex,
+} from "./adapters/android-app/pinch-helper-pins.js";
+export {
+  disposeAndroidPinchSession,
+  type AndroidPinchReport,
+  type AndroidPinchRequest,
+} from "./adapters/android-app/pinch-runner.js";
+export type {
+  AndroidPinchExit,
+  AndroidPinchProcess,
+} from "./adapters/android-app/pinch-process.js";
+export {
   defaultDevicectlRunner,
   listDevicesArgs as devicectlListDevicesArgs,
   versionArgs as devicectlVersionArgs,

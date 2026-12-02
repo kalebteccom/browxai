@@ -20,6 +20,7 @@ import { NativeDeviceError, type AndroidDevice } from "../engine/adapters/androi
 import type { AndroidNativeHandle } from "../engine/adapters/android-app/handle.js";
 import { AndroidLifecycle } from "../engine/adapters/android-app/lifecycle.js";
 import type { AndroidPhoneDevice } from "../engine/adapters/android-app/phone-device.js";
+import { disposeAndroidPinchSession } from "../engine/adapters/android-app/pinch-runner.js";
 import type {
   NativeAppGuard,
   NativeAppTarget,
@@ -149,6 +150,7 @@ export function buildNativeHandle(
     close: async () => {
       stopNativeDeviceLogs(handle);
       await stopNativeVideo(handle).catch(() => undefined);
+      await disposeAndroidPinchSession(device).catch(() => undefined);
       await handle.fileTransfer?.cleanupScratch().catch(() => undefined);
       await release();
     },
@@ -181,6 +183,7 @@ export function buildNativeSession(handle: AndroidNativeHandle): BrowserSession 
     close: async () => {
       stopNativeDeviceLogs(handle);
       await stopNativeVideo(handle).catch(() => undefined);
+      await disposeAndroidPinchSession(handle.device).catch(() => undefined);
       await handle.close();
     },
   };
