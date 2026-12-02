@@ -29,6 +29,8 @@ import {
   pickFreePort,
   forwardArgs,
   forwardRemoveArgs,
+  maskTransportText,
+  safeAndroidDeviceLabel,
   versionUrl,
   extractWsUrl,
 } from "../engine/index.js";
@@ -216,8 +218,9 @@ export async function androidCheck(): Promise<Check> {
       enable: "connect an Android phone over USB, turn on USB debugging, open Chrome",
     };
   }
-  // Device ready — try to reach the Chrome socket so the operator knows whether
-  // Chrome is open + web-debugging is on.
+  // Device ready: try to reach the Chrome socket so the operator knows whether
+  // Chrome is open + web-debugging is on. Never echo physical serials.
+  const label = safeAndroidDeviceLabel(serial);
   let localPort = 0;
   try {
     localPort = await pickFreePort();
@@ -229,15 +232,16 @@ export async function androidCheck(): Promise<Check> {
       name,
       ok: true,
       info: true,
-      detail: `device ${serial} ready, Chrome reachable (${browser}), so browserType:"android" is attach-ready`,
+      detail: `device ${label} ready, Chrome reachable (${browser}), so browserType:"android" is attach-ready`,
     };
   } catch (e) {
-    const msg = e instanceof Error ? e.message.split(".")[0] : String(e);
+    const rawMsg = e instanceof Error ? e.message.split(".")[0] : String(e);
+    const msg = maskTransportText(rawMsg ?? "adb error", serial);
     return {
       name,
       ok: true,
       info: true,
-      detail: `device ${serial} ready but Chrome socket not reachable: ${msg}`,
+      detail: `device ${label} ready but Chrome socket not reachable: ${msg}`,
       enable: "open Chrome on the device with USB debugging on (chrome://inspect lists its tabs)",
     };
   } finally {

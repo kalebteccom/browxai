@@ -24,8 +24,20 @@ import { createServer } from "node:net";
 
 /** The abstract-namespace socket Chrome-on-Android publishes its DevTools
  *  endpoint on. WebView publishes per-process `webview_devtools_remote_<pid>`
- *  sockets; this adapter targets the browser socket (the user's real Chrome). */
+ *  sockets; this adapter targets the browser socket by default and discovers
+ *  WebView sockets when BROWX_ANDROID_WEBVIEW_APP is set. */
 export const CHROME_ANDROID_SOCKET = "localabstract:chrome_devtools_remote";
+
+/** Prefix for Android WebView per-process abstract DevTools sockets. */
+export const WEBVIEW_SOCKET_PREFIX = "localabstract:webview_devtools_remote_";
+
+/** Build the adb forward remote socket name for an Android WebView process. */
+export function webviewSocketForPid(pid: number): string {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`android-webview-invalid-pid: expected a positive integer PID, got ${pid}.`);
+  }
+  return `${WEBVIEW_SOCKET_PREFIX}${pid}`;
+}
 
 /** A connected adb device row. `state` is `device` for a ready, authorized
  *  device; `unauthorized` / `offline` are surfaced so the caller can tell the
@@ -120,6 +132,12 @@ export function forwardRemoveArgs(localPort: number, serial?: string): readonly 
   return [...serialFlag(serial), "forward", "--remove", `tcp:${localPort}`];
 }
 
+/** `adb [-s serial] shell cat /proc/net/unix` argv for WebView abstract-socket
+ *  discovery (`@webview_devtools_remote_<pid>`). */
+export function unixSocketsArgs(serial?: string): readonly string[] {
+  return [...serialFlag(serial), "shell", "cat", "/proc/net/unix"];
+}
+
 function serialFlag(serial?: string): readonly string[] {
   return serial ? ["-s", serial] : [];
 }
@@ -164,6 +182,50 @@ export function selectDevice(devices: readonly AdbDevice[], serial?: string): Ad
       `(${ready.map((d) => d.serial).join(", ")}). Pass a serial via BROWX_ANDROID_SERIAL ` +
       "to pick one.",
   );
+}
+
+/** Parse all positive integer PIDs from `pidof <package>` output in order. */
+export function parseAllPids(stdout: string): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const token of stdout.trim().split(/\s+/)) {
+    if (!/^[1-9]\d*$/.test(token)) continue;
+    const pid = Number(token);
+    if (!seen.has(pid)) {
+      seen.add(pid);
+      out.push(pid);
+    }
+  }
+  return out;
+}
+
+/** Parse unique positive integer PIDs exposing `@webview_devtools_remote_<pid>`
+ *  in `/proc/net/unix`. */
+export function parseWebViewSocketPids(procNetUnix: string): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const line of procNetUnix.split(/\r?\n/)) {
+    const m = /(?:^|\s)@webview_devtools_remote_([1-9]\d*)\s*$/.exec(line);
+    if (!m?.[1]) continue;
+    const pid = Number(m[1]);
+    if (!seen.has(pid)) {
+      seen.add(pid);
+      out.push(pid);
+    }
+  }
+  return out;
+}
+
+/** Pick the first PID belonging to the target app that currently exposes a
+ *  `@webview_devtools_remote_<pid>` socket in `/proc/net/unix`. Never matches
+ *  another app's WebView PID. */
+export function pickWebViewSocket(appPids: readonly number[], procNetUnix: string): string | null {
+  if (appPids.length === 0) return null;
+  const openSockets = new Set(parseWebViewSocketPids(procNetUnix));
+  for (const pid of appPids) {
+    if (openSockets.has(pid)) return webviewSocketForPid(pid);
+  }
+  return null;
 }
 
 /** The DevTools HTTP base URL for a forwarded local port (loopback by

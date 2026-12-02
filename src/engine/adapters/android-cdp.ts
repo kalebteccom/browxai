@@ -1,49 +1,28 @@
-// AndroidCdpAdapter — the FOURTH BrowserEngine adapter. The
-// surviving full-fidelity real-profile BYOB lane: real Chrome-on-Android attached
-// over adb + CDP. The KEY property is that Android Chrome speaks FULL CDP, so this
-// adapter:
-//   - declares `deep: true` (ANDROID_CAPABILITIES) — every tool works, including
-//     the CDP-deep ones (perf / coverage / heap / cpu / clock / CDP input);
-//   - hands the session layer a raw connected Browser, just like the Chromium adapter;
-//   - reuses the EXISTING CdpSnapshotSubstrate / CdpNetworkSubstrate verbatim
-//     (the substrate selectors key on CDP presence, so Android falls into the
-//     chromium-substrate path automatically — NO new substrate code).
+// AndroidCdpAdapter: real Chrome-on-Android and Android WebView attached over
+// adb + CDP. Because both speak full CDP, this adapter:
+//   - declares `deep: true` (ANDROID_CAPABILITIES);
+//   - hands the session layer a raw connected Browser, just like the Chromium
+//     adapter;
+//   - reuses the existing CdpSnapshotSubstrate / CdpNetworkSubstrate verbatim.
 //
-// This is the smallest, lowest-risk adapter precisely because it adds no new
-// substrate. The only genuinely new code is the adb plumbing (./adb.ts) — device
-// discovery, socket forward, /json/version → wsUrl, port management, cleanup.
-//
-// ATTACH is the real path: discover the Chrome DevTools socket on a connected
-// device (`adb forward tcp:<port> localabstract:chrome_devtools_remote`), GET
-// http://127.0.0.1:<port>/json/version → webSocketDebuggerUrl, then
-// `chromium.connectOverCDP(wsUrl)`. This attaches to the user's REAL Chrome-on-
-// Android — the BYOB win. The forwarded socket is loopback (adb forwards to
-// 127.0.0.1), so byob.ts's loopback / not-owned policy applies verbatim.
-//
-// connectOverCDP vs `playwright._android`: we PREFER connectOverCDP. Both reach
-// the same CDP. `_android` is a separate experimental device API
-// (`playwright._android.devices()` → `AndroidDevice`) that owns its own adb
-// orchestration and returns a device-shaped object, NOT a `Browser`/`CDPSession`
-// pair the rest of browxai is built on. connectOverCDP returns the exact
-// `Browser` + `newCDPSession` handles the Chromium adapter already wires
-// (connectOverCdp in playwright-chromium.ts), so the substrate selectors, the
-// network tap, the a11y substrate, and teardown all work UNCHANGED. We keep the
-// adb orchestration explicit (./adb.ts) rather than hand it to `_android`, which
-// reuses the most existing code and keeps the seam at the same boundary as the
-// desktop BYOB path. (Measured against the installed Playwright 1.60:
-// `chromium.connectOverCDP` is a function; `_android` is an experimental device
-// API, not a `connectOverCDP` substitute.)
-//
-// LAUNCH is not a thing on Android the same way: managed/ephemeral launch means
-// "spawn a browser process we own", which on a phone the user controls makes no
-// sense — the user opens Chrome on their device. So launch returns a structured
-// `android-launch-not-supported`; Android is attach-only.
+// Security and lifecycle contract:
+//   - Emulator-first (`emulator-<port>`). Physical phones require their exact
+//     `adb devices` serial on RFC 0017 `BROWX_ANDROID_DEVICE_ALLOWLIST` (no
+//     second allowlist) and pass the strict G5 foreground fence before any
+//     `adb forward` is created.
+//   - WebView mode (`BROWX_ANDROID_WEBVIEW_APP`) resolves the allowlisted
+//     package's PIDs via `pidof` and matches `@webview_devtools_remote_<pid>`
+//     in `/proc/net/unix`.
+//   - Every `adb forward` binds a unique loopback port and is removed
+//     idempotently on teardown, mid-start failure, or close-during-start abort.
+//   - Physical serials and `host:port` endpoints are never echoed in errors.
 
 import type { Browser } from "playwright-core";
 import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
 import {
+  CHROME_ANDROID_SOCKET,
   defaultAdbRunner,
   defaultFetcher,
   pickFreePort,
@@ -51,33 +30,79 @@ import {
   forwardArgs,
   forwardRemoveArgs,
   parseDevices,
-  selectDevice,
   versionUrl,
   extractWsUrl,
   type AdbRunner,
   type Fetcher,
 } from "./adb.js";
+import { firstAdbErrorLine, maskTransportText } from "./android-app/adb-commands.js";
+import type { AndroidDeviceClass } from "./android-app/device-config.js";
+import type { AndroidDeviceLeaseTable } from "./android-app/device-leases.js";
+import {
+  assertPhysicalAndroidCdpGuards,
+  discoverWebViewSocket,
+  runSanitizedAdb,
+  selectAndroidCdpDevice,
+  validateAndroidCdpPolicyBeforeAdb,
+  type AndroidCdpTargetMode,
+} from "./android-cdp-policy.js";
 
-/** The handles an Android attach surfaces — the connected `Browser`, plus the
- *  bookkeeping the session layer needs to tear the adb forward down on close.
- *  Target selection is the lease pool's job, so no page is picked here. */
+/** The handles an Android attach surfaces: the connected `Browser`, plus the
+ *  bookkeeping the session layer needs to tear the adb forward and shared
+ *  device lease down on close. */
 export interface AndroidAttachHandles {
   browser: Browser;
   /** The loopback port the device socket was forwarded to. */
   localPort: number;
-  /** The device serial the forward was scoped to (for `forward --remove`). */
+  /** The device serial the forward was scoped to (internal; never log physical serials). */
   serial: string;
-  /** Tears down the adb forward (`adb forward --remove tcp:<port>`). Best-effort;
-   *  resolves even if the device was unplugged (the forward dies with it). */
+  /** Whether the attached target is an emulator or an allowlisted physical phone. */
+  deviceClass: AndroidDeviceClass;
+  /** Safe attach-pool key (hashes physical serials so they never appear in pool errors). */
+  endpointKey: string;
+  /** Chrome or WebView target mode. */
+  mode: AndroidCdpTargetMode;
+  /** Forwarded remote abstract socket name. */
+  socket: string;
+  /** Tears down the adb forward (`adb forward --remove tcp:<port>`). Idempotent
+   *  and best-effort; resolves even if the device was unplugged. */
   removeForward(): Promise<void>;
+  /** Releases the shared Android device lease (when acquired). Idempotent. */
+  releaseLease(): Promise<void>;
 }
 
-/** Injectable dependencies — the IO seam. Defaults shell out to real adb + a real
- *  HTTP GET; the unit tests pass mocks so the orchestration is tested device-free. */
+/** Injectable dependencies for unit-testing orchestration without a device. */
 export interface AndroidAdapterDeps {
   runAdb?: AdbRunner;
   fetchJson?: Fetcher;
   pickPort?: () => Promise<number>;
+  connectOverCdp?: (wsUrl: string) => Promise<Browser>;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface AndroidAttachOptions {
+  serial?: string;
+  sessionId?: string;
+  leaseTable?: AndroidDeviceLeaseTable;
+  signal?: AbortSignal;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error("android-attach-aborted: session was closed while attaching over adb.");
+  }
+}
+
+function sanitizeAttachError(err: unknown, serial: string, deviceClass: AndroidDeviceClass): Error {
+  if (deviceClass === "emulator") {
+    return err instanceof Error ? err : new Error(String(err));
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  const masked = maskTransportText(raw, serial);
+  if (err instanceof Error && masked === err.message) return err;
+  const wrapped = new Error(masked);
+  if (err instanceof Error) wrapped.name = err.name;
+  return wrapped;
 }
 
 export class AndroidCdpAdapter {
@@ -86,6 +111,8 @@ export class AndroidCdpAdapter {
   private readonly runAdb: AdbRunner;
   private readonly fetchJson: Fetcher;
   private readonly pickPort: () => Promise<number>;
+  private readonly connectOverCdp: (wsUrl: string) => Promise<Browser>;
+  private readonly env: NodeJS.ProcessEnv;
 
   constructor(deps: AndroidAdapterDeps = {}) {
     // android always has a declaration (see capabilities.ts).
@@ -93,54 +120,114 @@ export class AndroidCdpAdapter {
     this.runAdb = deps.runAdb ?? defaultAdbRunner;
     this.fetchJson = deps.fetchJson ?? defaultFetcher;
     this.pickPort = deps.pickPort ?? pickFreePort;
+    this.connectOverCdp =
+      deps.connectOverCdp ??
+      ((wsUrl: string) => resolveBrowserType(this.engine).connectOverCDP(wsUrl));
+    this.env = deps.env ?? process.env;
   }
 
-  /** Discover a ready device. Lists devices via adb, parses, and selects (the
-   *  requested serial if given, else the single ready one — structured errors
-   *  otherwise). Surfaces `adb-missing` / `no-device` without a device crash. */
+  /** Discover a ready, policy-permitted device. Enforces emulator-first vs
+   *  RFC 0017 `BROWX_ANDROID_DEVICE_ALLOWLIST` before returning a serial. */
   async discoverDevice(serial?: string): Promise<string> {
+    validateAndroidCdpPolicyBeforeAdb(this.env, serial);
     const stdout = await this.runAdb(devicesArgs());
-    const device = selectDevice(parseDevices(stdout), serial);
-    return device.serial;
+    const resolved = selectAndroidCdpDevice(parseDevices(stdout), this.env, serial);
+    return resolved.serial;
   }
 
-  /** The real BYOB path: discover device → forward the Chrome DevTools socket to
-   *  a free loopback port → GET /json/version → webSocketDebuggerUrl →
-   *  `chromium.connectOverCDP(wsUrl)`. Returns the `Browser` the session layer
-   *  wires its bookkeeping onto, exactly like the Chromium attach, plus the
-   *  forward-teardown handle. On any failure after the forward
-   *  is established, the forward is removed before the error propagates (no leaked
-   *  adb forwards). */
-  async attach(opts: { serial?: string } = {}): Promise<AndroidAttachHandles> {
-    const serial = await this.discoverDevice(opts.serial);
-    const localPort = await this.pickPort();
-    await this.runAdb(forwardArgs(localPort, serial));
+  /** Attach to Android Chrome or an allowlisted app's WebView over adb + CDP.
+   *  On any failure or abort after a lease or forward is created, both are
+   *  cleaned up before the error propagates (no leaked adb forwards or leases). */
+  async attach(opts: AndroidAttachOptions = {}): Promise<AndroidAttachHandles> {
+    const { mode } = validateAndroidCdpPolicyBeforeAdb(this.env, opts.serial);
+    throwIfAborted(opts.signal);
 
-    const removeForward = async (): Promise<void> => {
-      await this.runAdb(forwardRemoveArgs(localPort, serial)).catch(() => undefined);
+    const devicesOut = await this.runAdb(devicesArgs());
+    const resolved = selectAndroidCdpDevice(parseDevices(devicesOut), this.env, opts.serial);
+    const { serial, deviceClass, endpointKey } = resolved;
+    throwIfAborted(opts.signal);
+
+    const rawReleaseLease = opts.leaseTable
+      ? opts.leaseTable.acquire({
+          serial,
+          sessionId: opts.sessionId ?? "android-cdp",
+          kind: "cdp",
+          ...(mode.kind === "webview" ? { appId: mode.appId, isWebView: true } : {}),
+        })
+      : undefined;
+
+    let leasePromise: Promise<void> | undefined;
+    const releaseLease = (): Promise<void> => {
+      leasePromise ??= (rawReleaseLease ? rawReleaseLease() : Promise.resolve()).catch(
+        () => undefined,
+      );
+      return leasePromise;
     };
 
+    let removeForward: (() => Promise<void>) | undefined;
+    let browser: Browser | undefined;
+
     try {
+      if (deviceClass === "device") {
+        await assertPhysicalAndroidCdpGuards(this.runAdb, serial, mode, this.env);
+      }
+      throwIfAborted(opts.signal);
+
+      const socket =
+        mode.kind === "webview"
+          ? await discoverWebViewSocket(this.runAdb, serial, mode.appId)
+          : CHROME_ANDROID_SOCKET;
+      throwIfAborted(opts.signal);
+
+      const localPort = await this.pickPort();
+      throwIfAborted(opts.signal);
+
+      try {
+        await runSanitizedAdb(this.runAdb, forwardArgs(localPort, serial, socket), serial);
+      } catch (err) {
+        if (deviceClass === "device") {
+          throw new Error(`adb-forward-failed: ${firstAdbErrorLine(err, serial)}`);
+        }
+        throw err;
+      }
+
+      let removePromise: Promise<void> | undefined;
+      removeForward = (): Promise<void> => {
+        removePromise ??= this.runAdb(forwardRemoveArgs(localPort, serial))
+          .then(() => undefined)
+          .catch(() => undefined);
+        return removePromise;
+      };
+
+      throwIfAborted(opts.signal);
+
       const versionBody = await this.fetchJson(versionUrl(localPort));
+      throwIfAborted(opts.signal);
+
       const wsUrl = extractWsUrl(versionBody);
-      // `android` resolves to the chromium BrowserType — connectOverCDP returns
-      // the exact Browser the desktop BYOB path uses (connectOverCdp), so the
-      // eager CDP session, the substrates, and teardown all work unchanged.
-      const browserType = resolveBrowserType(this.engine);
-      const browser = await browserType.connectOverCDP(wsUrl);
-      return { browser, localPort, serial, removeForward };
+      browser = await this.connectOverCdp(wsUrl);
+      throwIfAborted(opts.signal);
+
+      return {
+        browser,
+        localPort,
+        serial,
+        deviceClass,
+        endpointKey,
+        mode,
+        socket,
+        removeForward,
+        releaseLease,
+      };
     } catch (err) {
-      await removeForward();
-      throw err;
+      if (browser) await browser.close().catch(() => undefined);
+      if (removeForward) await removeForward();
+      await releaseLease();
+      throw sanitizeAttachError(err, serial, deviceClass);
     }
   }
 
-  /** Managed / ephemeral LAUNCH is not supported on Android. A phone's Chrome is
-   *  the user's to open; browxai cannot spawn a browser process it owns on the
-   *  device. Per the doctrine's no-silent-no-op rule this rejects with a
-   *  structured, RFC-naming error rather than pretending. Promise-returning (not
-   *  `async`) so the eslint require-await rule is honest — there is no awaited
-   *  work, it is a structured refusal. */
+  /** Managed / ephemeral launch is not supported on Android (attach-only). */
   launch(): Promise<never> {
     return Promise.reject(
       new Error(

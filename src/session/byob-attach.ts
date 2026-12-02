@@ -16,7 +16,11 @@ import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
   AndroidCdpAdapter,
   PlaywrightChromiumAdapter,
+  acquireAndroidTarget,
+  androidDeviceLeases,
+  parseAndroidTargetSelector,
   profileAttachedBrowser,
+  safeAndroidDeviceLabel,
   type AttachedBrowserProfile,
 } from "../engine/index.js";
 import { acquireConnection, browserTargetSource } from "./attach-endpoint.js";
@@ -157,40 +161,57 @@ export function finalizeAttachedSession(
   };
 }
 
-/** Android BYOB — discover real Chrome-on-Android over adb + CDP and attach.
- *  Distinct from the desktop URL-attach path: the endpoint is DISCOVERED
- *  (adb forward → /json/version → wsUrl), not configured. The forwarded socket is
- *  loopback by construction (adb forwards to 127.0.0.1), so the same not-owned
- *  policy applies; close additionally removes the adb forward. Full CDP, so the
- *  session carries `cdp()` and the substrates pick the CDP path automatically.
+/** Android BYOB: discover Chrome-on-Android or an allowlisted app's WebView
+ *  over adb + CDP and attach.
  *
- *  Leases are keyed on the device serial, not the forwarded port: each session
- *  forwards its own port to the same device Chrome, so the port would make two
- *  sessions look like two browsers and hand them the same tab. */
+ *  Security and lifecycle guarantees:
+ *    - Emulator-first; physical phones require RFC 0017
+ *      `BROWX_ANDROID_DEVICE_ALLOWLIST` + shared device lease + G5 foreground
+ *      fence before any `adb forward` runs.
+ *    - Chrome mode defaults to a fresh non-incognito tab (never touching the
+ *      user's other tabs unless explicitly named via `BROWX_ANDROID_TARGET_ID`
+ *      or `BROWX_ANDROID_TARGET_URL`, and never enumerating other tabs).
+ *    - Incognito contexts are always refused (`android-incognito-refused`).
+ *    - Teardown closes the CDP client connection (never the remote Chrome or
+ *      WebView process), removes `adb forward`, and releases the shared device
+ *      lease. Physical serials never appear in logs or attach-pool keys. */
 export async function openAndroidByobSession(opts: SessionOptions = {}): Promise<BrowserSession> {
   log.warn(ANDROID_ATTACH_WARNING);
+  const selector = parseAndroidTargetSelector(process.env);
   const adapter = new AndroidCdpAdapter();
   const serial = process.env.BROWX_ANDROID_SERIAL?.trim() || undefined;
-  // Keep the handles object intact (don't destructure `removeForward` — it is the
-  // adapter's bound teardown, called below).
-  const handles = await adapter.attach({ serial });
   const sessionId = leaseSessionId(opts);
-  const endpoint = `android://${handles.serial}`;
+  const handles = await adapter.attach({
+    ...(serial ? { serial } : {}),
+    sessionId,
+    leaseTable: androidDeviceLeases,
+  });
+
+  const teardown = async (): Promise<void> => {
+    await handles.browser.close().catch(() => undefined);
+    await handles.removeForward();
+    await handles.releaseLease();
+  };
 
   let target: AcquiredTarget;
   let cdp: CDPSession;
   try {
-    target = await acquireTarget(attachLeases, browserTargetSource(handles.browser), {
+    target = await acquireAndroidTarget(attachLeases, handles.browser, {
       sessionId,
-      endpoint,
+      endpointKey: handles.endpointKey,
+      mode: handles.mode,
+      selector,
     });
     cdp = await target.page.context().newCDPSession(target.page);
   } catch (err) {
-    await handles.removeForward();
+    await teardown();
     throw err;
   }
-  log.info("session.byob: attached to Chrome-on-Android", {
-    serial: handles.serial,
+  log.info("session.byob: attached to Android CDP target", {
+    device: safeAndroidDeviceLabel(handles.serial),
+    deviceClass: handles.deviceClass,
+    mode: handles.mode.kind,
+    ...(handles.mode.kind === "webview" ? { appId: handles.mode.appId } : {}),
     localPort: handles.localPort,
     engine: "android",
     targetId: target.targetId,
@@ -198,9 +219,7 @@ export async function openAndroidByobSession(opts: SessionOptions = {}): Promise
   });
   await ensureViewport(cdp);
 
-  // Do NOT close the browser on teardown — not-owned (it's the user's phone
-  // Chrome); the adb forward is what this lane releases.
-  return finalizeAttachedSession("android", sessionId, target, cdp, () => handles.removeForward());
+  return finalizeAttachedSession("android", sessionId, target, cdp, teardown);
 }
 
 /** Assert the BYOB attach endpoint is present + loopback, returning it as a
