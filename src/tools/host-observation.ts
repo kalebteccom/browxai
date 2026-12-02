@@ -295,9 +295,14 @@ export function buildObservation(deps: ObservationDeps): Observation {
           ...(obj.failure && typeof obj.failure === "object"
             ? { failure: obj.failure as Record<string, unknown> }
             : {}),
+          ...(obj.structure && typeof obj.structure === "object"
+            ? { structure: obj.structure as Record<string, unknown> }
+            : {}),
+          ...(typeof obj.appId === "string" ? { appId: obj.appId } : {}),
+          ...(typeof obj.activity === "string" ? { activity: obj.activity } : {}),
         }
       : { ok: true };
-    entry.replay.noteResult(toolName, outcome);
+    entry.replay.noteResult(toolName, outcome, args);
   };
 
   return {

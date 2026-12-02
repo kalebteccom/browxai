@@ -32,6 +32,8 @@ const DEFAULT_MAX_WAIT_MS = 250;
 export type NativeLogReadResult =
   { kind: "rows"; rows: ConsoleMessage[] } | { kind: "refusal"; error: string; hint?: string };
 
+export type NativeLogListener = (entry: NativeLogEntry) => void;
+
 export interface NativeLogTailOptions {
   cap?: number;
   settleMs?: number;
@@ -57,6 +59,8 @@ export class NativeLogTail {
   private getEgress: () => EgressSanitiser;
   private onActivity: (() => void) | null = null;
   private onDone: (() => void) | null = null;
+  private readonly listeners = new Set<NativeLogListener>();
+  private hasReadConsumer = false;
 
   constructor(
     private readonly source: NativeLogSource,
@@ -71,6 +75,7 @@ export class NativeLogTail {
 
   async read(limit: number, getEgress: () => EgressSanitiser): Promise<NativeLogReadResult> {
     if (this.disposed) return this.closedRefusal();
+    this.hasReadConsumer = true;
     this.getEgress = getEgress;
     const scope = await this.source.resolveScope();
     if (this.disposed) return this.closedRefusal();
@@ -79,15 +84,7 @@ export class NativeLogTail {
       return scope;
     }
 
-    if (
-      scope.appKey !== undefined &&
-      this.activeAppKey !== null &&
-      this.activeAppKey !== scope.appKey
-    ) {
-      this.ring.length = 0;
-    }
-
-    const startErr = await this.ensureStarted(scope.scopeKey, scope.appKey, scope.start);
+    const startErr = await this.ensureStarted(scope.scopeKey, scope.appKey, scope.start, true);
     if (startErr) return startErr;
 
     const egress = getEgress();
@@ -96,6 +93,51 @@ export class NativeLogTail {
       .slice(-boundedLimit)
       .map((entry) => ({ ...entry, text: egress.maskText(entry.text) }));
     return { kind: "rows", rows };
+  }
+
+  /** Subscribe to live masked device log rows (used by `.browx` replay capture).
+   *  Shares the single platform log stream with `console_read`. If the platform
+   *  refuses scope resolution (e.g. physical-device fence or unsupported target),
+   *  returns a no-op unsubscribe without spawning an unscoped child. */
+  async subscribe(
+    listener: NativeLogListener,
+    getEgress: () => EgressSanitiser,
+  ): Promise<() => void> {
+    if (this.disposed) return () => undefined;
+    this.getEgress = getEgress;
+    this.listeners.add(listener);
+    const unsubscribe = (): void => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0 && !this.hasReadConsumer) {
+        this.startSeq += 1;
+        this.stopStream();
+      }
+    };
+    const started = await this.syncSubscriptionScope();
+    if (!started || this.disposed || !this.listeners.has(listener)) {
+      unsubscribe();
+      return () => undefined;
+    }
+    return unsubscribe;
+  }
+
+  /** Re-resolve platform scope (e.g. after `app_launch` starts a new PID) when
+   *  active subscribers are attached. */
+  async refreshScope(): Promise<void> {
+    if (this.disposed || this.listeners.size === 0) return;
+    await this.syncSubscriptionScope();
+  }
+
+  private async syncSubscriptionScope(): Promise<boolean> {
+    const scope = await this.source.resolveScope();
+    if (this.disposed || this.listeners.size === 0) return false;
+    if (scope.kind === "refusal") {
+      this.stopStream();
+      return false;
+    }
+    const err = await this.ensureStarted(scope.scopeKey, scope.appKey, scope.start, false);
+    if (err || this.disposed || this.listeners.size === 0) return false;
+    return true;
   }
 
   private closedRefusal(): NativeLogReadResult {
@@ -109,7 +151,11 @@ export class NativeLogTail {
     scopeKey: string,
     appKey: string | undefined,
     start: () => Promise<NativeLogStream>,
+    waitBurst: boolean,
   ): Promise<NativeLogReadResult | null> {
+    if (appKey !== undefined && this.activeAppKey !== null && this.activeAppKey !== appKey) {
+      this.ring.length = 0;
+    }
     const needsStart = !this.stream || this.streamClosed || this.activeScopeKey !== scopeKey;
     if (!needsStart) {
       if (appKey !== undefined) this.activeAppKey = appKey;
@@ -119,7 +165,7 @@ export class NativeLogTail {
     if (this.pendingStart && this.pendingStart.scopeKey === scopeKey) {
       startResult = await this.pendingStart.promise;
     } else {
-      const promise = this.startScopedStream(scopeKey, appKey, start);
+      const promise = this.startScopedStream(scopeKey, appKey, start, waitBurst);
       const entry = { scopeKey, promise };
       this.pendingStart = entry;
       try {
@@ -135,6 +181,7 @@ export class NativeLogTail {
   stop(): void {
     this.disposed = true;
     this.startSeq += 1;
+    this.listeners.clear();
     this.stopStream();
   }
 
@@ -142,6 +189,7 @@ export class NativeLogTail {
     scopeKey: string,
     appKey: string | undefined,
     start: () => Promise<NativeLogStream>,
+    waitBurst: boolean,
   ): Promise<NativeLogReadResult | null> {
     this.stopStream();
     this.lastError = null;
@@ -167,7 +215,7 @@ export class NativeLogTail {
       return null;
     }
     this.attachStream(started, scopeKey, appKey);
-    await this.waitInitialBurst();
+    if (waitBurst) await this.waitInitialBurst();
     if (this.disposed) {
       return {
         kind: "refusal",
@@ -212,9 +260,21 @@ export class NativeLogTail {
     const parsed = this.source.parseLine(rawLine, Date.now());
     if (!parsed) return;
     const sanitised = sanitizeUrlsInText(parsed.text);
-    const capped = capConsoleText(sanitised, this.getEgress().textCut());
-    this.ring.push({ ts: parsed.ts, type: parsed.type, text: capped });
+    const egress = this.getEgress();
+    const capped = capConsoleText(sanitised, egress.textCut());
+    const entry: NativeLogEntry = { ts: parsed.ts, type: parsed.type, text: capped };
+    this.ring.push(entry);
     if (this.ring.length > this.cap) this.ring.shift();
+    if (this.listeners.size > 0) {
+      const masked: NativeLogEntry = { ...entry, text: egress.maskText(entry.text) };
+      for (const listener of this.listeners) {
+        try {
+          listener(masked);
+        } catch {
+          /* best-effort subscriber delivery */
+        }
+      }
+    }
   }
 
   private waitInitialBurst(): Promise<void> {
@@ -276,6 +336,31 @@ export async function readNativeDeviceLogs(
     TAILS.set(handle, tail);
   }
   return tail.read(limit, getEgress);
+}
+
+/** Subscribe to live masked device log rows for a native session (shares the
+ *  single lazy tail with `console_read`). Returns a no-op unsubscribe when the
+ *  handle has no deviceLogs source or scope resolution refuses. */
+export async function subscribeNativeDeviceLogs(
+  handle: NativeSessionHandle,
+  listener: NativeLogListener,
+  getEgress: () => EgressSanitiser,
+): Promise<() => void> {
+  if (!handle.deviceLogs) return () => undefined;
+  let tail = TAILS.get(handle);
+  if (!tail) {
+    tail = new NativeLogTail(handle.deviceLogs, getEgress);
+    TAILS.set(handle, tail);
+  }
+  return tail.subscribe(listener, getEgress);
+}
+
+/** Re-resolve the active device log scope when a session's target app changes
+ *  (e.g. after `app_launch`). Safe no-op when no tail is subscribed. */
+export async function refreshNativeDeviceLogs(handle: NativeSessionHandle): Promise<void> {
+  const tail = TAILS.get(handle);
+  if (!tail) return;
+  await tail.refreshScope();
 }
 
 /** Stop and dispose any active device log tail for a native session. Safe no-op

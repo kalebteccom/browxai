@@ -28,6 +28,10 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   "framework/react-commit",
   "framework/redux-action",
   "framework/vue-event",
+  "native/hierarchy",
+  "native/touch",
+  "app/lifecycle",
+  "capture/segment",
 ];
 
 const KNOWN = new Set(KNOWN_EVENT_TYPES);

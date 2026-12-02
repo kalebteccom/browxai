@@ -39,6 +39,13 @@ import {
   type ToolOutcome,
 } from "./sources.js";
 import { attachDomCapture, type DomCaptureHandle } from "./dom-capture.js";
+import {
+  activeNativeReplayFor,
+  attachNativeReplay,
+  mergeNativeIntoClosedLog,
+  type NativeReplayFinalizeResult,
+  type NativeReplayRecorder,
+} from "./native-capture.js";
 import { attachReplayNetwork } from "./session-network.js";
 import { requirePage } from "../engine/index.js";
 
@@ -60,6 +67,9 @@ export interface ReplayStartOptions {
   /** Workspace-relative directory for the artifact + intermediate JSONL.
    *  Defaults to `replays/`. */
   dir?: string;
+  /** Optional internal cap on retained `native/hierarchy` keyframes before
+   *  oldest-keyframe thinning kicks in (used by tests and native sessions). */
+  maxKeyframes?: number;
 }
 
 export interface ReplayStartResult {
@@ -114,6 +124,11 @@ export class ReplaySession {
   private userAgent: string | undefined;
   private engine = "chromium";
   private closed = false;
+  private startSeq = 0;
+  private sizeCap: number | undefined;
+  private eventCap: number | undefined;
+  private maxKeyframes: number | undefined;
+  private nativeCapture: NativeReplayRecorder | undefined;
 
   constructor(private readonly entry: SessionEntry) {}
 
@@ -123,6 +138,7 @@ export class ReplaySession {
 
   async start(opts: ReplayStartOptions, workspace: Workspace): Promise<ReplayStartResult> {
     if (this.replayLog) throw new Error("replay: recording already active for this session");
+    const seq = ++this.startSeq;
     const tier = opts.tier ?? "replay";
     const dir = opts.dir ?? "replays";
     const artifactRel = defaultPath(this.entry.id, dir);
@@ -141,6 +157,11 @@ export class ReplaySession {
       maxBytes: opts.sizeCap,
       maxEvents: opts.eventCap,
     });
+    if (this.startSeq !== seq || this.closed) {
+      await rlog.close().catch(() => undefined);
+      await unlink(rlog.path).catch(() => undefined);
+      throw new Error("replay: session closed while starting recording");
+    }
 
     // Publish orchestrator state ONLY after `attachSources` completes without
     // throwing. Assigning `this.replayLog` up front means an attach failure
@@ -152,6 +173,9 @@ export class ReplaySession {
     this.clock = clock;
     this.redactor = redactor;
     this.tier = tier;
+    this.sizeCap = opts.sizeCap;
+    this.eventCap = opts.eventCap;
+    this.maxKeyframes = opts.maxKeyframes;
     this.artifactPath = artifactRel;
     this.jsonlPath = rlog.path;
     this.ctx = { clock, redact: redactor, tier };
@@ -161,12 +185,16 @@ export class ReplaySession {
     // we roll back below.
     this.replayLog = rlog;
     try {
-      await this.attachSources(tier, opts.maskSelectors ?? []);
+      await this.attachSources(tier, opts.maskSelectors ?? [], () => this.startSeq !== seq);
     } catch (err) {
       // Best-effort rollback: detach whatever partially attached, close the
       // log, unlink the JSONL, and reset state so the next `start()` succeeds.
       await this.abort();
       throw err;
+    }
+    if (this.startSeq !== seq || this.closed) {
+      await this.abort();
+      throw new Error("replay: session closed while starting recording");
     }
 
     return { ok: true, tier, sessionId: this.entry.id, clockOrigin, path: artifactRel };
@@ -175,21 +203,23 @@ export class ReplaySession {
   /** Called by the dispatch wrapper for every tool call once a replay is
    *  active. Emits action/call. Cheap when inactive — the ctx check gates. */
   noteCall(tool: string, args: unknown): void {
-    if (!this.ctx || !this.replayLog) return;
+    if (!this.ctx || !this.replayLog || this.closed) return;
     const ev = actionCallEvent(this.ctx, { tool, args });
     this.replayLog.append(ev);
   }
 
   /** Emits action/result or assert/result. `outcome` is the parsed handler
    *  return; `undefined` when the result was not JSON. */
-  noteResult(tool: string, outcome: ToolOutcome | undefined): void {
-    if (!this.ctx || !this.replayLog) return;
-    const ev = resultEvent(this.ctx, tool, outcome ?? { ok: true });
+  noteResult(tool: string, outcome: ToolOutcome | undefined, args?: unknown): void {
+    if (!this.ctx || !this.replayLog || this.closed) return;
+    const resolved = outcome ?? { ok: true };
+    const ev = resultEvent(this.ctx, tool, resolved);
     this.replayLog.append(ev);
+    this.nativeCapture?.onToolResult(tool, args, resolved);
   }
 
   annotate(args: AnnotateSource): void {
-    if (!this.ctx || !this.replayLog) return;
+    if (!this.ctx || !this.replayLog || this.closed) return;
     const ev = annotateSpanEvent(this.ctx, args);
     this.replayLog.append(ev);
   }
@@ -207,6 +237,12 @@ export class ReplaySession {
    * events — the alternative was a 0-byte file with a leaked fd on shutdown.
    */
   async abort(): Promise<void> {
+    this.startSeq += 1;
+    const liveNative = this.nativeCapture ?? activeNativeReplayFor(this.entry.session);
+    if (liveNative) {
+      liveNative.abort();
+      this.nativeCapture = undefined;
+    }
     if (!this.replayLog) return;
     this.closed = true;
     for (const sub of this.subscriptions) {
@@ -232,7 +268,7 @@ export class ReplaySession {
   }
 
   async end(workspace: Workspace): Promise<ReplayEndResult> {
-    if (!this.replayLog || !this.ctx) throw new Error("replay: no active recording");
+    if (!this.replayLog || !this.ctx || this.closed) throw new Error("replay: no active recording");
     this.closed = true;
     // Detach subscriptions and the DOM stream FIRST so no new events land on
     // the log while we're closing it. In-flight body fetches
@@ -247,6 +283,15 @@ export class ReplaySession {
       await Promise.allSettled([...this.pendingBodyFetches]);
       this.pendingBodyFetches.clear();
     }
+    let nativeSummary: NativeReplayFinalizeResult | undefined;
+    if (this.nativeCapture) {
+      // Finalize BEFORE incrementing `startSeq` so queued post-action
+      // `native/hierarchy` keyframes flush cleanly into the archive, while an
+      // explicit `abort()` still increments `startSeq` and cancels them.
+      nativeSummary = await this.nativeCapture.finalize();
+      this.nativeCapture = undefined;
+    }
+    this.startSeq += 1;
     const stats = await this.replayLog.close();
     const jsonlPath = this.jsonlPath;
     const artifactPath = this.artifactPath;
@@ -260,12 +305,16 @@ export class ReplaySession {
       // The log was masked with the registry as it stood when each event was
       // captured. Mask it again with the registry as it stands now, so a value
       // registered after an event that holds it is masked in the archive too.
-      const captured = await readFile(jsonlPath);
-      const events = this.redactor ? remaskEventLog(captured, this.redactor) : captured;
+      const rawCaptured = await readFile(jsonlPath);
+      const merged = mergeNativeIntoClosedLog(rawCaptured, stats, nativeSummary, {
+        sizeCap: this.sizeCap,
+        eventCap: this.eventCap,
+      });
+      const events = this.redactor ? remaskEventLog(merged.buffer, this.redactor) : merged.buffer;
       const written = await writeArtifact({
         workspaceRoot: workspace.root,
         path: artifactPath,
-        manifest: this.buildManifest(stats),
+        manifest: this.buildManifest(merged.stats, nativeSummary, merged.thinnedKeyframes),
         events,
         assets: this.assets,
       });
@@ -275,8 +324,8 @@ export class ReplaySession {
         path: artifactPath,
         absolutePath: written.path,
         bytes: written.bytes,
-        events: stats.events,
-        counts: stats.counts,
+        events: merged.stats.events,
+        counts: merged.stats.counts,
         entries: written.entries,
       };
       if (stats.truncated) result.truncated = stats.truncated;
@@ -312,11 +361,19 @@ export class ReplaySession {
     this.jsonlPath = "";
     this.artifactPath = "";
     this.closed = false;
+    this.sizeCap = undefined;
+    this.eventCap = undefined;
+    this.maxKeyframes = undefined;
+    this.nativeCapture = undefined;
     this.assets = new AssetStore();
     this.context = undefined;
   }
 
-  private buildManifest(stats: ReplayLogStats): Omit<ReplayManifest, "eventsDigest"> {
+  private buildManifest(
+    stats: ReplayLogStats,
+    nativeSummary?: NativeReplayFinalizeResult,
+    thinnedKeyframes = 0,
+  ): Omit<ReplayManifest, "eventsDigest"> {
     const m: Omit<ReplayManifest, "eventsDigest"> = {
       schemaVersion: REPLAY_SCHEMA_VERSION,
       sessionId: this.entry.id,
@@ -328,18 +385,33 @@ export class ReplaySession {
     };
     if (this.viewport) m.viewport = this.viewport;
     if (this.userAgent) m.userAgent = this.userAgent;
+    if (nativeSummary?.device) m.device = nativeSummary.device;
+    if (nativeSummary?.videoTotalGapMs !== undefined) {
+      m.videoTotalGapMs = nativeSummary.videoTotalGapMs;
+    }
+    if (thinnedKeyframes > 0) m.thinnedKeyframes = thinnedKeyframes;
     if (stats.truncated) m.truncated = stats.truncated;
     return m;
   }
 
-  private async attachSources(tier: CaptureTier, maskSelectors: readonly string[]): Promise<void> {
+  private async attachSources(
+    tier: CaptureTier,
+    maskSelectors: readonly string[],
+    isCancelled: () => boolean,
+  ): Promise<void> {
     let page: Page;
     try {
       page = requirePage(this.entry.session);
     } catch {
-      // Engines without a Playwright page (Safari) do not carry a DOM stream,
-      // network tap, or console binding this orchestrator can subscribe to.
-      // Recording still runs (action/annotate flow through), just narrower.
+      if (this.ctx && this.replayLog) {
+        const nativeRec = await attachNativeReplay(this.entry, this.ctx, this.replayLog, {
+          tier,
+          sizeCap: this.sizeCap,
+          maxKeyframes: this.maxKeyframes,
+          isCancelled,
+        });
+        if (nativeRec) this.nativeCapture = nativeRec;
+      }
       return;
     }
     this.context = page.context();

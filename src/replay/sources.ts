@@ -18,9 +18,13 @@ import type {
   ActionCallPayload,
   ActionResultPayload,
   AnnotateSpanPayload,
+  AppLifecyclePayload,
   AssertResultPayload,
+  CaptureSegmentPayload,
   CaptureTier,
   MaybeRedacted,
+  NativeHierarchyPayload,
+  NativeTouchPayload,
   ReplayEvent,
   ReplayEventType,
 } from "./schema.js";
@@ -354,4 +358,54 @@ export function pageLifecycleEvent(
   wallMs?: number,
 ): ReplayEvent<LifecycleSource> {
   return event(ctx, "page/lifecycle", { ...ev }, wallMs);
+}
+
+// ---------- native mobile and desktop events (RFC 0008 section 4) ----------
+
+export function nativeHierarchyEvent(
+  ctx: SourceContext,
+  payload: NativeHierarchyPayload,
+  wallMs?: number,
+): ReplayEvent<NativeHierarchyPayload> {
+  return event(ctx, "native/hierarchy", { ...payload }, wallMs);
+}
+
+export function nativeTouchEvent(
+  ctx: SourceContext,
+  payload: NativeTouchPayload,
+  wallMs?: number,
+): ReplayEvent<NativeTouchPayload> {
+  return event(ctx, "native/touch", { ...payload }, wallMs);
+}
+
+export function appLifecycleEvent(
+  ctx: SourceContext,
+  payload: AppLifecyclePayload,
+  wallMs?: number,
+): ReplayEvent<AppLifecyclePayload> {
+  return event(ctx, "app/lifecycle", { ...payload }, wallMs);
+}
+
+function assertRelativeSegmentPath(rel: string): string {
+  const normalized = rel.replace(/\\/g, "/");
+  if (
+    !normalized ||
+    normalized.startsWith("/") ||
+    /^[A-Za-z]:\//.test(normalized) ||
+    normalized.split("/").includes("..")
+  ) {
+    throw new Error(
+      `capture/segment requires a workspace-relative path without "..", got "${rel}"`,
+    );
+  }
+  return normalized;
+}
+
+export function captureSegmentEvent(
+  ctx: SourceContext,
+  payload: CaptureSegmentPayload,
+  wallMs?: number,
+): ReplayEvent<CaptureSegmentPayload> {
+  const relativePath = assertRelativeSegmentPath(payload.relativePath);
+  return event(ctx, "capture/segment", { ...payload, relativePath }, wallMs);
 }

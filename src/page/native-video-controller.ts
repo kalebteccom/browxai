@@ -12,13 +12,15 @@ import {
   NATIVE_VIDEO_MAX_SEGMENTS,
   NATIVE_VIDEO_MAX_TOTAL_BYTES,
   NATIVE_VIDEO_SIZE_POLL_MS,
+  buildVideoSegmentInfo,
   checkVideoCaps,
   fileSizeOrZero,
   formatByteCap,
   formatDurationCap,
   makeRemoteAndroidVideoPath,
+  notifySegmentListeners,
   segmentPathFor,
-  toRelativeArtifactPath,
+  syncVideoRecorderState,
   unlinkLocalQuiet,
   unsupportedVideoError,
   type NativeVideoControllerOptions,
@@ -71,6 +73,7 @@ export class NativeVideoController {
   private fgPollTimer: ReturnType<typeof setInterval> | null = null;
   private sizePollTimer: ReturnType<typeof setInterval> | null = null;
   private fgCheckInFlight = false;
+  private readonly segmentListeners = new Set<(seg: VideoSegmentInfo) => void>();
 
   constructor(
     private readonly source: NativeVideoSource,
@@ -95,6 +98,13 @@ export class NativeVideoController {
   attachState(state: VideoRecorderState): void {
     this.state = state;
     this.syncState();
+  }
+
+  onSegment(listener: (seg: VideoSegmentInfo) => void): () => void {
+    this.segmentListeners.add(listener);
+    return () => {
+      this.segmentListeners.delete(listener);
+    };
   }
 
   /** Start segment 0 and arm duration, foreground-fence, and size-cap guards. */
@@ -372,29 +382,24 @@ export class NativeVideoController {
       return;
     }
 
-    const bytes = fileSizeOrZero(seg.localPath);
     const gapMs = this.lastEndedAt === null ? 0 : Math.max(0, seg.startedAt - this.lastEndedAt);
     this.lastEndedAt = endedAt;
-    this.totalBytes += bytes;
-
-    const isTruncated = markTruncated || this.truncated;
-    this.segments.push({
+    const info = buildVideoSegmentInfo({
       index: seg.index,
-      relativePath: toRelativeArtifactPath(this.cfg.workspaceRoot, seg.localPath),
-      bytes,
+      workspaceRoot: this.cfg.workspaceRoot,
+      localPath: seg.localPath,
       codec: this.source.codec,
       startedAt: seg.startedAt,
       endedAt,
       gapMs,
-      ...(isTruncated
-        ? {
-            truncated: true,
-            ...(this.truncatedCode ? { truncatedCode: this.truncatedCode } : {}),
-            ...(this.truncatedReason ? { truncatedReason: this.truncatedReason } : {}),
-          }
-        : {}),
+      truncated: markTruncated || this.truncated,
+      truncatedCode: this.truncatedCode,
+      truncatedReason: this.truncatedReason,
     });
+    this.totalBytes += info.bytes;
+    this.segments.push(info);
     this.syncState();
+    notifySegmentListeners(this.segmentListeners, info);
   }
 
   private stopAfterNaturalBoundary(code: string, reason: string): void {
@@ -483,18 +488,12 @@ export class NativeVideoController {
   }
 
   private syncState(): void {
-    const s = this.state;
-    if (!s) return;
-    s.segments = this.segments.map((seg) => ({ ...seg }));
-    if (this.segments[0]?.relativePath) {
-      s.relativePath = this.segments[0].relativePath;
-    }
-    s.finalized = this.finalized;
-    s.pendingFinalize = false;
-    if (this.truncated) {
-      s.truncated = true;
-      s.truncatedCode = this.truncatedCode;
-      s.truncatedReason = this.truncatedReason;
-    }
+    syncVideoRecorderState(this.state, {
+      segments: this.segments,
+      finalized: this.finalized,
+      truncated: this.truncated,
+      truncatedCode: this.truncatedCode,
+      truncatedReason: this.truncatedReason,
+    });
   }
 }

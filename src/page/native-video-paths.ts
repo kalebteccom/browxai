@@ -181,3 +181,70 @@ export function fileSizeOrZero(path: string): number {
     return 0;
   }
 }
+
+export function buildVideoSegmentInfo(params: {
+  index: number;
+  workspaceRoot: string;
+  localPath: string;
+  codec: string;
+  startedAt: number;
+  endedAt: number;
+  gapMs: number;
+  truncated: boolean;
+  truncatedCode?: string;
+  truncatedReason?: string;
+}): VideoSegmentInfo {
+  return {
+    index: params.index,
+    relativePath: toRelativeArtifactPath(params.workspaceRoot, params.localPath),
+    bytes: fileSizeOrZero(params.localPath),
+    codec: params.codec,
+    startedAt: params.startedAt,
+    endedAt: params.endedAt,
+    gapMs: params.gapMs,
+    ...(params.truncated
+      ? {
+          truncated: true,
+          ...(params.truncatedCode ? { truncatedCode: params.truncatedCode } : {}),
+          ...(params.truncatedReason ? { truncatedReason: params.truncatedReason } : {}),
+        }
+      : {}),
+  };
+}
+
+export function notifySegmentListeners(
+  listeners: ReadonlySet<(seg: VideoSegmentInfo) => void>,
+  info: VideoSegmentInfo,
+): void {
+  for (const listener of listeners) {
+    try {
+      listener({ ...info });
+    } catch {
+      /* best-effort segment listener */
+    }
+  }
+}
+
+export function syncVideoRecorderState(
+  state: VideoRecorderState | undefined,
+  snap: {
+    segments: readonly VideoSegmentInfo[];
+    finalized: boolean;
+    truncated: boolean;
+    truncatedCode?: string;
+    truncatedReason?: string;
+  },
+): void {
+  if (!state) return;
+  state.segments = snap.segments.map((seg) => ({ ...seg }));
+  if (snap.segments[0]?.relativePath) {
+    state.relativePath = snap.segments[0].relativePath;
+  }
+  state.finalized = snap.finalized;
+  state.pendingFinalize = false;
+  if (snap.truncated) {
+    state.truncated = true;
+    state.truncatedCode = snap.truncatedCode;
+    state.truncatedReason = snap.truncatedReason;
+  }
+}
