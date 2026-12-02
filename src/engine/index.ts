@@ -114,7 +114,46 @@ export type {
   WebKitEphemeralLaunchSpec,
 } from "./adapters/playwright-webkit.js";
 export { AndroidCdpAdapter } from "./adapters/android-cdp.js";
-export type { AndroidAttachHandles, AndroidAdapterDeps } from "./adapters/android-cdp.js";
+export type {
+  AndroidAttachHandles,
+  AndroidAdapterDeps,
+  AndroidAttachOptions,
+} from "./adapters/android-cdp.js";
+export {
+  ANDROID_CDP_SERIAL_ENV,
+  ANDROID_WEBVIEW_APP_ENV,
+  ANDROID_TARGET_URL_ENV,
+  ANDROID_TARGET_ID_ENV,
+  ANDROID_CHROME_PACKAGES,
+  parseAndroidCdpMode,
+  parseAndroidTargetSelector,
+  androidCdpEndpointKey,
+  safeAndroidDeviceLabel,
+  validateAndroidCdpPolicyBeforeAdb,
+  selectAndroidCdpDevice,
+  assertPhysicalAndroidCdpGuards,
+  discoverWebViewSocket,
+  type AndroidCdpTargetMode,
+  type AndroidCdpTargetSelector,
+  type ResolvedAndroidCdpDevice,
+} from "./adapters/android-cdp-policy.js";
+export {
+  acquireAndroidTarget,
+  inspectAndroidBrowserTargets,
+  androidTargetUrlsMatch,
+  isIncognitoTarget,
+  type AndroidCdpTargetInfo,
+  type AndroidCdpBrowserSnapshot,
+  type AcquireAndroidTargetOptions,
+  type IncognitoCheckOptions,
+} from "./adapters/android-cdp-target.js";
+export {
+  AndroidDeviceLeaseTable,
+  androidDeviceLeases,
+  type AndroidLeaseKind,
+  type AndroidDeviceLeaseSpec,
+  type AndroidDeviceLeaseEntry,
+} from "./adapters/android-app/device-leases.js";
 export {
   SafaridriverHybridAdapter,
   SafariSessionBusyError,
@@ -124,13 +163,19 @@ export type { SafariSessionHandle, SafariAdapterDeps } from "./adapters/safaridr
 export { assertSafariAvailable, SAFARIDRIVER_PATH } from "./adapters/safari/launch.js";
 export {
   CHROME_ANDROID_SOCKET,
+  WEBVIEW_SOCKET_PREFIX,
+  webviewSocketForPid,
   AdbNotInstalledError,
   NoAndroidDeviceError,
   ChromeSocketUnreachableError,
   devicesArgs,
   forwardArgs,
   forwardRemoveArgs,
+  unixSocketsArgs,
   parseDevices,
+  parseAllPids,
+  parseWebViewSocketPids,
+  pickWebViewSocket,
   selectDevice,
   devToolsBaseUrl,
   versionUrl,

@@ -71,8 +71,9 @@ function heldBy(e: SessionEntry): HeldAskHuman | undefined {
 export class SessionRegistry {
   private entries = new Map<string, SessionEntry>();
   /** In-flight creations, so two concurrent first-calls for the same id don't
-   *  each launch a browser. */
-  private creating = new Map<string, Promise<SessionEntry>>();
+   *  each launch a browser, and `close` / `closeAll` during start tears down
+   *  the newly built entry instead of leaking it (e.g. an orphaned adb forward). */
+  private creating = new Map<string, { promise: Promise<SessionEntry>; cancel: () => void }>();
   /** Per session name, the `ask-human` policies it held when it last closed.
    *  Written only by this class, on close, from the live policy state, so no tool
    *  argument can set or clear it. A name that reopens inherits these for any
@@ -98,12 +99,18 @@ export class SessionRegistry {
       return existing;
     }
     const inflight = this.creating.get(id);
-    if (inflight) return inflight;
+    if (inflight) return inflight.promise;
     // Drop any prior closed-session video record as soon as a reopen begins so a
     // refused or failed open_session never leaves stale video metadata cached.
     this.closedVideos.delete(id);
+    let cancelled = false;
     const p = this.factory(id, this.inheritHeld(id, spec))
-      .then((e) => {
+      .then(async (e) => {
+        if (cancelled) {
+          this.creating.delete(id);
+          await this.teardown(e).catch(() => undefined);
+          throw new Error(`session-closed-during-start: session "${id}" was closed while opening.`);
+        }
         this.entries.set(id, e);
         this.creating.delete(id);
         return e;
@@ -112,7 +119,12 @@ export class SessionRegistry {
         this.creating.delete(id);
         throw err;
       });
-    this.creating.set(id, p);
+    this.creating.set(id, {
+      promise: p,
+      cancel: () => {
+        cancelled = true;
+      },
+    });
     return p;
   }
 
@@ -185,14 +197,20 @@ export class SessionRegistry {
     }
   }
 
-  /** Tear down + remove one session. Returns false if it wasn't open. */
+  /** Tear down + remove one session. Returns false if it wasn't open or starting. */
   async close(id: string): Promise<boolean> {
     const e = this.entries.get(id);
-    if (!e) return false;
-    this.remember(e);
-    this.entries.delete(id);
-    await this.teardown(e);
-    this.rememberClosedVideo(e);
+    if (e) {
+      this.remember(e);
+      this.entries.delete(id);
+      await this.teardown(e);
+      this.rememberClosedVideo(e);
+      return true;
+    }
+    const inflight = this.creating.get(id);
+    if (!inflight) return false;
+    inflight.cancel();
+    await inflight.promise.catch(() => undefined);
     return true;
   }
 
@@ -223,12 +241,17 @@ export class SessionRegistry {
     return closed;
   }
 
-  /** Tear down everything (server shutdown). */
+  /** Tear down everything (server shutdown), including any in-flight starts. */
   async closeAll(): Promise<void> {
+    const inflights = [...this.creating.values()];
+    for (const inflight of inflights) inflight.cancel();
     const all = [...this.entries.values()];
     this.entries.clear();
     for (const e of all) {
       await this.teardown(e).catch(() => undefined);
+    }
+    for (const inflight of inflights) {
+      await inflight.promise.catch(() => undefined);
     }
   }
 }

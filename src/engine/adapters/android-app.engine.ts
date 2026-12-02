@@ -33,14 +33,9 @@ import {
   pickEmulatorSerial,
 } from "./android-app/device-config.js";
 import { launchAndroidDeviceSession } from "./android-app/device-session.js";
+import { androidDeviceLeases } from "./android-app/device-leases.js";
 import { resolveAndroidSessionTarget } from "./android-app/device-settings.js";
 import { AndroidEmulatorAdapter } from "./android-app/emulator.js";
-
-/** serial → the session id holding it. In-process, because a device lease is
- *  only meaningful within one server: two browxai processes on one machine is a
- *  configuration the operator chose and adb itself is the arbiter there. Mirrors
- *  the RFC 0005 attach-pool lease, keyed on a serial instead of a target id. */
-const LEASES = new Map<string, string>();
 
 /** Pick the emulator this session leases: the explicit env serial if set, else
  *  the single ready emulator. Any non-emulator serial refuses with
@@ -84,9 +79,15 @@ export function leaseAndroidSerial(
   };
 }
 
-/** Claim the serial for this session, or refuse naming the holder. */
-function lease(serial: string, sessionId: string): () => Promise<void> {
-  return leaseAndroidSerial(LEASES, serial, sessionId);
+/** Claim the serial for this session in the shared Android device lease table,
+ *  or refuse naming the holder. */
+function leaseNative(serial: string, sessionId: string, appId?: string): () => Promise<void> {
+  return androidDeviceLeases.acquire({
+    serial,
+    sessionId,
+    kind: "native",
+    ...(appId !== undefined ? { appId } : {}),
+  });
 }
 
 async function makeAndroidAppAdapter(opts: SessionOptions): Promise<BrowserSession> {
@@ -105,13 +106,13 @@ async function makeAndroidAppAdapter(opts: SessionOptions): Promise<BrowserSessi
       await launchAndroidDeviceSession({
         env: process.env,
         sessionId,
-        lease,
+        lease: (serial, id) => leaseNative(serial, id, target.settings.appId),
         settings: target.settings,
       }),
     );
   }
   const serial = await pickSerial();
-  const release = lease(serial, sessionId);
+  const release = leaseNative(serial, sessionId);
   try {
     const device = new AndroidDevice(serial, defaultDeviceIO());
     const foreground = await device.foreground();

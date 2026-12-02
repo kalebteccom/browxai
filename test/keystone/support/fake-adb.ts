@@ -13,6 +13,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -55,6 +56,11 @@ export interface FakeAdbOptions {
   screenrecordDurationMs?: number;
   /** Base64 bytes written by fake `adb shell screenrecord`. Defaults to an MP4 ftyp header. */
   screenrecordPayloadBase64?: string;
+  /** Lines returned by `adb shell cat /proc/net/unix` (for WebView socket discovery). */
+  unixSockets?: string[];
+  /** Map from remote socket name (e.g. `localabstract:chrome_devtools_remote`) to
+   *  local loopback target TCP port that `adb forward tcp:<port> <socket>` proxies to. */
+  forwardTargets?: Record<string, number>;
 }
 
 interface FakeAdbState {
@@ -70,6 +76,8 @@ interface FakeAdbState {
   logcatByPid: Record<string, string[]>;
   screenrecordDurationMs: number;
   screenrecordPayloadBase64: string;
+  unixSockets: string[];
+  forwardTargets: Record<string, number>;
 }
 
 export interface FakeAdbHandle {
@@ -82,6 +90,8 @@ export interface FakeAdbHandle {
   installOnPath(): () => void;
   /** Patch the live state read by subsequent fake `adb` calls. */
   update(patch: Partial<FakeAdbOptions>): void;
+  /** Currently active forwarded local TCP ports that have not yet been removed. */
+  activeForwards(): number[];
   /** Every `adb` invocation logged so far, as its exact argv array. */
   readLog(): string[][];
   /** Every logged invocation flattened to `"arg1 arg2 ..."` for quick assertions. */
@@ -124,15 +134,68 @@ function shSingleQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function buildDriverSource(statePath: string, logPath: string, remoteDir: string): string {
+function buildForwardProxySource(): string {
   return [
+    'import { writeFileSync } from "node:fs";',
+    'import { connect, createServer } from "node:net";',
+    "const localPort = Number(process.argv[2]);",
+    "const targetPort = Number(process.argv[3]);",
+    "const readyFile = process.argv[4];",
+    "const sockets = new Set();",
+    "const server = createServer((client) => {",
+    '  const upstream = connect(targetPort, "127.0.0.1");',
+    "  sockets.add(client);",
+    "  sockets.add(upstream);",
+    "  const drop = () => {",
+    "    sockets.delete(client);",
+    "    sockets.delete(upstream);",
+    "    client.destroy();",
+    "    upstream.destroy();",
+    "  };",
+    '  client.on("error", drop);',
+    '  upstream.on("error", drop);',
+    '  client.on("close", () => { sockets.delete(client); upstream.end(); });',
+    '  upstream.on("close", () => { sockets.delete(upstream); client.end(); });',
+    "  client.pipe(upstream);",
+    "  upstream.pipe(client);",
+    "});",
+    "function shutdown() {",
+    "  for (const s of sockets) s.destroy();",
+    "  server.close(() => process.exit(0));",
+    "  setTimeout(() => process.exit(0), 200).unref();",
+    "}",
+    'process.on("SIGTERM", shutdown);',
+    'process.on("SIGINT", shutdown);',
+    'server.on("error", () => process.exit(1));',
+    'server.listen(localPort, "127.0.0.1", () => {',
+    '  if (readyFile) writeFileSync(readyFile, "ready\\n");',
+    "});",
+    "setTimeout(shutdown, 180_000).unref();",
+    "",
+  ].join("\n");
+}
+
+function buildDriverSource(
+  statePath: string,
+  logPath: string,
+  remoteDir: string,
+  forwardsDir: string,
+  proxyPath: string,
+): string {
+  return [
+    'import { spawn } from "node:child_process";',
     'import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
     'import { basename, dirname, join } from "node:path";',
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
     `const REMOTE_DIR = ${JSON.stringify(remoteDir)};`,
+    `const FORWARDS_DIR = ${JSON.stringify(forwardsDir)};`,
+    `const PROXY_PATH = ${JSON.stringify(proxyPath)};`,
     `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
     `const DEFAULT_MP4_B64 = ${JSON.stringify(DEFAULT_MP4_BASE64)};`,
+    "function sleepSync(ms) {",
+    "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);",
+    "}",
     "function main() {",
     "const args = process.argv.slice(2);",
     'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
@@ -272,6 +335,63 @@ function buildDriverSource(statePath: string, logPath: string, remoteDir: string
     "  rmSync(join(REMOTE_DIR, basename(target)), { force: true });",
     "  process.exit(0);",
     "}",
+    'if (rest[0] === "shell" && rest[1] === "cat" && rest[2] === "/proc/net/unix") {',
+    '  const header = "Num       RefCount Protocol Flags    Type St Inode Path\\n";',
+    "  const lines = Array.isArray(state.unixSockets) ? state.unixSockets : [];",
+    '  process.stdout.write(header + (lines.length ? lines.join("\\n") + "\\n" : ""));',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "forward" && rest[1] === "--remove" && rest[2]) {',
+    "  const m = /^tcp:(\\d+)$/.exec(rest[2]);",
+    "  if (m) {",
+    "    const pidFile = join(FORWARDS_DIR, `tcp-${m[1]}.pid`);",
+    "    const readyFile = join(FORWARDS_DIR, `tcp-${m[1]}.ready`);",
+    "    if (existsSync(pidFile)) {",
+    '      const pid = Number(readFileSync(pidFile, "utf8").trim());',
+    "      if (Number.isInteger(pid) && pid > 0) {",
+    '        try { process.kill(pid, "SIGTERM"); } catch {}',
+    "      }",
+    "    }",
+    "    rmSync(pidFile, { force: true });",
+    "    rmSync(readyFile, { force: true });",
+    "  }",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "forward" && rest[1] && rest[2]) {',
+    "  const m = /^tcp:(\\d+)$/.exec(rest[1]);",
+    "  if (!m) {",
+    '    process.stderr.write("adb: error: invalid forward local spec\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  const localPort = Number(m[1]);",
+    "  const remoteSocket = rest[2];",
+    "  mkdirSync(FORWARDS_DIR, { recursive: true });",
+    "  const pidFile = join(FORWARDS_DIR, `tcp-${localPort}.pid`);",
+    "  const readyFile = join(FORWARDS_DIR, `tcp-${localPort}.ready`);",
+    "  const targetPort = (state.forwardTargets ?? {})[remoteSocket];",
+    '  if (typeof targetPort === "number" && targetPort > 0) {',
+    "    rmSync(readyFile, { force: true });",
+    "    const child = spawn(process.execPath, [PROXY_PATH, String(localPort), String(targetPort), readyFile], {",
+    '      stdio: "ignore",',
+    "      detached: true,",
+    "    });",
+    "    child.unref();",
+    "    writeFileSync(pidFile, String(child.pid ?? 0));",
+    "    const deadline = Date.now() + 3000;",
+    "    while (Date.now() < deadline && !existsSync(readyFile)) {",
+    "      sleepSync(10);",
+    "    }",
+    "    if (!existsSync(readyFile)) {",
+    '      if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch {} }',
+    "      rmSync(pidFile, { force: true });",
+    '      process.stderr.write("adb: error: failed to bind forward proxy\\n");',
+    "      process.exit(1);",
+    "    }",
+    "  } else {",
+    '    writeFileSync(pidFile, "0");',
+    "  }",
+    "  process.exit(0);",
+    "}",
     'if (rest[0] === "emu" && rest[1] === "kill") {',
     '  process.stdout.write("OK\\n");',
     "  process.exit(0);",
@@ -289,9 +409,11 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const root = mkdtempSync(join(tmpdir(), "browx-fake-adb-"));
   const binDir = join(root, "bin");
   const remoteDir = join(root, "remote");
+  const forwardsDir = join(root, "forwards");
   const statePath = join(root, "state.json");
   const logPath = join(root, "adb.jsonl");
   const driverPath = join(root, "fake-adb-driver.mjs");
+  const proxyPath = join(root, "forward-proxy.mjs");
   const aapt2DriverPath = join(root, "fake-aapt2-driver.mjs");
   const adbPath = join(binDir, "adb");
   const aapt2Path = join(binDir, "aapt2");
@@ -310,13 +432,20 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     logcatByPid: options.logcatByPid ?? {},
     screenrecordDurationMs: options.screenrecordDurationMs ?? 15_000,
     screenrecordPayloadBase64: options.screenrecordPayloadBase64 ?? DEFAULT_MP4_BASE64,
+    unixSockets: options.unixSockets ?? [],
+    forwardTargets: options.forwardTargets ?? {},
   };
 
   mkdirSync(binDir, { recursive: true });
   mkdirSync(remoteDir, { recursive: true });
+  mkdirSync(forwardsDir, { recursive: true });
   writeFileSync(statePath, JSON.stringify(state, null, 2));
   writeFileSync(logPath, "");
-  writeFileSync(driverPath, buildDriverSource(statePath, logPath, remoteDir));
+  writeFileSync(proxyPath, buildForwardProxySource());
+  writeFileSync(
+    driverPath,
+    buildDriverSource(statePath, logPath, remoteDir, forwardsDir, proxyPath),
+  );
   const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
   writeFileSync(adbPath, binScript);
   chmodSync(adbPath, 0o755);
@@ -390,8 +519,19 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.screenrecordPayloadBase64 !== undefined
           ? { screenrecordPayloadBase64: patch.screenrecordPayloadBase64 }
           : {}),
+        ...(patch.unixSockets !== undefined ? { unixSockets: patch.unixSockets } : {}),
+        ...(patch.forwardTargets !== undefined ? { forwardTargets: patch.forwardTargets } : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));
+    },
+    activeForwards() {
+      if (!existsSync(forwardsDir)) return [];
+      const ports: number[] = [];
+      for (const name of readdirSync(forwardsDir)) {
+        const m = /^tcp-(\d+)\.pid$/.exec(name);
+        if (m?.[1]) ports.push(Number(m[1]));
+      }
+      return ports.sort((a, b) => a - b);
     },
     readLog() {
       if (!existsSync(logPath)) return [];
@@ -407,6 +547,19 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     },
     cleanup() {
       restorePath?.();
+      if (existsSync(forwardsDir)) {
+        for (const name of readdirSync(forwardsDir)) {
+          if (!name.endsWith(".pid")) continue;
+          const pid = Number(readFileSync(join(forwardsDir, name), "utf8").trim());
+          if (Number.isInteger(pid) && pid > 0) {
+            try {
+              process.kill(pid, "SIGTERM");
+            } catch {
+              /* already exited */
+            }
+          }
+        }
+      }
       rmSync(root, { recursive: true, force: true });
     },
   };
