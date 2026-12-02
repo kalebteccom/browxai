@@ -476,27 +476,34 @@ func loginItem(_ layout: Layout, action: String) -> Never {
 // MARK: - Main
 
 let commandLineArguments = Array(CommandLine.arguments.dropFirst())
-guard let command = commandLineArguments.first else { usage(2) }
-let rest = Array(commandLineArguments.dropFirst())
+let stdinIsTTY = isatty(STDIN_FILENO) != 0
+let launchMode = decideLaunchMode(arguments: commandLineArguments, stdinIsTTY: stdinIsTTY)
 
-switch command {
-case "run":
-    runDaemon(locateLayout(), arguments: rest)
-case "cli":
-    runCLI(locateLayout(), arguments: rest)
-case "helper":
-    runHelper(locateLayout(), arguments: rest)
-case "login-item":
-    guard rest.count == 1 else { usage(2) }
-    loginItem(locateLayout(), action: rest[0])
-case "version", "--version", "-v":
-    let layout = locateLayout()
-    let appVersion = infoValue(layout, "CFBundleShortVersionString") ?? "unknown"
-    print("browxai \(appVersion) (macOS app, launcher \(launcherVersion))")
-    exit(0)
-case "help", "--help", "-h":
-    usage(0)
-default:
-    note("unknown command: \(command)")
+switch launchMode {
+case .statusBarApp:
+    runStatusBarApp(locateLayout())
+case .usageError:
     usage(2)
+case .cliCommand(let command, let rest):
+    switch command {
+    case "run":
+        runDaemon(locateLayout(), arguments: rest)
+    case "cli":
+        runCLI(locateLayout(), arguments: rest)
+    case "helper":
+        runHelper(locateLayout(), arguments: rest)
+    case "login-item":
+        guard rest.count == 1 else { usage(2) }
+        loginItem(locateLayout(), action: rest[0])
+    case "version", "--version", "-v":
+        let layout = locateLayout()
+        let appVersion = infoValue(layout, "CFBundleShortVersionString") ?? "unknown"
+        print("browxai \(appVersion) (macOS app, launcher \(launcherVersion))")
+        exit(0)
+    case "help", "--help", "-h":
+        usage(0)
+    default:
+        note("unknown command: \(command)")
+        usage(2)
+    }
 }

@@ -2,9 +2,10 @@
 //
 // Every connection to the Unix domain socket must come from:
 //   1. The same effective UID as the helper process.
-//   2. A process whose code signature satisfies the bundled Node requirement:
-//      identifier "com.kalebtec.browxai.node" signed by the same Apple Team ID
-//      as this helper.
+//   2. A process whose code signature matches one of Browxai.app's two fixed
+//      identifiers ("com.kalebtec.browxai.node" for the bundled Node binary, or
+//      "com.kalebtec.browxai" for the menu-bar launcher's read-only status probe)
+//      signed by the same Apple Team ID as this helper.
 //
 // Escape hatch for development and manual verification:
 //   BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 in the helper's OWN environment
@@ -16,6 +17,8 @@ import Foundation
 import Security
 
 let bundledNodeSigningIdentifier = "com.kalebtec.browxai.node"
+let appLauncherSigningIdentifier = "com.kalebtec.browxai"
+let allowedPeerSigningIdentifiers = [bundledNodeSigningIdentifier, appLauncherSigningIdentifier]
 let allowUnsignedPeerEnv = "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER"
 
 private func helperLog(_ message: String) {
@@ -61,8 +64,8 @@ private func peerIdentity(fd: Int32) -> (uid: uid_t, pid: pid_t)? {
     return (euid, peerPid)
 }
 
-/// Check that the peer PID is the bundled Node binary signed by the same Apple Team ID.
-private func peerMatchesBundledNode(pid: pid_t, team: String) -> Bool {
+/// Check that the peer PID is an allowed Browxai.app binary signed by the same Apple Team ID.
+private func peerMatchesAllowedAppBinary(pid: pid_t, team: String) -> Bool {
     var peerCode: SecCode?
     let attrs: [String: Any] = [kSecGuestAttributePid as String: NSNumber(value: pid)]
     guard SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, [], &peerCode) == errSecSuccess,
@@ -70,17 +73,22 @@ private func peerMatchesBundledNode(pid: pid_t, team: String) -> Bool {
     else {
         return false
     }
-    // Validate strictly against the fixed identifier and same Apple Developer Team ID.
-    let reqString =
-        "anchor apple generic and identifier \"\(bundledNodeSigningIdentifier)\" "
-        + "and certificate leaf[subject.OU] = \"\(team)\""
-    var requirement: SecRequirement?
-    guard SecRequirementCreateWithString(reqString as CFString, [], &requirement) == errSecSuccess,
-        let req = requirement
-    else {
-        return false
+    // Validate strictly against the fixed Browxai.app identifiers and same Apple Developer Team ID.
+    for identifier in allowedPeerSigningIdentifiers {
+        let reqString =
+            "anchor apple generic and identifier \"\(identifier)\" "
+            + "and certificate leaf[subject.OU] = \"\(team)\""
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(reqString as CFString, [], &requirement) == errSecSuccess,
+            let req = requirement
+        else {
+            continue
+        }
+        if SecCodeCheckValidity(code, [], req) == errSecSuccess {
+            return true
+        }
     }
-    return SecCodeCheckValidity(code, [], req) == errSecSuccess
+    return false
 }
 
 /// Verify an accepted socket peer according to D9. Returns true if allowed.
@@ -94,13 +102,13 @@ func authorizePeer(fd: Int32, teamID: String?, allowUnsignedPeer: Bool) -> Bool 
         helperLog("rejected peer pid=\(peer.pid): uid \(peer.uid) does not match helper uid \(expectedUid)")
         return false
     }
-    if let team = teamID, peerMatchesBundledNode(pid: peer.pid, team: team) {
+    if let team = teamID, peerMatchesAllowedAppBinary(pid: peer.pid, team: team) {
         return true
     }
     if allowUnsignedPeer {
         helperLog(
             "warning: accepted same-uid peer pid=\(peer.pid) via \(allowUnsignedPeerEnv)=1 "
-                + "(signature did not match \(bundledNodeSigningIdentifier))"
+                + "(signature did not match \(allowedPeerSigningIdentifiers.joined(separator: " or ")))"
         )
         return true
     }
@@ -110,7 +118,7 @@ func authorizePeer(fd: Int32, teamID: String?, allowUnsignedPeer: Bool) -> Bool 
         )
     } else {
         helperLog(
-            "rejected peer pid=\(peer.pid): code signature did not match \(bundledNodeSigningIdentifier) for team \(teamID!)"
+            "rejected peer pid=\(peer.pid): code signature did not match \(allowedPeerSigningIdentifiers.joined(separator: " or ")) for team \(teamID!)"
         )
     }
     return false
