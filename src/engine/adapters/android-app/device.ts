@@ -67,6 +67,14 @@ import {
   runAsStatFileArgs,
   statScratchFileArgs,
 } from "./adb-file-perm-commands.js";
+import { NativeDeviceError } from "./device-error.js";
+export { NativeDeviceError } from "./device-error.js";
+import { spawnAndroidPinchProcess, type AndroidPinchProcess } from "./pinch-process.js";
+import {
+  runAndroidPinch,
+  type AndroidPinchReport,
+  type AndroidPinchRequest,
+} from "./pinch-runner.js";
 
 export type AndroidScratchOp =
   | { kind: "mkdir" | "removeDir"; dir: string }
@@ -89,17 +97,7 @@ export interface AndroidDeviceIO {
   binary(args: readonly string[], timeoutMs?: number): Promise<Buffer>;
   spawnStream?(args: readonly string[], scopeKey: string): NativeLogStream;
   spawnVideo?(args: readonly string[]): NativeVideoProcess;
-}
-
-/** A named device failure. `code` is the greppable reason a handler renders; the
- *  message carries the operator-facing fix. */
-export class NativeDeviceError extends Error {
-  readonly code: string;
-  constructor(code: string, detail: string) {
-    super(`${code}: ${detail}`);
-    this.name = "NativeDeviceError";
-    this.code = code;
-  }
+  spawnPinch?(args: readonly string[]): AndroidPinchProcess;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -156,6 +154,7 @@ export function defaultDeviceIO(adbPath = "adb"): AndroidDeviceIO {
       Buffer.from((await run(args, timeoutMs, "buffer")) as Buffer),
     spawnStream: (args, scopeKey) => spawnNativeLogProcess(adbPath, args, scopeKey),
     spawnVideo: (args) => spawnNativeVideoProcess(adbPath, args),
+    spawnPinch: (args) => spawnAndroidPinchProcess(adbPath, args),
   };
 }
 
@@ -287,6 +286,13 @@ export class AndroidDevice {
   /** Press a hardware or software key by its `KEYCODE_*` name. */
   async keyEvent(keycode: string, _opts?: { raw?: boolean }): Promise<void> {
     await this.io.text(keyEventArgs(keycode, this.serial));
+  }
+
+  /** Two-finger multi-touch pinch via the confined one-shot DEX helper (RFC 0018).
+   *  Refuses with `native-pinch-needs-multitouch-driver` while the release pin is
+   *  null and `BROWX_ANDROID_PINCH_DEX_PATH` is unset. */
+  async pinch(req: AndroidPinchRequest): Promise<AndroidPinchReport> {
+    return runAndroidPinch(this, this.io, req);
   }
 
   // ─── App lifecycle ──────────────────────────────────────────────────────────

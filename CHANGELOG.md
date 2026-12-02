@@ -10,6 +10,8 @@ surface" covers.
 
 ### Added
 
+- **Android multi-touch `gesture_pinch` helper groundwork on `android-app` (RFC 0018, off by default until a signed helper release publishes; unverified on real emulator or phone hardware).** Wires `AndroidDevice.pinch`, guarded `AndroidPhoneDevice.pinch` (pinned by `test/architecture/android-phone-device-guard.test.ts`), `NativeActionSubstrate` pinch dispatch, `browxai doctor` `android-pinch` status rows, and `WeakMap` session teardown. `ANDROID_PINCH_HELPER_PIN` remains `null`, so default behavior is unchanged (`native-pinch-needs-multitouch-driver` refusal). Setting env-only `BROWX_ANDROID_PINCH_DEX_PATH` enables opt-in staging into `/data/local/tmp/browx-pinch-<16hex>/pinch.dex` (`chmod 0700` dir, `chmod 0444` DEX), single-invocation on-device `sha256sum` verification + `exec app_process`, G6 display and live app-window bounds checks, G7 system-gesture edge exclusion strips, single-flight concurrency, close-during-start teardown, and physical-device G5 pre-launch + 100 ms mid-gesture focus polling with `/proc/$pid/cmdline`-verified `SIGTERM` -> `SIGKILL` abort and shared input rate limits. Tested against unit fakes and a POSIX stand-in `adb` keystone only; not yet verified on a real Android emulator or physical phone.
+
 ### Changed
 
 ### Fixed

@@ -29,6 +29,8 @@ describe("AndroidPhoneDevice guard coverage on AndroidDevice.prototype", () => {
 
   it("discovers AndroidDevice methods (guard has not gone stale)", () => {
     expect(baseMethods.length).toBeGreaterThanOrEqual(15);
+    expect(baseMethods).toContain("pinch");
+    expect(phoneMethods.has("pinch")).toBe(true);
   });
 
   it("every allowlisted pure-metadata method actually exists on AndroidDevice.prototype", () => {

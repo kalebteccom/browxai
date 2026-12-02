@@ -1,8 +1,11 @@
 // Unit tests for `browxai doctor` android-device rows (RFC 0017 section 5).
 
-import { describe, expect, it } from "vitest";
-import type { AndroidDeviceIO } from "../engine/index.js";
-import { androidDeviceChecks } from "./doctor-android-device.js";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { ANDROID_PINCH_DEX_PATH_ENV, type AndroidDeviceIO } from "../engine/index.js";
+import { androidDeviceChecks, androidPinchChecks } from "./doctor-android-device.js";
 import type { CommandRunner } from "./macos-app.js";
 
 const SERIAL = "192.168.1.88:5555";
@@ -134,5 +137,46 @@ describe("androidDeviceChecks", () => {
     });
     expect(shadeOverApp.every((r) => r.ok)).toBe(true);
     expect(shadeOverApp.some((r) => r.warn && /no focus window/.test(r.detail))).toBe(true);
+  });
+});
+
+describe("androidPinchChecks", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("returns no rows when android-app is unselected and no override or allowlist is set", () => {
+    expect(androidPinchChecks({ env: {}, androidAppEngineSelected: false })).toEqual([]);
+  });
+
+  it("returns an informational row when android-app is selected and the release pin is null", () => {
+    const rows = androidPinchChecks({ env: {}, androidAppEngineSelected: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "android-pinch", ok: true, info: true });
+    expect(rows[0]!.detail).toContain("native-pinch-needs-multitouch-driver");
+    expect(rows[0]!.enable).toContain(ANDROID_PINCH_DEX_PATH_ENV);
+  });
+
+  it("reports ok for a valid read-only override and warns without failing on an unsafe path", () => {
+    const dir = mkdtempSync(join(tmpdir(), "browx-doctor-pinch-"));
+    chmodSync(dir, 0o700);
+    dirs.push(dir);
+    const dex = join(dir, "pinch.dex");
+    writeFileSync(dex, Buffer.from("fake-dex"));
+    chmodSync(dex, 0o400);
+
+    const okRows = androidPinchChecks({ env: { [ANDROID_PINCH_DEX_PATH_ENV]: dex } });
+    expect(okRows).toHaveLength(1);
+    expect(okRows[0]).toMatchObject({ name: "android-pinch", ok: true });
+    expect(okRows[0]!.warn).toBeUndefined();
+    expect(okRows[0]!.detail).toContain("pinch helper override valid");
+
+    const badRows = androidPinchChecks({
+      env: { [ANDROID_PINCH_DEX_PATH_ENV]: "relative/pinch.dex" },
+    });
+    expect(badRows).toHaveLength(1);
+    expect(badRows[0]).toMatchObject({ name: "android-pinch", ok: true, warn: true });
+    expect(badRows[0]!.detail).toContain("android-pinch-unsafe-path");
   });
 });

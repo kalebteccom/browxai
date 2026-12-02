@@ -178,6 +178,11 @@ export function computePinchGeometry(input: PinchGeometryInput): PinchGeometryPl
   };
 
   if (input.appBounds) {
+    if (!Number.isFinite(input.appBounds.x) || !Number.isFinite(input.appBounds.y)) {
+      throw new Error(
+        "android-pinch-invalid-args: appBounds.x and appBounds.y must be finite numbers.",
+      );
+    }
     assertPositiveFinite(input.appBounds.width, "appBounds.width");
     assertPositiveFinite(input.appBounds.height, "appBounds.height");
   }
@@ -228,4 +233,77 @@ export function computePinchGeometry(input: PinchGeometryInput): PinchGeometryPl
       steps,
     ],
   };
+}
+
+const NODE_TAG_RE = /<\/?node\b((?:[^>"]|"[^"]*")*?)(\/?)>/g;
+const PKG_ATTR_RE = /\bpackage="([^"]*)"/;
+const BOUNDS_ATTR_RE = /\bbounds="\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]"/;
+
+/**
+ * Extract the bounding rectangle of the outermost `<node>` element(s) belonging
+ * to `packageName` from a UiAutomator hierarchy XML dump (RFC 0018 G6).
+ * Returns null if no matching node carries positive finite bounds.
+ */
+export function extractAppWindowBoundsFromHierarchy(
+  xml: string,
+  packageName: string,
+): PinchBoundsRect | null {
+  if (!xml || !packageName) return null;
+  NODE_TAG_RE.lastIndex = 0;
+  let depth = 0;
+  let matchedDepth: number | null = null;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let found = false;
+
+  let m: RegExpExecArray | null;
+  // L7 bound: every regex match advances lastIndex by at least 6 chars (`<node>`).
+  while ((m = NODE_TAG_RE.exec(xml)) !== null) {
+    const whole = m[0];
+    if (whole.startsWith("</")) {
+      if (matchedDepth !== null && depth === matchedDepth) matchedDepth = null;
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    const selfClosing = m[2] === "/";
+    const attrs = m[1] ?? "";
+    const currentDepth = depth + 1;
+
+    if (matchedDepth === null) {
+      const pkg = PKG_ATTR_RE.exec(attrs)?.[1];
+      if (pkg === packageName) {
+        const b = BOUNDS_ATTR_RE.exec(attrs);
+        let hasPositiveBounds = false;
+        if (b) {
+          const x1 = Number(b[1]);
+          const y1 = Number(b[2]);
+          const x2 = Number(b[3]);
+          const y2 = Number(b[4]);
+          if (
+            Number.isFinite(x1) &&
+            Number.isFinite(y1) &&
+            Number.isFinite(x2) &&
+            Number.isFinite(y2) &&
+            x2 > x1 &&
+            y2 > y1
+          ) {
+            minX = Math.min(minX, x1);
+            minY = Math.min(minY, y1);
+            maxX = Math.max(maxX, x2);
+            maxY = Math.max(maxY, y2);
+            found = true;
+            hasPositiveBounds = true;
+          }
+        }
+        // Only lock matchedDepth when this node produced valid positive bounds so a
+        // zero-area wrapper node does not mask valid child bounds.
+        if (hasPositiveBounds && !selfClosing) matchedDepth = currentDepth;
+      }
+    }
+    if (!selfClosing) depth = currentDepth;
+  }
+
+  return found ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : null;
 }
