@@ -28,9 +28,11 @@ import { spawnNativeLogProcess } from "../../native-log-process.js";
 import { spawnNativeVideoProcess } from "../../native-video-process.js";
 import type { IosDeviceHost } from "./device-host.js";
 import {
+  addMediaArgs,
   bootArgs,
   bootStatusArgs,
   defaultSimctlRunner,
+  getAppContainerArgs,
   installArgs,
   launchArgs,
   listAppsArgs,
@@ -40,6 +42,7 @@ import {
   parseInstalledApps,
   parseDevices,
   parseLaunchPid,
+  privacyArgs,
   recordVideoArgs,
   screenshotArgs,
   selectDevice,
@@ -148,5 +151,30 @@ export class IosSimulator implements IosDeviceHost {
   /** Record simulator video via `xcrun simctl io <udid> recordVideo --codec=h264 --force <path>`. */
   startVideoRecording(outPath: string): NativeVideoProcess {
     return this.spawnVideo(recordVideoArgs(this.udid, outPath));
+  }
+
+  /** Apply `xcrun simctl privacy <udid> grant|revoke|reset <service> <bundleId>`. */
+  async setPrivacy(
+    action: "grant" | "revoke" | "reset",
+    service: string,
+    bundleId: string,
+  ): Promise<void> {
+    await this.run(privacyArgs(this.udid, action, service, bundleId));
+  }
+
+  /** Import a validated workspace media file into the Simulator Photos library. */
+  async addMedia(mediaPath: string): Promise<void> {
+    await this.run(addMediaArgs(this.udid, mediaPath));
+  }
+
+  /** Resolve the host path to an installed Simulator app's data container. */
+  async appDataContainer(bundleId: string): Promise<string> {
+    const out = (await this.run(getAppContainerArgs(this.udid, bundleId, "data"))).trim();
+    if (!out) {
+      throw new Error(
+        `ios-simulator-container-missing: \`simctl get_app_container\` returned an empty path for "${bundleId}".`,
+      );
+    }
+    return out;
   }
 }

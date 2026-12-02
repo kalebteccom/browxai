@@ -61,6 +61,8 @@ export interface FakeAdbOptions {
   /** Map from remote socket name (e.g. `localabstract:chrome_devtools_remote`) to
    *  local loopback target TCP port that `adb forward tcp:<port> <socket>` proxies to. */
   forwardTargets?: Record<string, number>;
+  /** Packages that should fail `run-as <pkg>` with `package not debuggable`. */
+  nonDebuggablePackages?: string[];
 }
 
 interface FakeAdbState {
@@ -78,6 +80,7 @@ interface FakeAdbState {
   screenrecordPayloadBase64: string;
   unixSockets: string[];
   forwardTargets: Record<string, number>;
+  nonDebuggablePackages: string[];
 }
 
 export interface FakeAdbHandle {
@@ -86,6 +89,8 @@ export interface FakeAdbHandle {
   readonly statePath: string;
   /** Simulated device `/data/local/tmp/` directory for `screenrecord` / `pull` / `rm`. */
   readonly remoteDir: string;
+  /** Simulated device filesystem root for scratch (`/sdcard/Download/...`) and `run-as` app-data. */
+  readonly deviceFsDir: string;
   /** Prepend `binDir` onto `process.env.PATH` and return a restore function. */
   installOnPath(): () => void;
   /** Patch the live state read by subsequent fake `adb` calls. */
@@ -179,22 +184,36 @@ function buildDriverSource(
   statePath: string,
   logPath: string,
   remoteDir: string,
+  deviceFsDir: string,
   forwardsDir: string,
   proxyPath: string,
 ): string {
   return [
     'import { spawn } from "node:child_process";',
-    'import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
+    'import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
     'import { basename, dirname, join } from "node:path";',
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
     `const REMOTE_DIR = ${JSON.stringify(remoteDir)};`,
+    `const DEVICE_FS_DIR = ${JSON.stringify(deviceFsDir)};`,
     `const FORWARDS_DIR = ${JSON.stringify(forwardsDir)};`,
     `const PROXY_PATH = ${JSON.stringify(proxyPath)};`,
     `const PNG_BYTES = Buffer.from(${JSON.stringify(PNG_1X1_BASE64)}, "base64");`,
     `const DEFAULT_MP4_B64 = ${JSON.stringify(DEFAULT_MP4_BASE64)};`,
     "function sleepSync(ms) {",
     "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);",
+    "}",
+    "function hostDevicePath(remotePath) {",
+    '  const rel = String(remotePath || "").replace(/^\\/+/, "");',
+    "  return join(DEVICE_FS_DIR, rel);",
+    "}",
+    "function formatStat(p) {",
+    "  let st;",
+    "  try { st = lstatSync(p); } catch { return null; }",
+    "  if (st.isSymbolicLink()) return `symbolic link:${st.size}\\n`;",
+    "  if (st.isDirectory()) return `directory:${st.size}\\n`;",
+    "  if (st.isFile()) return `regular file:${st.size}\\n`;",
+    "  return `other:${st.size}\\n`;",
     "}",
     "function main() {",
     "const args = process.argv.slice(2);",
@@ -317,10 +336,76 @@ function buildDriverSource(
     "  setTimeout(finish, ms);",
     "  return;",
     "}",
+    'if (rest[0] === "shell" && rest[1] === "pm" && (rest[2] === "grant" || rest[2] === "revoke")) {',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "mkdir") {',
+    "  const target = unquote(rest[rest.length - 1]);",
+    "  mkdirSync(hostDevicePath(target), { recursive: true });",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "stat") {',
+    "  const target = unquote(rest[rest.length - 1]);",
+    "  const out = formatStat(hostDevicePath(target));",
+    "  if (!out) {",
+    '    process.stderr.write("stat: No such file or directory\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  process.stdout.write(out);",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "run-as") {',
+    "  const pkg = unquote(rest[2]);",
+    "  if ((state.nonDebuggablePackages ?? []).includes(pkg)) {",
+    "    process.stderr.write(`run-as: package not debuggable: ${pkg}\\n`);",
+    "    process.exit(1);",
+    "  }",
+    '  const appRoot = join(DEVICE_FS_DIR, "app-data", pkg);',
+    '  if (rest[3] === "stat") {',
+    "    const rel = unquote(rest[rest.length - 1]);",
+    "    const out = formatStat(join(appRoot, rel));",
+    "    if (!out) {",
+    '      process.stderr.write("stat: No such file or directory\\n");',
+    "      process.exit(1);",
+    "    }",
+    "    process.stdout.write(out);",
+    "    process.exit(0);",
+    "  }",
+    '  if (rest[3] === "sh" && rest[4] === "-c") {',
+    "    const src = hostDevicePath(unquote(rest[rest.length - 2]));",
+    "    const dst = join(appRoot, unquote(rest[rest.length - 1]));",
+    "    mkdirSync(dirname(dst), { recursive: true });",
+    "    copyFileSync(src, dst);",
+    "    process.exit(0);",
+    "  }",
+    '  if (rest[3] === "cp") {',
+    "    const src = join(appRoot, unquote(rest[4]));",
+    "    const dst = hostDevicePath(unquote(rest[5]));",
+    "    mkdirSync(dirname(dst), { recursive: true });",
+    "    copyFileSync(src, dst);",
+    "    process.exit(0);",
+    "  }",
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "push") {',
+    "  const localPath = rest[1];",
+    "  const remotePath = rest[2];",
+    "  if (!localPath || !remotePath || !existsSync(localPath)) {",
+    '    process.stderr.write("adb: error: cannot stat local file\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  const dst = hostDevicePath(remotePath);",
+    "  mkdirSync(dirname(dst), { recursive: true });",
+    "  copyFileSync(localPath, dst);",
+    '  process.stdout.write("1 file pushed.\\n");',
+    "  process.exit(0);",
+    "}",
     'if (rest[0] === "pull") {',
-    '  const remoteName = basename(rest[1] ?? "");',
+    '  const remoteArg = rest[1] ?? "";',
     "  const localPath = rest[2];",
-    "  const src = join(REMOTE_DIR, remoteName);",
+    "  const devSrc = hostDevicePath(remoteArg);",
+    "  const tmpSrc = join(REMOTE_DIR, basename(remoteArg));",
+    "  const src = existsSync(devSrc) ? devSrc : tmpSrc;",
     "  if (!localPath || !existsSync(src)) {",
     '    process.stderr.write("adb: error: failed to stat remote object\\n");',
     "    process.exit(1);",
@@ -332,7 +417,11 @@ function buildDriverSource(
     "}",
     'if (rest[0] === "shell" && rest[1] === "rm") {',
     "  const target = unquote(rest[rest.length - 1]);",
-    "  rmSync(join(REMOTE_DIR, basename(target)), { force: true });",
+    '  if (target.startsWith("/data/local/tmp/")) {',
+    "    rmSync(join(REMOTE_DIR, basename(target)), { force: true });",
+    "  } else {",
+    "    rmSync(hostDevicePath(target), { recursive: true, force: true });",
+    "  }",
     "  process.exit(0);",
     "}",
     'if (rest[0] === "shell" && rest[1] === "cat" && rest[2] === "/proc/net/unix") {',
@@ -409,6 +498,7 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const root = mkdtempSync(join(tmpdir(), "browx-fake-adb-"));
   const binDir = join(root, "bin");
   const remoteDir = join(root, "remote");
+  const deviceFsDir = join(root, "device-fs");
   const forwardsDir = join(root, "forwards");
   const statePath = join(root, "state.json");
   const logPath = join(root, "adb.jsonl");
@@ -434,17 +524,19 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     screenrecordPayloadBase64: options.screenrecordPayloadBase64 ?? DEFAULT_MP4_BASE64,
     unixSockets: options.unixSockets ?? [],
     forwardTargets: options.forwardTargets ?? {},
+    nonDebuggablePackages: options.nonDebuggablePackages ?? [],
   };
 
   mkdirSync(binDir, { recursive: true });
   mkdirSync(remoteDir, { recursive: true });
+  mkdirSync(deviceFsDir, { recursive: true });
   mkdirSync(forwardsDir, { recursive: true });
   writeFileSync(statePath, JSON.stringify(state, null, 2));
   writeFileSync(logPath, "");
   writeFileSync(proxyPath, buildForwardProxySource());
   writeFileSync(
     driverPath,
-    buildDriverSource(statePath, logPath, remoteDir, forwardsDir, proxyPath),
+    buildDriverSource(statePath, logPath, remoteDir, deviceFsDir, forwardsDir, proxyPath),
   );
   const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
   writeFileSync(adbPath, binScript);
@@ -486,6 +578,7 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     logPath,
     statePath,
     remoteDir,
+    deviceFsDir,
     installOnPath() {
       const prior = process.env.PATH;
       process.env.PATH = prior ? `${binDir}${delimiter}${prior}` : binDir;
@@ -521,6 +614,9 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
           : {}),
         ...(patch.unixSockets !== undefined ? { unixSockets: patch.unixSockets } : {}),
         ...(patch.forwardTargets !== undefined ? { forwardTargets: patch.forwardTargets } : {}),
+        ...(patch.nonDebuggablePackages !== undefined
+          ? { nonDebuggablePackages: patch.nonDebuggablePackages }
+          : {}),
       };
       writeFileSync(statePath, JSON.stringify(state, null, 2));
     },

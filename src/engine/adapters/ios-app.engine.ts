@@ -26,12 +26,20 @@
 // `open_session({native:{…}})` option instead; that is a wire-schema change both
 // native engines want to make the same way, and neither has made it yet.
 
-import type { IosNativeHandle, NativeLogSource, NativeVideoSource } from "../native-types.js";
+import type {
+  IosNativeHandle,
+  NativeFileTransferSource,
+  NativeLogSource,
+  NativePermissionSource,
+  NativeVideoSource,
+} from "../native-types.js";
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { log } from "../../util/logging.js";
 import { registerEngine } from "../registry.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { buildIosSession } from "../../session/ios-session.js";
+import { buildIosSimulatorFileTransferSource } from "../../session/native-files-wiring.js";
+import { buildIosSimulatorPermissionSource } from "../../session/native-permissions-wiring.js";
 import { iosSubstrateBundle } from "../../page/substrate-bundle-ios.js";
 import { IosSimulator, resolveSimulator } from "./ios/simulator.js";
 import { parseIosLogLine, sanitizeIosProcessName } from "./ios/simctl.js";
@@ -131,15 +139,22 @@ export async function launchIosSession(deps: IosAdapterDeps = {}): Promise<IosNa
       codec: "mp4/h264",
       startSegment: ({ localPath }) => Promise.resolve(sim.startVideoRecording(localPath)),
     } satisfies NativeVideoSource,
+    permissions: undefined,
+    fileTransfer: undefined,
     close: async () => {
       // The XCUITest session and the app process are what this session owns. The
       // simulator is not: booting one costs tens of seconds and the operator may
       // have booted it themselves, so shutting it down would destroy state
       // outside this session's lifetime.
+      await handle.fileTransfer?.cleanupScratch().catch(() => undefined);
       await driver.close().catch(() => undefined);
       await sim.terminate(env.appId!).catch(() => undefined);
     },
   };
+  (handle as { permissions?: NativePermissionSource }).permissions =
+    buildIosSimulatorPermissionSource(handle, sim);
+  (handle as { fileTransfer?: NativeFileTransferSource }).fileTransfer =
+    buildIosSimulatorFileTransferSource(handle, sim);
   const fallbackProcess = (bundleId: string | undefined): string | undefined => {
     if (!bundleId) return undefined;
     const tail = bundleId.split(".").pop()?.trim();

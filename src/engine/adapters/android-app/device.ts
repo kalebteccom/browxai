@@ -54,6 +54,30 @@ import {
   uninstallArgs,
   type ForegroundApp,
 } from "./adb-commands.js";
+import {
+  mkdirScratchArgs,
+  pmGrantArgs,
+  pmRevokeArgs,
+  pullScratchFileArgs,
+  pushScratchFileArgs,
+  removeScratchArgs,
+  removeScratchFileArgs,
+  runAsCopyInArgs,
+  runAsCopyOutArgs,
+  runAsStatFileArgs,
+  statScratchFileArgs,
+} from "./adb-file-perm-commands.js";
+
+export type AndroidScratchOp =
+  | { kind: "mkdir" | "removeDir"; dir: string }
+  | { kind: "push"; localPath: string; remotePath: string }
+  | { kind: "pull"; remotePath: string; localPath: string }
+  | { kind: "removeFile" | "stat"; remotePath: string };
+
+export type AndroidRunAsOp =
+  | { kind: "stat"; appId: string; relPath: string }
+  | { kind: "copyIn"; appId: string; stagedPath: string; relPath: string }
+  | { kind: "copyOut"; appId: string; relPath: string; stagedPath: string };
 
 /** The injected IO seam. `text` is every command whose output is a string;
  *  `binary` is the two (`screencap`, the hierarchy dump) whose output must not be
@@ -398,5 +422,65 @@ export class AndroidDevice {
       );
     }
     await this.io.text(removeRemoteVideoFileArgs(remotePath, this.serial));
+  }
+
+  /** Grant or revoke one allowlisted Android runtime permission for `appId`. */
+  async setRuntimePermission(
+    action: "grant" | "revoke",
+    appId: string,
+    permission: string,
+  ): Promise<void> {
+    const args =
+      action === "grant"
+        ? pmGrantArgs(appId, permission, this.serial)
+        : pmRevokeArgs(appId, permission, this.serial);
+    await this.io.text(args);
+  }
+
+  /** Confined emulator scratch-directory operations (`/sdcard/Download/browx-<token>`). */
+  async manageScratch(op: AndroidScratchOp): Promise<string> {
+    switch (op.kind) {
+      case "mkdir":
+        return this.io.text(mkdirScratchArgs(op.dir, this.serial));
+      case "removeDir":
+        return this.io.text(removeScratchArgs(op.dir, this.serial));
+      case "push":
+        return this.io.text(
+          pushScratchFileArgs(op.localPath, op.remotePath, this.serial),
+          PULL_VIDEO_TIMEOUT_MS,
+        );
+      case "pull":
+        return this.io.text(
+          pullScratchFileArgs(op.remotePath, op.localPath, this.serial),
+          PULL_VIDEO_TIMEOUT_MS,
+        );
+      case "removeFile":
+        return this.io.text(removeScratchFileArgs(op.remotePath, this.serial));
+      case "stat":
+        return this.io.text(statScratchFileArgs(op.remotePath, this.serial));
+    }
+  }
+
+  /** Confined `run-as <appId>` app-data operations for debuggable emulator apps. */
+  async runAsAppData(op: AndroidRunAsOp): Promise<string> {
+    const args =
+      op.kind === "stat"
+        ? runAsStatFileArgs(op.appId, op.relPath, this.serial)
+        : op.kind === "copyIn"
+          ? runAsCopyInArgs(op.appId, op.stagedPath, op.relPath, this.serial)
+          : runAsCopyOutArgs(op.appId, op.relPath, op.stagedPath, this.serial);
+    try {
+      return await this.io.text(args);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not debuggable/i.test(msg)) {
+        throw new NativeDeviceError(
+          "android-app-not-debuggable",
+          `package "${op.appId}" is not debuggable, so \`run-as\` app-data access is unavailable. ` +
+            'Use `scope: "scratch"` or install a debuggable build.',
+        );
+      }
+      throw err;
+    }
   }
 }

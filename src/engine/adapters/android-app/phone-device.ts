@@ -31,7 +31,13 @@ import {
   type ForegroundApp,
 } from "./adb-commands.js";
 import { defaultAapt2Runner, readApkPackageName, type Aapt2Runner } from "./apk-package.js";
-import { AndroidDevice, NativeDeviceError, type AndroidDeviceIO } from "./device.js";
+import {
+  AndroidDevice,
+  NativeDeviceError,
+  type AndroidDeviceIO,
+  type AndroidRunAsOp,
+  type AndroidScratchOp,
+} from "./device.js";
 import { sanitizePhoneIO } from "./phone-io.js";
 export { sanitizePhoneIO } from "./phone-io.js";
 import {
@@ -463,6 +469,36 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
       );
     }
     await super.removeRemoteVideoFile(remotePath);
+  }
+
+  /** Physical Android devices refuse runtime-permission mutation (owner's phone state). */
+  override setRuntimePermission(_a: "grant" | "revoke", _p: string, _perm: string): Promise<void> {
+    return Promise.reject(
+      new NativeDeviceError(
+        "android-device-permissions-refused",
+        "grant_permissions is refused on physical Android devices; use an Android emulator.",
+      ),
+    );
+  }
+
+  /** Physical Android devices refuse emulator scratch push/pull transfers. */
+  override manageScratch(_op: AndroidScratchOp): Promise<string> {
+    return Promise.reject(
+      new NativeDeviceError(
+        "android-device-file-transfer-refused",
+        "workspace file push and pull are refused on physical Android devices; use an emulator.",
+      ),
+    );
+  }
+
+  /** Physical Android devices refuse `run-as` app-data file transfers. */
+  override runAsAppData(_op: AndroidRunAsOp): Promise<string> {
+    return Promise.reject(
+      new NativeDeviceError(
+        "android-device-file-transfer-refused",
+        "app-data file push and pull are refused on physical Android devices; use an emulator.",
+      ),
+    );
   }
 
   private async readSystemPackages(): Promise<Set<string>> {

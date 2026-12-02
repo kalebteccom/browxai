@@ -19,6 +19,7 @@ import type { EmulationResult } from "../page/emulation-substrate.js";
 import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
 import { askHumanGrantGate } from "./ask-human-gate.js";
+import { handleNativeGrantPermissions } from "./native-file-tools.js";
 import { WRAPPED_PERMISSIONS } from "../session/permission-policy.js";
 import { jsonResult, type TextResponse } from "./json-result.js";
 
@@ -345,29 +346,42 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       capability: "action",
       batchable: true,
       description:
-        "Grant browser permissions to the session's context in bulk (Chromium names such as geolocation, notifications, clipboard-read, clipboard-write, camera, microphone, midi, background-sync, accelerometer, gyroscope, magnetometer, ambient-light-sensor, payment-handler). Use `set_permission_policy` to set how runtime requests are answered, and `permission_state` to read the result. Scope with `origin` (default: the current page's origin). An empty or omitted `permissions` list clears all grants for the whole context (per-origin revocation is not available). Names the permission policy holds on `ask-human` that the browser handles natively (`notifications`, `midi`, `midi-sysex`, `payment-handler`, `background-sync`, the sensors) are refused with `requiredCapability:\"human-gate-override\"` unless the operator enabled it, because a native grant would skip the human prompt.",
+        "Grant (or revoke/reset) permissions for the active session. On browsers, grants Chromium permissions in bulk (`geolocation`, `notifications`, `clipboard-read`, `clipboard-write`, `camera`, `microphone`, `midi`, `background-sync`, sensors, `payment-handler`), scoped with `origin`, and an empty/omitted `permissions` list clears all grants for the context. On `android-app` emulator (`adb shell pm grant/revoke`) and `ios-app` Simulator (`xcrun simctl privacy grant|revoke|reset`), applies allowlisted runtime permissions ONLY to the app under test (`camera`, `microphone`, `geolocation`/`location`, `notifications` under `action`; `photos`/`media`, `photos-add`, `storage` additionally require `file-io`; personal data stores such as `contacts`, `calendar`, `phone`, `sms`, `reminders` are refused; `simctl privacy` omits `camera` and `notifications`). Physical Android devices and real iPhones refuse with `android-device-permissions-refused` / `ios-device-permissions-refused`. Permissions held on `ask-human` require `human-gate-override`.",
       inputSchema: {
         permissions: z
           .array(z.string())
           .optional()
           .describe(
-            "List of Chromium permission names. Pass empty array (or omit) to clear ALL grants (context-wide; per-origin revocation isn't supported by the underlying platform).",
+            "List of permission names. Pass empty array (or omit) to clear/reset grants (context-wide on browsers; scoped to the app under test on Android emulator and iOS Simulator).",
+          ),
+        action: z
+          .enum(["grant", "revoke", "reset"])
+          .optional()
+          .describe(
+            'Optional action for native emulator/simulator sessions: `"grant"` (default when `permissions` is non-empty), `"revoke"`, or `"reset"` (default when `permissions` is empty/omitted). Ignored on browser sessions unless `"reset"` (clears grants).',
           ),
         origin: z
           .string()
           .optional()
           .describe(
-            'Origin to scope the grant to (e.g. "https://example.com"). Omit to use the current page\'s origin.',
+            'Browser only: origin to scope the grant to (e.g. "https://example.com"). Omit to use the current page\'s origin.',
           ),
         ...SESSION_ARG,
       },
     },
-    async ({ permissions, origin, session }) => {
+    async ({ permissions, action, origin, session }) => {
       const g = gateCheck("grant_permissions");
       if (g) return g;
       const e = await entryFor(session);
       try {
-        if (!permissions || permissions.length === 0) {
+        const nativeHandle = e.session.native?.();
+        if (nativeHandle) {
+          return await handleNativeGrantPermissions(gateCheck, e, nativeHandle, {
+            ...(permissions !== undefined ? { permissions } : {}),
+            ...(action !== undefined ? { action } : {}),
+          });
+        }
+        if (action === "reset" || !permissions || permissions.length === 0) {
           const hadOrigin = origin !== undefined;
           await clearPermissions(requirePage(e.session).context(), e.deviceEmulation, origin);
           const note = hadOrigin
