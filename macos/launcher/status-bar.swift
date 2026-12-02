@@ -37,15 +37,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            if let symbol = NSImage(
-                systemSymbolName: "network",
-                accessibilityDescription: "Browxai"
-            ) {
-                symbol.isTemplate = true
-                button.image = symbol
-            } else {
-                button.title = "Browxai"
-            }
+            button.image = makeBrowxaiMarkTemplateImage(pointSize: 18)
+            button.imagePosition = .imageOnly
             button.toolTip = "Browxai"
         }
 

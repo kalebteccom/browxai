@@ -12,6 +12,8 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` menu bar item now shows the Browxai mark as a template image (drawn from the brand mark's geometry, 18 pt, tinted for light and dark menu bars) instead of a generic system symbol.
+
 ### Fixed
 
 ## [0.25.0] - 2026-12-02
