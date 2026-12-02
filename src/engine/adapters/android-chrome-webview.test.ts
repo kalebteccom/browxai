@@ -562,6 +562,120 @@ describe("acquireAndroidTarget: tab isolation, incognito refusal, zero enumerati
       inspect: async () => snapWvNoCtx,
     });
     expect(wvPicked.targetId).toBe("wv-2");
+
+    // 4. Playwright connectOverCDP folds externally-created incognito pages onto its
+    //    single default BrowserContext. When both normal and incognito pages live in
+    //    that context, defaultContext must remain usable for fresh non-incognito tabs
+    //    while the incognito page itself stays refused; when ONLY incognito pages exist
+    //    in that context, defaultContext must be omitted and Chrome mode fails closed.
+    const normalTab = fakePage("https://bank.example/accounts");
+    const incogTab = fakePage("https://private.example/secret");
+    const freshAfterIncog = fakePage("about:blank");
+    const mixedContext = {
+      pages: () => [normalTab, incogTab],
+      newCDPSession: vi.fn(async (p: Page) => ({
+        send: vi.fn(async () => ({
+          targetInfo:
+            p === incogTab
+              ? {
+                  targetId: "t-mixed-incog",
+                  type: "page",
+                  url: "https://private.example/secret",
+                  browserContextId: "INCOG-MIXED",
+                }
+              : {
+                  targetId: "t-mixed-normal",
+                  type: "page",
+                  url: "https://bank.example/accounts",
+                  browserContextId: "DEFAULT-CTX-1",
+                },
+        })),
+        detach: vi.fn(async () => undefined),
+      })),
+    } as unknown as BrowserContext;
+    (normalTab as unknown as { context: () => BrowserContext }).context = () => mixedContext;
+    (incogTab as unknown as { context: () => BrowserContext }).context = () => mixedContext;
+
+    const browserMixed = {
+      contexts: () => [mixedContext],
+      newBrowserCDPSession: vi.fn(async () => ({
+        send: vi.fn(async (method: string) => {
+          if (method === "Target.getBrowserContexts") {
+            return { browserContextIds: ["INCOG-MIXED"] };
+          }
+          if (method === "Target.getTargets") {
+            return {
+              targetInfos: [
+                {
+                  targetId: "t-mixed-normal",
+                  type: "page",
+                  url: "https://bank.example/accounts",
+                  browserContextId: "DEFAULT-CTX-1",
+                },
+                {
+                  targetId: "t-mixed-incog",
+                  type: "page",
+                  url: "https://private.example/secret",
+                  browserContextId: "INCOG-MIXED",
+                },
+              ],
+            };
+          }
+          return {};
+        }),
+        detach: vi.fn(async () => undefined),
+      })),
+    } as unknown as Browser;
+
+    const snapMixed = await inspectAndroidBrowserTargets(browserMixed);
+    expect(snapMixed.defaultContext).toBe(mixedContext);
+
+    const openedMixed = await acquireAndroidTarget(leases, browserMixed, {
+      sessionId: "s-mixed-fresh",
+      endpointKey: "android://device-mixed",
+      mode: { kind: "chrome" },
+      selector: {},
+      inspect: async () => snapMixed,
+      createPage: async () => ({
+        targetId: "t-mixed-new",
+        page: freshAfterIncog,
+        browserContextId: "DEFAULT-CTX-1",
+      }),
+    });
+    expect(openedMixed.targetId).toBe("t-mixed-new");
+    expect(openedMixed.created).toBe(true);
+
+    await expect(
+      acquireAndroidTarget(leases, browserMixed, {
+        sessionId: "s-mixed-incog-pick",
+        endpointKey: "android://device-mixed",
+        mode: { kind: "chrome" },
+        selector: { targetId: "t-mixed-incog" },
+        inspect: async () => snapMixed,
+      }),
+    ).rejects.toThrow(/android-incognito-refused/);
+
+    // Incognito-only context (zero normal pages) must still fail closed.
+    const incogOnlyCtx = {
+      pages: () => [incogTab],
+      newCDPSession: mixedContext.newCDPSession,
+    } as unknown as BrowserContext;
+    (incogTab as unknown as { context: () => BrowserContext }).context = () => incogOnlyCtx;
+    const browserIncogOnly = {
+      contexts: () => [incogOnlyCtx],
+      newBrowserCDPSession: browserMixed.newBrowserCDPSession,
+    } as unknown as Browser;
+    const snapIncogOnly = await inspectAndroidBrowserTargets(browserIncogOnly);
+    expect(snapIncogOnly.defaultContext).toBeUndefined();
+    await expect(
+      acquireAndroidTarget(leases, browserIncogOnly, {
+        sessionId: "s-incog-only",
+        endpointKey: "android://device-incog-only",
+        mode: { kind: "chrome" },
+        selector: {},
+        inspect: async () => snapIncogOnly,
+      }),
+    ).rejects.toThrow(/android-incognito-refused/);
   });
 });
 

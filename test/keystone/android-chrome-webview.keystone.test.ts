@@ -305,7 +305,7 @@ describeAndroidCdp("Android Chrome + WebView lane (fake-adb + real Chromium)", (
         session,
         engine: "android",
       });
-      expect(opened.ok).toBe(true);
+      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
 
       // Existing attached-session holds stay armed before approval and reach the operator daemon.
       const askedBefore = asked.length;
@@ -407,7 +407,7 @@ describeAndroidCdp("Android Chrome + WebView lane (fake-adb + real Chromium)", (
           session: "named-tab",
           engine: "android",
         });
-        expect(namedOpen.ok).toBe(true);
+        expect(namedOpen, JSON.stringify(namedOpen)).toMatchObject({ ok: true });
 
         const snap = await callText(handlers, "snapshot", { session: "named-tab" });
         expect(snap).toContain("Named Tab Ready");
@@ -465,13 +465,13 @@ describeAndroidCdp("Android Chrome + WebView lane (fake-adb + real Chromium)", (
           session: "hybrid-native",
           engine: "android-app",
         });
-        expect(nativeOpen.ok).toBe(true);
+        expect(nativeOpen, JSON.stringify(nativeOpen)).toMatchObject({ ok: true });
 
         const wvOpen = await callJson<{ ok: boolean }>(handlers, "open_session", {
           session: "hybrid-wv",
           engine: "android",
         });
-        expect(wvOpen.ok).toBe(true);
+        expect(wvOpen, JSON.stringify(wvOpen)).toMatchObject({ ok: true });
 
         const adbLines = fakeAdb.readLogLines();
         expect(adbLines.some((l) => l.includes("shell pidof 'com.acme.hybrid'"))).toBe(true);
@@ -528,11 +528,11 @@ describeAndroidCdp("Android Chrome + WebView lane (fake-adb + real Chromium)", (
         fakeAdb.update({
           foreground: "com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity",
         });
-        const okPhone = await callJson<{ ok: boolean }>(handlers, "open_session", {
+        const okPhone = await callJson<{ ok: boolean; error?: string }>(handlers, "open_session", {
           session: "phone-chrome",
           engine: "android",
         });
-        expect(okPhone.ok).toBe(true);
+        expect(okPhone, JSON.stringify(okPhone)).toMatchObject({ ok: true });
         await callJson(handlers, "close_session", { session: "phone-chrome" });
         expect(fakeAdb.activeForwards()).toEqual([]);
       } finally {

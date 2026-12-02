@@ -211,25 +211,37 @@ export async function inspectAndroidBrowserTargets(
     ...(defaultBrowserContextId ? { defaultBrowserContextId } : {}),
   };
   const pagesByTargetId = new Map<string, Page>();
-  const incognitoContexts = new Set<BrowserContext>();
+  const incognitoOnlyContexts = new Set<BrowserContext>();
   const contexts = browser.contexts();
 
   for (const ctx of contexts) {
+    let hasNonIncognito = false;
+    let hasIncognito = false;
     for (const page of ctx.pages()) {
       if (page.isClosed()) continue;
       const info = await pageTargetInfo(page).catch(() => undefined);
       if (!info) continue;
       pagesByTargetId.set(info.targetId, page);
       if (isIncognitoTarget(info, incognitoContextIds, incognitoOpts)) {
-        incognitoContexts.add(ctx);
+        hasIncognito = true;
+      } else {
+        hasNonIncognito = true;
       }
       if (!targets.some((t) => t.targetId === info.targetId)) {
         targets.push(info);
       }
     }
+    // Over CDP (`connectOverCDP`), Playwright attaches externally-created
+    // incognito pages onto its single `_defaultContext` (whose own
+    // `_browserContextId` is undefined, so `newPage()` still creates a
+    // non-incognito tab). Only treat a context as incognito-only when every
+    // live page it holds is incognito and it holds zero non-incognito pages.
+    if (hasIncognito && !hasNonIncognito) {
+      incognitoOnlyContexts.add(ctx);
+    }
   }
 
-  const defaultContext = contexts.find((ctx) => !incognitoContexts.has(ctx));
+  const defaultContext = contexts.find((ctx) => !incognitoOnlyContexts.has(ctx));
   return {
     incognitoContextIds,
     browserContextsKnown,
