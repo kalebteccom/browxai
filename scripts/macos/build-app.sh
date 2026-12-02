@@ -108,13 +108,17 @@ json_field() {
 [ $# -eq 1 ] || die "usage: $0 <out-dir>"
 OUT_REQ="$1"
 
-for tool in swiftc lipo ditto shasum plutil file curl tar perl xattr sed awk find; do
+for tool in swiftc lipo ditto shasum plutil file curl tar perl xattr sed awk find sips iconutil; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool not found on PATH. swiftc comes with Xcode or its command line tools."
 done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(abs_dir "$SCRIPT_DIR/../..")" || die "cannot resolve the repository root"
 MACOS_DIR="$REPO_ROOT/macos"
+ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
+ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
+[ -x "$ICON_SCRIPT" ] || die "missing executable $ICON_SCRIPT"
+[ -f "$ICON_SOURCE" ] || die "missing icon source $ICON_SOURCE"
 for f in launcher/main.swift Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
   desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/input.swift desktop-helper/main.swift; do
@@ -216,7 +220,7 @@ CONTENTS="$APP/Contents"
 RES="$CONTENTS/Resources"
 DESKTOP_HELPER_APP="$CONTENTS/Library/LoginItems/$DESKTOP_HELPER_APP_NAME.app"
 DESKTOP_HELPER_CONTENTS="$DESKTOP_HELPER_APP/Contents"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents" "$DESKTOP_HELPER_CONTENTS/MacOS" "$RES/bin" "$RES/node/bin" "$RES/app"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents" "$DESKTOP_HELPER_CONTENTS/MacOS" "$DESKTOP_HELPER_CONTENTS/Resources" "$RES/bin" "$RES/node/bin" "$RES/app"
 
 printf 'version:        %s\n' "$VERSION"
 printf 'source:         %s (%s)\n' "$SRC" "$SRC_KIND"
@@ -406,6 +410,12 @@ cp "$MACOS_DIR/wrappers/browxai" "$RES/bin/browxai"
 cp "$MACOS_DIR/wrappers/browxai-cloud" "$RES/bin/browxai-cloud"
 chmod 755 "$RES/bin/browxai" "$RES/bin/browxai-cloud"
 
+# App icon (.icns), generated from brand/browxai-glass-aurora-1024.png and copied
+# into both the host app and the nested desktop helper login item.
+"$ICON_SCRIPT" "$RES" "$ICON_SOURCE" || die "make-icon.sh failed"
+cp "$RES/AppIcon.icns" "$DESKTOP_HELPER_CONTENTS/Resources/AppIcon.icns"
+chmod 644 "$DESKTOP_HELPER_CONTENTS/Resources/AppIcon.icns"
+
 if [ -f "$SRC/THIRD_PARTY_NOTICES.md" ]; then
   cp "$SRC/THIRD_PARTY_NOTICES.md" "$RES/THIRD_PARTY_NOTICES.md"
 else
@@ -438,12 +448,16 @@ ident="$(plutil -extract CFBundleIdentifier raw -o - "$CONTENTS/Info.plist")"
 [ "$ident" = "$BUNDLE_ID" ] || die "Info.plist bundle id is '$ident'"
 shown="$(plutil -extract CFBundleShortVersionString raw -o - "$CONTENTS/Info.plist")"
 [ "$shown" = "$VERSION" ] || die "Info.plist version is '$shown', expected $VERSION"
+icon_name="$(plutil -extract CFBundleIconFile raw -o - "$CONTENTS/Info.plist")"
+[ "$icon_name" = "AppIcon" ] || die "Info.plist icon is '$icon_name', expected AppIcon"
 label="$(plutil -extract Label raw -o - "$AGENT_PLIST")"
 [ "$label" = "$BUNDLE_ID.agent" ] || die "the agent plist label is '$label'"
 bundle_program="$(plutil -extract BundleProgram raw -o - "$AGENT_PLIST")"
 [ -f "$APP/$bundle_program" ] && [ -x "$APP/$bundle_program" ] || die "the agent plist's BundleProgram '$bundle_program' is not an executable in the app"
 dh_ident="$(plutil -extract CFBundleIdentifier raw -o - "$DESKTOP_HELPER_CONTENTS/Info.plist")"
 [ "$dh_ident" = "$DESKTOP_HELPER_BUNDLE_ID" ] || die "desktop helper Info.plist bundle id is '$dh_ident'"
+dh_icon="$(plutil -extract CFBundleIconFile raw -o - "$DESKTOP_HELPER_CONTENTS/Info.plist")"
+[ "$dh_icon" = "AppIcon" ] || die "desktop helper Info.plist icon is '$dh_icon', expected AppIcon"
 dh_label="$(plutil -extract Label raw -o - "$DESKTOP_HELPER_AGENT_PLIST")"
 [ "$dh_label" = "$DESKTOP_HELPER_BUNDLE_ID" ] || die "desktop helper agent plist label is '$dh_label'"
 dh_program="$(plutil -extract BundleProgram raw -o - "$DESKTOP_HELPER_AGENT_PLIST")"
@@ -456,7 +470,7 @@ want_archs="$(printf '%s\n' $ARCH_LIST | sort | tr '\n' ' ' | sed 's/ $//')"
 [ "$main_archs" = "$want_archs" ] || die "the launcher has '$main_archs', expected '$want_archs'"
 [ "$node_archs" = "$want_archs" ] || die "node has '$node_archs', expected '$want_archs'"
 [ "$dh_archs" = "$want_archs" ] || die "the desktop helper has '$dh_archs', expected '$want_archs'"
-for f in "$APP/$NODE_REL" "$RES/app/dist/cli.js" "$RES/app/package.json" "$RES/bin/browxai" "$RES/bin/browxai-cloud" "$RES/node-LICENSE"; do
+for f in "$APP/$NODE_REL" "$RES/app/dist/cli.js" "$RES/app/package.json" "$RES/bin/browxai" "$RES/bin/browxai-cloud" "$RES/node-LICENSE" "$RES/AppIcon.icns" "$DESKTOP_HELPER_CONTENTS/Resources/AppIcon.icns"; do
   [ -f "$f" ] || die "missing ${f#"$APP"/}"
 done
 [ -x "$RES/bin/browxai" ] && [ -x "$RES/bin/browxai-cloud" ] || die "a wrapper is not executable"

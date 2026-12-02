@@ -99,6 +99,16 @@ MAIN="$APP/Contents/MacOS/$EXEC_NAME"
 NODE_BIN="$APP/$NODE_REL"
 printf 'bundle id: %s\nversion:   %s\n' "$BUNDLE_ID" "$VERSION"
 
+ICON_NAME="$(plutil -extract CFBundleIconFile raw -o - "$INFO" 2>/dev/null || true)"
+if [ -n "$ICON_NAME" ]; then
+  ICON_FILE="$APP/Contents/Resources/${ICON_NAME%.icns}.icns"
+  if [ -f "$ICON_FILE" ] && [ ! -L "$ICON_FILE" ]; then
+    ok "app icon present (Contents/Resources/${ICON_NAME%.icns}.icns)"
+  else
+    fail "Info.plist names icon '$ICON_NAME' but Contents/Resources/${ICON_NAME%.icns}.icns is missing"
+  fi
+fi
+
 step "Signature, deep and strict"
 if out="$(codesign --verify --deep --strict --verbose=2 "$APP" 2>&1)"; then
   ok "codesign --verify --deep --strict"
@@ -268,6 +278,15 @@ else
   [ -z "$dh_ents" ] && ok "desktop helper carries no entitlements" || fail "desktop helper carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
   codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
   codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
+  dh_icon_name="$(plutil -extract CFBundleIconFile raw -o - "$DH_APP/Contents/Info.plist" 2>/dev/null || true)"
+  if [ -n "$dh_icon_name" ]; then
+    dh_icon_file="$DH_APP/Contents/Resources/${dh_icon_name%.icns}.icns"
+    if [ -f "$dh_icon_file" ] && [ ! -L "$dh_icon_file" ]; then
+      ok "desktop helper icon present (Contents/Resources/${dh_icon_name%.icns}.icns)"
+    else
+      fail "desktop helper Info.plist names icon '$dh_icon_name' but Contents/Resources/${dh_icon_name%.icns}.icns is missing"
+    fi
+  fi
 fi
 if [ ! -f "$DH_PLIST" ]; then
   fail "desktop helper agent plist is missing ($DESKTOP_HELPER_PLIST_REL)"
