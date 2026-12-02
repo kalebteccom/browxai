@@ -9,10 +9,9 @@ import {
   mkdirSync,
   realpathSync,
   rmSync,
-  statSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { NativeSessionHandle } from "../engine/native-types.js";
 import {
   assertWritableWorkspacePath,
@@ -102,9 +101,38 @@ export function sanitizeNativePushName(raw: string): string {
   return fallback;
 }
 
+/** Verify no existing path component strictly under `root` is a symbolic link.
+ *  Resolves `root` with `realpathSync` first so OS-level temp symlinks (such as
+ *  macOS `/var -> /private/var`) above the workspace root do not false-positive. */
+export function assertNoSymlinkSegmentsUnderRoot(root: string, absPath: string): void {
+  const resolvedRoot = resolve(root);
+  const resolvedTarget = resolve(absPath);
+  const rel = relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel === "." || rel.startsWith("..") || rel.includes(`..${sep}`)) return;
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(resolvedRoot);
+  } catch {
+    return;
+  }
+  const segments = rel.split(sep).filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const current = join(realRoot, ...segments.slice(0, i + 1));
+    if (
+      (existsSync(current) || isDanglingSymlink(current)) &&
+      lstatSync(current).isSymbolicLink()
+    ) {
+      throw new Error(
+        `native-file-symlink-refused: refusing symbolic link "${segments[i]}" inside $BROWX_WORKSPACE.`,
+      );
+    }
+  }
+}
+
 /** Resolve and validate a workspace file about to be pushed to an emulator or
- *  simulator. Rejects workspace escapes, protected profile dirs, non-regular
- *  files, and files above `maxBytes`. */
+ *  simulator. Rejects workspace escapes, protected profile dirs, symlinks (leaf
+ *  or parent components inside the workspace), non-regular files, and files
+ *  above `maxBytes`. */
 export function resolveNativePushSourcePath(
   workspaceRoot: string,
   localPath: string,
@@ -116,11 +144,17 @@ export function resolveNativePushSourcePath(
     );
   }
   const absPath = resolveWorkspaceReadPath(workspaceRoot, localPath, "app_file_push");
+  assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   let st;
   try {
-    st = statSync(absPath);
+    st = lstatSync(absPath);
   } catch {
     throw new Error(`app_file_push: workspace file does not exist ("${localPath}").`);
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(
+      `native-file-symlink-refused: refusing to push symbolic link "${localPath}" from $BROWX_WORKSPACE.`,
+    );
   }
   if (!st.isFile()) {
     throw new Error(`app_file_push: "${localPath}" is not a regular file.`);
@@ -138,7 +172,8 @@ export function resolveNativePushSourcePath(
 }
 
 /** Resolve the host destination inside `$BROWX_WORKSPACE` for `app_file_pull`,
- *  sanitising the on-disk filename and verifying writable workspace confinement. */
+ *  sanitising the on-disk filename, refusing symlinked parents or targets, and
+ *  verifying writable workspace confinement. */
 export function resolveNativePullDestPath(
   workspaceRoot: string,
   sessionId: string,
@@ -154,10 +189,12 @@ export function resolveNativePullDestPath(
     : join(".downloads", sessionId, suggestedFilename);
 
   const absPath = resolveWorkspaceWritePath(workspaceRoot, candidate, "app_file_pull");
+  assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   const parent = dirname(absPath);
   // BROWX_WORKSPACE-derived via resolveWorkspaceWritePath above.
   mkdirSync(parent, { recursive: true });
   // Re-check after mkdir so a racing symlink cannot escape the workspace.
+  assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   assertWritableWorkspacePath(workspaceRoot, absPath, "app_file_pull");
 
   const rel = relative(workspaceRoot, absPath).split(sep).join("/");
@@ -201,6 +238,7 @@ export function verifyPulledLocalFile(
       `native-file-too-large: pulled file is ${st.size} bytes, exceeding the ${maxBytes}-byte limit.`,
     );
   }
+  assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   assertWritableWorkspacePath(workspaceRoot, absPath, "app_file_pull");
   return st.size;
 }
@@ -244,7 +282,12 @@ export function resolveSimulatorContainerFile(
   relPath: string,
   mode: "read" | "write",
   maxBytes = NATIVE_FILE_MAX_BYTES,
-): { readonly absPath: string; readonly safeRelPath: string; readonly bytes?: number } {
+): {
+  readonly absPath: string;
+  readonly safeRelPath: string;
+  readonly containerRealRoot: string;
+  readonly bytes?: number;
+} {
   const safeRelPath = sanitizeNativeRemoteRelativePath(relPath);
   let root: string;
   try {
@@ -269,7 +312,9 @@ export function resolveSimulatorContainerFile(
 
     if (existsSync(current) || isDanglingSymlink(current)) {
       const bytes = inspectExistingContainerSegment(current, seg, isLast, mode, maxBytes);
-      if (bytes !== undefined) return { absPath: current, safeRelPath, bytes };
+      if (bytes !== undefined) {
+        return { absPath: current, safeRelPath, containerRealRoot: root, bytes };
+      }
     } else if (mode === "read") {
       throw new Error(
         `native-file-not-found: "${safeRelPath}" does not exist in the simulator container.`,
@@ -279,7 +324,7 @@ export function resolveSimulatorContainerFile(
       mkdirSync(join(root, ...segments.slice(0, i + 1)), { recursive: false });
     }
   }
-  return { absPath: current, safeRelPath };
+  return { absPath: current, safeRelPath, containerRealRoot: root };
 }
 
 function isDanglingSymlink(p: string): boolean {
@@ -300,11 +345,29 @@ export function copyFromSimulatorContainer(srcAbsPath: string, destAbsPath: stri
   copyFileSync(srcAbsPath, destAbsPath);
 }
 
-/** Best-effort removal of a managed iOS Simulator per-session scratch directory. */
-export function removeManagedIosScratchDir(scratchDir: string): void {
-  if (!isManagedScratchDirBasename(basename(scratchDir))) return;
+/** Best-effort removal of a managed iOS Simulator per-session scratch directory.
+ *  Refuses symlinks on BOTH the leaf (`browx-<token>`) and its parent
+ *  (`Documents`), and verifies realpath containment under `expectedContainerRoot`. */
+export function removeManagedIosScratchDir(
+  scratchDir: string,
+  expectedContainerRoot?: string,
+): void {
+  const leaf = basename(scratchDir);
+  if (!isManagedScratchDirBasename(leaf)) return;
+  const parentDir = dirname(scratchDir);
+  if (basename(parentDir) !== "Documents") return;
   try {
-    if (lstatSync(scratchDir).isSymbolicLink()) return;
+    const parentStat = lstatSync(parentDir);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
+    const leafStat = lstatSync(scratchDir);
+    if (leafStat.isSymbolicLink() || !leafStat.isDirectory()) return;
+    const realParent = realpathSync(parentDir);
+    const realLeaf = realpathSync(scratchDir);
+    if (realLeaf !== join(realParent, leaf)) return;
+    if (expectedContainerRoot) {
+      const realExpected = realpathSync(expectedContainerRoot);
+      if (realParent !== join(realExpected, "Documents")) return;
+    }
     rmSync(scratchDir, { recursive: true, force: true });
   } catch {
     /* best-effort cleanup */
@@ -317,7 +380,9 @@ export interface NativeScratchState {
   readonly token: string;
   readonly androidScratchDir: string;
   androidScratchCreated: boolean;
-  iosScratchDirs: Set<string>;
+  /** Verified `scratchDir -> containerRealRoot` pairs registered ONLY after
+   *  `resolveSimulatorContainerFile` verifies no symlinks along the path. */
+  iosScratchDirs: Map<string, string>;
   closed: boolean;
 }
 
@@ -331,7 +396,7 @@ export function scratchStateFor(handle: NativeSessionHandle): NativeScratchState
       token,
       androidScratchDir: `${ANDROID_SCRATCH_BASE}/${token}`,
       androidScratchCreated: false,
-      iosScratchDirs: new Set<string>(),
+      iosScratchDirs: new Map<string, string>(),
       closed: false,
     };
     scratchStates.set(handle, state);

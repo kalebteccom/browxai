@@ -125,21 +125,52 @@ export function pullScratchFileArgs(
   return [...serialFlag(serial), "pull", remoteFile, localPath];
 }
 
-/** `adb -s <serial> shell stat -c '%F:%s' <remoteFile>` to verify file type
- *  (no symlinks) and size before pulling. */
+const STAT_WALK_SCRIPT =
+  'target="$1"; shift; for p in "$@"; do if [ -L "$p" ]; then echo "symbolic link:0"; exit 0; fi; done; stat -c "%F:%s" "$target"';
+
+const RUN_AS_COPY_IN_SCRIPT =
+  'src="$1"; dst="$2"; shift 2; if [ -L "$src" ]; then echo "native-file-symlink-refused:$src" >&2; exit 2; fi; for p in "$@"; do if [ -L "$p" ]; then echo "native-file-symlink-refused:$p" >&2; exit 2; fi; done; if [ -d "$dst" ]; then echo "native-file-not-regular:$dst" >&2; exit 2; fi; mkdir -p "$(dirname "$dst")" && cp "$src" "$dst"';
+
+const RUN_AS_COPY_OUT_SCRIPT =
+  'src="$1"; dst="$2"; shift 2; if [ -L "$dst" ]; then echo "native-file-symlink-refused:$dst" >&2; exit 2; fi; for p in "$@"; do if [ -L "$p" ]; then echo "native-file-symlink-refused:$p" >&2; exit 2; fi; done; cp "$src" "$dst"';
+
+/** Build every prefix path from `rootDir` through each segment of `relPath` so
+ *  a single device-side shell loop checks every intermediate component and the
+ *  leaf for symlinks (`[ -L "$p" ]`). */
+function androidPathPrefixes(rootDir: string, relPath: string): string[] {
+  const segments = relPath.split("/").filter(Boolean);
+  const prefixes = [rootDir];
+  let cur = rootDir;
+  for (const seg of segments) {
+    cur = `${cur}/${seg}`;
+    prefixes.push(cur);
+  }
+  return prefixes;
+}
+
+/** `adb -s <serial> shell sh -c <walk-and-stat> _ <remoteFile> <prefixes...>`
+ *  to verify NO prefix under the managed scratch dir (nor the leaf) is a
+ *  symlink and read the regular file size before pulling. */
 export function statScratchFileArgs(remoteFile: string, serial?: string): readonly string[] {
   assertManagedScratchFile(remoteFile);
+  const m = /^(\/sdcard\/Download\/browx-[0-9a-f]{16})\/(.+)$/.exec(remoteFile);
+  if (!m) {
+    throw new Error(`native-file-invalid-path: scratch path "${remoteFile}" is malformed.`);
+  }
+  const prefixes = androidPathPrefixes(m[1]!, m[2]!);
   return [
     ...serialFlag(serial),
     "shell",
-    "stat",
+    "sh",
     "-c",
-    shellQuote("%F:%s"),
+    shellQuote(STAT_WALK_SCRIPT),
+    "_",
     shellQuote(remoteFile),
+    ...prefixes.map(shellQuote),
   ];
 }
 
-/** `adb -s <serial> shell run-as <appId> stat -c '%F:%s' files/<relPath>`. */
+/** `adb -s <serial> shell run-as <appId> sh -c <walk-and-stat> _ files/<relPath> <prefixes...>`. */
 export function runAsStatFileArgs(
   appId: string,
   relPath: string,
@@ -147,20 +178,25 @@ export function runAsStatFileArgs(
 ): readonly string[] {
   assertValidAppId(appId);
   const target = assertAppDataRelPath(relPath);
+  const safeRel = target.replace(/^files\//, "");
+  const prefixes = androidPathPrefixes("files", safeRel);
   return [
     ...serialFlag(serial),
     "shell",
     "run-as",
     shellQuote(appId),
-    "stat",
+    "sh",
     "-c",
-    shellQuote("%F:%s"),
+    shellQuote(STAT_WALK_SCRIPT),
+    "_",
     shellQuote(target),
+    ...prefixes.map(shellQuote),
   ];
 }
 
-/** `adb -s <serial> shell run-as <appId> cp <stagedScratchFile> files/<relPath>`
- *  (creating intermediate parent dirs safely via positional args). */
+/** `adb -s <serial> shell run-as <appId> sh -c <symlink-guard-mkdir-cp> _ <stagedScratchFile> files/<relPath> <prefixes...>`.
+ *  Refuses any symlink on the staged file, `files`, any intermediate directory,
+ *  or the final destination before creating directories or copying. */
 export function runAsCopyInArgs(
   appId: string,
   stagedScratchFile: string,
@@ -170,6 +206,8 @@ export function runAsCopyInArgs(
   assertValidAppId(appId);
   assertManagedScratchFile(stagedScratchFile);
   const target = assertAppDataRelPath(relPath);
+  const safeRel = target.replace(/^files\//, "");
+  const prefixes = androidPathPrefixes("files", safeRel);
   return [
     ...serialFlag(serial),
     "shell",
@@ -177,14 +215,15 @@ export function runAsCopyInArgs(
     shellQuote(appId),
     "sh",
     "-c",
-    shellQuote('mkdir -p "$(dirname "$2")" && cp "$1" "$2"'),
+    shellQuote(RUN_AS_COPY_IN_SCRIPT),
     "_",
     shellQuote(stagedScratchFile),
     shellQuote(target),
+    ...prefixes.map(shellQuote),
   ];
 }
 
-/** `adb -s <serial> shell run-as <appId> cp files/<relPath> <stagedScratchFile>`. */
+/** `adb -s <serial> shell run-as <appId> sh -c <symlink-guard-cp> _ files/<relPath> <stagedScratchFile> <prefixes...>`. */
 export function runAsCopyOutArgs(
   appId: string,
   relPath: string,
@@ -194,14 +233,20 @@ export function runAsCopyOutArgs(
   assertValidAppId(appId);
   assertManagedScratchFile(stagedScratchFile);
   const target = assertAppDataRelPath(relPath);
+  const safeRel = target.replace(/^files\//, "");
+  const prefixes = androidPathPrefixes("files", safeRel);
   return [
     ...serialFlag(serial),
     "shell",
     "run-as",
     shellQuote(appId),
-    "cp",
+    "sh",
+    "-c",
+    shellQuote(RUN_AS_COPY_OUT_SCRIPT),
+    "_",
     shellQuote(target),
     shellQuote(stagedScratchFile),
+    ...prefixes.map(shellQuote),
   ];
 }
 

@@ -187,6 +187,29 @@ export function extraCapabilitiesForNativePermissions(
   return [...extra];
 }
 
+/** Return canonical names, trimmed lowercase raw requested names, and short
+ *  aliases for `specs` (deduplicated) so `permissionPolicy.perPermission`
+ *  entries keyed by an alias (e.g. `location`, `media`) cannot bypass
+ *  `ask-human` / `human-gate-override`. */
+export function permissionPolicyNamesFor(
+  specs: readonly NativePermissionSpec[],
+  rawRequested: readonly string[],
+): string[] {
+  const canonicalSet = new Set(specs.map((s) => s.canonical));
+  const out = new Set<string>();
+  for (const s of specs) out.add(s.canonical);
+  for (const raw of rawRequested) {
+    const key = raw.trim().toLowerCase();
+    if (key) out.add(key);
+  }
+  for (const [alias, canonical] of Object.entries(ALIASES)) {
+    if (canonicalSet.has(canonical) && !alias.startsWith("android.permission.")) {
+      out.add(alias);
+    }
+  }
+  return [...out];
+}
+
 /** Map canonical specs to Android `android.permission.*` names (deduplicated). */
 export function androidPermissionsFor(specs: readonly NativePermissionSpec[]): string[] {
   const out: string[] = [];

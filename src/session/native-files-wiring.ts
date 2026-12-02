@@ -3,7 +3,7 @@
 // addmedia` and `get_app_container`), and explicit physical-device refusals.
 
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import type {
   NativeFilePullResult,
   NativeFilePushResult,
@@ -110,8 +110,8 @@ export function buildAndroidFileTransferSource(
       );
     }
     if (!state.androidScratchCreated) {
-      state.androidScratchCreated = true;
       await device.manageScratch({ kind: "mkdir", dir: state.androidScratchDir });
+      state.androidScratchCreated = true;
       if (state.closed) {
         await cleanupScratch();
         throw new Error(
@@ -249,8 +249,8 @@ export function buildIosSimulatorFileTransferSource(
 
   const cleanupScratch = (): Promise<void> => {
     state.closed = true;
-    for (const dir of state.iosScratchDirs) {
-      removeManagedIosScratchDir(dir);
+    for (const [dir, containerRealRoot] of state.iosScratchDirs) {
+      removeManagedIosScratchDir(dir, containerRealRoot);
     }
     state.iosScratchDirs.clear();
     return Promise.resolve();
@@ -283,17 +283,19 @@ export function buildIosSimulatorFileTransferSource(
       if (req.scope === "scratch") {
         const safeName = sanitizeNativePushName(req.name);
         const containerRel = `Documents/${state.token}/${safeName}`;
-        const scratchDir = join(containerRoot, "Documents", state.token);
-        state.iosScratchDirs.add(scratchDir);
         const dest = resolveSimulatorContainerFile(
           containerRoot,
           containerRel,
           "write",
           NATIVE_FILE_MAX_BYTES,
         );
+        // Register ONLY after `resolveSimulatorContainerFile` verified `containerRoot`
+        // and every parent segment (`Documents`, `browx-<token>`) are not symlinks.
+        const scratchDir = dirname(dest.absPath);
+        state.iosScratchDirs.set(scratchDir, dest.containerRealRoot);
         copyIntoSimulatorContainer(req.localPath, dest.absPath);
         if (state.closed) {
-          removeManagedIosScratchDir(scratchDir);
+          removeManagedIosScratchDir(scratchDir, dest.containerRealRoot);
           throw new Error("native-file-session-closed: session closed during file push.");
         }
         return {

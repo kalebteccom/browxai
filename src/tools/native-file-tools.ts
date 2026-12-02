@@ -11,6 +11,7 @@ import { requireNative } from "../engine/session-native.js";
 import { NATIVE_FILE_MAX_BYTES, resolveNativePushSourcePath } from "../page/native-file-paths.js";
 import {
   extraCapabilitiesForNativePermissions,
+  permissionPolicyNamesFor,
   resolveNativePermissions,
 } from "../page/native-permissions-policy.js";
 import type { SessionEntry } from "../session/registry.js";
@@ -51,6 +52,15 @@ export async function handleNativeGrantPermissions(
   const effectiveAction: NativePermissionAction =
     opts.action ?? (list.length === 0 ? "reset" : "grant");
 
+  if (effectiveAction === "reset" && list.length > 0) {
+    return failure(
+      new Error(
+        'native-permission-not-allowed: omit `permissions` (or pass `[]`) when `action` is "reset"; ' +
+          'use `action: "revoke"` to remove specific permissions.',
+      ),
+    );
+  }
+
   if (effectiveAction !== "reset" && list.length === 0) {
     return failure(
       new Error(
@@ -71,12 +81,12 @@ export async function handleNativeGrantPermissions(
         );
         if (capRefused) return capRefused;
       }
-      // Native apps have no page-side JS wrappers, so every permission held on
-      // `ask-human` in the session permission policy requires `human-gate-override`.
+      // Native apps have no page-side JS wrappers, so every permission (canonical,
+      // raw requested name, or alias) held on `ask-human` requires `human-gate-override`.
       const heldRefused = askHumanGrantGate(
         gateCheck,
         "grant_permissions",
-        specs.map((s) => s.canonical),
+        permissionPolicyNamesFor(specs, list),
         (name) => entry.permission.modeFor(name),
         [],
       );

@@ -1,5 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NativeSessionHandle } from "../engine/native-types.js";
@@ -11,6 +21,9 @@ import {
   pmRevokeArgs,
   removeScratchArgs,
   runAsCopyInArgs,
+  runAsCopyOutArgs,
+  runAsStatFileArgs,
+  statScratchFileArgs,
 } from "../engine/adapters/android-app/adb-file-perm-commands.js";
 import { AndroidDevice, type AndroidDeviceIO } from "../engine/adapters/android-app/device.js";
 import { AndroidDeviceRateLimiter } from "../engine/adapters/android-app/device-limits.js";
@@ -27,20 +40,27 @@ import {
   buildIosDeviceRefusedPermissionSource,
   buildIosSimulatorPermissionSource,
 } from "../session/native-permissions-wiring.js";
+import { handleNativeGrantPermissions } from "../tools/native-file-tools.js";
+import type { SessionEntry } from "../session/registry.js";
 import {
+  removeManagedIosScratchDir,
   resolveNativePullDestPath,
   resolveNativePushSourcePath,
   resolveSimulatorContainerFile,
   sanitizeNativePushName,
   sanitizeNativeRemoteRelativePath,
+  scratchStateFor,
   verifyPulledLocalFile,
 } from "./native-file-paths.js";
 import {
   androidPermissionsFor,
   extraCapabilitiesForNativePermissions,
   iosServicesFor,
+  permissionPolicyNamesFor,
   resolveNativePermissions,
 } from "./native-permissions-policy.js";
+
+const execFileAsync = promisify(execFile);
 
 function makeHandle(overrides: Partial<NativeSessionHandle> = {}): NativeSessionHandle {
   return {
@@ -526,5 +546,310 @@ describe("native file confinement, sanitisation, symlink refusal, and close-duri
       rmSync(container, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("refuses symlinked Documents on iOS Simulator without registering or deleting outside on close", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-nf-ios-sym-ws-"));
+    const container = mkdtempSync(join(tmpdir(), "browx-nf-ios-sym-ctr-"));
+    const outside = mkdtempSync(join(tmpdir(), "browx-nf-ios-sym-out-"));
+    try {
+      const handle = makeHandle({
+        engine: "ios-app",
+        platform: "ios",
+        deviceId: "SIM-UDID-SYM",
+        app: { appId: "com.acme.ios" },
+      });
+      const state = scratchStateFor(handle);
+      const outsideScratch = join(outside, state.token);
+      mkdirSync(outsideScratch, { recursive: true });
+      const sentinel = join(outsideScratch, "keep.txt");
+      writeFileSync(sentinel, "do-not-delete");
+
+      // Symlink container/Documents -> outside directory.
+      symlinkSync(outside, join(container, "Documents"));
+
+      const src = buildIosSimulatorFileTransferSource(handle, {
+        addMedia: vi.fn(async () => undefined),
+        appDataContainer: async () => container,
+      });
+      const localTxt = join(ws, "note.txt");
+      writeFileSync(localTxt, "hello");
+
+      await expect(
+        src.push({ localPath: localTxt, name: "note.txt", scope: "scratch", bytes: 5 }),
+      ).rejects.toThrow(/native-file-symlink-refused/);
+
+      // Must NOT have registered the unverified scratch dir for cleanup.
+      expect(state.iosScratchDirs.size).toBe(0);
+
+      // Cleanup on close must not touch outside files.
+      await src.cleanupScratch();
+      expect(existsSync(sentinel)).toBe(true);
+
+      // Even calling removeManagedIosScratchDir directly refuses symlinked Documents parent.
+      removeManagedIosScratchDir(join(container, "Documents", state.token), container);
+      expect(existsSync(sentinel)).toBe(true);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(container, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses in-workspace symlinks on push source and pull destination parent", () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-nf-host-sym-"));
+    try {
+      const realDir = join(ws, "real");
+      mkdirSync(realDir, { recursive: true });
+      const realFile = join(realDir, "a.txt");
+      writeFileSync(realFile, "data");
+
+      // In-workspace leaf symlink refused on push.
+      symlinkSync(realFile, join(ws, "leaf-link.txt"));
+      expect(() => resolveNativePushSourcePath(ws, "leaf-link.txt")).toThrow(
+        /native-file-symlink-refused/,
+      );
+
+      // In-workspace symlinked parent directory refused on push.
+      symlinkSync(realDir, join(ws, "dir-link"));
+      expect(() => resolveNativePushSourcePath(ws, "dir-link/a.txt")).toThrow(
+        /native-file-symlink-refused/,
+      );
+
+      // In-workspace symlinked parent directory refused on pull destination.
+      expect(() => resolveNativePullDestPath(ws, "s1", "a.txt", "dir-link/out.txt")).toThrow(
+        /native-file-symlink-refused/,
+      );
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses multi-segment Android intermediate symlinks on pull and symlink targets on app-data push", async () => {
+    const scratchRoot = "/sdcard/Download/browx-0123456789abcdef";
+    const statScratch = statScratchFileArgs(`${scratchRoot}/a/b/c.txt`, "emulator-5554");
+    expect(statScratch).toContain(`'${scratchRoot}'`);
+    expect(statScratch).toContain(`'${scratchRoot}/a'`);
+    expect(statScratch).toContain(`'${scratchRoot}/a/b'`);
+    expect(statScratch).toContain(`'${scratchRoot}/a/b/c.txt'`);
+
+    const statApp = runAsStatFileArgs("com.acme.app", "a/b/c.txt", "emulator-5554");
+    expect(statApp).toContain("'files'");
+    expect(statApp).toContain("'files/a'");
+    expect(statApp).toContain("'files/a/b'");
+    expect(statApp).toContain("'files/a/b/c.txt'");
+
+    const copyIn = runAsCopyInArgs("com.acme.app", `${scratchRoot}/stage.bin`, "a/b/c.txt");
+    expect(copyIn).toContain("'files'");
+    expect(copyIn).toContain("'files/a'");
+    expect(copyIn).toContain("'files/a/b'");
+    expect(copyIn).toContain("'files/a/b/c.txt'");
+
+    const copyOut = runAsCopyOutArgs("com.acme.app", "a/b/c.txt", `${scratchRoot}/pull.bin`);
+    expect(copyOut).toContain("'files/a/b'");
+
+    if (process.platform === "win32") return;
+
+    const unquote = (s: string): string =>
+      s.startsWith("'") && s.endsWith("'") ? s.slice(1, -1).replaceAll("'\\''", "'") : s;
+
+    // Run the ACTUAL generated POSIX `sh -c` scripts in a real temp filesystem
+    // so both intermediate-dir symlinks and leaf symlinks are verified end-to-end.
+    const tmpRoot = mkdtempSync(join(tmpdir(), "browx-nf-sh-sym-"));
+    try {
+      const appRoot = join(tmpRoot, "app-data");
+      const filesDir = join(appRoot, "files");
+      const dbDir = join(appRoot, "databases");
+      const prefsDir = join(appRoot, "shared_prefs");
+      mkdirSync(filesDir, { recursive: true });
+      mkdirSync(dbDir, { recursive: true });
+      mkdirSync(prefsDir, { recursive: true });
+
+      const secretDb = join(dbDir, "app.db");
+      writeFileSync(secretDb, "db-secret");
+      symlinkSync(dbDir, join(filesDir, "sub"));
+
+      const authXml = join(prefsDir, "auth.xml");
+      writeFileSync(authXml, "<original/>");
+      symlinkSync(authXml, join(filesDir, "x"));
+
+      const staged = join(tmpRoot, "staged.txt");
+      writeFileSync(staged, "<pwned/>");
+
+      // 1. Intermediate symlink (`files/sub -> ../databases`) on `runAsStatFileArgs` -> "symbolic link:0".
+      const statSub = runAsStatFileArgs("com.acme.app", "sub/app.db", "emulator-5554");
+      const statIdx = statSub.indexOf("-c");
+      const { stdout: statAppOut } = await execFileAsync(
+        "sh",
+        ["-c", unquote(statSub[statIdx + 1]!), ...statSub.slice(statIdx + 2).map(unquote)],
+        { cwd: appRoot, encoding: "utf8" },
+      );
+      expect(parseRemoteStat(statAppOut)).toEqual({ kind: "symlink", bytes: 0 });
+
+      // 2. Intermediate symlink on `statScratchFileArgs` -> "symbolic link:0".
+      const scratchDir = join(tmpRoot, "scratch");
+      mkdirSync(scratchDir, { recursive: true });
+      symlinkSync(dbDir, join(scratchDir, "sub"));
+      const scratchScript = unquote(statScratch[statScratch.indexOf("-c") + 1]!);
+      const { stdout: statScratchOut } = await execFileAsync(
+        "sh",
+        [
+          "-c",
+          scratchScript,
+          "_",
+          join(scratchDir, "sub", "app.db"),
+          scratchDir,
+          join(scratchDir, "sub"),
+          join(scratchDir, "sub", "app.db"),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(parseRemoteStat(statScratchOut)).toEqual({ kind: "symlink", bytes: 0 });
+
+      // 3. `runAsCopyInArgs` refuses BOTH leaf symlink (`files/x`) and intermediate symlink (`files/sub/out.db`).
+      const copyInScript = unquote(copyIn[copyIn.indexOf("-c") + 1]!);
+      await expect(
+        execFileAsync("sh", ["-c", copyInScript, "_", staged, "files/x", "files", "files/x"], {
+          cwd: appRoot,
+          encoding: "utf8",
+        }),
+      ).rejects.toThrow(/native-file-symlink-refused/);
+      expect(readFileSync(authXml, "utf8")).toBe("<original/>");
+
+      await expect(
+        execFileAsync(
+          "sh",
+          [
+            "-c",
+            copyInScript,
+            "_",
+            staged,
+            "files/sub/override.db",
+            "files",
+            "files/sub",
+            "files/sub/override.db",
+          ],
+          { cwd: appRoot, encoding: "utf8" },
+        ),
+      ).rejects.toThrow(/native-file-symlink-refused/);
+      expect(existsSync(join(dbDir, "override.db"))).toBe(false);
+
+      // 4. `AndroidDevice.runAsAppData` surfaces `native-file-symlink-refused` cleanly.
+      const dev = new AndroidDevice("emulator-5554", {
+        text: vi.fn(async () => {
+          throw new Error("native-file-symlink-refused:files/sub");
+        }),
+        binary: vi.fn(async () => Buffer.alloc(0)),
+      });
+      await expect(
+        dev.runAsAppData({
+          kind: "copyIn",
+          appId: "com.acme.app",
+          stagedPath: `${scratchRoot}/stage.bin`,
+          relPath: "sub/override.db",
+        }),
+      ).rejects.toThrow(/native-file-symlink-refused/);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("checks alias keys in ask-human gate and refuses non-empty permissions on reset", async () => {
+    // Policy names include both canonical names and aliases/raw inputs.
+    const names = permissionPolicyNamesFor(resolveNativePermissions(["location", "media"]), [
+      "location",
+      "media",
+    ]);
+    expect(names).toContain("geolocation");
+    expect(names).toContain("location");
+    expect(names).toContain("photos");
+    expect(names).toContain("media");
+
+    const applyMock = vi.fn(async () => ({
+      appId: "com.acme.app",
+      action: "grant" as const,
+      permissions: ["geolocation"],
+      applied: [],
+    }));
+    const handle = makeHandle({
+      permissions: { apply: applyMock },
+    });
+
+    const entryForPolicy = (modes: Record<string, "ask-human" | "allow">) =>
+      ({
+        permission: {
+          modeFor: (name: string) => modes[name] ?? "allow",
+        },
+      }) as unknown as SessionEntry;
+
+    const gateRefusingOverride = (
+      _tool: string,
+      required?: readonly string[],
+    ): { content: Array<{ type: "text"; text: string }> } | null => {
+      if (required?.includes("human-gate-override")) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                requiredCapability: "human-gate-override",
+              }),
+            },
+          ],
+        };
+      }
+      return null;
+    };
+
+    // Alias key `location: "ask-human"` holds BOTH `"location"` and `"geolocation"` requests.
+    for (const req of [["location"], ["geolocation"]]) {
+      const res = await handleNativeGrantPermissions(
+        gateRefusingOverride,
+        entryForPolicy({ location: "ask-human" }),
+        handle,
+        { permissions: req, action: "grant" },
+      );
+      const body = JSON.parse((res.content[0] as { text: string }).text) as {
+        ok: boolean;
+        requiredCapability?: string;
+      };
+      expect(body.ok).toBe(false);
+      expect(body.requiredCapability).toBe("human-gate-override");
+    }
+    expect(applyMock).not.toHaveBeenCalled();
+
+    // `action: "reset"` with non-empty `permissions` refuses cleanly without resetting anything.
+    const resetRes = await handleNativeGrantPermissions(() => null, entryForPolicy({}), handle, {
+      action: "reset",
+      permissions: ["contacts"],
+    });
+    const resetBody = JSON.parse((resetRes.content[0] as { text: string }).text) as {
+      ok: boolean;
+      error?: string;
+    };
+    expect(resetBody.ok).toBe(false);
+    expect(resetBody.error).toMatch(/native-permission-not-allowed/);
+    expect(applyMock).not.toHaveBeenCalled();
+
+    // Direct wiring sources also refuse `action: "reset"` with non-empty `permissions`.
+    const setPerm = vi.fn(async () => undefined);
+    const androidSrc = buildAndroidPermissionSource(makeHandle(), {
+      setRuntimePermission: setPerm,
+    });
+    await expect(androidSrc.apply({ action: "reset", permissions: ["contacts"] })).rejects.toThrow(
+      /native-permission-not-allowed/,
+    );
+    expect(setPerm).not.toHaveBeenCalled();
+
+    const setPrivacy = vi.fn(async () => undefined);
+    const iosSrc = buildIosSimulatorPermissionSource(
+      makeHandle({ engine: "ios-app", platform: "ios", app: { appId: "com.acme.ios" } }),
+      { setPrivacy },
+    );
+    await expect(iosSrc.apply({ action: "reset", permissions: ["contacts"] })).rejects.toThrow(
+      /native-permission-not-allowed/,
+    );
+    expect(setPrivacy).not.toHaveBeenCalled();
   });
 });

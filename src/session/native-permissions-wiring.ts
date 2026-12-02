@@ -67,6 +67,12 @@ export function buildAndroidPermissionSource(
       const appId = requireAppUnderTest(handle);
 
       if (req.action === "reset") {
+        if (req.permissions.length > 0) {
+          throw new Error(
+            'native-permission-not-allowed: omit `permissions` (or pass `[]`) when `action` is "reset"; ' +
+              'use `action: "revoke"` to remove specific permissions.',
+          );
+        }
         const toRevoke = trackedAndroidPermissions(handle);
         const applied: string[] = [];
         for (const perm of toRevoke) {
@@ -119,6 +125,12 @@ export function buildIosSimulatorPermissionSource(
     }): Promise<NativePermissionResult> {
       const appId = requireAppUnderTest(handle);
       if (req.action === "reset") {
+        if (req.permissions.length > 0) {
+          throw new Error(
+            'native-permission-not-allowed: omit `permissions` (or pass `[]`) when `action` is "reset"; ' +
+              'use `action: "revoke"` to remove specific permissions.',
+          );
+        }
         await sim.setPrivacy("reset", "all", appId);
         return { appId, action: "reset", permissions: [], applied: ["all"] };
       }

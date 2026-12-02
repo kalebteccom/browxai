@@ -480,6 +480,16 @@ export class AndroidDevice {
             'Use `scope: "scratch"` or install a debuggable build.',
         );
       }
+      if (/native-file-symlink-refused/i.test(msg)) {
+        throw new Error(
+          "native-file-symlink-refused: refusing symbolic link component along Android app-data path.",
+        );
+      }
+      if (/native-file-not-regular/i.test(msg)) {
+        throw new Error(
+          "native-file-not-regular: Android app-data destination is not a regular file.",
+        );
+      }
       throw err;
     }
   }
