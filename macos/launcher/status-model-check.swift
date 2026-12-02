@@ -1,9 +1,11 @@
-// Local standalone self-check for macos/launcher/status-model.swift.
+// Local standalone self-check for macos/launcher/status-model.swift and
+// macos/desktop-helper/peer-auth.swift (`peerMayCall`).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
-//     macos/launcher/status-model.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-model.swift macos/desktop-helper/peer-auth.swift \
+//     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import Foundation
@@ -145,6 +147,74 @@ enum StatusModelCheck {
         check(
             parseHelperHelloResponse(Data()) == .unreachable("empty response"),
             "empty data should return unreachable"
+        )
+
+        // Numeric 0/1 must NOT bridge as Bool via NSNumber.
+        let numericAx = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":1,"screenRecording":false},"stopped":false}}
+            """.utf8
+        )
+        check(
+            parseHelperHelloResponse(numericAx) == .unreachable("unexpected hello payload"),
+            "numeric accessibility 1 must be rejected as non-boolean"
+        )
+        let numericSr = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":0},"stopped":false}}
+            """.utf8
+        )
+        check(
+            parseHelperHelloResponse(numericSr) == .unreachable("unexpected hello payload"),
+            "numeric screenRecording 0 must be rejected as non-boolean"
+        )
+        let numericStopped = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":true},"stopped":1}}
+            """.utf8
+        )
+        check(
+            parseHelperHelloResponse(numericStopped) == .unreachable("unexpected hello payload"),
+            "numeric stopped 1 must be rejected as non-boolean"
+        )
+        let omittedStopped = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.1.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":true}}}
+            """.utf8
+        )
+        check(
+            parseHelperHelloResponse(omittedStopped)
+                == .reachable(
+                    HelperHelloSummary(
+                        helperVersion: "0.1.0",
+                        accessibility: true,
+                        screenRecording: true,
+                        stopped: false
+                    )
+                ),
+            "omitted stopped field should default to false"
+        )
+
+        // 3b. Per-peer method allowlist in peer-auth.swift
+        let allHelperMethods = [
+            "hello", "requestPermissions", "apps", "windows", "tree", "find",
+            "frontmost", "hitTest", "humanIdleMs", "captureWindow", "pointer",
+            "keys", "text", "scroll", "launch", "quit", "focusWindow", "close",
+        ]
+        for method in allHelperMethods {
+            check(
+                peerMayCall(role: .full, method: method),
+                ".full role must retain access to \(method)"
+            )
+            let expectedLauncher = (method == "hello" || method == "close")
+            check(
+                peerMayCall(role: .launcherStatus, method: method) == expectedLauncher,
+                ".launcherStatus role access mismatch for \(method)"
+            )
+        }
+        check(
+            !peerMayCall(role: .launcherStatus, method: "unknownMethod"),
+            ".launcherStatus must refuse unknown methods"
         )
 
         // 4. Row model (all three helper states: running+ready, running+permissions missing, not running)

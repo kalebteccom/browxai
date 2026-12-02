@@ -18,8 +18,9 @@ Refreshes run off the main thread on `menuWillOpen` and every 3 seconds while
 the menu stays open (no timer runs while the menu is closed).
 
 `macos/desktop-helper/peer-auth.swift` admits `com.kalebtec.browxai` alongside
-`com.kalebtec.browxai.node` under the same Apple Team ID and same UID so the
-launcher's read-only `hello` probe works on signed builds.
+`com.kalebtec.browxai.node` under the same Apple Team ID and same UID, scoping
+the launcher to the `.launcherStatus` role (`hello` and `close` only; every
+other method refuses with `desktop-helper-peer-method-forbidden` in S1).
 
 ## Manual test states (Mac, signed or unsigned build)
 

@@ -54,7 +54,13 @@ func probeDaemonStatus(label: String, timeoutSec: TimeInterval = 1.5) -> DaemonS
     let waitResult = done.wait(timeout: .now() + timeoutSec)
     if waitResult == .timedOut {
         proc.terminate()
-        _ = done.wait(timeout: .now() + 0.3)
+        if done.wait(timeout: .now() + 0.3) == .timedOut {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                _ = kill(pid, SIGKILL)
+            }
+            _ = done.wait(timeout: .now() + 0.2)
+        }
         return .unknown("launchctl timed out")
     }
     _ = ioGroup.wait(timeout: .now() + 0.3)
@@ -97,10 +103,12 @@ func resolveDesktopHelperSocketPath() -> String {
 }
 
 private func waitForSocketReady(fd: Int32, events: Int16, deadline: TimeInterval) -> Bool {
-    let remainingMs = Int32(max(1.0, (deadline - CFAbsoluteTimeGetCurrent()) * 1000.0))
-    guard CFAbsoluteTimeGetCurrent() < deadline else { return false }
     var pfd = pollfd(fd: fd, events: events, revents: 0)
     while true {
+        let remaining = deadline - CFAbsoluteTimeGetCurrent()
+        if remaining <= 0 { return false }
+        let remainingMs = Int32(max(1.0, remaining * 1000.0))
+        pfd.revents = 0
         let rc = poll(&pfd, 1, remainingMs)
         if rc > 0 { return (pfd.revents & (events | Int16(POLLHUP) | Int16(POLLERR))) != 0 }
         if rc == 0 { return false }
@@ -113,17 +121,44 @@ private func waitForSocketReady(fd: Int32, events: Int16, deadline: TimeInterval
 /// `hello` JSON-RPC 2.0 request using this launcher's own process signature.
 func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0) -> HelperProbeState {
     guard socketPath.hasPrefix("/") else {
-        return .unreachable("socket path not absolute")
+        return .unreachable("socket path is not safe: path is not absolute")
     }
     guard socketPath.utf8.count <= maxSocketPathBytes else {
-        return .unreachable("socket path too long")
+        return .unreachable("socket path is not safe: path exceeds \(maxSocketPathBytes) bytes")
     }
+
+    let uid = getuid()
+    let parentDir = (socketPath as NSString).deletingLastPathComponent
+    var parentStat = stat()
+    if lstat(parentDir, &parentStat) != 0 {
+        return errno == ENOENT
+            ? .notRunning
+            : .unreachable("socket path is not safe: cannot stat parent directory")
+    }
+    guard (parentStat.st_mode & S_IFMT) == S_IFDIR else {
+        return .unreachable("socket path is not safe: parent is not a plain directory")
+    }
+    guard parentStat.st_uid == uid else {
+        return .unreachable("socket path is not safe: parent directory owned by another user")
+    }
+    guard (parentStat.st_mode & 0o077) == 0 else {
+        return .unreachable("socket path is not safe: parent directory accessible to group or others")
+    }
+
     var st = stat()
     if lstat(socketPath, &st) != 0 {
-        return errno == ENOENT ? .notRunning : .unreachable("socket stat failed")
+        return errno == ENOENT
+            ? .notRunning
+            : .unreachable("socket path is not safe: cannot stat socket")
     }
     guard (st.st_mode & S_IFMT) == S_IFSOCK else {
-        return .unreachable("path is not a socket")
+        return .unreachable("socket path is not safe: path is not a socket")
+    }
+    guard st.st_uid == uid else {
+        return .unreachable("socket path is not safe: socket owned by another user")
+    }
+    guard (st.st_mode & 0o077) == 0 else {
+        return .unreachable("socket path is not safe: socket accessible to group or others")
     }
 
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -199,20 +234,24 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
         }
     }
 
-    // Read response line up to `\n` or cap.
+    // Read response line up to `\n`, enforcing maxHelperResponseBytes strictly before appending.
     var response = Data()
     var chunk = [UInt8](repeating: 0, count: 4096)
-    while response.count < maxHelperResponseBytes {
+    while true {
         guard waitForSocketReady(fd: fd, events: Int16(POLLIN), deadline: deadline) else {
             return .unreachable("hello timed out")
         }
         let n = read(fd, &chunk, chunk.count)
         if n > 0 {
-            if let nlIndex = chunk[0..<n].firstIndex(of: 0x0a) {
-                response.append(contentsOf: chunk[0..<nlIndex])
+            let nlIndex = chunk[0..<n].firstIndex(of: 0x0a)
+            let takeCount = nlIndex ?? n
+            if response.count + takeCount > maxHelperResponseBytes {
+                return .unreachable("hello response too large")
+            }
+            response.append(contentsOf: chunk[0..<takeCount])
+            if nlIndex != nil {
                 break
             }
-            response.append(contentsOf: chunk[0..<n])
         } else if n == 0 {
             if response.isEmpty {
                 return .unreachable("peer rejected or closed")

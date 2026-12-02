@@ -167,7 +167,14 @@ private func writeAll(fd: Int32, data: Data) -> Bool {
     }
 }
 
-private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> Data {
+private func dispatchRequest(id: Int, method: String, params: [String: Any], role: PeerRole) -> Data {
+    guard peerMayCall(role: role, method: method) else {
+        return encodeErr(
+            id: id,
+            code: "desktop-helper-peer-method-forbidden",
+            message: "peer role is not allowed to call method '\(method)'"
+        )
+    }
     do {
         switch method {
         case "hello":
@@ -336,7 +343,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any]) -> 
     }
 }
 
-private func handleLine(_ lineData: Data) -> (response: Data, shouldClose: Bool) {
+private func handleLine(_ lineData: Data, role: PeerRole) -> (response: Data, shouldClose: Bool) {
     guard let obj = try? JSONSerialization.jsonObject(with: lineData, options: []),
         let dict = obj as? [String: Any],
         (dict["jsonrpc"] as? String) == "2.0",
@@ -356,11 +363,11 @@ private func handleLine(_ lineData: Data) -> (response: Data, shouldClose: Bool)
     }
     let id = idNum.intValue
     let params = (dict["params"] as? [String: Any]) ?? [:]
-    let resp = dispatchRequest(id: id, method: method, params: params)
+    let resp = dispatchRequest(id: id, method: method, params: params, role: role)
     return (resp, method == "close")
 }
 
-private func serveClient(fd: Int32) {
+private func serveClient(fd: Int32, role: PeerRole) {
     defer { close(fd) }
     var buffer = Data()
     var readBuf = [UInt8](repeating: 0, count: 8192)
@@ -388,7 +395,7 @@ private func serveClient(fd: Int32) {
             let lineData = buffer.subdata(in: 0..<newlineIndex)
             buffer.removeSubrange(0...newlineIndex)
             if lineData.isEmpty { continue }
-            let (response, closeAfter) = handleLine(lineData)
+            let (response, closeAfter) = handleLine(lineData, role: role)
             if !writeAll(fd: fd, data: response) { return }
             if closeAfter { return }
         }
@@ -493,10 +500,10 @@ while !shouldStop {
         continue
     }
     touchActivity()
-    if !authorizePeer(fd: clientFd, teamID: selfTeam, allowUnsignedPeer: allowUnsigned) {
+    guard let peerRole = authorizePeer(fd: clientFd, teamID: selfTeam, allowUnsignedPeer: allowUnsigned) else {
         close(clientFd)
         continue
     }
-    serveClient(fd: clientFd)
+    serveClient(fd: clientFd, role: peerRole)
     touchActivity()
 }

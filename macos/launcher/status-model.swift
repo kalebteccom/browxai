@@ -99,6 +99,15 @@ enum HelperProbeState: Equatable {
     case unreachable(String)
 }
 
+private func extractStrictBool(_ dict: [String: Any], _ key: String) -> Bool? {
+    guard let num = dict[key] as? NSNumber,
+        CFGetTypeID(num) == CFBooleanGetTypeID()
+    else {
+        return nil
+    }
+    return num.boolValue
+}
+
 /// Parse one JSON-RPC 2.0 response line returned by the desktop helper's `hello` method.
 func parseHelperHelloResponse(_ data: Data) -> HelperProbeState {
     guard !data.isEmpty else {
@@ -127,12 +136,19 @@ func parseHelperHelloResponse(_ data: Data) -> HelperProbeState {
         let helperVersion = result["helperVersion"] as? String,
         !helperVersion.isEmpty,
         let perms = result["permissions"] as? [String: Any],
-        let accessibility = perms["accessibility"] as? Bool,
-        let screenRecording = perms["screenRecording"] as? Bool
+        let accessibility = extractStrictBool(perms, "accessibility"),
+        let screenRecording = extractStrictBool(perms, "screenRecording")
     else {
         return .unreachable("unexpected hello payload")
     }
-    let stopped = (result["stopped"] as? Bool) ?? false
+    let stopped: Bool
+    if result["stopped"] == nil {
+        stopped = false
+    } else if let parsedStopped = extractStrictBool(result, "stopped") {
+        stopped = parsedStopped
+    } else {
+        return .unreachable("unexpected hello payload")
+    }
     return .reachable(
         HelperHelloSummary(
             helperVersion: helperVersion,
