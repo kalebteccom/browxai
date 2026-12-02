@@ -11,9 +11,9 @@ import { shellQuote } from "./adb-commands.js";
 
 const SCRATCH_DIR_RE = /^\/sdcard\/Download\/browx-[0-9a-f]{16}$/;
 const SCRATCH_FILE_RE =
-  /^\/sdcard\/Download\/browx-[0-9a-f]{16}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){1,4}$/;
+  /^\/sdcard\/Download\/browx-[0-9a-f]{16}(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){1,4}$/;
 const APP_DATA_REL_RE =
-  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,3}$/;
+  /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){0,3}$/;
 const ANDROID_PERM_RE = /^android\.permission\.[A-Z0-9_]+$/;
 const ANDROID_PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$/;
 

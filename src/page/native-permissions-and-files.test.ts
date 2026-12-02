@@ -326,6 +326,18 @@ describe("native file confinement, sanitisation, symlink refusal, and close-duri
     }
     expect(sanitizeNativePushName("../my report?.txt")).toBe("my_report_.txt");
     expect(sanitizeNativePushName("CON")).toBe("_CON");
+    expect(sanitizeNativeRemoteRelativePath("_CON")).toBe("_CON");
+    expect(isManagedAndroidScratchFilePath("/sdcard/Download/browx-0123456789abcdef/_CON")).toBe(
+      true,
+    );
+    expect(
+      runAsCopyInArgs(
+        "com.acme.app",
+        "/sdcard/Download/browx-0123456789abcdef/_CON",
+        "_CON",
+        "emulator-5554",
+      ),
+    ).toContain("'files/_CON'");
     expect(parseRemoteStat("regular file:42\n")).toEqual({ kind: "regular", bytes: 42 });
     expect(parseRemoteStat("symbolic link:15\n")).toEqual({ kind: "symlink", bytes: 15 });
   });

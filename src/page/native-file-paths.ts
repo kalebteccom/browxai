@@ -27,7 +27,7 @@ export const ANDROID_SCRATCH_BASE = "/sdcard/Download";
 
 const SCRATCH_TOKEN_RE = /^browx-[0-9a-f]{16}$/;
 const MANAGED_ANDROID_SCRATCH_DIR_RE = /^\/sdcard\/Download\/browx-[0-9a-f]{16}$/;
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 
 const IOS_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   ".png",
