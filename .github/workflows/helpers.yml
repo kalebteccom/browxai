@@ -1,0 +1,305 @@
+name: helpers
+
+# Native helper artifact release workflow (RFC 0016 D20, RFC 0018 D3/D4).
+#
+# Hard constraints:
+#   - Tag-triggered ONLY on `helpers-v*`. Never `pull_request*`-reachable.
+#   - Decoupled from `release.yml` (`v*.*.*`): builds Linux desktop helpers and
+#     the Android pinch DEX, attests SLSA build provenance, and publishes an
+#     immutable GitHub Release (draft until all assets upload, then published).
+#     A separate reviewed PR then pastes the printed SHA-256 + byte lengths into
+#     `src/engine/adapters/desktop/helper-pins.ts` and
+#     `src/engine/adapters/android-app/pinch-helper-pins.ts` before the next
+#     `v*.*.*` npm release.
+#   - No npm publishing, no secrets beyond `GITHUB_TOKEN`, no third-party
+#     actions beyond those already used in `release.yml` plus
+#     `actions/attest-build-provenance`. Every `uses:` is pinned by full SHA.
+#   - Workflow-level `permissions: {}`; per-job least privilege:
+#     `id-token: write` + `attestations: write` ONLY on `attest`;
+#     `contents: write` ONLY on `publish-release` behind `environment: release`.
+
+on:
+  push:
+    tags:
+      - "helpers-v*"
+
+permissions: {}
+
+concurrency:
+  group: helpers-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify pinned Rust toolchain and run workspace tests
+        run: |
+          set -euo pipefail
+          cd helpers/desktop
+          want="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)"
+          [ -n "$want" ] || { echo "rust-toolchain.toml missing channel" >&2; exit 1; }
+          rustup toolchain install "$want" --profile minimal --component rustfmt --component clippy
+          rustup show active-toolchain
+          cargo --version
+          cargo test --workspace --locked
+      - name: Reproducible double-build linux-x64 desktop helper
+        run: |
+          set -euo pipefail
+          cd helpers/desktop
+          export CARGO_INCREMENTAL=0
+          export RUSTFLAGS="--remap-path-prefix=${PWD}=/src -C link-arg=-Wl,--build-id=none"
+          CARGO_TARGET_DIR="${PWD}/target-a" cargo build --release --locked --target x86_64-unknown-linux-gnu --bin browxai-desktop-helper
+          CARGO_TARGET_DIR="${PWD}/target-b" cargo build --release --locked --target x86_64-unknown-linux-gnu --bin browxai-desktop-helper
+          BIN_A="${PWD}/target-a/x86_64-unknown-linux-gnu/release/browxai-desktop-helper"
+          BIN_B="${PWD}/target-b/x86_64-unknown-linux-gnu/release/browxai-desktop-helper"
+          sha256sum "$BIN_A" "$BIN_B"
+          cmp -s "$BIN_A" "$BIN_B" || { echo "Reproducibility check failed: linux-x64 helper builds differ" >&2; exit 1; }
+          file -b "$BIN_A" | grep -q 'ELF 64-bit LSB.*x86-64' || { echo "Unexpected ELF format: $(file -b "$BIN_A")" >&2; exit 1; }
+          mkdir -p "${GITHUB_WORKSPACE}/dist-helpers"
+          cp "$BIN_A" "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-x64"
+          chmod 755 "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-x64"
+      - name: Upload linux-x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helper-linux-x64
+          path: dist-helpers/browxai-desktop-helper-linux-x64
+          retention-days: 1
+          if-no-files-found: error
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install aarch64 cross-linker and pinned Rust target
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          cd helpers/desktop
+          want="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)"
+          [ -n "$want" ] || { echo "rust-toolchain.toml missing channel" >&2; exit 1; }
+          rustup toolchain install "$want" --profile minimal --target aarch64-unknown-linux-gnu
+          rustup show active-toolchain
+      - name: Reproducible double-build linux-arm64 desktop helper
+        run: |
+          set -euo pipefail
+          cd helpers/desktop
+          export CARGO_INCREMENTAL=0
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export RUSTFLAGS="--remap-path-prefix=${PWD}=/src -C link-arg=-Wl,--build-id=none"
+          CARGO_TARGET_DIR="${PWD}/target-a" cargo build --release --locked --target aarch64-unknown-linux-gnu --bin browxai-desktop-helper
+          CARGO_TARGET_DIR="${PWD}/target-b" cargo build --release --locked --target aarch64-unknown-linux-gnu --bin browxai-desktop-helper
+          BIN_A="${PWD}/target-a/aarch64-unknown-linux-gnu/release/browxai-desktop-helper"
+          BIN_B="${PWD}/target-b/aarch64-unknown-linux-gnu/release/browxai-desktop-helper"
+          sha256sum "$BIN_A" "$BIN_B"
+          cmp -s "$BIN_A" "$BIN_B" || { echo "Reproducibility check failed: linux-arm64 helper builds differ" >&2; exit 1; }
+          file -b "$BIN_A" | grep -q 'ELF 64-bit LSB.*ARM aarch64' || { echo "Unexpected ELF format: $(file -b "$BIN_A")" >&2; exit 1; }
+          mkdir -p "${GITHUB_WORKSPACE}/dist-helpers"
+          cp "$BIN_A" "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-arm64"
+          chmod 755 "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-arm64"
+      - name: Upload linux-arm64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helper-linux-arm64
+          path: dist-helpers/browxai-desktop-helper-linux-arm64
+          retention-days: 1
+          if-no-files-found: error
+
+  build-android-pinch:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Reproducible double-build Android pinch DEX (JDK 21 + pinned R8)
+        run: |
+          set -euo pipefail
+          if [ -z "${JAVA_HOME_21_X64:-}" ] || [ ! -x "${JAVA_HOME_21_X64}/bin/javac" ]; then
+            echo "JAVA_HOME_21_X64 is not provisioned on this runner" >&2
+            exit 1
+          fi
+          export JAVA_HOME="${JAVA_HOME_21_X64}"
+          export PATH="${JAVA_HOME}/bin:${PATH}"
+          javac -version
+          bash helpers/android/pinch/build.sh --compile-only
+          D8_JAR="$(bash helpers/android/pinch/fetch-d8.sh --out "${RUNNER_TEMP}/browxai-r8-9.5.34.jar")"
+          mkdir -p "${GITHUB_WORKSPACE}/dist-helpers"
+          D8_JAR="$D8_JAR" bash helpers/android/pinch/build.sh --out "${GITHUB_WORKSPACE}/dist-helpers/browxai-pinch.dex"
+          rm -f "${RUNNER_TEMP}/browxai-r8-9.5.34.jar"
+      - name: Upload android-pinch DEX artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helper-android-pinch
+          path: dist-helpers/browxai-pinch.dex
+          retention-days: 1
+          if-no-files-found: error
+
+  attest:
+    needs: [build-linux-x64, build-linux-arm64, build-android-pinch]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # mints OIDC token for SLSA build provenance signing
+      attestations: write # publishes GitHub artifact provenance attestations
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-linux-x64
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-linux-arm64
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-android-pinch
+          path: release-assets
+      - name: Verify staged helper assets
+        run: |
+          set -euo pipefail
+          for f in browxai-desktop-helper-linux-x64 browxai-desktop-helper-linux-arm64 browxai-pinch.dex; do
+            [ -f "release-assets/$f" ] && [ -s "release-assets/$f" ] || { echo "Missing staged asset: $f" >&2; exit 1; }
+          done
+          (cd release-assets && sha256sum browxai-desktop-helper-linux-x64 browxai-desktop-helper-linux-arm64 browxai-pinch.dex)
+      - name: Attest SLSA build provenance for helper assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/browxai-desktop-helper-linux-x64
+            release-assets/browxai-desktop-helper-linux-arm64
+            release-assets/browxai-pinch.dex
+
+  publish-release:
+    needs: [attest]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # uploads helper assets to draft release and publishes it
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            helpers/android/pinch/print-pin.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-linux-x64
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-linux-arm64
+          path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-android-pinch
+          path: release-assets
+      - name: Compute digests, release notes, and pin-table snippet
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^helpers-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Refusing unexpected tag name: $tag" >&2
+            exit 1
+          fi
+          ver="${tag#helpers-v}"
+          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+
+          chmod 755 release-assets/browxai-desktop-helper-linux-x64 release-assets/browxai-desktop-helper-linux-arm64
+          chmod 644 release-assets/browxai-pinch.dex
+
+          x64_sha="$(sha256sum release-assets/browxai-desktop-helper-linux-x64 | awk '{print $1}')"
+          x64_bytes="$(wc -c < release-assets/browxai-desktop-helper-linux-x64 | tr -d '[:space:]')"
+          arm64_sha="$(sha256sum release-assets/browxai-desktop-helper-linux-arm64 | awk '{print $1}')"
+          arm64_bytes="$(wc -c < release-assets/browxai-desktop-helper-linux-arm64 | tr -d '[:space:]')"
+          dex_sha="$(sha256sum release-assets/browxai-pinch.dex | awk '{print $1}')"
+          dex_bytes="$(wc -c < release-assets/browxai-pinch.dex | tr -d '[:space:]')"
+
+          (
+            cd release-assets
+            sha256sum \
+              browxai-desktop-helper-linux-x64 \
+              browxai-desktop-helper-linux-arm64 \
+              browxai-pinch.dex > SHA256SUMS.txt
+          )
+
+          dex_pin="$(bash helpers/android/pinch/print-pin.sh \
+            --dex release-assets/browxai-pinch.dex \
+            --version "$ver" \
+            --url "${base_url}/browxai-pinch.dex")"
+
+          cat > release-notes.md <<EOF
+          # Native helpers ${tag}
+
+          Built from commit \`${GITHUB_SHA}\` with SLSA build provenance attestations.
+
+          Verify any downloaded asset:
+          \`\`\`bash
+          gh attestation verify <asset-file> --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          ## SHA-256 digests and sizes
+
+          | Asset | Bytes | SHA-256 |
+          | --- | ---: | --- |
+          | \`browxai-desktop-helper-linux-x64\` | ${x64_bytes} | \`${x64_sha}\` |
+          | \`browxai-desktop-helper-linux-arm64\` | ${arm64_bytes} | \`${arm64_sha}\` |
+          | \`browxai-pinch.dex\` | ${dex_bytes} | \`${dex_sha}\` |
+
+          ## Pin-table lines (paste in a reviewed follow-up PR)
+
+          \`src/engine/adapters/desktop/helper-pins.ts\`:
+          \`\`\`ts
+          export const HELPER_PINS: Readonly<Record<DesktopHelperTarget, HelperPin | null>> = {
+            "linux-x64": {
+              version: "${ver}",
+              url: "${base_url}/browxai-desktop-helper-linux-x64",
+              sha256: "${x64_sha}",
+              bytes: ${x64_bytes},
+            },
+            "linux-arm64": {
+              version: "${ver}",
+              url: "${base_url}/browxai-desktop-helper-linux-arm64",
+              sha256: "${arm64_sha}",
+              bytes: ${arm64_bytes},
+            },
+            "win32-x64": null,
+          };
+          \`\`\`
+
+          \`src/engine/adapters/android-app/pinch-helper-pins.ts\`:
+          \`\`\`ts
+          ${dex_pin}
+          \`\`\`
+          EOF
+
+          cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload helper assets to draft GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          draft: true
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/browxai-desktop-helper-linux-x64
+            release-assets/browxai-desktop-helper-linux-arm64
+            release-assets/browxai-pinch.dex
+            release-assets/SHA256SUMS.txt
+      - name: Publish draft GitHub Release after all assets uploaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "${GITHUB_REF_NAME}" --draft=false
