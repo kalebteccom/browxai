@@ -23,12 +23,16 @@ import type { AndroidPhoneDevice } from "../engine/adapters/android-app/phone-de
 import type {
   NativeAppGuard,
   NativeAppTarget,
+  NativeFileTransferSource,
   NativeLogSource,
+  NativePermissionSource,
   NativeVideoSource,
 } from "../engine/native-types.js";
 import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
 import { stopNativeVideo } from "../page/native-video.js";
 import { NativeScreen } from "../page/native-screen.js";
+import { buildAndroidFileTransferSource } from "./native-files-wiring.js";
+import { buildAndroidPermissionSource } from "./native-permissions-wiring.js";
 import type { BrowserSession } from "./types.js";
 
 function androidLogSource(
@@ -140,14 +144,23 @@ export function buildNativeHandle(
     ...(appGuard ? { appGuard } : {}),
     deviceLogs: undefined,
     videoRecorder: undefined,
+    permissions: undefined,
+    fileTransfer: undefined,
     close: async () => {
       stopNativeDeviceLogs(handle);
       await stopNativeVideo(handle).catch(() => undefined);
+      await handle.fileTransfer?.cleanupScratch().catch(() => undefined);
       await release();
     },
   };
   (handle as { deviceLogs?: NativeLogSource }).deviceLogs = androidLogSource(handle);
   (handle as { videoRecorder?: NativeVideoSource }).videoRecorder = androidVideoSource(handle);
+  (handle as { permissions?: NativePermissionSource }).permissions = buildAndroidPermissionSource(
+    handle,
+    device,
+  );
+  (handle as { fileTransfer?: NativeFileTransferSource }).fileTransfer =
+    buildAndroidFileTransferSource(handle, device);
   return handle;
 }
 

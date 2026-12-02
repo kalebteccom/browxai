@@ -189,6 +189,8 @@ const STABLE_TOOL_NAMES = [
 /** Tools behind an off-by-default capability. Experimental under the semver rule,
  *  and pinned so that a tool moving onto the default surface shows up here. Sorted. */
 const GATED_TOOL_NAMES = [
+  "app_file_pull",
+  "app_file_push",
   "app_foreground",
   "app_install",
   "app_launch",

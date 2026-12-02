@@ -43,6 +43,7 @@ import { listIosDevices } from "../engine/adapters/ios/device-discovery.js";
 import { errorResult as failure, jsonResult as json } from "./json-result.js";
 import { requireNative } from "../engine/session-native.js";
 import { holdNativeApp } from "./native-app-hold.js";
+import { registerNativeFileTools } from "./native-file-tools.js";
 import { resolveWorkspaceReadPath } from "../util/workspace.js";
 import type {
   ConfigHost,
@@ -390,4 +391,6 @@ export function registerNativeDeviceTools(
       }
     },
   );
+
+  registerNativeFileTools(host);
 }

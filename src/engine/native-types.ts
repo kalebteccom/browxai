@@ -303,6 +303,72 @@ export interface NativeVideoSource {
   removeRemoteSegment?: (remotePath: string) => Promise<void>;
 }
 
+/** Action performed by `grant_permissions` on a native emulator or simulator. */
+export type NativePermissionAction = "grant" | "revoke" | "reset";
+
+/** Result of applying runtime permissions on a native emulator or simulator. */
+export interface NativePermissionResult {
+  readonly appId: string;
+  readonly action: NativePermissionAction;
+  /** Canonical permission names requested (empty on reset). */
+  readonly permissions: readonly string[];
+  /** Platform-native permission or privacy service names applied. */
+  readonly applied: readonly string[];
+}
+
+/** Platform runtime-permission seam attached to a `NativeSessionHandle`. */
+export interface NativePermissionSource {
+  apply(req: {
+    action: NativePermissionAction;
+    permissions: readonly string[];
+  }): Promise<NativePermissionResult>;
+}
+
+/** Destination or source scope for native emulator/simulator file transfer. */
+export type NativeFileScope = "scratch" | "app-data" | "media";
+
+/** Result of pushing a workspace file onto an emulator or simulator. */
+export interface NativeFilePushResult {
+  readonly scope: NativeFileScope;
+  /** Sanitised filename or relative path inside the confined scope. */
+  readonly remoteName: string;
+  /** Confined device-side path or media descriptor (never contains serial/UDID). */
+  readonly remotePath: string;
+  readonly bytes: number;
+}
+
+/** Result of pulling a confined emulator/simulator file into `$BROWX_WORKSPACE`. */
+export interface NativeFilePullResult {
+  readonly scope: Exclude<NativeFileScope, "media">;
+  readonly remotePath: string;
+  /** Workspace-relative path written under `$BROWX_WORKSPACE`. */
+  readonly relativePath: string;
+  /** Absolute host path inside `$BROWX_WORKSPACE`. */
+  readonly path: string;
+  readonly suggestedFilename: string;
+  readonly bytes: number;
+}
+
+/** Platform workspace file push/pull seam attached to a `NativeSessionHandle`. */
+export interface NativeFileTransferSource {
+  push(req: {
+    localPath: string;
+    name: string;
+    scope: NativeFileScope;
+    bytes: number;
+  }): Promise<NativeFilePushResult>;
+  pull(req: {
+    remoteName: string;
+    scope: Exclude<NativeFileScope, "media">;
+    workspaceRoot: string;
+    sessionId: string;
+    destPath?: string;
+    maxBytes: number;
+  }): Promise<NativeFilePullResult>;
+  /** Best-effort removal of the per-session scratch directory on close. */
+  cleanupScratch(): Promise<void>;
+}
+
 export interface NativeSessionHandle {
   readonly engine: EngineKind;
   readonly platform: NativePlatform;
@@ -323,6 +389,10 @@ export interface NativeSessionHandle {
   /** Optional screen-video recorder seam backing `open_session({recordVideo})`,
    *  `stop_video`, and `get_video` on native engines. */
   readonly videoRecorder?: NativeVideoSource;
+  /** Optional runtime-permission seam backing `grant_permissions` on native engines. */
+  readonly permissions?: NativePermissionSource;
+  /** Optional workspace file push/pull seam backing `app_file_push` and `app_file_pull`. */
+  readonly fileTransfer?: NativeFileTransferSource;
   close(): Promise<void>;
 }
 

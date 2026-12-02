@@ -15,6 +15,8 @@
 
 import type { IosNativeHandle } from "../../native-types.js";
 import { log } from "../../../util/logging.js";
+import { buildIosDeviceRefusedFileTransferSource } from "../../../session/native-files-wiring.js";
+import { buildIosDeviceRefusedPermissionSource } from "../../../session/native-permissions-wiring.js";
 import { IosDeviceError } from "./device-errors.js";
 import { deviceSettingsFrom, type IosDeviceSettings } from "./device-settings.js";
 import { isAllowlisted } from "./device-config.js";
@@ -188,6 +190,8 @@ async function attach(o: Opened, release: () => void): Promise<IosNativeHandle> 
         hint: "Use an iOS Simulator session for video capture, or use `screenshot` for still captures on a physical iPhone.",
       },
     },
+    permissions: buildIosDeviceRefusedPermissionSource(),
+    fileTransfer: buildIosDeviceRefusedFileTransferSource(),
     close: async () => {
       // The app under test and the WebDriverAgent session are what this session
       // owns (G14). The runner, and every other app, are the operator's.

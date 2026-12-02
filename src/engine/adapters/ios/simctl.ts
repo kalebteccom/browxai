@@ -110,6 +110,54 @@ export function recordVideoArgs(udid: string, outPath: string): readonly string[
   return ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", outPath];
 }
 
+const SIMCTL_PRIVACY_SERVICES: ReadonlySet<string> = new Set([
+  "location",
+  "microphone",
+  "photos",
+  "photos-add",
+]);
+
+/** `simctl privacy <udid> grant|revoke|reset <service> <bundleId>`.
+ *  Always requires `<bundleId>` (never global simulator reset), and restricts
+ *  `all` strictly to `reset` so `grant all` is structurally impossible. */
+export function privacyArgs(
+  udid: string,
+  action: "grant" | "revoke" | "reset",
+  service: string,
+  bundleId: string,
+): readonly string[] {
+  if (!bundleId.trim() || bundleId.startsWith("-")) {
+    throw new Error("native-permission-no-app: iOS Simulator privacy changes require a bundleId.");
+  }
+  if (action === "reset") {
+    if (service !== "all" && !SIMCTL_PRIVACY_SERVICES.has(service)) {
+      throw new Error(
+        `native-permission-not-allowed: disallowed iOS privacy service "${service}".`,
+      );
+    }
+  } else if (!SIMCTL_PRIVACY_SERVICES.has(service)) {
+    throw new Error(`native-permission-not-allowed: disallowed iOS privacy service "${service}".`);
+  }
+  return ["simctl", "privacy", udid, action, service, bundleId];
+}
+
+/** `simctl addmedia <udid> <mediaPath>` to import a photo/video into Simulator Photos. */
+export function addMediaArgs(udid: string, mediaPath: string): readonly string[] {
+  return ["simctl", "addmedia", udid, mediaPath];
+}
+
+/** `simctl get_app_container <udid> <bundleId> data` to locate the app's sandbox data directory. */
+export function getAppContainerArgs(
+  udid: string,
+  bundleId: string,
+  container: "data" = "data",
+): readonly string[] {
+  if (!bundleId.trim() || bundleId.startsWith("-")) {
+    throw new Error("native-file-no-app: iOS Simulator container lookup requires a bundleId.");
+  }
+  return ["simctl", "get_app_container", udid, bundleId, container];
+}
+
 /** Strip ASCII control characters (including CR, LF, NUL) and trim an iOS
  *  process name before inserting it into an NSPredicate literal. Returns
  *  undefined when empty after stripping. */

@@ -31,6 +31,8 @@ const NATIVE_TOOLS: Readonly<Record<string, Record<string, unknown>>> = {
   app_terminate: { appId: "com.acme.app", session: "native-denied" },
   app_reset: { appId: "com.acme.app", session: "native-denied" },
   app_foreground: { session: "native-denied" },
+  app_file_push: { path: "files/sample.txt", session: "native-denied" },
+  app_file_pull: { remoteName: "sample.txt", session: "native-denied" },
 };
 
 let server: Server;
