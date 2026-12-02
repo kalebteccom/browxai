@@ -58,7 +58,9 @@ OUT_REQ="$1"
 SCRIPT_DIR="$(abs_dir "$(dirname "${BASH_SOURCE[0]}")")" || die "cannot locate script directory"
 REPO_ROOT="$(abs_dir "$SCRIPT_DIR/../..")" || die "cannot locate repository root"
 SRC_SWIFT="$REPO_ROOT/test/fixtures/desktop/macos/main.swift"
+ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
 [ -f "$SRC_SWIFT" ] || die "fixture source not found: $SRC_SWIFT"
+[ -x "$ICON_SCRIPT" ] || die "icon script not found or not executable: $ICON_SCRIPT"
 
 # --- architectures -----------------------------------------------------------
 
@@ -84,7 +86,7 @@ esac
 
 # --- required tools ----------------------------------------------------------
 
-need_tools=(swiftc plutil codesign ditto xattr)
+need_tools=(swiftc plutil codesign ditto xattr sips iconutil)
 if [ "$LIPO_NEEDED" -eq 1 ]; then
   need_tools+=(lipo)
 fi
@@ -139,7 +141,7 @@ trap cleanup EXIT
 
 APP="$WORK/stage/$APP_NAME.app"
 CONTENTS="$APP/Contents"
-mkdir -p "$CONTENTS/MacOS"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 
 printf 'bundle id:      %s\n' "$BUNDLE_ID"
 printf 'source:         %s\n' "$SRC_SWIFT"
@@ -164,7 +166,11 @@ else
 fi
 chmod 755 "$CONTENTS/MacOS/$EXECUTABLE"
 
-# --- Info.plist --------------------------------------------------------------
+# --- app icon and Info.plist -------------------------------------------------
+
+step "Building Contents/Resources/AppIcon.icns"
+"$ICON_SCRIPT" "$CONTENTS/Resources" || die "make-icon.sh failed"
+[ -f "$CONTENTS/Resources/AppIcon.icns" ] || die "AppIcon.icns was not created"
 
 step "Writing and validating Contents/Info.plist"
 cat >"$CONTENTS/Info.plist" <<EOF
@@ -178,6 +184,8 @@ cat >"$CONTENTS/Info.plist" <<EOF
   <string>$APP_NAME</string>
   <key>CFBundleExecutable</key>
   <string>$EXECUTABLE</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>$BUNDLE_ID</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -203,6 +211,8 @@ exec_name="$(plutil -extract CFBundleExecutable raw -o - "$CONTENTS/Info.plist")
 [ "$exec_name" = "$EXECUTABLE" ] || die "Info.plist names '$exec_name' as executable, expected $EXECUTABLE"
 ident="$(plutil -extract CFBundleIdentifier raw -o - "$CONTENTS/Info.plist")"
 [ "$ident" = "$BUNDLE_ID" ] || die "Info.plist bundle id is '$ident', expected $BUNDLE_ID"
+icon_name="$(plutil -extract CFBundleIconFile raw -o - "$CONTENTS/Info.plist")"
+[ "$icon_name" = "AppIcon" ] || die "Info.plist icon is '$icon_name', expected AppIcon"
 
 # --- ad-hoc sign and export --------------------------------------------------
 
