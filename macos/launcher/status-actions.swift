@@ -138,6 +138,22 @@ func openLoginItemsSettingsOnMain() {
 
 // MARK: - Start Desktop Helper (strictly inside realpath-resolved app bundle)
 
+/// Holds the LaunchServices completion error, written on a LaunchServices queue and read by the poll loop.
+final class LaunchResultBox {
+    private let lock = NSLock()
+    private var stored: Error?
+    var error: Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+    func set(_ err: Error?) {
+        lock.lock()
+        stored = err
+        lock.unlock()
+    }
+}
+
 /// Launch the nested `Browxai Desktop Helper.app` strictly inside `appBundleURL`
 /// (derived from the realpath-resolved `layout.contents.deletingLastPathComponent()`)
 /// with `arguments = ["serve"]`, `activates = false`, then poll `desktop-helper.sock`
@@ -162,18 +178,12 @@ func performStartDesktopHelper(
     config.activates = false
     config.createsNewApplicationInstance = false
 
-    let launchSem = DispatchSemaphore(value: 0)
-    var launchError: Error?
+    // The helper has no NSApplication run loop, so LaunchServices may never invoke the
+    // completion handler even though the process started and bound the socket. The socket
+    // answering `hello` is the success signal; the completion result only explains a failure.
+    let launchResult = LaunchResultBox()
     NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, err in
-        launchError = err
-        launchSem.signal()
-    }
-
-    if launchSem.wait(timeout: .now() + 5.0) == .timedOut {
-        return "Start helper timed out waiting for LaunchServices"
-    }
-    if let err = launchError {
-        return "Start helper failed: \(err.localizedDescription)"
+        launchResult.set(err)
     }
 
     let deadline = CFAbsoluteTimeGetCurrent() + pollTimeoutSec
@@ -186,6 +196,9 @@ func performStartDesktopHelper(
             }
             return "Helper started (v\(summary.helperVersion))"
         case .notRunning:
+            if let err = launchResult.error {
+                return "Start helper failed: \(err.localizedDescription)"
+            }
             usleep(200_000)
         case .unreachable(let reason):
             return "Helper started but probe failed: \(reason)"
