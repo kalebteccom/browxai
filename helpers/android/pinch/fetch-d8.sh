@@ -101,7 +101,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/browxai-fetch-d8.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 TMP_JAR="$WORK_DIR/r8-${R8_VERSION}.jar"
-if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$TMP_JAR" "$R8_URL"; then
+if ! curl -fsS --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 15 --max-time 120 -o "$TMP_JAR" "$R8_URL"; then
   echo "fetch-d8.sh: failed to fetch pinned r8-${R8_VERSION}.jar from $R8_URL (offline or unreachable)." >&2
   exit 1
 fi

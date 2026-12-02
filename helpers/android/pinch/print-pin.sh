@@ -76,7 +76,7 @@ case "$PIN_URL" in
 esac
 
 case "$PIN_URL" in
-  *[\"\'\\\ \	]*)
+  *[[:space:]\"\'\\]*)
     echo "print-pin.sh: --url must not contain quotes, backslashes, or whitespace" >&2
     exit 1
     ;;

@@ -228,7 +228,7 @@ fi
 
 SHA_1="$(sha256_file "$DEX_DIR_1/classes.dex")"
 SHA_2="$(sha256_file "$DEX_DIR_2/classes.dex")"
-if [ "$SHA_1" != "$SHA_2" ]; then
+if [ "$SHA_1" != "$SHA_2" ] || ! cmp -s "$DEX_DIR_1/classes.dex" "$DEX_DIR_2/classes.dex"; then
   echo "build.sh: non-deterministic d8 output ($SHA_1 != $SHA_2)" >&2
   exit 1
 fi

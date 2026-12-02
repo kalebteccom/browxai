@@ -47,13 +47,17 @@ describe("RFC 0018 S3 distribution posture", () => {
     );
   });
 
-  it("pins exact HTTPS URL, 64-hex SHA-256, and byte size in fetch-d8.sh", () => {
+  it("pins exact HTTPS URL, 64-hex SHA-256, byte size, no redirects, and bounded timeouts in fetch-d8.sh", () => {
     const src = readFileSync(FETCH_D8_SH, "utf8");
     expect(src).toMatch(
       /^R8_URL="https:\/\/dl\.google\.com\/dl\/android\/maven2\/com\/android\/tools\/r8\/[0-9.]+\/r8-[0-9.]+\.jar"$/m,
     );
     expect(src).toMatch(/^R8_SHA256="[0-9a-f]{64}"$/m);
     expect(src).toMatch(/^R8_BYTES="[1-9][0-9]+"$/m);
+    expect(src).toContain("--max-redirs 0");
+    expect(src).toContain("--connect-timeout");
+    expect(src).toContain("--max-time");
+    expect(src).not.toMatch(/\bcurl\b[^\n]*(?:-fsSL|\s-L\b|--location\b)/);
     expect(src).not.toMatch(/latest/i);
   });
 });
@@ -103,7 +107,7 @@ describe.skipIf(process.platform === "win32")("helpers/android/pinch shell scrip
       }),
     ).not.toThrow();
 
-    // Non-HTTPS URL rejected.
+    // Non-HTTPS URL and newline-injected URL rejected.
     expect(() =>
       execFileSync(
         "bash",
@@ -116,6 +120,13 @@ describe.skipIf(process.platform === "win32")("helpers/android/pinch shell scrip
           "--url",
           "http://example.invalid/p.dex",
         ],
+        { stdio: "pipe" },
+      ),
+    ).toThrow();
+    expect(() =>
+      execFileSync(
+        "bash",
+        [PRINT_PIN_SH, "--dex", dexPath, "--version", "0.25.0", "--url", `${url}\n//injected`],
         { stdio: "pipe" },
       ),
     ).toThrow();
