@@ -10,11 +10,6 @@ export default defineConfig({
     testTimeout: 120_000,
     hookTimeout: 120_000,
     pool: "forks",
-    // Pin minWorkers alongside maxWorkers: in Vitest 2.1.x, omitting minWorkers
-    // lets createForksPool default minThreads to max(numCpus - 1, 1), which
-    // equals 1 on 1-2 vCPU CI runners but exceeds maxWorkers=1 on >= 3-core
-    // hosts and makes Tinypool throw RangeError (minThreads > maxThreads).
-    minWorkers: 1,
     maxWorkers: 1,
     // The skip reporter prints `keystone: N run, M skipped` and each skipped
     // file's reason after the default output.

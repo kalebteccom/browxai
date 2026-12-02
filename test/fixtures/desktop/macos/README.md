@@ -43,9 +43,10 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.bro
    open /tmp/browxai-fixture-out/BrowxaiFixture.app
    ```
 
-5. Run the macOS keystone test against the helper socket and allowlisted bundle ID:
+5. Run the macOS keystone test from a checkout with a fresh install of the repo's pinned dev dependencies (`pnpm install --frozen-lockfile` in a clean worktree of `main`; an older checkout with stale `node_modules` carrying an earlier Vitest fails with a Tinypool `minThreads`/`maxThreads` `RangeError`):
 
    ```bash
+   pnpm install --frozen-lockfile --ignore-scripts
    BROWX_KEYSTONE_DESKTOP_HELPER="$HOME/.browxai-dev/desktop-helper.sock" \
      BROWX_KEYSTONE_MACOS_APPS=com.kalebtec.browxai.fixture-macos \
      pnpm test:keystone test/keystone/macos-app.keystone.test.ts
