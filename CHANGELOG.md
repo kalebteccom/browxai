@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Fixed
+
+- A blind secret fill on `ios-app` (`native-secrets`) now checks, right before it taps the password field, that the scoped app is still in front and a `SecureTextField` still sits under the tap point. If another app or a sheet took the screen while the confirm prompt waited, the fill stops with `native-secret-focus-lost` and taps nothing. Before, the tap could land on whatever was there; no part of the value was sent either way, since the per-chunk checks ran before the first chunk.
+
 ## [0.26.0] - 2026-12-03
 
 **Upgrading from 0.25.0.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged. The `Browxai.app` changes (the Browxai mark in the menu bar, the popover, the companion window with its MCP Clients and Settings panes, the first-run welcome and the Start Helper fix) ship in the separate macOS app bundle, outside the npm tarball. Blind secret typing on `android-app` and `ios-app` (RFC 0019) sits behind the new off-by-default `native-secrets` capability, which also needs `secrets` and `native-device`. To opt in, list the allowed secret names in env-only `BROWX_NATIVE_SECRET_NAMES`. A person must confirm each blind fill on a real phone, and no secret value goes into a log, a replay event or an error. On `android-app` the typing runs in the pinch helper DEX, now extended with a text entry class. Its pin is still `null` and no DEX ships in the npm package, so set env-only `BROWX_ANDROID_PINCH_DEX_PATH` to a locally built read-only DEX to opt in. Both typing paths are tested against unit fakes and stand-in keystones only and are untested on real hardware, and their hardware verification items are still open.

@@ -1019,7 +1019,9 @@ describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
   const SECRET = ["Q7m", "-x9P", "z"].join("").repeat(5);
   const APP = "com.acme.checkout";
 
-  function loginScreen(focused: boolean): NativeNode {
+  /** `moved` puts the password field lower on the screen, as when a sheet
+   *  pushes the form down after the field was resolved. */
+  function loginScreen(focused: boolean, moved = false): NativeNode {
     return node({
       type: "Application",
       label: "Login",
@@ -1036,7 +1038,7 @@ describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
           identifier: "login-password",
           label: "Password",
           focused,
-          rect: { x: 20, y: 200, width: 360, height: 44 },
+          rect: { x: 20, y: moved ? 600 : 200, width: 360, height: 44 },
         }),
       ],
     });
@@ -1046,11 +1048,12 @@ describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
    *  focus as `focused` says, and `afterChunk` lets a test move focus. */
   class SecretDriver extends FakeDriver {
     focused = true;
+    moved = false;
     readonly chunks: string[] = [];
     afterChunk: (sent: number) => void = () => undefined;
     override async hierarchy(): Promise<NativeNode> {
       this.hierarchyCalls++;
-      return loginScreen(this.focused);
+      return loginScreen(this.focused, this.moved);
     }
     async typeSecretChunk(chunk: string): Promise<void> {
       this.chunks.push(chunk);
@@ -1106,8 +1109,9 @@ describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
     expect(driver.dispatched[0]!.args).toEqual({ x: 200, y: 222 });
     expect(driver.chunks.map((c) => c.length)).toEqual([16, 16, 8]);
     expect(driver.chunks.join("")).toBe(SECRET);
-    // One foreground read for the scope gate, then one before each chunk and one after the last.
-    expect(front).toHaveBeenCalledTimes(5);
+    // One foreground read for the scope gate, one before the tap, then one
+    // before each chunk and one after the last.
+    expect(front).toHaveBeenCalledTimes(6);
     expect(res.warnings.join(" ")).toContain("on-screen keyboard");
     expect(JSON.stringify(res)).not.toContain(SECRET);
   });
@@ -1126,15 +1130,51 @@ describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
     expect(res.error).not.toMatch(/\d/);
   });
 
-  it("sends nothing when another app comes to the front before the first chunk", async () => {
+  it("sends nothing when another app comes to the front after the tap, before the first chunk", async () => {
     const driver = new SecretDriver();
     let reads = 0;
-    const { actions } = secretRig(driver, async () => (reads++ === 0 ? APP : "com.other.app"));
+    // Reads 0 and 1 are the scope gate and the pre-tap fence; read 2 is the first chunk's.
+    const { actions } = secretRig(driver, async () => (reads++ < 2 ? APP : "com.other.app"));
     const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/^native-secret-focus-lost: .*nothing was sent/);
     expect(driver.chunks).toEqual([]);
     expect(driver.dispatched.map((d) => d.kind)).toEqual(["tap"]);
+  });
+
+  it("does not tap when another app came to the front while the confirm prompt waited", async () => {
+    const driver = new SecretDriver();
+    let reads = 0;
+    // Read 0 is the scope gate, before the prompt; every later read sees another app.
+    const { actions, gate } = secretRig(driver, async () =>
+      reads++ === 0 ? APP : "com.other.app",
+    );
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(gate.confirm).toHaveBeenCalledTimes(1);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^native-secret-focus-lost: .*nothing was sent/);
+    expect(driver.dispatched).toEqual([]);
+    expect(driver.chunks).toEqual([]);
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    expect(res.error).not.toMatch(/\d/);
+  });
+
+  it("does not tap when the password field is no longer under the resolved point", async () => {
+    const driver = new SecretDriver();
+    let reads = 0;
+    // Read 1 is the pre-tap fence, after the field resolved at its old place;
+    // the form moves before the fence reads the hierarchy.
+    const { actions } = secretRig(driver, async () => {
+      if (reads++ === 1) driver.moved = true;
+      return APP;
+    });
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^native-secret-focus-lost: .*nothing was sent/);
+    expect(driver.dispatched).toEqual([]);
+    expect(driver.chunks).toEqual([]);
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    expect(res.error).not.toMatch(/\d/);
   });
 
   it("refuses an ordinary text field and a literal into the password field, sending nothing", async () => {
