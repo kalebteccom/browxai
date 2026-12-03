@@ -174,7 +174,8 @@ describe("classifyFiles", () => {
       "helpers/desktop/crates/bin/src/main.rs",
       "src/engine/adapters/desktop/connect-linux.ts",
       "src/cli/doctor-desktop-linux.ts",
-      "macos/desktop-helper/main.swift",
+      "macos/wrappers/browxai",
+      "macos/node-version.txt",
       "test/keystone/linux-app.keystone.test.ts",
       "test/keystone/native-desktop.keystone.test.ts",
       "test/fixtures/desktop/linux/fixture_app.py",
@@ -204,6 +205,74 @@ describe("classifyFiles", () => {
       expect(res.websiteLayout, file).toBe(false);
       expect(needsAnyBucket(res, ["android-helper"]), file).toBe(true);
     }
+  });
+
+  it("classifies macOS app Swift sources and plist templates into no bucket", () => {
+    const macosSamples = [
+      "macos/launcher/main.swift",
+      "macos/launcher/status-popover.swift",
+      "macos/desktop-helper/main.swift",
+      "macos/desktop-helper/peer-auth.swift",
+      "macos/Info.plist.in",
+      "macos/launchagent.plist.in",
+      "macos/desktop-helper/Info.plist.in",
+      "macos/desktop-helper/agent.plist.in",
+    ];
+    for (const file of macosSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(false);
+      expect(res.desktop, file).toBe(false);
+      expect(res.androidHelper, file).toBe(false);
+      expect(res.websiteLayout, file).toBe(false);
+      expect(res.docsOnly, file).toBe(false);
+      expect(res.buckets, file).toEqual([]);
+      expect(
+        needsAnyBucket(res, ["code", "desktop", "android-helper", "website-layout"]),
+        file,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps code on when a macOS Swift change ships with a src change", () => {
+    const res = classifyFiles(["macos/launcher/status-bar.swift", "src/server.ts"]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(false);
+    expect(res.buckets).toEqual(["code"]);
+    expect(needsAnyBucket(res, ["code"])).toBe(true);
+  });
+
+  it("keeps desktop on when a macOS Swift change ships with a helpers/desktop change", () => {
+    const res = classifyFiles([
+      "macos/desktop-helper/input.swift",
+      "helpers/desktop/crates/bin/src/main.rs",
+    ]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(true);
+    expect(needsAnyBucket(res, ["desktop"])).toBe(true);
+  });
+
+  it("fails open when a macOS Swift change ships with scripts/macos/build-app.sh", () => {
+    const res = classifyFiles(["macos/launcher/main.swift", "scripts/macos/build-app.sh"]);
+    expect(res.failOpen).toBe(true);
+    expect(res.code).toBe(true);
+    expect(res.desktop).toBe(true);
+    expect(res.websiteLayout).toBe(true);
+    expect(needsAnyBucket(res, ["code"])).toBe(true);
+  });
+
+  it("skips code when a PR touches only docs and macOS Swift sources", () => {
+    const res = classifyFiles(["docs/roadmap.md", "macos/desktop-helper/capture.swift"]);
+    expect(res.failOpen).toBe(false);
+    expect(res.code).toBe(false);
+    expect(res.desktop).toBe(false);
+    expect(res.websiteLayout).toBe(true);
+    expect(res.docsOnly).toBe(false);
+    expect(res.siteOnly).toBe(false);
+    expect(needsAnyBucket(res, ["code"])).toBe(false);
+    expect(needsAnyBucket(res, ["code", "website-layout"])).toBe(true);
   });
 
   it("enables both code and website-layout when a PR touches src/ and docs/", () => {
@@ -337,6 +406,16 @@ describe("runCli", () => {
     expect(runCli(["needs", "bogus"]).code).toBe(2);
     expect(runCli(["needs"]).code).toBe(2);
     expect(runCli([]).code).toBe(2);
+  });
+
+  it("returns exit 1 for every bucket on a Swift-only change", () => {
+    const runGit = makeStubGit(["macos/launcher/status-mcp-config.swift"]);
+    for (const bucket of ["code", "desktop", "android-helper", "website-layout"]) {
+      const check = runCli(["needs", bucket], { runGit });
+      expect(check.code, bucket).toBe(1);
+      expect(check.stdout, bucket).toContain(`ci-affected: skip ${bucket} (scoped`);
+      expect(check.stdout, bucket).toContain("buckets=[none]");
+    }
   });
 
   it("gates android-helper bucket on helpers/android changes and skips unrelated code", () => {
