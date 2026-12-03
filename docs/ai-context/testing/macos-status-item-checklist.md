@@ -134,6 +134,11 @@ stays open. The timer stops itself once all are closed.
      instance shows its window and the new process exits, so no second icon.
    - With the window open, change a permission in System Settings. Expected: the
      card state follows within a few seconds without reopening the window.
+   - Check the window chrome. Expected: the traffic lights sit over a full-height
+     translucent sidebar (a floating glass sidebar on macOS 26), the selected pane
+     name shows in the title bar over the content, up and down arrow keys move
+     the sidebar selection, the window resizes, remembers its size after a
+     relaunch, and a tall pane scrolls instead of clipping.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
 9. **MCP Clients and Settings panes**

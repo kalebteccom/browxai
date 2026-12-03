@@ -24,6 +24,7 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` companion window now uses native macOS window chrome: a split view with a source-list sidebar (full height under the traffic lights, keyboard navigation, system selection and translucency), a unified title bar that shows the pane title, a resizable window that remembers its frame, and panes that scroll.
 - Native device log lines (`console_read` on `android-app` and `ios-app`, and the replay device log rows) are now masked against registered secrets before they enter the per-session ring, as well as when read.
 - `Browxai.app` first-run welcome: a three-step window (Welcome, Set up with a live checklist for the background service, helper, Accessibility, Screen Recording and start at login, then a config snippet to connect an AI tool). It shows once, can be skipped, and comes back from Settings under Show welcome.
 - `Browxai.app` companion window gains MCP Clients and Settings. MCP Clients shows copy-paste config snippets (the packaged launcher for Claude Desktop, Cursor and `.mcp.json`, a `claude mcp add` command, and an `npx` entry). Browxai never edits client config. Settings holds start at login, release notes, copy diagnostics and Quit.
