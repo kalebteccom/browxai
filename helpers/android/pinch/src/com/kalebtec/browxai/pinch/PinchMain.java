@@ -4,10 +4,7 @@ import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
 import android.view.InputDevice;
-import android.view.InputEvent;
 import android.view.MotionEvent;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -31,13 +28,7 @@ public final class PinchMain {
   private static final int MAX_STEPS = 100;
   private static final long DEADLINE_OVERHEAD_MS = 2000L;
   private static final long MAX_DEADLINE_MS = 7000L;
-  private static final int INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH = 2;
-
-  private static final String INPUT_MANAGER_GLOBAL_CLASS =
-      "android.hardware.input.InputManagerGlobal";
-  private static final String INPUT_MANAGER_CLASS = "android.hardware.input.InputManager";
-
-  private static volatile Injector activeInjector;
+  private static volatile InputInjector activeInjector;
   private static volatile int activePointers;
   private static volatile long activeDownTime;
   private static volatile float lastX0;
@@ -99,9 +90,9 @@ public final class PinchMain {
       return;
     }
 
-    Injector injector;
+    InputInjector injector;
     try {
-      injector = resolveInjector();
+      injector = InputInjector.resolve();
     } catch (HelperException ex) {
       fail(ex.token, ex.getMessage());
       return;
@@ -145,7 +136,7 @@ public final class PinchMain {
   }
 
   private static void runPinch(
-      Injector injector,
+      InputInjector injector,
       int p0StartX,
       int p0StartY,
       int p0EndX,
@@ -235,7 +226,7 @@ public final class PinchMain {
   }
 
   private static void sendCancelBestEffort() {
-    Injector injector = activeInjector;
+    InputInjector injector = activeInjector;
     int count = activePointers;
     if (injector == null || count <= 0 || !cancelSent.compareAndSet(false, true)) {
       return;
@@ -264,7 +255,7 @@ public final class PinchMain {
   }
 
   private static void injectSinglePointer(
-      Injector injector, long downTime, long eventTime, int action, float x, float y)
+      InputInjector injector, long downTime, long eventTime, int action, float x, float y)
       throws HelperException {
     MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[] {fingerProps(0)};
     MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[] {fingerCoords(x, y)};
@@ -295,7 +286,7 @@ public final class PinchMain {
   }
 
   private static void injectTwoPointers(
-      Injector injector,
+      InputInjector injector,
       long downTime,
       long eventTime,
       int action,
@@ -350,35 +341,6 @@ public final class PinchMain {
     return coords;
   }
 
-  private static Injector resolveInjector() throws HelperException {
-    String[] candidates = new String[] {INPUT_MANAGER_GLOBAL_CLASS, INPUT_MANAGER_CLASS};
-    String lastReason = "no input manager candidate found";
-    for (String className : candidates) {
-      try {
-        Class<?> clazz = Class.forName(className);
-        Method getInstance = clazz.getMethod("getInstance");
-        Object instance = getInstance.invoke(null);
-        if (instance == null) {
-          lastReason = className + ".getInstance() returned null";
-          continue;
-        }
-        Method inject = clazz.getMethod("injectInputEvent", InputEvent.class, int.class);
-        return new Injector(instance, inject);
-      } catch (ClassNotFoundException | NoSuchMethodException ex) {
-        lastReason = className + " unavailable";
-      } catch (InvocationTargetException ex) {
-        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-        if (cause instanceof SecurityException) {
-          throw new HelperException("inject-denied", cause.getMessage());
-        }
-        lastReason = className + ": " + cause.getClass().getSimpleName();
-      } catch (IllegalAccessException ex) {
-        throw new HelperException("inject-denied", ex.getMessage());
-      }
-    }
-    throw new HelperException("api-unsupported", lastReason);
-  }
-
   private static Integer parseStrictInt(String raw) {
     if (raw == null || raw.isEmpty()) {
       return null;
@@ -425,45 +387,5 @@ public final class PinchMain {
       }
     }
     return out.toString().trim();
-  }
-
-  private static final class Injector {
-    private final Object target;
-    private final Method injectMethod;
-
-    Injector(Object target, Method injectMethod) {
-      this.target = target;
-      this.injectMethod = injectMethod;
-    }
-
-    void inject(MotionEvent event) throws HelperException {
-      try {
-        Object result =
-            injectMethod.invoke(
-                target, event, Integer.valueOf(INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH));
-        if (result instanceof Boolean && !((Boolean) result).booleanValue()) {
-          throw new HelperException("inject-failed", "injectInputEvent returned false");
-        }
-      } catch (InvocationTargetException ex) {
-        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-        if (cause instanceof SecurityException) {
-          throw new HelperException("inject-denied", cause.getMessage());
-        }
-        throw new HelperException(
-            "inject-failed", cause.getClass().getSimpleName() + ": " + cause.getMessage());
-      } catch (IllegalAccessException ex) {
-        throw new HelperException("inject-denied", ex.getMessage());
-      }
-    }
-  }
-
-  private static final class HelperException extends Exception {
-    private static final long serialVersionUID = 1L;
-    final String token;
-
-    HelperException(String token, String message) {
-      super(message);
-      this.token = token;
-    }
   }
 }

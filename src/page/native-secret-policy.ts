@@ -13,12 +13,15 @@
 //   6. bare `coords` target                   -> native-secret-field-unverified
 //   7. field not a verified password field   -> non-secure-field / field-unverified
 //   8. foreground app off the secret's scope  -> native-secret-scope-mismatch
+//  8b. transport cannot run (Android helper)  -> the transport's own code
 //   9. value over 256 UTF-8 bytes             -> native-secret-too-long
 //  10. 5 fills in 60 s on this session        -> native-secret-rate-limited
 //  11. a person says no (`native_secret_type`) -> native-secret-confirm-denied
 //  12. the engine's safe transport            -> typed, or native-secret-unsupported
 //
-// Steps 9 and 10 run only for an engine that brings a transport. An engine
+// Steps 8b, 9 and 10 run only for an engine that brings a transport. Step 8b
+// (`prepare`, Android: the helper DEX resolves, a phone's `show_password`)
+// reads no value and charges no budget. An engine
 // without one keeps refusing at step 12 with `native-secret-unsupported`, and
 // for it nothing here reads a secret value. With a transport, the value is
 // read once, after the scope check, through `materialize` against the verified
@@ -144,10 +147,23 @@ export interface BlindTypeContext {
  *  or to a refusal. The policy masks whatever it returns or throws. */
 export type BlindTransport = (value: string, ctx: BlindTypeContext) => Promise<string | undefined>;
 
+/** An engine's check that its transport can run, before the value is read or
+ *  anyone is asked. Resolves to warnings for the result; throws a
+ *  `code: sentence` refusal. */
+export type BlindPrepare = () => Promise<readonly string[]>;
+
+/** The engine half of a blind fill with a transport. */
+export interface BlindFillTransport {
+  type?: BlindTransport | undefined;
+  prepare?: BlindPrepare | undefined;
+}
+
 /** How a `<NAME>` fill ended. `literal` means the value is not an alias and the
- *  engine types it as given. */
+ *  engine types it as given. `typed` carries `prepare`'s warnings, if any. */
 export type BlindFillOutcome =
-  { kind: "literal" } | { kind: "refused"; error: string } | { kind: "typed" };
+  | { kind: "literal" }
+  | { kind: "refused"; error: string }
+  | { kind: "typed"; warnings?: readonly string[] };
 
 /** True when secrets are on and `raw` has the `<NAME>` alias shape, so the
  *  call ends in a secret decision and never types `raw` itself. */
@@ -293,13 +309,35 @@ async function typeBlind(
   }
 }
 
+/** Steps 8b to 10, for an engine with a transport (undefined without one).
+ *  8b is the transport's own preflight: it reads no value and charges no
+ *  budget, adds its warnings to `warnings`, and its refusal is masked. Steps
+ *  9 and 10 then read the value and count the fill. */
+async function preflight(
+  gate: NativeSecretGate,
+  req: BlindFillTransport,
+  alias: { name: string; appId: string },
+  warnings: string[],
+): Promise<{ value: string } | { error: string } | undefined> {
+  if (!req.type) return undefined;
+  if (req.prepare) {
+    try {
+      warnings.push(...(await req.prepare()));
+    } catch (e) {
+      return { error: gate.registry.applyMaskInText(e instanceof Error ? e.message : String(e)) };
+    }
+  }
+  return prepareValue(gate, alias.name, alias.appId);
+}
+
 /** Steps 7 to 12, with the call marked in flight so video cannot start
  *  meanwhile. Resolves to a refusal, or to undefined once typed. */
 async function authorize(
   gate: NativeSecretGate,
-  req: BlindFillRequest & { type?: BlindTransport | undefined },
+  req: BlindFillRequest & BlindFillTransport,
   name: string,
   scopes: string[],
+  warnings: string[],
 ): Promise<string | undefined> {
   const fieldErr = fieldRefusal(await req.classify(), name);
   if (fieldErr) return fieldErr;
@@ -314,7 +352,7 @@ async function authorize(
   if (gate.videoActive()) {
     return refusal("video-active", "native video recording started during the call.");
   }
-  const prepared = req.type ? prepareValue(gate, name, fg) : undefined;
+  const prepared = await preflight(gate, req, { name, appId: fg }, warnings);
   if (prepared && "error" in prepared) return prepared.error;
   const field = req.target.ref ?? req.target.selector ?? "the focused field";
   const answer = await gate.confirm({
@@ -341,7 +379,7 @@ async function authorize(
  */
 export async function blindFillOutcome(
   access: NativeSecretAccess | undefined,
-  req: BlindFillRequest & { type?: BlindTransport | undefined },
+  req: BlindFillRequest & BlindFillTransport,
 ): Promise<BlindFillOutcome> {
   const gate = access?.gate;
   if (!gate) {
@@ -355,8 +393,10 @@ export async function blindFillOutcome(
   if ("error" in pre) return { kind: "refused", error: pre.error };
   const release = gate.hold();
   try {
-    const error = await authorize(gate, req, name, pre.scopes);
-    return error === undefined ? { kind: "typed" } : { kind: "refused", error };
+    const warnings: string[] = [];
+    const error = await authorize(gate, req, name, pre.scopes, warnings);
+    if (error !== undefined) return { kind: "refused", error };
+    return warnings.length > 0 ? { kind: "typed", warnings } : { kind: "typed" };
   } finally {
     release();
   }
@@ -371,7 +411,7 @@ export async function blindSecretFill(
   access: NativeSecretAccess | undefined,
   req: BlindFillRequest,
 ): Promise<string | undefined> {
-  const out = await blindFillOutcome(access, { ...req, type: undefined });
+  const out = await blindFillOutcome(access, { ...req, type: undefined, prepare: undefined });
   return out.kind === "refused" ? out.error : undefined;
 }
 

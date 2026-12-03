@@ -35,6 +35,27 @@ export const ALLOWED_PHONE_KEYCODES: ReadonlySet<string> = new Set([
   "KEYCODE_VOLUME_DOWN",
 ]);
 
+/** G8 key policy on a physical device: raw `KEYCODE_*` names and keys off
+ *  `ALLOWED_PHONE_KEYCODES` refuse before any tap, rate-limit charge, or adb call. */
+export function assertPhoneKeyAllowed(keycode: string, opts?: { raw?: boolean }): void {
+  if (opts?.raw === true) {
+    throw new NativeDeviceError(
+      "android-device-key-refused",
+      `raw KEYCODE_* names ("${keycode}") are refused on a physical Android device. Use the ` +
+        "allowed named keys (back, home, enter, tab, escape, backspace, delete, space, arrows, " +
+        "volumeup, volumedown) or a single character.",
+    );
+  }
+  if (!ALLOWED_PHONE_KEYCODES.has(keycode)) {
+    throw new NativeDeviceError(
+      "android-device-key-refused",
+      `key "${keycode}" is refused on a physical Android device (power, menu, search, appswitch ` +
+        "and arbitrary keycodes are disallowed; browxai never locks or wakes a phone). Allowed: " +
+        "back, home, enter, tab, escape, backspace, delete, space, arrows, volumeup, volumedown.",
+    );
+  }
+}
+
 export function foregroundRefusal(fg: ForegroundApp | null): NativeDeviceError {
   const shown = fg?.packageName || "unknown";
   const next = !fg
@@ -96,8 +117,10 @@ export function sanitizePhoneIO(
         stop: () => raw.stop().then(maskExit),
       };
     },
-    spawnPinch: (args: readonly string[]): AndroidPinchProcess => {
-      const raw = inner.spawnPinch ? inner.spawnPinch(args) : spawnAndroidPinchProcess("adb", args);
+    spawnPinch: (args: readonly string[], opts?: { stdin?: Buffer }): AndroidPinchProcess => {
+      const raw = inner.spawnPinch
+        ? inner.spawnPinch(args, opts)
+        : spawnAndroidPinchProcess("adb", args, opts);
       const maskPinchExit = (exit: AndroidPinchExit): AndroidPinchExit => ({
         ...exit,
         stderr: exit.stderr ? maskTransportText(exit.stderr, serial) : "",

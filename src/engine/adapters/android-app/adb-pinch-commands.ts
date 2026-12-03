@@ -12,6 +12,8 @@ import type { PinchHelperArgTuple } from "./pinch-geometry.js";
 import { ANDROID_PINCH_MAX_BYTES } from "./pinch-helper-pins.js";
 
 export const PINCH_MAIN_CLASS = "com.kalebtec.browxai.pinch.PinchMain";
+/** The stdin-fed secret text entry point in the same DEX (RFC 0019 D5). */
+export const TEXT_MAIN_CLASS = "com.kalebtec.browxai.pinch.TextMain";
 
 const PINCH_TOKEN_RE = /^[0-9a-f]{16}$/;
 const PINCH_DIR_RE = /^\/data\/local\/tmp\/browx-pinch-[0-9a-f]{16}$/;
@@ -34,27 +36,33 @@ const MKDIR_PINCH_DIR_SCRIPT = 'mkdir "$1" && chmod 0700 "$1"';
  * Single-invocation verification and exec (RFC 0018 D5):
  * Checks non-symlink directory/file, read-only file (`! -w`), `sha256sum`
  * presence, exact byte count, and exact SHA-256 prefix match before `exec`ing
- * `app_process` with the 10 positional integer gesture arguments.
+ * `app_process` with `mainClass` and the remaining positional arguments. The
+ * pinch and secret text entry points share this script and one staged DEX.
  */
-const VERIFY_AND_EXEC_PINCH_SCRIPT = [
-  'dir="$1"; dex="$2"; want_sha="$3"; want_bytes="$4"; shift 4',
-  'if [ -L "$dir" ] || [ ! -d "$dir" ] || [ -L "$dex" ] || [ ! -f "$dex" ] || [ -w "$dex" ]; then',
-  "  printf 'ERR:digest-mismatch:unsafe-staged-dex\\n'; exit 1",
-  "fi",
-  "if ! command -v sha256sum >/dev/null 2>&1; then",
-  "  printf 'ERR:digest-unverifiable:sha256sum-missing\\n'; exit 1",
-  "fi",
-  "got_bytes=$(stat -c '%s' \"$dex\" 2>/dev/null) || { printf 'ERR:digest-mismatch:stat-failed\\n'; exit 1; }",
-  'if [ "$got_bytes" != "$want_bytes" ]; then',
-  "  printf 'ERR:digest-mismatch:size-mismatch\\n'; exit 1",
-  "fi",
-  "got_line=$(sha256sum \"$dex\" 2>/dev/null) || { printf 'ERR:digest-unverifiable:sha256sum-failed\\n'; exit 1; }",
-  "got_sha=${got_line%%[[:space:]]*}",
-  'if [ "$got_sha" != "$want_sha" ]; then',
-  "  printf 'ERR:digest-mismatch:sha256-mismatch\\n'; exit 1",
-  "fi",
-  `exec env CLASSPATH="$dex" app_process / ${PINCH_MAIN_CLASS} "$@"`,
-].join("\n");
+function verifyAndExecScript(mainClass: string): string {
+  return [
+    'dir="$1"; dex="$2"; want_sha="$3"; want_bytes="$4"; shift 4',
+    'if [ -L "$dir" ] || [ ! -d "$dir" ] || [ -L "$dex" ] || [ ! -f "$dex" ] || [ -w "$dex" ]; then',
+    "  printf 'ERR:digest-mismatch:unsafe-staged-dex\\n'; exit 1",
+    "fi",
+    "if ! command -v sha256sum >/dev/null 2>&1; then",
+    "  printf 'ERR:digest-unverifiable:sha256sum-missing\\n'; exit 1",
+    "fi",
+    "got_bytes=$(stat -c '%s' \"$dex\" 2>/dev/null) || { printf 'ERR:digest-mismatch:stat-failed\\n'; exit 1; }",
+    'if [ "$got_bytes" != "$want_bytes" ]; then',
+    "  printf 'ERR:digest-mismatch:size-mismatch\\n'; exit 1",
+    "fi",
+    "got_line=$(sha256sum \"$dex\" 2>/dev/null) || { printf 'ERR:digest-unverifiable:sha256sum-failed\\n'; exit 1; }",
+    "got_sha=${got_line%%[[:space:]]*}",
+    'if [ "$got_sha" != "$want_sha" ]; then',
+    "  printf 'ERR:digest-mismatch:sha256-mismatch\\n'; exit 1",
+    "fi",
+    `exec env CLASSPATH="$dex" app_process / ${mainClass} "$@"`,
+  ].join("\n");
+}
+
+const VERIFY_AND_EXEC_PINCH_SCRIPT = verifyAndExecScript(PINCH_MAIN_CLASS);
+const VERIFY_AND_EXEC_TEXT_SCRIPT = verifyAndExecScript(TEXT_MAIN_CLASS);
 
 /** PID-identity-verified remote signal: confirms /proc/$pid/cmdline contains app_process before kill. */
 function makeKillScript(signalFlag: "-TERM" | "-9"): string {
@@ -174,13 +182,17 @@ export function chmodPinchDexArgs(remoteDex: string, serial?: string): readonly 
   return [...serialFlag(serial), "shell", "chmod", "0444", shellQuote(remoteDex)];
 }
 
-export interface VerifyAndExecPinchOpts {
+/** The staged DEX a helper launch verifies on the device before `exec`. */
+export interface StagedHelperDex {
   readonly remoteDir: string;
   readonly remoteDex: string;
   readonly expectedSha256: string;
   readonly expectedBytes: number;
-  readonly gestureArgs: PinchHelperArgTuple;
   readonly serial?: string;
+}
+
+export interface VerifyAndExecPinchOpts extends StagedHelperDex {
+  readonly gestureArgs: PinchHelperArgTuple;
 }
 
 /**
@@ -188,6 +200,31 @@ export interface VerifyAndExecPinchOpts {
  * state, byte size, and on-device `sha256sum` before `exec`ing `app_process`.
  */
 export function verifyAndExecPinchArgs(opts: VerifyAndExecPinchOpts): readonly string[] {
+  const prefix = verifyAndExecPrefix(VERIFY_AND_EXEC_PINCH_SCRIPT, opts);
+  assertValidGestureArgs(opts.gestureArgs);
+  return [...prefix, ...opts.gestureArgs.map((n) => String(n))];
+}
+
+/** The two secret text helper modes. Neither carries any typed byte. */
+export type TextHelperMode = "type" | "clear-type";
+
+/**
+ * The same verify-then-`exec` invocation for the secret text entry point
+ * (RFC 0019 D5). The only trailing argument is the fixed mode word: the text
+ * itself travels on the child's stdin and never appears in this argv.
+ */
+export function verifyAndExecTextArgs(
+  opts: StagedHelperDex & { readonly mode: TextHelperMode },
+): readonly string[] {
+  if (opts.mode !== "type" && opts.mode !== "clear-type") {
+    throw new Error(`android-pinch-invalid-args: unknown text helper mode "${String(opts.mode)}".`);
+  }
+  return [...verifyAndExecPrefix(VERIFY_AND_EXEC_TEXT_SCRIPT, opts), opts.mode];
+}
+
+/** The fixed `adb shell sh -c <script> _ <dir> <dex> <sha> <bytes>` prefix,
+ *  after confining the paths and validating the expected digest and size. */
+function verifyAndExecPrefix(script: string, opts: StagedHelperDex): string[] {
   assertManagedPinchDir(opts.remoteDir);
   assertManagedPinchDex(opts.remoteDex);
   if (opts.remoteDex !== `${opts.remoteDir}/pinch.dex`) {
@@ -207,20 +244,17 @@ export function verifyAndExecPinchArgs(opts: VerifyAndExecPinchOpts): readonly s
       `android-pinch-invalid-pin: expectedBytes must be integer in 1..${ANDROID_PINCH_MAX_BYTES}, got ${String(opts.expectedBytes)}.`,
     );
   }
-  assertValidGestureArgs(opts.gestureArgs);
-
   return [
     ...serialFlag(opts.serial),
     "shell",
     "sh",
     "-c",
-    shellQuote(VERIFY_AND_EXEC_PINCH_SCRIPT),
+    shellQuote(script),
     "_",
     shellQuote(opts.remoteDir),
     shellQuote(opts.remoteDex),
     shellQuote(opts.expectedSha256),
     shellQuote(String(opts.expectedBytes)),
-    ...opts.gestureArgs.map((n) => String(n)),
   ];
 }
 

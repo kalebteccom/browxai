@@ -408,6 +408,28 @@ export interface IosNativeHandle extends NativeSessionHandle {
   readonly driver: NativeDriver;
 }
 
+/** One blind secret typing call on a native device (RFC 0019 D5, D7). The
+ *  value is held in memory for this call only: a device sends it over a
+ *  helper's stdin, never in process arguments, the environment, a log, or an
+ *  error message. */
+export interface NativeSecretTypeRequest {
+  /** The resolved secret. */
+  readonly value: string;
+  /** Clear the focused field (select-all, then delete) before the first chunk. */
+  readonly clear: boolean;
+  /** Re-verify the focused password field and the foreground app before every
+   *  chunk and once after the last. Throws to abort; no later chunk is sent. */
+  beforeChunk(): Promise<void>;
+  /** Env override (defaults to `process.env`; injectable in tests). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** What a finished blind typing call reports: warnings only, never a length
+ *  or a chunk count. */
+export interface NativeSecretTypeReport {
+  readonly warnings: readonly string[];
+}
+
 /** The secret-scope string a native session presents in place of a page URL.
  *  `SecretRegistry.materialize` matches a scope as an exact origin, and this
  *  URL's origin is `app://com.acme.app`, so a secret registered with

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Deterministic build script for the Android multi-touch pinch DEX helper (RFC 0018 D3).
+# Deterministic build script for the Android helper DEX (RFC 0018 D3, RFC 0019 D5).
+# One DEX carries every entry point (ENTRY_CLASSES below): the multi-touch pinch
+# helper and the stdin-fed secret text helper share one pin slot and one build.
 #
 # Modes:
 #   helpers/android/pinch/build.sh --compile-only
-#     Compiles PinchMain.java twice with `javac --release 11 -Xlint:all -Werror -g:none`
+#     Compiles every helper source twice with `javac --release 11 -Xlint:all -Werror -g:none`
 #     against ANDROID_SDK_JAR (if provided) or the minimal compile-only stubs under stubs/
 #     and asserts identical .class SHA-256 digests. Requires only a JDK (no Android SDK/d8).
 #
@@ -30,6 +32,12 @@ STUBS_DIR="$SCRIPT_DIR/stubs"
 OUT_PATH="$SCRIPT_DIR/build/browxai-pinch.dex"
 MAX_DEX_BYTES=65536
 COMPILE_ONLY=0
+# Every app_process entry point the host launches. Each must be present as a
+# compiled class and as a class descriptor in the DEX, or the build fails.
+ENTRY_CLASSES=(
+  "com/kalebtec/browxai/pinch/PinchMain"
+  "com/kalebtec/browxai/pinch/TextMain"
+)
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -175,6 +183,13 @@ if [ "$HASHES_1" != "$HASHES_2" ]; then
   exit 1
 fi
 
+for entry in "${ENTRY_CLASSES[@]}"; do
+  if [ ! -f "$CLASSES_1/$entry.class" ]; then
+    echo "build.sh: missing helper entry class $entry" >&2
+    exit 1
+  fi
+done
+
 if [ "$COMPILE_ONLY" -eq 1 ]; then
   echo "compile-only ok (deterministic javac --release 11):"
   printf '%s\n' "$HASHES_1"
@@ -232,6 +247,13 @@ if [ "$SHA_1" != "$SHA_2" ] || ! cmp -s "$DEX_DIR_1/classes.dex" "$DEX_DIR_2/cla
   echo "build.sh: non-deterministic d8 output ($SHA_1 != $SHA_2)" >&2
   exit 1
 fi
+
+for entry in "${ENTRY_CLASSES[@]}"; do
+  if ! LC_ALL=C grep -a -q -F "L$entry;" "$DEX_DIR_1/classes.dex"; then
+    echo "build.sh: DEX is missing helper entry class L$entry;" >&2
+    exit 1
+  fi
+done
 
 BYTES="$(file_bytes "$DEX_DIR_1/classes.dex")"
 if [ "$BYTES" -le 0 ] || [ "$BYTES" -gt "$MAX_DEX_BYTES" ]; then

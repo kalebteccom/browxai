@@ -51,12 +51,13 @@ import {
   probeAfter,
 } from "./native-actions.js";
 import { hasFocusedPasswordNode, hasPasswordNodeAt, type NativeNode } from "./native-hierarchy.js";
-import { classifyAndroidSecretField, secureFieldError } from "./android-secret-field.js";
 import {
-  blindSecretFill,
-  blindSecretPress,
-  type NativeSecretAccess,
-} from "./native-secret-policy.js";
+  ANDROID_SECRET_WHY,
+  androidSecretFill,
+  secureFieldError,
+  type AndroidSecretTypingIO,
+} from "./android-secret-field.js";
+import { blindSecretPress, type NativeSecretAccess } from "./native-secret-policy.js";
 import {
   emptyStructure,
   nativeStructureDelta,
@@ -65,12 +66,11 @@ import {
   type NativeStructureSource,
 } from "./native-structure.js";
 
-const ANDROID_SECRET_WHY = "the value would reach the device as `adb` arguments";
-
 /** The device verbs this substrate dispatches. The injected seam is the whole
  *  test strategy: a fake records the argv, and the assertions are on what would
- *  reach the device. */
-export interface NativeInputIO {
+ *  reach the device. `prepareSecretTyping` / `typeSecret` (RFC 0019) are the
+ *  optional blind-secret transport; without them a gated alias refuses. */
+export interface NativeInputIO extends AndroidSecretTypingIO {
   tap(x: number, y: number): Promise<void>;
   swipe(
     from: { x: number; y: number },
@@ -223,15 +223,22 @@ export class NativeActionSubstrate implements ActionSubstrate {
   async fill(args: actions.FillArgs): Promise<ActionResult> {
     const safeAction = descriptorFor("fill", args.target);
     const action = { ...safeAction, value: args.value };
-    const aliasErr = await blindSecretFill(this.secrets, {
-      raw: args.value,
-      engine: this.engine,
-      why: ANDROID_SECRET_WHY,
-      target: args.target,
-      classify: () =>
-        classifyAndroidSecretField(this.elements, this.structure?.readRoots, args.target),
-    });
-    if (aliasErr) return nativeResult(action, false, { error: aliasErr });
+    const secret = await androidSecretFill(
+      {
+        secrets: this.secrets,
+        io: this.io,
+        elements: this.elements,
+        readRoots: this.structure?.readRoots,
+        engine: this.engine,
+      },
+      args,
+    );
+    if (secret.kind === "refused") return nativeResult(action, false, { error: secret.error });
+    if (secret.kind === "typed") {
+      // No element probe and no structure read: the result carries the alias
+      // and warnings only (RFC 0019 D6).
+      return nativeResult(action, true, { warnings: [NATIVE_ENVELOPE_NOTE, ...secret.warnings] });
+    }
     if (args.target.coords) {
       return this.observe(async () => {
         try {

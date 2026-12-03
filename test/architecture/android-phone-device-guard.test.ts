@@ -31,6 +31,10 @@ describe("AndroidPhoneDevice guard coverage on AndroidDevice.prototype", () => {
     expect(baseMethods.length).toBeGreaterThanOrEqual(15);
     expect(baseMethods).toContain("pinch");
     expect(phoneMethods.has("pinch")).toBe(true);
+    // RFC 0019: blind secret typing is a guarded input path on a phone.
+    expect(baseMethods).toContain("typeSecret");
+    expect(phoneMethods.has("typeSecret")).toBe(true);
+    expect(phoneMethods.has("prepareSecretTyping")).toBe(true);
   });
 
   it("every allowlisted pure-metadata method actually exists on AndroidDevice.prototype", () => {

@@ -1,6 +1,6 @@
 # Android Multi-Touch Pinch Hardware Verification Runbook (RFC 0018 V1-V10)
 
-Manual verification runbook for `gesture_pinch` on `android-app` against real Android emulators (API 29 to 35) and an allowlisted physical Android phone (RFC 0018 section 12).
+Manual verification runbook for the Android helper DEX on `android-app` against real Android emulators (API 29 to 35) and an allowlisted physical Android phone: `gesture_pinch` (RFC 0018 section 12) and the secret text entry point a `native-secrets` blind fill uses (RFC 0019, section 4 below).
 
 **Current evidence posture:** CI proves `javac --release 11` + pinned `r8-9.5.34.jar` (`d8 --min-api 29 --release`) double-build byte reproducibility (`.woodpecker/android-helper.yml`) and end-to-end runtime / guard-rail behavior against the POSIX stand-in `adb` fixture (`test/keystone/android-pinch.keystone.test.ts`). **Nothing below has been verified on a real Android emulator or physical phone yet.** `ANDROID_PINCH_HELPER_PIN` stays `null` and no `.dex` binary is shipped in the npm tarball until a maintainer runs V1 through V10 on real hardware and publishes a signed release artifact.
 
@@ -43,9 +43,21 @@ Record device model, Android release, API level (`ro.build.version.sdk`), and da
 - [ ] **V9 (OEM security toggles):** Test on at least one non-Pixel OEM phone (for example Xiaomi, Samsung, or OnePlus) with OEM USB input toggles off and on. Confirm toggled-off refusal maps cleanly to `android-pinch-inject-denied` without crashing or leaking the device serial.
 - [ ] **V10 (Cross-machine reproducible `d8` output):** Compare the SHA-256 and byte length built locally via `fetch-d8.sh` + `build.sh` against the SHA-256 printed by `.woodpecker/android-helper.yml` (`helper-compile-check`) and confirm byte-for-byte equality.
 
-## 4. Maintainer pin-table procedure (manual only)
+## 4. Secret text entry point (RFC 0019 V1 to V6, V10)
 
-Never commit a compiled `.dex` binary into git or the npm tarball, and never automate pin-table commits. Once V1 through V10 pass and a release asset is published over HTTPS (for example on GitHub Releases):
+The same DEX carries `com.kalebtec.browxai.pinch.TextMain`, which a `native-secrets` blind `fill` launches with one mode word (`type` or `clear-type`) in argv and at most 64 bytes of printable ASCII on stdin. A rebuilt DEX changes the digest for both entry points, so run this list alongside V1 to V10 above before publishing a pin. Use a fixture app with an `EditText` of `inputType=textPassword`, and a throwaway value of 20 or more characters so it spans two chunks. Server setup: `BROWX_CAPABILITIES` includes `native-device,secrets,native-secrets`, `BROWX_NATIVE_SECRET_NAMES` lists the name, the secret is registered with `scope: "app://<package>"`, and `BROWX_ANDROID_PINCH_DEX_PATH` points at the built DEX.
+
+- [ ] **Stdin reaches the helper (V1):** On API 29-33 and API 34-35 emulators, the fill returns `ok: true` and the login succeeds. This proves `adb shell` forwards the host's stdin to `app_process` and closes it at end of input.
+- [ ] **Select-all clears a password field:** Prefill the field, then fill. Confirm only the new value is present afterwards. If Ctrl+A does not select in a password field on some build, record the build and treat clearing as unsupported there.
+- [ ] **Symbol coverage (V2):** Fill a value holding every printable ASCII punctuation character. Confirm each one lands, and confirm a value with a non-ASCII character refuses with `native-secret-unsupported-chars` before anything is typed.
+- [ ] **Echo window (V3, physical phone):** With `show_password` at `1`, take a `screenshot` immediately after the fill returns and confirm no clear character shows after the 2,000 ms settle. Record the OEM skin.
+- [ ] **No leak in process lists or logs (V4):** During a fill, run `ps -ef` on the host and `adb shell ps -A -o PID,ARGS` and `adb logcat -d` on the device. Confirm the value appears nowhere.
+- [ ] **Focus abort (V6):** Pull down the notification shade or switch apps between chunks. Confirm the fill refuses with `native-secret-focus-lost` and the second chunk never lands.
+- [ ] **Video refusal and replay (V10):** Confirm a fill refuses with `native-secret-video-active` while native video records, and that a `.browx` archive of a successful fill holds only `native/secret-typed` with the alias and the app id.
+
+## 5. Maintainer pin-table procedure (manual only)
+
+Never commit a compiled `.dex` binary into git or the npm tarball, and never automate pin-table commits. Once V1 through V10 and the secret text items in section 4 pass and a release asset is published over HTTPS (for example on GitHub Releases):
 
 1. Compare the locally built DEX SHA-256 with the CI log from `.woodpecker/android-helper.yml`.
 2. Print the exact TypeScript pin snippet:
