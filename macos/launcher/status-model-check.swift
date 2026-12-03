@@ -5,7 +5,8 @@
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
-//     macos/launcher/status-popover-model.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift \
+//     macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -745,6 +746,35 @@ enum StatusModelCheck {
         check(
             buildPopoverModel(popSnap(), feedback: ActionFeedback(message: "Copied")).feedback == "Copied",
             "popover: feedback passes through")
+
+        // Companion window model (macos/launcher/status-companion-model.swift)
+        check(CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions"], "companion: sidebar panes")
+        let compSnap = popSnap(helper: .reachable(
+            HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false)))
+        let compOverview = buildCompanionOverview(compSnap, homeDirectory: "/Users/tester")
+        check(compOverview.popover.health == .attention, "companion: overview reuses the popover health")
+        check(compOverview.details.map { $0.label } == ["Version", "Signature", "Socket"], "companion: detail rows")
+        check(compOverview.details[0].value == "1.2.3 (Node 26.0.0)", "companion: version detail")
+        check(compOverview.details[1].value == "Not signed", "companion: unsigned signature detail")
+        check(compOverview.details[2].action == .copySocket, "companion: socket detail copies")
+        check(compOverview.buttons.map { $0.action } == [.daemonRestart], "companion: running offers Restart")
+        check(
+            buildCompanionOverview(popSnap(daemon: .stopped, helper: .notRunning)).buttons.isEmpty,
+            "companion: stopped offers no Restart")
+        check(
+            !buildCompanionOverview(compSnap, pendingAction: .daemonRestart).buttons[0].enabled,
+            "companion: Restart disabled while busy")
+        let cards = buildPermissionCards(compSnap)
+        check(cards.map { $0.title } == ["Accessibility", "Screen Recording"], "companion: permission cards")
+        check(cards[0].state == .ok && cards[0].buttons.map { $0.action } == [.openAccessibilitySettings],
+            "companion: granted Accessibility only opens Settings")
+        check(cards[1].state == .warning && cards[1].buttons.map { $0.action } == [.requestPermissions, .openScreenRecordingSettings],
+            "companion: missing Screen Recording offers Allow and Settings")
+        let unknownCards = buildPermissionCards(popSnap(helper: .notRunning))
+        check(unknownCards.allSatisfy { $0.state == .unknown }, "companion: helper down makes permission state unknown")
+        check(
+            !buildPermissionCards(compSnap, pendingAction: .requestPermissions)[1].buttons[0].enabled,
+            "companion: Allow disabled while busy")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

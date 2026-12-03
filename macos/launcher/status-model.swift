@@ -455,6 +455,7 @@ struct MenuRow: Equatable {
         case openAccessibilitySettings
         case openScreenRecordingSettings
         case copySocket
+        case openCompanion
         case quit
     }
 

@@ -12,6 +12,7 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` companion window: "Open Browxai" in the popover, or double-clicking the app while it runs, opens a window with a sidebar. Overview shows the components, version, signature and socket with the same actions as the menu. Permissions shows Accessibility and Screen Recording with Allow and Open Settings. A second launch brings the first window forward instead of adding a second menu bar icon.
 - `Browxai.app` status item: left-click opens a friendly popover (background service switch, helper, Accessibility, Screen Recording and start-at-login rows with the same actions as before, an inline feedback line, version and Quit). Right-click keeps the full menu. An orange dot on the icon shows when something needs attention.
 - `Browxai.app` menu bar item now shows the Browxai mark as a template image (drawn from the brand mark's geometry, 18 pt, tinted for light and dark menu bars) instead of a generic system symbol.
 

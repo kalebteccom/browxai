@@ -26,6 +26,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let popover = NSPopover()
     private let popoverController = StatusPopoverViewController()
     private var badgeLayer: CALayer?
+    private let companion = CompanionWindowController()
+    private var showCompanionObserver: NSObjectProtocol?
     private var isRefreshing = false
     private var pendingAction: PendingAction? = nil
     private var lastFeedback: ActionFeedback? = nil
@@ -60,6 +62,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         popover.delegate = self
         popover.contentViewController = popoverController
         popoverController.update(loadingPopoverModel())
+
+        companion.onAction = { [weak self] action in self?.perform(action) }
+        // A second launch asks this instance to show its window instead of adding a second icon.
+        showCompanionObserver = DistributedNotificationCenter.default().addObserver(
+            forName: showCompanionNotificationName, object: nil, queue: .main
+        ) { [weak self] _ in self?.presentCompanion() }
         // Probe once at launch so the icon badge is right before the first click.
         triggerRefresh()
     }
@@ -78,7 +86,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
-        if !isPopoverOpen { stopOpenTimer() }
+        if !isPopoverOpen && !companion.isShown { stopOpenTimer() }
     }
 
     // MARK: - Status item click, popover, right-click menu
@@ -109,7 +117,35 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
-        if !isMenuOpen { stopOpenTimer() }
+        if !isMenuOpen && !companion.isShown { stopOpenTimer() }
+    }
+
+    // MARK: - Companion window
+
+    @objc private func openCompanionWindow(_ sender: Any?) {
+        presentCompanion()
+    }
+
+    private func presentCompanion() {
+        if popover.isShown { popover.performClose(nil) }
+        updateCompanion()
+        companion.present()
+        triggerRefresh()
+        startOpenTimer()
+    }
+
+    private func updateCompanion() {
+        guard companion.isShown || lastSnapshot != nil else { return }
+        guard let snapshot = lastSnapshot else { return }
+        companion.update(
+            overview: buildCompanionOverview(snapshot, pendingAction: pendingAction, feedback: lastFeedback),
+            cards: buildPermissionCards(snapshot, pendingAction: pendingAction))
+    }
+
+    /// Double-clicking Browxai.app (or opening it from Spotlight) while it already runs.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        presentCompanion()
+        return true
     }
 
     private func updatePopover() {
@@ -148,8 +184,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             host.addSublayer(layer)
             badgeLayer = layer
         }
-        layer.backgroundColor = NSColor.systemOrange.cgColor
-        layer.borderColor = NSColor.black.withAlphaComponent(0.25).cgColor
+        layer.contentsScale = button.window?.backingScaleFactor ?? 2.0
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = NSColor.systemOrange.cgColor
+            layer.borderColor = NSColor.black.withAlphaComponent(0.25).cgColor
+        }
         layer.position = CGPoint(x: host.bounds.maxX - 6, y: host.bounds.maxY - 6)
     }
 
@@ -167,6 +206,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .openAccessibilitySettings: openAccessibilitySettings(nil)
         case .openScreenRecordingSettings: openScreenRecordingSettings(nil)
         case .copySocket: copySocketPath(nil)
+        case .openCompanion: presentCompanion()
         case .quit: quitApp(nil)
         }
     }
@@ -179,7 +219,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             timeInterval: openMenuRefreshIntervalSec,
             repeats: true
         ) { [weak self] _ in
-            guard let self = self, self.isMenuOpen || self.isPopoverOpen else { return }
+            guard let self = self, self.isMenuOpen || self.isPopoverOpen || self.companion.isShown else { return }
             self.triggerRefresh()
         }
         // .common includes NSEventTrackingRunLoopMode so the timer fires while the menu is open.
@@ -232,6 +272,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func renderCurrentState() {
         updatePopover()
+        updateCompanion()
         guard let snapshot = lastSnapshot else {
             renderLoadingMenu()
             return
@@ -330,6 +371,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
+            case .openCompanion:
+                item = NSMenuItem(
+                    title: row.title,
+                    action: #selector(openCompanionWindow(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
             case .quit:
                 item = NSMenuItem(
                     title: row.title,
@@ -437,7 +485,24 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 }
 
+let showCompanionNotificationName = Notification.Name("com.kalebtec.browxai.show-companion")
+
+/// Another status bar instance of this app that is already running, if any.
+func otherRunningStatusBarInstance() -> NSRunningApplication? {
+    guard let bundleID = Bundle.main.bundleIdentifier else { return nil }
+    let me = ProcessInfo.processInfo.processIdentifier
+    return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+        $0.processIdentifier != me && !$0.isTerminated && $0.activationPolicy == .accessory
+    }
+}
+
 func runStatusBarApp(_ layout: Layout) -> Never {
+    if let other = otherRunningStatusBarInstance() {
+        DistributedNotificationCenter.default().postNotificationName(
+            showCompanionNotificationName, object: nil, userInfo: nil, deliverImmediately: true)
+        other.activate(options: [])
+        exit(0)
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let controller = StatusBarController(layout: layout)
