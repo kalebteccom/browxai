@@ -4,10 +4,11 @@
 //
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
-//     macos/launcher/status-model.swift macos/desktop-helper/peer-auth.swift \
-//     macos/launcher/status-model-check.swift \
+//     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
+//     macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
+import AppKit
 import Foundation
 
 @main
@@ -645,6 +646,46 @@ enum StatusModelCheck {
                 == "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
             "screen recording settings URL constant"
         )
+
+        // Menu bar mark icon (macos/launcher/status-icon.swift)
+        let arcCenters = BrowxaiMarkGeometry.arcs.map { BrowxaiMarkGeometry.center(of: $0) }
+        check(
+            abs(arcCenters[0].x - 48.07) < 0.1 && abs(arcCenters[0].y - 48.07) < 0.1,
+            "mark arc 1 center is near (48.07, 48.07)"
+        )
+        check(
+            abs(arcCenters[1].x - 47.93) < 0.1 && abs(arcCenters[1].y - 47.93) < 0.1,
+            "mark arc 2 center is near (47.93, 47.93)"
+        )
+        let markImage = makeBrowxaiMarkTemplateImage(pointSize: 18)
+        check(markImage.isTemplate, "mark icon must be a template image")
+        check(markImage.size == NSSize(width: 18, height: 18), "mark icon is 18x18 points")
+        let markRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 36, pixelsHigh: 36, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        )
+        // Set the point size before the context exists so the context draws at 2x.
+        markRep?.size = NSSize(width: 18, height: 18)
+        if let rep = markRep, let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            markImage.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
+            NSGraphicsContext.restoreGraphicsState()
+            var inked = 0
+            for y in 0..<36 {
+                for x in 0..<36 where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { inked += 1 }
+            }
+            let coverage = Double(inked) / Double(36 * 36)
+            check(coverage > 0.12 && coverage < 0.6, "mark icon ink coverage in range, got \(coverage)")
+            check((rep.colorAt(x: 18, y: 18)?.alphaComponent ?? 0) > 0.9, "mark quad center is opaque")
+            check((rep.colorAt(x: 0, y: 0)?.alphaComponent ?? 1) < 0.05, "mark top-left corner is transparent")
+            check((rep.colorAt(x: 35, y: 0)?.alphaComponent ?? 1) < 0.05, "mark top-right corner is transparent")
+            check((rep.colorAt(x: 0, y: 35)?.alphaComponent ?? 1) < 0.05, "mark bottom-left corner is transparent")
+            check((rep.colorAt(x: 35, y: 35)?.alphaComponent ?? 1) < 0.05, "mark bottom-right corner is transparent")
+        } else {
+            check(false, "could not create bitmap context for the mark icon")
+        }
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

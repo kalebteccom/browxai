@@ -12,6 +12,8 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` menu bar item now shows the Browxai mark as a template image (drawn from the brand mark's geometry, 18 pt, tinted for light and dark menu bars) instead of a generic system symbol.
+
 ### Fixed
 
 - `Browxai.app` status item: Start Helper no longer reports "timed out waiting for LaunchServices" when the helper did start. It now polls the helper socket straight away and succeeds as soon as `hello` answers.

@@ -10,8 +10,8 @@ macOS.
 When `Contents/MacOS/browxai-launcher` starts with no arguments (or only
 LaunchServices `-psn_*` arguments) and non-TTY `stdin`, it launches an AppKit
 accessory app (`NSApplication.ActivationPolicy.accessory`, no Dock icon, no
-SwiftUI/WebKit, no deprecated `NSUserNotification`) with an `NSStatusItem` (SF
-Symbol `network` template image, falling back to text `Browxai`). Every CLI
+SwiftUI/WebKit, no deprecated `NSUserNotification`) with an `NSStatusItem` (the
+Browxai mark as an 18 pt template image drawn from the brand geometry). Every CLI
 subcommand (`run`, `cli`, `helper`, `login-item`, `version`, `--help`) and any
 TTY invocation with no arguments keeps its exact previous behavior and exit
 codes.
@@ -35,7 +35,9 @@ menu stays open; no timer runs while the menu is closed.
 
 1. **Launch, icon, and CLI parity**
    - Run `open /path/to/Browxai.app` (or double-click in Finder).
-   - Expected: a `network` template icon appears in the menu bar, no Dock icon
+   - Expected: the Browxai mark (two arcs and a slanted square) appears in the menu
+     bar as a template icon, tinted dark on a light bar and light on a dark bar,
+     with no clipping or blur on a Retina display, no Dock icon
      appears, and `Browxai` does not appear in Cmd+Tab.
    - Expected from Terminal: `Browxai.app/Contents/MacOS/browxai-launcher --version`
      prints `browxai <version> (macOS app, launcher 1)` and exits `0`; running
