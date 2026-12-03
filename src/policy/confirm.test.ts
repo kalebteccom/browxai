@@ -6,6 +6,7 @@ import {
   confirmLanding,
   confirmNativeDeviceApp,
   confirmNativeDesktopApp,
+  confirmNativeSecretType,
   type ConfirmContext,
 } from "./confirm.js";
 import { resolveOriginPolicy, type OriginPolicy } from "./origin.js";
@@ -657,5 +658,77 @@ describe("confirmNativeDesktopApp: an app the desktop allowlist sends to a perso
         'list "com.bank.app" in the device app allowlist (BROWX_IOS_DEVICE_APPS or ' +
         "BROWX_ANDROID_DEVICE_APPS) if the agent should reach it.",
     );
+  });
+});
+
+describe("confirmNativeSecretType: a blind secret fill into a native password field", () => {
+  const operatorBridge = (decision: "approve" | "deny") => {
+    const ask = vi.fn(async () => ({ decision }));
+    return {
+      ask,
+      bridge: new BrowxBridge({ operator: { ask, close: () => undefined }, sessionId: "s" }),
+    };
+  };
+  const prompt = (physical: boolean) => ({
+    alias: "<APP_PASSWORD>",
+    appId: "com.acme.app",
+    field: "e7",
+    physical,
+  });
+
+  it("proceeds unasked on an emulator when the hook is not listed", async () => {
+    const { ask, bridge } = operatorBridge("deny");
+    const d = await confirmNativeSecretType(
+      prompt(false),
+      ctx({ hooks: new Set(["byob_action"]), bridge, isByob: false }),
+    );
+    expect(d).toEqual({ ok: true, reason: "emulator; no hook", asked: false });
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("always asks on a real phone, naming the alias, the app and the field only", async () => {
+    const yes = operatorBridge("approve");
+    await expect(
+      confirmNativeSecretType(
+        prompt(true),
+        ctx({ hooks: new Set(), bridge: yes.bridge, isByob: false }),
+      ),
+    ).resolves.toEqual({ ok: true, reason: "human-approved", asked: true });
+    const sent = (yes.ask.mock.calls[0] as unknown as [{ prompt: Record<string, unknown> }])[0]
+      .prompt;
+    expect(sent).toMatchObject({ kind: "approval", scope: "native_secret_type", tool: "fill" });
+    expect(sent.summary).toBe('fill: type <APP_PASSWORD> into e7 in "com.acme.app"');
+    expect(sent.grantable).toBeUndefined();
+  });
+
+  it("asks on an emulator once the hook is listed, and follows a no", async () => {
+    const no = operatorBridge("deny");
+    await expect(
+      confirmNativeSecretType(
+        prompt(false),
+        ctx({ hooks: new Set(["native_secret_type"]), bridge: no.bridge, isByob: false }),
+      ),
+    ).resolves.toMatchObject({ ok: false, asked: true });
+    expect(no.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses with no human channel, and a pre-approval does not stand in", async () => {
+    const approvals = new ApprovalStore();
+    approvals.grant("native_secret_type", 3600);
+    approvals.grant("native_secret_type", 3600, "s");
+    const d = await confirmNativeSecretType(
+      prompt(true),
+      ctx({
+        hooks: new Set(["native_secret_type"]),
+        bridge: null,
+        isByob: false,
+        approvals,
+        sessionId: "s",
+      }),
+    );
+    expect(d).toMatchObject({ ok: false, asked: false });
+    expect(d.reason).toMatch(/^native_secret_type: /);
+    expect(d.reason).toContain("no human channel");
+    expect(approvals.list().every((g) => g.uses === 0)).toBe(true);
   });
 });

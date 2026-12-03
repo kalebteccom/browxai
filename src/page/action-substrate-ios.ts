@@ -9,7 +9,6 @@
 // driver. This file never imports back from the `action-substrate.js` barrel.
 
 import type { IosNativeHandle } from "../engine/native-types.js";
-import type { SecretRegistry } from "../util/secrets.js";
 import type { ActionResult } from "./actionresult-types.js";
 import type { ActionSubstrate } from "./action-substrate-types.js";
 import type * as actions from "./actions-types.js";
@@ -17,7 +16,6 @@ import { directDispatchUnsupported } from "./actions-direct-dispatch.js";
 import type { ElementSubstrate } from "./element-substrate-types.js";
 import type { GestureRequest, GestureResult } from "./gesture-types.js";
 import {
-  IOS_SECRET_WHY,
   iosClick,
   iosFill,
   iosNavigate,
@@ -26,7 +24,7 @@ import {
   type IosActionDeps,
 } from "./ios-actions.js";
 import { iosGesture, iosScroll } from "./ios-gestures.js";
-import { nativeAliasRefusal } from "./native-secrets.js";
+import { looksLikeSecretAlias, type NativeSecretAccess } from "./native-secret-policy.js";
 import { observeStructure, type TreeReader } from "./native-structure.js";
 
 export class IosActionSubstrate implements ActionSubstrate {
@@ -37,7 +35,7 @@ export class IosActionSubstrate implements ActionSubstrate {
     private readonly handle: IosNativeHandle,
     elements: ElementSubstrate,
     private readonly readTree?: TreeReader,
-    secrets?: Pick<SecretRegistry, "names">,
+    secrets?: NativeSecretAccess,
   ) {
     this.deps = { handle, elements, ...(secrets ? { secrets } : {}) };
   }
@@ -63,14 +61,16 @@ export class IosActionSubstrate implements ActionSubstrate {
   }
 
   async fill(args: actions.FillArgs): Promise<ActionResult> {
-    if (nativeAliasRefusal(this.deps.secrets, args.value, this.engine, IOS_SECRET_WHY)) {
+    // A `<NAME>` alias ends in a secret decision and types nothing literal, so
+    // it skips the structure reads around the action.
+    if (looksLikeSecretAlias(this.deps.secrets, args.value)) {
       return iosFill(this.deps, args.target, args.value);
     }
     return this.observe(() => iosFill(this.deps, args.target, args.value));
   }
 
   async press(args: actions.PressArgs): Promise<ActionResult> {
-    if (nativeAliasRefusal(this.deps.secrets, args.key, this.engine, IOS_SECRET_WHY)) {
+    if (looksLikeSecretAlias(this.deps.secrets, args.key)) {
       return iosPress(this.deps, args.key, args.target);
     }
     return this.observe(() => iosPress(this.deps, args.key, args.target));

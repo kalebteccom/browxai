@@ -59,6 +59,7 @@ import { activeSecretRegistries, maskedToolError, maskToolResponse } from "./hos
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { holdAttached, shouldHold, type ByobHoldDeps } from "./byob-hold.js";
+import { nativeSecretsServerFor } from "./native-secret-hold.js";
 import { docsUrl } from "../util/docs-links.js";
 
 /** The createServer locals the host's closures close over. Each field is the
@@ -353,6 +354,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     describeTarget,
     save: (buf, args) => screenshotSave(buf, workspace.root, args),
     secretsFor: (e) => (caps.enabled.has("secrets") ? e.secrets : undefined),
+    nativeSecretsFor: nativeSecretsServerFor(caps, confirmCtxFor),
   };
   const substratesFor = (e: SessionEntry): SubstrateBundle =>
     engineEntry(e.session.engine).makeSubstrates(serverSubstrateDeps);

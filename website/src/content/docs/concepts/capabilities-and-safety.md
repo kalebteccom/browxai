@@ -10,7 +10,7 @@ that stay on are bounded.
 For the full trust analysis, read the [threat model](/security/threat-model/).
 This page is the working summary.
 
-<div class="browx-posture not-content" role="img" aria-label="The safe-by-default capability posture. Four capabilities are on by default: read, navigation, action, and human. Every other capability, including eval, byob-attach, network-body, clipboard, file-io, secrets, extensions, credentials, stealth, captcha, device-emulation, canvas, diagnostics, replay, native-device, native-desktop, self-approval, human-gate-override, operator-channel, and live-view, is off until you opt in at server start.">
+<div class="browx-posture not-content" role="img" aria-label="The safe-by-default capability posture. Four capabilities are on by default: read, navigation, action, and human. Every other capability, including eval, byob-attach, network-body, clipboard, file-io, secrets, extensions, credentials, stealth, captcha, device-emulation, canvas, diagnostics, replay, native-device, native-desktop, native-secrets, self-approval, human-gate-override, operator-channel, and live-view, is off until you opt in at server start.">
   <div class="browx-posture-zone is-on">
     <span class="browx-posture-head"><span class="dot"></span>on by default</span>
     <span class="browx-posture-note">read-only or bounded, always safe to run</span>
@@ -41,6 +41,7 @@ This page is the working summary.
       <span class="browx-cap is-off">replay</span>
       <span class="browx-cap is-off">native-device</span>
       <span class="browx-cap is-off">native-desktop</span>
+      <span class="browx-cap is-off">native-secrets</span>
       <span class="browx-cap is-off">self-approval</span>
       <span class="browx-cap is-off">human-gate-override</span>
       <span class="browx-cap is-off">operator-channel</span>
@@ -103,6 +104,12 @@ Off by default, each opted in deliberately:
   `windows-app` and `linux-app`, and the five `desktop_*` tools. A session also
   needs the app on `BROWX_DESKTOP_APPS`. No desktop helper ships yet, so every
   desktop session refuses.
+- `native-secrets` lets a `fill` on `ios-app` or `android-app` take a
+  registered `<NAME>` alias for a verified password field, so the agent never
+  sees the password. It needs `secrets` and `native-device`, a name listed in
+  `BROWX_NATIVE_SECRET_NAMES`, and an `app://` scope on the secret. On a real
+  phone a person approves every fill. No device transport ships yet, so a fill
+  that passes every check still refuses.
 - `replay` enables `.browx` session-replay capture: a DOM stream plus network and
   console. The archive opens in a single offline HTML player. Its network and
   console panels filter by text and status and show the masked details of a

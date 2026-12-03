@@ -30,6 +30,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   "framework/vue-event",
   "native/hierarchy",
   "native/touch",
+  "native/secret-typed",
   "app/lifecycle",
   "capture/segment",
 ];

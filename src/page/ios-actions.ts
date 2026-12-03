@@ -16,14 +16,18 @@
 // after an action instead.
 
 import type { IosNativeHandle, NativePoint } from "../engine/native-types.js";
-import type { SecretRegistry } from "../util/secrets.js";
 import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult-types.js";
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
 import { hasFocusedSecureIosNode, hasSecureIosNodeAt, isSecureIosNode } from "./ios-hierarchy.js";
-import { nativeAliasRefusal } from "./native-secrets.js";
+import {
+  blindSecretFill,
+  blindSecretPress,
+  type NativeSecretAccess,
+  type SecretField,
+} from "./native-secret-policy.js";
 import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
@@ -46,7 +50,7 @@ const ENVELOPE_NOTE =
 export interface IosActionDeps {
   readonly handle: IosNativeHandle;
   readonly elements: ElementSubstrate;
-  readonly secrets?: Pick<SecretRegistry, "names">;
+  readonly secrets?: NativeSecretAccess;
 }
 
 function descriptorFor(
@@ -195,6 +199,17 @@ async function secureQueryCheck(
   return { kind: "ok" };
 }
 
+/** What a `<NAME>` fill's target is: a SecureTextField (or a wrapper over one),
+ *  an ordinary field, or a target that did not resolve to one element. */
+async function classifySecretField(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+): Promise<SecretField> {
+  const sec = await secureQueryCheck(deps, target);
+  if (sec.kind === "refusal" || !elementQueryFor(target)) return { kind: "unverified" };
+  return { kind: sec.kind === "secure" ? "secure" : "plain" };
+}
+
 /** Element-scoped set-value when the element carries an accessibility identifier,
  *  a tap-then-type otherwise. SecureTextField targets, wrappers overlapping one,
  *  and keyboard typing while a SecureTextField holds focus always refuse with
@@ -205,7 +220,13 @@ export async function iosFill(
   value: string,
 ): Promise<ActionResult> {
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
-  const aliasErr = nativeAliasRefusal(deps.secrets, value, "ios-app", IOS_SECRET_WHY);
+  const aliasErr = await blindSecretFill(deps.secrets, {
+    raw: value,
+    engine: "ios-app",
+    why: IOS_SECRET_WHY,
+    target,
+    classify: () => classifySecretField(deps, target),
+  });
   if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
   const sec = await secureQueryCheck(deps, target);
   if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
@@ -270,7 +291,7 @@ export async function iosPress(
     ...(target ? descriptorFor("press", target) : { type: "press" }),
     value: key,
   };
-  const aliasErr = nativeAliasRefusal(deps.secrets, key, "ios-app", IOS_SECRET_WHY);
+  const aliasErr = blindSecretPress(deps.secrets, key, "ios-app", IOS_SECRET_WHY);
   if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
   const button = IOS_BUTTONS[key.toLowerCase()];
   if (button) {

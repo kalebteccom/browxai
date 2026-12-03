@@ -26,7 +26,6 @@
 // Dependency direction (architecture doctrine §1): tool handler → ActionSubstrate
 // (the port in `action-substrate-types.ts`) → this implementation → adb.
 
-import type { SecretRegistry } from "../util/secrets.js";
 import type { A11yNode } from "./a11y-types.js";
 import type { RegionDiff } from "./actionresult-shape.js";
 import type { ActionResult, ElementProbe } from "./actionresult-types.js";
@@ -52,7 +51,12 @@ import {
   probeAfter,
 } from "./native-actions.js";
 import { hasFocusedPasswordNode, hasPasswordNodeAt, type NativeNode } from "./native-hierarchy.js";
-import { nativeAliasRefusal } from "./native-secrets.js";
+import { classifyAndroidSecretField, secureFieldError } from "./android-secret-field.js";
+import {
+  blindSecretFill,
+  blindSecretPress,
+  type NativeSecretAccess,
+} from "./native-secret-policy.js";
 import {
   emptyStructure,
   nativeStructureDelta,
@@ -62,10 +66,6 @@ import {
 } from "./native-structure.js";
 
 const ANDROID_SECRET_WHY = "the value would reach the device as `adb` arguments";
-const ANDROID_SECURE_FIELD_ERROR =
-  "android-device-secure-field: refused to type into a password field on a physical Android " +
-  "device. `adb shell input text` exposes typed values in host and device arguments, so a " +
-  "person enters passwords directly on the phone.";
 
 /** The device verbs this substrate dispatches. The injected seam is the whole
  *  test strategy: a fake records the argv, and the assertions are on what would
@@ -114,7 +114,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
     private readonly elements: ElementSubstrate,
     engine = "android-app",
     private readonly structure?: AndroidStructureSource,
-    private readonly secrets?: Pick<SecretRegistry, "names">,
+    private readonly secrets?: NativeSecretAccess,
   ) {
     this.engine = engine;
   }
@@ -126,12 +126,15 @@ export class NativeActionSubstrate implements ActionSubstrate {
     point?: { x: number; y: number },
     preferPeek = false,
   ): Promise<string | undefined> {
-    if (!this.io.refuseSecureField || !this.structure?.readRoots) return undefined;
+    // With `native-secrets` on, an emulator refuses literal passwords too, so a
+    // password only ever reaches a device as an alias (RFC 0019 D3).
+    const literalOnly = !this.io.refuseSecureField && this.secrets?.gate !== undefined;
+    if (!(this.io.refuseSecureField || literalOnly) || !this.structure?.readRoots) return undefined;
     const roots = preferPeek
       ? (this.structure.peekRoots?.() ?? (await this.structure.readRoots()))
       : await this.structure.readRoots();
     const blocked = point ? hasPasswordNodeAt(roots, point) : hasFocusedPasswordNode(roots);
-    return blocked ? ANDROID_SECURE_FIELD_ERROR : undefined;
+    return blocked ? secureFieldError(literalOnly) : undefined;
   }
 
   private async observe(run: () => Promise<ActionResult>): Promise<ActionResult> {
@@ -220,7 +223,14 @@ export class NativeActionSubstrate implements ActionSubstrate {
   async fill(args: actions.FillArgs): Promise<ActionResult> {
     const safeAction = descriptorFor("fill", args.target);
     const action = { ...safeAction, value: args.value };
-    const aliasErr = nativeAliasRefusal(this.secrets, args.value, this.engine, ANDROID_SECRET_WHY);
+    const aliasErr = await blindSecretFill(this.secrets, {
+      raw: args.value,
+      engine: this.engine,
+      why: ANDROID_SECRET_WHY,
+      target: args.target,
+      classify: () =>
+        classifyAndroidSecretField(this.elements, this.structure?.readRoots, args.target),
+    });
     if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     if (args.target.coords) {
       return this.observe(async () => {
@@ -264,7 +274,7 @@ export class NativeActionSubstrate implements ActionSubstrate {
   async press(args: actions.PressArgs): Promise<ActionResult> {
     const safeAction = descriptorFor("press", args.target);
     const action = { ...safeAction, value: args.key };
-    const aliasErr = nativeAliasRefusal(this.secrets, args.key, this.engine, ANDROID_SECRET_WHY);
+    const aliasErr = blindSecretPress(this.secrets, args.key, this.engine, ANDROID_SECRET_WHY);
     if (aliasErr) return nativeResult(action, false, { error: aliasErr });
     const keycode = androidKeyCode(args.key);
     const isRawKeycode = keycode !== null && ANDROID_KEYS[args.key.toLowerCase()] === undefined;
