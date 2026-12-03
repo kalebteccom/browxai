@@ -130,6 +130,19 @@ menu stays open; no timer runs while the menu is closed.
      card state follows within a few seconds without reopening the window.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
+9. **MCP Clients and Settings panes**
+   - Open the companion window, choose MCP Clients. Expected: three snippets
+     (launcher JSON, Claude Code command, npx JSON) and a Copy button on each.
+     Paste the first into a text editor. Expected: valid JSON whose `command` is
+     the full path to `Browxai.app/Contents/Resources/bin/browxai`. Run the
+     Claude Code line in a terminal. Expected: it registers the server with no
+     quoting problems, also from a copy of the app at a path with a space.
+   - Choose Settings. Expected: Start at login with its Turn on or Turn off
+     button, Release notes (opens the GitHub releases page), Copy diagnostics
+     (clipboard holds the version, macOS, signature, socket and component
+     states, with no tokens) and Quit Browxai.
+   - Close the window. Expected: no refresh activity afterwards.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,

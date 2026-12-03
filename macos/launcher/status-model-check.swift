@@ -748,7 +748,6 @@ enum StatusModelCheck {
             "popover: feedback passes through")
 
         // Companion window model (macos/launcher/status-companion-model.swift)
-        check(CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions"], "companion: sidebar panes")
         let compSnap = popSnap(helper: .reachable(
             HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false)))
         let compOverview = buildCompanionOverview(compSnap, homeDirectory: "/Users/tester")
@@ -775,6 +774,49 @@ enum StatusModelCheck {
         check(
             !buildPermissionCards(compSnap, pendingAction: .requestPermissions)[1].buttons[0].enabled,
             "companion: Allow disabled while busy")
+
+        // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
+        check(
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "MCP Clients", "Settings"],
+            "companion: four sidebar panes")
+        check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
+        check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
+        check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")
+        check(jsonStringLiteral("a\u{1}b") == "\"a\\u0001b\"", "json literal: control character")
+        check(shellQuote("/Applications/Browxai.app/x") == "'/Applications/Browxai.app/x'", "shell quote: plain path")
+        check(shellQuote("/My Apps/it's") == "'/My Apps/it'\\''s'", "shell quote: space and apostrophe")
+        let appSnippets = buildMcpSnippets(wrapperPath: "/Applications/Browxai.app/Contents/Resources/bin/browxai")
+        check(appSnippets.count == 3, "mcp snippets: app launcher, Claude Code and npx")
+        check(
+            appSnippets[0].text.contains("\"command\": \"/Applications/Browxai.app/Contents/Resources/bin/browxai\""),
+            "mcp snippets: JSON uses the packaged launcher")
+        check(
+            appSnippets[1].text == "claude mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
+            "mcp snippets: Claude Code command")
+        check(buildMcpSnippets(wrapperPath: nil).count == 1, "mcp snippets: only npx without a packaged launcher")
+        if let json = try? JSONSerialization.jsonObject(with: Data(appSnippets[0].text.utf8)) as? [String: Any],
+            let servers = json["mcpServers"] as? [String: Any]
+        {
+            check(servers["browxai"] != nil, "mcp snippets: JSON parses and names browxai")
+        } else {
+            check(false, "mcp snippets: JSON snippet must parse")
+        }
+        let tricky = buildMcpSnippets(wrapperPath: "/Users/a b/\"q\"/browxai")[0].text
+        check(
+            (try? JSONSerialization.jsonObject(with: Data(tricky.utf8))) != nil,
+            "mcp snippets: JSON still parses for a path with a space and quotes")
+
+        let settingsModel = buildCompanionSettings(compSnap, macOSVersion: "Version 14.5 (Build X)", homeDirectory: "/Users/tester")
+        check(settingsModel.loginRow?.title == "Start at login", "settings: login row present")
+        check(
+            settingsModel.buttons.map { $0.title } == ["Release notes", "Copy diagnostics", "Quit Browxai"],
+            "settings: buttons")
+        check(settingsModel.buttons[0].action == .openReleaseNotes, "settings: release notes action")
+        check(settingsModel.buttons[1].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
+        check(settingsModel.diagnostics.hasPrefix("Browxai 1.2.3 (Node 26.0.0)\nmacOS Version 14.5 (Build X)"), "diagnostics: header lines")
+        check(settingsModel.diagnostics.contains("Screen Recording: Not allowed"), "diagnostics: permission state")
+        check(settingsModel.diagnostics.contains("Socket: /tmp/browxai.sock"), "diagnostics: socket line")
+        check(releaseNotesURLString.hasPrefix("https://"), "release notes URL is https")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

@@ -456,6 +456,10 @@ struct MenuRow: Equatable {
         case openScreenRecordingSettings
         case copySocket
         case openCompanion
+        /// Copy fixed text the app built itself (config snippets, diagnostics).
+        case copyText(String)
+        /// Open the project release notes page in the default browser.
+        case openReleaseNotes
         case quit
     }
 
