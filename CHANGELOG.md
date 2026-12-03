@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.26.2] - 2026-12-03
+
+**Upgrading from 0.26.1.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged. Registered secrets are masked in one more place: `diagnostics_note` text, where the diagnostics JSONL now holds the `<NAME>` alias. The `Browxai.app` change (one-click Claude Desktop and Cursor setup in the MCP Clients pane) ships in the separate macOS app bundle, outside the npm tarball. It edits a client config file only after a confirmation that names the file, and it writes a private backup first. It changes nothing at launch.
+
 ### Changed
 
 - `Browxai.app` MCP Clients pane also connects Claude Desktop and Cursor in one click. After a confirmation that names the file, it edits only the `browxai` entry in `~/Library/Application Support/Claude/claude_desktop_config.json` or `~/.cursor/mcp.json`: a private backup first (the newest three are kept), an atomic replace, and no change when the file is malformed, a symlink or changed meanwhile. Other servers and settings are kept, but the file is rewritten, so key order and spacing can change.
