@@ -139,6 +139,11 @@ stays open. The timer stops itself once all are closed.
      name shows in the title bar over the content, up and down arrow keys move
      the sidebar selection, the window resizes, remembers its size after a
      relaunch, and a tall pane scrolls instead of clipping.
+   - Check the Overview layout. Expected: components and details in rounded
+     grouped cards with thin separators, Start at login as a switch that turns
+     the login item on and off, and after an action (for example Start helper)
+     a one line result in a strip at the bottom edge that disappears on the next
+     refresh without an action.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
 9. **MCP Clients and Settings panes**

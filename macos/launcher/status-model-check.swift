@@ -731,6 +731,18 @@ enum StatusModelCheck {
         check(popStopped.rows.first { $0.title == "Desktop helper" }?.action == .startHelper, "popover: helper row offers Start")
         check(popStopped.rows.first { $0.title == "Start at login" }?.action == .loginItemRegister, "popover: login item offers Turn on")
 
+        check(
+            popHealthy.rows.first { $0.title == "Start at login" }?.control == .toggle(isOn: true),
+            "popover: enabled login item renders as an on switch")
+        check(
+            popStopped.rows.first { $0.title == "Start at login" }?.control == .toggle(isOn: false),
+            "popover: unregistered login item renders as an off switch")
+        check(
+            buildPopoverModel(popSnap(login: .requiresApproval)).rows.last?.control == .button,
+            "popover: login item needing approval keeps its Open Settings button")
+        check(
+            popHealthy.rows.first { $0.title == "Background service" }?.control == .button,
+            "popover: other rows default to a button control")
         check(buildPopoverModel(popSnap(daemon: .unknown("x"))).health == .attention, "popover: unknown daemon needs attention")
         check(
             buildPopoverModel(popSnap(login: .requiresApproval)).rows.last?.action == .openLoginItemsSettings,

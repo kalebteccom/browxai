@@ -38,12 +38,17 @@ private final class CompanionContentController: NSViewController {
     let document = FlippedView()
     var onWidthChange: ((CGFloat) -> Void)?
     private var lastWidth: CGFloat = 0
+    private let statusBar = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var statusHeight: NSLayoutConstraint?
 
     override func loadView() {
+        let root = NSView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
         let clip = scroll.contentView
@@ -52,7 +57,50 @@ private final class CompanionContentController: NSViewController {
             document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
         ])
-        view = scroll
+
+        // Quiet result line at the bottom edge, hidden while empty.
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        let rule = NSBox()
+        rule.boxType = .separator
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.addSubview(rule)
+        statusBar.addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            rule.topAnchor.constraint(equalTo: statusBar.topAnchor),
+            rule.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: companionContentInset),
+            statusLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -companionContentInset),
+            statusLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
+        ])
+        root.addSubview(scroll)
+        root.addSubview(statusBar)
+        let height = statusBar.heightAnchor.constraint(equalToConstant: 0)
+        statusHeight = height
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+            statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            height,
+        ])
+        statusBar.isHidden = true
+        view = root
+    }
+
+    func setStatus(_ text: String?) {
+        _ = view
+        let shown = !(text ?? "").isEmpty
+        statusLabel.stringValue = text ?? ""
+        statusBar.isHidden = !shown
+        statusHeight?.constant = shown ? 28 : 0
     }
 
     override func viewDidLayout() {
@@ -211,11 +259,12 @@ final class CompanionWindowController: NSWindowController {
         lastCards = cards
         lastSnippets = snippets
         lastSettings = settings
+        content.setStatus(overview.popover.feedback)
         renderSelectedPane()
     }
 
-    @objc private func buttonClicked(_ sender: ActionButton) {
-        onAction?(sender.rowAction)
+    @objc private func buttonClicked(_ sender: Any) {
+        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
 
     @objc private func switchChanged(_ sender: NSSwitch) {
@@ -284,6 +333,34 @@ final class CompanionWindowController: NSWindowController {
         return b
     }
 
+    /// Inset grouped card: `rows` stacked with hairline separators between them.
+    private func groupedCard(_ rows: [NSView], width: CGFloat) -> NSView {
+        let card = CardView()
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 10
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let rule = NSBox()
+                rule.boxType = .separator
+                rule.translatesAutoresizingMaskIntoConstraints = false
+                inner.addArrangedSubview(rule)
+                rule.widthAnchor.constraint(equalToConstant: width - 28).isActive = true
+            }
+            inner.addArrangedSubview(row)
+        }
+        card.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+        ])
+        return fixedWidth(card, width)
+    }
+
     private func fillOverview(_ stack: NSStackView, _ overview: CompanionOverview, width: CGFloat) {
         let model = overview.popover
 
@@ -312,19 +389,15 @@ final class CompanionWindowController: NSWindowController {
         stack.addArrangedSubview(fixedWidth(header, width))
 
         stack.addArrangedSubview(sectionTitle("COMPONENTS"))
-        for row in model.rows {
-            stack.addArrangedSubview(
-                makeComponentRow(row, width: width, target: self, action: #selector(buttonClicked(_:))))
-        }
-
-        if let feedback = model.feedback {
-            let label = makeLabel(
-                feedback, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 3)
-            label.preferredMaxLayoutWidth = width
-            stack.addArrangedSubview(label)
-        }
+        let rowWidth = width - 28
+        stack.addArrangedSubview(
+            groupedCard(
+                model.rows.map {
+                    makeComponentRow($0, width: rowWidth, target: self, action: #selector(buttonClicked(_:)))
+                }, width: width))
 
         stack.addArrangedSubview(sectionTitle("DETAILS"))
+        var detailRows: [NSView] = []
         for detail in overview.details {
             let label = makeLabel(detail.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
             label.setContentHuggingPriority(.required, for: .horizontal)
@@ -342,8 +415,9 @@ final class CompanionWindowController: NSWindowController {
             row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = 8
-            stack.addArrangedSubview(fixedWidth(row, width))
+            detailRows.append(fixedWidth(row, rowWidth))
         }
+        stack.addArrangedSubview(groupedCard(detailRows, width: width))
 
         if !overview.buttons.isEmpty {
             let row = NSStackView(views: overview.buttons.map { button($0) })
@@ -451,7 +525,9 @@ final class CompanionWindowController: NSWindowController {
         stack.addArrangedSubview(paneTitle("Settings"))
         if let row = settings.loginRow {
             stack.addArrangedSubview(
-                makeComponentRow(row, width: width, target: self, action: #selector(buttonClicked(_:))))
+                groupedCard(
+                    [makeComponentRow(row, width: width - 28, target: self, action: #selector(buttonClicked(_:)))],
+                    width: width))
         }
         stack.addArrangedSubview(sectionTitle("MORE"))
         let chunks = stride(from: 0, to: settings.buttons.count, by: 2).map {
@@ -468,10 +544,5 @@ final class CompanionWindowController: NSWindowController {
             font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
         note.preferredMaxLayoutWidth = width
         stack.addArrangedSubview(fixedWidth(note, width))
-        if let feedback = lastOverview?.popover.feedback {
-            let label = makeLabel(feedback, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 2)
-            label.preferredMaxLayoutWidth = width
-            stack.addArrangedSubview(label)
-        }
     }
 }
