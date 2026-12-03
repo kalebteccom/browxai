@@ -134,12 +134,34 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         startOpenTimer()
     }
 
+    private func copyToClipboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        lastFeedback = ActionFeedback(message: "Copied to the clipboard")
+        renderCurrentState()
+    }
+
+    private func openReleaseNotes() {
+        if let url = URL(string: releaseNotesURLString) { NSWorkspace.shared.open(url) }
+    }
+
+    /// The packaged launcher inside the app bundle, when this build has one.
+    private func packagedWrapperPath() -> String? {
+        let path = layout.contents.appendingPathComponent("Resources/bin/browxai").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
     private func updateCompanion() {
         guard companion.isShown || lastSnapshot != nil else { return }
         guard let snapshot = lastSnapshot else { return }
         companion.update(
             overview: buildCompanionOverview(snapshot, pendingAction: pendingAction, feedback: lastFeedback),
-            cards: buildPermissionCards(snapshot, pendingAction: pendingAction))
+            cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
+            snippets: buildMcpSnippets(wrapperPath: packagedWrapperPath()),
+            settings: buildCompanionSettings(
+                snapshot, pendingAction: pendingAction,
+                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString))
     }
 
     /// Double-clicking Browxai.app (or opening it from Spotlight) while it already runs.
@@ -207,6 +229,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .openScreenRecordingSettings: openScreenRecordingSettings(nil)
         case .copySocket: copySocketPath(nil)
         case .openCompanion: presentCompanion()
+        case .copyText(let text): copyToClipboard(text)
+        case .openReleaseNotes: openReleaseNotes()
         case .quit: quitApp(nil)
         }
     }
@@ -219,7 +243,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             timeInterval: openMenuRefreshIntervalSec,
             repeats: true
         ) { [weak self] _ in
-            guard let self = self, self.isMenuOpen || self.isPopoverOpen || self.companion.isShown else { return }
+            guard let self = self else { return }
+            guard self.isMenuOpen || self.isPopoverOpen || self.companion.isShown else {
+                self.stopOpenTimer()
+                return
+            }
             self.triggerRefresh()
         }
         // .common includes NSEventTrackingRunLoopMode so the timer fires while the menu is open.
@@ -371,6 +399,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
+            case .copyText, .openReleaseNotes:
+                item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(
                     title: row.title,

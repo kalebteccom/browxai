@@ -8,11 +8,15 @@ import Foundation
 enum CompanionPane: Int, CaseIterable, Equatable {
     case overview
     case permissions
+    case mcpClients
+    case settings
 
     var title: String {
         switch self {
         case .overview: return "Overview"
         case .permissions: return "Permissions"
+        case .mcpClients: return "MCP Clients"
+        case .settings: return "Settings"
         }
     }
 
@@ -21,6 +25,8 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         switch self {
         case .overview: return "gauge"
         case .permissions: return "hand.raised"
+        case .mcpClients: return "link"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -133,4 +139,121 @@ func buildPermissionCards(
             blurb: "Lets Browxai see what is on your screen.",
             granted: screenRecording, settings: .openScreenRecordingSettings),
     ]
+}
+
+// MARK: - MCP Clients pane
+
+struct McpSnippet: Equatable {
+    let title: String
+    let subtitle: String
+    let text: String
+}
+
+let releaseNotesURLString = "https://github.com/kalebteccom/browxai/releases"
+
+/// JSON string literal (with quotes) for `value`, escaping quotes, backslashes and control characters.
+func jsonStringLiteral(_ value: String) -> String {
+    var out = "\""
+    for scalar in value.unicodeScalars {
+        switch scalar {
+        case "\"": out += "\\\""
+        case "\\": out += "\\\\"
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        default:
+            if scalar.value < 0x20 {
+                out += String(format: "\\u%04x", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+    }
+    return out + "\""
+}
+
+/// POSIX single-quote quoting: safe to paste into a shell for any path.
+func shellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// Config snippets a user can paste into an MCP client. Browxai never writes client config.
+/// `wrapperPath` is the packaged launcher inside the app bundle, or nil when it is not present.
+func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
+    var snippets: [McpSnippet] = []
+    if let path = wrapperPath {
+        snippets.append(
+            McpSnippet(
+                title: "Claude Desktop, Cursor and .mcp.json",
+                subtitle: "Uses the launcher inside this app, so nothing else needs installing.",
+                text: """
+                    {
+                      "mcpServers": {
+                        "browxai": { "command": \(jsonStringLiteral(path)) }
+                      }
+                    }
+                    """))
+        snippets.append(
+            McpSnippet(
+                title: "Claude Code",
+                subtitle: "Run this once in a terminal.",
+                text: "claude mcp add browxai -- \(shellQuote(path))"))
+    }
+    snippets.append(
+        McpSnippet(
+            title: "Without the app (npx)",
+            subtitle: "Needs Node on your PATH.",
+            text: """
+                {
+                  "mcpServers": {
+                    "browxai": { "command": "npx", "args": ["-y", "browxai"] }
+                  }
+                }
+                """))
+    return snippets
+}
+
+// MARK: - Settings pane
+
+struct CompanionSettings: Equatable {
+    /// The Start at login row from the popover model, if present.
+    let loginRow: PopoverRow?
+    let buttons: [CompanionButton]
+    let diagnostics: String
+}
+
+/// Plain-text summary a person can paste into a bug report. No tokens, no page content.
+func buildDiagnostics(
+    _ snapshot: StatusSnapshot,
+    macOSVersion: String,
+    homeDirectory: String = NSHomeDirectory()
+) -> String {
+    let overview = buildCompanionOverview(snapshot, homeDirectory: homeDirectory)
+    var lines = ["Browxai \(overview.popover.footer.replacingOccurrences(of: "Version ", with: ""))"]
+    lines.append("macOS \(macOSVersion)")
+    for detail in overview.details where detail.label != "Version" {
+        lines.append("\(detail.label): \(detail.value)")
+    }
+    for row in overview.popover.rows {
+        lines.append("\(row.title): \(row.detail)")
+    }
+    return lines.joined(separator: "\n")
+}
+
+func buildCompanionSettings(
+    _ snapshot: StatusSnapshot,
+    pendingAction: PendingAction? = nil,
+    macOSVersion: String,
+    homeDirectory: String = NSHomeDirectory()
+) -> CompanionSettings {
+    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction)
+    let diagnostics = buildDiagnostics(snapshot, macOSVersion: macOSVersion, homeDirectory: homeDirectory)
+    return CompanionSettings(
+        loginRow: popover.rows.first { $0.title == "Start at login" },
+        buttons: [
+            CompanionButton(title: "Release notes", action: .openReleaseNotes, enabled: true),
+            CompanionButton(title: "Copy diagnostics", action: .copyText(diagnostics), enabled: true),
+            CompanionButton(title: "Quit Browxai", action: .quit, enabled: true),
+        ],
+        diagnostics: diagnostics)
 }

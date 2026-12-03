@@ -37,6 +37,8 @@ final class CompanionWindowController: NSWindowController {
     private var selectedPane: CompanionPane = .overview
     private var lastOverview: CompanionOverview?
     private var lastCards: [PermissionCard] = []
+    private var lastSnippets: [McpSnippet] = []
+    private var lastSettings: CompanionSettings?
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -89,9 +91,14 @@ final class CompanionWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func update(overview: CompanionOverview, cards: [PermissionCard]) {
+    func update(
+        overview: CompanionOverview, cards: [PermissionCard],
+        snippets: [McpSnippet], settings: CompanionSettings
+    ) {
         lastOverview = overview
         lastCards = cards
+        lastSnippets = snippets
+        lastSettings = settings
         renderSelectedPane()
     }
 
@@ -187,6 +194,10 @@ final class CompanionWindowController: NSWindowController {
             fillOverview(stack, overview, width: width)
         case .permissions:
             fillPermissions(stack, lastCards, width: width)
+        case .mcpClients:
+            fillMcpClients(stack, lastSnippets, width: width)
+        case .settings:
+            if let settings = lastSettings { fillSettings(stack, settings, width: width) }
         }
     }
 
@@ -330,6 +341,75 @@ final class CompanionWindowController: NSWindowController {
                 row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12),
             ])
             stack.addArrangedSubview(fixedWidth(box, width))
+        }
+    }
+
+    private func paneTitle(_ text: String) -> NSView {
+        makeLabel(text, font: .systemFont(ofSize: 20, weight: .semibold), color: .labelColor)
+    }
+
+    private func fillMcpClients(_ stack: NSStackView, _ snippets: [McpSnippet], width: CGFloat) {
+        stack.addArrangedSubview(paneTitle("MCP Clients"))
+        let intro = makeLabel(
+            "Browxai never edits your client settings. Copy a snippet and paste it where your client keeps its MCP servers, then restart the client.",
+            font: .systemFont(ofSize: 13), color: .secondaryLabelColor, lines: 3)
+        intro.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(intro, width))
+
+        for snippet in snippets {
+            let title = makeLabel(snippet.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+            let subtitle = makeLabel(
+                snippet.subtitle, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 2)
+            let texts = NSStackView(views: [title, subtitle])
+            texts.orientation = .vertical
+            texts.alignment = .leading
+            texts.spacing = 1
+            let copy = button(CompanionButton(title: "Copy", action: .copyText(snippet.text), enabled: true))
+            copy.controlSize = .small
+            let header = NSStackView(views: [texts, spacerView(), copy])
+            header.orientation = .horizontal
+            header.alignment = .centerY
+            stack.addArrangedSubview(fixedWidth(header, width))
+
+            let code = makeLabel(
+                snippet.text, font: .monospacedSystemFont(ofSize: 11, weight: .regular),
+                color: .labelColor, lines: 8)
+            code.lineBreakMode = .byCharWrapping
+            code.isSelectable = true
+            code.preferredMaxLayoutWidth = width - 24
+            let card = CardView()
+            code.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(code)
+            NSLayoutConstraint.activate([
+                code.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                code.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                code.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+                code.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            ])
+            stack.addArrangedSubview(fixedWidth(card, width))
+        }
+    }
+
+    private func fillSettings(_ stack: NSStackView, _ settings: CompanionSettings, width: CGFloat) {
+        stack.addArrangedSubview(paneTitle("Settings"))
+        if let row = settings.loginRow {
+            stack.addArrangedSubview(
+                makeComponentRow(row, width: width, target: self, action: #selector(buttonClicked(_:))))
+        }
+        stack.addArrangedSubview(sectionTitle("MORE"))
+        let row = NSStackView(views: settings.buttons.map { button($0) })
+        row.orientation = .horizontal
+        row.spacing = 8
+        stack.addArrangedSubview(row)
+        let note = makeLabel(
+            "Copy diagnostics puts versions and component states on the clipboard for a bug report. It holds no page content and no tokens.",
+            font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
+        note.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(note, width))
+        if let feedback = lastOverview?.popover.feedback {
+            let label = makeLabel(feedback, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 2)
+            label.preferredMaxLayoutWidth = width
+            stack.addArrangedSubview(label)
         }
     }
 }
