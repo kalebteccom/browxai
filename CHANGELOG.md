@@ -12,6 +12,7 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` first-run welcome: a three-step window (Welcome, Set up with a live checklist for the background service, helper, Accessibility, Screen Recording and start at login, then a config snippet to connect an AI tool). It shows once, can be skipped, and comes back from Settings under Show welcome.
 - `Browxai.app` companion window gains MCP Clients and Settings. MCP Clients shows copy-paste config snippets (the packaged launcher for Claude Desktop, Cursor and `.mcp.json`, a `claude mcp add` command, and an `npx` entry). Browxai never edits client config. Settings holds start at login, release notes, copy diagnostics and Quit.
 - `Browxai.app` companion window: "Open Browxai" in the popover, or double-clicking the app while it runs, opens a window with a sidebar. Overview shows the components, version, signature and socket with the same actions as the menu. Permissions shows Accessibility and Screen Recording with Allow and Open Settings. A second launch brings the first window forward instead of adding a second menu bar icon.
 - `Browxai.app` status item: left-click opens a friendly popover (background service switch, helper, Accessibility, Screen Recording and start-at-login rows with the same actions as before, an inline feedback line, version and Quit). Right-click keeps the full menu. An orange dot on the icon shows when something needs attention.

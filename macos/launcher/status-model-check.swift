@@ -5,7 +5,7 @@
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
-//     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift \
+//     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
 //     macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -809,14 +809,40 @@ enum StatusModelCheck {
         let settingsModel = buildCompanionSettings(compSnap, macOSVersion: "Version 14.5 (Build X)", homeDirectory: "/Users/tester")
         check(settingsModel.loginRow?.title == "Start at login", "settings: login row present")
         check(
-            settingsModel.buttons.map { $0.title } == ["Release notes", "Copy diagnostics", "Quit Browxai"],
+            settingsModel.buttons.map { $0.title } == ["Show welcome", "Release notes", "Copy diagnostics", "Quit Browxai"],
             "settings: buttons")
-        check(settingsModel.buttons[0].action == .openReleaseNotes, "settings: release notes action")
-        check(settingsModel.buttons[1].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
+        check(settingsModel.buttons[1].action == .openReleaseNotes, "settings: release notes action")
+        check(settingsModel.buttons[2].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
         check(settingsModel.diagnostics.hasPrefix("Browxai 1.2.3 (Node 26.0.0)\nmacOS Version 14.5 (Build X)"), "diagnostics: header lines")
         check(settingsModel.diagnostics.contains("Screen Recording: Not allowed"), "diagnostics: permission state")
         check(settingsModel.diagnostics.contains("Socket: /tmp/browxai.sock"), "diagnostics: socket line")
         check(releaseNotesURLString.hasPrefix("https://"), "release notes URL is https")
+
+        // First-run welcome model (macos/launcher/status-onboarding-model.swift)
+        check(OnboardingStep.allCases.map { $0.title } == ["Welcome to Browxai", "Set up Browxai", "You're all set"], "onboarding: step titles")
+        check(OnboardingStep.welcome.previous == nil && OnboardingStep.done.next == nil, "onboarding: step bounds")
+        check(OnboardingStep.welcome.next == .setup && OnboardingStep.done.previous == .setup, "onboarding: step order")
+        check(OnboardingStep.setup.position == "2 of 3", "onboarding: step position")
+        check(shouldShowOnboarding(completedFlag: false) && !shouldShowOnboarding(completedFlag: true), "onboarding: shown once")
+        check(onboardingCompletedDefaultsKey.hasPrefix("com.kalebtec.browxai."), "onboarding: defaults key namespace")
+
+        let onbReady = buildOnboardingSetup(popSnap())
+        check(onbReady.requiredReady, "onboarding: running with grants is ready")
+        check(onbReady.summary == "Everything Browxai needs is on.", "onboarding: ready summary")
+        check(onboardingPrimaryTitle(.setup, setup: onbReady) == "Continue", "onboarding: ready primary title")
+        let onbMissing = buildOnboardingSetup(compSnap)
+        check(!onbMissing.requiredReady, "onboarding: missing permission is not ready")
+        check(onboardingPrimaryTitle(.setup, setup: onbMissing) == "Continue anyway", "onboarding: not ready primary title")
+        check(onboardingPrimaryTitle(.welcome, setup: nil) == "Get started" && onboardingPrimaryTitle(.done, setup: nil) == "Finish", "onboarding: other primary titles")
+        let onbStopped = buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning))
+        check(!onbStopped.requiredReady, "onboarding: stopped service is not ready")
+        check(onbStopped.rows.first { $0.title == "Background service" }?.action == .daemonStart, "onboarding: service row offers Start when stopped")
+        check(onbStopped.summary == "Start the background service first.", "onboarding: stopped summary")
+        check(onbReady.rows.first { $0.title == "Background service" }?.action == MenuRow.Action.none, "onboarding: running service row has no button")
+        check(
+            buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning), pendingAction: .daemonStart)
+                .rows.first { $0.title == "Background service" }?.actionEnabled == false,
+            "onboarding: Start disabled while starting")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

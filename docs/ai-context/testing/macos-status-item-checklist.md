@@ -143,6 +143,23 @@ menu stays open; no timer runs while the menu is closed.
      states, with no tokens) and Quit Browxai.
    - Close the window. Expected: no refresh activity afterwards.
 
+10. **First-run welcome**
+    - Reset with `defaults delete com.kalebtec.browxai com.kalebtec.browxai.onboarding.completed.v1`
+      (use the bundle id from the app's Info.plist if it differs), then launch
+      Browxai.app. Expected: a Welcome window opens with the Browxai app icon, a
+      short intro and Skip and Get started buttons.
+    - Get started. Expected: a checklist for the background service, desktop
+      helper, Accessibility, Screen Recording and start at login, with Start,
+      Allow and Turn on buttons where something is missing. Grant Screen Recording
+      in System Settings. Expected: the row turns green within a few seconds
+      without leaving the window, and the primary button reads Continue.
+    - Continue. Expected: a config snippet with Copy snippet and Open Browxai, and
+      a Finish button. Finish closes the window.
+    - Relaunch the app. Expected: no welcome window. Companion window, Settings,
+      Show welcome. Expected: the welcome opens again at step 1.
+    - Close the welcome with the window close button halfway through. Expected:
+      it does not come back on the next launch.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,

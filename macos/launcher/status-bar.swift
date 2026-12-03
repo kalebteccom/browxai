@@ -27,6 +27,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let popoverController = StatusPopoverViewController()
     private var badgeLayer: CALayer?
     private let companion = CompanionWindowController()
+    private let onboarding = OnboardingWindowController()
     private var showCompanionObserver: NSObjectProtocol?
     private var isRefreshing = false
     private var pendingAction: PendingAction? = nil
@@ -64,12 +65,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         popoverController.update(loadingPopoverModel())
 
         companion.onAction = { [weak self] action in self?.perform(action) }
+        onboarding.onAction = { [weak self] action in self?.perform(action) }
+        onboarding.onFinished = {
+            UserDefaults.standard.set(true, forKey: onboardingCompletedDefaultsKey)
+        }
         // A second launch asks this instance to show its window instead of adding a second icon.
         showCompanionObserver = DistributedNotificationCenter.default().addObserver(
             forName: showCompanionNotificationName, object: nil, queue: .main
         ) { [weak self] _ in self?.presentCompanion() }
         // Probe once at launch so the icon badge is right before the first click.
         triggerRefresh()
+        if shouldShowOnboarding(completedFlag: UserDefaults.standard.bool(forKey: onboardingCompletedDefaultsKey)) {
+            presentOnboarding()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -86,7 +94,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
-        if !isPopoverOpen && !companion.isShown { stopOpenTimer() }
+        if !isPopoverOpen && !companion.isShown && !onboarding.isShown { stopOpenTimer() }
     }
 
     // MARK: - Status item click, popover, right-click menu
@@ -117,13 +125,28 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
-        if !isMenuOpen && !companion.isShown { stopOpenTimer() }
+        if !isMenuOpen && !companion.isShown && !onboarding.isShown { stopOpenTimer() }
     }
 
     // MARK: - Companion window
 
     @objc private func openCompanionWindow(_ sender: Any?) {
         presentCompanion()
+    }
+
+    private func presentOnboarding() {
+        if popover.isShown { popover.performClose(nil) }
+        updateOnboarding()
+        onboarding.present()
+        triggerRefresh()
+        startOpenTimer()
+    }
+
+    private func updateOnboarding() {
+        guard let snapshot = lastSnapshot else { return }
+        onboarding.update(
+            setup: buildOnboardingSetup(snapshot, pendingAction: pendingAction),
+            snippet: buildMcpSnippets(wrapperPath: packagedWrapperPath()).first)
     }
 
     private func presentCompanion() {
@@ -231,6 +254,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .openCompanion: presentCompanion()
         case .copyText(let text): copyToClipboard(text)
         case .openReleaseNotes: openReleaseNotes()
+        case .showOnboarding: presentOnboarding()
         case .quit: quitApp(nil)
         }
     }
@@ -244,7 +268,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             repeats: true
         ) { [weak self] _ in
             guard let self = self else { return }
-            guard self.isMenuOpen || self.isPopoverOpen || self.companion.isShown else {
+            guard self.isMenuOpen || self.isPopoverOpen || self.companion.isShown || self.onboarding.isShown else {
                 self.stopOpenTimer()
                 return
             }
@@ -301,6 +325,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func renderCurrentState() {
         updatePopover()
         updateCompanion()
+        updateOnboarding()
         guard let snapshot = lastSnapshot else {
             renderLoadingMenu()
             return
@@ -399,7 +424,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
-            case .copyText, .openReleaseNotes:
+            case .copyText, .openReleaseNotes, .showOnboarding:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

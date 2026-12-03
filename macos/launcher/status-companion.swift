@@ -10,7 +10,7 @@ private let companionSidebarWidth: CGFloat = 190
 private let companionContentInset: CGFloat = 28
 
 /// Rounded bordered container. Colors resolve at draw time so Light and Dark follow the window.
-private final class CardView: NSView {
+final class CardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -397,10 +397,15 @@ final class CompanionWindowController: NSWindowController {
                 makeComponentRow(row, width: width, target: self, action: #selector(buttonClicked(_:))))
         }
         stack.addArrangedSubview(sectionTitle("MORE"))
-        let row = NSStackView(views: settings.buttons.map { button($0) })
-        row.orientation = .horizontal
-        row.spacing = 8
-        stack.addArrangedSubview(row)
+        let chunks = stride(from: 0, to: settings.buttons.count, by: 2).map {
+            Array(settings.buttons[$0..<min($0 + 2, settings.buttons.count)])
+        }
+        for chunk in chunks {
+            let row = NSStackView(views: chunk.map { button($0) })
+            row.orientation = .horizontal
+            row.spacing = 8
+            stack.addArrangedSubview(row)
+        }
         let note = makeLabel(
             "Copy diagnostics puts versions and component states on the clipboard for a bug report. It holds no page content and no tokens.",
             font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
