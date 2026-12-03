@@ -1,11 +1,16 @@
-# macOS Menu Bar Status Item (S1 + S2) Manual Checklist
+# macOS Menu Bar App (status item, popover, companion window, welcome) Manual Checklist
 
-Manual verification guide for the `Browxai.app` AppKit menu bar status item
-(S1 read-only status rows + S2 interactive actions). All live GUI and action
-behavior below is **unverified on a live desktop session** until run by hand on
-macOS.
+Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
+item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
+companion window and single-instance behavior (step 8), the MCP Clients and
+Settings panes (step 9) and the first-run welcome (step 10). All live GUI and
+action behavior below is **unverified on a live desktop session** until run by
+hand on macOS. CI cannot run macOS code. The pure presentation models are covered
+by a local self-check (the command is in `macos/launcher/status-model-check.swift`),
+and the views were only rendered offscreen in Light appearance, so Dark appearance
+needs a person to look.
 
-## What S1 and S2 add
+## What the app adds
 
 When `Contents/MacOS/browxai-launcher` starts with no arguments (or only
 LaunchServices `-psn_*` arguments) and non-TTY `stdin`, it launches an AppKit
@@ -17,8 +22,9 @@ TTY invocation with no arguments keeps its exact previous behavior and exit
 codes.
 
 Refreshes and actions run off the main thread on a serial queue with hard
-deadlines. Status refreshes on `menuWillOpen` and every 3 seconds while the
-menu stays open; no timer runs while the menu is closed.
+deadlines. Status refreshes once at launch, when a surface opens (right-click
+menu, popover, companion window or welcome) and every 3 seconds while any of them
+stays open. The timer stops itself once all are closed.
 
 ### Helper peer-auth boundary (`macos/desktop-helper/peer-auth.swift`)
 
