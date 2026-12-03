@@ -12,6 +12,18 @@
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
 //   node scripts/ci-affected.mjs summary
 //     Prints JSON classification to stdout and exits 0.
+//
+// Buckets:
+//   code            unit tests, browser keystones. Any file that is not
+//                   docs/website/markdown (isNonCodeFile) and not a macOS app
+//                   source (isMacosAppSource) sets it.
+//   desktop         desktop helper builds and keystones (isDesktopFile). macOS
+//                   app sources do not set it; other macos/ paths do.
+// macOS app sources (isMacosAppSource) set no bucket, so a PR touching only
+// them skips every `needs` check.
+//   android-helper  helpers/android build (isAndroidHelperFile).
+//   website-layout  docs site build and layout audit (isWebsiteLayoutFile).
+// Infra files (isInfraFile, including scripts/macos/**) fail open and set all.
 
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -108,6 +120,21 @@ export function isNonCodeFile(rawFile) {
   return false;
 }
 
+/**
+ * macOS app sources that no unit test, keystone, or script test reads: the
+ * Swift files of the launcher and desktop helper, and the plist templates.
+ * Only scripts/macos/build-app.sh compiles them, and it stays infra. They set
+ * neither the `code` nor the `desktop` bucket. Other macos/ files (wrappers,
+ * node-version.txt, anything new) keep setting both.
+ */
+export function isMacosAppSource(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (/^macos\/(?:launcher|desktop-helper)\/[^/]+\.swift$/.test(p)) return true;
+  if (/^macos\/(?:desktop-helper\/)?[^/]+\.plist\.in$/.test(p)) return true;
+  return false;
+}
+
 /** Desktop helper, adapter, CLI, fixture, and keystone paths. */
 export function isDesktopFile(rawFile) {
   const p = normalizePath(rawFile);
@@ -117,7 +144,7 @@ export function isDesktopFile(rawFile) {
   if (/^src\/engine\/[^/]*desktop[^/]*$/.test(p)) return true;
   if (/^src\/page\/[^/]*desktop[^/]*$/.test(p)) return true;
   if (/^src\/cli\/[^/]*desktop[^/]*$/.test(p)) return true;
-  if (p.startsWith("macos/")) return true;
+  if (p.startsWith("macos/") && !isMacosAppSource(p)) return true;
   if (/^test\/keystone\/.*(?:desktop|(?:linux|macos|windows)-app)/.test(p)) return true;
   if (p.startsWith("test/fixtures/desktop/")) return true;
   if (p === ".woodpecker/desktop.yml") return true;
@@ -181,13 +208,13 @@ export function classifyFiles(rawFiles) {
   let websiteLayout = false;
 
   for (const file of files) {
-    if (!isNonCodeFile(file)) code = true;
+    if (!isNonCodeFile(file) && !isMacosAppSource(file)) code = true;
     if (isDesktopFile(file)) desktop = true;
     if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
   }
 
-  const docsOnly = !code;
+  const docsOnly = files.every(isNonCodeFile);
   const siteOnly = docsOnly && websiteLayout;
   const buckets = [];
   if (code) buckets.push("code");
