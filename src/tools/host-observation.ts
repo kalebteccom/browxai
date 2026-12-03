@@ -10,6 +10,7 @@ import {
 } from "../util/diagnostics.js";
 import { recordableArgs } from "../replay/call-args.js";
 import type { ToolResponse } from "./host.js";
+import { jsonResult } from "./json-result.js";
 import { requirePage } from "../engine/index.js";
 
 /** The createServer locals the post-dispatch observation closures close over.
@@ -145,10 +146,9 @@ export function buildObservation(deps: ObservationDeps): Observation {
       return res;
     }
     const obj = { ...parsed.obj, sessionWedged: true, sessionWedgedHint: entry.wedge.hint() };
+    const [stamped] = jsonResult(obj).content;
     return {
-      content: res.content.map((item, i) =>
-        i === parsed.idx ? { type: "text" as const, text: JSON.stringify(obj, null, 2) } : item,
-      ),
+      content: res.content.map((item, i) => (i === parsed.idx && stamped ? stamped : item)),
     };
   };
 
