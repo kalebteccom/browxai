@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Fixed
+
+- `diagnostics_note` now replaces a registered secret value in its `insight` and `ref` text with the `<NAME>` alias before the note is written to the diagnostics JSONL. Before, the note text was written as given, while call arguments were already masked. `docs/threat-model.md` also records two accepted limits: a value that is not registered (a refused `register_secret` value included) is written as typed when the agent puts it in note text or another tool's string argument, and an intermediate replay `.jsonl` file stays in the workspace, unmasked for values registered after capture, when the server process is killed before the recording ends.
+
 ## [0.26.1] - 2026-12-03
 
 **Upgrading from 0.26.0.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged, and no other behavior changes. The `Browxai.app` changes (native macOS window chrome for the companion window with a split view, a source-list sidebar and a unified title bar, grouped cards, a native switch for Start at login, a status strip at the bottom of the window, one-click Claude Code and Codex setup in the MCP Clients pane, and a Manual setup section with Codex entries) ship in the separate macOS app bundle, outside the npm tarball. The one-click setup reads the client config files, and it runs the client's own `mcp add` and `mcp remove` only after a confirmation that names the command and the file. It changes nothing at launch. The `ios-app` blind secret fill now checks the app and the field again right before it taps. That path sits behind the off-by-default `native-secrets` capability and is still untested on real hardware.

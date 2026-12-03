@@ -181,14 +181,20 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
       const g = gateCheck("diagnostics_note");
       if (g) return g;
       const sessionId = session ?? DEFAULT_SESSION_ID;
+      // The note text is agent-written and lands in the JSONL as is, so a
+      // registered value in it is replaced by its alias before the write, the
+      // same as the recorded call arguments. A peek: a note never opens a
+      // session.
+      const secrets = registry.peek(sessionId)?.secrets;
+      const mask = (s: string): string => (secrets ? secrets.applyMaskInText(s) : s);
       const record: DiagnosticsRecord = {
         kind: "note",
         ts: new Date().toISOString(),
         sessionId,
-        insight,
+        insight: mask(insight),
         category: category ?? "other",
         severity: severity ?? "info",
-        ...(ref ? { ref } : {}),
+        ...(ref ? { ref: mask(ref) } : {}),
       };
       diagnostics.write(record);
       const body = {
