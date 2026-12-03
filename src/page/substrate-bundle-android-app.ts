@@ -48,6 +48,7 @@ import {
 import { NativeCaptureSubstrate } from "./capture-substrate-android-app.js";
 import { NativeElementSubstrate } from "./element-substrate-android-app.js";
 import { ACTION_MAX_AGE_MS } from "./native-screen.js";
+import { nativeSecretAccess } from "./native-secret-policy.js";
 import { stopNativeVideo } from "./native-video.js";
 import { NativeSnapshotSubstrate } from "./snapshot-substrate-android-app.js";
 import { NativeTargetSubstrate } from "./target-substrate-android-app.js";
@@ -110,7 +111,7 @@ export function androidAppSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
         elementsOf(e),
         ANDROID_APP_ENGINE,
         structureOf(e),
-        deps.secretsFor?.(e),
+        nativeSecretAccess(deps.secretsFor?.(e), deps.nativeSecretsFor?.(e), handleOf(e)),
       ),
     capture: (e: SessionEntry): CaptureSubstrate =>
       new NativeCaptureSubstrate(

@@ -65,6 +65,7 @@ export type ReplayEventType =
   // Native mobile and desktop app replay events (RFC 0008 section 4, RFC 0016).
   | "native/hierarchy"
   | "native/touch"
+  | "native/secret-typed"
   | "app/lifecycle"
   | "capture/segment";
 
@@ -90,6 +91,14 @@ export interface NativeTouchPayload {
   target?: { ref?: string; selector?: string; bbox?: [number, number, number, number] };
   point?: { x: number; y: number };
   to?: { x: number; y: number };
+}
+
+/** A blind secret fill on a native engine (RFC 0019 D6): the alias and the app
+ *  only. Never the value, its length or its chunk count. */
+export interface NativeSecretTypedPayload {
+  /** The `<NAME>` alias the agent passed. */
+  alias: string;
+  appId?: string;
 }
 
 export interface AppLifecyclePayload {

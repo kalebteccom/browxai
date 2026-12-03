@@ -361,6 +361,42 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
     tail.stop();
   });
 
+  it("masks a registered value before the line enters the ring, not only at read time", async () => {
+    const secrets = new SecretRegistry();
+    // Built at runtime so no credential-shaped literal sits in the source.
+    const secretVal = ["ring", "Zq81", "wPx4", "tail"].join("-");
+    secrets.register({ name: "APP_PASSWORD", value: secretVal });
+    const masking = new EgressSanitiser(secrets);
+    const plain = new EgressSanitiser(null);
+    const stream = new FakeStream("pid:6060", [
+      `12-01 19:00:00.001  6060  6060 D Ime: typed ${secretVal}`,
+    ]);
+    const tail = new NativeLogTail(
+      {
+        async resolveScope() {
+          return { kind: "ok", scopeKey: "pid:6060", start: async () => stream };
+        },
+        parseLine: parseLogcatLine,
+      },
+      () => masking,
+      { settleMs: 5, maxWaitMs: 50 },
+    );
+
+    const first = await tail.read(10, () => masking);
+    expect(first.kind).toBe("rows");
+    if (first.kind !== "rows") return;
+    expect(first.rows.map((r) => r.text)).toEqual(["Ime: typed <APP_PASSWORD>"]);
+
+    // A read through a sanitiser with no registry returns the ring as stored,
+    // so a raw value there would surface here.
+    const second = await tail.read(10, () => plain);
+    expect(second.kind).toBe("rows");
+    if (second.kind !== "rows") return;
+    expect(second.rows.map((r) => r.text)).toEqual(["Ime: typed <APP_PASSWORD>"]);
+    expect(JSON.stringify(second)).not.toContain(secretVal);
+    tail.stop();
+  });
+
   it("stops an active stream and propagates structured refusals (real iPhone / physical Android unscoped)", async () => {
     let activeStream: FakeStream | undefined;
     let shouldRefuse = false;

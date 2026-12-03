@@ -29,6 +29,7 @@ import type { NetworkSubstrate } from "../page/network-substrate.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import type { ElementSubstrate } from "../page/element-substrate.js";
 import type { ActionContext } from "../page/actionresult.js";
+import type { NativeSecretServer } from "../page/native-secret-policy.js";
 import type { RefRegistry } from "../page/refs.js";
 import type { ScreenshotSaveResult } from "../page/screenshot-save.js";
 import type { Capability, CapabilityConfig } from "../util/capabilities.js";
@@ -88,6 +89,9 @@ export interface SubstrateDeps {
   /** Per-session secret registry when the `secrets` capability is active on this
    *  server, else undefined. Optional so existing test stubs stay unchanged. */
   secretsFor?: (e: SessionEntry) => SecretRegistry | undefined;
+  /** The blind-secret gate's server half when `native-secrets` and `secrets`
+   *  are both on, else undefined (RFC 0019). Only the native bundles read it. */
+  nativeSecretsFor?: (e: SessionEntry) => NativeSecretServer | undefined;
 }
 
 /** The per-server host config the `postWire` step needs — the same locals

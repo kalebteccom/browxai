@@ -37,6 +37,7 @@ import { IosEmulationSubstrate } from "./emulation-substrate-ios.js";
 import { IosScriptSubstrate } from "./script-substrate-ios.js";
 import { IosSnapshotSubstrate } from "./snapshot-substrate-ios.js";
 import { IosTargetSubstrate } from "./target-substrate-ios.js";
+import { nativeSecretAccess } from "./native-secret-policy.js";
 import { NoProtocolNetworkSubstrate } from "./network-substrate-none.js";
 import { iosStorageSubstrate } from "./storage-substrate-ios.js";
 
@@ -62,7 +63,7 @@ export function iosSubstrateBundle(deps: SubstrateDeps): SubstrateBundle {
         handleOf(e),
         elementsFor(e),
         () => snapshotFor(e).a11yTree(e.refs, []),
-        deps.secretsFor?.(e),
+        nativeSecretAccess(deps.secretsFor?.(e), deps.nativeSecretsFor?.(e), handleOf(e)),
       ),
     element: elementsFor,
     snapshot: (e: SessionEntry): SnapshotSubstrate => snapshotFor(e),

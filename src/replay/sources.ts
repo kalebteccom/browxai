@@ -24,6 +24,7 @@ import type {
   CaptureTier,
   MaybeRedacted,
   NativeHierarchyPayload,
+  NativeSecretTypedPayload,
   NativeTouchPayload,
   ReplayEvent,
   ReplayEventType,
@@ -376,6 +377,21 @@ export function nativeTouchEvent(
   wallMs?: number,
 ): ReplayEvent<NativeTouchPayload> {
   return event(ctx, "native/touch", { ...payload }, wallMs);
+}
+
+/** Builds the event from the two fields it may carry, so a caller that spreads
+ *  a richer object cannot add a value, a length or a chunk count. */
+export function nativeSecretTypedEvent(
+  ctx: SourceContext,
+  payload: NativeSecretTypedPayload,
+  wallMs?: number,
+): ReplayEvent<NativeSecretTypedPayload> {
+  return event(
+    ctx,
+    "native/secret-typed",
+    { alias: payload.alias, ...(payload.appId ? { appId: payload.appId } : {}) },
+    wallMs,
+  );
 }
 
 export function appLifecycleEvent(

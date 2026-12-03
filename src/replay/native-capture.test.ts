@@ -35,7 +35,7 @@ import { textCutFor } from "../util/frame-cap.js";
 import { SecretRegistry } from "../util/secrets.js";
 import type { Workspace } from "../util/workspace.js";
 import { readArtifact, zipRead } from "./artifact.js";
-import { activeNativeReplayFor } from "./native-capture.js";
+import { activeNativeReplayFor, secretTypedAlias } from "./native-capture.js";
 import {
   compactNativeTree,
   KeyframeRing,
@@ -47,13 +47,14 @@ import { buildTimeline } from "./player/model.js";
 import { buildConsoleRows } from "./player/panels/console-panel.js";
 import { indexEvents } from "./player/panels/event-index.js";
 import { Redactor } from "./redact.js";
-import { REPLAY_SCHEMA_VERSION } from "./schema.js";
+import { REPLAY_SCHEMA_VERSION, type NativeSecretTypedPayload } from "./schema.js";
 import { ReplaySession } from "./session.js";
 import {
   appLifecycleEvent,
   captureSegmentEvent,
   createClock,
   nativeHierarchyEvent,
+  nativeSecretTypedEvent,
   nativeTouchEvent,
 } from "./sources.js";
 
@@ -275,6 +276,34 @@ describe("compactNativeTree, KeyframeRing, and source adapters", () => {
       .split("\n")
       .map((l) => (JSON.parse(l) as { t: number }).t);
     expect(times).toEqual([15, 20, 30, 35, 40]);
+  });
+
+  it("records a blind secret fill as its alias and app only (native/secret-typed)", () => {
+    const names = ["APP_PASSWORD"];
+    const fill = { ref: "e7", value: "<APP_PASSWORD>" };
+    expect(secretTypedAlias("fill", fill, true, names)).toBe("<APP_PASSWORD>");
+    // Only a successful fill of a registered alias counts.
+    expect(secretTypedAlias("fill", fill, false, names)).toBeUndefined();
+    expect(secretTypedAlias("press", { key: "<APP_PASSWORD>" }, true, names)).toBeUndefined();
+    expect(secretTypedAlias("fill", fill, true, ["OTHER"])).toBeUndefined();
+    expect(secretTypedAlias("fill", { ref: "e7", value: "hunter2" }, true, names)).toBeUndefined();
+    expect(secretTypedAlias("fill", "not-an-object", true, names)).toBeUndefined();
+
+    const ctx = { clock: createClock(1000), redact: new Redactor() };
+    // A caller that passes a richer object cannot add a value, a length or a
+    // chunk count: the builder copies the two fields it allows.
+    const richer = {
+      alias: "<APP_PASSWORD>",
+      appId: "com.acme.app",
+      length: 12,
+      chunks: 1,
+    } as unknown as NativeSecretTypedPayload;
+    const ev = nativeSecretTypedEvent(ctx, richer, 1500);
+    expect(ev.type).toBe("native/secret-typed");
+    expect(ev.payload).toEqual({ alias: "<APP_PASSWORD>", appId: "com.acme.app" });
+    expect(nativeSecretTypedEvent(ctx, { alias: "<APP_PASSWORD>" }).payload).toEqual({
+      alias: "<APP_PASSWORD>",
+    });
   });
 
   it("refuses absolute or traversal paths in captureSegmentEvent", () => {

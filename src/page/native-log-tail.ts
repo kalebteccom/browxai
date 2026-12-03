@@ -9,8 +9,9 @@
 //
 // Mask-before-cut contract: every incoming line is URL-sanitised and capped
 // through `capConsoleText` with the live `EgressSanitiser.textCut()` so a
-// registered secret straddling the 8 KiB cut leaves no unmasked head; every
-// returned row is masked again at read time with `egress.maskText(...)`.
+// registered secret straddling the 8 KiB cut leaves no unmasked head; the line
+// is masked again before it enters the ring, and every returned row is masked
+// once more at read time with `egress.maskText(...)`.
 
 import type {
   NativeLogEntry,
@@ -261,8 +262,16 @@ export class NativeLogTail {
     if (!parsed) return;
     const sanitised = sanitizeUrlsInText(parsed.text);
     const egress = this.getEgress();
-    const capped = capConsoleText(sanitised, egress.textCut());
-    const entry: NativeLogEntry = { ts: parsed.ts, type: parsed.type, text: capped };
+    const cut = egress.textCut();
+    const capped = capConsoleText(sanitised, cut);
+    // Masked before it is buffered (RFC 0019 D6): an app or keyboard that logs
+    // typed input never leaves a registered value in the ring. Reads mask again
+    // for values registered after the line arrived.
+    const entry: NativeLogEntry = {
+      ts: parsed.ts,
+      type: parsed.type,
+      text: cut.mask ? cut.mask(capped) : capped,
+    };
     this.ring.push(entry);
     if (this.ring.length > this.cap) this.ring.shift();
     if (this.listeners.size > 0) {

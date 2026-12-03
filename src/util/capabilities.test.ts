@@ -200,6 +200,36 @@ describe("confirmHookWarnings (BROWX_CONFIRM_REQUIRED overrides)", () => {
   });
 });
 
+describe("native-secrets (RFC 0019 D2)", () => {
+  it("is off by default and accepted by name, apart from secrets and native-device", () => {
+    expect(DEFAULT_CAPABILITIES).not.toContain("native-secrets");
+    const c = resolveCapabilities({ BROWX_CAPABILITIES: "read,native-secrets" });
+    expect(c.enabled.has("native-secrets")).toBe(true);
+    expect(c.enabled.has("secrets")).toBe(false);
+    expect(c.enabled.has("native-device")).toBe(false);
+  });
+
+  it("carries the loud startup warning, word for word", () => {
+    const row = CAPABILITY_WARNINGS.find((w) => w.capability === "native-secrets");
+    expect(row?.message).toBe(
+      "native-secrets is on: android-app and ios-app sessions may type a registered secret " +
+        "named in BROWX_NATIVE_SECRET_NAMES into a verified password field, and the screen and " +
+        "the device link are not masked. Remove native-secrets from BROWX_CAPABILITIES to turn " +
+        "it off.",
+    );
+  });
+
+  it("native_secret_type is a valid hook outside the default set, and adding it warns nothing", () => {
+    expect([...resolveConfirmHooks({})]).not.toContain("native_secret_type");
+    const hooks = resolveConfirmHooks({
+      BROWX_CONFIRM_REQUIRED:
+        "navigate_off_allowlist,byob_action,native_device_app,native_desktop_app,native_secret_type",
+    });
+    expect(hooks.has("native_secret_type")).toBe(true);
+    expect(confirmHookWarnings(hooks)).toEqual([]);
+  });
+});
+
 describe("native-desktop (RFC 0016 section 8.1)", () => {
   it("is off by default and accepted by name", () => {
     expect(DEFAULT_CAPABILITIES).not.toContain("native-desktop");

@@ -36,6 +36,7 @@ export type Capability =
   | "replay"
   | "native-device"
   | "native-desktop"
+  | "native-secrets"
   | "self-approval"
   | "human-gate-override"
   | "operator-channel"
@@ -62,6 +63,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "replay",
   "native-device",
   "native-desktop",
+  "native-secrets",
   "self-approval",
   "human-gate-override",
   "operator-channel",
@@ -364,6 +366,11 @@ export const CAPABILITY_WARNINGS: readonly CapabilityWarning[] = [
       "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the desktop apps you allow, with OS-level input. Remove native-desktop from BROWX_CAPABILITIES to turn it off.",
   },
   {
+    capability: "native-secrets",
+    message:
+      "native-secrets is on: android-app and ios-app sessions may type a registered secret named in BROWX_NATIVE_SECRET_NAMES into a verified password field, and the screen and the device link are not masked. Remove native-secrets from BROWX_CAPABILITIES to turn it off.",
+  },
+  {
     capability: "self-approval",
     message:
       "self-approval is on: approve_actions lets the agent approve the confirmation prompts that hold its own actions. Remove self-approval from BROWX_CAPABILITIES to turn it off.",
@@ -459,14 +466,17 @@ export function isToolEnabled(tool: string, caps: CapabilityConfig): boolean {
  *  (`BROWX_IOS_TARGET=device`) or an `android-app` session on an allowlisted
  *  physical Android device (`BROWX_ANDROID_DEVICE_ALLOWLIST`), the fourth in a
  *  desktop-app session (`macos-app`, `windows-app`, `linux-app`) on an app off
- *  BROWX_DESKTOP_APPS or on the built-in high-reach list. */
+ *  BROWX_DESKTOP_APPS or on the built-in high-reach list. `native_secret_type`
+ *  is not a default: a blind secret fill on a real phone always asks a person,
+ *  and listing the hook makes an emulator or simulator ask too. */
 export type ConfirmHook =
   | "navigate_off_allowlist"
   | "file_download"
   | "file_upload"
   | "byob_action"
   | "native_device_app"
-  | "native_desktop_app";
+  | "native_desktop_app"
+  | "native_secret_type";
 
 const ALL_CONFIRM_HOOKS: readonly ConfirmHook[] = [
   "navigate_off_allowlist",
@@ -475,6 +485,7 @@ const ALL_CONFIRM_HOOKS: readonly ConfirmHook[] = [
   "byob_action",
   "native_device_app",
   "native_desktop_app",
+  "native_secret_type",
 ];
 
 const DEFAULT_CONFIRM_HOOKS: readonly ConfirmHook[] = [

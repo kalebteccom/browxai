@@ -44,12 +44,43 @@ export interface StartNativeVideoOptions {
 /** Per-session native video controllers, GC-safe and keyed by session handle. */
 const RECORDERS = new WeakMap<NativeSessionHandle, NativeVideoController>();
 
+/** Blind secret fills in flight per session (RFC 0019 D6). Video must not
+ *  start while one runs, and a fill refuses while video runs. */
+const SECRETS_IN_FLIGHT = new WeakMap<NativeSessionHandle, number>();
+
+/** True while a native video controller is tracked for `handle`. */
+export function nativeVideoActive(handle: NativeSessionHandle): boolean {
+  return RECORDERS.has(handle);
+}
+
+/** Mark a blind secret fill in flight on `handle`. The returned release is
+ *  idempotent. */
+export function holdNativeSecret(handle: NativeSessionHandle): () => void {
+  SECRETS_IN_FLIGHT.set(handle, (SECRETS_IN_FLIGHT.get(handle) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (SECRETS_IN_FLIGHT.get(handle) ?? 1) - 1;
+    if (left > 0) SECRETS_IN_FLIGHT.set(handle, left);
+    else SECRETS_IN_FLIGHT.delete(handle);
+  };
+}
+
 /** Start native video capture for a session handle and populate `state`. */
 export async function startNativeVideo(
   handle: NativeSessionHandle,
   state: VideoRecorderState,
   opts: StartNativeVideoOptions,
 ): Promise<void> {
+  if (SECRETS_IN_FLIGHT.has(handle)) {
+    throw new NativeVideoRefusalError(
+      "native-video-secret-in-flight",
+      "native-video-secret-in-flight: a secret fill is in progress on this session, and a " +
+        "recording would capture the keyboard.",
+      "Start the recording after the fill returns.",
+    );
+  }
   const source = handle.videoRecorder;
   if (!source) {
     throw new NativeVideoRefusalError(

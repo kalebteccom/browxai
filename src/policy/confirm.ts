@@ -9,6 +9,8 @@
 //     allowlist sends to a person (RFC 0014 G3). Never pre-approvable.
 //   - native_desktop_app: a desktop-app session, launch or attach on an app the
 //     desktop allowlist sends to a person (RFC 0016 G3). Never pre-approvable.
+//   - native_secret_type: a blind `<NAME>` fill into a native password field
+//     (RFC 0019 D4). Always asked on a real phone. Never pre-approvable.
 //   - file_download / file_upload: (slot reserved; future tools)
 //
 // Configuring via env: BROWX_CONFIRM_REQUIRED (handled in src/util/capabilities.ts).
@@ -359,6 +361,51 @@ export function confirmNativeDesktopApp(
   ctx: ConfirmContext,
 ): Promise<ConfirmDecision> {
   return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx);
+}
+
+/** What a person sees before a blind secret fill: the alias, the app and the
+ *  field. Never the value, never its length. */
+export interface NativeSecretPrompt {
+  /** The `<NAME>` alias as the agent passed it. */
+  alias: string;
+  /** The app the field belongs to, as the foreground fence read it. */
+  appId: string;
+  /** The ref or selector the agent targeted. */
+  field: string;
+  /** True on a real phone, where a person answers every call. */
+  physical: boolean;
+}
+
+/**
+ * Decide whether a blind secret fill may type into a native password field
+ * (RFC 0019 D4). On a real phone a person answers every call whatever
+ * BROWX_CONFIRM_REQUIRED says. On an emulator or a simulator a person answers
+ * only when `native_secret_type` is listed there. As with `confirmPersonOnly`,
+ * no pre-approval counts, `approve_actions` cannot grant the scope, an answer
+ * carries no grant, and no human channel means a refusal.
+ */
+export async function confirmNativeSecretType(
+  prompt: NativeSecretPrompt,
+  ctx: ConfirmContext,
+): Promise<ConfirmDecision> {
+  const hook: ConfirmHook = "native_secret_type";
+  if (!prompt.physical && !ctx.hooks.has(hook)) {
+    return { ok: true, reason: "emulator; no hook", asked: false };
+  }
+  const what = `type ${prompt.alias} into ${prompt.field} in "${prompt.appId}"`;
+  if (!ctx.bridge || !ctx.bridge.humanChannelAvailable()) {
+    return {
+      ok: false,
+      reason: `${hook}: ${what} needs a person's approval, and this session has no human channel to ask on.`,
+      asked: false,
+    };
+  }
+  return askHuman(ctx, "native-secret-type", `confirm fill: ${what}`, {
+    kind: "approval",
+    scope: hook,
+    tool: "fill",
+    summary: `fill: ${what}`,
+  });
 }
 
 /** Extend the confirm scope the operator approved, when the answer carried a

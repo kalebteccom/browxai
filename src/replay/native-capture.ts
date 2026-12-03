@@ -13,6 +13,7 @@
 //     by workspace-relative `relativePath` only (never inline pixels, never
 //     absolute host paths).
 //   - `native/touch`: dispatched pointer/touch actions.
+//   - `native/secret-typed`: a blind secret fill, as its alias and app only.
 //   - `app/lifecycle`: session start/end and app lifecycle transitions.
 
 import { requireDesktop } from "../engine/session-desktop.js";
@@ -40,6 +41,7 @@ import {
   captureSegmentEvent,
   consoleMessageEvent,
   nativeHierarchyEvent,
+  nativeSecretTypedEvent,
   nativeTouchEvent,
   type SourceContext,
   type ToolOutcome,
@@ -148,6 +150,24 @@ function extractTouchPayload(tool: string, args: unknown): NativeTouchPayload {
   };
 }
 
+const SECRET_ALIAS_RE = /^<([A-Z][A-Z0-9_]*)>$/;
+
+/** The alias of a successful blind secret fill, or undefined. On a native
+ *  engine a `fill` whose value is a registered alias succeeds only through the
+ *  blind-secret path, so the result's `ok` is the signal (RFC 0019 D6). */
+export function secretTypedAlias(
+  tool: string,
+  args: unknown,
+  ok: boolean,
+  names: readonly string[],
+): string | undefined {
+  if (!ok || tool !== "fill") return undefined;
+  const value = asRec(args)?.value;
+  if (typeof value !== "string") return undefined;
+  const match = SECRET_ALIAS_RE.exec(value);
+  return match && names.includes(match[1]!) ? value : undefined;
+}
+
 export class NativeReplayRecorder {
   private readonly keyframes: KeyframeRing;
   private readonly emittedSegments = new Set<number>();
@@ -246,6 +266,17 @@ export class NativeReplayRecorder {
   onToolResult(tool: string, args: unknown, outcome: ToolOutcome): void {
     if (this.disposed) return;
     const ok = outcome.ok !== false;
+    const alias =
+      tool === "fill" && this.target.kind === "mobile"
+        ? secretTypedAlias(tool, args, ok, this.entry.secrets.names())
+        : undefined;
+    if (alias) {
+      // A blind secret fill records the alias and the app, and no keyframe:
+      // the screen right after it can still show the last typed character.
+      const appId = this.currentAppId();
+      this.rlog.append(nativeSecretTypedEvent(this.ctx, { alias, ...(appId ? { appId } : {}) }));
+      return;
+    }
     if (ok && TOUCH_TOOLS.has(tool)) {
       this.rlog.append(nativeTouchEvent(this.ctx, extractTouchPayload(tool, args)));
     }

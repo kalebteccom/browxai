@@ -55,6 +55,7 @@ const DOCUMENTED = [
   "replay",
   "native-device",
   "native-desktop",
+  "native-secrets",
   "self-approval",
   "human-gate-override",
   "operator-channel",
