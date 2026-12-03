@@ -1,4 +1,6 @@
-// AppKit companion window for Browxai.app: a sidebar of panes next to a content area.
+// AppKit companion window for Browxai.app: a native split view with a source-list sidebar of
+// panes (NSSplitViewController, so it takes the system sidebar look on every macOS version)
+// next to a scrolling content area, under a unified toolbar that shows the pane title.
 // macOS 12 compatible, no SwiftUI. The window renders models from
 // status-companion-model.swift and reports button presses as MenuRow.Action.
 
@@ -6,7 +8,7 @@ import AppKit
 import Foundation
 
 private let companionWindowSize = NSSize(width: 720, height: 560)
-private let companionSidebarWidth: CGFloat = 190
+private let companionSidebarWidth: CGFloat = 200
 private let companionContentInset: CGFloat = 28
 
 /// Rounded bordered container. Colors resolve at draw time so Light and Dark follow the window.
@@ -25,16 +27,118 @@ final class CardView: NSView {
     override var wantsUpdateLayer: Bool { true }
 }
 
-private final class SidebarButton: NSButton {
-    var pane: CompanionPane = .overview
+/// Top-left origin container, so a stack pinned to the top grows downwards inside a scroll view.
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Detail side of the split view. Reports width changes so the pane can re-flow.
+private final class CompanionContentController: NSViewController {
+    let scroll = NSScrollView()
+    let document = FlippedView()
+    var onWidthChange: ((CGFloat) -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override func loadView() {
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: clip.topAnchor),
+            document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+        ])
+        view = scroll
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = scroll.contentSize.width
+        if abs(width - lastWidth) > 1 {
+            lastWidth = width
+            onWidthChange?(width)
+        }
+    }
+}
+
+/// Sidebar side of the split view: a source-list table of the panes.
+private final class CompanionSidebarController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    let table = NSTableView()
+    var onSelect: ((CompanionPane) -> Void)?
+    private var suppressCallback = false
+
+    override func loadView() {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pane"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.style = .sourceList
+        table.backgroundColor = .clear
+        table.rowSizeStyle = .default
+        table.allowsEmptySelection = false
+        table.dataSource = self
+        table.delegate = self
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.automaticallyAdjustsContentInsets = true
+        view = scroll
+    }
+
+    func select(_ pane: CompanionPane) {
+        _ = view
+        suppressCallback = true
+        table.selectRowIndexes(IndexSet(integer: pane.rawValue), byExtendingSelection: false)
+        suppressCallback = false
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { CompanionPane.allCases.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let pane = CompanionPane.allCases[row]
+        let cell = NSTableCellView()
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: pane.symbolName, accessibilityDescription: pane.title)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(labelWithString: pane.title)
+        label.font = .systemFont(ofSize: 13)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(icon)
+        cell.addSubview(label)
+        cell.imageView = icon
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !suppressCallback, table.selectedRow >= 0,
+            let pane = CompanionPane(rawValue: table.selectedRow)
+        else { return }
+        onSelect?(pane)
+    }
 }
 
 final class CompanionWindowController: NSWindowController {
     var onAction: ((MenuRow.Action) -> Void)?
 
-    private let sidebarButtons: [SidebarButton]
-    private let contentHost = NSView()
+    private let split = NSSplitViewController()
+    private let sidebar = CompanionSidebarController()
+    private let content = CompanionContentController()
     private var selectedPane: CompanionPane = .overview
+    private var paneWidth: CGFloat = companionWindowSize.width - companionSidebarWidth
     private var lastOverview: CompanionOverview?
     private var lastCards: [PermissionCard] = []
     private var lastSnippets: [McpSnippet] = []
@@ -43,41 +147,42 @@ final class CompanionWindowController: NSWindowController {
     var isShown: Bool { window?.isVisible ?? false }
 
     init() {
-        var buttons: [SidebarButton] = []
-        for pane in CompanionPane.allCases {
-            let button = SidebarButton(title: "  " + pane.title, target: nil, action: nil)
-            button.pane = pane
-            if let image = NSImage(systemSymbolName: pane.symbolName, accessibilityDescription: pane.title) {
-                button.image = image
-                button.imagePosition = .imageLeading
-            }
-            button.alignment = .left
-            button.isBordered = false
-            button.font = .systemFont(ofSize: 13)
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            buttons.append(button)
-        }
-        sidebarButtons = buttons
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = companionSidebarWidth
+        sidebarItem.maximumThickness = 260
+        sidebarItem.canCollapse = false
+        let contentItem = NSSplitViewItem(viewController: content)
+        contentItem.minimumThickness = 420
+        split.addSplitViewItem(sidebarItem)
+        split.addSplitViewItem(contentItem)
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: companionWindowSize),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "Browxai"
+        window.contentViewController = split
+        window.setContentSize(companionWindowSize)
+        window.minSize = NSSize(width: 640, height: 420)
+        window.title = selectedPane.title
         window.isReleasedWhenClosed = false
-        window.center()
+        // An empty unified toolbar gives the content side a native title bar that shows the pane title.
+        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("BrowxaiCompanion"))
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        if !window.setFrameUsingName("BrowxaiCompanion") { window.center() }
+        window.setFrameAutosaveName("BrowxaiCompanion")
         super.init(window: window)
-        buildLayout(in: window)
-        for button in buttons {
-            button.target = self
-            button.action = #selector(sidebarClicked(_:))
+
+        sidebar.onSelect = { [weak self] pane in self?.select(pane) }
+        content.onWidthChange = { [weak self] width in
+            guard let self = self else { return }
+            self.paneWidth = width
+            self.renderSelectedPane()
         }
-        updateSidebarSelection()
+        sidebar.select(selectedPane)
     }
 
     required init?(coder: NSCoder) {
@@ -91,6 +196,13 @@ final class CompanionWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func select(_ pane: CompanionPane) {
+        selectedPane = pane
+        window?.title = pane.title
+        sidebar.select(pane)
+        renderSelectedPane()
+    }
+
     func update(
         overview: CompanionOverview, cards: [PermissionCard],
         snippets: [McpSnippet], settings: CompanionSettings
@@ -99,62 +211,6 @@ final class CompanionWindowController: NSWindowController {
         lastCards = cards
         lastSnippets = snippets
         lastSettings = settings
-        renderSelectedPane()
-    }
-
-    // MARK: - Layout
-
-    private func buildLayout(in window: NSWindow) {
-        let root = NSView(frame: NSRect(origin: .zero, size: companionWindowSize))
-
-        let sidebar = NSVisualEffectView()
-        sidebar.material = .sidebar
-        sidebar.blendingMode = .behindWindow
-        sidebar.state = .followsWindowActiveState
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-
-        let list = NSStackView(views: sidebarButtons)
-        list.orientation = .vertical
-        list.alignment = .leading
-        list.spacing = 2
-        list.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.addSubview(list)
-        for button in sidebarButtons {
-            button.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
-        }
-
-        contentHost.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(sidebar)
-        root.addSubview(contentHost)
-        NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: companionSidebarWidth),
-            list.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-            list.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
-            list.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 18),
-            contentHost.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentHost.topAnchor.constraint(equalTo: root.topAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
-        window.contentView = root
-    }
-
-    private func updateSidebarSelection() {
-        for button in sidebarButtons {
-            let selected = button.pane == selectedPane
-            button.layer?.backgroundColor =
-                selected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.28).cgColor : nil
-            button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
-        }
-    }
-
-    @objc private func sidebarClicked(_ sender: SidebarButton) {
-        selectedPane = sender.pane
-        updateSidebarSelection()
         renderSelectedPane()
     }
 
@@ -170,19 +226,20 @@ final class CompanionWindowController: NSWindowController {
     // MARK: - Panes
 
     private func renderSelectedPane() {
-        for sub in contentHost.subviews { sub.removeFromSuperview() }
+        let doc = content.document
+        for sub in doc.subviews { sub.removeFromSuperview() }
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentHost.addSubview(stack)
+        doc.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: companionContentInset),
-            stack.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -companionContentInset),
-            stack.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: companionContentInset),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: companionContentInset),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -companionContentInset),
         ])
-        let width = companionWindowSize.width - companionSidebarWidth - 2 * companionContentInset
+        let width = max(360, paneWidth - 2 * companionContentInset)
 
         switch selectedPane {
         case .overview:
