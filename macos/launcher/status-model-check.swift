@@ -1035,7 +1035,7 @@ enum StatusModelCheck {
                 McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
                 McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/old/browxai"),
             ], wrapperPath: cardW, pendingAction: nil)
-        check(cards0.map { $0.client } == [.claudeCode, .codex], "mcp cards: one per client in order")
+        check(cards0.map { $0.id } == ["cli-claude", "cli-codex"], "mcp cards: one per client in order")
         check(cards0[0].headline == "Not connected" && cards0[0].buttons == [McpClientButton(title: "Connect", action: .mcpOperation(.claudeCode, .add), enabled: true)], "mcp cards: Connect offered")
         check(cards0[1].buttons.map { $0.action } == [.mcpOperation(.codex, .update), .mcpOperation(.codex, .remove)], "mcp cards: Update and Remove for another launcher")
         let cards1 = buildMcpClientCards(
@@ -1168,6 +1168,26 @@ enum StatusModelCheck {
         check(cursorMsg == "Connected to Cursor. Restart Cursor to load it." && detectMcpJsonClient(.cursor, home: jhome).file == .present(configuredCommand: fakeWrapper), "json io: Cursor path, got \(cursorMsg)")
         let noWrapperMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: jhome)
         check(noWrapperMsg.contains("no packaged launcher"), "json io: add without a launcher refused")
+
+        // JSON client cards (status-companion-model.swift)
+        let jcards = buildMcpJsonClientCards(
+            detections: [
+                McpJsonDetection(client: .claudeDesktop, installed: true, file: .present(configuredCommand: nil)),
+                McpJsonDetection(client: .cursor, installed: true, file: .present(configuredCommand: "/old/browxai")),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(jcards.map { $0.id } == ["json-claude-desktop", "json-cursor"], "json cards: ids in order")
+        check(jcards[0].buttons == [McpClientButton(title: "Connect", action: .mcpJsonOperation(.claudeDesktop, .add), enabled: true)] && jcards[0].detail.contains("backup"), "json cards: Connect with a backup note")
+        check(jcards[1].buttons.map { $0.action } == [.mcpJsonOperation(.cursor, .update), .mcpJsonOperation(.cursor, .remove)], "json cards: Update and Remove for another launcher")
+        let jcardsOther = buildMcpJsonClientCards(
+            detections: [
+                McpJsonDetection(client: .claudeDesktop, installed: true, file: .unreadable("The file is not valid JSON.")),
+                McpJsonDetection(client: .cursor, installed: false, file: .absent),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(jcardsOther[0].headline == "Config can't be changed" && jcardsOther[0].buttons.isEmpty && jcardsOther[0].detail.contains("not valid JSON"), "json cards: unreadable config offers nothing to click")
+        check(jcardsOther[1].headline == "Not found" && jcardsOther[1].buttons.isEmpty, "json cards: missing client")
+        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpOperation)
+        check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
+        check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

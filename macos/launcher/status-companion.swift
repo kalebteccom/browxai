@@ -500,7 +500,7 @@ final class CompanionWindowController: NSWindowController {
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
-        let title = makeLabel(card.client.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        let title = makeLabel(card.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
         let headline = makeLabel(card.headline, font: .systemFont(ofSize: 12), color: .labelColor)
         let detail = makeLabel(card.detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
         let texts = NSStackView(views: [title, headline, detail])

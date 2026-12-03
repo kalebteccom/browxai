@@ -119,7 +119,7 @@ ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
 ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
 [ -x "$ICON_SCRIPT" ] || die "missing executable $ICON_SCRIPT"
 [ -f "$ICON_SOURCE" ] || die "missing icon source $ICON_SOURCE"
-for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-bar.swift launcher/main.swift \
+for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-bar.swift launcher/main.swift \
   Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
   desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/input.swift desktop-helper/main.swift; do
@@ -323,6 +323,8 @@ LAUNCHER_SOURCES=(
   "$MACOS_DIR/launcher/status-mcp-model.swift"
   "$MACOS_DIR/launcher/status-mcp-config.swift"
   "$MACOS_DIR/launcher/status-mcp-runner.swift"
+  "$MACOS_DIR/launcher/status-mcp-json-model.swift"
+  "$MACOS_DIR/launcher/status-mcp-json-io.swift"
   "$MACOS_DIR/launcher/status-bar.swift"
   "$MACOS_DIR/launcher/main.swift"
 )

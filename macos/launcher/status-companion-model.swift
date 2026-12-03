@@ -258,7 +258,9 @@ struct McpClientButton: Equatable {
 }
 
 struct McpClientCard: Equatable {
-    let client: McpClient
+    /// Stable id: "cli-claude-code", "cli-codex", "json-claude-desktop", "json-cursor".
+    let id: String
+    let title: String
     let state: PopoverRowState
     let headline: String
     let detail: String
@@ -282,7 +284,7 @@ func buildMcpClientCards(
         switch mcpClientStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
             return McpClientCard(
-                client: client, state: .off, headline: "Not found",
+                id: "cli-" + client.binaryName, title: client.title, state: .off, headline: "Not found",
                 detail: "\(client.title) is not installed here. Use the manual setup below.",
                 buttons: [])
         case .notConnected:
@@ -291,20 +293,69 @@ func buildMcpClientCards(
                 ? "This build has no packaged launcher. Use the manual setup below."
                 : "Adds Browxai to \(client.configFileLabel)."
             return McpClientCard(
-                client: client, state: .warning, headline: "Not connected", detail: detail,
+                id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Not connected", detail: detail,
                 buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
         case .connected:
             return McpClientCard(
-                client: client, state: .ok, headline: "Connected",
+                id: "cli-" + client.binaryName, title: client.title, state: .ok, headline: "Connected",
                 detail: "Browxai is set up in \(client.configFileLabel).",
                 buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
         case .differentPath(let path):
             return McpClientCard(
-                client: client, state: .warning, headline: "Connected to a different launcher",
+                id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Connected to a different launcher",
                 detail: "Currently points at \(path).",
                 buttons: [
                     button(running ? "Updating..." : "Update", .update, enabled: canAdd),
                     button("Remove", .remove, enabled: canWrite && !busy),
+                ])
+        }
+    }
+}
+
+/// Cards for the clients that keep their servers in a JSON file (Claude Desktop, Cursor).
+func buildMcpJsonClientCards(
+    detections: [McpJsonDetection], wrapperPath: String?, pendingAction: PendingAction?
+) -> [McpClientCard] {
+    let busy = pendingAction != nil
+    return McpJsonClient.allCases.map { client in
+        let detection =
+            detections.first { $0.client == client }
+            ?? McpJsonDetection(client: client, installed: false, file: .absent)
+        let id = "json-" + (client == .claudeDesktop ? "claude-desktop" : "cursor")
+        let canAdd = wrapperPath != nil && !busy
+        func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
+            McpClientButton(title: title, action: .mcpJsonOperation(client, op), enabled: enabled)
+        }
+        let running = pendingAction == .mcpOperation
+        switch mcpJsonStatus(detection, wrapperPath: wrapperPath) {
+        case .notInstalled:
+            return McpClientCard(
+                id: id, title: client.title, state: .off, headline: "Not found",
+                detail: "\(client.title) is not installed here. Use the manual setup below.", buttons: [])
+        case .unreadable(let reason):
+            return McpClientCard(
+                id: id, title: client.title, state: .warning, headline: "Config can't be changed",
+                detail: "\(reason) Use the manual setup below.", buttons: [])
+        case .notConnected:
+            let detail =
+                wrapperPath == nil
+                ? "This build has no packaged launcher. Use the manual setup below."
+                : "Adds Browxai to \(client.configFileLabel). A backup is saved first."
+            return McpClientCard(
+                id: id, title: client.title, state: .warning, headline: "Not connected", detail: detail,
+                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+        case .connected:
+            return McpClientCard(
+                id: id, title: client.title, state: .ok, headline: "Connected",
+                detail: "Browxai is set up in \(client.configFileLabel).",
+                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: !busy)])
+        case .differentPath(let path):
+            return McpClientCard(
+                id: id, title: client.title, state: .warning, headline: "Connected to a different launcher",
+                detail: "Currently points at \(path).",
+                buttons: [
+                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button("Remove", .remove, enabled: !busy),
                 ])
         }
     }
