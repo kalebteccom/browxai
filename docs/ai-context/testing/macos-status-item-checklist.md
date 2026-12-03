@@ -147,8 +147,24 @@ stays open. The timer stops itself once all are closed.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
 9. **MCP Clients and Settings panes**
-   - Open the companion window, choose MCP Clients. Expected: three snippets
-     (launcher JSON, Claude Code command, npx JSON) and a Copy button on each.
+   - Open the companion window, choose MCP Clients. Expected: a Connect group
+     with a Claude Code row and a Codex row showing Connected, Not connected or
+     Not found from your real config files (`~/.claude.json`,
+     `~/.codex/config.toml`), and a collapsed Manual setup section (open when no
+     client is installed).
+   - Click Connect on Claude Code. Expected: a confirmation naming the exact
+     `claude mcp add --scope user browxai -- <app>/Contents/Resources/bin/browxai`
+     command and `~/.claude.json`, with Cancel as the default button. Cancel
+     changes nothing. Confirm. Expected: "Connected to Claude Code. Restart
+     Claude Code to load it.", the row turns Connected, and `claude mcp list`
+     shows browxai. Repeat for Codex (`codex mcp list`). Remove each. Expected:
+     the entry disappears and no other server in either config changed. Codex is
+     under an nvm directory on some Macs, so check that case too.
+   - Move the app to a path with a space and Connect again. Expected: the row
+     says Connected to a different launcher until you click Update.
+   - Expand Manual setup. Expected: six snippets (launcher JSON, Claude Code
+     command, Codex command, Codex config file, npx JSON, Codex npx) and a Copy
+     button on each.
      Paste the first into a text editor. Expected: valid JSON whose `command` is
      the full path to `Browxai.app/Contents/Resources/bin/browxai`. Run the
      Claude Code line in a terminal. Expected: it registers the server with no

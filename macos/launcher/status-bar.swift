@@ -29,6 +29,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let companion = CompanionWindowController()
     private let onboarding = OnboardingWindowController()
     private var showCompanionObserver: NSObjectProtocol?
+    private var lastMcp: [McpClientDetection] = []
     private var isRefreshing = false
     private var pendingAction: PendingAction? = nil
     private var lastFeedback: ActionFeedback? = nil
@@ -65,6 +66,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         popoverController.update(loadingPopoverModel())
 
         companion.onAction = { [weak self] action in self?.perform(action) }
+        companion.onSelectPane = { [weak self] pane in
+            if pane == .mcpClients { self?.refreshMcp() }
+        }
         onboarding.onAction = { [weak self] action in self?.perform(action) }
         onboarding.onFinished = {
             UserDefaults.standard.set(true, forKey: onboardingCompletedDefaultsKey)
@@ -153,6 +157,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if popover.isShown { popover.performClose(nil) }
         updateCompanion()
         companion.present()
+        refreshMcp()
         triggerRefresh()
         startOpenTimer()
     }
@@ -169,10 +174,58 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let url = URL(string: releaseNotesURLString) { NSWorkspace.shared.open(url) }
     }
 
-    /// The packaged launcher inside the app bundle, when this build has one.
+    /// The packaged launcher inside the app bundle (realpath, regular executable), when this build has one.
     private func packagedWrapperPath() -> String? {
-        let path = layout.contents.appendingPathComponent("Resources/bin/browxai").path
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        resolvedPackagedWrapper(appContents: layout.contents)
+    }
+
+    // MARK: - MCP clients
+
+    /// Re-read the client config files and tool locations off the main thread.
+    private func refreshMcp() {
+        probeQueue.async { [weak self] in
+            let detections = detectAllMcpClients()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.lastMcp = detections
+                self.updateCompanion()
+            }
+        }
+    }
+
+    /// Ask first, naming the exact command and file, then run the client's own tool. Cancel is the
+    /// default button. Nothing runs without this confirmation.
+    private func confirmAndRunMcp(_ client: McpClient, _ operation: McpOperation) {
+        guard pendingAction == nil else { return }
+        guard let tool = findClientBinary(client, home: NSHomeDirectory()) else {
+            lastFeedback = ActionFeedback(
+                message: "\(client.title) was not found on this Mac. Use the manual setup.")
+            renderCurrentState()
+            return
+        }
+        let wrapper = packagedWrapperPath()
+        guard let steps = mcpArgvSteps(client: client, operation: operation, wrapperPath: wrapper) else {
+            lastFeedback = ActionFeedback(
+                message: "This build has no packaged launcher to connect. Use the manual setup.")
+            renderCurrentState()
+            return
+        }
+        let text = mcpConfirmationText(
+            client: client, operation: operation, binaryPath: tool.path, steps: steps)
+        let alert = NSAlert()
+        alert.alertStyle = operation == .remove ? .warning : .informational
+        alert.messageText = text.title
+        alert.informativeText = text.body
+        alert.addButton(withTitle: "Cancel")
+        let confirm = alert.addButton(
+            withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
+        if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        let contents = layout.contents
+        runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
+            performMcpOperation(client: client, operation: operation, appContents: contents)
+        }
     }
 
     private func updateCompanion() {
@@ -182,6 +235,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             overview: buildCompanionOverview(snapshot, pendingAction: pendingAction, feedback: lastFeedback),
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
             snippets: buildMcpSnippets(wrapperPath: packagedWrapperPath()),
+            mcpCards: buildMcpClientCards(
+                detections: lastMcp, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction),
             settings: buildCompanionSettings(
                 snapshot, pendingAction: pendingAction,
                 macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString))
@@ -255,6 +310,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .copyText(let text): copyToClipboard(text)
         case .openReleaseNotes: openReleaseNotes()
         case .showOnboarding: presentOnboarding()
+        case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
         case .quit: quitApp(nil)
         }
     }
@@ -300,7 +356,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func runAsyncAction(_ action: PendingAction, work: @escaping () -> String) {
+    private func runAsyncAction(
+        _ action: PendingAction, then: (() -> Void)? = nil, work: @escaping () -> String
+    ) {
         guard pendingAction == nil else { return }
         pendingAction = action
         lastFeedback = nil
@@ -316,6 +374,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 self.renderCurrentState()
+                then?()
             }
         }
     }
@@ -424,7 +483,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
-            case .copyText, .openReleaseNotes, .showOnboarding:
+            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

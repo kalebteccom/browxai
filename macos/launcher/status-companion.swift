@@ -190,6 +190,9 @@ final class CompanionWindowController: NSWindowController {
     private var lastOverview: CompanionOverview?
     private var lastCards: [PermissionCard] = []
     private var lastSnippets: [McpSnippet] = []
+    private var lastMcpCards: [McpClientCard] = []
+    private var manualExpanded: Bool?
+    var onSelectPane: ((CompanionPane) -> Void)?
     private var lastSettings: CompanionSettings?
 
     var isShown: Bool { window?.isVisible ?? false }
@@ -249,15 +252,22 @@ final class CompanionWindowController: NSWindowController {
         window?.title = pane.title
         sidebar.select(pane)
         renderSelectedPane()
+        onSelectPane?(pane)
+    }
+
+    @objc private func manualToggled(_ sender: NSButton) {
+        manualExpanded = sender.state == .on
+        renderSelectedPane()
     }
 
     func update(
         overview: CompanionOverview, cards: [PermissionCard],
-        snippets: [McpSnippet], settings: CompanionSettings
+        snippets: [McpSnippet], mcpCards: [McpClientCard], settings: CompanionSettings
     ) {
         lastOverview = overview
         lastCards = cards
         lastSnippets = snippets
+        lastMcpCards = mcpCards
         lastSettings = settings
         content.setStatus(overview.popover.feedback)
         renderSelectedPane()
@@ -301,7 +311,7 @@ final class CompanionWindowController: NSWindowController {
         case .permissions:
             fillPermissions(stack, lastCards, width: width)
         case .mcpClients:
-            fillMcpClients(stack, lastSnippets, width: width)
+            fillMcpClients(stack, lastMcpCards, lastSnippets, width: width)
         case .settings:
             if let settings = lastSettings { fillSettings(stack, settings, width: width) }
         }
@@ -479,14 +489,72 @@ final class CompanionWindowController: NSWindowController {
         makeLabel(text, font: .systemFont(ofSize: 20, weight: .semibold), color: .labelColor)
     }
 
-    private func fillMcpClients(_ stack: NSStackView, _ snippets: [McpSnippet], width: CGFloat) {
+    private func mcpClientRow(_ card: McpClientCard, width: CGFloat) -> NSView {
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.layer?.backgroundColor = popoverStateColor(card.state).cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let title = makeLabel(card.client.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        let headline = makeLabel(card.headline, font: .systemFont(ofSize: 12), color: .labelColor)
+        let detail = makeLabel(card.detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
+        let texts = NSStackView(views: [title, headline, detail])
+        texts.orientation = .vertical
+        texts.alignment = .leading
+        texts.spacing = 1
+        var views: [NSView] = [dot, texts, spacerView()]
+        for model in card.buttons {
+            let b = ActionButton(title: model.title, target: self, action: #selector(buttonClicked(_:)))
+            b.rowAction = model.action
+            b.bezelStyle = .rounded
+            b.controlSize = .small
+            b.isEnabled = model.enabled
+            b.setContentHuggingPriority(.required, for: .horizontal)
+            views.append(b)
+        }
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return fixedWidth(row, width)
+    }
+
+    private func fillMcpClients(
+        _ stack: NSStackView, _ cards: [McpClientCard], _ snippets: [McpSnippet], width: CGFloat
+    ) {
         stack.addArrangedSubview(paneTitle("MCP Clients"))
         let intro = makeLabel(
-            "Browxai never edits your client settings. Copy a snippet and paste it where your client keeps its MCP servers, then restart the client.",
+            "Connect Browxai to your AI tools in one click. Nothing changes until you confirm, and only the browxai entry is touched.",
             font: .systemFont(ofSize: 13), color: .secondaryLabelColor, lines: 3)
         intro.preferredMaxLayoutWidth = width
         stack.addArrangedSubview(fixedWidth(intro, width))
 
+        stack.addArrangedSubview(sectionTitle("CONNECT"))
+        stack.addArrangedSubview(
+            groupedCard(cards.map { mcpClientRow($0, width: width - 28) }, width: width))
+
+        // Manual setup: open by default only when no client was found.
+        let anyInstalled = cards.contains { $0.state != .off }
+        let expanded = manualExpanded ?? !anyInstalled
+        let toggle = NSButton(title: "Manual setup", target: self, action: #selector(manualToggled(_:)))
+        toggle.setButtonType(.pushOnPushOff)
+        toggle.bezelStyle = .disclosure
+        toggle.state = expanded ? .on : .off
+        let toggleLabel = makeLabel("Manual setup", font: .systemFont(ofSize: 11, weight: .semibold), color: .secondaryLabelColor)
+        toggle.title = ""
+        let toggleRow = NSStackView(views: [toggle, toggleLabel])
+        toggleRow.orientation = .horizontal
+        toggleRow.spacing = 6
+        stack.addArrangedSubview(toggleRow)
+        guard expanded else { return }
+
+        let note = makeLabel(
+            "Copy a snippet and paste it where your client keeps its MCP servers, then restart the client.",
+            font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 3)
+        note.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(note, width))
         for snippet in snippets {
             let title = makeLabel(snippet.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
             let subtitle = makeLabel(

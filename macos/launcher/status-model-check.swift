@@ -6,7 +6,8 @@
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
 //     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
-//     macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
+//     macos/launcher/status-mcp-runner.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -798,14 +799,14 @@ enum StatusModelCheck {
         check(shellQuote("/Applications/Browxai.app/x") == "'/Applications/Browxai.app/x'", "shell quote: plain path")
         check(shellQuote("/My Apps/it's") == "'/My Apps/it'\\''s'", "shell quote: space and apostrophe")
         let appSnippets = buildMcpSnippets(wrapperPath: "/Applications/Browxai.app/Contents/Resources/bin/browxai")
-        check(appSnippets.count == 3, "mcp snippets: app launcher, Claude Code and npx")
+        check(appSnippets.count == 6, "mcp snippets: app launcher JSON, Claude Code, Codex command, Codex TOML, npx JSON, Codex npx")
         check(
             appSnippets[0].text.contains("\"command\": \"/Applications/Browxai.app/Contents/Resources/bin/browxai\""),
             "mcp snippets: JSON uses the packaged launcher")
         check(
-            appSnippets[1].text == "claude mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
+            appSnippets[1].text == "claude mcp add --scope user browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
             "mcp snippets: Claude Code command")
-        check(buildMcpSnippets(wrapperPath: nil).count == 1, "mcp snippets: only npx without a packaged launcher")
+        check(buildMcpSnippets(wrapperPath: nil).count == 2, "mcp snippets: only the two npx entries without a packaged launcher")
         if let json = try? JSONSerialization.jsonObject(with: Data(appSnippets[0].text.utf8)) as? [String: Any],
             let servers = json["mcpServers"] as? [String: Any]
         {
@@ -855,6 +856,200 @@ enum StatusModelCheck {
             buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning), pendingAction: .daemonStart)
                 .rows.first { $0.title == "Background service" }?.actionEnabled == false,
             "onboarding: Start disabled while starting")
+
+        // MCP client integration (status-mcp-model.swift, status-mcp-config.swift, status-mcp-runner.swift)
+        let w = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        check(
+            mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: w)
+                == [["mcp", "add", "--scope", "user", "browxai", "--", w]], "mcp argv: claude add")
+        check(
+            mcpArgvSteps(client: .claudeCode, operation: .remove, wrapperPath: nil)
+                == [["mcp", "remove", "--scope", "user", "browxai"]], "mcp argv: claude remove pins user scope")
+        check(
+            mcpArgvSteps(client: .codex, operation: .add, wrapperPath: w) == [["mcp", "add", "browxai", "--", w]],
+            "mcp argv: codex add")
+        check(
+            mcpArgvSteps(client: .codex, operation: .remove, wrapperPath: nil) == [["mcp", "remove", "browxai"]],
+            "mcp argv: codex remove")
+        check(
+            mcpArgvSteps(client: .codex, operation: .update, wrapperPath: w)?.count == 2
+                && mcpArgvSteps(client: .codex, operation: .update, wrapperPath: w)?[0] == ["mcp", "remove", "browxai"],
+            "mcp argv: update is remove then add")
+        check(mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: nil) == nil, "mcp argv: add needs a launcher")
+        check(mcpArgvSteps(client: .codex, operation: .update, wrapperPath: "") == nil, "mcp argv: update needs a launcher")
+        let confirm = mcpConfirmationText(
+            client: .claudeCode, operation: .add, binaryPath: "/Users/a b/.local/bin/claude",
+            steps: mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: w)!)
+        check(confirm.title == "Connect Browxai to Claude Code?", "mcp confirm: title")
+        check(
+            confirm.body.contains("'/Users/a b/.local/bin/claude' mcp add --scope user browxai -- " + w)
+                && confirm.body.contains("~/.claude.json"),
+            "mcp confirm: exact command and file")
+        check(
+            mcpResultMessage(client: .codex, operation: .update, failedStep: 1, stepCount: 2, exitCode: 3, timedOut: false)
+                .contains("adding it again failed (exit code 3)"),
+            "mcp result: failed re-add after remove")
+        check(
+            mcpResultMessage(client: .codex, operation: .add, failedStep: 0, stepCount: 1, exitCode: nil, timedOut: true)
+                .contains("timed out"),
+            "mcp result: timeout")
+        check(
+            mcpResultMessage(client: .claudeCode, operation: .add, failedStep: nil, stepCount: 1, exitCode: 0, timedOut: false)
+                == "Connected to Claude Code. Restart Claude Code to load it.",
+            "mcp result: success line")
+
+        check(
+            claudeConfiguredCommand(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x/browxai","args":[]}}}"#.utf8)) == "/x/browxai",
+            "claude config: reads the browxai command")
+        check(claudeConfiguredCommand(fromJSON: Data(#"{"mcpServers":{"other":{"command":"/y"}}}"#.utf8)) == nil, "claude config: other servers only")
+        check(claudeConfiguredCommand(fromJSON: Data("not json".utf8)) == nil, "claude config: malformed")
+        check(claudeConfiguredCommand(fromJSON: Data("[1,2]".utf8)) == nil, "claude config: non-object root")
+        check(claudeConfiguredCommand(fromJSON: Data(#"{"mcpServers":{"browxai":{"url":"https://x"}}}"#.utf8)) == nil, "claude config: no command")
+        check(
+            codexConfiguredCommand(fromTOML: "model = \"x\"\n[mcp_servers.browxai]\ncommand = \"/x/browxai\"\nargs = []\n") == "/x/browxai",
+            "codex config: bare table")
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.\"browxai\"]\n  command   =   '/lit/browxai'\n") == "/lit/browxai",
+            "codex config: quoted key and literal string")
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.other]\ncommand = \"/y\"\n[mcp_servers.browxai]\nenv = {}\n") == nil,
+            "codex config: command of another table is not matched")
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.browxai]\n[mcp_servers.other]\ncommand = \"/y\"\n") == nil,
+            "codex config: scan stops at the next table")
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.browxai]\ncommand = \"/a\\\\b \\\"q\\\"\"\n") == "/a\\b \"q\"",
+            "codex config: basic string escapes")
+        check(codexConfiguredCommand(fromTOML: "[mcp_servers.browxai]\ncommand = unquoted\n") == nil, "codex config: unquoted value refused")
+        check(codexConfiguredCommand(fromTOML: "") == nil, "codex config: empty file")
+
+        check(nodeVersionPrecedes("v9.0.0", "v26.5.0") && !nodeVersionPrecedes("v26.5.0", "v9.0.0"), "semver: numeric not lexicographic")
+        check(nodeVersionPrecedes("v22.1.0", "v22.10.0"), "semver: minor numeric")
+        let dirs = clientBinaryDirectories(home: "/Users/t", nodeVersionDirs: ["v9.0.0", "v26.5.0", "../evil", "v20.1.0/x", "notes"])
+        check(dirs.suffix(2) == ["/Users/t/.nvm/versions/node/v26.5.0/bin", "/Users/t/.nvm/versions/node/v9.0.0/bin"], "client dirs: nvm newest first, bad names dropped")
+        check(dirs.first == "/Users/t/.local/bin", "client dirs: fixed list first")
+        let env = mcpChildEnvironment(home: "/Users/t", user: "t", binaryDirectory: "/n/bin")
+        check(Set(env.keys) == ["HOME", "USER", "LOGNAME", "LANG", "PATH"], "child env: only the five fixed keys")
+        check(env["PATH"]?.hasPrefix("/n/bin:/usr/bin") == true, "child env: tool directory first on PATH")
+
+        let none = McpClientDetection(client: .codex, binaryPath: nil, configuredCommand: nil)
+        check(mcpClientStatus(none, wrapperPath: w) == .notInstalled, "mcp status: not installed")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: nil), wrapperPath: w) == .notConnected, "mcp status: not connected")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: w), wrapperPath: w) == .connected, "mcp status: connected")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: "/old"), wrapperPath: w) == .differentPath("/old"), "mcp status: different path")
+
+        // File readers, validators and the runner against a throwaway home.
+        let mfm = FileManager.default
+        let mcpHome = NSTemporaryDirectory() + "mcpcheck-\(UUID().uuidString)"
+        let realMcpHome = (try? { try mfm.createDirectory(atPath: mcpHome, withIntermediateDirectories: true); return resolveRealPath(mcpHome) ?? mcpHome }()) ?? mcpHome
+        defer { try? mfm.removeItem(atPath: mcpHome) }
+        func write(_ path: String, _ text: String, mode: mode_t = 0o644) {
+            try? mfm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            mfm.createFile(atPath: path, contents: Data(text.utf8))
+            chmod(path, mode)
+        }
+        write(realMcpHome + "/.claude.json", #"{"mcpServers":{"browxai":{"command":"/x"}}}"#)
+        check(readMcpConfigFile(path: realMcpHome + "/.claude.json", home: realMcpHome) != nil, "reader: normal file")
+        check(readMcpConfigFile(path: realMcpHome + "/missing.json", home: realMcpHome) == nil, "reader: missing file")
+        check(readMcpConfigFile(path: realMcpHome + "/.claude.json", home: realMcpHome, maxBytes: 5) == nil, "reader: oversize refused")
+        check(readMcpConfigFile(path: realMcpHome, home: realMcpHome) == nil, "reader: directory refused")
+        symlink(realMcpHome + "/.claude.json", realMcpHome + "/inside.json")
+        check(readMcpConfigFile(path: realMcpHome + "/inside.json", home: realMcpHome) != nil, "reader: symlink inside home allowed")
+        let outside = NSTemporaryDirectory() + "mcpoutside2-\(UUID().uuidString).json"
+        write(outside, "{}")
+        defer { try? mfm.removeItem(atPath: outside) }
+        symlink(outside, realMcpHome + "/escape.json")
+        check(readMcpConfigFile(path: realMcpHome + "/escape.json", home: realMcpHome) == nil, "reader: symlink leaving home refused")
+
+        write(realMcpHome + "/bin/ok", "#!/bin/sh\nexit 0\n", mode: 0o755)
+        check(validateClientBinary(at: realMcpHome + "/bin/ok")?.directory == resolveRealPath(realMcpHome + "/bin"), "binary: 0755 user file accepted")
+        write(realMcpHome + "/bin/groupw", "#!/bin/sh\n", mode: 0o775)
+        check(validateClientBinary(at: realMcpHome + "/bin/groupw") == nil, "binary: group writable refused")
+        write(realMcpHome + "/bin/worldw", "#!/bin/sh\n", mode: 0o757)
+        check(validateClientBinary(at: realMcpHome + "/bin/worldw") == nil, "binary: world writable refused")
+        write(realMcpHome + "/bin/noexec", "x", mode: 0o644)
+        check(validateClientBinary(at: realMcpHome + "/bin/noexec") == nil, "binary: not executable refused")
+        check(validateClientBinary(at: realMcpHome + "/bin/absent") == nil, "binary: missing refused")
+        write(realMcpHome + "/open/tool", "#!/bin/sh\n", mode: 0o755)
+        chmod(realMcpHome + "/open", 0o777)
+        check(validateClientBinary(at: realMcpHome + "/open/tool") == nil, "binary: world writable parent directory refused")
+        chmod(realMcpHome + "/open", 0o755)
+
+        check(runClientTool(binaryPath: "/usr/bin/true", binaryDirectory: "/usr/bin", arguments: [], home: realMcpHome, user: NSUserName()) == McpRunResult(exitCode: 0, timedOut: false), "runner: success")
+        check(runClientTool(binaryPath: "/usr/bin/false", binaryDirectory: "/usr/bin", arguments: [], home: realMcpHome, user: NSUserName()).exitCode == 1, "runner: exit code")
+        check(runClientTool(binaryPath: "/bin/sleep", binaryDirectory: "/bin", arguments: ["30"], home: realMcpHome, user: NSUserName(), timeout: 1).timedOut, "runner: timeout kills the child")
+        check(runClientTool(binaryPath: realMcpHome + "/bin/absent", binaryDirectory: realMcpHome + "/bin", arguments: [], home: realMcpHome, user: NSUserName()).exitCode == nil, "runner: missing tool")
+
+        // End to end with a stand-in client tool that records its argv and environment.
+        write(realMcpHome + "/.local/bin/claude", "#!/bin/sh\necho \"$@\" >> \"$HOME/argv.txt\"\nenv | sort > \"$HOME/env.txt\"\nif [ \"$FAIL_ADD\" = 1 ]; then exit 3; fi\nexit 0\n", mode: 0o755)
+        let appContents = URL(fileURLWithPath: realMcpHome + "/Fake.app/Contents")
+        write(realMcpHome + "/Fake.app/Contents/Resources/bin/browxai", "#!/bin/sh\n", mode: 0o755)
+        let fakeWrapper = resolveRealPath(realMcpHome + "/Fake.app/Contents/Resources/bin/browxai") ?? ""
+        check(resolvedPackagedWrapper(appContents: appContents) == fakeWrapper, "wrapper: resolved inside the bundle")
+        check(resolvedPackagedWrapper(appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents")) == nil, "wrapper: missing bundle")
+        let msg = performMcpOperation(client: .claudeCode, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
+        check(msg == "Connected to Claude Code. Restart Claude Code to load it.", "e2e: add success line, got \(msg)")
+        let argv = (try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) ?? ""
+        check(argv == "mcp add --scope user browxai -- \(fakeWrapper)\n", "e2e: exact argv, got \(argv)")
+        let childEnv = (try? String(contentsOfFile: realMcpHome + "/env.txt", encoding: .utf8)) ?? ""
+        check(!childEnv.contains("SECRET_TOKEN") && childEnv.contains("HOME=" + realMcpHome), "e2e: minimal child environment")
+        let msg2 = performMcpOperation(client: .codex, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
+        check(msg2.contains("not found on this Mac"), "e2e: client without a tool says so")
+        let noWrapper = performMcpOperation(client: .claudeCode, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
+        check(noWrapper.contains("no packaged launcher"), "e2e: no launcher refuses add")
+        let removeMsg = performMcpOperation(client: .claudeCode, operation: .remove, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: realMcpHome, user: NSUserName())
+        check(removeMsg == "Removed from Claude Code. Restart Claude Code to load it.", "e2e: remove works without a launcher")
+
+        // Review follow-ups: CRLF, header comments, single-quoted key, wrapper must be a file, nvm layout.
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.browxai] # mine\r\ncommand = \"/crlf/browxai\"\r\n") == "/crlf/browxai",
+            "codex config: CRLF lines and a header comment")
+        check(
+            codexConfiguredCommand(fromTOML: "[mcp_servers.'browxai']\ncommand = \"/sq\"\n") == "/sq",
+            "codex config: single-quoted table key")
+        mfm.createFile(atPath: realMcpHome + "/DirApp.txt", contents: nil)
+        try? mfm.createDirectory(atPath: realMcpHome + "/DirApp/Contents/Resources/bin/browxai", withIntermediateDirectories: true)
+        check(resolvedPackagedWrapper(appContents: URL(fileURLWithPath: realMcpHome + "/DirApp/Contents")) == nil, "wrapper: a directory is refused")
+
+        let nvmBin = realMcpHome + "/.nvm/versions/node/v26.5.0/bin"
+        write(nvmBin + "/node", "#!/bin/sh\n", mode: 0o755)
+        write(realMcpHome + "/.nvm/versions/node/v26.5.0/lib/node_modules/pkg/bin/codex.js", "#!/bin/sh\necho \"$PATH\" > \"$HOME/nvm-path.txt\"\nexit 0\n", mode: 0o755)
+        symlink("../lib/node_modules/pkg/bin/codex.js", nvmBin + "/codex")
+        let nvmTool = findClientBinary(.codex, home: realMcpHome)
+        check(nvmTool?.path.hasSuffix("/lib/node_modules/pkg/bin/codex.js") == true, "nvm: tool resolves into lib/node_modules")
+        check(nvmTool?.directory == resolveRealPath(nvmBin), "nvm: PATH directory is the bin dir holding node")
+        let nvmMsg = performMcpOperation(client: .codex, operation: .remove, appContents: appContents, home: realMcpHome, user: NSUserName())
+        check(nvmMsg == "Removed from Codex. Restart Codex to load it.", "nvm: run succeeds, got \(nvmMsg)")
+        let nvmPath = (try? String(contentsOfFile: realMcpHome + "/nvm-path.txt", encoding: .utf8)) ?? ""
+        check(nvmPath.hasPrefix((resolveRealPath(nvmBin) ?? "?") + ":/usr/bin"), "nvm: child PATH leads with the bin dir, got \(nvmPath)")
+
+        // Integrated client cards (status-companion-model.swift)
+        check(appSnippets[3].text == "[mcp_servers.browxai]\ncommand = \"/Applications/Browxai.app/Contents/Resources/bin/browxai\"", "codex snippet: TOML block")
+        check(appSnippets[2].text == "codex mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'", "codex snippet: command")
+        check(tomlStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "toml literal: quote and backslash")
+        check(codexConfiguredCommand(fromTOML: appSnippets[3].text) == "/Applications/Browxai.app/Contents/Resources/bin/browxai", "codex snippet round-trips through the reader")
+        let cardW = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        let cards0 = buildMcpClientCards(
+            detections: [
+                McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
+                McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/old/browxai"),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(cards0.map { $0.client } == [.claudeCode, .codex], "mcp cards: one per client in order")
+        check(cards0[0].headline == "Not connected" && cards0[0].buttons == [McpClientButton(title: "Connect", action: .mcpOperation(.claudeCode, .add), enabled: true)], "mcp cards: Connect offered")
+        check(cards0[1].buttons.map { $0.action } == [.mcpOperation(.codex, .update), .mcpOperation(.codex, .remove)], "mcp cards: Update and Remove for another launcher")
+        let cards1 = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
+            wrapperPath: cardW, pendingAction: nil)
+        check(cards1[0].headline == "Connected" && cards1[0].buttons.map { $0.title } == ["Remove"], "mcp cards: connected offers Remove")
+        check(cards1[1].headline == "Not found" && cards1[1].buttons.isEmpty, "mcp cards: missing client has no button")
+        let cardsBusy = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
+            wrapperPath: cardW, pendingAction: .mcpOperation)
+        check(cardsBusy[0].buttons[0].enabled == false && cardsBusy[0].buttons[0].title == "Connecting...", "mcp cards: disabled while an operation runs")
+        let cardsNoWrapper = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
+            wrapperPath: nil, pendingAction: nil)
+        check(cardsNoWrapper[0].buttons[0].enabled == false && cardsNoWrapper[0].detail.contains("no packaged launcher"), "mcp cards: no launcher disables Connect")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
