@@ -334,3 +334,84 @@ describe("WdaClient phone routes", () => {
     }
   });
 });
+
+describe("WdaClient.typeSecretChunk", () => {
+  // Built at runtime from pieces, so no credential-shaped literal sits in the file.
+  const chunk = ["Cx", "7q", "-", "Vt", "9"].join("");
+
+  const sessionReply = (): Promise<{ ok: boolean; status: number; text: string }> =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      text: JSON.stringify({ value: { sessionId: "S1" } }),
+    });
+
+  /** A client whose every scoped POST answers `text` with HTTP 500. */
+  async function refusingClient(text: string): Promise<WdaClient> {
+    const http: Http = (url) =>
+      url.endsWith("/session") ? sessionReply() : Promise.resolve({ ok: false, status: 500, text });
+    const client = new WdaClient(DEFAULT_WDA_URL, http);
+    await client.newSession("com.acme.checkout");
+    return client;
+  }
+
+  async function refusal(client: WdaClient, typed: string): Promise<WdaCommandError> {
+    const err = await client.typeSecretChunk(typed).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WdaCommandError);
+    return err as WdaCommandError;
+  }
+
+  it("posts the chunk to /wda/keys in the body only, never in the URL", async () => {
+    const { client, calls } = await openedClient();
+    await client.typeSecretChunk(chunk);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.url).toBe("http://127.0.0.1:8100/session/S1/wda/keys");
+    expect(calls[0]!.url).not.toContain(chunk);
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ value: [...chunk] });
+  });
+
+  it("keeps a WebDriver error code and drops the reply text that echoes the chunk", async () => {
+    const client = await refusingClient(
+      JSON.stringify({
+        value: { error: "element not interactable", message: `could not type ${chunk}` },
+      }),
+    );
+    const err = await refusal(client, chunk);
+    expect(err.code).toBe("element not interactable");
+    expect(err.message).toMatch(/^wda-error \[element not interactable\]: /);
+    expect(err.message).not.toContain(chunk);
+  });
+
+  it("drops a code that is not WebDriver-shaped, or that sits inside the chunk", async () => {
+    const odd = await refusingClient(JSON.stringify({ value: { error: `bad ${chunk}` } }));
+    const oddErr = await refusal(odd, chunk);
+    expect(oddErr.code).toBe("unknown error");
+    expect(oddErr.message).not.toContain(chunk);
+
+    const lettered = ["ab", "c d", "9"].join("");
+    const inside = await refusingClient(JSON.stringify({ value: { error: "abc d" } }));
+    const insideErr = await refusal(inside, lettered);
+    expect(insideErr.code).toBe("unknown error");
+    expect(insideErr.message).not.toContain("abc d");
+  });
+
+  it("keeps the HTTP status of a reply that is not JSON, never its text", async () => {
+    const client = await refusingClient(`<html>${chunk}</html>`);
+    const err = await refusal(client, chunk);
+    expect(err.code).toBe("500");
+    expect(err.message).not.toContain(chunk);
+  });
+
+  it("passes a dropped connection through without the body", async () => {
+    const http: Http = (url) =>
+      url.endsWith("/session")
+        ? sessionReply()
+        : Promise.reject(new WdaUnreachableError(url, "socket hang up"));
+    const client = new WdaClient(DEFAULT_WDA_URL, http);
+    await client.newSession("com.acme.checkout");
+    const err = (await client.typeSecretChunk(chunk).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(WdaUnreachableError);
+    expect(err.message).not.toContain(chunk);
+  });
+});

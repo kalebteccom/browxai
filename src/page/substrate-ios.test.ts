@@ -9,7 +9,7 @@
 // new position. That is the bug class RFC 0008 §3 exists to prevent, and it is
 // invisible to a fake that always answers the same thing.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { crc32, deflateSync } from "node:zlib";
 import type {
   NativeAppInfo,
@@ -29,6 +29,8 @@ import { IosEmulationSubstrate } from "./emulation-substrate-ios.js";
 import { IosScriptSubstrate } from "./script-substrate-ios.js";
 import { iosStorageSubstrate } from "./storage-substrate-ios.js";
 import { pngSize } from "./native-png-crop.js";
+import type { NativeSecretGate } from "./native-secret-policy.js";
+import { SecretRegistry } from "../util/secrets.js";
 
 function makeTestPng(width: number, height: number): Buffer {
   const stride = width * 4;
@@ -1009,5 +1011,152 @@ describe("IosElementSubstrate and IosActionSubstrate SecureTextField guards", ()
 
     expect(r.driver.dispatched.filter((d) => d.kind === "typeText")).toEqual([]);
     expect(r.driver.dispatched.filter((d) => d.kind === "setValue")).toEqual([]);
+  });
+});
+
+describe("IosActionSubstrate blind secret fill (native-secrets on)", () => {
+  // 40 characters built from pieces at runtime: three chunks of 16, 16 and 8.
+  const SECRET = ["Q7m", "-x9P", "z"].join("").repeat(5);
+  const APP = "com.acme.checkout";
+
+  function loginScreen(focused: boolean): NativeNode {
+    return node({
+      type: "Application",
+      label: "Login",
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      children: [
+        node({
+          type: "TextField",
+          identifier: "login-user",
+          label: "User",
+          rect: { x: 20, y: 100, width: 360, height: 44 },
+        }),
+        node({
+          type: "SecureTextField",
+          identifier: "login-password",
+          label: "Password",
+          focused,
+          rect: { x: 20, y: 200, width: 360, height: 44 },
+        }),
+      ],
+    });
+  }
+
+  /** A driver with the secret transport. Its screen is the login screen with
+   *  focus as `focused` says, and `afterChunk` lets a test move focus. */
+  class SecretDriver extends FakeDriver {
+    focused = true;
+    readonly chunks: string[] = [];
+    afterChunk: (sent: number) => void = () => undefined;
+    override async hierarchy(): Promise<NativeNode> {
+      this.hierarchyCalls++;
+      return loginScreen(this.focused);
+    }
+    async typeSecretChunk(chunk: string): Promise<void> {
+      this.chunks.push(chunk);
+      this.dispatched.push({ kind: "secretChunk", args: "(chunk)" });
+      this.afterChunk(this.chunks.length);
+    }
+  }
+
+  function secretRig(
+    driver: FakeDriver,
+    foregroundApp: () => Promise<string | undefined> = async () => APP,
+  ) {
+    const registry = new SecretRegistry();
+    registry.register({ name: "APP_PASSWORD", value: SECRET, scope: `app://${APP}` });
+    const front = vi.fn(foregroundApp);
+    const gate: NativeSecretGate = {
+      allowedNames: new Set(["APP_PASSWORD"]),
+      registry,
+      confirm: vi.fn(async () => ({ ok: true, reason: "simulator; no hook" })),
+      physical: false,
+      videoActive: () => false,
+      hold: () => () => undefined,
+      foregroundApp: front,
+      takeFill: () => true,
+    };
+    const handle = handleFor(driver);
+    const elements = new IosElementSubstrate(handle, new RefRegistry());
+    const actions = new IosActionSubstrate(handle, elements, undefined, {
+      names: () => registry.names(),
+      gate,
+    });
+    return { actions, front, gate };
+  }
+
+  const PASSWORD = { selector: "~login-password" };
+
+  it("taps the field, then sends the value in 16-character chunks through the secret path only", async () => {
+    const driver = new SecretDriver();
+    const { actions, front } = secretRig(driver);
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(res.ok, res.error).toBe(true);
+    expect(res.action).toEqual({
+      type: "fill",
+      selector: "~login-password",
+      value: "<APP_PASSWORD>",
+    });
+    expect(driver.dispatched.map((d) => d.kind)).toEqual([
+      "tap",
+      "secretChunk",
+      "secretChunk",
+      "secretChunk",
+    ]);
+    expect(driver.dispatched[0]!.args).toEqual({ x: 200, y: 222 });
+    expect(driver.chunks.map((c) => c.length)).toEqual([16, 16, 8]);
+    expect(driver.chunks.join("")).toBe(SECRET);
+    // One foreground read for the scope gate, then one before each chunk and one after the last.
+    expect(front).toHaveBeenCalledTimes(5);
+    expect(res.warnings.join(" ")).toContain("on-screen keyboard");
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+  });
+
+  it("stops with native-secret-focus-lost when focus leaves the field after the first chunk", async () => {
+    const driver = new SecretDriver();
+    driver.afterChunk = (sent) => {
+      if (sent === 1) driver.focused = false;
+    };
+    const { actions } = secretRig(driver);
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^native-secret-focus-lost: .*Some or all of it was sent/);
+    expect(driver.chunks).toHaveLength(1);
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    expect(res.error).not.toMatch(/\d/);
+  });
+
+  it("sends nothing when another app comes to the front before the first chunk", async () => {
+    const driver = new SecretDriver();
+    let reads = 0;
+    const { actions } = secretRig(driver, async () => (reads++ === 0 ? APP : "com.other.app"));
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^native-secret-focus-lost: .*nothing was sent/);
+    expect(driver.chunks).toEqual([]);
+    expect(driver.dispatched.map((d) => d.kind)).toEqual(["tap"]);
+  });
+
+  it("refuses an ordinary text field and a literal into the password field, sending nothing", async () => {
+    const driver = new SecretDriver();
+    const { actions, gate } = secretRig(driver);
+    const plain = await actions.fill({
+      target: { selector: "~login-user" },
+      value: "<APP_PASSWORD>",
+    });
+    expect(plain.error).toMatch(/^native-secret-non-secure-field:/);
+    const literal = await actions.fill({ target: PASSWORD, value: "plain-text-1" });
+    expect(literal.error).toMatch(/^ios-secure-field:/);
+    expect(driver.dispatched).toEqual([]);
+    expect(gate.confirm).not.toHaveBeenCalled();
+  });
+
+  it("refuses with native-secret-unsupported on a driver with no secret path", async () => {
+    const driver = new FakeDriver(loginScreen(true));
+    const { actions } = secretRig(driver);
+    const res = await actions.fill({ target: PASSWORD, value: "<APP_PASSWORD>" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^native-secret-unsupported: this ios-app driver/);
+    expect(driver.dispatched).toEqual([]);
   });
 });

@@ -23,8 +23,9 @@ import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate
 import { elementQueryFor } from "./element-query.js";
 import { hasFocusedSecureIosNode, hasSecureIosNodeAt, isSecureIosNode } from "./ios-hierarchy.js";
 import {
-  blindSecretFill,
+  blindFillOutcome,
   blindSecretPress,
+  type BlindTypeContext,
   type NativeSecretAccess,
   type SecretField,
 } from "./native-secret-policy.js";
@@ -32,7 +33,16 @@ import { emptyStructure } from "./native-structure.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
-export const IOS_SECRET_WHY = "the engine has no scoped set-value path for secrets yet";
+export const IOS_SECRET_WHY =
+  "a secret is typed on ios-app only with the `native-secrets` capability on";
+
+/** Characters per WebDriverAgent call when typing a secret (RFC 0019 D7). */
+export const IOS_SECRET_CHUNK_CHARS = 16;
+
+const SECRET_TYPED_NOTE =
+  "the secret was typed through the on-screen keyboard. The keyboard draws a preview of each " +
+  "pressed key and the field can show its last character briefly, so a screenshot taken right " +
+  "after the fill can show part of it. The field reads back as `<secure>`.";
 
 export const IOS_SECURE_FIELD_ERROR =
   "ios-secure-field: refused to enter text into a SecureTextField on ios-app. " +
@@ -210,24 +220,93 @@ async function classifySecretField(
   return { kind: sec.kind === "secure" ? "secure" : "plain" };
 }
 
+/** The G5 fence and the focus check a blind fill runs before and after every
+ *  chunk: the verified app is still in front and a SecureTextField holds focus.
+ *  A read that fails counts as lost focus. */
+async function secureFocusHeld(deps: IosActionDeps, ctx: BlindTypeContext): Promise<boolean> {
+  try {
+    if ((await ctx.foregroundApp())?.toLowerCase() !== ctx.appId) return false;
+    return hasFocusedSecureIosNode(await deps.handle.driver.hierarchy());
+  } catch {
+    return false;
+  }
+}
+
+function focusLost(typedSome: boolean): string {
+  return (
+    "native-secret-focus-lost: the password field lost focus or the app left the foreground " +
+    (typedSome
+      ? "while or right after the secret was typed. Some or all of it was sent, and it may not " +
+        "be in the password field. "
+      : "before the secret was typed, so nothing was sent. ") +
+    "browxai does not retry. Read the screen, clear the field, and fill it again."
+  );
+}
+
+/** The iOS transport for a blind secret (RFC 0019 D5, D7): re-resolve the field,
+ *  tap it, then send the value in chunks of `IOS_SECRET_CHUNK_CHARS` through
+ *  `typeSecretChunk`, re-checking the foreground app and the focused
+ *  SecureTextField before and after every chunk. A failed check stops the fill
+ *  with nothing more sent. No refusal names the value, its length or the number
+ *  of chunks. */
+async function iosTypeSecret(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+  value: string,
+  ctx: BlindTypeContext,
+): Promise<string | undefined> {
+  const driver = deps.handle.driver;
+  const typeChunk = driver.typeSecretChunk?.bind(driver);
+  if (!typeChunk) {
+    return (
+      "native-secret-unsupported: this ios-app driver has no secret input path, so nothing " +
+      "was typed."
+    );
+  }
+  const point = await pointFor(deps, target);
+  if ("kind" in point) {
+    return (
+      "native-secret-field-unverified: the password field did not resolve again before typing " +
+      `(${point.reason}). Take a fresh \`snapshot\` and pass the password field's ref.`
+    );
+  }
+  await driver.tap(point);
+  // Split by code point, so a chunk never ends inside a surrogate pair.
+  const chars = Array.from(value);
+  for (let at = 0; at < chars.length; at += IOS_SECRET_CHUNK_CHARS) {
+    if (!(await secureFocusHeld(deps, ctx))) return focusLost(at > 0);
+    await typeChunk(chars.slice(at, at + IOS_SECRET_CHUNK_CHARS).join(""));
+  }
+  if (!(await secureFocusHeld(deps, ctx))) return focusLost(true);
+  return undefined;
+}
+
 /** Element-scoped set-value when the element carries an accessibility identifier,
  *  a tap-then-type otherwise. SecureTextField targets, wrappers overlapping one,
  *  and keyboard typing while a SecureTextField holds focus always refuse with
- *  `ios-secure-field`. */
+ *  `ios-secure-field`. The one exception is a `<NAME>` alias that passes the
+ *  `native-secrets` gates, typed by `iosTypeSecret`. */
 export async function iosFill(
   deps: IosActionDeps,
   target: actions.ActionTarget,
   value: string,
 ): Promise<ActionResult> {
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
-  const aliasErr = await blindSecretFill(deps.secrets, {
+  const blind = await blindFillOutcome(deps.secrets, {
     raw: value,
     engine: "ios-app",
     why: IOS_SECRET_WHY,
     target,
     classify: () => classifySecretField(deps, target),
+    type: (secret, ctx) => iosTypeSecret(deps, target, secret, ctx),
   });
-  if (aliasErr) return iosResult(descriptor, false, { error: aliasErr });
+  if (blind.kind === "refused") return iosResult(descriptor, false, { error: blind.error });
+  if (blind.kind === "typed") {
+    return iosResult(descriptor, true, {
+      element: { ref: target.ref, stillAttached: true },
+      warnings: [ENVELOPE_NOTE, SECRET_TYPED_NOTE],
+    });
+  }
   const sec = await secureQueryCheck(deps, target);
   if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
   if (sec.kind === "secure") return secureFieldResult("fill", target);
