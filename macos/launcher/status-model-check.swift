@@ -7,7 +7,8 @@
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
 //     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
-//     macos/launcher/status-mcp-runner.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
+//     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -1034,7 +1035,7 @@ enum StatusModelCheck {
                 McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
                 McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/old/browxai"),
             ], wrapperPath: cardW, pendingAction: nil)
-        check(cards0.map { $0.client } == [.claudeCode, .codex], "mcp cards: one per client in order")
+        check(cards0.map { $0.id } == ["cli-claude", "cli-codex"], "mcp cards: one per client in order")
         check(cards0[0].headline == "Not connected" && cards0[0].buttons == [McpClientButton(title: "Connect", action: .mcpOperation(.claudeCode, .add), enabled: true)], "mcp cards: Connect offered")
         check(cards0[1].buttons.map { $0.action } == [.mcpOperation(.codex, .update), .mcpOperation(.codex, .remove)], "mcp cards: Update and Remove for another launcher")
         let cards1 = buildMcpClientCards(
@@ -1050,6 +1051,150 @@ enum StatusModelCheck {
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
             wrapperPath: nil, pendingAction: nil)
         check(cardsNoWrapper[0].buttons[0].enabled == false && cardsNoWrapper[0].detail.contains("no packaged launcher"), "mcp cards: no launcher disables Connect")
+
+        // JSON-config clients: Claude Desktop and Cursor (status-mcp-json-model.swift, status-mcp-json-io.swift)
+        func jsonObject(_ data: Data?) -> [String: Any]? {
+            data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+        let jw = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        if case .success(let created) = transformMcpJsonConfig(existing: nil, operation: .add, wrapperPath: jw) {
+            let obj = jsonObject(created)
+            let entry = (obj?["mcpServers"] as? [String: Any])?["browxai"] as? [String: String]
+            check(entry == ["command": jw], "json edit: absent file gets a new entry")
+            check(created.map { String(decoding: $0, as: UTF8.self).hasSuffix("}\n") } == true, "json edit: output ends with a newline")
+            check(created.map { String(decoding: $0, as: UTF8.self).contains("\"/Applications/Browxai.app/") } == true, "json edit: slashes are not escaped")
+        } else { check(false, "json edit: add to an absent file must succeed") }
+        check(transformMcpJsonConfig(existing: nil, operation: .remove, wrapperPath: nil) == .success(nil), "json edit: remove on an absent file is a no-op")
+        let richJSON = Data(#"{"globalShortcut":"Ctrl+Space","n":7,"on":true,"list":[1,"a",null],"mcpServers":{"other":{"command":"/o","args":["-x"],"env":{"K":"v"}},"browxai":{"command":"/old","args":["z"]}}}"#.utf8)
+        if case .success(let updated) = transformMcpJsonConfig(existing: richJSON, operation: .update, wrapperPath: jw), let obj = jsonObject(updated) {
+            check(obj["globalShortcut"] as? String == "Ctrl+Space" && obj["n"] as? Int == 7 && obj["on"] as? Bool == true && (obj["list"] as? [Any])?.count == 3, "json edit: unrelated keys are kept")
+            let servers = obj["mcpServers"] as? [String: Any]
+            check((servers?["other"] as? [String: Any])?["command"] as? String == "/o" && ((servers?["other"] as? [String: Any])?["env"] as? [String: String]) == ["K": "v"], "json edit: other servers are kept whole")
+            check(servers?["browxai"] as? [String: String] == ["command": jw], "json edit: the browxai entry is replaced")
+        } else { check(false, "json edit: update of a rich file must succeed") }
+        if case .success(let removed) = transformMcpJsonConfig(existing: richJSON, operation: .remove, wrapperPath: nil), let obj = jsonObject(removed) {
+            let servers = obj["mcpServers"] as? [String: Any]
+            check(servers?["browxai"] == nil && servers?["other"] != nil, "json edit: remove drops only browxai")
+        } else { check(false, "json edit: remove of a rich file must succeed") }
+        check(transformMcpJsonConfig(existing: Data(#"{"mcpServers":{"other":{"command":"/o"}}}"#.utf8), operation: .remove, wrapperPath: nil) == .success(nil), "json edit: remove with no browxai entry is a no-op")
+        check(transformMcpJsonConfig(existing: Data("not json".utf8), operation: .add, wrapperPath: jw) == .failure(.invalidJSON), "json edit: invalid JSON refused")
+        check(transformMcpJsonConfig(existing: Data(), operation: .add, wrapperPath: jw) == .failure(.invalidJSON), "json edit: empty file refused")
+        check(transformMcpJsonConfig(existing: Data("[1]".utf8), operation: .add, wrapperPath: jw) == .failure(.rootNotObject), "json edit: array root refused")
+        check(transformMcpJsonConfig(existing: Data(#"{"mcpServers":[]}"#.utf8), operation: .add, wrapperPath: jw) == .failure(.serversNotObject), "json edit: mcpServers array refused")
+        check(transformMcpJsonConfig(existing: Data("{}".utf8), operation: .add, wrapperPath: nil) == .failure(.missingLauncher), "json edit: add without a launcher refused")
+        check(transformMcpJsonConfig(existing: Data("{}".utf8), operation: .add, wrapperPath: "") == .failure(.missingLauncher), "json edit: add with an empty launcher refused")
+
+        check(mcpJsonBackupName(fileName: "a.json", date: Date(timeIntervalSince1970: 0)) == "a.json.browxai-bak-19700101-000000", "backup name: UTC stamp")
+        check(mcpJsonBackupName(fileName: "a.json", date: Date(timeIntervalSince1970: 0), attempt: 2) == "a.json.browxai-bak-19700101-000000-2", "backup name: attempt suffix")
+        check(isMcpJsonBackupName("a.json.browxai-bak-19700101-000000", fileName: "a.json") && isMcpJsonBackupName("a.json.browxai-bak-19700101-000000-3", fileName: "a.json"), "backup match: own names")
+        for bad in ["a.json", "a.json.bak", "a.json.browxai-bak-", "a.json.browxai-bak-foo", "a.json.browxai-bak-19700101-00000", "a.json.browxai-bak-19700101-000000-x", "b.json.browxai-bak-19700101-000000", "a.json.browxai-bak-19700101-000000-1-2"] {
+            check(!isMcpJsonBackupName(bad, fileName: "a.json"), "backup match: refuses \(bad)")
+        }
+        let nameList = (1...5).map { "a.json.browxai-bak-2026120\($0)-000000" } + ["a.json", "a.json.bak", "other.json.browxai-bak-20260101-000000"]
+        check(mcpJsonBackupsToPrune(names: nameList, fileName: "a.json") == ["a.json.browxai-bak-20261201-000000", "a.json.browxai-bak-20261202-000000"], "backup prune: oldest beyond three, ours only")
+        check(mcpJsonBackupsToPrune(names: Array(nameList.prefix(3)), fileName: "a.json").isEmpty, "backup prune: three or fewer keeps all")
+
+        let jDet = { (installed: Bool, file: McpJsonFileState) in McpJsonDetection(client: .cursor, installed: installed, file: file) }
+        check(mcpJsonStatus(jDet(false, .absent), wrapperPath: jw) == .notInstalled, "json status: not installed")
+        check(mcpJsonStatus(jDet(true, .absent), wrapperPath: jw) == .notConnected, "json status: installed without a file")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: nil)), wrapperPath: jw) == .notConnected, "json status: file without an entry")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw)), wrapperPath: jw) == .connected, "json status: connected")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: "/old")), wrapperPath: jw) == .differentPath("/old"), "json status: different launcher")
+        check(mcpJsonStatus(jDet(true, .unreadable("x")), wrapperPath: jw) == .unreadable("x"), "json status: unreadable")
+        check(parseMcpJsonDetection(Data("nope".utf8)) == .unreadable("The file is not valid JSON."), "json detect: malformed")
+        check(parseMcpJsonDetection(Data(#"{"mcpServers":{"browxai":{"command":"/x"}}}"#.utf8)) == .present(configuredCommand: "/x"), "json detect: reads the command")
+        check(parseMcpJsonDetection(Data(#"{"mcpServers":3}"#.utf8)) == .unreadable("mcpServers is not an object."), "json detect: bad mcpServers")
+        let jConfirm = mcpJsonConfirmationText(client: .claudeDesktop, operation: .add)
+        check(jConfirm.title == "Connect Browxai to Claude Desktop?" && jConfirm.body.contains("~/Library/Application Support/Claude/claude_desktop_config.json") && jConfirm.body.contains("backup"), "json confirm: names the file and the backup")
+
+        // File work against a throwaway home.
+        let jhome = (resolveRealPath(realMcpHome) ?? realMcpHome) + "/jhome"
+        try? mfm.createDirectory(atPath: jhome, withIntermediateDirectories: true)
+        let cfgDir = jhome + "/Library/Application Support/Claude"
+        let cfg = cfgDir + "/claude_desktop_config.json"
+        let noDirMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        check(noDirMsg.contains("Open Claude Desktop once") && !mfm.fileExists(atPath: cfgDir), "json io: missing folder refused and not created, got \(noDirMsg)")
+        try? mfm.createDirectory(atPath: cfgDir, withIntermediateDirectories: true)
+        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .absent, "json io: absent file detected")
+        let createMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        check(createMsg == "Connected to Claude Desktop. Quit and reopen Claude Desktop to load it.", "json io: create, got \(createMsg)")
+        var cst = stat()
+        check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o777) == 0o600, "json io: new file is 0600")
+        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .present(configuredCommand: fakeWrapper), "json io: detects the written entry")
+        check(((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).sorted() == ["claude_desktop_config.json"], "json io: no backup or temp file for a new file")
+
+        let original = #"{"globalShortcut":"Ctrl+Space","mcpServers":{"other":{"command":"/o"},"browxai":{"command":"/old"}}}"#
+        write(cfg, original, mode: 0o644)
+        let updMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000))
+        check(updMsg.hasPrefix("Updated Claude Desktop.") && updMsg.contains("backup"), "json io: update with backup, got \(updMsg)")
+        let after = ((try? Data(contentsOf: URL(fileURLWithPath: cfg))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        check(after?["globalShortcut"] as? String == "Ctrl+Space" && ((after?["mcpServers"] as? [String: Any])?["other"] as? [String: String]) == ["command": "/o"], "json io: unrelated data kept")
+        check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o777) == 0o644, "json io: original mode preserved")
+        let bakName = mcpJsonBackupName(fileName: "claude_desktop_config.json", date: Date(timeIntervalSince1970: 1_000_000))
+        check((try? String(contentsOfFile: cfgDir + "/" + bakName, encoding: .utf8)) == original, "json io: backup holds the exact original bytes")
+        check(stat(cfgDir + "/" + bakName, &cst) == 0 && (cst.st_mode & 0o777) == 0o600, "json io: backup is 0600")
+        check(((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).allSatisfy { !$0.contains("browxai-tmp") }, "json io: no temp file left behind")
+        for i in 1...5 { _ = performMcpJsonOperation(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_000 + Double(i) * 10)); _ = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 1_000_005 + Double(i) * 10)) }
+        let baks = ((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).filter { isMcpJsonBackupName($0, fileName: "claude_desktop_config.json") }
+        check(baks.count == 3, "json io: only the newest three backups stay, got \(baks.count)")
+        let sameMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_000))
+        check(sameMsg == "Claude Desktop already points at this app.", "json io: unchanged config is a no-op, got \(sameMsg)")
+        let rmMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .remove, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 2_000_010))
+        check(rmMsg.hasPrefix("Removed from Claude Desktop."), "json io: remove, got \(rmMsg)")
+        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .present(configuredCommand: nil), "json io: entry gone after remove")
+
+        write(cfg, "{ not json", mode: 0o644)
+        let badMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 3_000_000))
+        check(badMsg.contains("not valid JSON") && (try? String(contentsOfFile: cfg, encoding: .utf8)) == "{ not json", "json io: malformed config untouched, got \(badMsg)")
+        check(!((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).contains { $0.contains("3000000") || $0.contains("browxai-tmp") }, "json io: malformed config leaves no backup or temp file")
+        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .unreadable("The file is not valid JSON."), "json io: malformed config detected")
+
+        try? mfm.removeItem(atPath: cfg)
+        let linkTarget = jhome + "/real-config.json"
+        write(linkTarget, "{}", mode: 0o644)
+        symlink(linkTarget, cfg)
+        let linkMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        var lst = stat()
+        check(linkMsg.contains("link") && lstat(cfg, &lst) == 0 && (lst.st_mode & S_IFMT) == S_IFLNK && (try? String(contentsOfFile: linkTarget, encoding: .utf8)) == "{}", "json io: symlinked config refused and untouched, got \(linkMsg)")
+        try? mfm.removeItem(atPath: cfg)
+        chmod(cfgDir, 0o777)
+        let openMsg = performMcpJsonOperation(client: .claudeDesktop, operation: .add, appContents: appContents, home: jhome)
+        check(openMsg.contains("Open Claude Desktop once") && !mfm.fileExists(atPath: cfg), "json io: world-writable folder refused, got \(openMsg)")
+        chmod(cfgDir, 0o755)
+
+        // Review follow-up: special mode bits are not carried over.
+        write(cfg, original, mode: 0o644)
+        chmod(cfg, 0o2644)
+        _ = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 4_000_000))
+        check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o7777) == 0o644, "json io: setgid bit is not carried onto the new file")
+        try? mfm.removeItem(atPath: cfg)
+
+        let cursorDir = jhome + "/.cursor"
+        try? mfm.createDirectory(atPath: cursorDir, withIntermediateDirectories: true)
+        let cursorMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: appContents, home: jhome)
+        check(cursorMsg == "Connected to Cursor. Restart Cursor to load it." && detectMcpJsonClient(.cursor, home: jhome).file == .present(configuredCommand: fakeWrapper), "json io: Cursor path, got \(cursorMsg)")
+        let noWrapperMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: jhome)
+        check(noWrapperMsg.contains("no packaged launcher"), "json io: add without a launcher refused")
+
+        // JSON client cards (status-companion-model.swift)
+        let jcards = buildMcpJsonClientCards(
+            detections: [
+                McpJsonDetection(client: .claudeDesktop, installed: true, file: .present(configuredCommand: nil)),
+                McpJsonDetection(client: .cursor, installed: true, file: .present(configuredCommand: "/old/browxai")),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(jcards.map { $0.id } == ["json-claude-desktop", "json-cursor"], "json cards: ids in order")
+        check(jcards[0].buttons == [McpClientButton(title: "Connect", action: .mcpJsonOperation(.claudeDesktop, .add), enabled: true)] && jcards[0].detail.contains("backup"), "json cards: Connect with a backup note")
+        check(jcards[1].buttons.map { $0.action } == [.mcpJsonOperation(.cursor, .update), .mcpJsonOperation(.cursor, .remove)], "json cards: Update and Remove for another launcher")
+        let jcardsOther = buildMcpJsonClientCards(
+            detections: [
+                McpJsonDetection(client: .claudeDesktop, installed: true, file: .unreadable("The file is not valid JSON.")),
+                McpJsonDetection(client: .cursor, installed: false, file: .absent),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(jcardsOther[0].headline == "Config can't be changed" && jcardsOther[0].buttons.isEmpty && jcardsOther[0].detail.contains("not valid JSON"), "json cards: unreadable config offers nothing to click")
+        check(jcardsOther[1].headline == "Not found" && jcardsOther[1].buttons.isEmpty, "json cards: missing client")
+        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpOperation)
+        check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
+        check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

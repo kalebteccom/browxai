@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- `Browxai.app` MCP Clients pane also connects Claude Desktop and Cursor in one click. After a confirmation that names the file, it edits only the `browxai` entry in `~/Library/Application Support/Claude/claude_desktop_config.json` or `~/.cursor/mcp.json`: a private backup first (the newest three are kept), an atomic replace, and no change when the file is malformed, a symlink or changed meanwhile. Other servers and settings are kept, but the file is rewritten, so key order and spacing can change.
+
 ### Fixed
 
 - `diagnostics_note` now replaces a registered secret value in its `insight` and `ref` text with the `<NAME>` alias before the note is written to the diagnostics JSONL. Before, the note text was written as given, while call arguments were already masked. `docs/threat-model.md` also records two accepted limits: a value that is not registered (a refused `register_secret` value included) is written as typed when the agent puts it in note text or another tool's string argument, and an intermediate replay `.jsonl` file stays in the workspace, unmasked for values registered after capture, when the server process is killed before the recording ends.

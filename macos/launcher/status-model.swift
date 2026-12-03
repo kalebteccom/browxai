@@ -465,6 +465,8 @@ struct MenuRow: Equatable {
         case showOnboarding
         /// Connect, update or remove the Browxai entry in an MCP client, after a confirmation.
         case mcpOperation(McpClient, McpOperation)
+        /// The same for a client that keeps its servers in a JSON file (Claude Desktop, Cursor).
+        case mcpJsonOperation(McpJsonClient, McpOperation)
         case quit
     }
 

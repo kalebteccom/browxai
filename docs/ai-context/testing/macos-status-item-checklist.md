@@ -160,6 +160,17 @@ stays open. The timer stops itself once all are closed.
      shows browxai. Repeat for Codex (`codex mcp list`). Remove each. Expected:
      the entry disappears and no other server in either config changed. Codex is
      under an nvm directory on some Macs, so check that case too.
+   - Claude Desktop and Cursor rows. With Claude Desktop installed, click Connect.
+     Expected: a confirmation naming
+     `~/Library/Application Support/Claude/claude_desktop_config.json` and the
+     backup, then "Connected to Claude Desktop. Quit and reopen Claude Desktop
+     to load it." Check the file: the other servers and settings are still
+     there, the `browxai` entry holds the full path to the app's launcher, a
+     `claude_desktop_config.json.browxai-bak-<date>` file with mode 600 sits
+     next to it, and Claude Desktop lists the server after a restart. Remove it
+     and check the entry is gone. Repeat for Cursor (`~/.cursor/mcp.json`).
+     Put garbage in the file and click Connect: Expected: the row says the
+     config can't be changed and the file is untouched.
    - Move the app to a path with a space and Connect again. Expected: the row
      says Connected to a different launcher until you click Update.
    - Expand Manual setup. Expected: six snippets (launcher JSON, Claude Code

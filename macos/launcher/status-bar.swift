@@ -30,6 +30,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let onboarding = OnboardingWindowController()
     private var showCompanionObserver: NSObjectProtocol?
     private var lastMcp: [McpClientDetection] = []
+    private var lastMcpJson: [McpJsonDetection] = []
     private var isRefreshing = false
     private var pendingAction: PendingAction? = nil
     private var lastFeedback: ActionFeedback? = nil
@@ -185,11 +186,39 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func refreshMcp() {
         probeQueue.async { [weak self] in
             let detections = detectAllMcpClients()
+            let jsonDetections = detectAllMcpJsonClients()
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.lastMcp = detections
+                self.lastMcpJson = jsonDetections
                 self.updateCompanion()
             }
+        }
+    }
+
+    /// The same confirmation flow for a client that keeps its servers in a JSON file.
+    private func confirmAndRunMcpJson(_ client: McpJsonClient, _ operation: McpOperation) {
+        guard pendingAction == nil else { return }
+        if operation != .remove && packagedWrapperPath() == nil {
+            lastFeedback = ActionFeedback(
+                message: "This build has no packaged launcher to connect. Use the manual setup.")
+            renderCurrentState()
+            return
+        }
+        let text = mcpJsonConfirmationText(client: client, operation: operation)
+        let alert = NSAlert()
+        alert.alertStyle = operation == .remove ? .warning : .informational
+        alert.messageText = text.title
+        alert.informativeText = text.body
+        alert.addButton(withTitle: "Cancel")
+        let confirm = alert.addButton(
+            withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
+        if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        let contents = layout.contents
+        runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
+            performMcpJsonOperation(client: client, operation: operation, appContents: contents)
         }
     }
 
@@ -236,7 +265,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
             snippets: buildMcpSnippets(wrapperPath: packagedWrapperPath()),
             mcpCards: buildMcpClientCards(
-                detections: lastMcp, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction),
+                detections: lastMcp, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction)
+                + buildMcpJsonClientCards(
+                    detections: lastMcpJson, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction),
             settings: buildCompanionSettings(
                 snapshot, pendingAction: pendingAction,
                 macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString))
@@ -311,6 +342,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .openReleaseNotes: openReleaseNotes()
         case .showOnboarding: presentOnboarding()
         case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
+        case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
         case .quit: quitApp(nil)
         }
     }
@@ -483,7 +515,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
-            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation:
+            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

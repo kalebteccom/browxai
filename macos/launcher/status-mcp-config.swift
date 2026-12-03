@@ -43,7 +43,7 @@ func readMcpConfigFile(path: String, home: String, maxBytes: Int = maxMcpConfigB
 }
 
 /// True when `path` and every directory above it pass the ownership and writability rules.
-private func directoryChainIsTrusted(startingAt path: String) -> Bool {
+func directoryChainIsTrusted(startingAt path: String) -> Bool {
     var current = path
     while true {
         var st = stat()
