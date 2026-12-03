@@ -1162,6 +1162,13 @@ enum StatusModelCheck {
         check(openMsg.contains("Open Claude Desktop once") && !mfm.fileExists(atPath: cfg), "json io: world-writable folder refused, got \(openMsg)")
         chmod(cfgDir, 0o755)
 
+        // Review follow-up: special mode bits are not carried over.
+        write(cfg, original, mode: 0o644)
+        chmod(cfg, 0o2644)
+        _ = performMcpJsonOperation(client: .claudeDesktop, operation: .update, appContents: appContents, home: jhome, now: Date(timeIntervalSince1970: 4_000_000))
+        check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o7777) == 0o644, "json io: setgid bit is not carried onto the new file")
+        try? mfm.removeItem(atPath: cfg)
+
         let cursorDir = jhome + "/.cursor"
         try? mfm.createDirectory(atPath: cursorDir, withIntermediateDirectories: true)
         let cursorMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: appContents, home: jhome)

@@ -146,7 +146,7 @@ private func applyMcpJsonOperation(
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw fail("\(client.title)'s config is a link or not a plain file, so it was left alone. Use the manual setup below.")
         }
-        guard st.st_uid == getuid(), Int(st.st_size) <= maxMcpConfigBytes else {
+        guard st.st_uid == getuid(), st.st_size >= 0, Int(st.st_size) <= maxMcpConfigBytes else {
             throw fail("\(client.title)'s config could not be read safely, so it was left alone.")
         }
         let fd = open(realPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -157,7 +157,8 @@ private func applyMcpJsonOperation(
             let data = readAll(fd, maxBytes: maxMcpConfigBytes)
         else { throw fail("\(client.title)'s config could not be read safely, so it was left alone.") }
         original = data
-        originalMode = opened.st_mode & 0o7777
+        // Permission bits only: setuid, setgid and sticky never carry over to the replacement.
+        originalMode = opened.st_mode & 0o777
     } else if errno != ENOENT {
         throw fail("\(client.title)'s config could not be checked. Nothing was changed.")
     }
@@ -212,24 +213,38 @@ private func applyMcpJsonOperation(
     close(tfd)
     tempOpen = false
 
-    // Refuse if the file changed while we worked.
+    // Refuse if the file changed while we worked. Anything unexpected fails closed.
+    let changedMessage =
+        "\(client.title)'s config changed while it was being updated. Nothing was changed. Try again."
     var now2 = stat()
-    let stillThere = lstat(realPath, &now2) == 0
     var current: Data?
-    if stillThere {
+    if lstat(realPath, &now2) == 0 {
         guard (now2.st_mode & S_IFMT) == S_IFREG else {
             unlink(tempPath)
-            throw fail("\(client.title)'s config changed while it was being updated. Nothing was changed.")
+            throw fail(changedMessage)
         }
         let fd = open(realPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        if fd >= 0 {
-            current = readAll(fd, maxBytes: maxMcpConfigBytes)
-            close(fd)
+        guard fd >= 0 else {
+            unlink(tempPath)
+            throw fail(changedMessage)
         }
+        var recheck = stat()
+        guard fstat(fd, &recheck) == 0, (recheck.st_mode & S_IFMT) == S_IFREG,
+            recheck.st_uid == getuid(), let data = readAll(fd, maxBytes: maxMcpConfigBytes)
+        else {
+            close(fd)
+            unlink(tempPath)
+            throw fail(changedMessage)
+        }
+        close(fd)
+        current = data
+    } else if errno != ENOENT {
+        unlink(tempPath)
+        throw fail(changedMessage)
     }
     guard current == original else {
         unlink(tempPath)
-        throw fail("\(client.title)'s config changed while it was being updated. Nothing was changed. Try again.")
+        throw fail(changedMessage)
     }
     guard rename(tempPath, realPath) == 0 else {
         unlink(tempPath)
