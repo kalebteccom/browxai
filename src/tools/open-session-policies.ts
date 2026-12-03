@@ -12,6 +12,7 @@ import { askHumanReopenGate } from "./ask-human-gate.js";
 import type { GateHost, ToolResponse } from "./host.js";
 import { harWritesBodies } from "../page/har.js";
 import { fileWriteGate } from "./file-write-gate.js";
+import { errorResult } from "./json-result.js";
 
 /** The parsed policy bundle `open_session` threads into `registry.get`. */
 export interface ParsedOpenSessionPolicies {
@@ -117,9 +118,7 @@ export function resolveOpenSessionPolicies(
   try {
     policies = parseOpenSessionPolicies(args);
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    const text = JSON.stringify({ ok: false, error }, null, 2);
-    return { ok: false, response: { content: [{ type: "text" as const, text }] } };
+    return { ok: false, response: errorResult(err) };
   }
   const refused = askHumanReopenGate(gateCheck, session, held, {
     permission: policies.permissionPolicy,

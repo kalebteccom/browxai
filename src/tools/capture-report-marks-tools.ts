@@ -129,14 +129,11 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
         const content: Array<
           { type: "image"; data: string; mimeType: string } | { type: "text"; text: string }
         > = [
-          {
-            type: "text",
-            text: JSON.stringify(
-              { marks: result.marks, mapping: result.mapping, warnings: result.warnings },
-              null,
-              2,
-            ),
-          },
+          ...jsonResult({
+            marks: result.marks,
+            mapping: result.mapping,
+            warnings: result.warnings,
+          }).content,
           { type: "image", data: result.imageBase64, mimeType: result.mimeType },
         ];
         return { content };

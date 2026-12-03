@@ -8,13 +8,16 @@
 //
 // One shard prints the summary of its own slice.
 //
-// It only reports. A keystone that must run fails through its gate
-// (BROWX_REQUIRE_BROWSER=1), not here.
+// With the CI environment variable set it also fails the run when a file listed
+// in must-run.ts skipped a test, and names the file and its reason. Without CI
+// it only reports. A missing Playwright browser already fails through its gate
+// (BROWX_REQUIRE_BROWSER=1); this covers any other way a listed file skips.
 
 import type { Reporter, TestModule, Vitest } from "vitest/node";
 
 // Loads the `skipReason` field onto vitest's TaskMeta.
 import type {} from "./keystone-gate.js";
+import { MUST_RUN_KEYSTONES } from "./must-run.js";
 
 export interface SkipRow {
   file: string;
@@ -67,6 +70,24 @@ export function formatSkipSummary(s: SkipSummary): string {
   return lines.join("\n");
 }
 
+/** Whether the environment says this is a CI run: `CI` set to anything but "", "0" or "false". */
+export function isCi(env: NodeJS.ProcessEnv): boolean {
+  const v = env.CI;
+  return v !== undefined && v !== "" && v !== "0" && v !== "false";
+}
+
+/** The skipped files of this run that are on the must-run list. */
+export function mustRunSkips(s: SkipSummary, mustRun: Iterable<string>): SkipRow[] {
+  const listed = new Set(mustRun);
+  return s.rows.filter((r) => listed.has(r.file));
+}
+
+export function formatMustRunFailure(rows: SkipRow[]): string {
+  const lines = [`keystone must-run: ${rows.length} file(s) skipped, failing the run`];
+  for (const r of rows) lines.push(`  ${r.file}: ${r.count} skipped, ${r.reasons.join("; ")}`);
+  return lines.join("\n");
+}
+
 function* outcomes(modules: ReadonlyArray<TestModule>): Generator<TestOutcome> {
   for (const m of modules) {
     for (const t of m.children.allTests()) {
@@ -83,7 +104,14 @@ export default class SkipReporter implements Reporter {
   }
 
   onTestRunEnd(modules: ReadonlyArray<TestModule>): void {
-    const text = formatSkipSummary(summarizeSkips(outcomes(modules)));
+    const summary = summarizeSkips(outcomes(modules));
+    const lines = [formatSkipSummary(summary)];
+    const barred = isCi(process.env) ? mustRunSkips(summary, MUST_RUN_KEYSTONES) : [];
+    if (barred.length > 0) {
+      lines.push(formatMustRunFailure(barred));
+      process.exitCode = 1;
+    }
+    const text = lines.join("\n");
     if (this.vitest) this.vitest.logger.log(`\n${text}`);
     else console.log(`\n${text}`);
   }
