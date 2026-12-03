@@ -24,6 +24,7 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` MCP Clients pane connects Claude Code and Codex in one click. It reads `~/.claude.json` and `~/.codex/config.toml` to show Connected, Not connected or Not found, and Connect, Update and Remove run the client's own `mcp add` and `mcp remove` after a confirmation that names the exact command and file. Manual snippets move into a collapsible section and gain Codex entries. The app never changes a client at launch, and only the `browxai` entry is touched.
 - `Browxai.app` companion window detail polish: Overview components and details sit in grouped inset cards with hairline separators, Start at login is a native switch (in the popover, the companion window, Settings and the welcome), and the result line of the last action moved from between the sections to a quiet strip at the bottom edge of the window that hides when empty.
 - `Browxai.app` companion window now uses native macOS window chrome: a split view with a source-list sidebar (full height under the traffic lights, keyboard navigation, system selection and translucency), a unified title bar that shows the pane title, a resizable window that remembers its frame, and panes that scroll.
 - Native device log lines (`console_read` on `android-app` and `ios-app`, and the replay device log rows) are now masked against registered secrets before they enter the per-session ring, as well as when read.

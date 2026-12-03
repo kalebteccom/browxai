@@ -425,6 +425,7 @@ enum PendingAction: Equatable {
     case loginItemUnregister
     case startHelper
     case requestPermissions
+    case mcpOperation
 }
 
 struct ActionFeedback: Equatable {
@@ -462,6 +463,8 @@ struct MenuRow: Equatable {
         case openReleaseNotes
         /// Show the first-run welcome again.
         case showOnboarding
+        /// Connect, update or remove the Browxai entry in an MCP client, after a confirmation.
+        case mcpOperation(McpClient, McpOperation)
         case quit
     }
 

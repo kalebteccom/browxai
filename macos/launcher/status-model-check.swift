@@ -799,14 +799,14 @@ enum StatusModelCheck {
         check(shellQuote("/Applications/Browxai.app/x") == "'/Applications/Browxai.app/x'", "shell quote: plain path")
         check(shellQuote("/My Apps/it's") == "'/My Apps/it'\\''s'", "shell quote: space and apostrophe")
         let appSnippets = buildMcpSnippets(wrapperPath: "/Applications/Browxai.app/Contents/Resources/bin/browxai")
-        check(appSnippets.count == 3, "mcp snippets: app launcher, Claude Code and npx")
+        check(appSnippets.count == 6, "mcp snippets: app launcher JSON, Claude Code, Codex command, Codex TOML, npx JSON, Codex npx")
         check(
             appSnippets[0].text.contains("\"command\": \"/Applications/Browxai.app/Contents/Resources/bin/browxai\""),
             "mcp snippets: JSON uses the packaged launcher")
         check(
-            appSnippets[1].text == "claude mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
+            appSnippets[1].text == "claude mcp add --scope user browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
             "mcp snippets: Claude Code command")
-        check(buildMcpSnippets(wrapperPath: nil).count == 1, "mcp snippets: only npx without a packaged launcher")
+        check(buildMcpSnippets(wrapperPath: nil).count == 2, "mcp snippets: only the two npx entries without a packaged launcher")
         if let json = try? JSONSerialization.jsonObject(with: Data(appSnippets[0].text.utf8)) as? [String: Any],
             let servers = json["mcpServers"] as? [String: Any]
         {
@@ -1022,6 +1022,34 @@ enum StatusModelCheck {
         check(nvmMsg == "Removed from Codex. Restart Codex to load it.", "nvm: run succeeds, got \(nvmMsg)")
         let nvmPath = (try? String(contentsOfFile: realMcpHome + "/nvm-path.txt", encoding: .utf8)) ?? ""
         check(nvmPath.hasPrefix((resolveRealPath(nvmBin) ?? "?") + ":/usr/bin"), "nvm: child PATH leads with the bin dir, got \(nvmPath)")
+
+        // Integrated client cards (status-companion-model.swift)
+        check(appSnippets[3].text == "[mcp_servers.browxai]\ncommand = \"/Applications/Browxai.app/Contents/Resources/bin/browxai\"", "codex snippet: TOML block")
+        check(appSnippets[2].text == "codex mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'", "codex snippet: command")
+        check(tomlStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "toml literal: quote and backslash")
+        check(codexConfiguredCommand(fromTOML: appSnippets[3].text) == "/Applications/Browxai.app/Contents/Resources/bin/browxai", "codex snippet round-trips through the reader")
+        let cardW = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        let cards0 = buildMcpClientCards(
+            detections: [
+                McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
+                McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/old/browxai"),
+            ], wrapperPath: cardW, pendingAction: nil)
+        check(cards0.map { $0.client } == [.claudeCode, .codex], "mcp cards: one per client in order")
+        check(cards0[0].headline == "Not connected" && cards0[0].buttons == [McpClientButton(title: "Connect", action: .mcpOperation(.claudeCode, .add), enabled: true)], "mcp cards: Connect offered")
+        check(cards0[1].buttons.map { $0.action } == [.mcpOperation(.codex, .update), .mcpOperation(.codex, .remove)], "mcp cards: Update and Remove for another launcher")
+        let cards1 = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
+            wrapperPath: cardW, pendingAction: nil)
+        check(cards1[0].headline == "Connected" && cards1[0].buttons.map { $0.title } == ["Remove"], "mcp cards: connected offers Remove")
+        check(cards1[1].headline == "Not found" && cards1[1].buttons.isEmpty, "mcp cards: missing client has no button")
+        let cardsBusy = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
+            wrapperPath: cardW, pendingAction: .mcpOperation)
+        check(cardsBusy[0].buttons[0].enabled == false && cardsBusy[0].buttons[0].title == "Connecting...", "mcp cards: disabled while an operation runs")
+        let cardsNoWrapper = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
+            wrapperPath: nil, pendingAction: nil)
+        check(cardsNoWrapper[0].buttons[0].enabled == false && cardsNoWrapper[0].detail.contains("no packaged launcher"), "mcp cards: no launcher disables Connect")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))

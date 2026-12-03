@@ -177,6 +177,27 @@ func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+/// TOML basic string (with quotes) for `value`.
+func tomlStringLiteral(_ value: String) -> String {
+    var out = "\""
+    for scalar in value.unicodeScalars {
+        switch scalar {
+        case "\"": out += "\\\""
+        case "\\": out += "\\\\"
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        default:
+            if scalar.value < 0x20 {
+                out += String(format: "\\u%04X", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+    }
+    return out + "\""
+}
+
 /// Config snippets a user can paste into an MCP client. Browxai never writes client config.
 /// `wrapperPath` is the packaged launcher inside the app bundle, or nil when it is not present.
 func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
@@ -197,7 +218,17 @@ func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
             McpSnippet(
                 title: "Claude Code",
                 subtitle: "Run this once in a terminal.",
-                text: "claude mcp add browxai -- \(shellQuote(path))"))
+                text: "claude mcp add --scope user browxai -- \(shellQuote(path))"))
+        snippets.append(
+            McpSnippet(
+                title: "Codex (command)",
+                subtitle: "Run this once in a terminal.",
+                text: "codex mcp add browxai -- \(shellQuote(path))"))
+        snippets.append(
+            McpSnippet(
+                title: "Codex (config file)",
+                subtitle: "Add to ~/.codex/config.toml, then restart Codex.",
+                text: "[mcp_servers.browxai]\ncommand = \(tomlStringLiteral(path))"))
     }
     snippets.append(
         McpSnippet(
@@ -210,7 +241,73 @@ func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
                   }
                 }
                 """))
+    snippets.append(
+        McpSnippet(
+            title: "Codex without the app (npx)",
+            subtitle: "Add to ~/.codex/config.toml. Needs Node on your PATH.",
+            text: "[mcp_servers.browxai]\ncommand = \"npx\"\nargs = [\"-y\", \"browxai\"]"))
     return snippets
+}
+
+// MARK: - Integrated clients (one-click connect)
+
+struct McpClientButton: Equatable {
+    let title: String
+    let action: MenuRow.Action
+    let enabled: Bool
+}
+
+struct McpClientCard: Equatable {
+    let client: McpClient
+    let state: PopoverRowState
+    let headline: String
+    let detail: String
+    let buttons: [McpClientButton]
+}
+
+func buildMcpClientCards(
+    detections: [McpClientDetection], wrapperPath: String?, pendingAction: PendingAction?
+) -> [McpClientCard] {
+    let busy = pendingAction != nil
+    return McpClient.allCases.map { client in
+        let detection =
+            detections.first { $0.client == client }
+            ?? McpClientDetection(client: client, binaryPath: nil, configuredCommand: nil)
+        let canWrite = detection.binaryPath != nil
+        let canAdd = canWrite && wrapperPath != nil && !busy
+        func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
+            McpClientButton(title: title, action: .mcpOperation(client, op), enabled: enabled)
+        }
+        let running = pendingAction == .mcpOperation
+        switch mcpClientStatus(detection, wrapperPath: wrapperPath) {
+        case .notInstalled:
+            return McpClientCard(
+                client: client, state: .off, headline: "Not found",
+                detail: "\(client.title) is not installed here. Use the manual setup below.",
+                buttons: [])
+        case .notConnected:
+            let detail =
+                wrapperPath == nil
+                ? "This build has no packaged launcher. Use the manual setup below."
+                : "Adds Browxai to \(client.configFileLabel)."
+            return McpClientCard(
+                client: client, state: .warning, headline: "Not connected", detail: detail,
+                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+        case .connected:
+            return McpClientCard(
+                client: client, state: .ok, headline: "Connected",
+                detail: "Browxai is set up in \(client.configFileLabel).",
+                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
+        case .differentPath(let path):
+            return McpClientCard(
+                client: client, state: .warning, headline: "Connected to a different launcher",
+                detail: "Currently points at \(path).",
+                buttons: [
+                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button("Remove", .remove, enabled: canWrite && !busy),
+                ])
+        }
+    }
 }
 
 // MARK: - Settings pane
