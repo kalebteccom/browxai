@@ -251,6 +251,7 @@ func buildCompanionSettings(
     return CompanionSettings(
         loginRow: popover.rows.first { $0.title == "Start at login" },
         buttons: [
+            CompanionButton(title: "Show welcome", action: .showOnboarding, enabled: true),
             CompanionButton(title: "Release notes", action: .openReleaseNotes, enabled: true),
             CompanionButton(title: "Copy diagnostics", action: .copyText(diagnostics), enabled: true),
             CompanionButton(title: "Quit Browxai", action: .quit, enabled: true),

@@ -460,6 +460,8 @@ struct MenuRow: Equatable {
         case copyText(String)
         /// Open the project release notes page in the default browser.
         case openReleaseNotes
+        /// Show the first-run welcome again.
+        case showOnboarding
         case quit
     }
 
