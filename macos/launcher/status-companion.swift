@@ -255,8 +255,11 @@ final class CompanionWindowController: NSWindowController {
         onSelectPane?(pane)
     }
 
-    @objc private func manualToggled(_ sender: NSButton) {
-        manualExpanded = sender.state == .on
+    /// Flips the Manual setup section. The triangle and the label both call this, so a click on
+    /// either one works and the two never disagree.
+    @objc private func manualToggled(_ sender: Any?) {
+        let anyInstalled = lastMcpCards.contains { $0.state != .off }
+        manualExpanded = !(manualExpanded ?? !anyInstalled)
         renderSelectedPane()
     }
 
@@ -538,15 +541,17 @@ final class CompanionWindowController: NSWindowController {
         // Manual setup: open by default only when no client was found.
         let anyInstalled = cards.contains { $0.state != .off }
         let expanded = manualExpanded ?? !anyInstalled
-        let toggle = NSButton(title: "Manual setup", target: self, action: #selector(manualToggled(_:)))
+        let toggle = NSButton(title: "", target: self, action: #selector(manualToggled(_:)))
         toggle.setButtonType(.pushOnPushOff)
         toggle.bezelStyle = .disclosure
         toggle.state = expanded ? .on : .off
-        let toggleLabel = makeLabel("Manual setup", font: .systemFont(ofSize: 11, weight: .semibold), color: .secondaryLabelColor)
-        toggle.title = ""
+        let toggleLabel = NSButton(title: "Manual setup", target: self, action: #selector(manualToggled(_:)))
+        toggleLabel.isBordered = false
+        toggleLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        toggleLabel.contentTintColor = .secondaryLabelColor
         let toggleRow = NSStackView(views: [toggle, toggleLabel])
         toggleRow.orientation = .horizontal
-        toggleRow.spacing = 6
+        toggleRow.spacing = 2
         stack.addArrangedSubview(toggleRow)
         guard expanded else { return }
 
