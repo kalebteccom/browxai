@@ -9,6 +9,9 @@
 //     server log line and no tool result holds it;
 //   - focus leaving the field after the first chunk stops the fill with
 //     `native-secret-focus-lost`, and no later chunk is sent;
+//   - another app coming to the front after the scope gate (while a confirm
+//     prompt would wait) stops the fill with `native-secret-focus-lost` before
+//     the field is tapped;
 //   - a WebDriverAgent refusal that echoes the typed text reaches the agent
 //     with no part of the value in it;
 //   - the field gate, the literal refusal and `press` stay closed, and the
@@ -32,6 +35,7 @@ const describePosix = gatedDescribe(
 );
 
 const IOS_APP = "com.acme.ios";
+const OTHER_APP = "com.other.ios";
 const WDA_SESSION = "wda-secret-1";
 
 /** 40 characters, built from pieces so no credential literal sits in the file. */
@@ -50,6 +54,9 @@ interface FakeWda {
   dropFocusAfterKeys: number | undefined;
   /** Answer `/wda/keys` with an error whose message echoes the typed text. */
   echoKeysError: boolean;
+  /** From this `/wda/activeAppInfo` read on (1-based, counted over `requests`),
+   *  report another app in front. */
+  otherAppFromRead: number | undefined;
   reset(): void;
   keyBodies(): string[];
   close(): Promise<void>;
@@ -63,10 +70,12 @@ async function startFakeWda(): Promise<FakeWda> {
     requests: [],
     dropFocusAfterKeys: undefined,
     echoKeysError: false,
+    otherAppFromRead: undefined,
     reset() {
       state.requests.length = 0;
       state.dropFocusAfterKeys = undefined;
       state.echoKeysError = false;
+      state.otherAppFromRead = undefined;
       focused = false;
       keysCalls = 0;
     },
@@ -123,6 +132,10 @@ async function startFakeWda(): Promise<FakeWda> {
       }
       if (url.endsWith("/source?format=json")) return reply(source());
       if (url.endsWith("/wda/activeAppInfo")) {
+        const read = state.requests.filter((r) => r.url.endsWith("/wda/activeAppInfo")).length;
+        if (state.otherAppFromRead !== undefined && read >= state.otherAppFromRead) {
+          return reply({ bundleId: OTHER_APP, pid: 8765, name: "Other" });
+        }
         return reply({ bundleId: IOS_APP, pid: 4321, name: "Acme" });
       }
       if (url.endsWith("/wda/tap/0")) {
@@ -286,6 +299,31 @@ describePosix("ios-app blind secret typing keystone (native-secrets on)", () => 
     expect(res.body.error).toMatch(/^native-secret-focus-lost:/);
     expect(wda.keyBodies()).toHaveLength(1);
     expectNoLeak([res.raw]);
+    await call("close_session", { session });
+  });
+
+  it("does not tap the field when another app comes to the front during the confirm wait", async () => {
+    const session = "ios-secret-front";
+    await openWithSecret(session);
+    // A clean fill first, to count the foreground reads up to the tap: the last
+    // of them is the pre-tap fence, every earlier one precedes the confirm.
+    const clean = await fill(session, "~login-password", "<APP_PASSWORD>");
+    expect(clean.body.ok, clean.raw).toBe(true);
+    const tapAt = wda.requests.findIndex((r) => r.url.endsWith("/wda/tap/0"));
+    expect(tapAt).toBeGreaterThan(0);
+    const readsToTap = wda.requests
+      .slice(0, tapAt)
+      .filter((r) => r.url.endsWith("/wda/activeAppInfo")).length;
+    expect(readsToTap).toBeGreaterThanOrEqual(2);
+
+    wda.requests.length = 0;
+    wda.otherAppFromRead = readsToTap;
+    const res = await fill(session, "~login-password", "<APP_PASSWORD>");
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error).toMatch(/^native-secret-focus-lost: .*nothing was sent/);
+    expect(wda.requests.some((r) => r.url.endsWith("/wda/tap/0"))).toBe(false);
+    expect(wda.keyBodies()).toEqual([]);
+    expectNoLeak([clean.raw, res.raw]);
     await call("close_session", { session });
   });
 

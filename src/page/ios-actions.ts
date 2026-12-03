@@ -232,6 +232,23 @@ async function secureFocusHeld(deps: IosActionDeps, ctx: BlindTypeContext): Prom
   }
 }
 
+/** The fence a blind fill runs right before it taps the field: the verified app
+ *  is still in front and a SecureTextField still sits under `point` in a fresh
+ *  hierarchy. The confirm prompt can wait long enough for another app or an
+ *  in-app modal to take the screen. A read that fails counts as a miss. */
+async function secureFieldStillAt(
+  deps: IosActionDeps,
+  ctx: BlindTypeContext,
+  point: NativePoint,
+): Promise<boolean> {
+  try {
+    if ((await ctx.foregroundApp())?.toLowerCase() !== ctx.appId) return false;
+    return hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point);
+  } catch {
+    return false;
+  }
+}
+
 function focusLost(typedSome: boolean): string {
   return (
     "native-secret-focus-lost: the password field lost focus or the app left the foreground " +
@@ -244,7 +261,7 @@ function focusLost(typedSome: boolean): string {
 }
 
 /** The iOS transport for a blind secret (RFC 0019 D5, D7): re-resolve the field,
- *  tap it, then send the value in chunks of `IOS_SECRET_CHUNK_CHARS` through
+ *  check the app and the field again, tap it, then send the value in chunks of `IOS_SECRET_CHUNK_CHARS` through
  *  `typeSecretChunk`, re-checking the foreground app and the focused
  *  SecureTextField before and after every chunk. A failed check stops the fill
  *  with nothing more sent. No refusal names the value, its length or the number
@@ -270,6 +287,7 @@ async function iosTypeSecret(
       `(${point.reason}). Take a fresh \`snapshot\` and pass the password field's ref.`
     );
   }
+  if (!(await secureFieldStillAt(deps, ctx, point))) return focusLost(false);
   await driver.tap(point);
   // Split by code point, so a chunk never ends inside a surrogate pair.
   const chars = Array.from(value);
