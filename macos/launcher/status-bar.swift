@@ -11,7 +11,7 @@ import Foundation
 
 private let openMenuRefreshIntervalSec: TimeInterval = 3.0
 
-final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
     private let layout: Layout
     private let probeQueue = DispatchQueue(
         label: "com.kalebtec.browxai.status-probe",
@@ -22,6 +22,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let menu = NSMenu()
     private var refreshTimer: Timer?
     private var isMenuOpen = false
+    private var isPopoverOpen = false
+    private let popover = NSPopover()
+    private let popoverController = StatusPopoverViewController()
+    private var badgeLayer: CALayer?
     private var isRefreshing = false
     private var pendingAction: PendingAction? = nil
     private var lastFeedback: ActionFeedback? = nil
@@ -40,13 +44,24 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             button.image = makeBrowxaiMarkTemplateImage(pointSize: 18)
             button.imagePosition = .imageOnly
             button.toolTip = "Browxai"
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
         menu.autoenablesItems = false
         menu.delegate = self
         renderLoadingMenu()
-        item.menu = menu
         statusItem = item
+
+        popoverController.onAction = { [weak self] action in self?.perform(action) }
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+        popover.contentViewController = popoverController
+        popoverController.update(loadingPopoverModel())
+        // Probe once at launch so the icon badge is right before the first click.
+        triggerRefresh()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -63,7 +78,97 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
-        stopOpenTimer()
+        if !isPopoverOpen { stopOpenTimer() }
+    }
+
+    // MARK: - Status item click, popover, right-click menu
+
+    @objc private func statusItemClicked(_ sender: Any?) {
+        guard let event = NSApp.currentEvent, let button = statusItem?.button else { return }
+        let isRightClick =
+            event.type == .rightMouseUp || event.modifierFlags.contains(.control)
+        if isRightClick {
+            if popover.isShown { popover.performClose(nil) }
+            statusItem?.menu = menu
+            button.performClick(nil)
+            // Remove the menu after tracking so left-click keeps opening the popover.
+            DispatchQueue.main.async { [weak self] in self?.statusItem?.menu = nil }
+            return
+        }
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        isPopoverOpen = true
+        updatePopover()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+        triggerRefresh()
+        startOpenTimer()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isPopoverOpen = false
+        if !isMenuOpen { stopOpenTimer() }
+    }
+
+    private func updatePopover() {
+        let model: PopoverModel
+        if let snapshot = lastSnapshot {
+            model = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: lastFeedback)
+        } else {
+            model = loadingPopoverModel()
+        }
+        popoverController.update(model)
+        if popover.isShown {
+            popover.contentSize = popoverController.preferredContentSize
+        }
+        updateBadge(model.health)
+    }
+
+    /// Orange dot on the status item button while something needs attention. The mark itself
+    /// stays a template image, so it keeps tinting for light and dark menu bars.
+    private func updateBadge(_ health: OverallHealth) {
+        guard let button = statusItem?.button else { return }
+        button.wantsLayer = true
+        guard let host = button.layer else { return }
+        if health != .attention {
+            badgeLayer?.removeFromSuperlayer()
+            badgeLayer = nil
+            return
+        }
+        let layer: CALayer
+        if let existing = badgeLayer {
+            layer = existing
+        } else {
+            layer = CALayer()
+            layer.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
+            layer.cornerRadius = 3.5
+            layer.borderWidth = 1
+            host.addSublayer(layer)
+            badgeLayer = layer
+        }
+        layer.backgroundColor = NSColor.systemOrange.cgColor
+        layer.borderColor = NSColor.black.withAlphaComponent(0.25).cgColor
+        layer.position = CGPoint(x: host.bounds.maxX - 6, y: host.bounds.maxY - 6)
+    }
+
+    private func perform(_ action: MenuRow.Action) {
+        switch action {
+        case .none: break
+        case .daemonStart: startDaemon(nil)
+        case .daemonStop: stopDaemon(nil)
+        case .daemonRestart: restartDaemon(nil)
+        case .loginItemRegister: enableLoginItem(nil)
+        case .loginItemUnregister: disableLoginItem(nil)
+        case .openLoginItemsSettings: openLoginItemsSettings(nil)
+        case .startHelper: startDesktopHelper(nil)
+        case .requestPermissions: requestHelperPermissions(nil)
+        case .openAccessibilitySettings: openAccessibilitySettings(nil)
+        case .openScreenRecordingSettings: openScreenRecordingSettings(nil)
+        case .copySocket: copySocketPath(nil)
+        case .quit: quitApp(nil)
+        }
     }
 
     // MARK: - Refresh lifecycle
@@ -74,7 +179,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             timeInterval: openMenuRefreshIntervalSec,
             repeats: true
         ) { [weak self] _ in
-            guard let self = self, self.isMenuOpen else { return }
+            guard let self = self, self.isMenuOpen || self.isPopoverOpen else { return }
             self.triggerRefresh()
         }
         // .common includes NSEventTrackingRunLoopMode so the timer fires while the menu is open.
@@ -126,6 +231,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     // MARK: - Menu rendering
 
     private func renderCurrentState() {
+        updatePopover()
         guard let snapshot = lastSnapshot else {
             renderLoadingMenu()
             return

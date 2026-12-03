@@ -12,6 +12,7 @@ surface" covers.
 
 ### Changed
 
+- `Browxai.app` status item: left-click opens a friendly popover (background service switch, helper, Accessibility, Screen Recording and start-at-login rows with the same actions as before, an inline feedback line, version and Quit). Right-click keeps the full menu. An orange dot on the icon shows when something needs attention.
 - `Browxai.app` menu bar item now shows the Browxai mark as a template image (drawn from the brand mark's geometry, 18 pt, tinted for light and dark menu bars) instead of a generic system symbol.
 
 ### Fixed

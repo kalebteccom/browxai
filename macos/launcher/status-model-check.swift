@@ -5,7 +5,7 @@
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
-//     macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-popover-model.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -686,6 +686,65 @@ enum StatusModelCheck {
         } else {
             check(false, "could not create bitmap context for the mark icon")
         }
+
+        // Status popover model (macos/launcher/status-popover-model.swift)
+        func popSnap(
+            daemon: DaemonState = .running(pid: 7),
+            login: LoginItemState = .enabled,
+            helper: HelperProbeState = .reachable(
+                HelperHelloSummary(
+                    helperVersion: "0.1.0", accessibility: true, screenRecording: true, stopped: false)
+            )
+        ) -> StatusSnapshot {
+            StatusSnapshot(
+                daemon: daemon, loginItem: login, helper: helper, appVersion: "1.2.3",
+                nodeVersion: "26.0.0", teamID: nil, daemonSocketPath: "/tmp/browxai.sock")
+        }
+        let popHealthy = buildPopoverModel(popSnap())
+        check(popHealthy.health == .healthy, "popover: running with grants is healthy")
+        check(popHealthy.serviceOn && popHealthy.serviceToggleAction == .daemonStop, "popover: healthy switch is on and stops")
+        check(popHealthy.headline == "Browxai is running", "popover: healthy headline")
+        check(popHealthy.footer == "Version 1.2.3 (Node 26.0.0)", "popover: footer shows app and node version")
+        check(
+            popHealthy.rows.map { $0.title }
+                == ["Background service", "Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
+            "popover: row order")
+        check(popHealthy.rows.filter { $0.action != .none }.map { $0.action } == [.loginItemUnregister],
+            "popover: healthy offers only the login item toggle")
+
+        let popMissing = buildPopoverModel(
+            popSnap(helper: .reachable(
+                HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false))))
+        check(popMissing.health == .attention, "popover: missing Screen Recording needs attention")
+        check(popMissing.subline == "Screen Recording is off", "popover: missing Screen Recording subline")
+        check(
+            popMissing.rows.first { $0.title == "Screen Recording" }?.action == .requestPermissions,
+            "popover: missing Screen Recording row requests permissions")
+        check(
+            popMissing.rows.first { $0.title == "Accessibility" }?.action == MenuRow.Action.none,
+            "popover: granted Accessibility row has no action")
+
+        let popStopped = buildPopoverModel(popSnap(daemon: .stopped, login: .notRegistered, helper: .notRunning))
+        check(popStopped.health == .stopped, "popover: stopped daemon is stopped")
+        check(!popStopped.serviceOn && popStopped.serviceToggleAction == .daemonStart, "popover: stopped switch is off and starts")
+        check(popStopped.rows.first { $0.title == "Desktop helper" }?.action == .startHelper, "popover: helper row offers Start")
+        check(popStopped.rows.first { $0.title == "Start at login" }?.action == .loginItemRegister, "popover: login item offers Turn on")
+
+        check(buildPopoverModel(popSnap(daemon: .unknown("x"))).health == .attention, "popover: unknown daemon needs attention")
+        check(
+            buildPopoverModel(popSnap(login: .requiresApproval)).rows.last?.action == .openLoginItemsSettings,
+            "popover: login item approval opens Settings")
+        check(buildPopoverModel(popSnap(login: .requiresApproval)).health == .attention, "popover: login approval needs attention")
+
+        let popBusy = buildPopoverModel(
+            popSnap(helper: .notRunning), pendingAction: .startHelper, feedback: ActionFeedback(message: ""))
+        check(!popBusy.serviceToggleEnabled, "popover: switch disabled while an action runs")
+        check(popBusy.rows.first { $0.title == "Desktop helper" }?.actionTitle == "Starting...", "popover: pending helper title")
+        check(popBusy.rows.allSatisfy { !$0.actionEnabled || $0.action == .openLoginItemsSettings }, "popover: buttons disabled while busy")
+        check(popBusy.feedback == nil, "popover: empty feedback is dropped")
+        check(
+            buildPopoverModel(popSnap(), feedback: ActionFeedback(message: "Copied")).feedback == "Copied",
+            "popover: feedback passes through")
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
