@@ -115,6 +115,21 @@ menu stays open; no timer runs while the menu is closed.
    - Look at the popover in Light and Dark appearance. Expected: readable text in
      both, no clipped rows, no truncated headline.
 
+8. **Companion window and single instance**
+   - In the popover click Open Browxai. Expected: a window titled Browxai opens in
+     front with a sidebar (Overview, Permissions). Overview shows the headline,
+     the service switch, the five component rows, Version, Signature and Socket
+     (Copy puts the full socket path on the clipboard) and Restart service while
+     the daemon runs. Permissions shows an Accessibility card and a Screen
+     Recording card with Allow (only when missing) and Open Settings.
+   - Close the window, then double-click Browxai.app in Finder while it runs.
+     Expected: the window comes back to the front and there is still exactly one
+     menu bar icon. Run `open -n /path/to/Browxai.app`. Expected: the first
+     instance shows its window and the new process exits, so no second icon.
+   - With the window open, change a permission in System Settings. Expected: the
+     card state follows within a few seconds without reopening the window.
+   - Check Light and Dark appearance for readable text and no clipped rows.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,

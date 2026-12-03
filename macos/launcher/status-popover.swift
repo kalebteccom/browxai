@@ -9,11 +9,11 @@ import Foundation
 
 let statusPopoverWidth: CGFloat = 320
 
-private final class ActionButton: NSButton {
+final class ActionButton: NSButton {
     var rowAction: MenuRow.Action = .none
 }
 
-private func makeLabel(
+func makeLabel(
     _ text: String, font: NSFont, color: NSColor, lines: Int = 1
 ) -> NSTextField {
     let field = NSTextField(wrappingLabelWithString: text)
@@ -42,6 +42,47 @@ func popoverHealthTint(_ health: OverallHealth) -> NSColor {
     case .stopped: return .secondaryLabelColor
     }
 }
+
+func makeComponentRow(_ row: PopoverRow, width: CGFloat, target: AnyObject, action: Selector) -> NSView {
+    let dot = NSView()
+    dot.wantsLayer = true
+    dot.layer?.cornerRadius = 4
+    dot.layer?.backgroundColor = popoverStateColor(row.state).cgColor
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+    dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+
+    let title = makeLabel(row.title, font: .systemFont(ofSize: 13), color: .labelColor)
+    let detail = makeLabel(
+        row.detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 2)
+    let texts = NSStackView(views: [title, detail])
+    texts.orientation = .vertical
+    texts.alignment = .leading
+    texts.spacing = 1
+
+    let spacer = NSView()
+    spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    var views: [NSView] = [dot, texts, spacer]
+    if let actionTitle = row.actionTitle {
+        let button = ActionButton(
+            title: actionTitle, target: target, action: action)
+        button.rowAction = row.action
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.isEnabled = row.actionEnabled
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        views.append(button)
+    }
+    let stack = NSStackView(views: views)
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+    return stack
+}
+
 
 final class StatusPopoverViewController: NSViewController {
     var onAction: ((MenuRow.Action) -> Void)?
@@ -139,43 +180,7 @@ final class StatusPopoverViewController: NSViewController {
     }
 
     private func makeRow(_ row: PopoverRow, width: CGFloat) -> NSView {
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 4
-        dot.layer?.backgroundColor = popoverStateColor(row.state).cgColor
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
-        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
-
-        let title = makeLabel(row.title, font: .systemFont(ofSize: 13), color: .labelColor)
-        let detail = makeLabel(
-            row.detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 2)
-        let texts = NSStackView(views: [title, detail])
-        texts.orientation = .vertical
-        texts.alignment = .leading
-        texts.spacing = 1
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        var views: [NSView] = [dot, texts, spacer]
-        if let actionTitle = row.actionTitle {
-            let button = ActionButton(
-                title: actionTitle, target: self, action: #selector(rowButtonClicked(_:)))
-            button.rowAction = row.action
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.isEnabled = row.actionEnabled
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            views.append(button)
-        }
-        let stack = NSStackView(views: views)
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
-        return stack
+        makeComponentRow(row, width: width, target: self, action: #selector(rowButtonClicked(_:)))
     }
 
     private func makeFooter(_ model: PopoverModel, width: CGFloat) -> NSView {
@@ -189,7 +194,13 @@ final class StatusPopoverViewController: NSViewController {
         quit.setContentHuggingPriority(.required, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let stack = NSStackView(views: [version, spacer, quit])
+        let open = ActionButton(
+            title: "Open Browxai", target: self, action: #selector(rowButtonClicked(_:)))
+        open.rowAction = .openCompanion
+        open.bezelStyle = .rounded
+        open.controlSize = .small
+        open.setContentHuggingPriority(.required, for: .horizontal)
+        let stack = NSStackView(views: [version, spacer, open, quit])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
