@@ -9,7 +9,16 @@ import Foundation
 
 let statusPopoverWidth: CGFloat = 320
 
-final class ActionButton: NSButton {
+/// Anything a row can hand to its controller when clicked or flipped.
+protocol RowActionCarrying: AnyObject {
+    var rowAction: MenuRow.Action { get }
+}
+
+final class ActionButton: NSButton, RowActionCarrying {
+    var rowAction: MenuRow.Action = .none
+}
+
+final class ActionSwitch: NSSwitch, RowActionCarrying {
     var rowAction: MenuRow.Action = .none
 }
 
@@ -64,7 +73,16 @@ func makeComponentRow(_ row: PopoverRow, width: CGFloat, target: AnyObject, acti
     spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     var views: [NSView] = [dot, texts, spacer]
-    if let actionTitle = row.actionTitle {
+    if case .toggle(let isOn) = row.control {
+        let toggle = ActionSwitch()
+        toggle.rowAction = row.action
+        toggle.state = isOn ? .on : .off
+        toggle.isEnabled = row.actionEnabled
+        toggle.target = target
+        toggle.action = action
+        toggle.setContentHuggingPriority(.required, for: .horizontal)
+        views.append(toggle)
+    } else if let actionTitle = row.actionTitle {
         let button = ActionButton(
             title: actionTitle, target: target, action: action)
         button.rowAction = row.action
@@ -216,7 +234,7 @@ final class StatusPopoverViewController: NSViewController {
         onAction?(model.serviceToggleAction)
     }
 
-    @objc private func rowButtonClicked(_ sender: ActionButton) {
-        onAction?(sender.rowAction)
+    @objc private func rowButtonClicked(_ sender: Any) {
+        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
 }

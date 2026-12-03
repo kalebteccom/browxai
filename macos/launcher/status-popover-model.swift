@@ -22,6 +22,13 @@ enum PopoverRowState: Equatable {
     case unknown
 }
 
+enum PopoverRowControl: Equatable {
+    case button
+    /// A switch showing `isOn`. Flipping it runs `PopoverRow.action`, which is the action
+    /// that moves to the opposite state.
+    case toggle(isOn: Bool)
+}
+
 struct PopoverRow: Equatable {
     let title: String
     let detail: String
@@ -29,6 +36,7 @@ struct PopoverRow: Equatable {
     let actionTitle: String?
     let action: MenuRow.Action
     let actionEnabled: Bool
+    var control: PopoverRowControl = .button
 }
 
 struct PopoverModel: Equatable {
@@ -200,17 +208,17 @@ func buildPopoverModel(
     // Start at login
     switch snapshot.loginItem {
     case .enabled:
-        let title = pendingAction == .loginItemUnregister ? "Turning off..." : "Turn off"
         rows.append(
             PopoverRow(
                 title: "Start at login", detail: "On", state: .ok,
-                actionTitle: title, action: .loginItemUnregister, actionEnabled: !busy))
+                actionTitle: nil, action: .loginItemUnregister, actionEnabled: !busy,
+                control: .toggle(isOn: true)))
     case .notRegistered:
-        let title = pendingAction == .loginItemRegister ? "Turning on..." : "Turn on"
         rows.append(
             PopoverRow(
                 title: "Start at login", detail: "Off", state: .off,
-                actionTitle: title, action: .loginItemRegister, actionEnabled: !busy))
+                actionTitle: nil, action: .loginItemRegister, actionEnabled: !busy,
+                control: .toggle(isOn: false)))
     case .requiresApproval:
         rows.append(
             PopoverRow(

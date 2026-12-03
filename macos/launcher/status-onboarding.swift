@@ -242,8 +242,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Actions
 
-    @objc private func rowClicked(_ sender: ActionButton) {
-        onAction?(sender.rowAction)
+    @objc private func rowClicked(_ sender: Any) {
+        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
 
     @objc private func nextClicked() {
