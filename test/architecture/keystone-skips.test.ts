@@ -18,13 +18,34 @@ import {
   hostGate,
   REQUIRE_BROWSER_ENV,
 } from "../keystone/keystone-gate.js";
+import {
+  FILE_CEILING_ENV,
+  FILE_TARGET_ENV,
+  KEYSTONE_FILE_CEILING_S,
+  KEYSTONE_FILE_TARGET_S,
+  KEYSTONE_SHARD_CEILING_S,
+  KEYSTONE_SHARD_TARGET_S,
+  KEYSTONE_SLOW_ALLOW,
+  SHARD_CEILING_ENV,
+  SHARD_TARGET_ENV,
+} from "../keystone/duration-budget.js";
 import { MUST_RUN_KEYSTONES } from "../keystone/must-run.js";
 import {
+  aggregateFileTimes,
+  budgetBreaches,
+  budgetsFromEnv,
+  formatCeilingFailure,
   formatMustRunFailure,
+  formatOverTarget,
   formatSkipSummary,
+  formatTimeTable,
+  hasBreach,
   isCi,
+  moduleWallMs,
   mustRunSkips,
   NO_REASON,
+  shardTotalMs,
+  slowestFiles,
   summarizeSkips,
 } from "../keystone/skip-reporter.js";
 
@@ -249,5 +270,147 @@ describe("must-run keystones", () => {
     expect(isCi({ CI: "false" })).toBe(false);
     expect(isCi({ CI: "true" })).toBe(true);
     expect(isCi({ CI: "woodpecker" })).toBe(true);
+  });
+});
+
+const A = "test/keystone/a.keystone.test.ts";
+const B = "test/keystone/b.keystone.test.ts";
+const C = "test/keystone/c.keystone.test.ts";
+
+describe("keystone file times", () => {
+  it("adds the five module durations into one wall time", () => {
+    expect(
+      moduleWallMs({
+        environmentSetupDuration: 1,
+        prepareDuration: 2,
+        setupDuration: 3,
+        collectDuration: 4,
+        duration: 5,
+      }),
+    ).toBe(15);
+  });
+
+  it("sums times by file, slowest first, ties by path", () => {
+    const sorted = aggregateFileTimes([
+      { file: C, ms: 3500 },
+      { file: B, ms: 3000 },
+      { file: A, ms: 1000 },
+      { file: A, ms: 2500 },
+    ]);
+    expect(sorted).toEqual([
+      { file: A, ms: 3500 },
+      { file: C, ms: 3500 },
+      { file: B, ms: 3000 },
+    ]);
+    expect(shardTotalMs(sorted)).toBe(10_000);
+    expect(slowestFiles(sorted, 2).map((t) => t.file)).toEqual([A, C]);
+    expect(slowestFiles(sorted, 10)).toHaveLength(3);
+    expect(slowestFiles(sorted, 0)).toEqual([]);
+  });
+
+  it("prints one keystone-time line per slow file and the shard total", () => {
+    const sorted = aggregateFileTimes([
+      { file: A, ms: 3500 },
+      { file: C, ms: 3449 },
+      { file: B, ms: 3000 },
+    ]);
+    expect(formatTimeTable(sorted, 2)).toBe(
+      [`keystone-time: 3.5s ${A}`, `keystone-time: 3.4s ${C}`, "keystone-shard-total: 9.9s"].join(
+        "\n",
+      ),
+    );
+    expect(formatTimeTable([], 10)).toBe("keystone-shard-total: 0.0s");
+  });
+});
+
+describe("keystone time budgets", () => {
+  const D = "test/keystone/d.keystone.test.ts";
+  const times = [
+    { file: A, ms: 200_000 },
+    { file: B, ms: 190_000 },
+    { file: C, ms: 95_000 },
+    { file: D, ms: 90_000 },
+  ];
+  const target = { fileS: 90, shardS: 360 };
+  const ceiling = { fileS: 180, shardS: 600 };
+  const allow = { [A]: "drives three engines in turn" };
+
+  it("warns for every file and the shard over the target; a time at the limit passes", () => {
+    const over = budgetBreaches(times, target);
+    expect(over).toEqual({ files: times.slice(0, 3), shardMs: 575_000 });
+    expect(formatOverTarget(over, target)).toEqual([
+      `keystone-over-target: 200.0s ${A}, file target 90s`,
+      `keystone-over-target: 190.0s ${B}, file target 90s`,
+      `keystone-over-target: 95.0s ${C}, file target 90s`,
+      "keystone-over-target: 575.0s shard total, shard target 360s",
+    ]);
+    expect(formatOverTarget({ files: [] }, target)).toEqual([]);
+  });
+
+  it("fails a file over the file ceiling unless allow-listed", () => {
+    const breaches = budgetBreaches(times, ceiling, allow);
+    expect(breaches).toEqual({ files: [{ file: B, ms: 190_000 }] });
+    expect(hasBreach(breaches)).toBe(true);
+  });
+
+  it("fails the shard total over the shard ceiling, allow-listed files included", () => {
+    const over = budgetBreaches(times, { fileS: 300, shardS: 500 }, allow);
+    expect(over).toEqual({ files: [], shardMs: 575_000 });
+    expect(hasBreach(over)).toBe(true);
+    const atCeiling = budgetBreaches(times, { fileS: 300, shardS: 575 }, allow);
+    expect(atCeiling).toEqual({ files: [] });
+    expect(hasBreach(atCeiling)).toBe(false);
+  });
+
+  it("names each offender over the ceiling and says how to allow-list a slow file", () => {
+    expect(
+      formatCeilingFailure({ files: [{ file: B, ms: 190_000 }], shardMs: 700_000 }, ceiling),
+    ).toBe(
+      [
+        "keystone budget: over the ceiling, failing the run",
+        `  ${B}: 190.0s, file ceiling 180s`,
+        "  shard total: 700.0s, shard ceiling 600s",
+        "  a file known to be slow goes in KEYSTONE_SLOW_ALLOW in test/keystone/duration-budget.ts with the reason it is slow",
+      ].join("\n"),
+    );
+    expect(formatCeilingFailure({ files: [], shardMs: 700_000 }, ceiling)).not.toContain(
+      "KEYSTONE_SLOW_ALLOW",
+    );
+  });
+
+  it("reads both tiers from the environment, falling back to the defaults", () => {
+    expect(budgetsFromEnv({})).toEqual({
+      target: { fileS: KEYSTONE_FILE_TARGET_S, shardS: KEYSTONE_SHARD_TARGET_S },
+      ceiling: { fileS: KEYSTONE_FILE_CEILING_S, shardS: KEYSTONE_SHARD_CEILING_S },
+    });
+    expect(budgetsFromEnv({ [FILE_TARGET_ENV]: "45", [SHARD_CEILING_ENV]: " " })).toEqual({
+      target: { fileS: 45, shardS: KEYSTONE_SHARD_TARGET_S },
+      ceiling: { fileS: KEYSTONE_FILE_CEILING_S, shardS: KEYSTONE_SHARD_CEILING_S },
+    });
+    for (const name of [FILE_TARGET_ENV, FILE_CEILING_ENV, SHARD_TARGET_ENV, SHARD_CEILING_ENV]) {
+      for (const bad of ["0", "-1", "abc", "Infinity"]) {
+        expect(() => budgetsFromEnv({ [name]: bad })).toThrow(
+          `${name} must be a positive number of seconds, got "${bad}"`,
+        );
+      }
+    }
+  });
+
+  it("rejects a target above its ceiling and accepts a target equal to it", () => {
+    expect(() => budgetsFromEnv({ [FILE_TARGET_ENV]: "200" })).toThrow(
+      "file target 200s is above file ceiling 180s",
+    );
+    expect(() => budgetsFromEnv({ [SHARD_CEILING_ENV]: "300" })).toThrow(
+      "shard target 360s is above shard ceiling 300s",
+    );
+    expect(budgetsFromEnv({ [FILE_TARGET_ENV]: "180" }).target.fileS).toBe(180);
+  });
+
+  it("allow-lists only keystone files that exist, each with a reason", () => {
+    for (const [path, reason] of Object.entries(KEYSTONE_SLOW_ALLOW)) {
+      expect(() => readFileSync(join(__dirname, "..", "..", path), "utf8"), path).not.toThrow();
+      expect(path).toMatch(/^test\/keystone\/.+\.keystone\.test\.ts$/);
+      expect(reason.trim(), path).not.toBe("");
+    }
   });
 });
