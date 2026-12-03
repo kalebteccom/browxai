@@ -341,6 +341,74 @@ describe("blindFillOutcome with an engine transport", () => {
   });
 });
 
+describe("blindFillOutcome with a transport preflight (Android helper)", () => {
+  function prepared(prepare: () => Promise<readonly string[]>) {
+    return {
+      ...request(ALIAS).req,
+      type: vi.fn(async () => undefined),
+      prepare: vi.fn(prepare),
+    };
+  }
+
+  it("runs the preflight before the budget and the person, and returns its warnings", async () => {
+    const { gate, access } = fakeGate();
+    const order: string[] = [];
+    gate.takeFill = vi.fn(() => {
+      order.push("takeFill");
+      return true;
+    });
+    gate.confirm = vi.fn(async () => {
+      order.push("confirm");
+      return { ok: true, reason: "approved" };
+    });
+    const req = prepared(async () => {
+      order.push("prepare");
+      return ["echo warning"];
+    });
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({
+      kind: "typed",
+      warnings: ["echo warning"],
+    });
+    expect(order).toEqual(["prepare", "takeFill", "confirm"]);
+    expect(req.type).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when the preflight throws, before counting the fill or asking anyone", async () => {
+    const { gate, access } = fakeGate();
+    const req = prepared(async () => {
+      throw new Error(`native-secret-helper-unavailable: no helper near ${VALUE}`);
+    });
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({
+      kind: "refused",
+      error: "native-secret-helper-unavailable: no helper near <APP_PASSWORD>",
+    });
+    expect(gate.takeFill).not.toHaveBeenCalled();
+    expect(gate.confirm).not.toHaveBeenCalled();
+    expect(req.type).not.toHaveBeenCalled();
+  });
+
+  it("counts a fill the person then denies", async () => {
+    const confirm = vi.fn(async () => ({ ok: false, reason: "human-declined" }));
+    const { gate, access } = fakeGate({ confirm });
+    const req = prepared(async () => []);
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({
+      kind: "refused",
+      error: "native-secret-confirm-denied: human-declined",
+    });
+    expect(gate.takeFill).toHaveBeenCalledTimes(1);
+    expect(req.type).not.toHaveBeenCalled();
+  });
+
+  it("never runs the preflight through blindSecretFill", async () => {
+    const { access } = fakeGate();
+    const req = prepared(async () => []);
+    const err = await blindSecretFill(access, req);
+    expect(err).toMatch(/^native-secret-unsupported: every gate passed/);
+    expect(req.prepare).not.toHaveBeenCalled();
+    expect(req.type).not.toHaveBeenCalled();
+  });
+});
+
 describe("blindSecretPress", () => {
   it("keeps native-secret-unsupported without the gate", () => {
     const err = blindSecretPress({ names: () => ["APP_PASSWORD"] }, ALIAS, "ios-app", WHY);

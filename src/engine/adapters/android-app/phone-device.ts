@@ -11,6 +11,8 @@ import type {
   NativeAppGuard,
   NativeAppVerb,
   NativeLogStream,
+  NativeSecretTypeReport,
+  NativeSecretTypeRequest,
   NativeVideoProcess,
 } from "../../native-types.js";
 import { log } from "../../../util/logging.js";
@@ -38,7 +40,7 @@ import {
   type AndroidRunAsOp,
   type AndroidScratchOp,
 } from "./device.js";
-import { ALLOWED_PHONE_KEYCODES, foregroundRefusal, sanitizePhoneIO } from "./phone-io.js";
+import { assertPhoneKeyAllowed, foregroundRefusal, sanitizePhoneIO } from "./phone-io.js";
 export { ALLOWED_PHONE_KEYCODES, sanitizePhoneIO } from "./phone-io.js";
 import {
   androidAppVerdict,
@@ -55,6 +57,7 @@ import { isSystemAppPrefix } from "./device-settings.js";
 import type { AndroidDeviceRateLimiter } from "./device-limits.js";
 import { runPhonePinch } from "./pinch-phone.js";
 import type { AndroidPinchReport, AndroidPinchRequest } from "./pinch-runner.js";
+import { readShowPassword, runSecretTyping, showPasswordVerdict } from "./secret-text-runner.js";
 
 const READ_RETRY_MS = 1_000;
 const INSTALL_TIMEOUT_MS = 180_000;
@@ -164,22 +167,7 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
 
   /** Validate G8 key policy before any target tap, rate-limit charge, or adb call. */
   assertKeyAllowed(keycode: string, opts?: { raw?: boolean }): void {
-    if (opts?.raw === true) {
-      throw new NativeDeviceError(
-        "android-device-key-refused",
-        `raw KEYCODE_* names ("${keycode}") are refused on a physical Android device. Use the ` +
-          "allowed named keys (back, home, enter, tab, escape, backspace, delete, space, arrows, " +
-          "volumeup, volumedown) or a single character.",
-      );
-    }
-    if (!ALLOWED_PHONE_KEYCODES.has(keycode)) {
-      throw new NativeDeviceError(
-        "android-device-key-refused",
-        `key "${keycode}" is refused on a physical Android device (power, menu, search, appswitch ` +
-          "and arbitrary keycodes are disallowed; browxai never locks or wakes a phone). Allowed: " +
-          "back, home, enter, tab, escape, backspace, delete, space, arrows, volumeup, volumedown.",
-      );
-    }
+    assertPhoneKeyAllowed(keycode, opts);
   }
 
   override async keyEvent(keycode: string, opts?: { raw?: boolean }): Promise<void> {
@@ -210,6 +198,32 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
       },
       req,
     );
+  }
+
+  /** Blind secret preflight on a phone (RFC 0019 D6): the helper resolves, and
+   *  `show_password` is read. Echo on warns, or refuses under
+   *  BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT=1. */
+  override async prepareSecretTyping(
+    env: Readonly<Record<string, string | undefined>> = process.env,
+  ): Promise<NativeSecretTypeReport> {
+    await super.prepareSecretTyping(env);
+    const raw = await readShowPassword(this.phoneIo, this.serial);
+    return { warnings: showPasswordVerdict(raw, env) };
+  }
+
+  /** Blind secret typing on a phone: before every chunk, the G5 foreground
+   *  fence and one input-rate charge; a transport drop is never retried. The
+   *  sanitized phone IO already masks the serial in helper stderr. */
+  override async typeSecret(req: NativeSecretTypeRequest): Promise<NativeSecretTypeReport> {
+    return runSecretTyping(this, this.phoneIo, req, {
+      beforeChunk: async () => {
+        this.deps.limits.check("input");
+        await this.assertForeground();
+        this.deps.limits.take("input");
+      },
+      sleep: this.sleep,
+      unconfirmedOnTransportFailure: true,
+    });
   }
 
   // ─── App lifecycle (G2, G3, G4, G7, G10, G12, G13, G14, Install) ────────────

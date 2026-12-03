@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PINCH_MAIN_CLASS,
+  TEXT_MAIN_CLASS,
   chmodPinchDexArgs,
   isManagedPinchDirPath,
   isManagedPinchDexPath,
@@ -25,6 +26,7 @@ import {
   pushPinchDexArgs,
   removePinchDirArgs,
   verifyAndExecPinchArgs,
+  verifyAndExecTextArgs,
 } from "./adb-pinch-commands.js";
 import type { PinchHelperArgTuple } from "./pinch-geometry.js";
 
@@ -193,6 +195,36 @@ describe("confined path validation and argv builders", () => {
         gestureArgs: [500.5, 1200, 460, 1200, 580, 1200, 620, 1200, 240, 12],
       }),
     ).toThrow(/android-pinch-invalid-args/);
+  });
+
+  it("launches the secret text entry point with the same verify script and only a mode word", () => {
+    const base = {
+      remoteDir: VALID_DIR,
+      remoteDex: VALID_DEX,
+      expectedSha256: VALID_SHA,
+      expectedBytes: 4096,
+      serial: "emulator-5554",
+    };
+    const argv = verifyAndExecTextArgs({ ...base, mode: "clear-type" });
+    const script = extractShScript(argv);
+    expect(script).toContain('[ -w "$dex" ]');
+    expect(script).toContain("command -v sha256sum");
+    expect(script).toContain(`exec env CLASSPATH="$dex" app_process / ${TEXT_MAIN_CLASS} "$@"`);
+    expect(script).not.toContain(PINCH_MAIN_CLASS);
+    expect(argv.slice(-5)).toEqual([
+      `'${VALID_DIR}'`,
+      `'${VALID_DEX}'`,
+      `'${VALID_SHA}'`,
+      "'4096'",
+      "clear-type",
+    ]);
+    expect(verifyAndExecTextArgs({ ...base, mode: "type" }).at(-1)).toBe("type");
+    expect(() => verifyAndExecTextArgs({ ...base, mode: "secret" as unknown as "type" })).toThrow(
+      /android-pinch-invalid-args/,
+    );
+    expect(() =>
+      verifyAndExecTextArgs({ ...base, expectedSha256: "INVALID", mode: "type" }),
+    ).toThrow(/android-pinch-invalid-pin/);
   });
 
   it("builds /proc/$pid/cmdline-verified TERM and KILL commands", () => {

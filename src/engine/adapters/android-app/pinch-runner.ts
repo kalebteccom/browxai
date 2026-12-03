@@ -1,22 +1,16 @@
-// Per-session Android multi-touch pinch helper orchestration (RFC 0018 D4-D11).
-//
-// Owns module-level `WeakMap` session state (no mutable fields on
-// `NativeSessionHandle`), single-flight enforcement, close-during-start races,
-// confined staging under `/data/local/tmp/browx-pinch-<16hex>/pinch.dex`,
-// single-invocation positional `sh -c` verify+exec, host deadline, optional
-// physical-device G3 mid-gesture foreground polling, PID-verified
-// `SIGTERM` (250 ms) -> `SIGKILL` remote teardown, and guarded `rm -rf` cleanup.
+// Runs one Android multi-touch pinch through the helper DEX (RFC 0018 D4-D11):
+// geometry and bounds checks, staging, single-invocation positional `sh -c`
+// verify+exec, host deadline, optional physical-device G3 mid-gesture
+// foreground polling, and the pinch-specific error mapping. The session state
+// it runs on (single-flight lock, confined staging under
+// `/data/local/tmp/browx-pinch-<16hex>/pinch.dex`, close-during-start races,
+// PID-verified `SIGTERM` (250 ms) -> `SIGKILL` teardown, guarded `rm -rf`
+// cleanup) lives in `helper-session.ts`, shared with the secret text helper.
 
-import { randomBytes } from "node:crypto";
 import { firstAdbErrorLine } from "./adb-commands.js";
 import {
-  chmodPinchDexArgs,
-  mkdirPinchDirArgs,
   parsePinchOutput,
   parsePinchPidLine,
-  pinchPathsForToken,
-  pushPinchDexArgs,
-  removePinchDirArgs,
   verifyAndExecPinchArgs,
 } from "./adb-pinch-commands.js";
 import type { AndroidDeviceIO } from "./device.js";
@@ -36,18 +30,27 @@ import {
 import {
   spawnAndroidPinchProcess,
   startPinchForegroundPoller,
-  stopRemotePinchPid,
-  type AndroidPinchProcess,
   type PinchForegroundVerdict,
 } from "./pinch-process.js";
+import {
+  DEFAULT_REMOTE_TERM_GRACE_MS,
+  acquireHelperLock,
+  assertNotClosed,
+  defaultSleep,
+  ensureDexStaged,
+  removeStagedDirBestEffort,
+  stateFor,
+  triggerAbort,
+  type AbortReason,
+  type AndroidPinchSessionState,
+} from "./helper-session.js";
+export { disposeAndroidPinchSession } from "./helper-session.js";
 
 const MIN_PINCH_SDK = 29;
 const HOST_TIMEOUT_OVERHEAD_MS = 3_000;
 const HOST_TIMEOUT_MAX_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
 const DEFAULT_MIN_POLL_DURATION_MS = 150;
-const DEFAULT_REMOTE_TERM_GRACE_MS = 250;
-const PUSH_TIMEOUT_MS = 30_000;
 
 export interface AndroidPinchRequest {
   readonly coords: { readonly x: number; readonly y: number };
@@ -90,64 +93,6 @@ export interface AndroidPinchRunHooks {
   readonly unconfirmedOnTransportFailure?: boolean;
 }
 
-interface AbortReason {
-  readonly code: string;
-  readonly message: string;
-}
-
-interface AndroidPinchSessionState {
-  readonly token: string;
-  readonly remoteDir: string;
-  readonly remoteDex: string;
-  staged: boolean;
-  stagedSha256: string | null;
-  stagedBytes: number;
-  inFlight: boolean;
-  closed: boolean;
-  cachedSdk: number | null;
-  activeProcess: AndroidPinchProcess | null;
-  activeRemotePid: number | null;
-  abortReason: AbortReason | null;
-  abortPromise: Promise<void> | null;
-  inFlightDone: Promise<void> | null;
-  lastIo: AndroidDeviceIO | null;
-}
-
-const sessionStates = new WeakMap<object, AndroidPinchSessionState>();
-
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t.unref();
-  });
-
-function stateFor(device: object): AndroidPinchSessionState {
-  let state = sessionStates.get(device);
-  if (!state) {
-    const token = randomBytes(8).toString("hex");
-    const { remoteDir, remoteDex } = pinchPathsForToken(token);
-    state = {
-      token,
-      remoteDir,
-      remoteDex,
-      staged: false,
-      stagedSha256: null,
-      stagedBytes: 0,
-      inFlight: false,
-      closed: false,
-      cachedSdk: null,
-      activeProcess: null,
-      activeRemotePid: null,
-      abortReason: null,
-      abortPromise: null,
-      inFlightDone: null,
-      lastIo: null,
-    };
-    sessionStates.set(device, state);
-  }
-  return state;
-}
-
 function wrapPinchError(err: unknown, fallbackCode: string): NativeDeviceError {
   if (err instanceof NativeDeviceError) return err;
   const raw = err instanceof Error ? err.message : String(err);
@@ -166,87 +111,6 @@ function resolveDexOrThrow(env: Readonly<Record<string, string | undefined>>): V
     );
   } catch (err) {
     throw wrapPinchError(err, NATIVE_PINCH_NEEDS_DRIVER_CODE);
-  }
-}
-
-async function removeStagedDirBestEffort(
-  state: AndroidPinchSessionState,
-  io: AndroidDeviceIO,
-  serial: string,
-): Promise<void> {
-  if (!state.staged) return;
-  state.staged = false;
-  state.stagedSha256 = null;
-  state.stagedBytes = 0;
-  await io.text(removePinchDirArgs(state.remoteDir, serial)).catch(() => undefined);
-}
-
-function triggerAbort(
-  state: AndroidPinchSessionState,
-  io: AndroidDeviceIO,
-  serial: string,
-  reason: AbortReason,
-  opts: { graceMs: number; sleep: (ms: number) => Promise<void> },
-): Promise<void> {
-  if (!state.abortReason) state.abortReason = reason;
-  if (state.abortPromise) return state.abortPromise;
-  const proc = state.activeProcess;
-  state.abortPromise = (async () => {
-    const pidAtStart = state.activeRemotePid;
-    if (pidAtStart !== null) {
-      // Send PID-verified remote SIGTERM -> SIGKILL in parallel with stopping the
-      // local adb client so a slow local client exit never delays stopping app_process.
-      await Promise.all([
-        proc?.stop().catch(() => undefined),
-        stopRemotePinchPid((args) => io.text(args), serial, pidAtStart, opts.graceMs, opts.sleep),
-      ]);
-      return;
-    }
-    await proc?.stop().catch(() => undefined);
-    const latePid = state.activeRemotePid;
-    if (latePid !== null) {
-      await stopRemotePinchPid((args) => io.text(args), serial, latePid, opts.graceMs, opts.sleep);
-    }
-  })();
-  return state.abortPromise;
-}
-
-function assertNotClosed(state: AndroidPinchSessionState): void {
-  if (state.closed) {
-    throw new NativeDeviceError(
-      "android-pinch-session-closed",
-      "session closed while preparing or running android-app gesture_pinch.",
-    );
-  }
-}
-
-async function ensureDexStaged(
-  state: AndroidPinchSessionState,
-  io: AndroidDeviceIO,
-  serial: string,
-  dex: VerifiedPinchDex,
-): Promise<void> {
-  if (state.staged && state.stagedSha256 === dex.sha256 && state.stagedBytes === dex.bytes) {
-    return;
-  }
-  if (state.staged) {
-    await removeStagedDirBestEffort(state, io, serial);
-  }
-  assertNotClosed(state);
-  await io.text(mkdirPinchDirArgs(state.remoteDir, serial));
-  // Register staged ONLY after plain mkdir succeeds (RFC 0018 D10).
-  state.staged = true;
-  try {
-    assertNotClosed(state);
-    await io.text(pushPinchDexArgs(dex.path, state.remoteDex, serial), PUSH_TIMEOUT_MS);
-    assertNotClosed(state);
-    await io.text(chmodPinchDexArgs(state.remoteDex, serial));
-    assertNotClosed(state);
-    state.stagedSha256 = dex.sha256;
-    state.stagedBytes = dex.bytes;
-  } catch (err) {
-    await removeStagedDirBestEffort(state, io, serial);
-    throw err;
   }
 }
 
@@ -411,18 +275,11 @@ export async function runAndroidPinch(
   const state = stateFor(device);
   state.lastIo = io;
   assertNotClosed(state);
-  if (state.inFlight) {
-    throw new NativeDeviceError(
-      "android-pinch-in-progress",
-      "another gesture_pinch is already running on this android-app session; wait for it to finish.",
-    );
-  }
-
-  let markDone!: () => void;
-  state.inFlight = true;
-  state.inFlightDone = new Promise<void>((resolve) => {
-    markDone = resolve;
-  });
+  const release = acquireHelperLock(
+    state,
+    "android-pinch-in-progress",
+    "another gesture_pinch is already running on this android-app session; wait for it to finish.",
+  );
 
   const abortOpts = {
     graceMs: hooks.remoteTermGraceMs ?? DEFAULT_REMOTE_TERM_GRACE_MS,
@@ -459,48 +316,6 @@ export async function runAndroidPinch(
     }
     throw err;
   } finally {
-    state.inFlight = false;
-    state.inFlightDone = null;
-    markDone();
-  }
-}
-
-/**
- * Close-time cleanup for one `AndroidDevice` session (RFC 0018 D10).
- * Stops any in-flight helper (child + PID-verified remote `SIGTERM` -> `SIGKILL`),
- * waits for close-during-start staging to settle, and removes `/data/local/tmp/browx-pinch-<16hex>`.
- * Never throws.
- */
-export async function disposeAndroidPinchSession(
-  device: Pick<AndroidPinchDeviceSurface, "serial">,
-  ioOverride?: AndroidDeviceIO,
-  opts: {
-    readonly remoteTermGraceMs?: number;
-    readonly sleep?: (ms: number) => Promise<void>;
-  } = {},
-): Promise<void> {
-  const state = sessionStates.get(device);
-  if (!state) return;
-  state.closed = true;
-  const io = ioOverride ?? state.lastIo;
-  const graceMs = opts.remoteTermGraceMs ?? DEFAULT_REMOTE_TERM_GRACE_MS;
-  const sleep = opts.sleep ?? defaultSleep;
-
-  if (state.activeProcess && io) {
-    await triggerAbort(
-      state,
-      io,
-      device.serial,
-      { code: "android-pinch-session-closed", message: "session closed during pinch." },
-      { graceMs, sleep },
-    ).catch(() => undefined);
-  }
-
-  if (state.inFlightDone) {
-    await state.inFlightDone.catch(() => undefined);
-  }
-
-  if (state.staged && io) {
-    await removeStagedDirBestEffort(state, io, device.serial).catch(() => undefined);
+    release();
   }
 }

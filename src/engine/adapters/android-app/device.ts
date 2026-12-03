@@ -17,7 +17,12 @@
 // names the fix instead of surfacing adb's stderr.
 
 import { execFile } from "node:child_process";
-import type { NativeLogStream, NativeVideoProcess } from "../../native-types.js";
+import type {
+  NativeLogStream,
+  NativeSecretTypeReport,
+  NativeSecretTypeRequest,
+  NativeVideoProcess,
+} from "../../native-types.js";
 import { spawnNativeLogProcess } from "../../native-log-process.js";
 import { spawnNativeVideoProcess } from "../../native-video-process.js";
 import {
@@ -75,6 +80,7 @@ import {
   type AndroidPinchReport,
   type AndroidPinchRequest,
 } from "./pinch-runner.js";
+import { resolveSecretHelper, runSecretTyping } from "./secret-text-runner.js";
 
 export type AndroidScratchOp =
   | { kind: "mkdir" | "removeDir"; dir: string }
@@ -97,7 +103,9 @@ export interface AndroidDeviceIO {
   binary(args: readonly string[], timeoutMs?: number): Promise<Buffer>;
   spawnStream?(args: readonly string[], scopeKey: string): NativeLogStream;
   spawnVideo?(args: readonly string[]): NativeVideoProcess;
-  spawnPinch?(args: readonly string[]): AndroidPinchProcess;
+  /** Spawn a one-shot helper child. `opts.stdin` is written to the child's
+   *  stdin and closed; the secret text helper takes its only payload there. */
+  spawnPinch?(args: readonly string[], opts?: { stdin?: Buffer }): AndroidPinchProcess;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -154,7 +162,7 @@ export function defaultDeviceIO(adbPath = "adb"): AndroidDeviceIO {
       Buffer.from((await run(args, timeoutMs, "buffer")) as Buffer),
     spawnStream: (args, scopeKey) => spawnNativeLogProcess(adbPath, args, scopeKey),
     spawnVideo: (args) => spawnNativeVideoProcess(adbPath, args),
-    spawnPinch: (args) => spawnAndroidPinchProcess(adbPath, args),
+    spawnPinch: (args, opts) => spawnAndroidPinchProcess(adbPath, args, opts),
   };
 }
 
@@ -293,6 +301,25 @@ export class AndroidDevice {
    *  null and `BROWX_ANDROID_PINCH_DEX_PATH` is unset. */
   async pinch(req: AndroidPinchRequest): Promise<AndroidPinchReport> {
     return runAndroidPinch(this, this.io, req);
+  }
+
+  /** Check that blind secret typing can run before anyone is asked to approve
+   *  it (RFC 0019 D5): the helper DEX resolves. Throws a named refusal. */
+  prepareSecretTyping(
+    env: Readonly<Record<string, string | undefined>> = process.env,
+  ): Promise<NativeSecretTypeReport> {
+    try {
+      resolveSecretHelper(env);
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+    return Promise.resolve({ warnings: [] });
+  }
+
+  /** Type a resolved secret into the focused password field through the
+   *  stdin-fed text helper, never through `input text` (RFC 0019 D5 to D7). */
+  async typeSecret(req: NativeSecretTypeRequest): Promise<NativeSecretTypeReport> {
+    return runSecretTyping(this, this.io, req);
   }
 
   // ─── App lifecycle ──────────────────────────────────────────────────────────

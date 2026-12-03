@@ -29,6 +29,10 @@ export interface AndroidPinchProcess {
 
 export interface AndroidPinchProcessOptions {
   readonly sigtermGraceMs?: number;
+  /** Bytes written to the child's stdin, which is then closed (RFC 0019 D5).
+   *  Absent means stdin is ignored, as for the pinch helper. The buffer is
+   *  zeroed once the write completes or fails. */
+  readonly stdin?: Buffer;
 }
 
 export function spawnAndroidPinchProcess(
@@ -37,9 +41,16 @@ export function spawnAndroidPinchProcess(
   opts: AndroidPinchProcessOptions = {},
 ): AndroidPinchProcess {
   const sigtermGraceMs = opts.sigtermGraceMs ?? DEFAULT_SIGTERM_GRACE_MS;
+  const stdinPayload = opts.stdin;
   const child: ChildProcess = spawn(command, [...args], {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [stdinPayload ? "pipe" : "ignore", "pipe", "pipe"],
   });
+  if (stdinPayload) {
+    // An early child exit closes the pipe; that error is reported through the
+    // exit status, never with the payload attached.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(stdinPayload, () => stdinPayload.fill(0));
+  }
 
   let stdoutText = "";
   let stderrText = "";
@@ -90,6 +101,7 @@ export function spawnAndroidPinchProcess(
       if (exited) return;
       exited = true;
       clearTimer();
+      stdinPayload?.fill(0);
       if (pendingLine.length > 0) {
         emitLine(pendingLine);
         pendingLine = "";

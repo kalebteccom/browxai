@@ -71,6 +71,17 @@ export interface FakeAdbOptions {
   pinchDelayMs?: number;
   /** Optional host file written as soon as fake `app_process` emits `PID:<n>` (ready sentinel). */
   pinchStartedSentinelPath?: string | null;
+  /** Outcome of the fake secret text helper (`TextMain`). Default `"ok"`. */
+  textMode?: "ok" | "unsupported-chars";
+  /** After this many text helper runs, swap the hierarchy for `hierarchyAfterText`
+   *  (simulates focus leaving the password field mid-typing). Null disables. */
+  textFocusLossAfter?: number | null;
+  /** The hierarchy served once `textFocusLossAfter` text runs completed. */
+  hierarchyAfterText?: string | null;
+  /** Output of `adb shell settings get system show_password`. Default `"null"`. */
+  showPassword?: string;
+  /** Strings the stand-in watches for in its own environment; any hit is logged. */
+  watchValues?: string[];
 }
 
 interface FakeAdbState {
@@ -93,12 +104,27 @@ interface FakeAdbState {
   pinchFakePid: number;
   pinchDelayMs: number;
   pinchStartedSentinelPath: string | null;
+  textMode: "ok" | "unsupported-chars";
+  textFocusLossAfter: number | null;
+  hierarchyAfterText: string | null;
+  showPassword: string;
+  watchValues: string[];
+}
+
+/** One run of the fake secret text helper: its mode word and the bytes it read on stdin. */
+export interface FakeTextRun {
+  mode: string;
+  stdin: string;
 }
 
 export interface FakeAdbHandle {
   readonly binDir: string;
   readonly logPath: string;
   readonly statePath: string;
+  /** Every fake text helper run, in order. */
+  readTextRuns(): FakeTextRun[];
+  /** argv heads of invocations whose environment held a watched value. */
+  readEnvHits(): string[];
   /** Simulated device `/data/local/tmp/` directory for `screenrecord` / `pull` / `rm`. */
   readonly remoteDir: string;
   /** Simulated device filesystem root for scratch (`/sdcard/Download/...`) and `run-as` app-data. */
@@ -192,14 +218,49 @@ function buildForwardProxySource(): string {
   ].join("\n");
 }
 
-function buildDriverSource(
-  statePath: string,
-  logPath: string,
-  remoteDir: string,
-  deviceFsDir: string,
-  forwardsDir: string,
-  proxyPath: string,
-): string {
+interface DriverPaths {
+  statePath: string;
+  logPath: string;
+  remoteDir: string;
+  deviceFsDir: string;
+  forwardsDir: string;
+  proxyPath: string;
+  textLogPath: string;
+  envHitsPath: string;
+}
+
+/** The fake `TextMain` and `settings get` branches, spliced into the driver
+ *  before the pinch branch. `verifyStaged` is shared with the pinch branch. */
+function textHelperBranch(): string[] {
+  return [
+    'if (rest[0] === "shell" && rest[1] === "settings" && rest[2] === "get") {',
+    '  process.stdout.write(`${state.showPassword ?? "null"}\\n`);',
+    "  process.exit(0);",
+    "}",
+    'if (rest[0] === "shell" && rest[1] === "sh" && rest[2] === "-c" && unquote(rest[3]).includes("com.kalebtec.browxai.pinch.TextMain")) {',
+    "  const posArgs = rest.slice(5).map(unquote);",
+    "  verifyStaged(posArgs);",
+    "  const input = readFileSync(0);",
+    '  appendFileSync(TEXT_LOG_PATH, JSON.stringify({ mode: posArgs[4], b64: input.toString("base64") }) + "\\n");',
+    "  process.stdout.write(`PID:${state.pinchFakePid ?? 9191}\\n`);",
+    '  if (state.textMode === "unsupported-chars") {',
+    '    process.stdout.write("ERR:unsupported-chars:no key mapping on the virtual keyboard\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  const runs = (state.textRuns ?? 0) + 1;",
+    "  state.textRuns = runs;",
+    '  if (typeof state.textFocusLossAfter === "number" && runs >= state.textFocusLossAfter && state.hierarchyAfterText) {',
+    "    state.hierarchy = state.hierarchyAfterText;",
+    "  }",
+    "  writeFileSync(STATE_PATH, JSON.stringify(state, null, 2));",
+    '  process.stdout.write("OK\\n");',
+    "  process.exit(0);",
+    "}",
+  ];
+}
+
+function buildDriverSource(paths: DriverPaths): string {
+  const { statePath, logPath, remoteDir, deviceFsDir, forwardsDir, proxyPath } = paths;
   return [
     'import { spawn } from "node:child_process";',
     'import { createHash } from "node:crypto";',
@@ -207,6 +268,8 @@ function buildDriverSource(
     'import { basename, dirname, join } from "node:path";',
     `const STATE_PATH = ${JSON.stringify(statePath)};`,
     `const LOG_PATH = ${JSON.stringify(logPath)};`,
+    `const TEXT_LOG_PATH = ${JSON.stringify(paths.textLogPath)};`,
+    `const ENV_HITS_PATH = ${JSON.stringify(paths.envHitsPath)};`,
     `const REMOTE_DIR = ${JSON.stringify(remoteDir)};`,
     `const DEVICE_FS_DIR = ${JSON.stringify(deviceFsDir)};`,
     `const FORWARDS_DIR = ${JSON.stringify(forwardsDir)};`,
@@ -232,6 +295,42 @@ function buildDriverSource(
     "const args = process.argv.slice(2);",
     'appendFileSync(LOG_PATH, JSON.stringify(args) + "\\n");',
     'const state = JSON.parse(readFileSync(STATE_PATH, "utf8"));',
+    "const watch = Array.isArray(state.watchValues) ? state.watchValues : [];",
+    'if (watch.length > 0 && Object.values(process.env).some((v) => typeof v === "string" && watch.some((w) => v.includes(w)))) {',
+    '  appendFileSync(ENV_HITS_PATH, JSON.stringify(args.slice(0, 4)) + "\\n");',
+    "}",
+    "function verifyStaged(posArgs) {",
+    "  const [dir, dex, wantSha, wantBytesRaw] = posArgs;",
+    "  const hostDir = hostDevicePath(dir);",
+    "  const hostDex = hostDevicePath(dex);",
+    "  let dirSt;",
+    "  let dexSt;",
+    "  try {",
+    "    dirSt = lstatSync(hostDir);",
+    "    dexSt = lstatSync(hostDex);",
+    "  } catch {",
+    '    process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  if (dirSt.isSymbolicLink() || !dirSt.isDirectory() || dexSt.isSymbolicLink() || !dexSt.isFile() || (dexSt.mode & 0o222) !== 0) {",
+    '    process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
+    "    process.exit(1);",
+    "  }",
+    '  if (state.pinchMode === "digest-unverifiable") {',
+    '    process.stdout.write("ERR:digest-unverifiable:sha256sum-missing\\n");',
+    "    process.exit(1);",
+    "  }",
+    "  const bytes = readFileSync(hostDex);",
+    "  if (bytes.length !== Number(wantBytesRaw)) {",
+    '    process.stdout.write("ERR:digest-mismatch:size-mismatch\\n");',
+    "    process.exit(1);",
+    "  }",
+    '  const gotSha = createHash("sha256").update(bytes).digest("hex");',
+    "  if (gotSha !== wantSha) {",
+    '    process.stdout.write("ERR:digest-mismatch:sha256-mismatch\\n");',
+    "    process.exit(1);",
+    "  }",
+    "}",
     'let serial = "";',
     "let rest = args;",
     'if (args[0] === "-s" && args.length >= 2) {',
@@ -365,6 +464,7 @@ function buildDriverSource(
     "  }",
     "  process.exit(0);",
     "}",
+    ...textHelperBranch(),
     'if (rest[0] === "shell" && rest[1] === "sh" && rest[2] === "-c") {',
     "  const script = unquote(rest[3]);",
     "  const posArgs = rest.slice(5).map(unquote);",
@@ -394,36 +494,7 @@ function buildDriverSource(
     "    process.exit(0);",
     "  }",
     '  if (script.includes("com.kalebtec.browxai.pinch.PinchMain")) {',
-    "    const [dir, dex, wantSha, wantBytesRaw] = posArgs;",
-    "    const hostDir = hostDevicePath(dir);",
-    "    const hostDex = hostDevicePath(dex);",
-    "    let dirSt;",
-    "    let dexSt;",
-    "    try {",
-    "      dirSt = lstatSync(hostDir);",
-    "      dexSt = lstatSync(hostDex);",
-    "    } catch {",
-    '      process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
-    "      process.exit(1);",
-    "    }",
-    "    if (dirSt.isSymbolicLink() || !dirSt.isDirectory() || dexSt.isSymbolicLink() || !dexSt.isFile() || (dexSt.mode & 0o222) !== 0) {",
-    '      process.stdout.write("ERR:digest-mismatch:unsafe-staged-dex\\n");',
-    "      process.exit(1);",
-    "    }",
-    '    if (state.pinchMode === "digest-unverifiable") {',
-    '      process.stdout.write("ERR:digest-unverifiable:sha256sum-missing\\n");',
-    "      process.exit(1);",
-    "    }",
-    "    const bytes = readFileSync(hostDex);",
-    "    if (bytes.length !== Number(wantBytesRaw)) {",
-    '      process.stdout.write("ERR:digest-mismatch:size-mismatch\\n");',
-    "      process.exit(1);",
-    "    }",
-    '    const gotSha = createHash("sha256").update(bytes).digest("hex");',
-    "    if (gotSha !== wantSha) {",
-    '      process.stdout.write("ERR:digest-mismatch:sha256-mismatch\\n");',
-    "      process.exit(1);",
-    "    }",
+    "    verifyStaged(posArgs);",
     '    const fakePid = typeof state.pinchFakePid === "number" ? state.pinchFakePid : 9191;',
     "    process.stdout.write(`PID:${fakePid}\\n`);",
     "    if (state.pinchStartedSentinelPath) {",
@@ -693,6 +764,8 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   const forwardsDir = join(root, "forwards");
   const statePath = join(root, "state.json");
   const logPath = join(root, "adb.jsonl");
+  const textLogPath = join(root, "text-helper.jsonl");
+  const envHitsPath = join(root, "env-hits.jsonl");
   const driverPath = join(root, "fake-adb-driver.mjs");
   const proxyPath = join(root, "forward-proxy.mjs");
   const aapt2DriverPath = join(root, "fake-aapt2-driver.mjs");
@@ -720,6 +793,11 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
     pinchFakePid: options.pinchFakePid ?? 9191,
     pinchDelayMs: options.pinchDelayMs ?? 0,
     pinchStartedSentinelPath: options.pinchStartedSentinelPath ?? null,
+    textMode: options.textMode ?? "ok",
+    textFocusLossAfter: options.textFocusLossAfter ?? null,
+    hierarchyAfterText: options.hierarchyAfterText ?? null,
+    showPassword: options.showPassword ?? "null",
+    watchValues: options.watchValues ?? [],
   };
 
   mkdirSync(binDir, { recursive: true });
@@ -728,10 +806,21 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
   mkdirSync(forwardsDir, { recursive: true });
   writeFileSync(statePath, JSON.stringify(state, null, 2));
   writeFileSync(logPath, "");
+  writeFileSync(textLogPath, "");
+  writeFileSync(envHitsPath, "");
   writeFileSync(proxyPath, buildForwardProxySource());
   writeFileSync(
     driverPath,
-    buildDriverSource(statePath, logPath, remoteDir, deviceFsDir, forwardsDir, proxyPath),
+    buildDriverSource({
+      statePath,
+      logPath,
+      remoteDir,
+      deviceFsDir,
+      forwardsDir,
+      proxyPath,
+      textLogPath,
+      envHitsPath,
+    }),
   );
   const binScript = `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} ${shSingleQuote(driverPath)} "$@"\n`;
   writeFileSync(adbPath, binScript);
@@ -818,8 +907,30 @@ export function createFakeAdb(options: FakeAdbOptions = {}): FakeAdbHandle {
         ...(patch.pinchStartedSentinelPath !== undefined
           ? { pinchStartedSentinelPath: patch.pinchStartedSentinelPath }
           : {}),
+        ...(patch.textMode !== undefined ? { textMode: patch.textMode } : {}),
+        ...(patch.textFocusLossAfter !== undefined
+          ? { textFocusLossAfter: patch.textFocusLossAfter }
+          : {}),
+        ...(patch.hierarchyAfterText !== undefined
+          ? { hierarchyAfterText: patch.hierarchyAfterText }
+          : {}),
+        ...(patch.showPassword !== undefined ? { showPassword: patch.showPassword } : {}),
+        ...(patch.watchValues !== undefined ? { watchValues: patch.watchValues } : {}),
       };
+      // The text helper counts its runs in the state file; a patch restarts the count.
       writeFileSync(statePath, JSON.stringify(state, null, 2));
+    },
+    readTextRuns() {
+      const raw = readFileSync(textLogPath, "utf8").trim();
+      if (!raw) return [];
+      return raw.split("\n").map((line) => {
+        const run = JSON.parse(line) as { mode: string; b64: string };
+        return { mode: run.mode, stdin: Buffer.from(run.b64, "base64").toString("utf8") };
+      });
+    },
+    readEnvHits() {
+      const raw = readFileSync(envHitsPath, "utf8").trim();
+      return raw ? raw.split("\n") : [];
     },
     activeForwards() {
       if (!existsSync(forwardsDir)) return [];
