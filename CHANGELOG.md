@@ -8,6 +8,16 @@ surface" covers.
 
 ## Unreleased
 
+## [0.26.1] - 2026-12-03
+
+**Upgrading from 0.26.0.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged, and no other behavior changes. The `Browxai.app` changes (native macOS window chrome for the companion window with a split view, a source-list sidebar and a unified title bar, grouped cards, a native switch for Start at login, a status strip at the bottom of the window, one-click Claude Code and Codex setup in the MCP Clients pane, and a Manual setup section with Codex entries) ship in the separate macOS app bundle, outside the npm tarball. The one-click setup reads the client config files, and it runs the client's own `mcp add` and `mcp remove` only after a confirmation that names the command and the file. It changes nothing at launch. The `ios-app` blind secret fill now checks the app and the field again right before it taps. That path sits behind the off-by-default `native-secrets` capability and is still untested on real hardware.
+
+### Changed
+
+- `Browxai.app` MCP Clients pane connects Claude Code and Codex in one click. It reads `~/.claude.json` and `~/.codex/config.toml` to show Connected, Not connected or Not found, and Connect, Update and Remove run the client's own `mcp add` and `mcp remove` after a confirmation that names the exact command and file. Manual snippets move into a collapsible section and gain Codex entries. The app never changes a client at launch, and only the `browxai` entry is touched.
+- `Browxai.app` companion window detail polish: Overview components and details sit in grouped inset cards with hairline separators, Start at login is a native switch (in the popover, the companion window, Settings and the welcome), and the result line of the last action moved from between the sections to a quiet strip at the bottom edge of the window that hides when empty.
+- `Browxai.app` companion window now uses native macOS window chrome: a split view with a source-list sidebar (full height under the traffic lights, keyboard navigation, system selection and translucency), a unified title bar that shows the pane title, a resizable window that remembers its frame, and panes that scroll.
+
 ### Fixed
 
 - A blind secret fill on `ios-app` (`native-secrets`) now checks, right before it taps the password field, that the scoped app is still in front and a `SecureTextField` still sits under the tap point. If another app or a sheet took the screen while the confirm prompt waited, the fill stops with `native-secret-focus-lost` and taps nothing. Before, the tap could land on whatever was there; no part of the value was sent either way, since the per-chunk checks ran before the first chunk.
@@ -24,9 +34,6 @@ surface" covers.
 
 ### Changed
 
-- `Browxai.app` MCP Clients pane connects Claude Code and Codex in one click. It reads `~/.claude.json` and `~/.codex/config.toml` to show Connected, Not connected or Not found, and Connect, Update and Remove run the client's own `mcp add` and `mcp remove` after a confirmation that names the exact command and file. Manual snippets move into a collapsible section and gain Codex entries. The app never changes a client at launch, and only the `browxai` entry is touched.
-- `Browxai.app` companion window detail polish: Overview components and details sit in grouped inset cards with hairline separators, Start at login is a native switch (in the popover, the companion window, Settings and the welcome), and the result line of the last action moved from between the sections to a quiet strip at the bottom edge of the window that hides when empty.
-- `Browxai.app` companion window now uses native macOS window chrome: a split view with a source-list sidebar (full height under the traffic lights, keyboard navigation, system selection and translucency), a unified title bar that shows the pane title, a resizable window that remembers its frame, and panes that scroll.
 - Native device log lines (`console_read` on `android-app` and `ios-app`, and the replay device log rows) are now masked against registered secrets before they enter the per-session ring, as well as when read.
 - `Browxai.app` first-run welcome: a three-step window (Welcome, Set up with a live checklist for the background service, helper, Accessibility, Screen Recording and start at login, then a config snippet to connect an AI tool). It shows once, can be skipped, and comes back from Settings under Show welcome.
 - `Browxai.app` companion window gains MCP Clients and Settings. MCP Clients shows copy-paste config snippets (the packaged launcher for Claude Desktop, Cursor and `.mcp.json`, a `claude mcp add` command, and an `npx` entry). Browxai never edits client config. Settings holds start at login, release notes, copy diagnostics and Quit.
