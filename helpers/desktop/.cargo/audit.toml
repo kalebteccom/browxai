@@ -1,0 +1,12 @@
+# cargo audit policy for the Rust desktop helper workspace (helpers/desktop/).
+#
+# Accepted on 2026-12-03, review by 2027-03-03: three "unmaintained" advisories (not
+# vulnerabilities) in the D-Bus stack the Linux backend reaches through zbus 5.19. No fixed
+# upgrade exists and the stack is used only by the Linux helper's AT-SPI2 and portal calls.
+# Remove each ignore as soon as a maintained release or a replacement crate lands.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0370", # zvariant, unmaintained
+  "RUSTSEC-2026-0371", # zbus_names, unmaintained
+  "RUSTSEC-2026-0372", # zvariant_derive, unmaintained
+]
