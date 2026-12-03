@@ -18,7 +18,15 @@ import {
   hostGate,
   REQUIRE_BROWSER_ENV,
 } from "../keystone/keystone-gate.js";
-import { formatSkipSummary, NO_REASON, summarizeSkips } from "../keystone/skip-reporter.js";
+import { MUST_RUN_KEYSTONES } from "../keystone/must-run.js";
+import {
+  formatMustRunFailure,
+  formatSkipSummary,
+  isCi,
+  mustRunSkips,
+  NO_REASON,
+  summarizeSkips,
+} from "../keystone/skip-reporter.js";
 
 const KEYSTONE_DIR = join(__dirname, "..", "keystone");
 const GATE_FILE = "keystone-gate.ts";
@@ -181,5 +189,65 @@ describe("skip summary", () => {
     expect(formatSkipSummary(summarizeSkips([{ file: "x", state: "passed" }]))).toBe(
       "keystone: 1 run, 0 skipped",
     );
+  });
+});
+
+describe("must-run keystones", () => {
+  it("lists only files that exist and skip for the Chromium gate alone", () => {
+    for (const path of MUST_RUN_KEYSTONES) {
+      const src = readFileSync(join(__dirname, "..", "..", path), "utf8");
+      expect(src, `${path} gates on the host, so it skips by design`).not.toMatch(/\bhostGate\(/);
+    }
+    expect(new Set(MUST_RUN_KEYSTONES).size).toBe(MUST_RUN_KEYSTONES.length);
+  });
+
+  it("names byob-hold, navigate-scheme and replay-player", () => {
+    for (const name of ["byob-hold", "navigate-scheme", "replay-player"]) {
+      expect(MUST_RUN_KEYSTONES).toContain(`test/keystone/${name}.keystone.test.ts`);
+    }
+  });
+
+  it("picks the skipped files on the list and ignores the other skips", () => {
+    const summary = summarizeSkips([
+      {
+        file: "test/keystone/byob-hold.keystone.test.ts",
+        state: "skipped",
+        skipReason: "no chromium",
+      },
+      {
+        file: "test/keystone/byob-hold.keystone.test.ts",
+        state: "skipped",
+        skipReason: "no chromium",
+      },
+      { file: "test/keystone/replay-player.keystone.test.ts", state: "passed" },
+      { file: "test/keystone/android.keystone.test.ts", state: "skipped", skipReason: "no device" },
+    ]);
+    const rows = mustRunSkips(summary, MUST_RUN_KEYSTONES);
+    expect(rows).toEqual([
+      { file: "test/keystone/byob-hold.keystone.test.ts", count: 2, reasons: ["no chromium"] },
+    ]);
+    expect(formatMustRunFailure(rows)).toBe(
+      [
+        "keystone must-run: 1 file(s) skipped, failing the run",
+        "  test/keystone/byob-hold.keystone.test.ts: 2 skipped, no chromium",
+      ].join("\n"),
+    );
+  });
+
+  it("finds nothing when every listed file ran", () => {
+    const summary = summarizeSkips([
+      { file: "test/keystone/byob-hold.keystone.test.ts", state: "passed" },
+      { file: "test/keystone/android.keystone.test.ts", state: "skipped", skipReason: "no device" },
+    ]);
+    expect(mustRunSkips(summary, MUST_RUN_KEYSTONES)).toEqual([]);
+  });
+
+  it("reads the CI variable: unset, empty, 0 and false mean a local run", () => {
+    expect(isCi({})).toBe(false);
+    expect(isCi({ CI: "" })).toBe(false);
+    expect(isCi({ CI: "0" })).toBe(false);
+    expect(isCi({ CI: "false" })).toBe(false);
+    expect(isCi({ CI: "true" })).toBe(true);
+    expect(isCi({ CI: "woodpecker" })).toBe(true);
   });
 });
