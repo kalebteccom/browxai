@@ -99,6 +99,22 @@ menu stays open; no timer runs while the menu is closed.
      stopping the launchd daemon.
    - Leaving the menu closed for 15 s performs zero background probe polling.
 
+7. **Popover (left-click) and right-click menu**
+   - Left-click the menu bar mark. Expected: a popover opens under the icon with a
+     header (mark, headline, background service switch), rows for Background
+     service, Desktop helper, Accessibility, Screen Recording and Start at login,
+     and a footer with the version and Quit. Click the icon again or click
+     elsewhere to close it.
+   - Right-click (or Control-click) the mark. Expected: the full menu from steps
+     1 to 6 opens. Left-click still opens the popover afterwards.
+   - Flip the switch off then on. Expected: the daemon stops then starts, the
+     switch settles to the real state, and a one-line result shows under the rows.
+   - With Screen Recording or Accessibility not granted. Expected: an orange dot
+     on the menu bar icon, the headline reads "Browxai needs attention", and the
+     missing row has an Allow button. The mark itself stays a template icon.
+   - Look at the popover in Light and Dark appearance. Expected: readable text in
+     both, no clipped rows, no truncated headline.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
