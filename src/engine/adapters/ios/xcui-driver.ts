@@ -167,6 +167,10 @@ export class IosXcuiDriver implements NativeDriver {
     await this.wda.keys(text);
   }
 
+  async typeSecretChunk(chunk: string): Promise<void> {
+    await this.wda.typeSecretChunk(chunk);
+  }
+
   async tap(at: NativePoint): Promise<void> {
     await this.wda.tap(at.x, at.y);
   }

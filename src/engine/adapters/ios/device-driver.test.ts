@@ -39,6 +39,7 @@ async function rig(limits: Partial<DeviceLimits> = {}, keepFailing = false) {
 const INPUTS: Array<[string, (d: IosDeviceDriver) => Promise<unknown>, string]> = [
   ["tap", (d) => d.tap({ x: 1, y: 1 }), "/wda/tap/0"],
   ["type", (d) => d.typeText("hi"), "/wda/keys"],
+  ["secret chunk", (d) => d.typeSecretChunk("hi"), "/wda/keys"],
   ["set-value", (d) => d.setValue("E1", "hi"), "/element/E1/value"],
   ["swipe", (d) => d.swipe({ x: 1, y: 1 }, { x: 2, y: 2 }, 300), "/wda/dragfromtoforduration"],
   ["pinch", (d) => d.pinch({ x: 1, y: 1 }, 2, 1), "/wda/element/ROOT/pinch"],

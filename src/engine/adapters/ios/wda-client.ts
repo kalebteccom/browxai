@@ -97,6 +97,11 @@ export class WdaCommandError extends Error {
   }
 }
 
+/** A WebDriver error code: lowercase words (`invalid session id`, `element not
+ *  interactable`) or an HTTP status. Anything else in the code slot is treated
+ *  as reply text. */
+const WEBDRIVER_CODE = /^(?:[a-z]+(?: [a-z]+){0,5}|\d{3})$/;
+
 /** The WebDriver response envelope: `{ value: … }`, or `{ value: { error, message } }`. */
 interface WdaEnvelope {
   value?: unknown;
@@ -229,6 +234,35 @@ export class WdaClient {
   /** Type into whatever holds keyboard focus. */
   async keys(text: string): Promise<void> {
     await this.post(`${this.scoped()}/wda/keys`, { value: [...text] });
+  }
+
+  /** Type one chunk of a blind secret into whatever holds keyboard focus
+   *  (RFC 0019 D5). The same `/wda/keys` call as `keys`, with two differences:
+   *  the chunk travels only in the request body, and a refusal never carries
+   *  WebDriverAgent's reply text, which can echo the body. Only the reply's
+   *  error code survives, and only when it looks like a WebDriver code that
+   *  neither contains the chunk nor sits inside it. A dropped
+   *  connection passes through unchanged: its message names the address and
+   *  the transport failure, never the body. */
+  async typeSecretChunk(chunk: string): Promise<void> {
+    const url = `${this.scoped()}/wda/keys`;
+    try {
+      await this.post(url, { value: [...chunk] });
+    } catch (err) {
+      if (err instanceof WdaUnreachableError) throw err;
+      const code =
+        err instanceof WdaCommandError &&
+        WEBDRIVER_CODE.test(err.code) &&
+        !err.code.includes(chunk) &&
+        !chunk.includes(err.code)
+          ? err.code
+          : "unknown error";
+      throw new WdaCommandError(
+        code,
+        "WebDriverAgent refused the secret input. Its reply is not shown, because it can " +
+          "repeat the typed text.",
+      );
+    }
   }
 
   async tap(x: number, y: number): Promise<void> {

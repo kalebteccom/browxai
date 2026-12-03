@@ -1,20 +1,27 @@
-// Unit tests for the native blind-secret policy (RFC 0019 slice S1): the
-// env-only name list, every refusal in D8 order, the person-only hold's prompt,
-// the in-flight mark that keeps video from starting, and the transport step
-// that still refuses. No test here holds a secret value: the policy reads
-// names and scope origins only, so none is needed.
+// Unit tests for the native blind-secret policy (RFC 0019): the env-only name
+// list, every refusal in D8 order, the person-only hold's prompt, the in-flight
+// mark that keeps video from starting, the transport step that still refuses
+// for an engine without one, and the hand-off to an engine with one (length
+// cap, per-session budget, masking). The one secret value here is built at
+// runtime from pieces.
 
 import { describe, expect, it, vi } from "vitest";
 import type { NativeLifecycle, NativeSessionHandle } from "../engine/native-types.js";
+import { SecretRegistry } from "../util/secrets.js";
 import type { ActionTarget } from "./actions-types.js";
 import {
+  NATIVE_SECRET_FILL_LIMIT,
+  NATIVE_SECRET_WINDOW_MS,
+  blindFillOutcome,
   blindSecretFill,
   blindSecretPress,
   looksLikeSecretAlias,
   nativeSecretAccess,
   nativeSecretGate,
   parseNativeSecretNames,
+  takeNativeSecretFill,
   type BlindFillRequest,
+  type BlindTransport,
   type NativeSecretAccess,
   type NativeSecretGate,
   type SecretField,
@@ -25,24 +32,36 @@ import { newVideoRecorderState } from "./video.js";
 const WHY = "the value would reach the device as `adb` arguments";
 const ALIAS = "<APP_PASSWORD>";
 const APP_SCOPE = "app://com.acme.app";
+const VALUE = ["tq", "7", "Lm", "-", "x2"].join("");
 
 type Scopes = Record<string, string[] | null>;
 
+/** A real registry holding each name in `table`, scoped as listed. */
+function registryOf(table: Scopes, value = VALUE): SecretRegistry {
+  const registry = new SecretRegistry();
+  for (const [name, scope] of Object.entries(table)) {
+    registry.register({
+      name,
+      value: name === "APP_PASSWORD" ? value : `${value}-${name.toLowerCase()}`,
+      ...(scope ? { scope } : {}),
+    });
+  }
+  return registry;
+}
+
 /** A gate whose every member is a spy, with a working hold/release pair. */
-function fakeGate(over: Partial<NativeSecretGate> = {}, scopes: Scopes = {}) {
+function fakeGate(over: Partial<NativeSecretGate> = {}, scopes: Scopes = {}, value = VALUE) {
   const table: Scopes = { APP_PASSWORD: [APP_SCOPE], ...scopes };
   const release = vi.fn();
   const gate: NativeSecretGate = {
     allowedNames: new Set(["APP_PASSWORD"]),
-    registry: {
-      names: () => Object.keys(table),
-      scopeOrigins: (name: string) => table[name] ?? null,
-    },
+    registry: registryOf(table, value),
     confirm: vi.fn(async () => ({ ok: true, reason: "emulator; no hook" })),
     physical: false,
     videoActive: vi.fn(() => false),
     hold: vi.fn(() => release),
     foregroundApp: vi.fn(async () => "com.acme.app"),
+    takeFill: vi.fn(() => true),
     ...over,
   };
   const access: NativeSecretAccess = { names: () => gate.registry.names(), gate };
@@ -209,6 +228,7 @@ describe("blindSecretFill with the gate (`native-secrets` on)", () => {
     const err = await blindSecretFill(access, request(ALIAS).req);
     expect(err).toMatch(/^native-secret-unsupported: every gate passed for "<APP_PASSWORD>"/);
     expect(err).toContain("android-app has no input transport");
+    expect(gate.takeFill).not.toHaveBeenCalled();
     expect(gate.hold).toHaveBeenCalledTimes(1);
     expect(releasedDuringConfirm).toBe(false);
     expect(release).toHaveBeenCalledTimes(1);
@@ -222,6 +242,102 @@ describe("blindSecretFill with the gate (`native-secrets` on)", () => {
     };
     await expect(blindSecretFill(access, req)).rejects.toThrow("dump failed");
     expect(release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("blindFillOutcome with an engine transport", () => {
+  function typed(transport: BlindTransport) {
+    return { ...request(ALIAS).req, type: vi.fn(transport) };
+  }
+
+  it("leaves a literal value to the engine and never calls the transport", async () => {
+    const { access } = fakeGate();
+    const req = { ...request("hunter2").req, type: vi.fn(async () => undefined) };
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({ kind: "literal" });
+    expect(req.type).not.toHaveBeenCalled();
+  });
+
+  it("types after the person says yes, handing over the value and the verified app", async () => {
+    const { gate, access, release } = fakeGate();
+    const order: string[] = [];
+    gate.confirm = vi.fn(async () => {
+      order.push("confirm");
+      return { ok: true, reason: "human-approved" };
+    });
+    const seen: Array<{ value: string; appId: string; front: string | undefined }> = [];
+    const req = typed(async (value, ctx) => {
+      order.push("type");
+      seen.push({ value, appId: ctx.appId, front: await ctx.foregroundApp() });
+      return undefined;
+    });
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({ kind: "typed" });
+    expect(order).toEqual(["confirm", "type"]);
+    expect(seen).toEqual([{ value: VALUE, appId: "com.acme.app", front: "com.acme.app" }]);
+    expect(gate.takeFill).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("never calls the transport when the person says no", async () => {
+    const confirm = vi.fn(async () => ({ ok: false, reason: "human-declined" }));
+    const { access } = fakeGate({ confirm, physical: true });
+    const req = typed(async () => undefined);
+    await expect(blindFillOutcome(access, req)).resolves.toEqual({
+      kind: "refused",
+      error: "native-secret-confirm-denied: human-declined",
+    });
+    expect(req.type).not.toHaveBeenCalled();
+  });
+
+  it("refuses a value over 256 UTF-8 bytes without naming its length or asking anyone", async () => {
+    // 129 two-byte characters: under 256 characters, over 256 bytes.
+    const long = "é".repeat(129);
+    const { gate, access } = fakeGate({}, {}, long);
+    const req = typed(async () => undefined);
+    const out = await blindFillOutcome(access, req);
+    expect(out.kind).toBe("refused");
+    const error = (out as { error: string }).error;
+    expect(error).toMatch(/^native-secret-too-long: "<APP_PASSWORD>" is longer than the 256 /);
+    expect(error).not.toMatch(/129|258/);
+    expect(req.type).not.toHaveBeenCalled();
+    expect(gate.confirm).not.toHaveBeenCalled();
+    expect(gate.takeFill).not.toHaveBeenCalled();
+  });
+
+  it("refuses once the session's budget is spent, before asking anyone", async () => {
+    const { gate, access } = fakeGate({ takeFill: vi.fn(() => false) });
+    const req = typed(async () => undefined);
+    const out = await blindFillOutcome(access, req);
+    expect(out).toEqual({
+      kind: "refused",
+      error: expect.stringMatching(/^native-secret-rate-limited: this session started 5 /),
+    });
+    expect(req.type).not.toHaveBeenCalled();
+    expect(gate.confirm).not.toHaveBeenCalled();
+  });
+
+  it("masks a refusal the transport returns and an error it throws", async () => {
+    const { access, release } = fakeGate();
+    const returned = await blindFillOutcome(
+      access,
+      typed(async () => `native-secret-focus-lost: field held ${VALUE}`),
+    );
+    expect(returned).toEqual({
+      kind: "refused",
+      error: "native-secret-focus-lost: field held <APP_PASSWORD>",
+    });
+
+    const thrown = await blindFillOutcome(
+      access,
+      typed(async () => {
+        throw new Error(`wda-error [unknown error]: echoed ${VALUE}`);
+      }),
+    );
+    expect(thrown.kind).toBe("refused");
+    const error = (thrown as { error: string }).error;
+    expect(error).toContain("echoed <APP_PASSWORD>");
+    expect(error).toContain("does not retry");
+    expect(error).not.toContain(VALUE);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -274,7 +390,7 @@ describe("nativeSecretGate and nativeSecretAccess over a session handle", () => 
   }
   const server = {
     allowedNames: new Set(["APP_PASSWORD"]),
-    registry: { names: () => ["APP_PASSWORD"], scopeOrigins: () => [APP_SCOPE] },
+    registry: registryOf({ APP_PASSWORD: [APP_SCOPE] }),
     confirm: vi.fn(async () => ({ ok: true, reason: "x" })),
   };
 
@@ -302,6 +418,26 @@ describe("nativeSecretGate and nativeSecretAccess over a session handle", () => 
       code: "native-video-unsupported",
     });
     expect(nativeVideoActive(h)).toBe(false);
+  });
+
+  it("allows 5 blind fills per session in any 60 seconds, counted per handle", () => {
+    expect(NATIVE_SECRET_FILL_LIMIT).toBe(5);
+    expect(NATIVE_SECRET_WINDOW_MS).toBe(60_000);
+    const h = handle(false, "com.acme.app");
+    for (let i = 0; i < 5; i++) expect(takeNativeSecretFill(h, 1_000 + i)).toBe(true);
+    expect(takeNativeSecretFill(h, 2_000)).toBe(false);
+    expect(takeNativeSecretFill(handle(false, "com.acme.app"), 2_000)).toBe(true);
+    // The first fill leaves the window at 61,000 ms; the refused one never counted.
+    expect(takeNativeSecretFill(h, 61_000)).toBe(true);
+    expect(takeNativeSecretFill(h, 61_000)).toBe(false);
+  });
+
+  it("the gate's budget is the handle's", () => {
+    const h = handle(false, "com.acme.app");
+    const gate = nativeSecretGate(server, h);
+    for (let i = 0; i < 5; i++) expect(gate.takeFill()).toBe(true);
+    expect(gate.takeFill()).toBe(false);
+    expect(nativeSecretGate(server, h).takeFill()).toBe(false);
   });
 
   it("hands back the plain registry without the server half, and nothing without secrets", () => {

@@ -108,8 +108,10 @@ Off by default, each opted in deliberately:
   registered `<NAME>` alias for a verified password field, so the agent never
   sees the password. It needs `secrets` and `native-device`, a name listed in
   `BROWX_NATIVE_SECRET_NAMES`, and an `app://` scope on the secret. On a real
-  phone a person approves every fill. No device transport ships yet, so a fill
-  that passes every check still refuses.
+  phone a person approves every fill. On `ios-app` the value goes to
+  WebDriverAgent 16 characters at a time, with the app and the focused field checked
+  before and after each one. `android-app` has no transport yet, so a fill
+  there that passes every check still refuses.
 - `replay` enables `.browx` session-replay capture: a DOM stream plus network and
   console. The archive opens in a single offline HTML player. Its network and
   console panels filter by text and status and show the masked details of a

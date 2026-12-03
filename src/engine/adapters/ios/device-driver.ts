@@ -103,6 +103,19 @@ export class IosDeviceDriver implements NativeDriver {
     return this.input(() => this.inner.typeText(text));
   }
 
+  /** A blind secret chunk is an input like any other: counted, fenced, never
+   *  retried. */
+  async typeSecretChunk(chunk: string): Promise<void> {
+    const inner = this.inner.typeSecretChunk?.bind(this.inner);
+    if (!inner) {
+      throw new IosDeviceError(
+        "ios-device-secret-input-unsupported",
+        "the driver under this phone session has no secret input path.",
+      );
+    }
+    await this.input(() => inner(chunk));
+  }
+
   tap(at: NativePoint): Promise<void> {
     return this.input(() => this.inner.tap(at));
   }

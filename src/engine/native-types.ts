@@ -113,6 +113,10 @@ export interface NativeDriver {
   setValue(elementId: string, text: string): Promise<void>;
   /** Type into whatever currently holds keyboard focus. */
   typeText(text: string): Promise<void>;
+  /** Type one chunk of a blind secret into the focused field (RFC 0019 D5).
+   *  The chunk never reaches a URL, a process argument, a log line or an error
+   *  message. Absent on a driver with no such transport. */
+  typeSecretChunk?(chunk: string): Promise<void>;
   tap(at: NativePoint): Promise<void>;
   /** A platform-primitive drag. On iOS this is one `dragFromToForDuration`, not a
    *  synthesised sequence of touch events. */
@@ -408,7 +412,8 @@ export interface IosNativeHandle extends NativeSessionHandle {
  *  `SecretRegistry.materialize` matches a scope as an exact origin, and this
  *  URL's origin is `app://com.acme.app`, so a secret registered with
  *  `scope: "app://com.acme.app"` parses cleanly (RFC 0008 section 1.5, 6).
- *  Native `fill` and `press` do not substitute secrets: when the `secrets`
+ *  Native `press` never substitutes a secret, and native `fill` does so only
+ *  through the `native-secrets` gates (RFC 0019). Otherwise, when the `secrets`
  *  capability is on, a `<NAME>` alias refuses with `native-secret-unsupported`
  *  before any input runs so neither the real value nor a literal alias reaches
  *  the app.
