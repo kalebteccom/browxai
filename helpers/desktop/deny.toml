@@ -11,7 +11,12 @@ all-features = true
 
 [advisories]
 yanked = "warn"
-ignore = []
+# Accepted on 2026-12-03, review by 2027-03-03. See .cargo/audit.toml for the reason.
+ignore = [
+  { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained, no fixed upgrade, Linux D-Bus stack only" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained, no fixed upgrade, Linux D-Bus stack only" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained, no fixed upgrade, Linux D-Bus stack only" },
+]
 
 [licenses]
 confidence-threshold = 0.93
