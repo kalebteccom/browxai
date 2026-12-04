@@ -73,6 +73,8 @@ func probeLiveCapabilities(
                 box.data.append(chunk)
             }
         }
+        // Release the pipe's descriptor now, not when the Pipe is deallocated.
+        try? handle.close()
         readDone.signal()
     }
     if done.wait(timeout: .now() + timeout) == .timedOut {
@@ -85,6 +87,22 @@ func probeLiveCapabilities(
     }
     guard readDone.wait(timeout: .now() + 2) == .success, !box.overflow else { return .unknown }
     return liveCapabilities(daemon: daemon, getConfigOutput: box.data)
+}
+
+/// The live set right after a restart: asks again, one second apart, while a
+/// running daemon does not answer yet (`shouldRetryLiveProbe`).
+func probeLiveCapabilitiesAfterRestart(
+    daemon: DaemonState, nodePath: String, cliPath: String, socketPath: String,
+    home: String = NSHomeDirectory()
+) -> LiveCapabilities {
+    var attempt = 0
+    while true {
+        let live = probeLiveCapabilities(
+            daemon: daemon, nodePath: nodePath, cliPath: cliPath, socketPath: socketPath, home: home)
+        guard shouldRetryLiveProbe(live, attempt: attempt) else { return live }
+        attempt += 1
+        Thread.sleep(forTimeInterval: 1)
+    }
 }
 
 /// Run the write a confirmed change prepared.

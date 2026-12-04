@@ -59,6 +59,8 @@ let usageText = """
       run [--socket PATH] [SERVE ARGS...]
           Start the daemon: node dist/cli.js serve --socket PATH. The socket comes from
           --socket, then BROWX_SOCKET, then ~/Library/Application Support/Browxai/run/browxai.sock.
+          The capabilities and desktop apps in ~/Library/Application Support/Browxai/daemon-settings.json
+          replace the inherited ones. A file that cannot be used starts the default set.
       cli ARGS...
           Run the bundled browxai CLI with ARGS. This is what the browxai command on PATH does.
       helper ARGS...
@@ -247,7 +249,11 @@ func redirectAgentLogs() {
     if fd > 2 { close(fd) }
 }
 
-func agentEnvironment(socket: String) -> [String: String] {
+/// The daemon's environment: PATH, the fixed pass-through list, every BROWX_* the
+/// launcher inherited, then the app's settings file (status-daemon-env-model.swift),
+/// which may only set or clear BROWX_CAPABILITIES, BROWX_DESKTOP_APPS and
+/// BROWX_DESKTOP_APP. The socket is set last.
+func agentEnvironment(socket: String, settings: DaemonSettingsHandoff) -> [String: String] {
     let source = ProcessInfo.processInfo.environment
     var environment: [String: String] = ["PATH": agentPath]
     for key in agentPassThroughKeys {
@@ -257,6 +263,7 @@ func agentEnvironment(socket: String) -> [String: String] {
     for (key, value) in source where key.hasPrefix("BROWX_") {
         environment[key] = value
     }
+    environment = applyDaemonSettingsHandoff(settings, to: environment)
     environment["BROWX_SOCKET"] = socket
     return environment
 }
@@ -292,9 +299,16 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
     redirectAgentLogs()
     _ = umask(previousMask)
 
+    // The app's settings file, read with the same checks the companion window uses.
+    // A file that cannot be used starts the daemon with the default set and no
+    // desktop app, and the log says so.
+    let settings = daemonSettingsHandoff(readDaemonSettings(home: NSHomeDirectory()))
+    if let line = daemonSettingsHandoffLogLine(settings) { note(line) }
+
     let serveCommand = [layout.node, layout.cli, "serve", "--socket", socket.path] + forwarded
     execReplacing(
-        layout.node, arguments: serveCommand, environment: agentEnvironment(socket: socket.path))
+        layout.node, arguments: serveCommand,
+        environment: agentEnvironment(socket: socket.path, settings: settings))
 }
 
 func runCLI(_ layout: Layout, arguments: [String]) -> Never {

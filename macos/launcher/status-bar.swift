@@ -364,7 +364,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     // MARK: - Capabilities pane
 
     /// Re-read both settings files and ask the daemon for its live set, off the main thread.
-    private func refreshCapabilities() {
+    /// `afterRestart` asks again while a daemon that just restarted does not answer yet.
+    private func refreshCapabilities(afterRestart: Bool = false) {
         guard !isReadingCapabilities else { return }
         isReadingCapabilities = true
         let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
@@ -372,7 +373,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let node = layout.node
         let cli = layout.cli
         probeQueue.async { [weak self] in
-            let live = probeLiveCapabilities(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
+            let live = afterRestart
+                ? probeLiveCapabilitiesAfterRestart(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
+                : probeLiveCapabilities(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
             let files = readCapabilityPaneFiles(environment: ProcessInfo.processInfo.environment, live: live)
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -410,7 +413,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     /// Prepare from what the pane showed, confirm with the S2 sheet, then write. A
     /// refusal is shown as it is and nothing is written. A cancelled sheet re-renders
-    /// so a flipped switch goes back.
+    /// so a flipped switch goes back. When the sheet named a restart and the write
+    /// changed the file, the daemon restarts so the launcher hands it the new
+    /// settings, and the pane asks it for its live set afterwards.
     private func confirmAndRunCapabilityChange(_ request: CapabilityChangeRequest) {
         guard pendingAction == nil else { return }
         guard let files = capabilityFiles else {
@@ -423,12 +428,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             lastFeedback = ActionFeedback(message: refusal.message)
             renderCurrentState()
         case .success(let prepared):
+            var label: String?
+            if prepared.restartsDaemon {
+                guard let validated = validatedCurrentAgentLabel() else {
+                    refuseInvalidBundleID()
+                    return
+                }
+                label = validated
+            }
             guard runCapabilityConfirmation(prepared) else {
                 renderCurrentState()
                 return
             }
-            runAsyncAction(.capabilityWrite, then: { [weak self] in self?.refreshCapabilities() }) {
-                capabilityWriteMessage(performCapabilityPaneWrite(prepared.write), write: prepared.write)
+            runAsyncAction(.capabilityWrite, then: { [weak self] in
+                self?.refreshCapabilities(afterRestart: prepared.restartsDaemon)
+            }) {
+                let result = performCapabilityPaneWrite(prepared.write)
+                var restartLine: String?
+                if capabilityWriteNeedsRestart(result, prepared: prepared), let label = label {
+                    restartLine = performDaemonRestart(label: label)
+                }
+                return capabilityWriteMessage(result, write: prepared.write, restartLine: restartLine)
             }
         }
     }

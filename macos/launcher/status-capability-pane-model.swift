@@ -8,10 +8,10 @@
 
 import Foundation
 
-/// The launcher does not read the settings file into the daemon's environment
-/// yet. While this is false the pane says so, and no copy claims a change
-/// reaches the daemon.
-let launcherAppliesDaemonSettings = false
+/// `browxai-launcher run` reads the settings file into the daemon's environment
+/// (status-daemon-env-model.swift), so a confirmed change restarts a running
+/// daemon to apply it.
+let launcherAppliesDaemonSettings = true
 
 let daemonSettingsDisplayPath = "~/" + daemonSettingsRelativePath
 
@@ -74,9 +74,9 @@ func daemonSettingsBlockedReason(_ files: CapabilityPaneFiles) -> String? {
     switch daemonSettingsState(files.settings) {
     case .absent, .valid: return nil
     case .invalid(let error):
-        return "The Browxai settings file cannot be used. \(error.message) Fix or remove \(daemonSettingsDisplayPath), then reload."
+        return "The Browxai settings file cannot be used. \(error.message) The daemon starts with the default capabilities and no desktop app until you fix or remove \(daemonSettingsDisplayPath) and reload."
     case .unreadable(let why):
-        return "The Browxai settings file was left alone. \(why)"
+        return "The Browxai settings file was left alone. \(why) The daemon starts with the default capabilities and no desktop app until it can be read."
     }
 }
 
@@ -85,10 +85,24 @@ private func savedLists(_ files: CapabilityPaneFiles) -> SavedCapabilityLists {
     return SavedCapabilityLists()
 }
 
+/// True when the launcher would fail closed on the settings file (section 9 Q4).
+func daemonSettingsUnusable(_ files: CapabilityPaneFiles) -> Bool {
+    if case .failClosed = daemonSettingsHandoff(daemonSettingsState(files.settings)) { return true }
+    return false
+}
+
 private func rowInputs(_ files: CapabilityPaneFiles, busy: Bool, configLabel: String) -> CapabilityRowInputs {
     CapabilityRowInputs(
         settingsFile: validSettings(files)?.capabilities, inherited: files.inheritedCapabilities,
+        settingsFileUnusable: daemonSettingsUnusable(files),
         saved: savedLists(files), live: files.live, busy: busy, configLabel: configLabel)
+}
+
+/// Whether a confirmed change restarts the daemon: the launcher applies the
+/// settings file, and the daemon is not known to be stopped. A stopped daemon
+/// picks the change up when it starts.
+func capabilityChangeRestartsDaemon(_ files: CapabilityPaneFiles) -> Bool {
+    launcherAppliesDaemonSettings && files.live != .stopped
 }
 
 private func paneConfigLabel(_ files: CapabilityPaneFiles, home: String) -> String {
@@ -194,6 +208,8 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
     case .settingsFile: sources.append(CapabilityPaneSource(label: "Ceiling", value: "Browxai settings file, \(daemonSettingsDisplayPath)"))
     case .inheritedEnv: sources.append(CapabilityPaneSource(label: "Ceiling", value: "BROWX_CAPABILITIES in the launch environment"))
     case .defaults: sources.append(CapabilityPaneSource(label: "Ceiling", value: "The default set: read, navigation, action and human"))
+    case .settingsFileUnusable:
+        sources.append(CapabilityPaneSource(label: "Ceiling", value: "The default set, because the Browxai settings file cannot be used"))
     }
     let savedValue: String
     switch savedState {
@@ -222,11 +238,8 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
 
     // Notices.
     var notices: [String] = []
-    if !launcherAppliesDaemonSettings {
-        notices.append("This build of Browxai does not pass its settings file to the daemon yet. A change here is saved, and the daemon keeps its current capabilities and desktop apps after a restart.")
-    }
     if let blocked = blocked { notices.append(blocked + " The switches and the app list are disabled until then.") }
-    if let env = files.inheritedCapabilities {
+    if blocked == nil, let env = files.inheritedCapabilities {
         if let fileList = settings?.capabilities {
             if Set(env) != Set(fileList) {
                 notices.append("BROWX_CAPABILITIES in the launch environment differs from the settings file. The settings file wins. A launchctl setenv is the likely source.")
@@ -280,7 +293,9 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
     if let nativeDesktop = rows.first(where: { $0.name == "native-desktop" }), !nativeDesktop.requested {
         desktopNotes.append("These apps are reachable only while native-desktop is on.")
     }
-    if let env = files.inheritedDesktopApps, settings?.desktopApps == nil {
+    if blocked != nil {
+        desktopNotes.append("The daemon reaches no desktop app while the settings file cannot be used.")
+    } else if let env = files.inheritedDesktopApps, settings?.desktopApps == nil {
         desktopNotes.append("BROWX_DESKTOP_APPS in the launch environment lists \(env.count == 1 ? "1 app" : "\(env.count) apps"). Your first change here starts a list in the settings file, which then wins.")
     }
     if entries.isEmpty {
@@ -315,7 +330,8 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
             enabled: desktopEnabled && entries.count < maxDesktopApps))
 
     let footer = [
-        "AI tools you connected in MCP Clients start their own Browxai server. The ceiling here sets the Browxai daemon only. A saved list in \(configLabel) applies to every server at its next start.",
+        "The ceiling here sets the Browxai daemon. AI tools you connect in MCP Clients reach the daemon through browxai bridge, so it applies to them. An entry from an older version of Browxai starts its own server and does not follow this pane until you update it in MCP Clients.",
+        "A saved list in \(configLabel) applies to every Browxai server at its next start.",
         "A saved list is a preference: a connected agent can narrow it with set_config or clear it with reset_config. Only the ceiling holds against an agent.",
         "Code running as you on this Mac, such as an agent with a shell, can edit these files too.",
     ]
@@ -404,6 +420,8 @@ struct PreparedCapabilityChange: Equatable {
     let write: CapabilityPaneWrite
     /// The sheet carries risk copy: show it as a warning.
     let warns: Bool
+    /// After a successful write the app restarts the daemon, and the sheet says so.
+    var restartsDaemon: Bool = false
 }
 
 struct CapabilityPaneRefusal: Error, Equatable {
@@ -428,20 +446,14 @@ private func currentSettings(_ files: CapabilityPaneFiles) -> Result<(DaemonSett
     }
 }
 
-/// Paragraphs every settings file sheet ends with while the launcher ignores the file.
-private func launcherNoticeParagraphs() -> [String] {
-    launcherAppliesDaemonSettings
-        ? []
-        : ["This build of Browxai does not pass the settings file to the daemon yet, so the daemon does not change."]
-}
-
 private func settingsChange(
-    _ settings: DaemonSettings, expected: Data?, confirmation: CapabilityConfirmation, warns: Bool
+    _ settings: DaemonSettings, expected: Data?, confirmation: CapabilityConfirmation, warns: Bool, restarts: Bool
 ) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
     // The writer encodes again; this refuses early with the parser's own words.
     if case .failure(let error) = encodeDaemonSettings(settings) { return refuse(error.message + " Nothing was changed.") }
     return .success(PreparedCapabilityChange(
-        confirmation: confirmation, write: .settingsFile(settings, expected: expected), warns: warns))
+        confirmation: confirmation, write: .settingsFile(settings, expected: expected), warns: warns,
+        restartsDaemon: restarts))
 }
 
 /// Turn one click into a confirmation and a write, or a refusal that says why
@@ -453,6 +465,8 @@ func prepareCapabilityChange(
     let configLabel = paneConfigLabel(files, home: home)
     let inputs = rowInputs(files, busy: false, configLabel: configLabel)
     let (ceilingNames, _) = capabilityCeiling(inputs)
+    let restarts = capabilityChangeRestartsDaemon(files)
+    let andRestart = restarts ? " and restart" : ""
 
     switch request {
     case .toggle(let name, let on):
@@ -476,7 +490,7 @@ func prepareCapabilityChange(
         var updated = settings
         updated.capabilities = tableOrdered(next)
         guard var sheet = capabilityConfirmation(
-            on ? .turnOn(name) : .turnOff(name), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: false)
+            on ? .turnOn(name) : .turnOff(name), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: restarts)
         else { return refuse("\(name) is set in the environment only. Nothing was changed.") }
         var extra: [String] = []
         let dropped = tableOrdered(ceiling.filter { capabilityTier($0)?.offeredInPane != true })
@@ -494,9 +508,10 @@ func prepareCapabilityChange(
             extra.append("Your saved project list (\(configLabel), project.capabilities) leaves out \(name), so it stays off until that list changes.")
         }
         sheet = CapabilityConfirmation(
-            title: sheet.title, paragraphs: sheet.paragraphs + extra + launcherNoticeParagraphs(),
+            title: sheet.title, paragraphs: sheet.paragraphs + extra,
             confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
-        return settingsChange(updated, expected: expected, confirmation: sheet, warns: on && tier == .highReach)
+        return settingsChange(
+            updated, expected: expected, confirmation: sheet, warns: on && tier == .highReach, restarts: restarts)
 
     case .removeSavedList:
         guard let workspace = files.workspace, let read = files.config else {
@@ -511,13 +526,15 @@ func prepareCapabilityChange(
         case .failure(let refusal):
             return refuse(refusal.message)
         case .success(let plan):
-            guard let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil, configDisplayPath: configLabel) else {
+            guard let sheet = capabilityConfirmation(
+                .repairSaved(plan), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: restarts)
+            else {
                 return refuse(CapabilityRepairRefusal.editFailed.message)
             }
             return .success(PreparedCapabilityChange(
                 confirmation: sheet,
                 write: .removeSavedList(workspace: workspace, ceiling: ceiling, configReadonly: files.configReadonly, expected: data),
-                warns: false))
+                warns: false, restartsDaemon: restarts))
         }
 
     case .addDesktopApp(let raw, let name, let makeDefault):
@@ -564,12 +581,11 @@ func prepareCapabilityChange(
         if let nativeDesktop = buildCapabilityRows(inputs).first(where: { $0.name == "native-desktop" }), !nativeDesktop.requested {
             paragraphs.append("These apps are reachable only while native-desktop is on.")
         }
-        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil))
-        paragraphs += launcherNoticeParagraphs()
+        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: restarts, openSessions: nil))
         let sheet = CapabilityConfirmation(
             title: "Allow agents to read and act on \(name ?? id)?", paragraphs: paragraphs,
-            confirmLabel: "Allow", cancelLabel: "Cancel")
-        return settingsChange(updated, expected: expected, confirmation: sheet, warns: warns)
+            confirmLabel: "Allow" + andRestart, cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: warns, restarts: restarts)
 
     case .removeDesktopApp(let id):
         let settings: DaemonSettings
@@ -594,12 +610,11 @@ func prepareCapabilityChange(
             if let next = remaining.first { paragraphs.append("Sessions that name no app open on \(next), the only app left.") }
         }
         if remaining.isEmpty { paragraphs.append("No app is left on the list, so no desktop session can open.") }
-        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil))
-        paragraphs += launcherNoticeParagraphs()
+        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: restarts, openSessions: nil))
         let sheet = CapabilityConfirmation(
             title: "Stop agents from using \(listed)?", paragraphs: paragraphs,
-            confirmLabel: "Remove", cancelLabel: "Cancel")
-        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false)
+            confirmLabel: "Remove" + andRestart, cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false, restarts: restarts)
 
     case .makeDefaultDesktopApp(let id):
         let settings: DaemonSettings
@@ -618,30 +633,60 @@ func prepareCapabilityChange(
         updated.desktopApp = listed
         let sheet = CapabilityConfirmation(
             title: "Open sessions on \(listed) by default?",
-            paragraphs: ["A macos-app session that names no app opens on \(listed)."]
-                + [daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil)] + launcherNoticeParagraphs(),
-            confirmLabel: "Make default", cancelLabel: "Cancel")
-        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false)
+            paragraphs: [
+                "A macos-app session that names no app opens on \(listed).",
+                daemonSettingsSaveSentence(restartsDaemon: restarts, openSessions: nil),
+            ],
+            confirmLabel: "Make default" + andRestart, cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false, restarts: restarts)
     }
 }
 
-/// The result line after a write, in the pane's words.
-func capabilityWriteMessage(_ result: SettingsWriteResult, write: CapabilityPaneWrite) -> String {
+/// Whether the app restarts the daemon after this write result.
+func capabilityWriteNeedsRestart(_ result: SettingsWriteResult, prepared: PreparedCapabilityChange) -> Bool {
+    if case .written = result { return prepared.restartsDaemon }
+    return false
+}
+
+/// `performDaemonRestart()` reports success with exactly this line.
+let daemonRestartedLine = "Daemon restarted"
+
+/// The result line after a write, in the pane's words. `restartLine` is what
+/// `performDaemonRestart()` returned when a restart followed the write. It is
+/// shown as it is (section 7).
+func capabilityWriteMessage(
+    _ result: SettingsWriteResult, write: CapabilityPaneWrite, restartLine: String? = nil
+) -> String {
     switch result {
     case .refused(let message):
         return message
     case .unchanged:
         return "Nothing needed to change."
     case .written:
+        let saved: String
+        let later: String
         switch write {
         case .settingsFile:
-            return launcherAppliesDaemonSettings
-                ? "Saved. The Browxai daemon applies it the next time it starts."
-                : "Saved. This build does not pass the settings file to the daemon yet."
+            saved = "Saved."
+            later = "The Browxai daemon applies it the next time it starts."
         case .removeSavedList:
-            return "Removed user.capabilities. Every Browxai server that reads the file applies it at its next start."
+            saved = "Removed user.capabilities."
+            later = "Every Browxai server that reads the file applies it at its next start."
         }
+        guard let line = restartLine else { return saved + " " + later }
+        if line == daemonRestartedLine {
+            return saved + " \(line). The pane shows what the daemon reports now."
+        }
+        return saved + " \(line). The change stays saved. " + later
     }
+}
+
+/// Whether to ask the daemon for its live set again right after a restart. A
+/// daemon that launchd reports as running may not answer on its socket yet.
+func shouldRetryLiveProbe(_ live: LiveCapabilities, attempt: Int, maxAttempts: Int = 5) -> Bool {
+    guard attempt + 1 < maxAttempts else { return false }
+    if case .unknown = live { return true }
+    return false
 }
 
 // MARK: - Running apps picker

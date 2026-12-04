@@ -3,8 +3,10 @@
 // status-mcp-json-io.swift and calls into this file.
 //
 // Safety rules this file encodes:
-// - One entry, `mcpServers.browxai`, set to `{ "command": <launcher> }` or removed. Every other
-//   key and every other server is kept.
+// - One entry, `mcpServers.browxai`, set to `{ "command": <launcher>, "args": ["bridge"] }` or
+//   removed. Every other key and every other server is kept. The entry reaches the app's daemon
+//   through `browxai bridge`; `{ "command": <launcher> }` alone is the older form that starts
+//   its own server, and is offered an update.
 // - A file that is not valid JSON, whose root is not an object, or whose `mcpServers` is not an
 //   object is refused and left untouched.
 // - JSON is re-serialized, so key order and spacing in the file can change. The caller writes a
@@ -105,12 +107,12 @@ func transformMcpJsonConfig(
     case .add, .update:
         guard let wrapper = wrapperPath, !wrapper.isEmpty else { return .failure(.missingLauncher) }
         // Already exactly this entry: leave the file alone, so it is not rewritten for nothing.
-        if let current = servers[mcpServerName] as? [String: Any], current.count == 1,
-            current["command"] as? String == wrapper
+        if let current = servers[mcpServerName] as? [String: Any], current.count == 2,
+            current["command"] as? String == wrapper, current["args"] as? [String] == mcpBridgeArguments
         {
             return .success(nil)
         }
-        servers[mcpServerName] = ["command": wrapper]
+        servers[mcpServerName] = ["command": wrapper, "args": mcpBridgeArguments] as [String: Any]
     }
     root["mcpServers"] = servers
     guard
@@ -124,7 +126,8 @@ func transformMcpJsonConfig(
 
 enum McpJsonFileState: Equatable {
     case absent
-    case present(configuredCommand: String?)
+    /// `configuredArgs` is nil when the entry has no `args` key.
+    case present(configuredCommand: String?, configuredArgs: [String]? = nil)
     /// The `browxai` entry exists but is switched off (`disabled: true`).
     case disabled(configuredCommand: String?)
     case unreadable(String)
@@ -141,6 +144,8 @@ enum McpJsonStatus: Equatable {
     case unreadable(String)
     case notConnected
     case connected
+    /// The older entry that runs this app's wrapper with no arguments.
+    case ownServer
     case differentPath(String)
     /// The entry is there but switched off, so the client does not run it.
     case disabled
@@ -154,10 +159,13 @@ func mcpJsonStatus(_ detection: McpJsonDetection, wrapperPath: String?) -> McpJs
         return detection.installed ? .notConnected : .notInstalled
     case .disabled:
         return .disabled
-    case .present(let command):
+    case .present(let command, let args):
         guard let configured = command else { return .notConnected }
-        if let wrapper = wrapperPath, configured == wrapper { return .connected }
-        return .differentPath(configured)
+        switch mcpEntryForm(command: configured, args: args, wrapperPath: wrapperPath) {
+        case .bridge: return .connected
+        case .ownServer: return .ownServer
+        case .other(let shown): return .differentPath(shown)
+        }
     }
 }
 
@@ -178,7 +186,7 @@ func parseMcpJsonDetection(_ data: Data) -> McpJsonFileState {
     {
         return .disabled(configuredCommand: command)
     }
-    return .present(configuredCommand: command)
+    return .present(configuredCommand: command, configuredArgs: jsonConfiguredArgs(fromJSON: data))
 }
 
 // MARK: - Confirmation and result text
@@ -203,6 +211,7 @@ func mcpJsonConfirmationText(client: McpJsonClient, operation: McpOperation) -> 
     if operation == .update {
         body += " Any custom args or env on the existing browxai entry are replaced; the backup keeps the previous copy."
     }
+    body += mcpBridgeSentence(clientTitle: client.title, operation: operation)
     return (title, body)
 }
 

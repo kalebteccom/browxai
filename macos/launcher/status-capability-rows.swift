@@ -3,7 +3,8 @@
 //
 // The daemon's start-time set follows config-store.ts:
 //   ceiling  = the settings file's list, else BROWX_CAPABILITIES the launcher
-//              inherited, else the default set
+//              inherited, else the default set. A settings file the launcher
+//              cannot use gives the default set (fail closed).
 //   saved    = project.capabilities when set, else user.capabilities when set
 //   expected = (saved, else the ceiling), keeping only names in the ceiling
 // A row says which of those inputs turned its capability off, and whether the
@@ -32,6 +33,8 @@ enum CeilingSource: Equatable {
     case settingsFile
     case inheritedEnv
     case defaults
+    /// The settings file is invalid or unreadable, so the launcher starts the default set.
+    case settingsFileUnusable
 }
 
 enum CapabilityReason: Equatable {
@@ -71,6 +74,8 @@ struct CapabilityRowInputs {
     var settingsFile: [String]?
     /// BROWX_CAPABILITIES from the launcher's own environment, split on commas.
     var inherited: [String]?
+    /// The settings file exists and the launcher cannot use it.
+    var settingsFileUnusable: Bool = false
     var saved: SavedCapabilityLists
     var live: LiveCapabilities
     /// True while a write or a restart runs.
@@ -93,6 +98,7 @@ private func presence(_ list: [String]?, _ name: String) -> SavedListPresence {
 
 /// The ceiling and its source.
 func capabilityCeiling(_ inputs: CapabilityRowInputs) -> (names: [String], source: CeilingSource) {
+    if inputs.settingsFileUnusable { return (defaultCapabilityNames, .settingsFileUnusable) }
     if let file = inputs.settingsFile { return (file, .settingsFile) }
     if let env = inputs.inherited { return (env, .inheritedEnv) }
     return (defaultCapabilityNames, .defaults)
@@ -160,6 +166,7 @@ func capabilityReasonText(
         case .settingsFile: return "Off: the Browxai settings file does not turn it on."
         case .inheritedEnv: return "Off: BROWX_CAPABILITIES in the launch environment leaves it out."
         case .defaults: return "Off by default."
+        case .settingsFileUnusable: return "Off: the Browxai settings file cannot be used, so the daemon starts with the default set."
         }
     case .narrowedBySavedUser:
         return "Off: your saved config (\(configLabel), user.capabilities) leaves it out."

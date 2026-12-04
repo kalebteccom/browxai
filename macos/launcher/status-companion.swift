@@ -559,6 +559,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(sectionTitle("CONNECT"))
         stack.addArrangedSubview(
             groupedCard(cards.map { mcpClientRow($0, width: width - 28) }, width: width))
+        let footer = makeLabel(mcpClientsFooter, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 4)
+        footer.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(footer, width))
 
         // Manual setup: open by default only when no client was found.
         let anyInstalled = cards.contains { $0.state != .off }

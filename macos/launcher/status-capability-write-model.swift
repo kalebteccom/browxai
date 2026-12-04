@@ -420,6 +420,10 @@ func capabilityConfirmation(
         if plan.projectListWins {
             paragraphs.append("project.capabilities in the same file wins over the user list, so this changes nothing until that list goes.")
         }
-        return CapabilityConfirmation(title: title, paragraphs: paragraphs, confirmLabel: label, cancelLabel: "Cancel")
+        if restartsDaemon {
+            paragraphs.append("Browxai restarts the Browxai daemon so it applies the change now. " + openSessionsSentence(openSessions))
+        }
+        return CapabilityConfirmation(
+            title: title, paragraphs: paragraphs, confirmLabel: label + andRestart, cancelLabel: "Cancel")
     }
 }

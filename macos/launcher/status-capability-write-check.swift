@@ -121,16 +121,20 @@ extension StatusModelCheck {
         check(openSessionsSentence(0) == "No session is open.", "confirm: no session")
 
         if case .success(let plan) = planCapabilityRepair(saved: Data(#"{"user":{"capabilities":["read"]},"project":{"capabilities":["read"]}}"#.utf8), ceiling: ["read", "eval", "native-desktop"], mode: .addMissing, configReadonly: false),
-            let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil)
+            let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil, restartsDaemon: false)
         {
             check(sheet.paragraphs[0] == "Browxai adds eval and native-desktop to user.capabilities in ~/.browxai/config.json, with a backup. No other setting changes.", "confirm: repair names the names and the file")
             check(sheet.paragraphs.count == 3 && sheet.paragraphs[2].hasPrefix("project.capabilities"), "confirm: repair says the project list wins")
+            check(sheet.confirmLabel == "Add back", "confirm: repair without a restart keeps its label")
         } else {
             check(false, "confirm: repair plan")
         }
         if case .success(let plan) = planCapabilityRepair(saved: Data(#"{"user":{"capabilities":["read"]}}"#.utf8), ceiling: ["read"], mode: .removeList, configReadonly: false) {
-            let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil, configDisplayPath: "~/ws/config.json")
+            let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil, configDisplayPath: "~/ws/config.json", restartsDaemon: false)
             check(sheet?.title == "Remove your saved capability list?" && sheet?.paragraphs.count == 2 && sheet?.paragraphs[0].contains("~/ws/config.json") == true, "confirm: remove list")
+            let restarting = capabilityConfirmation(.repairSaved(plan), openSessions: 1, configDisplayPath: "~/ws/config.json")
+            check(restarting?.confirmLabel == "Remove list and restart", "confirm: repair with a restart names it on the button")
+            check(restarting?.paragraphs.count == 3 && restarting?.paragraphs.last == "Browxai restarts the Browxai daemon so it applies the change now. 1 open session will close.", "confirm: repair with a restart says so")
         } else {
             check(false, "confirm: remove plan")
         }
