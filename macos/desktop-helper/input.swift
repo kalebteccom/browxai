@@ -98,6 +98,14 @@ private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) thro
 }
 
 private func requireTargetNotDenied(pid: Int32) throws {
+    // The helper's own pid is refused without a lookup, so a missing bundle id
+    // can never let input through to it.
+    if pid == getpid() {
+        throw HelperError(
+            code: "desktop-app-self",
+            message: "the target pid \(pid) is the desktop helper itself; input was not sent."
+        )
+    }
     if let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased(),
         deniedSystemBundleIds.contains(bundleId)
     {
