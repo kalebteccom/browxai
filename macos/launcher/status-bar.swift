@@ -36,6 +36,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var lastFeedback: ActionFeedback? = nil
     private var lastSnapshot: StatusSnapshot? = nil
     private var lastDaemonSocketPath: String
+    /// What the Capabilities pane last read, and the daemon state it asked under.
+    private var capabilityFiles: CapabilityPaneFiles?
+    private var capabilityDaemon: DaemonState?
+    private var isReadingCapabilities = false
+    private var companionPane: CompanionPane = .overview
 
     init(layout: Layout) {
         self.layout = layout
@@ -70,7 +75,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.onWillClose = { [weak self] in self?.windowDidClose() }
         onboarding.onWillClose = { [weak self] in self?.windowDidClose() }
         companion.onSelectPane = { [weak self] pane in
+            self?.companionPane = pane
             if pane == .mcpClients { self?.refreshMcp() }
+            if pane == .capabilities { self?.refreshCapabilities() }
         }
         onboarding.onAction = { [weak self] action in self?.perform(action) }
         onboarding.onFinished = {
@@ -238,6 +245,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         updateCompanion()
         companion.present()
         refreshMcp()
+        if companionPane == .capabilities { refreshCapabilities() }
         triggerRefresh()
         startOpenTimer()
     }
@@ -349,7 +357,80 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     detections: lastMcpJson, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction),
             settings: buildCompanionSettings(
                 snapshot, pendingAction: pendingAction,
-                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString))
+                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString),
+            capabilities: capabilityFiles.map { buildCapabilityPane($0, busy: pendingAction != nil) })
+    }
+
+    // MARK: - Capabilities pane
+
+    /// Re-read both settings files and ask the daemon for its live set, off the main thread.
+    private func refreshCapabilities() {
+        guard !isReadingCapabilities else { return }
+        isReadingCapabilities = true
+        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
+        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        let node = layout.node
+        let cli = layout.cli
+        probeQueue.async { [weak self] in
+            let live = probeLiveCapabilities(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
+            let files = readCapabilityPaneFiles(environment: ProcessInfo.processInfo.environment, live: live)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isReadingCapabilities = false
+                self.capabilityFiles = files
+                self.capabilityDaemon = daemon
+                self.updateCompanion()
+            }
+        }
+    }
+
+    private func handleCapabilityAction(_ action: CapabilityPaneAction) {
+        switch action {
+        case .reload:
+            refreshCapabilities()
+        case .toggle(let name, let on):
+            confirmAndRunCapabilityChange(.toggle(name, on: on))
+        case .removeSavedList:
+            confirmAndRunCapabilityChange(.removeSavedList)
+        case .addDesktopApp:
+            guard pendingAction == nil else { return }
+            var listed: [String] = []
+            if let files = capabilityFiles, case .valid(let settings) = daemonSettingsState(files.settings) {
+                listed = settings.desktopApps ?? []
+            }
+            let suggestions = desktopAppSuggestions(running: currentRunningApps(), listed: listed)
+            guard let request = promptForDesktopApp(suggestions: suggestions) else { return }
+            confirmAndRunCapabilityChange(request)
+        case .removeDesktopApp(let id):
+            confirmAndRunCapabilityChange(.removeDesktopApp(id))
+        case .makeDefaultDesktopApp(let id):
+            confirmAndRunCapabilityChange(.makeDefaultDesktopApp(id))
+        }
+    }
+
+    /// Prepare from what the pane showed, confirm with the S2 sheet, then write. A
+    /// refusal is shown as it is and nothing is written. A cancelled sheet re-renders
+    /// so a flipped switch goes back.
+    private func confirmAndRunCapabilityChange(_ request: CapabilityChangeRequest) {
+        guard pendingAction == nil else { return }
+        guard let files = capabilityFiles else {
+            lastFeedback = ActionFeedback(message: "Browxai is still reading the capability settings. Nothing was changed.")
+            renderCurrentState()
+            return
+        }
+        switch prepareCapabilityChange(request, files: files, busy: pendingAction != nil) {
+        case .failure(let refusal):
+            lastFeedback = ActionFeedback(message: refusal.message)
+            renderCurrentState()
+        case .success(let prepared):
+            guard runCapabilityConfirmation(prepared) else {
+                renderCurrentState()
+                return
+            }
+            runAsyncAction(.capabilityWrite, then: { [weak self] in self?.refreshCapabilities() }) {
+                capabilityWriteMessage(performCapabilityPaneWrite(prepared.write), write: prepared.write)
+            }
+        }
     }
 
     /// Double-clicking Browxai.app (or opening it from Spotlight) while it already runs.
@@ -423,6 +504,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .showOnboarding: presentOnboarding()
         case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
         case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
+        case .capabilitySetting(let action): handleCapabilityAction(action)
         case .quit: quitApp(nil)
         }
     }
@@ -464,6 +546,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 self.renderCurrentState()
+                // The daemon started, stopped or restarted under an open Capabilities pane: ask again.
+                if self.companion.isShown, self.companionPane == .capabilities, self.capabilityDaemon != snapshot.daemon {
+                    self.refreshCapabilities()
+                }
             }
         }
     }
@@ -599,7 +685,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
-            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation:
+            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation, .capabilitySetting:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

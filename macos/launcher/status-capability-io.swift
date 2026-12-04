@@ -75,8 +75,9 @@ func daemonSettingsPath(home: String) -> String {
     home + "/" + daemonSettingsRelativePath
 }
 
-func readDaemonSettings(home: String = NSHomeDirectory()) -> DaemonSettingsState {
-    switch readCapabilityFile(path: daemonSettingsPath(home: home), home: home) {
+/// The state of the settings file from what `readCapabilityFile` returned. Pure.
+func daemonSettingsState(_ read: CapabilityFileRead) -> DaemonSettingsState {
+    switch read {
     case .absent: return .absent
     case .unreadable(let why): return .unreadable(why)
     case .bytes(let data):
@@ -85,6 +86,10 @@ func readDaemonSettings(home: String = NSHomeDirectory()) -> DaemonSettingsState
         case .failure(let error): return .invalid(error)
         }
     }
+}
+
+func readDaemonSettings(home: String = NSHomeDirectory()) -> DaemonSettingsState {
+    daemonSettingsState(readCapabilityFile(path: daemonSettingsPath(home: home), home: home))
 }
 
 // MARK: - The workspace config.json
@@ -110,8 +115,9 @@ func capabilityWorkspacePath(environment: [String: String], home: String) -> Str
     return raw.hasPrefix("/") ? raw : nil
 }
 
-func readSavedConfig(workspace: String, home: String = NSHomeDirectory()) -> SavedConfigState {
-    switch readCapabilityFile(path: workspace + "/config.json", home: home) {
+/// The state of `config.json` from what `readCapabilityFile` returned. Pure.
+func savedConfigState(_ read: CapabilityFileRead) -> SavedConfigState {
+    switch read {
     case .absent: return .absent
     case .unreadable(let why): return .unreadable(why)
     case .bytes(let data):
@@ -120,4 +126,8 @@ func readSavedConfig(workspace: String, home: String = NSHomeDirectory()) -> Sav
         case .failure(let error): return .malformed(error)
         }
     }
+}
+
+func readSavedConfig(workspace: String, home: String = NSHomeDirectory()) -> SavedConfigState {
+    savedConfigState(readCapabilityFile(path: workspace + "/config.json", home: home))
 }

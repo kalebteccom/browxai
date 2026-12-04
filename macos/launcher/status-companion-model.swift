@@ -8,6 +8,7 @@ import Foundation
 enum CompanionPane: Int, CaseIterable, Equatable {
     case overview
     case permissions
+    case capabilities
     case mcpClients
     case settings
 
@@ -15,6 +16,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         switch self {
         case .overview: return "Overview"
         case .permissions: return "Permissions"
+        case .capabilities: return "Capabilities"
         case .mcpClients: return "MCP Clients"
         case .settings: return "Settings"
         }
@@ -25,6 +27,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         switch self {
         case .overview: return "gauge"
         case .permissions: return "hand.raised"
+        case .capabilities: return "switch.2"
         case .mcpClients: return "link"
         case .settings: return "gearshape"
         }

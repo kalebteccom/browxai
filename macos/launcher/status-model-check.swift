@@ -16,6 +16,8 @@
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
 //     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
 //     macos/launcher/status-capability-write-check.swift \
+//     macos/launcher/status-capability-pane-model.swift macos/launcher/status-capability-pane-io.swift \
+//     macos/launcher/status-capability-pane-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -810,8 +812,8 @@ enum StatusModelCheck {
 
         // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
         check(
-            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "MCP Clients", "Settings"],
-            "companion: four sidebar panes")
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "MCP Clients", "Settings"],
+            "companion: five sidebar panes")
         check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
         check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
         check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")

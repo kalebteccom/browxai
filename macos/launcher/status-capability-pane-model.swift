@@ -1,0 +1,669 @@
+// Pure model for the Capabilities pane of the companion window (RFC 0020
+// sections 5 and 7). No AppKit and no file access. The pane reads what the S1
+// readers and the daemon returned, offers only capabilities whose tier is
+// `offeredInPane`, and turns each click into one prepared change: the S2
+// confirmation sheet plus a write that carries the bytes the pane showed, so the
+// writer refuses a stale view. status-capability-pane-io.swift does the reads,
+// the daemon probe and the writes.
+
+import Foundation
+
+/// The launcher does not read the settings file into the daemon's environment
+/// yet. While this is false the pane says so, and no copy claims a change
+/// reaches the daemon.
+let launcherAppliesDaemonSettings = false
+
+let daemonSettingsDisplayPath = "~/" + daemonSettingsRelativePath
+
+// MARK: - Inputs
+
+/// Everything the pane shows, as read at one moment.
+struct CapabilityPaneFiles: Equatable {
+    /// The settings file as read, bytes included, for the stale view check.
+    var settings: CapabilityFileRead
+    /// The workspace `config.json` lives in. Nil when BROWX_WORKSPACE is relative.
+    var workspace: String?
+    /// `config.json` as read. Nil when the workspace is unknown.
+    var config: CapabilityFileRead?
+    /// BROWX_CAPABILITIES in the app's launch environment, the closest view of
+    /// what the login agent inherits.
+    var inheritedCapabilities: [String]?
+    /// BROWX_DESKTOP_APPS in the same environment.
+    var inheritedDesktopApps: [String]?
+    /// BROWX_CONFIG_READONLY in the same environment.
+    var configReadonly: Bool
+    var live: LiveCapabilities
+}
+
+/// `configReadonlyFromEnv()` in config-store.ts.
+func configReadonlyFromEnvironment(_ environment: [String: String]) -> Bool {
+    let value = environment["BROWX_CONFIG_READONLY"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return value == "1" || value == "true"
+}
+
+/// A BROWX_DESKTOP_APPS value split the way `desktopAppsFrom()` reads it. Nil when unset or blank.
+func splitDesktopAppList(_ raw: String?) -> [String]? {
+    guard let raw = raw else { return nil }
+    let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts
+}
+
+/// How the pane names `config.json`: `~/.browxai/config.json` for the default workspace.
+func configDisplayPath(workspace: String, home: String) -> String {
+    abbreviateHomePath(workspace + "/config.json", homeDirectory: home)
+}
+
+/// The live set from the daemon state and the `browxai call get_config` output.
+func liveCapabilities(daemon: DaemonState, getConfigOutput: Data?) -> LiveCapabilities {
+    switch daemon {
+    case .stopped: return .stopped
+    case .unknown: return .unknown
+    case .running:
+        guard let data = getConfigOutput, let names = parseLiveCapabilities(data) else { return .unknown }
+        return .known(Set(names))
+    }
+}
+
+private func validSettings(_ files: CapabilityPaneFiles) -> DaemonSettings? {
+    if case .valid(let settings) = daemonSettingsState(files.settings) { return settings }
+    return nil
+}
+
+/// Why the settings file cannot be changed from the pane, or nil when it can.
+func daemonSettingsBlockedReason(_ files: CapabilityPaneFiles) -> String? {
+    switch daemonSettingsState(files.settings) {
+    case .absent, .valid: return nil
+    case .invalid(let error):
+        return "The Browxai settings file cannot be used. \(error.message) Fix or remove \(daemonSettingsDisplayPath), then reload."
+    case .unreadable(let why):
+        return "The Browxai settings file was left alone. \(why)"
+    }
+}
+
+private func savedLists(_ files: CapabilityPaneFiles) -> SavedCapabilityLists {
+    if let read = files.config, case .parsed(let lists) = savedConfigState(read) { return lists }
+    return SavedCapabilityLists()
+}
+
+private func rowInputs(_ files: CapabilityPaneFiles, busy: Bool, configLabel: String) -> CapabilityRowInputs {
+    CapabilityRowInputs(
+        settingsFile: validSettings(files)?.capabilities, inherited: files.inheritedCapabilities,
+        saved: savedLists(files), live: files.live, busy: busy, configLabel: configLabel)
+}
+
+private func paneConfigLabel(_ files: CapabilityPaneFiles, home: String) -> String {
+    files.workspace.map { configDisplayPath(workspace: $0, home: home) } ?? "config.json"
+}
+
+/// Names in `ALL_CAPABILITIES` order.
+private func tableOrdered(_ names: Set<String>) -> [String] {
+    capabilityTierTable.map { $0.name }.filter { names.contains($0) }
+}
+
+// MARK: - Pane model
+
+enum CapabilityPaneAction: Equatable {
+    case toggle(String, on: Bool)
+    case removeSavedList
+    /// Opens the sheet that asks which app to add.
+    case addDesktopApp
+    case removeDesktopApp(String)
+    case makeDefaultDesktopApp(String)
+    case reload
+}
+
+struct CapabilityPaneSource: Equatable {
+    let label: String
+    let value: String
+}
+
+struct CapabilityPaneToggle: Equatable {
+    let isOn: Bool
+    let action: MenuRow.Action
+    let enabled: Bool
+}
+
+struct CapabilityPaneRow: Equatable {
+    let name: String
+    let state: PopoverRowState
+    let detail: String
+    /// Nil for a capability the pane never offers: the row has no switch.
+    let toggle: CapabilityPaneToggle?
+}
+
+struct CapabilityPaneGroup: Equatable {
+    let title: String
+    let blurb: String
+    let rows: [CapabilityPaneRow]
+}
+
+struct CapabilitySavedCard: Equatable {
+    let state: PopoverRowState
+    let headline: String
+    let detail: String
+    let button: CompanionButton?
+}
+
+struct DesktopAppPaneRow: Equatable {
+    let bundleId: String
+    let isDefault: Bool
+    let state: PopoverRowState
+    let detail: String
+    let buttons: [CompanionButton]
+}
+
+struct DesktopAppsPane: Equatable {
+    let intro: String
+    let notes: [String]
+    let rows: [DesktopAppPaneRow]
+    let addButton: CompanionButton
+}
+
+struct CapabilityPane: Equatable {
+    let sources: [CapabilityPaneSource]
+    /// Warnings shown above the switches.
+    let notices: [String]
+    let groups: [CapabilityPaneGroup]
+    let saved: CapabilitySavedCard
+    let desktop: DesktopAppsPane
+    let footer: [String]
+    let reload: CompanionButton
+}
+
+private func rowState(_ reason: CapabilityReason) -> PopoverRowState {
+    switch reason {
+    case .on: return .ok
+    case .notRequested: return .off
+    case .narrowedBySavedUser, .narrowedBySavedProject, .pendingRestart: return .warning
+    case .daemonStopped, .daemonUnknown: return .unknown
+    }
+}
+
+func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String = NSHomeDirectory()) -> CapabilityPane {
+    let configLabel = paneConfigLabel(files, home: home)
+    let blocked = daemonSettingsBlockedReason(files)
+    let inputs = rowInputs(files, busy: busy || blocked != nil, configLabel: configLabel)
+    let rows = buildCapabilityRows(inputs)
+    let (ceilingNames, ceilingSource) = capabilityCeiling(inputs)
+    let settings = validSettings(files)
+    let savedState = files.config.map(savedConfigState)
+
+    // Sources, one line each.
+    var sources: [CapabilityPaneSource] = []
+    switch ceilingSource {
+    case .settingsFile: sources.append(CapabilityPaneSource(label: "Ceiling", value: "Browxai settings file, \(daemonSettingsDisplayPath)"))
+    case .inheritedEnv: sources.append(CapabilityPaneSource(label: "Ceiling", value: "BROWX_CAPABILITIES in the launch environment"))
+    case .defaults: sources.append(CapabilityPaneSource(label: "Ceiling", value: "The default set: read, navigation, action and human"))
+    }
+    let savedValue: String
+    switch savedState {
+    case nil: savedValue = "Unknown, because BROWX_WORKSPACE is a relative path"
+    case .absent?: savedValue = "\(configLabel) does not exist"
+    case .unreadable?: savedValue = "\(configLabel) was left alone"
+    case .malformed?: savedValue = "\(configLabel) cannot be read"
+    case .parsed(let lists)?:
+        if lists.project != nil {
+            savedValue = "\(configLabel), project.capabilities"
+        } else if lists.user != nil {
+            savedValue = "\(configLabel), user.capabilities"
+        } else {
+            savedValue = "\(configLabel) saves no capability list"
+        }
+    }
+    sources.append(CapabilityPaneSource(label: "Saved", value: savedValue))
+    let liveValue: String
+    switch files.live {
+    case .stopped: liveValue = "The daemon is stopped"
+    case .unknown: liveValue = "Browxai could not ask the daemon"
+    case .known(let set):
+        liveValue = set.isEmpty ? "The daemon reports no capability on" : "The daemon reports " + spokenList(tableOrdered(set) + set.subtracting(Set(capabilityTierTable.map { $0.name })).sorted())
+    }
+    sources.append(CapabilityPaneSource(label: "Live", value: liveValue))
+
+    // Notices.
+    var notices: [String] = []
+    if !launcherAppliesDaemonSettings {
+        notices.append("This build of Browxai does not pass its settings file to the daemon yet. A change here is saved, and the daemon keeps its current capabilities and desktop apps after a restart.")
+    }
+    if let blocked = blocked { notices.append(blocked + " The switches and the app list are disabled until then.") }
+    if let env = files.inheritedCapabilities {
+        if let fileList = settings?.capabilities {
+            if Set(env) != Set(fileList) {
+                notices.append("BROWX_CAPABILITIES in the launch environment differs from the settings file. The settings file wins. A launchctl setenv is the likely source.")
+            }
+        } else {
+            notices.append("BROWX_CAPABILITIES in the launch environment sets the ceiling. Your first change here copies it into the settings file, which then wins.")
+        }
+    }
+    if case .malformed? = savedState {
+        notices.append("Your saved config (\(configLabel)) cannot be read, and the Browxai daemon will not start until it is fixed.")
+    }
+
+    // Capability groups.
+    func paneRow(_ row: CapabilityRow) -> CapabilityPaneRow {
+        guard row.tier.offeredInPane else {
+            return CapabilityPaneRow(
+                name: row.name, state: row.requested ? .ok : .off,
+                detail: row.requested
+                    ? "On: BROWX_CAPABILITIES in the launch environment sets it. Only the environment changes it."
+                    : "Off. Only the environment can turn it on.",
+                toggle: nil)
+        }
+        return CapabilityPaneRow(
+            name: row.name, state: rowState(row.reason), detail: row.reasonText,
+            toggle: CapabilityPaneToggle(
+                isOn: row.requested, action: .capabilitySetting(.toggle(row.name, on: !row.requested)),
+                enabled: row.toggleEnabled))
+    }
+    func group(_ title: String, _ blurb: String, _ tiers: [CapabilityTier]) -> CapabilityPaneGroup {
+        CapabilityPaneGroup(title: title, blurb: blurb, rows: rows.filter { tiers.contains($0.tier) }.map(paneRow))
+    }
+    let groups = [
+        group("ON BY DEFAULT", capabilityTierCopy(.standardDefault) ?? "", [.standardDefault]),
+        group("OFF BY DEFAULT", capabilityTierCopy(.standard) ?? "", [.standard]),
+        group("HIGH REACH", capabilityTierCopy(.highReach) ?? "", [.highReach]),
+        group(
+            "ENVIRONMENT ONLY",
+            "Browxai never turns these on from this window. self-approval and human-gate-override remove a check that asks you. The others need another setting in the environment.",
+            [.humanGate, .needsSetup]),
+    ]
+
+    // The saved config card.
+    let saved = savedCard(
+        savedState, files: files, ceiling: ceilingNames, configLabel: configLabel, busy: busy)
+
+    // Desktop apps.
+    let entries = settings?.desktopApps ?? []
+    let explicitDefault = settings?.desktopApp
+    let desktopEnabled = !busy && blocked == nil
+    var desktopNotes: [String] = []
+    if let nativeDesktop = rows.first(where: { $0.name == "native-desktop" }), !nativeDesktop.requested {
+        desktopNotes.append("These apps are reachable only while native-desktop is on.")
+    }
+    if let env = files.inheritedDesktopApps, settings?.desktopApps == nil {
+        desktopNotes.append("BROWX_DESKTOP_APPS in the launch environment lists \(env.count == 1 ? "1 app" : "\(env.count) apps"). Your first change here starts a list in the settings file, which then wins.")
+    }
+    if entries.isEmpty {
+        desktopNotes.append("No app is listed in the settings file.")
+    } else if entries.count > 1 && explicitDefault == nil {
+        desktopNotes.append(DaemonSettingsError.noDefaultApp.message)
+    }
+    let desktopRows = entries.map { id -> DesktopAppPaneRow in
+        let isDefault = explicitDefault.map { sameBundleId($0, id) } ?? (entries.count == 1)
+        let verdict = desktopEntryVerdict(id)
+        let state: PopoverRowState
+        switch verdict {
+        case .allow: state = .ok
+        case .confirmEveryOpen: state = .warning
+        case .refuse: state = .off
+        }
+        var buttons: [CompanionButton] = []
+        if !isDefault && entries.count > 1 {
+            buttons.append(CompanionButton(title: "Make default", action: .capabilitySetting(.makeDefaultDesktopApp(id)), enabled: desktopEnabled))
+        }
+        buttons.append(CompanionButton(title: "Remove", action: .capabilitySetting(.removeDesktopApp(id)), enabled: desktopEnabled))
+        return DesktopAppPaneRow(
+            bundleId: id, isDefault: isDefault, state: state,
+            detail: desktopEntryVerdictText(verdict) + (isDefault ? " Sessions open on it by default." : ""),
+            buttons: buttons)
+    }
+    let desktop = DesktopAppsPane(
+        intro: "The apps a macos-app session may open on. Each change asks you first and is saved to the Browxai settings file.",
+        notes: desktopNotes, rows: desktopRows,
+        addButton: CompanionButton(
+            title: "Add app...", action: .capabilitySetting(.addDesktopApp),
+            enabled: desktopEnabled && entries.count < maxDesktopApps))
+
+    let footer = [
+        "AI tools you connected in MCP Clients start their own Browxai server. The ceiling here sets the Browxai daemon only. A saved list in \(configLabel) applies to every server at its next start.",
+        "A saved list is a preference: a connected agent can narrow it with set_config or clear it with reset_config. Only the ceiling holds against an agent.",
+        "Code running as you on this Mac, such as an agent with a shell, can edit these files too.",
+    ]
+    return CapabilityPane(
+        sources: sources, notices: notices, groups: groups, saved: saved, desktop: desktop, footer: footer,
+        reload: CompanionButton(title: "Reload", action: .capabilitySetting(.reload), enabled: !busy))
+}
+
+private func savedCard(
+    _ state: SavedConfigState?, files: CapabilityPaneFiles, ceiling: [String], configLabel: String, busy: Bool
+) -> CapabilitySavedCard {
+    switch state {
+    case nil:
+        return CapabilitySavedCard(
+            state: .unknown, headline: "Saved config not found",
+            detail: "BROWX_WORKSPACE is a relative path, so Browxai cannot tell which config.json the daemon reads.",
+            button: nil)
+    case .absent?:
+        return CapabilitySavedCard(
+            state: .ok, headline: "No saved config",
+            detail: "\(configLabel) does not exist, so nothing narrows the ceiling.", button: nil)
+    case .unreadable(let why)?:
+        return CapabilitySavedCard(state: .warning, headline: "Saved config left alone", detail: why, button: nil)
+    case .malformed?:
+        return CapabilitySavedCard(
+            state: .warning, headline: "Saved config cannot be read",
+            detail: "\(configLabel) is not a config the daemon accepts, and the daemon will not start until it is fixed. Browxai does not edit it.",
+            button: nil)
+    case .parsed(let lists)?:
+        var parts: [String] = []
+        var cardState: PopoverRowState = .ok
+        let headline: String
+        if let user = lists.user {
+            let leftOut = ceiling.filter { !user.contains($0) }
+            if leftOut.isEmpty {
+                headline = "Your saved list narrows nothing today"
+                parts.append("user.capabilities in \(configLabel) holds every capability the ceiling turns on. A capability you turn on later stays off unless the list holds it.")
+            } else {
+                cardState = .warning
+                headline = "Your saved list narrows Browxai"
+                parts.append("user.capabilities in \(configLabel) leaves out \(spokenList(leftOut)), so the daemon keeps \(leftOut.count == 1 ? "it" : "them") off even though the ceiling turns \(leftOut.count == 1 ? "it" : "them") on.")
+            }
+        } else {
+            headline = lists.project == nil ? "No saved capability list" : "A project list is saved"
+            if lists.project == nil { parts.append("\(configLabel) saves no capability list, so it narrows nothing.") }
+        }
+        if let project = lists.project {
+            cardState = .warning
+            let leftOut = ceiling.filter { !project.contains($0) }
+            let tail = leftOut.isEmpty ? "" : " It leaves out \(spokenList(leftOut))."
+            parts.append("project.capabilities in the same file wins over the user list.\(tail) Browxai does not edit the project list.")
+        }
+        var button: CompanionButton?
+        if lists.user != nil {
+            if files.configReadonly {
+                parts.append("BROWX_CONFIG_READONLY is set, so Browxai leaves the saved config alone.")
+            }
+            button = CompanionButton(
+                title: "Remove saved list", action: .capabilitySetting(.removeSavedList),
+                enabled: !busy && !files.configReadonly)
+        }
+        return CapabilitySavedCard(state: cardState, headline: headline, detail: parts.joined(separator: " "), button: button)
+    }
+}
+
+// MARK: - Changes
+
+enum CapabilityChangeRequest: Equatable {
+    case toggle(String, on: Bool)
+    case removeSavedList
+    /// `name` is the app's display name when it came from the running apps list.
+    case addDesktopApp(String, name: String?, makeDefault: Bool)
+    case removeDesktopApp(String)
+    case makeDefaultDesktopApp(String)
+}
+
+/// The one write a confirmed change makes. `expected` is what the pane read and
+/// showed, so the writer refuses when the file changed since.
+enum CapabilityPaneWrite: Equatable {
+    case settingsFile(DaemonSettings, expected: Data?)
+    case removeSavedList(workspace: String, ceiling: [String], configReadonly: Bool, expected: Data)
+}
+
+struct PreparedCapabilityChange: Equatable {
+    let confirmation: CapabilityConfirmation
+    let write: CapabilityPaneWrite
+    /// The sheet carries risk copy: show it as a warning.
+    let warns: Bool
+}
+
+struct CapabilityPaneRefusal: Error, Equatable {
+    let message: String
+}
+
+private func refuse(_ message: String) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
+    .failure(CapabilityPaneRefusal(message: message))
+}
+
+/// The settings file as the pane showed it, with its bytes.
+private func currentSettings(_ files: CapabilityPaneFiles) -> Result<(DaemonSettings, Data?), CapabilityPaneRefusal> {
+    if let blocked = daemonSettingsBlockedReason(files) {
+        return .failure(CapabilityPaneRefusal(message: blocked + " Nothing was changed."))
+    }
+    switch files.settings {
+    case .bytes(let data):
+        guard let settings = validSettings(files) else { return .failure(CapabilityPaneRefusal(message: "The Browxai settings file cannot be used. Nothing was changed.")) }
+        return .success((settings, data))
+    default:
+        return .success((DaemonSettings(), nil))
+    }
+}
+
+/// Paragraphs every settings file sheet ends with while the launcher ignores the file.
+private func launcherNoticeParagraphs() -> [String] {
+    launcherAppliesDaemonSettings
+        ? []
+        : ["This build of Browxai does not pass the settings file to the daemon yet, so the daemon does not change."]
+}
+
+private func settingsChange(
+    _ settings: DaemonSettings, expected: Data?, confirmation: CapabilityConfirmation, warns: Bool
+) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
+    // The writer encodes again; this refuses early with the parser's own words.
+    if case .failure(let error) = encodeDaemonSettings(settings) { return refuse(error.message + " Nothing was changed.") }
+    return .success(PreparedCapabilityChange(
+        confirmation: confirmation, write: .settingsFile(settings, expected: expected), warns: warns))
+}
+
+/// Turn one click into a confirmation and a write, or a refusal that says why
+/// nothing will change. Never writes.
+func prepareCapabilityChange(
+    _ request: CapabilityChangeRequest, files: CapabilityPaneFiles, busy: Bool = false, home: String = NSHomeDirectory()
+) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
+    if busy { return refuse("Another change is still running. Nothing was changed.") }
+    let configLabel = paneConfigLabel(files, home: home)
+    let inputs = rowInputs(files, busy: false, configLabel: configLabel)
+    let (ceilingNames, _) = capabilityCeiling(inputs)
+
+    switch request {
+    case .toggle(let name, let on):
+        guard let tier = capabilityTier(name) else { return refuse("\(name) is not a capability. Nothing was changed.") }
+        guard tier.offeredInPane else {
+            return refuse("\(name) is set in the environment only. Browxai does not change it from this window. Nothing was changed.")
+        }
+        let settings: DaemonSettings
+        let expected: Data?
+        switch currentSettings(files) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let pair): (settings, expected) = pair
+        }
+        let ceiling = Set(ceilingNames)
+        if on == ceiling.contains(name) {
+            return refuse("\(name) is already \(on ? "on" : "off") in the ceiling. Nothing was changed.")
+        }
+        var next = ceiling.filter { capabilityTier($0)?.offeredInPane == true }
+        if on { next.insert(name) } else { next.remove(name) }
+        if next.isEmpty { return refuse(DaemonSettingsError.emptyCapabilities.message + " Nothing was changed.") }
+        var updated = settings
+        updated.capabilities = tableOrdered(next)
+        guard var sheet = capabilityConfirmation(
+            on ? .turnOn(name) : .turnOff(name), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: false)
+        else { return refuse("\(name) is set in the environment only. Nothing was changed.") }
+        var extra: [String] = []
+        let dropped = tableOrdered(ceiling.filter { capabilityTier($0)?.offeredInPane != true })
+            + ceiling.filter { capabilityTier($0) == nil }.sorted()
+        if settings.capabilities == nil, files.inheritedCapabilities != nil {
+            extra.append("The settings file replaces BROWX_CAPABILITIES from the launch environment.")
+        }
+        if !dropped.isEmpty {
+            extra.append("The settings file holds only capabilities this window offers, so \(spokenList(dropped)) \(dropped.count == 1 ? "stays" : "stay") off.")
+        }
+        if on, let user = savedLists(files).user, !user.contains(name), savedLists(files).project == nil {
+            extra.append("Your saved list (\(configLabel), user.capabilities) leaves out \(name), so it stays off until you remove that list.")
+        }
+        if on, let project = savedLists(files).project, !project.contains(name) {
+            extra.append("Your saved project list (\(configLabel), project.capabilities) leaves out \(name), so it stays off until that list changes.")
+        }
+        sheet = CapabilityConfirmation(
+            title: sheet.title, paragraphs: sheet.paragraphs + extra + launcherNoticeParagraphs(),
+            confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: on && tier == .highReach)
+
+    case .removeSavedList:
+        guard let workspace = files.workspace, let read = files.config else {
+            return refuse("Browxai cannot tell which config.json the daemon reads, because BROWX_WORKSPACE is a relative path. Nothing was changed.")
+        }
+        guard case .bytes(let data) = read else {
+            if case .unreadable(let why) = read { return refuse(why + " Nothing was changed.") }
+            return refuse("\(configLabel) does not exist, so there is no saved list to remove. Nothing was changed.")
+        }
+        let ceiling = ceilingNames.filter { capabilityTier($0) != nil }
+        switch planCapabilityRepair(saved: data, ceiling: ceiling, mode: .removeList, configReadonly: files.configReadonly) {
+        case .failure(let refusal):
+            return refuse(refusal.message)
+        case .success(let plan):
+            guard let sheet = capabilityConfirmation(.repairSaved(plan), openSessions: nil, configDisplayPath: configLabel) else {
+                return refuse(CapabilityRepairRefusal.editFailed.message)
+            }
+            return .success(PreparedCapabilityChange(
+                confirmation: sheet,
+                write: .removeSavedList(workspace: workspace, ceiling: ceiling, configReadonly: files.configReadonly, expected: data),
+                warns: false))
+        }
+
+    case .addDesktopApp(let raw, let name, let makeDefault):
+        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.isEmpty { return refuse("Type a bundle id, such as com.example.App, or pick a running app. Nothing was changed.") }
+        guard isValidBundleId(id) else { return refuse(DaemonSettingsError.invalidBundleId(id).message + " Nothing was changed.") }
+        if isBrowxaiSelfBundleId(id) { return refuse(DaemonSettingsError.selfApp(id).message + " Nothing was changed.") }
+        let settings: DaemonSettings
+        let expected: Data?
+        switch currentSettings(files) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let pair): (settings, expected) = pair
+        }
+        let entries = settings.desktopApps ?? []
+        if entries.contains(where: { sameBundleId($0, id) }) {
+            return refuse(DaemonSettingsError.duplicateApp(id).message + " Nothing was changed.")
+        }
+        if entries.count + 1 > maxDesktopApps {
+            return refuse(DaemonSettingsError.tooManyApps(entries.count + 1).message + " Nothing was changed.")
+        }
+        var updated = settings
+        updated.desktopApps = entries + [id]
+        let label = name.map { "\($0) (\(id))" } ?? id
+        var paragraphs = ["Sessions on \(label) can click, type and read its windows while it is in front."]
+        let verdict = desktopEntryVerdict(id)
+        var warns = false
+        if case .confirmEveryOpen = verdict {
+            warns = true
+            paragraphs.append(desktopEntryVerdictText(verdict))
+            paragraphs.append("High reach. Any agent connected to Browxai can ask to drive this app, including one following instructions it read on a web page.")
+        }
+        if makeDefault {
+            updated.desktopApp = id
+            paragraphs.append("Sessions that name no app open on \(id).")
+        } else if settings.desktopApp == nil, entries.count == 1 {
+            // One entry was the default without being named. Keep it, and say so,
+            // so the engine never has to pick.
+            updated.desktopApp = entries[0]
+            paragraphs.append("Sessions that name no app keep opening on \(entries[0]).")
+        }
+        if settings.desktopApps == nil, files.inheritedDesktopApps != nil {
+            paragraphs.append("The settings file list replaces BROWX_DESKTOP_APPS from the launch environment.")
+        }
+        if let nativeDesktop = buildCapabilityRows(inputs).first(where: { $0.name == "native-desktop" }), !nativeDesktop.requested {
+            paragraphs.append("These apps are reachable only while native-desktop is on.")
+        }
+        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil))
+        paragraphs += launcherNoticeParagraphs()
+        let sheet = CapabilityConfirmation(
+            title: "Allow agents to read and act on \(name ?? id)?", paragraphs: paragraphs,
+            confirmLabel: "Allow", cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: warns)
+
+    case .removeDesktopApp(let id):
+        let settings: DaemonSettings
+        let expected: Data?
+        switch currentSettings(files) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let pair): (settings, expected) = pair
+        }
+        let entries = settings.desktopApps ?? []
+        guard let listed = entries.first(where: { sameBundleId($0, id) }) else {
+            return refuse("\(id) is not on the list. Nothing was changed.")
+        }
+        let remaining = entries.filter { !sameBundleId($0, id) }
+        var updated = settings
+        updated.desktopApps = remaining
+        var paragraphs = ["Sessions can no longer open on \(listed)."]
+        if let current = settings.desktopApp, sameBundleId(current, id) {
+            if remaining.count > 1 {
+                return refuse("\(listed) is the default app. Make another app the default first. Nothing was changed.")
+            }
+            updated.desktopApp = remaining.first
+            if let next = remaining.first { paragraphs.append("Sessions that name no app open on \(next), the only app left.") }
+        }
+        if remaining.isEmpty { paragraphs.append("No app is left on the list, so no desktop session can open.") }
+        paragraphs.append(daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil))
+        paragraphs += launcherNoticeParagraphs()
+        let sheet = CapabilityConfirmation(
+            title: "Stop agents from using \(listed)?", paragraphs: paragraphs,
+            confirmLabel: "Remove", cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false)
+
+    case .makeDefaultDesktopApp(let id):
+        let settings: DaemonSettings
+        let expected: Data?
+        switch currentSettings(files) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let pair): (settings, expected) = pair
+        }
+        guard let listed = (settings.desktopApps ?? []).first(where: { sameBundleId($0, id) }) else {
+            return refuse("\(id) is not on the list. Nothing was changed.")
+        }
+        if let current = settings.desktopApp, sameBundleId(current, id) {
+            return refuse("\(listed) is already the default app. Nothing was changed.")
+        }
+        var updated = settings
+        updated.desktopApp = listed
+        let sheet = CapabilityConfirmation(
+            title: "Open sessions on \(listed) by default?",
+            paragraphs: ["A macos-app session that names no app opens on \(listed)."]
+                + [daemonSettingsSaveSentence(restartsDaemon: false, openSessions: nil)] + launcherNoticeParagraphs(),
+            confirmLabel: "Make default", cancelLabel: "Cancel")
+        return settingsChange(updated, expected: expected, confirmation: sheet, warns: false)
+    }
+}
+
+/// The result line after a write, in the pane's words.
+func capabilityWriteMessage(_ result: SettingsWriteResult, write: CapabilityPaneWrite) -> String {
+    switch result {
+    case .refused(let message):
+        return message
+    case .unchanged:
+        return "Nothing needed to change."
+    case .written:
+        switch write {
+        case .settingsFile:
+            return launcherAppliesDaemonSettings
+                ? "Saved. The Browxai daemon applies it the next time it starts."
+                : "Saved. This build does not pass the settings file to the daemon yet."
+        case .removeSavedList:
+            return "Removed user.capabilities. Every Browxai server that reads the file applies it at its next start."
+        }
+    }
+}
+
+// MARK: - Running apps picker
+
+struct RunningAppInfo: Equatable {
+    let bundleId: String
+    let name: String
+}
+
+/// Running apps the picker offers: a valid bundle id, not Browxai, not listed
+/// already, one per id, sorted by name. The person still confirms each one.
+func desktopAppSuggestions(running: [RunningAppInfo], listed: [String]) -> [RunningAppInfo] {
+    var out: [RunningAppInfo] = []
+    for app in running {
+        guard isValidBundleId(app.bundleId), !isBrowxaiSelfBundleId(app.bundleId),
+            !listed.contains(where: { sameBundleId($0, app.bundleId) }),
+            !out.contains(where: { sameBundleId($0.bundleId, app.bundleId) })
+        else { continue }
+        out.append(app)
+    }
+    return out.sorted {
+        let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+        return order == .orderedSame ? $0.bundleId < $1.bundleId : order == .orderedAscending
+    }
+}

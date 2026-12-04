@@ -365,21 +365,31 @@ func openSessionsSentence(_ count: Int?) -> String {
     }
 }
 
+/// The paragraph that names the settings file. With `restartsDaemon` false the
+/// app saves and leaves the daemon running, so the change waits for its next start.
+func daemonSettingsSaveSentence(restartsDaemon: Bool, openSessions: Int?) -> String {
+    let saved = "Browxai saves this in its settings file (~/" + daemonSettingsRelativePath + ", with a backup)"
+    if restartsDaemon {
+        return saved + " and restarts the Browxai daemon. " + openSessionsSentence(openSessions)
+    }
+    return saved + ". The Browxai daemon applies it the next time it starts. Open sessions stay open until then."
+}
+
 /// The sheet for one change. Nil for a capability the pane does not offer.
 /// `configDisplayPath` is how the sheet names `config.json` (`~/.browxai/config.json`).
 func capabilityConfirmation(
-    _ change: CapabilitySettingsChange, openSessions: Int?, configDisplayPath: String = "~/.browxai/config.json"
+    _ change: CapabilitySettingsChange, openSessions: Int?, configDisplayPath: String = "~/.browxai/config.json",
+    restartsDaemon: Bool = true
 ) -> CapabilityConfirmation? {
-    let settingsLine =
-        "Browxai saves this in its settings file (~/" + daemonSettingsRelativePath
-        + ", with a backup) and restarts the Browxai daemon. " + openSessionsSentence(openSessions)
+    let settingsLine = daemonSettingsSaveSentence(restartsDaemon: restartsDaemon, openSessions: openSessions)
+    let andRestart = restartsDaemon ? " and restart" : ""
     switch change {
     case .turnOn(let name), .turnOff(let name):
         guard let tier = capabilityTier(name), tier.offeredInPane else { return nil }
         if case .turnOff = change {
             return CapabilityConfirmation(
                 title: "Turn off \(name)?", paragraphs: [settingsLine],
-                confirmLabel: "Turn off and restart", cancelLabel: "Cancel")
+                confirmLabel: "Turn off" + andRestart, cancelLabel: "Cancel")
         }
         var paragraphs: [String] = []
         if let warning = capabilityWarningText[name] { paragraphs.append(warning) }
@@ -387,7 +397,7 @@ func capabilityConfirmation(
         paragraphs.append(settingsLine)
         return CapabilityConfirmation(
             title: "Turn on \(name)?", paragraphs: paragraphs,
-            confirmLabel: "Turn on and restart", cancelLabel: "Cancel")
+            confirmLabel: "Turn on" + andRestart, cancelLabel: "Cancel")
     case .repairSaved(let plan):
         var paragraphs: [String]
         let title: String
