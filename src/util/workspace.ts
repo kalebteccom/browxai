@@ -176,6 +176,8 @@ const PROTECTED_FILES = [
   "chrome.pid",
   // The profile directory `start` records beside it, which `stop` checks.
   "chrome.profile",
+  // The debugging port `start` records beside it, which `status` probes.
+  "chrome.port",
   // The key profile_snapshot MACs its manifests with (session/profile-snapshot.ts).
   ".browx-snapshot-key",
 ];

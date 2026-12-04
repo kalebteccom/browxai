@@ -4,11 +4,15 @@
 // `start` launches the operator's installed Google Chrome with
 // `--remote-debugging-port=9222` on the workspace's default profile (or
 // `profiles/<name>` with `--profile`) and writes the PID to
-// `$BROWX_WORKSPACE/chrome.pid`. `login` launches the same Chrome on the same
+// `$BROWX_WORKSPACE/chrome.pid`, with the profile in `chrome.profile` and the
+// port in `chrome.port`. `login` launches the same Chrome on the same
 // profile with NO debug port, so a person can clear a bot-protection challenge
 // and sign in with nothing attached; the cookies stay in the profile. `stop`
 // reads the PID file, confirms the process is Chrome running on the profile
 // directory `start` recorded in `chrome.profile`, SIGTERMs it and cleans up.
+// `status` reports running only when that pid is alive, reads as that Chrome,
+// and the debugging port answers; a dead or reused pid is a stale record and is
+// cleared (chrome-record.ts).
 // Stdout is fine — this is a CLI subcommand.
 //
 // The `start` Chrome is the *BYOB target* an adopter would `BROWX_ATTACH_CDP=…`
@@ -18,7 +22,7 @@
 // is already held unless `--force` is given.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWorkspace } from "../util/workspace.js";
 import { capabilitiesAssignment } from "../util/capabilities.js";
@@ -30,12 +34,18 @@ import {
   parseHttpUrl,
 } from "./chrome-launch.js";
 import { looksLikeChrome, processCommandLine } from "./chrome-process.js";
+import {
+  checkPid,
+  chromeStatus,
+  clearRecord,
+  DEFAULT_PORT,
+  PID_FILE,
+  PORT_FILE,
+  PROFILE_FILE,
+  readPid,
+  systemProbes,
+} from "./chrome-record.js";
 import { isValidProfileName, PROFILE_NAME_RULE } from "../util/profile-name.js";
-
-const DEFAULT_PORT = 9222;
-
-/** Written next to `chrome.pid`: the profile directory `start` launched on. */
-const PROFILE_FILE = "chrome.profile";
 
 /** The profile directory `stop` expects the PID to be running on: the one
  *  `start` recorded, or the workspace default for a `chrome.pid` an earlier
@@ -44,11 +54,6 @@ function expectedProfileDir(root: string): string {
   const file = join(root, PROFILE_FILE);
   const recorded = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
   return recorded || resolveProfileDir(resolveWorkspace(), undefined);
-}
-
-function removePidFiles(root: string): void {
-  unlinkSync(join(root, "chrome.pid"));
-  rmSync(join(root, PROFILE_FILE), { force: true });
 }
 
 /** The flags each subcommand takes: `value` flags read the next argument. */
@@ -148,17 +153,20 @@ function startChrome(opts: string[]): Promise<number> {
   const insecure = opts.includes("--insecure"); // opt-in security-lowered (BYOB recipe's `--disable-web-security`)
   const noBackgroundThrottling = opts.includes("--disable-background-throttling");
   const root = resolveWorkspace().root;
-  const pidFile = join(root, "chrome.pid");
+  const pidFile = join(root, PID_FILE);
 
   if (existsSync(pidFile)) {
-    const oldPid = readFileSync(pidFile, "utf8").trim();
-    if (oldPid && isProcessAlive(Number(oldPid))) {
+    // A dead pid, or one another process now holds, is a stale record. A pid
+    // whose command line cannot be read may still be that Chrome, so it stays.
+    const oldPid = readPid(root);
+    const old = oldPid ? checkPid(oldPid, expectedProfileDir(root), systemProbes) : undefined;
+    if (old?.kind === "ours" || old?.kind === "unreadable") {
       process.stderr.write(
         `a browxai Chrome is already running (pid ${oldPid}). Run \`browxai chrome stop\` first, or \`browxai chrome status\` to check it.\n`,
       );
       return Promise.resolve(1);
     }
-    removePidFiles(root);
+    clearRecord(root);
   }
 
   const target = resolveLaunchTarget(opts);
@@ -185,6 +193,7 @@ function startChrome(opts: string[]): Promise<number> {
   }
   writeFileSync(pidFile, String(child.pid), "utf8");
   writeFileSync(join(root, PROFILE_FILE), profileDir, "utf8");
+  writeFileSync(join(root, PORT_FILE), String(port), "utf8");
   process.stdout.write(
     `browxai chrome started\n  pid:     ${child.pid}\n  port:    ${port}\n  profile: ${profileDir}\n  attach:  BROWX_ATTACH_CDP=http://127.0.0.1:${port}\n  caps:    ${capabilitiesAssignment("byob-attach")}\n\nTo attach, put the attach and caps lines in the env of a browxai MCP entry. \`browxai init <dir>\` writes one as \`browxai-attached\`.\nStop with: browxai chrome stop\n`,
   );
@@ -221,14 +230,14 @@ function loginChrome(opts: string[]): Promise<number> {
 
 async function stopChrome(): Promise<number> {
   const ws = resolveWorkspace();
-  const pidFile = join(ws.root, "chrome.pid");
+  const pidFile = join(ws.root, PID_FILE);
   if (!existsSync(pidFile)) {
     process.stdout.write("no browxai chrome running (no chrome.pid in workspace)\n");
     return 0;
   }
   const pid = Number(readFileSync(pidFile, "utf8").trim());
-  if (!pid || !isProcessAlive(pid)) {
-    removePidFiles(ws.root);
+  if (!pid || !systemProbes.alive(pid)) {
+    clearRecord(ws.root);
     process.stdout.write(`browxai chrome (pid ${pid}) no longer running; cleaned up pid file\n`);
     return 0;
   }
@@ -257,14 +266,14 @@ async function stopChrome(): Promise<number> {
     // the PID still belongs to that Chrome: it may have exited in the meantime
     // and its number been handed to another process.
     await sleep(800);
-    if (isProcessAlive(pid)) {
+    if (systemProbes.alive(pid)) {
       if (isOurChrome()) process.kill(pid, "SIGKILL");
       else
         process.stderr.write(
           `pid ${pid} no longer reads as that Chrome after SIGTERM; not sending SIGKILL.\n`,
         );
     }
-    removePidFiles(ws.root);
+    clearRecord(ws.root);
     process.stdout.write(`browxai chrome (pid ${pid}) stopped\n`);
     return 0;
   } catch (e) {
@@ -275,30 +284,11 @@ async function stopChrome(): Promise<number> {
   }
 }
 
-function statusChrome(): Promise<number> {
-  const ws = resolveWorkspace();
-  const pidFile = join(ws.root, "chrome.pid");
-  if (!existsSync(pidFile)) {
-    process.stdout.write("no browxai chrome running (no chrome.pid in workspace)\n");
-    return Promise.resolve(0);
-  }
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
-  if (pid && isProcessAlive(pid)) {
-    process.stdout.write(`browxai chrome running (pid ${pid})\n`);
-    return Promise.resolve(0);
-  }
-  process.stdout.write(`pid ${pid} no longer alive; run \`browxai chrome stop\` to clean up\n`);
-  return Promise.resolve(1);
-}
-
-function isProcessAlive(pid: number): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+async function statusChrome(): Promise<number> {
+  const root = resolveWorkspace().root;
+  const report = await chromeStatus(root, expectedProfileDir(root), systemProbes);
+  process.stdout.write(report.text);
+  return report.code;
 }
 
 /** The `--port` value, `DEFAULT_PORT` when the flag is absent, or undefined when
