@@ -10,6 +10,7 @@
 
 import { describe, expect, it } from "vitest";
 import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
+import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import {
   defaultDesktop,
   fakeHelper,
@@ -122,6 +123,7 @@ function makeHarness(
         if (opts.rateLimitError) throw opts.rateLimitError;
       },
     },
+    windowLock: new SessionWindowLock(),
     close: () => driver.close(),
   };
   const screen = new DesktopScreen(handle);

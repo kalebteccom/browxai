@@ -4,6 +4,7 @@
 // Enforces the daemon-side pre-flight checks before every input dispatch:
 //   - G8 human-first pause (`humanFirstFence`, default 1500 ms via BROWX_DESKTOP_HUMAN_IDLE_MS)
 //   - G5 foreground fence (`foregroundFence`, redacting unlisted frontmost apps)
+//     and the window lock: the session's granted window must be the key window
 //   - G2/G7 window bounds + hit-test fence (`insideWindowFence`, `hitTestFence`)
 //   - G11 per-session and per-second rate limits (`guard.take("input")`)
 //   - Fail-closed fallback rule: guard-rail refusals NEVER degrade to pointer or typed fallbacks.
@@ -16,6 +17,8 @@ import {
   humanFirstFence,
   humanIdleMsFrom,
   insideWindowFence,
+  lockableWindowId,
+  unlockableWindowError,
   type DesktopElementPath,
   type DesktopInputTarget,
   type DesktopKeyChord,
@@ -120,6 +123,31 @@ export function rectCenter(node: DesktopNode): NativePoint {
   };
 }
 
+/** The input target for `window`, refused unless it is the session's locked
+ *  window (RFC 0016 G5 window lock). An unbound lock binds here, once, to the
+ *  window the first action addresses, so no input is dispatched with an
+ *  unbound lock; a later action on another window refuses. A window id that
+ *  cannot be confirmed (a synthetic macOS id) never binds and always refuses. */
+function lockedInputTarget(
+  handle: DesktopSessionHandle,
+  window: DesktopWindow,
+): DesktopInputTarget {
+  if (!lockableWindowId(handle.platform, window.windowId)) {
+    throw unlockableWindowError(window.windowId);
+  }
+  const granted = handle.windowLock.windowId;
+  if (granted === undefined) {
+    handle.windowLock.grant(window.windowId);
+  } else if (granted !== window.windowId) {
+    throw new DesktopError(
+      DESKTOP_CODES.windowNotFrontmost,
+      "the window this input was resolved against is not this session's window, so the input " +
+        "was not sent. Call `desktop_window_focus` to move the session to that window.",
+    );
+  }
+  return { pid: handle.target.pid, windowId: window.windowId };
+}
+
 /** Run G8 (human-first), G5 (foreground), optional G2/G7 (inside-window + hit-test),
  *  and G11 (rate limit) before sending an input event to the helper. */
 export async function preflightDesktopInput(
@@ -128,7 +156,7 @@ export async function preflightDesktopInput(
   env: NodeJS.ProcessEnv,
   opts: { point?: NativePoint; countRate?: boolean } = {},
 ): Promise<DesktopInputTarget> {
-  const target: DesktopInputTarget = { pid: handle.target.pid, windowId: window.windowId };
+  const target = lockedInputTarget(handle, window);
 
   if (opts.point) {
     const insideErr = insideWindowFence(opts.point, window.frame);
@@ -161,7 +189,7 @@ export async function verifyPointerPoint(
   window: DesktopWindow,
   point: NativePoint,
 ): Promise<DesktopInputTarget> {
-  const target: DesktopInputTarget = { pid: handle.target.pid, windowId: window.windowId };
+  const target = lockedInputTarget(handle, window);
   const insideErr = insideWindowFence(point, window.frame);
   if (insideErr) throw insideErr;
   const hit = await handle.driver.hitTest(point);

@@ -52,20 +52,35 @@ private func framesClose(_ a: CGRect, _ b: CGRect) -> Bool {
         && abs(a.size.height - b.size.height) <= 4
 }
 
+/// The window server windows that could be this AX window: exact title and
+/// frame matches, else frame-only matches.
+private func cgCandidates(title: String, frame: CGRect, cgWindows: [CgWindowRecord]) -> [CgWindowRecord] {
+    let exact = cgWindows.filter { $0.title == title && framesClose($0.frame, frame) }
+    if !exact.isEmpty { return exact }
+    return cgWindows.filter { framesClose($0.frame, frame) }
+}
+
+/// A window server number only when the match is unambiguous: exactly one
+/// candidate, a candidate no other AX window of this app also has, and not yet
+/// claimed in this call. Two stacked same-size windows with the same or empty
+/// title get the synthetic `ax-<pid>-<index>` id, which input refuses, so one
+/// window server number never names two AX windows (RFC 0016 G5).
 private func matchWindowId(
     pid: Int32,
     index: Int,
-    title: String,
     frame: CGRect,
-    cgWindows: [CgWindowRecord]
+    candidates: [CgWindowRecord],
+    candidateUses: [UInt32: Int],
+    claimed: inout Set<UInt32>
 ) -> (id: String, onScreen: Bool) {
-    if let exact = cgWindows.first(where: { $0.title == title && framesClose($0.frame, frame) }) {
-        return (String(exact.windowID), exact.onScreen)
+    if candidates.count == 1, let only = candidates.first,
+        candidateUses[only.windowID] == 1, !claimed.contains(only.windowID)
+    {
+        claimed.insert(only.windowID)
+        return (String(only.windowID), only.onScreen)
     }
-    if let byFrame = cgWindows.first(where: { framesClose($0.frame, frame) }) {
-        return (String(byFrame.windowID), byFrame.onScreen)
-    }
-    return ("ax-\(pid)-\(index)", frame.width > 0 && frame.height > 0)
+    let onScreen = candidates.first?.onScreen ?? (frame.width > 0 && frame.height > 0)
+    return ("ax-\(pid)-\(index)", onScreen)
 }
 
 func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
@@ -154,8 +169,11 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
     }
     let focusedWin = attrs[kAXFocusedWindowAttribute as String]
     let cgWindows = currentCgWindows(for: pid)
-    var out: [(AXUIElement, WireWindow)] = []
-    for (idx, winEl) in rawWindows.enumerated() {
+    // First pass: each AX window's attributes and its window server candidates,
+    // so an id shared by two AX windows' candidate lists is given to neither.
+    var entries: [(el: AXUIElement, title: String, pos: CGPoint, size: CGSize, minimized: Bool, candidates: [CgWindowRecord])] = []
+    var candidateUses: [UInt32: Int] = [:]
+    for winEl in rawWindows {
         AXUIElementSetMessagingTimeout(winEl, axMessagingTimeoutSeconds)
         let wAttrs = axCopyMultiple(
             winEl,
@@ -164,20 +182,37 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
                 kAXPositionAttribute as String,
                 kAXSizeAttribute as String,
                 kAXMinimizedAttribute as String,
-                kAXMainAttribute as String,
-                kAXFocusedAttribute as String,
             ]
         )
         let title = (wAttrs[kAXTitleAttribute as String] as? String) ?? ""
         let pos = axPoint(wAttrs[kAXPositionAttribute as String])
         let sz = axSize(wAttrs[kAXSizeAttribute as String])
         let minimized = axBool(wAttrs[kAXMinimizedAttribute as String]) ?? false
-        let isFocused =
-            (focusedWin != nil && CFEqual(winEl, focusedWin))
-            || (axBool(wAttrs[kAXFocusedAttribute as String]) ?? false)
-            || (axBool(wAttrs[kAXMainAttribute as String]) ?? false)
+        let candidates = cgCandidates(title: title, frame: CGRect(origin: pos, size: sz), cgWindows: cgWindows)
+        for c in Set(candidates.map { $0.windowID }) { candidateUses[c, default: 0] += 1 }
+        entries.append((winEl, title, pos, sz, minimized, candidates))
+    }
+    var claimed = Set<UInt32>()
+    var out: [(AXUIElement, WireWindow)] = []
+    for (idx, entry) in entries.enumerated() {
+        let winEl = entry.el
+        let title = entry.title
+        let pos = entry.pos
+        let sz = entry.size
+        let minimized = entry.minimized
+        // Strict: only the app's AXFocusedWindow (its key window) is focused.
+        // AXMain is not key focus: a raised window can report AXMain while key
+        // events still go to another window of the app (RFC 0016 G5).
+        let isFocused = focusedWin != nil && CFEqual(winEl, focusedWin)
         let cgRect = CGRect(origin: pos, size: sz)
-        let matched = matchWindowId(pid: pid, index: idx, title: title, frame: cgRect, cgWindows: cgWindows)
+        let matched = matchWindowId(
+            pid: pid,
+            index: idx,
+            frame: cgRect,
+            candidates: entry.candidates,
+            candidateUses: candidateUses,
+            claimed: &claimed
+        )
         let wire = WireWindow(
             windowId: matched.id,
             pid: pid,
@@ -216,25 +251,107 @@ func listWindows(pid: Int32) throws -> [WireWindow] {
     return axWindowsFor(pid: pid).map { $0.window }
 }
 
-func readFrontmost() -> WireForeground {
-    guard let front = NSWorkspace.shared.frontmostApplication else {
-        return WireForeground(pid: 0, identity: nil, focusedWindowId: nil)
+/// The focused application as the accessibility server sees it now. Read live
+/// on every call: NSWorkspace.frontmostApplication is updated through
+/// notifications on the main run loop, which this helper's accept loop does
+/// not run, so it can lag behind a focus change.
+func liveFrontmostPid() -> Int32? {
+    let systemWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(systemWide, axMessagingTimeoutSeconds)
+    var raw: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &raw) == .success,
+        let obj = raw, CFGetTypeID(obj) == AXUIElementGetTypeID()
+    else {
+        return nil
     }
-    let pid = front.processIdentifier
-    var focusedId: String? = nil
-    if AXIsProcessTrusted() {
-        let wins = axWindowsFor(pid: pid)
-        focusedId = wins.first(where: { $0.window.focused })?.window.windowId ?? wins.first?.window.windowId
-    }
-    return WireForeground(pid: pid, identity: front.bundleIdentifier, focusedWindowId: focusedId)
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(obj as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+    return pid
 }
 
+/// The id of the app's key window (its AXFocusedWindow), or nil when the app
+/// does not name one. Never falls back to another window.
+func keyWindowId(pid: Int32) -> String? {
+    return axWindowsFor(pid: pid).first(where: { $0.window.focused })?.window.windowId
+}
+
+/// The topmost on-screen, normal-layer window of `pid`, front to back, skipping
+/// windows that lie inside `inside` (the target window's own popups, such as a
+/// Chromium omnibox list, sit at the normal layer over their window).
+func frontmostCgWindowNumber(pid: Int32, skippingInside inside: CGRect) -> UInt32? {
+    let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let rawList = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    for entry in rawList {
+        guard let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+            ownerPid == pid,
+            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue,
+            layer == 0,
+            let winNum = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+        else {
+            continue
+        }
+        let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+        var rect = CGRect.zero
+        if let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary {
+            CGRectMakeWithDictionaryRepresentation(boundsDict, &rect)
+        }
+        if alpha <= 0 || rect.width < 1 || rect.height < 1 { continue }
+        if !framesClose(rect, inside) && inside.insetBy(dx: -1, dy: -1).contains(rect) { continue }
+        return winNum
+    }
+    return nil
+}
+
+func readFrontmost() -> WireForeground {
+    // With Accessibility trusted, only the live AX read names the frontmost
+    // pid. A nil read (timeout, mid-switch) answers pid 0 and no window, so
+    // every check downstream refuses; the workspace value can be stale here.
+    let resolved: Int32?
+    if AXIsProcessTrusted() {
+        resolved = liveFrontmostPid()
+    } else {
+        resolved = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+    guard let pid = resolved else {
+        return WireForeground(pid: 0, identity: nil, focusedWindowId: nil)
+    }
+    let identity = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+    // Strict: the key window or nothing. A missing key window must not read as
+    // some other window of the app (RFC 0016 G5 window lock).
+    let focusedId: String? = AXIsProcessTrusted() ? keyWindowId(pid: pid) : nil
+    return WireForeground(pid: pid, identity: identity, focusedWindowId: focusedId)
+}
+
+/// Event types the person produces. Asked one by one and the smallest age
+/// kept: an "any event" query on the null type is not a documented way to ask
+/// for every input type, so each type is named.
+private let humanInputEventTypes: [CGEventType] = [
+    .keyDown, .keyUp, .flagsChanged,
+    .mouseMoved, .scrollWheel,
+    .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+    .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+    .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+    .tabletPointer, .tabletProximity,
+]
+
 func readHumanIdleMs() -> Int {
-    // Use .hidSystemState so hardware HID events are measured independently of
-    // helper events posted from a .privateState CGEventSource (RFC 0016 G8).
-    let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
-    if !seconds.isFinite || seconds < 0 { return 0 }
-    return Int(seconds * 1000.0)
+    // .hidSystemState counts hardware HID events. The helper posts its own
+    // events from a .privateState source at the session tap or to a pid, so
+    // they do not reset this age (RFC 0016 G8).
+    var smallest = Double.infinity
+    for type in humanInputEventTypes {
+        let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        if seconds.isFinite && seconds >= 0 { smallest = min(smallest, seconds) }
+    }
+    if let any = CGEventType(rawValue: ~0) {
+        let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: any)
+        if seconds.isFinite && seconds >= 0 { smallest = min(smallest, seconds) }
+    }
+    // Nothing readable is treated as "just now": the guard fails closed.
+    if !smallest.isFinite { return 0 }
+    return Int(smallest * 1000.0)
 }
 
 func hitTestPoint(x: Double, y: Double) throws -> WireHit {

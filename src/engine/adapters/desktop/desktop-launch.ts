@@ -43,7 +43,7 @@ import {
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
 import { formatIdentity, parseIdentity, sameIdentity } from "./desktop-identity.js";
-import { DESKTOP_LEASES, type DesktopLeaseTable } from "./desktop-lease.js";
+import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
@@ -207,6 +207,7 @@ export async function launchDesktopSession(
       target,
       driver,
       guard,
+      windowLock: new SessionWindowLock(),
       close: async () => {
         release();
         if (target.launched && quitOnClose) {

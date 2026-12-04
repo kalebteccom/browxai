@@ -292,6 +292,16 @@ export interface DesktopTarget {
   launched: boolean;
 }
 
+/** The one window of the target app a session may send input to (RFC 0016 G5).
+ *  Granted on the first read of the session's window and moved only by
+ *  `desktop_window_focus`. Every input event names this window, and the daemon
+ *  and the helper refuse it unless this window is the key and frontmost one. */
+export interface DesktopWindowLock {
+  /** The granted window id, or undefined before the first grant. */
+  readonly windowId: string | undefined;
+  grant(windowId: string): void;
+}
+
 /** The desktop session handle: `BrowserSession.desktop?()`. */
 export interface DesktopSessionHandle {
   readonly engine: DesktopEngineKind;
@@ -299,5 +309,6 @@ export interface DesktopSessionHandle {
   readonly target: DesktopTarget;
   readonly driver: DesktopDriver;
   readonly guard: DesktopGuard;
+  readonly windowLock: DesktopWindowLock;
   close(): Promise<void>;
 }

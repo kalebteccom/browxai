@@ -9,6 +9,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { DesktopNode, DesktopSessionHandle, DesktopTree } from "../engine/index.js";
 import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
+import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import {
   defaultDesktop,
   fakeHelper,
@@ -113,6 +114,7 @@ function makeHandle(
       verdict: (_v, id) => ({ kind: "allow", identity: id }),
       take: () => undefined,
     },
+    windowLock: new SessionWindowLock(),
     close: () => driver.close(),
   };
 }

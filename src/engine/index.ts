@@ -53,6 +53,7 @@ export type {
   DesktopTree,
   DesktopTreeBudget,
   DesktopWindow,
+  DesktopWindowLock,
 } from "./desktop-types.js";
 export { requireDesktop, DESKTOP_ENGINE_REQUIRED, type DesktopCapable } from "./session-desktop.js";
 export {
@@ -278,12 +279,15 @@ export {
 } from "./adapters/desktop/desktop-errors.js";
 export {
   foregroundFence,
+  lockableWindowId,
+  unlockableWindowError,
   hitTestFence,
   insideWindowFence,
   humanFirstFence,
   type FenceDecision,
 } from "./adapters/desktop/desktop-fence.js";
 export { DesktopHelperClient } from "./adapters/desktop/desktop-client.js";
+export { SessionWindowLock } from "./adapters/desktop/desktop-lease.js";
 export {
   connectDesktopSocket,
   checkPosixSocketSafety,

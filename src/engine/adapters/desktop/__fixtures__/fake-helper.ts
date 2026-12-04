@@ -75,6 +75,9 @@ export interface FakeDesktop {
   frontmost: DesktopForeground;
   hit: DesktopHit;
   idleMs: number;
+  /** Whether `focusWindow` moves the key focus, as the OS usually does. False
+   *  scripts a raise the OS ignored, so the key window stays where it was. */
+  focusMoves?: boolean;
 }
 
 /** A plain node with defaults, for building fixture trees. */
@@ -211,6 +214,21 @@ export class FakeDesktopHelper {
         return [];
       case "text":
         return { sent: String(p.text).length };
+      case "focusWindow": {
+        const win = d.windows.find((w) => w.windowId === p.windowId);
+        if (win && d.focusMoves !== false) {
+          const app = d.apps.find((a) => a.pid === win.pid);
+          d.frontmost = {
+            pid: win.pid,
+            ...(app ? { identity: app.identity } : {}),
+            focusedWindowId: win.windowId,
+          };
+          for (const w of d.windows) {
+            if (w.pid === win.pid) w.focused = w === win;
+          }
+        }
+        return null;
+      }
       case "frontmost":
         return d.frontmost;
       case "hitTest":

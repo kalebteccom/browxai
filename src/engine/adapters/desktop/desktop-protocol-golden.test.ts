@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { DESKTOP_CODES } from "./desktop-errors.js";
 import { decodeResponse, RPC_ERRORS } from "./desktop-protocol.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
@@ -39,6 +40,16 @@ describe("desktop protocol golden frames (Rust <-> TypeScript drift guard)", () 
       }
     });
   }
+
+  it("refusal-target-window-not-frontmost carries the window-lock code", () => {
+    const raw = readFileSync(join(GOLDEN_DIR, "refusal-target-window-not-frontmost.json"), "utf8");
+    const frame = decodeResponse(JSON.stringify(JSON.parse(raw)));
+    expect("error" in frame).toBe(true);
+    if ("error" in frame) {
+      expect(frame.error.data?.code).toBe(DESKTOP_CODES.windowNotFrontmost);
+      expect(frame.error.message.startsWith(`${DESKTOP_CODES.windowNotFrontmost}: `)).toBe(true);
+    }
+  });
 
   it("refusal-focus-moved carries numeric sent count in error.data", () => {
     const raw = readFileSync(join(GOLDEN_DIR, "refusal-focus-moved.json"), "utf8");
