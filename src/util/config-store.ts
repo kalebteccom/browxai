@@ -29,6 +29,8 @@ import {
   type ChromiumSandboxMode,
   type ChromiumSandboxSource,
 } from "./chromium-sandbox.js";
+import type { CapabilitySources } from "./capabilities.js";
+import { workspaceFileLabel } from "./workspace.js";
 import {
   clampPolicy,
   policyAdjustments,
@@ -236,6 +238,7 @@ export function configReadonlyFromEnv(env: NodeJS.ProcessEnv = process.env): boo
 
 export class ConfigStore {
   private filePath: string;
+  private workspaceRoot: string;
   private persisted: PersistedFile = {};
   private env: ConfigLayer;
   /** Set from `BROWX_CONFIG_READONLY`. The persistent layers still load and
@@ -247,6 +250,7 @@ export class ConfigStore {
     env: NodeJS.ProcessEnv = process.env,
     opts: { onMalformed?: "throw" | "ignore" } = {},
   ) {
+    this.workspaceRoot = workspaceRoot;
     this.filePath = join(workspaceRoot, CONFIG_FILE);
     this.env = envLayer(env);
     this.readonly = configReadonlyFromEnv(env);
@@ -393,6 +397,24 @@ export class ConfigStore {
       for (const c of this.persisted[scope]?.capabilities ?? []) named.add(c);
     }
     return [...named].filter((c) => !ceiling.has(c));
+  }
+
+  /** The inputs to the start-time capability set, for a refusal that says why a
+   *  capability is off. The saved list that wins is the highest persisted layer
+   *  that sets `capabilities` (project over user); the merge replaces the
+   *  start-time list with it and the ceiling then drops what the start-time list
+   *  does not hold, so the effective set is saved list AND ceiling. */
+  capabilitySources(): CapabilitySources {
+    const scope = (["project", "user"] as const).find(
+      (s) => this.persisted[s]?.capabilities !== undefined,
+    );
+    const list = scope ? this.persisted[scope]?.capabilities : undefined;
+    return {
+      ceiling: this.capabilityCeiling(),
+      ceilingFromEnv: this.env.capabilities !== undefined,
+      ...(scope && list ? { saved: { scope, list: [...list] } } : {}),
+      configFile: workspaceFileLabel(this.workspaceRoot, CONFIG_FILE),
+    };
   }
 
   /** The layer the effective `chromiumSandbox` came from: the highest layer that

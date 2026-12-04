@@ -1,11 +1,16 @@
-// `browxai doctor` capabilities row: a bad name, or a list that drops defaults.
+// `browxai doctor` capabilities rows: a bad name, a list that drops defaults,
+// and a saved list that narrows the start-time one.
 
 import {
+  ALL_CAPABILITIES,
   DEFAULT_CAPABILITIES,
   resolveCapabilities,
   type Capability,
+  type CapabilitySources,
 } from "../util/capabilities.js";
+import { ConfigStore } from "../util/config-store.js";
 import { docsUrl } from "../util/docs-links.js";
+import { resolveWorkspace } from "../util/workspace.js";
 import type { Check } from "./doctor.js";
 
 export interface CapabilitiesRow {
@@ -66,5 +71,44 @@ export function capabilitiesRow(env: NodeJS.ProcessEnv = process.env): Capabilit
       fix: fixes.length ? fixes.join("; ") : undefined,
     },
     enabled,
+  };
+}
+
+/** A warning row when a saved `capabilities` list in `<workspace>/config.json`
+ *  leaves out capabilities the start-time list (`BROWX_CAPABILITIES`, else the
+ *  defaults) holds, which keeps them off at the next start. Null when no saved
+ *  list narrows it. A config file that does not parse is the plugins row's
+ *  error to report. */
+export function savedCapabilitiesRow(
+  env: NodeJS.ProcessEnv = process.env,
+  workspaceRoot?: string,
+): Check | null {
+  let src: CapabilitySources;
+  try {
+    // A mistyped BROWX_TOOL_LIST, BROWX_TOOL_PROFILE or BROWX_CHROMIUM_SANDBOX is
+    // that row's error to report.
+    const store = new ConfigStore(workspaceRoot ?? resolveWorkspace(env).root, {
+      ...env,
+      BROWX_TOOL_LIST: "",
+      BROWX_TOOL_PROFILE: "",
+      BROWX_CHROMIUM_SANDBOX: "",
+    });
+    src = store.capabilitySources();
+  } catch {
+    return null;
+  }
+  const saved = src.saved;
+  if (!saved) return null;
+  const missing = src.ceiling.filter(
+    (c) => ALL_CAPABILITIES.includes(c as Capability) && !saved.list.includes(c),
+  );
+  if (missing.length === 0) return null;
+  const key = `${saved.scope}.capabilities`;
+  return {
+    name: "capabilities-saved",
+    ok: true,
+    warn: true,
+    detail: `saved config narrows ${src.ceilingFromEnv ? "BROWX_CAPABILITIES" : "the default capabilities"}: missing ${missing.join(", ")} (${key} in ${src.configFile})`,
+    fix: `add them to ${key} in ${src.configFile} or delete the key, or run reset_config({scope:"${saved.scope}"}), then restart the server`,
   };
 }

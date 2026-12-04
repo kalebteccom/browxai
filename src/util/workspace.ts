@@ -19,6 +19,13 @@ import { log } from "./logging.js";
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
+/** How a message names a file in the workspace without printing an absolute
+ *  home path: `~/.browxai/<name>` for the default workspace, else
+ *  `$BROWX_WORKSPACE/<name>`. */
+export function workspaceFileLabel(root: string, name: string): string {
+  return resolve(root) === DEFAULT_WORKSPACE ? `~/.browxai/${name}` : `$BROWX_WORKSPACE/${name}`;
+}
+
 export interface Workspace {
   /** Absolute path to the workspace root. */
   readonly root: string;

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import "../tools/tool-metadata.js";
-import { capabilitiesRow } from "./doctor-capabilities.js";
+import { capabilitiesRow, savedCapabilitiesRow } from "./doctor-capabilities.js";
 
 describe("capabilitiesRow", () => {
   it("is a plain ok row for the defaults", () => {
@@ -75,5 +78,35 @@ describe("capabilitiesRow", () => {
     const { row } = capabilitiesRow({ BROWX_CAPABILITIES: "read,foo,bar" });
     expect(row.ok).toBe(false);
     expect(row.detail).toContain('unknown capabilities "foo", "bar"');
+  });
+});
+
+describe("savedCapabilitiesRow", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "browx-doctor-caps-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const save = (layers: object): void =>
+    writeFileSync(join(dir, "config.json"), JSON.stringify(layers));
+  const env = { BROWX_CAPABILITIES: "read,navigation,action,human,native-desktop" };
+
+  it("warns that the saved list narrows BROWX_CAPABILITIES and names what it drops", () => {
+    save({ user: { capabilities: ["read", "navigation", "action", "human", "eval"] } });
+    const row = savedCapabilitiesRow(env, dir);
+    expect(row?.ok).toBe(true);
+    expect(row?.warn).toBe(true);
+    expect(row?.detail).toBe(
+      "saved config narrows BROWX_CAPABILITIES: missing native-desktop (user.capabilities in $BROWX_WORKSPACE/config.json)",
+    );
+    expect(row?.fix).toContain('reset_config({scope:"user"})');
+  });
+
+  it("is null with no saved list, and with a saved list that keeps every name", () => {
+    expect(savedCapabilitiesRow(env, dir)).toBeNull();
+    save({ user: { capabilities: ["read", "navigation", "action", "human", "native-desktop"] } });
+    expect(savedCapabilitiesRow(env, dir)).toBeNull();
   });
 });

@@ -48,8 +48,22 @@ BROWX_CAPABILITIES=read,navigation,action,human,eval
 ```
 
 The server reads capabilities once, at start. `set_config` cannot turn one on.
-If it stays off after a restart, run `reset_config` to clear a saved list that
-leaves it out. More in [Configuring](/security/threat-model/#configuring).
+More in [Configuring](/security/threat-model/#configuring).
+
+The refusal's `whyOff` field says why the capability is off:
+
+- `not-requested`: `BROWX_CAPABILITIES` does not list it, or the variable is
+  unset and the capability is off by default. Add it as above.
+- `saved-config`: `BROWX_CAPABILITIES` lists it, but a saved `capabilities`
+  list in the workspace's `config.json` leaves it out. A saved list can only
+  narrow the start-time one, so it stays off after a restart. `detail` names
+  the file (`~/.browxai/config.json` for the default workspace) and the key,
+  such as `user.capabilities`. Add the capability to that list or delete the
+  key, or run `reset_config` for that scope, which clears the whole layer.
+  Then restart. `browxai doctor` shows the same thing as a `capabilities-saved`
+  warning.
+- `ceiling`: the saved list names it and `BROWX_CAPABILITIES` does not. The
+  environment is the limit. Add it to `BROWX_CAPABILITIES` and restart.
 
 If the tool is missing from the tool list altogether, that is the default:
 `tools/list` shows only the tools the server can run, so a tool whose capability

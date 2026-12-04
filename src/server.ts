@@ -140,7 +140,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // approvals are session-independent policy state — server-level.
   const approvals = new ApprovalStore();
   //  policy: capabilities, confirm-required hooks, origin allow/blocklist.
-  const caps = resolveCapabilities(cfgEnv);
+  const caps = { ...resolveCapabilities(cfgEnv), sources: configStore.capabilitySources() };
   const listing = createToolListing(toolListMode, caps, toolProfile);
   // The daemon's answer channel. Reads and removes its two environment
   // variables, and throws on a socket the daemon did not make safely.
