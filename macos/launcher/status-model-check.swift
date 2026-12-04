@@ -14,6 +14,8 @@
 //     macos/desktop-helper/lifecycle.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
+//     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
+//     macos/launcher/status-capability-write-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 

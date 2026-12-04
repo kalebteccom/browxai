@@ -1,0 +1,209 @@
+{
+  "cases": [
+    {
+      "name": "the incident: add back native-desktop, keeping order and spacing",
+      "text": "{\n  \"user\": {\n    \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\"],\n    \"headless\": true\n  },\n  \"futureKey\": {\"x\": 1}\n}\n",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\n  \"user\": {\n    \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"],\n    \"headless\": true\n  },\n  \"futureKey\": {\"x\": 1}\n}\n",
+      "added": ["native-desktop"],
+      "user": ["read", "navigation", "action", "human", "native-desktop"],
+      "projectListWins": false
+    },
+    {
+      "name": "a list set_config wrote over several lines",
+      "text": "{\n  \"user\": {\n    \"capabilities\": [\n      \"read\"\n    ]\n  }\n}\n",
+      "ceiling": ["read", "navigation"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\n  \"user\": {\n    \"capabilities\": [\"read\", \"navigation\"]\n  }\n}\n",
+      "added": ["navigation"],
+      "user": ["read", "navigation"],
+      "projectListWins": false
+    },
+    {
+      "name": "a saved name outside the ceiling is kept",
+      "text": "{\"user\":{\"capabilities\":[\"eval\",\"read\"]}}",
+      "ceiling": ["read", "navigation"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\":{\"capabilities\":[\"eval\", \"read\", \"navigation\"]}}",
+      "added": ["navigation"],
+      "user": ["eval", "read", "navigation"],
+      "projectListWins": false
+    },
+    {
+      "name": "a ceiling name listed twice is added once",
+      "text": "{\"user\":{\"capabilities\":[]}}",
+      "ceiling": ["read", "read", "action"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\":{\"capabilities\":[\"read\", \"action\"]}}",
+      "added": ["read", "action"],
+      "user": ["read", "action"],
+      "projectListWins": false
+    },
+    {
+      "name": "remove the list when it is the only key in user",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]},\"project\":{\"headless\":true}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\":{},\"project\":{\"headless\":true}}",
+      "added": ["navigation", "action", "human", "native-desktop"],
+      "user": null,
+      "projectListWins": false
+    },
+    {
+      "name": "remove the list when it comes first",
+      "text": "{\"user\": {\"capabilities\": [\"read\"], \"headless\": true}}",
+      "ceiling": ["read"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\": {\"headless\": true}}",
+      "added": [],
+      "user": null,
+      "projectListWins": false
+    },
+    {
+      "name": "remove the list when it comes last",
+      "text": "{\n  \"user\": {\n    \"headless\": true,\n    \"capabilities\": [\"read\"]\n  }\n}\n",
+      "ceiling": ["read", "action"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\n  \"user\": {\n    \"headless\": true\n  }\n}\n",
+      "added": ["action"],
+      "user": null,
+      "projectListWins": false
+    },
+    {
+      "name": "remove the list from between two keys",
+      "text": "{\"user\":{\"a\":1,\"capabilities\":[],\"b\":[2,{\"c\":\"]\"}]}}",
+      "ceiling": ["read"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\":{\"a\":1,\"b\":[2,{\"c\":\"]\"}]}}",
+      "added": ["read"],
+      "user": null,
+      "projectListWins": false
+    },
+    {
+      "name": "escaped key names are the same keys",
+      "text": "{\"us\\u0065r\":{\"c\\u0061pabilities\":[\"read\"]}}",
+      "ceiling": ["read", "action"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"us\\u0065r\":{\"c\\u0061pabilities\":[\"read\", \"action\"]}}",
+      "added": ["action"],
+      "user": ["read", "action"],
+      "projectListWins": false
+    },
+    {
+      "name": "brackets and quotes inside strings elsewhere",
+      "text": "{\"note\":\"a } ] \\\" {\",\"user\":{\"x\":\"[\\\\\\\"\",\"capabilities\":[\"read\"],\"y\":\"}\"}}",
+      "ceiling": ["read", "action"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"note\":\"a } ] \\\" {\",\"user\":{\"x\":\"[\\\\\\\"\",\"capabilities\":[\"read\", \"action\"],\"y\":\"}\"}}",
+      "added": ["action"],
+      "user": ["read", "action"],
+      "projectListWins": false
+    },
+    {
+      "name": "a project list wins and is left alone",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]},\"project\":{\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "navigation"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": true,
+      "expected": "{\"user\":{\"capabilities\":[\"read\", \"navigation\"]},\"project\":{\"capabilities\":[\"read\"]}}",
+      "added": ["navigation"],
+      "user": ["read", "navigation"],
+      "projectListWins": true
+    },
+    {
+      "name": "a file the daemon refuses",
+      "text": "{\"user\":{\"capabilities\":\"read\"}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "malformed"
+    },
+    {
+      "name": "a byte order mark",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]}}",
+      "bom": true,
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "malformed"
+    },
+    {
+      "name": "BROWX_CONFIG_READONLY",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": true,
+      "accepted": false,
+      "error": "config-readonly"
+    },
+    {
+      "name": "no saved user list",
+      "text": "{\"user\":{\"headless\":true},\"project\":{\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "nothing-to-repair"
+    },
+    {
+      "name": "a list that already holds the ceiling",
+      "text": "{\"user\":{\"capabilities\":[\"human\",\"action\",\"navigation\",\"read\",\"native-desktop\"]}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "nothing-to-repair"
+    },
+    {
+      "name": "user twice",
+      "text": "{\"user\":{\"capabilities\":[\"eval\"]},\"user\":{\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "duplicate-key"
+    },
+    {
+      "name": "user.capabilities twice",
+      "text": "{\"user\":{\"capabilities\":[\"eval\"],\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "navigation", "action", "human", "native-desktop"],
+      "mode": "removeList",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "duplicate-key"
+    },
+    {
+      "name": "a ceiling name that is not a capability",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]}}",
+      "ceiling": ["read", "bogus"],
+      "mode": "addMissing",
+      "configReadonly": false,
+      "accepted": false,
+      "error": "unknown-ceiling-name"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "warnings": {
+    "eval": "eval is on: eval_js and poll_eval run any script in the page.",
+    "byob-attach": "byob-attach is on: the agent can attach to a browser or app you already run, with your real cookies and logins.",
+    "network-body": "network-body is on: network_body returns full response bodies, which can hold tokens and personal data.",
+    "secrets": "secrets is on: register_secret keeps values out of tool output and types the real value into the page, but screenshots are not masked.",
+    "extensions": "extensions is on: extensions_install loads Chromium extensions that can read every page in the session.",
+    "stealth": "stealth is on: sessions hide signs of automation from pages, which some sites forbid in their terms.",
+    "device-emulation": "device-emulation is on: emulate_bluetooth, emulate_usb and emulate_hid make pages see devices that do not exist.",
+    "canvas": "canvas is on: canvas_capture reads canvas pixels and gesture_chain sends scripted pointer input.",
+    "replay": "replay is on: start_recording({replay}) writes a .browx file with page DOM, network and console, as sensitive as the session.",
+    "native-device": "native-device is on: ios-app and android-app sessions can install apps, launch them and send OS-level input.",
+    "native-desktop": "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the desktop apps you allow, with OS-level input."
+  }
+}

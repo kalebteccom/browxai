@@ -1,0 +1,214 @@
+{
+  "cases": [
+    {
+      "name": "nothing set",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1\n}\n"
+    },
+    {
+      "name": "the incident's ceiling and app",
+      "settings": {
+        "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+        "desktopApps": ["company.thebrowser.Browser"],
+        "desktopApp": null
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"],\n  \"desktopApps\": [\"company.thebrowser.Browser\"]\n}\n"
+    },
+    {
+      "name": "two apps and a default",
+      "settings": {
+        "capabilities": ["read", "native-desktop"],
+        "desktopApps": ["com.example.mail", "com.example.notes"],
+        "desktopApp": "com.example.notes"
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\"read\", \"native-desktop\"],\n  \"desktopApps\": [\"com.example.mail\", \"com.example.notes\"],\n  \"desktopApp\": \"com.example.notes\"\n}\n"
+    },
+    {
+      "name": "an empty app list",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": [],
+        "desktopApp": null
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"desktopApps\": []\n}\n"
+    },
+    {
+      "name": "every offered capability",
+      "settings": {
+        "capabilities": [
+          "read",
+          "navigation",
+          "action",
+          "human",
+          "eval",
+          "byob-attach",
+          "file-io",
+          "network-body",
+          "clipboard",
+          "secrets",
+          "extensions",
+          "stealth",
+          "device-emulation",
+          "diagnostics",
+          "canvas",
+          "replay",
+          "native-device",
+          "native-desktop"
+        ],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"eval\", \"byob-attach\", \"file-io\", \"network-body\", \"clipboard\", \"secrets\", \"extensions\", \"stealth\", \"device-emulation\", \"diagnostics\", \"canvas\", \"replay\", \"native-device\", \"native-desktop\"]\n}\n"
+    },
+    {
+      "name": "a human-gate capability",
+      "settings": {
+        "capabilities": ["read", "self-approval"],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "self-approval"
+    },
+    {
+      "name": "a capability that needs another setting",
+      "settings": {
+        "capabilities": ["live-view"],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "live-view"
+    },
+    {
+      "name": "a retired capability",
+      "settings": {
+        "capabilities": ["unstable"],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "retired-capability",
+      "detail": "unstable"
+    },
+    {
+      "name": "a misspelt capability",
+      "settings": {
+        "capabilities": ["nativedesktop"],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "unknown-capability",
+      "detail": "nativedesktop"
+    },
+    {
+      "name": "no capability at all",
+      "settings": {
+        "capabilities": [],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "empty-capabilities"
+    },
+    {
+      "name": "a name listed twice",
+      "settings": {
+        "capabilities": ["read", "read"],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "duplicate-capability",
+      "detail": "read"
+    },
+    {
+      "name": "Browxai itself",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["com.kalebtec.browxai"],
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "self-app",
+      "detail": "com.kalebtec.browxai"
+    },
+    {
+      "name": "not a bundle id",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["Arc"],
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "Arc"
+    },
+    {
+      "name": "an app twice",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["com.example.mail", "COM.EXAMPLE.MAIL"],
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "duplicate-app",
+      "detail": "COM.EXAMPLE.MAIL"
+    },
+    {
+      "name": "two apps and no default",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["com.example.mail", "com.example.notes"],
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "no-default-app"
+    },
+    {
+      "name": "a default off the list",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["com.example.mail"],
+        "desktopApp": "com.example.notes"
+      },
+      "accepted": false,
+      "error": "default-not-listed",
+      "detail": "com.example.notes"
+    },
+    {
+      "name": "a default and no list",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": null,
+        "desktopApp": "com.example.mail"
+      },
+      "accepted": false,
+      "error": "default-not-listed",
+      "detail": "com.example.mail"
+    },
+    {
+      "name": "a quote in an app id",
+      "settings": {
+        "capabilities": null,
+        "desktopApps": ["com.example.\"x"],
+        "desktopApp": null
+      },
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "com.example.\"x"
+    }
+  ]
+}

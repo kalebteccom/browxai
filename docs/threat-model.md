@@ -1155,6 +1155,18 @@ and never undoes an edit made after it started. The re-read changes only the fil
 running server enforces stays what it read at start plus its own patches, and the live
 capability set is fixed at start in any case, so a re-read cannot widen a running server.
 
+**The Browxai.app makes one bounded `config.json` edit.** Its settings writer, which no
+window calls yet, adds back to `user.capabilities` the names its own capability ceiling
+holds and the saved list leaves out, or removes that list. It never adds a name outside that ceiling, never writes `project` or any other key,
+never creates the file, refuses a file the daemon would refuse, and does nothing when the
+daemon's environment sets `BROWX_CONFIG_READONLY`. Its settings file
+(`daemon-settings.json`, in the app's support directory) is written only with values the
+launcher's own check accepts, which excludes `self-approval`, `human-gate-override` and the
+capabilities that need another environment setting. Both app writes follow the same rules as
+its MCP client edits: no symlink, the user's own regular file, a private backup first, a
+temp file and an atomic rename, and no change when the file differs from what the app
+showed.
+
 `BROWX_CONFIG_READONLY=1` goes further for embedders that manage config
 themselves: `set_config`, `reset_config` and `approve_actions` are not registered,
 so no harness can offer them to the model, and the config store refuses writes.

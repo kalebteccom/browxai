@@ -46,6 +46,7 @@ extension StatusModelCheck {
         checkCapabilityRows()
         checkDesktopEntries()
         checkCapabilityFileReads()
+        checkCapabilityWrites()
     }
 
     static func checkCapabilityGoldens() {
