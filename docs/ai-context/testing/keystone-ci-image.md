@@ -1,0 +1,29 @@
+# Keystone CI image
+
+The four keystone shard steps in `.woodpecker/browser.yml` run in a prebuilt image, `browxai-ci:node26-pw<version>`,
+instead of `node:26-bookworm` plus a per-run `playwright-core install-deps`. The install cost 93 s on every shard of every
+pipeline (an apt update and about 190 MB of OS libraries for Chromium, Firefox and WebKit). The image carries those libraries,
+Node 26 and a prepared pnpm. The browsers still come from the host cache volume that the `browsers` step fills.
+
+Source: `deploy/ci/keystone.Dockerfile`.
+
+## Build and load on the CI box
+
+The box runs images by exact tag and does not pull this one from a registry, so build it on the box:
+
+```sh
+docker build -f deploy/ci/keystone.Dockerfile \
+  --build-arg PLAYWRIGHT_VERSION=1.65.1 -t browxai-ci:node26-pw1.65.1 deploy/ci
+```
+
+Use the `playwright-core` version from `package.json` for `PLAYWRIGHT_VERSION` and for the tag. A shard step fails fast at image
+pull when the tag is missing, so build the image before the `browser.yml` change merges.
+
+## Keeping it in step
+
+- `test/architecture/keystone-ci-image.test.ts` fails when the Dockerfile's `PLAYWRIGHT_VERSION` default, the tag in
+  `browser.yml` and the `playwright-core` pin in `package.json` disagree. Bumping the pin therefore forces a rebuild and a tag
+  change in the same commit.
+- Rebuild when the base image needs a security refresh, and when `packageManager` in `package.json` moves (an unprepared pnpm
+  still works, it is downloaded at run time).
+- The `browsers` step, `website-layout` and the other workflows keep `node:26-bookworm`.
