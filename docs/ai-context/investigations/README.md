@@ -15,3 +15,4 @@ After solving a non-obvious issue where the path from symptom to cause was non-l
 ## Investigations
 
 - [`2026-05-27-screenshot-marks.md`](2026-05-27-screenshot-marks.md): `screenshot_marks` rendering behavior; page-side overlay lifecycle and capture-window race conditions surfaced during a debugging session.
+- [`2026-12-04-macos-agent-window-isolation.md`](2026-12-04-macos-agent-window-isolation.md): design note on letting a `macos-app` session drive one granted window while the owner keeps working: a per-session window lock, Accessibility-first and `postToPid` input on Chromium-based apps, and agent-owned displays or sessions, with a spike checklist.
