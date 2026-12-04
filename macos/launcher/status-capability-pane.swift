@@ -6,7 +6,8 @@
 import AppKit
 import Foundation
 
-/// Show the S2 confirmation. Cancel is the first button; true only for the confirm button.
+/// Show the S2 confirmation. Cancel is the first button; true only for the confirm
+/// button. Owner authentication, when the change needs it, comes after this sheet.
 func runCapabilityConfirmation(_ prepared: PreparedCapabilityChange) -> Bool {
     let alert = NSAlert()
     alert.alertStyle = prepared.warns ? .warning : .informational

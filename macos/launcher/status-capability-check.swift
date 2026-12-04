@@ -61,7 +61,10 @@ extension StatusModelCheck {
             let swift = capabilityTierTable.filter { $0.tier == tier }.map { $0.name }
             check(Set(tiers[tier.rawValue] ?? []) == Set(swift), "capabilities: tier \(tier.rawValue) matches")
         }
-        check(!CapabilityTier.humanGate.offeredInPane && !CapabilityTier.needsSetup.offeredInPane && CapabilityTier.highReach.offeredInPane, "capabilities: human-gate and needs-setup tiers are not offered")
+        check(CapabilityTier.humanGate.offeredInPane && !CapabilityTier.needsSetup.offeredInPane && CapabilityTier.highReach.offeredInPane, "capabilities: human-gate tier offered, needs-setup tier not")
+        check(CapabilityTier.allCases.filter { $0.turningOnNeedsOwnerAuthentication } == [.humanGate], "capabilities: only the human-gate tier needs owner authentication to turn on")
+        check((caps["offeredInPane"] as? [String]) == capabilityTierTable.filter { $0.tier.offeredInPane }.map { $0.name }, "capabilities: offered list matches the golden")
+        check((caps["authenticateToTurnOn"] as? [String]) == capabilityTierTable.filter { $0.tier.turningOnNeedsOwnerAuthentication }.map { $0.name }, "capabilities: authenticate-to-turn-on list matches the golden")
 
         let ids = golden("bundle-ids.json")
         check((ids["self"] as? [String]) == browxaiSelfBundleIds, "bundle ids: self ids match desktop-app-policy.ts")
@@ -127,10 +130,14 @@ extension StatusModelCheck {
 
     static func checkNotOfferedCapabilities() {
         let notOffered = capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }
-        check(notOffered.count == 7, "daemon settings: seven capabilities are never offered")
+        check(notOffered == ["captcha", "credentials", "native-secrets", "operator-channel", "live-view"], "daemon settings: the five needs-setup capabilities are never offered")
         for name in notOffered {
             let text = #"{"version":1,"capabilities":["read","\#(name)"]}"#
             check(parseDaemonSettings(Data(text.utf8)) == .failure(.capabilityNotOffered(name)), "daemon settings: \(name) refused as not offered")
+        }
+        for name in ["self-approval", "human-gate-override"] {
+            let text = #"{"version":1,"capabilities":["read","\#(name)"]}"#
+            check(parseDaemonSettings(Data(text.utf8)) == .success(DaemonSettings(capabilities: ["read", name], desktopApps: nil, desktopApp: nil)), "daemon settings: \(name) accepted")
         }
     }
 
@@ -206,7 +213,8 @@ extension StatusModelCheck {
         check(row(unknown, "read")?.reason == .daemonUnknown && row(unknown, "read")?.reasonText == "Browxai could not ask the daemon.", "rows: daemon could not be asked")
 
         // Toggles.
-        check(row(incident, "self-approval")?.toggleEnabled == false && row(incident, "credentials")?.toggleEnabled == false, "rows: human-gate and needs-setup have no toggle")
+        check(row(incident, "self-approval")?.toggleEnabled == true && row(incident, "human-gate-override")?.toggleEnabled == true, "rows: human-gate capabilities have a toggle")
+        check(row(incident, "credentials")?.toggleEnabled == false && row(incident, "live-view")?.toggleEnabled == false, "rows: needs-setup capabilities have no toggle")
         check(row(incident, "native-desktop")?.toggleEnabled == true && row(incident, "read")?.toggleEnabled == true, "rows: offered tiers have a toggle")
         var busyInputs = CapabilityRowInputs(settingsFile: nil, inherited: nil, saved: SavedCapabilityLists(), live: .stopped)
         busyInputs.busy = true

@@ -40,6 +40,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var capabilityFiles: CapabilityPaneFiles?
     private var capabilityDaemon: DaemonState?
     private var isReadingCapabilities = false
+    /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
+    private let ownerAuthenticator: OwnerAuthenticator = LocalOwnerAuthenticator()
     private var companionPane: CompanionPane = .overview
 
     init(layout: Layout) {
@@ -411,11 +413,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    /// Prepare from what the pane showed, confirm with the S2 sheet, then write. A
-    /// refusal is shown as it is and nothing is written. A cancelled sheet re-renders
-    /// so a flipped switch goes back. When the sheet named a restart and the write
-    /// changed the file, the daemon restarts so the launcher hands it the new
-    /// settings, and the pane asks it for its live set afterwards.
+    /// Prepare from what the pane showed, confirm with the S2 sheet, authenticate
+    /// the owner when the write turns a human-gate capability on, then write. A
+    /// refusal is shown as it is and nothing is written. A cancelled sheet or a
+    /// failed authentication re-renders so a flipped switch goes back. When the
+    /// sheet named a restart and the write changed the file, the daemon restarts so
+    /// the launcher hands it the new settings, and the pane asks it for its live set afterwards.
     private func confirmAndRunCapabilityChange(_ request: CapabilityChangeRequest) {
         guard pendingAction == nil else { return }
         guard let files = capabilityFiles else {
@@ -436,20 +439,40 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 }
                 label = validated
             }
-            guard runCapabilityConfirmation(prepared) else {
-                renderCurrentState()
-                return
-            }
-            runAsyncAction(.capabilityWrite, then: { [weak self] in
-                self?.refreshCapabilities(afterRestart: prepared.restartsDaemon)
-            }) {
-                let result = performCapabilityPaneWrite(prepared.write)
-                var restartLine: String?
-                if capabilityWriteNeedsRestart(result, prepared: prepared), let label = label {
-                    restartLine = performDaemonRestart(label: label)
+            runCapabilityChangeGate(
+                prepared, confirm: runCapabilityConfirmation, authenticator: ownerAuthenticator,
+                authenticating: { [weak self] in
+                    guard let self = self else { return }
+                    self.pendingAction = .capabilityAuthentication
+                    self.lastFeedback = nil
+                    self.renderCurrentState()
                 }
-                return capabilityWriteMessage(result, write: prepared.write, restartLine: restartLine)
+            ) { [weak self] outcome in
+                guard let self = self else { return }
+                if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
+                switch outcome {
+                case .cancelled:
+                    self.renderCurrentState()
+                case .refused(let line):
+                    self.lastFeedback = ActionFeedback(message: line)
+                    self.renderCurrentState()
+                case .proceed:
+                    self.runCapabilityWrite(prepared, label: label)
+                }
             }
+        }
+    }
+
+    private func runCapabilityWrite(_ prepared: PreparedCapabilityChange, label: String?) {
+        runAsyncAction(.capabilityWrite, then: { [weak self] in
+            self?.refreshCapabilities(afterRestart: prepared.restartsDaemon)
+        }) {
+            let result = performCapabilityPaneWrite(prepared.write)
+            var restartLine: String?
+            if capabilityWriteNeedsRestart(result, prepared: prepared), let label = label {
+                restartLine = performDaemonRestart(label: label)
+            }
+            return capabilityWriteMessage(result, write: prepared.write, restartLine: restartLine)
         }
     }
 

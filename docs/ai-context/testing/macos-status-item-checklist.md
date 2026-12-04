@@ -275,8 +275,8 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       Permissions, Capabilities, MCP Clients, Settings. Choose Capabilities.
       Expected: "Reading capability settings..." for at most a few seconds, then
       the pane: a sources card (Ceiling, Saved, Live), no notice about the
-      launcher, four groups (On by default, Off by default, High reach,
-      Environment only), Saved config, Desktop apps, Add app..., Reload and
+      launcher, five groups (On by default, Off by default, High reach,
+      Asks you first, Environment only), Saved config, Desktop apps, Add app..., Reload and
       four footer lines, the first saying MCP Clients entries reach the daemon
       through browxai bridge.
     - With the daemon running, Live lists the daemon's capabilities (compare with
@@ -287,8 +287,33 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       path broken (for example `launchctl setenv BROWX_SOCKET /tmp/none.sock`
       and relaunch the app), Expected: "Browxai could not ask the daemon."
       Undo the setenv afterwards.
-    - Environment only rows (self-approval, human-gate-override, credentials,
-      captcha, native-secrets, operator-channel, live-view) have no switch.
+    - Environment only rows (credentials, captcha, native-secrets,
+      operator-channel, live-view) have no switch. Asks you first holds
+      self-approval and human-gate-override, each with a switch.
+    - Owner authentication, ON. Stop the daemon first. Turn on self-approval.
+      Expected: a warning-style sheet with the self-approval warning, the
+      paragraph that starts "Removes a check that asks you.", the save paragraph
+      and a last paragraph saying macOS asks for Touch ID, your Apple Watch or
+      your login password next. Confirm. Expected: the macOS authentication
+      sheet reads "Browxai is trying to turn on self-approval in its settings
+      file." and offers Touch ID (or the password on a Mac without it). While it
+      is up, the pane's switches are disabled. Authenticate. Expected: "Saved."
+      at the bottom and the file holds self-approval.
+    - Owner authentication, cancel. Note the file's bytes (`shasum` it). Turn on
+      human-gate-override, confirm the sheet, then Cancel the macOS
+      authentication sheet. Expected: "Authentication was cancelled, so
+      human-gate-override stays off. Nothing was changed.", the switch goes back
+      to off, and the file's `shasum` and its backups are unchanged.
+    - Owner authentication, OFF. Turn self-approval off. Expected: the standard
+      "Turn off self-approval?" sheet, no macOS authentication sheet after you
+      confirm, and the file no longer holds self-approval.
+    - Owner authentication, other switches. With self-approval on in the file,
+      turn on clipboard. Expected: no authentication sheet, and the file keeps
+      self-approval. With `launchctl setenv BROWX_CAPABILITIES read,navigation,action,human,self-approval`
+      and no settings file, relaunch the app and turn on clipboard. Expected:
+      the sheet says self-approval stays off because the file takes it only from
+      its own switch, no authentication sheet, and the file has no
+      self-approval. Undo the setenv.
     - Stop the daemon first. Turn on clipboard. Expected: a sheet titled "Turn
       on clipboard?" with the off by default tier copy, a paragraph naming
       `~/Library/Application Support/Browxai/daemon-settings.json` and saying
@@ -306,7 +331,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       confirm. Expected: "The Browxai settings file changed while it was being
       edited. Nothing was changed. Reload and try again." and your hand edit is
       kept. Click Reload. Expected: the pane shows your edit.
-    - Put `"self-approval"` into the file's capabilities by hand and Reload.
+    - Put `"live-view"` into the file's capabilities by hand and Reload.
       Expected: a notice naming the problem and saying the daemon starts with
       the default capabilities and no desktop app, Ceiling reads "The default
       set, because the Browxai settings file cannot be used", the desktop apps
@@ -369,7 +394,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       restart the daemon from the popover, and Reload. Expected: a notice that
       the launch environment differs from the settings file and the file wins,
       and Live does not list eval. Undo the setenv.
-    - Fail closed. Write `{"version":1,"capabilities":["read","self-approval"]}`
+    - Fail closed. Write `{"version":1,"capabilities":["read","operator-channel"]}`
       into the settings file and restart the daemon from the popover. Expected:
       `~/Library/Logs/Browxai/browxai.log` has a line saying the settings file
       cannot be used (capability-not-offered) and the daemon starts with the

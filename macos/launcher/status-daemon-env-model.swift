@@ -10,9 +10,12 @@
 //   default travel together: a file that sets `desktopApps` owns both.
 // - A file that is invalid or unreadable fails closed (Q4): the default
 //   capability set and no desktop app, whatever was inherited.
-// - A capability `parseDaemonSettings` refuses never reaches the daemon, so
-//   self-approval, human-gate-override and the needs-setup capabilities stay
-//   environment-only. The check runs again here on the parsed list.
+// - A capability `parseDaemonSettings` refuses never reaches the daemon, so the
+//   needs-setup capabilities (credentials, captcha, native-secrets,
+//   operator-channel, live-view) stay environment-only. The check runs again here
+//   on the parsed list. self-approval and human-gate-override pass: the pane
+//   writes them only after owner authentication, and a same-user write to the
+//   file is outside the boundary, as for every input the launcher reads.
 
 import Foundation
 

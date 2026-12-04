@@ -76,9 +76,25 @@
         "desktopApps": null,
         "desktopApp": null
       },
-      "accepted": false,
-      "error": "capability-not-offered",
-      "detail": "self-approval"
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\"read\", \"self-approval\"]\n}\n"
+    },
+    {
+      "name": "both human-gate capabilities",
+      "settings": {
+        "capabilities": [
+          "read",
+          "navigation",
+          "action",
+          "human",
+          "self-approval",
+          "human-gate-override"
+        ],
+        "desktopApps": null,
+        "desktopApp": null
+      },
+      "accepted": true,
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"self-approval\", \"human-gate-override\"]\n}\n"
     },
     {
       "name": "a capability that needs another setting",

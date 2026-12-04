@@ -50,5 +50,28 @@
     ],
     "humanGate": ["self-approval", "human-gate-override"],
     "needsSetup": ["credentials", "captcha", "native-secrets", "operator-channel", "live-view"]
-  }
+  },
+  "offeredInPane": [
+    "read",
+    "navigation",
+    "action",
+    "human",
+    "eval",
+    "byob-attach",
+    "file-io",
+    "network-body",
+    "clipboard",
+    "secrets",
+    "extensions",
+    "stealth",
+    "device-emulation",
+    "diagnostics",
+    "canvas",
+    "replay",
+    "native-device",
+    "native-desktop",
+    "self-approval",
+    "human-gate-override"
+  ],
+  "authenticateToTurnOn": ["self-approval", "human-gate-override"]
 }

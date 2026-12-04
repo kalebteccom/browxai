@@ -3,8 +3,9 @@
 // readers and the daemon returned, offers only capabilities whose tier is
 // `offeredInPane`, and turns each click into one prepared change: the S2
 // confirmation sheet plus a write that carries the bytes the pane showed, so the
-// writer refuses a stale view. status-capability-pane-io.swift does the reads,
-// the daemon probe and the writes.
+// writer refuses a stale view. A write that turns a human-gate capability on also
+// needs owner authentication after the sheet (status-owner-auth-model.swift).
+// status-capability-pane-io.swift does the reads, the daemon probe and the writes.
 
 import Foundation
 
@@ -276,9 +277,13 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
         group("OFF BY DEFAULT", capabilityTierCopy(.standard) ?? "", [.standard]),
         group("HIGH REACH", capabilityTierCopy(.highReach) ?? "", [.highReach]),
         group(
+            "ASKS YOU FIRST",
+            "These remove a check that asks you. Turning one on asks for Touch ID, your Apple Watch or your login password before Browxai saves it. Turning one off does not.",
+            [.humanGate]),
+        group(
             "ENVIRONMENT ONLY",
-            "Browxai never turns these on from this window. self-approval and human-gate-override remove a check that asks you. The others need another setting in the environment.",
-            [.humanGate, .needsSetup]),
+            "Browxai never turns these on from this window. Each needs another setting in the environment.",
+            [.needsSetup]),
     ]
 
     // The saved config card.
@@ -451,9 +456,20 @@ private func settingsChange(
 ) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
     // The writer encodes again; this refuses early with the parser's own words.
     if case .failure(let error) = encodeDaemonSettings(settings) { return refuse(error.message + " Nothing was changed.") }
+    let write = CapabilityPaneWrite.settingsFile(settings, expected: expected)
     return .success(PreparedCapabilityChange(
-        confirmation: confirmation, write: .settingsFile(settings, expected: expected), warns: warns,
+        confirmation: withOwnerAuthenticationNote(confirmation, write: write), write: write, warns: warns,
         restartsDaemon: restarts))
+}
+
+/// The sheet with the authentication paragraph added when the write turns a
+/// human-gate capability on.
+private func withOwnerAuthenticationNote(_ sheet: CapabilityConfirmation, write: CapabilityPaneWrite) -> CapabilityConfirmation {
+    let names = capabilityWriteTurnsOnHumanGate(write)
+    guard !names.isEmpty else { return sheet }
+    return CapabilityConfirmation(
+        title: sheet.title, paragraphs: sheet.paragraphs + [ownerAuthenticationSheetParagraph(names)],
+        confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
 }
 
 /// Turn one click into a confirmation and a write, or a refusal that says why
@@ -484,7 +500,15 @@ func prepareCapabilityChange(
         if on == ceiling.contains(name) {
             return refuse("\(name) is already \(on ? "on" : "off") in the ceiling. Nothing was changed.")
         }
-        var next = ceiling.filter { capabilityTier($0)?.offeredInPane == true }
+        // A human-gate capability reaches the file only through its own switch,
+        // which asks the owner to authenticate. One the ceiling inherited from the
+        // launch environment is not copied in by another change.
+        let fileList = settings.capabilities ?? []
+        func keeps(_ c: String) -> Bool {
+            guard let t = capabilityTier(c), t.offeredInPane else { return false }
+            return !t.turningOnNeedsOwnerAuthentication || fileList.contains(c)
+        }
+        var next = ceiling.filter(keeps)
         if on { next.insert(name) } else { next.remove(name) }
         if next.isEmpty { return refuse(DaemonSettingsError.emptyCapabilities.message + " Nothing was changed.") }
         var updated = settings
@@ -495,11 +519,18 @@ func prepareCapabilityChange(
         var extra: [String] = []
         let dropped = tableOrdered(ceiling.filter { capabilityTier($0)?.offeredInPane != true })
             + ceiling.filter { capabilityTier($0) == nil }.sorted()
+        let gateDropped = tableOrdered(ceiling.filter {
+            $0 != name && capabilityTier($0)?.offeredInPane == true && !keeps($0)
+        })
         if settings.capabilities == nil, files.inheritedCapabilities != nil {
             extra.append("The settings file replaces BROWX_CAPABILITIES from the launch environment.")
         }
         if !dropped.isEmpty {
             extra.append("The settings file holds only capabilities this window offers, so \(spokenList(dropped)) \(dropped.count == 1 ? "stays" : "stay") off.")
+        }
+        if !gateDropped.isEmpty {
+            let one = gateDropped.count == 1
+            extra.append("The settings file takes \(spokenList(gateDropped)) only from \(one ? "its own switch, which asks" : "their own switches, which ask") you to authenticate, so \(one ? "it stays" : "they stay") off.")
         }
         if on, let user = savedLists(files).user, !user.contains(name), savedLists(files).project == nil {
             extra.append("Your saved list (\(configLabel), user.capabilities) leaves out \(name), so it stays off until you remove that list.")
@@ -511,7 +542,8 @@ func prepareCapabilityChange(
             title: sheet.title, paragraphs: sheet.paragraphs + extra,
             confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
         return settingsChange(
-            updated, expected: expected, confirmation: sheet, warns: on && tier == .highReach, restarts: restarts)
+            updated, expected: expected, confirmation: sheet,
+            warns: on && (tier == .highReach || tier == .humanGate), restarts: restarts)
 
     case .removeSavedList:
         guard let workspace = files.workspace, let read = files.config else {
@@ -531,10 +563,11 @@ func prepareCapabilityChange(
             else {
                 return refuse(CapabilityRepairRefusal.editFailed.message)
             }
+            let write = CapabilityPaneWrite.removeSavedList(
+                workspace: workspace, ceiling: ceiling, configReadonly: files.configReadonly, expected: data)
             return .success(PreparedCapabilityChange(
-                confirmation: sheet,
-                write: .removeSavedList(workspace: workspace, ceiling: ceiling, configReadonly: files.configReadonly, expected: data),
-                warns: false, restartsDaemon: restarts))
+                confirmation: withOwnerAuthenticationNote(sheet, write: write), write: write,
+                warns: !capabilityWriteTurnsOnHumanGate(write).isEmpty, restartsDaemon: restarts))
         }
 
     case .addDesktopApp(let raw, let name, let makeDefault):

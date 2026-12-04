@@ -237,16 +237,18 @@
     {
       "name": "self-approval",
       "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"self-approval\"]}",
-      "accepted": false,
-      "error": "capability-not-offered",
-      "detail": "self-approval"
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "self-approval"],
+      "desktopApps": null,
+      "desktopApp": null
     },
     {
       "name": "human-gate-override",
       "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"human-gate-override\"]}",
-      "accepted": false,
-      "error": "capability-not-offered",
-      "detail": "human-gate-override"
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "human-gate-override"],
+      "desktopApps": null,
+      "desktopApp": null
     },
     {
       "name": "operator-channel",
@@ -254,6 +256,34 @@
       "accepted": false,
       "error": "capability-not-offered",
       "detail": "operator-channel"
+    },
+    {
+      "name": "live-view",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"live-view\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "live-view"
+    },
+    {
+      "name": "credentials",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"credentials\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "credentials"
+    },
+    {
+      "name": "captcha",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"captcha\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "captcha"
+    },
+    {
+      "name": "native-secrets",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"native-secrets\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "native-secrets"
     },
     {
       "name": "a retired capability",

@@ -27,16 +27,25 @@ extension StatusModelCheck {
     static func checkHandoffDecision() {
         check(daemonSettingsHandoff(.absent) == .noFile, "handoff: no file passes the environment on")
         check(daemonSettingsHandoff(.unreadable("x")) == .failClosed(code: "unreadable"), "handoff: unreadable fails closed")
-        check(daemonSettingsHandoff(.invalid(.capabilityNotOffered("self-approval"))) == .failClosed(code: "capability-not-offered"), "handoff: invalid fails closed with its code")
+        check(daemonSettingsHandoff(.invalid(.capabilityNotOffered("live-view"))) == .failClosed(code: "capability-not-offered"), "handoff: invalid fails closed with its code")
         check(daemonSettingsHandoff(.invalid(.invalidJSON)) == .failClosed(code: "invalid-json"), "handoff: invalid JSON fails closed")
         let ok = DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A"], desktopApp: nil)
         check(daemonSettingsHandoff(.valid(ok)) == .apply(ok), "handoff: valid settings apply")
 
         // Settings that never come out of the parser are refused again here.
-        for name in ["self-approval", "human-gate-override", "operator-channel", "live-view", "credentials", "captcha", "native-secrets", "nope"] {
+        for name in ["operator-channel", "live-view", "credentials", "captcha", "native-secrets", "nope"] {
             let bad = DaemonSettings(capabilities: ["read", name], desktopApps: nil, desktopApp: nil)
             check(daemonSettingsHandoff(.valid(bad)) == .failClosed(code: "capability-not-offered"), "handoff: \(name) never reaches the daemon")
         }
+        // The pane writes a human-gate capability only after owner authentication,
+        // so the launcher passes it through.
+        for name in ["self-approval", "human-gate-override"] {
+            let gate = DaemonSettings(capabilities: ["read", name], desktopApps: nil, desktopApp: nil)
+            check(daemonSettingsHandoff(.valid(gate)) == .apply(gate), "handoff: \(name) passes through")
+            check(applyDaemonSettingsHandoff(.apply(gate), to: [:])["BROWX_CAPABILITIES"] == "read,\(name)", "handoff env: \(name) reaches BROWX_CAPABILITIES")
+        }
+        let mixed = DaemonSettings(capabilities: ["read", "self-approval", "live-view"], desktopApps: nil, desktopApp: nil)
+        check(daemonSettingsHandoff(.valid(mixed)) == .failClosed(code: "capability-not-offered"), "handoff: a human-gate name does not carry a needs-setup name through")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: [], desktopApps: nil, desktopApp: nil))) == .failClosed(code: "capability-not-offered"), "handoff: an empty list fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["bad id"], desktopApp: nil))) == .failClosed(code: "invalid-bundle-id"), "handoff: a bad bundle id fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["com.kalebtec.browxai"], desktopApp: nil))) == .failClosed(code: "invalid-bundle-id"), "handoff: the app itself fails closed")
@@ -59,7 +68,7 @@ extension StatusModelCheck {
             desktopApps: ["com.example.A", "com.example.B"], desktopApp: "com.example.B")), to: base)
         check(full["BROWX_CAPABILITIES"] == "read,navigation,action,human,native-desktop", "handoff env: the file's capabilities replace the inherited ones")
         check(full["BROWX_DESKTOP_APPS"] == "com.example.A,com.example.B" && full["BROWX_DESKTOP_APP"] == "com.example.B", "handoff env: the file's apps and default replace the inherited ones")
-        check(!(full["BROWX_CAPABILITIES"] ?? "").contains("self-approval"), "handoff env: an inherited env-only capability does not survive the file's list")
+        check(!(full["BROWX_CAPABILITIES"] ?? "").contains("self-approval"), "handoff env: an inherited capability the file's list leaves out does not survive it")
         var others = full
         var baseOthers = base
         for key in ["BROWX_CAPABILITIES", "BROWX_DESKTOP_APPS", "BROWX_DESKTOP_APP"] {
@@ -141,8 +150,11 @@ extension StatusModelCheck {
             check(false, "handoff disk: encode")
         }
         try? fm.removeItem(atPath: path)
-        fm.createFile(atPath: path, contents: Data(#"{"version":1,"capabilities":["read","human-gate-override"]}"#.utf8), attributes: [.posixPermissions: 0o600])
+        fm.createFile(atPath: path, contents: Data(#"{"version":1,"capabilities":["read","native-secrets"]}"#.utf8), attributes: [.posixPermissions: 0o600])
         check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .failClosed(code: "capability-not-offered"), "handoff disk: a hand-edited env-only capability fails closed")
+        try? fm.removeItem(atPath: path)
+        fm.createFile(atPath: path, contents: Data(#"{"version":1,"capabilities":["read","human-gate-override"]}"#.utf8), attributes: [.posixPermissions: 0o600])
+        check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .apply(DaemonSettings(capabilities: ["read", "human-gate-override"], desktopApps: nil, desktopApp: nil)), "handoff disk: a human-gate capability in the file applies")
         try? fm.removeItem(atPath: path)
         let target = home + "/elsewhere.json"
         fm.createFile(atPath: target, contents: Data(#"{"version":1}"#.utf8), attributes: [.posixPermissions: 0o600])

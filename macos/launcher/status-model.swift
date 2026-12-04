@@ -429,6 +429,8 @@ enum PendingAction: Equatable {
     case mcpOperation
     /// A confirmed write from the Capabilities pane.
     case capabilityWrite
+    /// The system authentication sheet is up for a Capabilities pane change.
+    case capabilityAuthentication
 }
 
 struct ActionFeedback: Equatable {

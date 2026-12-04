@@ -117,7 +117,11 @@ extension StatusModelCheck {
         check(off?.title == "Turn off eval?" && off?.paragraphs.count == 1 && off?.paragraphs.first?.hasSuffix("Open sessions will close.") == true, "confirm: turn off has no tier copy")
         check(capabilityConfirmation(.turnOn("clipboard"), openSessions: 0)?.paragraphs.count == 2, "confirm: no warning row, standard copy")
         check(capabilityConfirmation(.turnOn("read"), openSessions: 1)?.paragraphs == ["Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai daemon. 1 open session will close."], "confirm: a default capability")
-        check(capabilityConfirmation(.turnOn("self-approval"), openSessions: 0) == nil && capabilityConfirmation(.turnOn("live-view"), openSessions: 0) == nil && capabilityConfirmation(.turnOff("nope"), openSessions: 0) == nil, "confirm: nothing for a capability the pane does not offer")
+        check(capabilityConfirmation(.turnOn("live-view"), openSessions: 0) == nil && capabilityConfirmation(.turnOff("credentials"), openSessions: 0) == nil && capabilityConfirmation(.turnOff("nope"), openSessions: 0) == nil, "confirm: nothing for a capability the pane does not offer")
+        let gateOn = capabilityConfirmation(.turnOn("self-approval"), openSessions: 0)
+        check(gateOn?.paragraphs.count == 3 && gateOn?.paragraphs[0] == capabilityWarningText["self-approval"] && gateOn?.paragraphs[1] == capabilityTierCopy(.humanGate), "confirm: a human-gate capability carries its warning and the tier copy")
+        check(capabilityTierCopy(.humanGate)?.hasPrefix("Removes a check that asks you.") == true && capabilityTierCopy(.needsSetup) == nil, "confirm: human-gate tier copy, none for needs-setup")
+        check(capabilityConfirmation(.turnOff("human-gate-override"), openSessions: 0)?.paragraphs.count == 1, "confirm: turning a human-gate capability off has no tier copy")
         check(openSessionsSentence(0) == "No session is open.", "confirm: no session")
 
         if case .success(let plan) = planCapabilityRepair(saved: Data(#"{"user":{"capabilities":["read"]},"project":{"capabilities":["read"]}}"#.utf8), ceiling: ["read", "eval", "native-desktop"], mode: .addMissing, configReadonly: false),
@@ -200,8 +204,8 @@ extension StatusModelCheck {
 
         // Invalid settings never reach the disk.
         let before = fm.contents(atPath: path)
-        let bad = writeDaemonSettings(DaemonSettings(capabilities: ["read", "self-approval"], desktopApps: nil, desktopApp: nil), expected: before, home: home, now: t0)
-        check(bad == .refused("self-approval is set in the environment only, never in the Browxai settings file. Nothing was changed."), "settings write: refused value, got \(bad)")
+        let bad = writeDaemonSettings(DaemonSettings(capabilities: ["read", "credentials"], desktopApps: nil, desktopApp: nil), expected: before, home: home, now: t0)
+        check(bad == .refused("credentials is set in the environment only, never in the Browxai settings file. Nothing was changed."), "settings write: refused value, got \(bad)")
         check(fm.contents(atPath: path) == before && backups(dir, daemonSettingsFileName).count == 1, "settings write: refused value leaves the file")
 
         // Backups beyond the newest three are pruned, ours only.

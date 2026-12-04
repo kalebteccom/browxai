@@ -187,7 +187,7 @@ describe("daemon-settings-write.json", () => {
 describe("capability-warnings.json", () => {
   it("quotes the first sentence of each static warning for a capability the pane offers", () => {
     const tiers = golden<{ tiers: Record<string, string[]> }>("capabilities.json").tiers;
-    const notOffered = new Set([...tiers.humanGate!, ...tiers.needsSetup!]);
+    const notOffered = new Set(tiers.needsSetup);
     const expected: Record<string, string> = {};
     for (const { capability, message } of CAPABILITY_WARNINGS) {
       if (typeof message !== "string" || notOffered.has(capability)) continue;

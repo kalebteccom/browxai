@@ -92,13 +92,19 @@ extension StatusModelCheck {
         let rows = allRows(pane)
         check(rows.map { $0.name } .sorted() == capabilityTierTable.map { $0.name }.sorted(), "pane: one row per capability")
         check(rows.allSatisfy { ($0.toggle != nil) == (capabilityTier($0.name)?.offeredInPane == true) }, "pane: a switch only on offered capabilities")
-        for name in ["self-approval", "human-gate-override", "credentials", "captcha", "native-secrets", "operator-channel", "live-view"] {
+        for name in ["credentials", "captcha", "native-secrets", "operator-channel", "live-view"] {
             check(rows.first { $0.name == name }?.toggle == nil, "pane: \(name) has no switch")
         }
-        check(pane.groups.map { $0.title } == ["ON BY DEFAULT", "OFF BY DEFAULT", "HIGH REACH", "ENVIRONMENT ONLY"], "pane: group titles")
-        check(Set(pane.groups[3].rows.map { $0.name }) == Set(capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }), "pane: env-only group holds exactly the tiers never offered")
+        for name in ["self-approval", "human-gate-override"] {
+            check(rows.first { $0.name == name }?.toggle == CapabilityPaneToggle(isOn: false, action: .capabilitySetting(.toggle(name, on: true)), enabled: true), "pane: \(name) has a switch")
+        }
+        check(pane.groups.map { $0.title } == ["ON BY DEFAULT", "OFF BY DEFAULT", "HIGH REACH", "ASKS YOU FIRST", "ENVIRONMENT ONLY"], "pane: group titles")
+        check(pane.groups[3].rows.map { $0.name } == ["self-approval", "human-gate-override"], "pane: the human-gate group holds the two capabilities that remove a check")
+        check(pane.groups[3].blurb.contains("Touch ID, your Apple Watch or your login password") && pane.groups[3].blurb.contains("Turning one off does not."), "pane: human-gate group says what turning one on asks for")
+        check(Set(pane.groups[4].rows.map { $0.name }) == Set(capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }), "pane: env-only group holds exactly the tier never offered")
+        check(!pane.groups[4].blurb.contains("self-approval") && !pane.groups[4].blurb.contains("human-gate-override"), "pane: env-only blurb no longer names the human-gate capabilities")
         check(pane.groups[2].blurb == capabilityTierCopy(.highReach), "pane: high-reach group carries the tier copy")
-        check(pane.groups[3].rows.allSatisfy { $0.detail == "Off. Only the environment can turn it on." && $0.state == .off }, "pane: env-only rows say so")
+        check(pane.groups[4].rows.allSatisfy { $0.detail == "Off. Only the environment can turn it on." && $0.state == .off }, "pane: env-only rows say so")
 
         let nd = rows.first { $0.name == "native-desktop" }
         check(nd?.state == .warning && nd?.toggle?.isOn == true, "pane: native-desktop requested and narrowed")
@@ -166,9 +172,10 @@ extension StatusModelCheck {
 
     static func checkPaneRefusalStates() {
         // A settings file the launcher would refuse.
-        let invalid = paneFiles(settings: #"{"version":1,"capabilities":["read","self-approval"]}"#)
+        let invalid = paneFiles(settings: #"{"version":1,"capabilities":["read","live-view"]}"#)
         let ipane = buildCapabilityPane(invalid, busy: false, home: paneHome)
-        check(ipane.notices.contains { $0.hasPrefix("The Browxai settings file cannot be used. self-approval is set in the environment only") }, "pane: invalid settings named")
+        check(ipane.notices.contains { $0.hasPrefix("The Browxai settings file cannot be used. live-view is set in the environment only") }, "pane: invalid settings named")
+        check(!daemonSettingsUnusable(paneFiles(settings: #"{"version":1,"capabilities":["read","self-approval"]}"#)), "pane: a settings file with a human-gate capability is usable")
         check(allRows(ipane).compactMap { $0.toggle }.allSatisfy { !$0.enabled } && !ipane.desktop.addButton.enabled, "pane: invalid settings disable writes")
         check(refusal(prepareCapabilityChange(.toggle("eval", on: true), files: invalid, home: paneHome))?.hasSuffix("Nothing was changed.") == true, "pane: invalid settings refuse a toggle")
         let unreadable = CapabilityPaneFiles(settings: .unreadable("The file is a link or not a plain file, so it was left alone."), workspace: nil, config: nil, inheritedCapabilities: nil, inheritedDesktopApps: nil, configReadonly: false, live: .stopped)
@@ -176,7 +183,7 @@ extension StatusModelCheck {
 
         // The launcher fails closed on such a file (Q4), and the pane shows that state.
         let ivFiles = paneFiles(
-            settings: #"{"version":1,"capabilities":["read","self-approval"],"desktopApps":["com.example.A"]}"#,
+            settings: #"{"version":1,"capabilities":["read","operator-channel"],"desktopApps":["com.example.A"]}"#,
             inherited: ["read", "navigation", "action", "human", "eval"], inheritedApps: ["com.example.Z"])
         let ivPane = buildCapabilityPane(ivFiles, busy: false, home: paneHome)
         check(daemonSettingsUnusable(ivFiles) && !daemonSettingsUnusable(paneFiles()), "pane: unusable settings detected")
@@ -203,8 +210,9 @@ extension StatusModelCheck {
         check(!buildCapabilityPane(paneFiles(settings: #"{"version":1,"capabilities":["read"]}"#, inherited: ["read"]), busy: false, home: paneHome).notices.contains { $0.contains("differs") }, "pane: same inherited list, no notice")
         let envApps = buildCapabilityPane(paneFiles(inheritedApps: ["com.example.A", "com.example.B"]), busy: false, home: paneHome)
         check(envApps.desktop.notes.contains { $0.hasPrefix("BROWX_DESKTOP_APPS in the launch environment lists 2 apps.") }, "pane: inherited app list named")
-        let envSelfApproval = buildCapabilityPane(paneFiles(inherited: ["read", "self-approval"]), busy: false, home: paneHome)
-        check(allRows(envSelfApproval).first { $0.name == "self-approval" }.map { $0.state == .ok && $0.toggle == nil && $0.detail.hasPrefix("On: BROWX_CAPABILITIES") } == true, "pane: env-only capability shown read-only when the environment sets it")
+        let envLiveView = buildCapabilityPane(paneFiles(inherited: ["read", "live-view", "self-approval"]), busy: false, home: paneHome)
+        check(allRows(envLiveView).first { $0.name == "live-view" }.map { $0.state == .ok && $0.toggle == nil && $0.detail.hasPrefix("On: BROWX_CAPABILITIES") } == true, "pane: env-only capability shown read-only when the environment sets it")
+        check(allRows(envLiveView).first { $0.name == "self-approval" }?.toggle.map { $0.isOn && $0.action == .capabilitySetting(.toggle("self-approval", on: false)) } == true, "pane: a human-gate capability from the environment shows its switch on, and the switch turns it off")
 
         // Project list wins; malformed config; unknown workspace.
         let project = buildCapabilityPane(paneFiles(config: #"{"user":{"capabilities":["read"]},"project":{"capabilities":["read","navigation"]}}"#), busy: false, home: paneHome)
@@ -231,7 +239,7 @@ extension StatusModelCheck {
 
     static func checkPaneToggleChanges() {
         // Not offered: never writable from the pane.
-        for name in ["self-approval", "human-gate-override", "credentials", "captcha", "native-secrets", "operator-channel", "live-view"] {
+        for name in ["credentials", "captcha", "native-secrets", "operator-channel", "live-view"] {
             for on in [true, false] {
                 check(refusal(prepareCapabilityChange(.toggle(name, on: on), files: paneFiles(), home: paneHome))?.hasPrefix("\(name) is set in the environment only.") == true, "pane: \(name) refused (\(on))")
             }
@@ -275,11 +283,16 @@ extension StatusModelCheck {
         let keep = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(settings: existing), home: paneHome))
         check(keep?.write == .settingsFile(DaemonSettings(capabilities: ["read", "eval"], desktopApps: ["com.example.A"], desktopApp: nil), expected: Data(existing.utf8)), "pane: keeps the app list and carries the bytes it showed")
 
-        // From the inherited environment: env-only names drop, and the sheet says so.
-        let env = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(inherited: ["read", "human-gate-override", "self-approval", "typo"]), home: paneHome))
-        check(settingsWrite(env)?.capabilities == ["read", "eval"], "pane: env-only and unknown names never reach the file")
+        // From the inherited environment: env-only and unknown names drop, and an
+        // inherited human-gate name is not copied in by another switch. The sheet says so.
+        let env = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(inherited: ["read", "human-gate-override", "self-approval", "live-view", "typo"]), home: paneHome))
+        check(settingsWrite(env)?.capabilities == ["read", "eval"], "pane: env-only, unknown and inherited human-gate names never reach the file through another switch")
         check(env?.confirmation.paragraphs.contains("The settings file replaces BROWX_CAPABILITIES from the launch environment.") == true, "pane: sheet says the file replaces the env list")
-        check(env?.confirmation.paragraphs.contains("The settings file holds only capabilities this window offers, so self-approval, human-gate-override and typo stay off.") == true, "pane: sheet names what stays off")
+        check(env?.confirmation.paragraphs.contains("The settings file holds only capabilities this window offers, so live-view and typo stay off.") == true, "pane: sheet names what stays off")
+        check(env?.confirmation.paragraphs.contains("The settings file takes self-approval and human-gate-override only from their own switches, which ask you to authenticate, so they stay off.") == true, "pane: sheet names the human-gate capabilities that stay off")
+        check(env.map { capabilityWriteTurnsOnHumanGate($0.write).isEmpty } == true, "pane: that write needs no authentication")
+        let envOne = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(inherited: ["read", "self-approval"]), home: paneHome))
+        check(envOne?.confirmation.paragraphs.contains("The settings file takes self-approval only from its own switch, which asks you to authenticate, so it stays off.") == true, "pane: sheet names one human-gate capability that stays off")
 
         // A saved list that leaves the name out is named on the sheet.
         let narrowed = prepared(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome))

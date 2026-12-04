@@ -25,12 +25,17 @@ enum CapabilityTier: String, CaseIterable, Equatable {
     case standard
     /// Off by default and loud-warned: reach beyond the page.
     case highReach
-    /// Removes a check that asks the person. Never offered in the pane.
+    /// Removes a check that asks the person. Offered in the pane, and turning one
+    /// on asks the Mac's owner to authenticate before anything is saved.
     case humanGate
     /// Needs another env setting to work. Never offered in the pane.
     case needsSetup
 
-    var offeredInPane: Bool { self != .humanGate && self != .needsSetup }
+    var offeredInPane: Bool { self != .needsSetup }
+
+    /// Turning a capability of this tier on needs owner authentication
+    /// (status-owner-auth-model.swift). Turning it off never does.
+    var turningOnNeedsOwnerAuthentication: Bool { self == .humanGate }
 }
 
 /// Every capability in `ALL_CAPABILITIES` order (src/util/capabilities.ts), with its tier.
@@ -279,9 +284,9 @@ enum DaemonSettingsError: Error, Equatable {
     case wrongType(String)
     case emptyCapabilities
     case unknownCapability(String)
-    /// A capability the pane never offers: it removes a check that asks the person,
-    /// or needs another env setting the file cannot carry (operator-channel without
-    /// its socket and token stops the daemon at start).
+    /// A capability the pane never offers: it needs another env setting the file
+    /// cannot carry (operator-channel without its socket and token stops the daemon
+    /// at start).
     case capabilityNotOffered(String)
     case retiredCapability(String)
     case duplicateCapability(String)

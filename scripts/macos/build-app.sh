@@ -119,7 +119,7 @@ ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
 ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
 [ -x "$ICON_SCRIPT" ] || die "missing executable $ICON_SCRIPT"
 [ -f "$ICON_SOURCE" ] || die "missing icon source $ICON_SOURCE"
-for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-capability-model.swift launcher/status-capability-rows.swift launcher/status-capability-io.swift launcher/status-capability-write-model.swift launcher/status-capability-write-io.swift launcher/status-capability-pane-model.swift launcher/status-capability-pane-io.swift launcher/status-capability-pane.swift launcher/status-daemon-env-model.swift launcher/status-bar.swift launcher/main.swift \
+for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-capability-model.swift launcher/status-capability-rows.swift launcher/status-capability-io.swift launcher/status-capability-write-model.swift launcher/status-capability-write-io.swift launcher/status-capability-pane-model.swift launcher/status-capability-pane-io.swift launcher/status-capability-pane.swift launcher/status-daemon-env-model.swift launcher/status-owner-auth-model.swift launcher/status-owner-auth.swift launcher/status-bar.swift launcher/main.swift \
   Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
   desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/input.swift desktop-helper/lifecycle.swift desktop-helper/main.swift; do
@@ -335,13 +335,20 @@ LAUNCHER_SOURCES=(
   "$MACOS_DIR/launcher/status-capability-pane-io.swift"
   "$MACOS_DIR/launcher/status-capability-pane.swift"
   "$MACOS_DIR/launcher/status-daemon-env-model.swift"
+  "$MACOS_DIR/launcher/status-owner-auth-model.swift"
+  "$MACOS_DIR/launcher/status-owner-auth.swift"
   "$MACOS_DIR/launcher/status-bar.swift"
   "$MACOS_DIR/launcher/main.swift"
 )
+# LocalAuthentication asks for Touch ID, an Apple Watch or the login password before
+# the Capabilities pane turns on self-approval or human-gate-override. A system
+# framework (macOS 10.10+): no entitlement, no Info.plist key, and the hardened
+# runtime's library validation accepts it because Apple signs it.
 LAUNCHER_INPUTS=()
 for arch in $ARCH_LIST; do
   (cd "$WORK" && swiftc -O -target "$arch-apple-macos$LAUNCHER_TARGET" \
     -module-cache-path "$WORK/swift-module-cache" \
+    -framework LocalAuthentication \
     -o "$WORK/launcher-$arch" "${LAUNCHER_SOURCES[@]}") || die "swiftc failed for $arch"
   LAUNCHER_INPUTS+=("$WORK/launcher-$arch")
 done

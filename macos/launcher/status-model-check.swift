@@ -1,7 +1,8 @@
 // Local standalone self-check for macos/launcher/status-model.swift,
 // macos/desktop-helper/peer-auth.swift (`peerMayCall`),
-// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker) and the capability
-// settings model (status-capability-check.swift, against test/fixtures/app-settings/).
+// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker), the capability
+// settings model (status-capability-check.swift, against test/fixtures/app-settings/)
+// and the owner authentication gate with a fake authenticator (status-owner-auth-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -19,6 +20,7 @@
 //     macos/launcher/status-capability-pane-model.swift macos/launcher/status-capability-pane-io.swift \
 //     macos/launcher/status-capability-pane-check.swift \
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
+//     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1456,6 +1458,8 @@ enum StatusModelCheck {
         checkCapabilitySettings()
         // The launcher handoff of the settings file (status-daemon-env-check.swift)
         checkDaemonEnvHandoff()
+        // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
+        checkOwnerAuthentication()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

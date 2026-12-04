@@ -10,6 +10,8 @@
     "canvas": "canvas is on: canvas_capture reads canvas pixels and gesture_chain sends scripted pointer input.",
     "replay": "replay is on: start_recording({replay}) writes a .browx file with page DOM, network and console, as sensitive as the session.",
     "native-device": "native-device is on: ios-app and android-app sessions can install apps, launch them and send OS-level input.",
-    "native-desktop": "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the desktop apps you allow, with OS-level input."
+    "native-desktop": "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the desktop apps you allow, with OS-level input.",
+    "self-approval": "self-approval is on: approve_actions lets the agent approve the confirmation prompts that hold its own actions.",
+    "human-gate-override": "human-gate-override is on: the agent can set permission, file-picker and notification policies to allow without asking you."
   }
 }

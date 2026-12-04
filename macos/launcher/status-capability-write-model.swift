@@ -321,6 +321,8 @@ let capabilityWarningText: [String: String] = [
     "replay": "replay is on: start_recording({replay}) writes a .browx file with page DOM, network and console, as sensitive as the session.",
     "native-device": "native-device is on: ios-app and android-app sessions can install apps, launch them and send OS-level input.",
     "native-desktop": "native-desktop is on: macos-app, windows-app and linux-app sessions read and act on the desktop apps you allow, with OS-level input.",
+    "self-approval": "self-approval is on: approve_actions lets the agent approve the confirmation prompts that hold its own actions.",
+    "human-gate-override": "human-gate-override is on: the agent can set permission, file-picker and notification policies to allow without asking you.",
 ]
 
 /// The tier paragraph on the sheet for turning a capability on (section 5.2).
@@ -332,7 +334,9 @@ func capabilityTierCopy(_ tier: CapabilityTier) -> String? {
         return "Off by default. Every agent connected to Browxai gains the tools it turns on."
     case .highReach:
         return "High reach. Any agent connected to Browxai can use this, including one following instructions it read on a web page. Turn it on for the work you are doing and off afterwards."
-    case .humanGate, .needsSetup:
+    case .humanGate:
+        return "Removes a check that asks you. Any agent connected to Browxai can then act without that question, including one following instructions it read on a web page. Turn it on for the work you are doing and off afterwards."
+    case .needsSetup:
         return nil
     }
 }
