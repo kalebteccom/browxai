@@ -10,7 +10,7 @@ The plugin contract is version `1.0.0` (`apiVersion`). It is
 **resolved-once-at-server-start**, plugins load as **in-process JS
 modules**, and tool registration is **globally namespaced**.
 
-The fastest start: copy
+The fastest start: follow [Your first plugin in ten minutes](#your-first-plugin-in-ten-minutes), or copy
 [`packages/plugins/example/`](../packages/plugins/example/), follow
 "Worked example" below, install it with a `file:` path, and check it
 with `browxai doctor` and `plugins_list()`.
@@ -27,6 +27,132 @@ That's the entire contract. There is no decorator, no auto-discovery,
 no class hierarchy. The minimum viable plugin is one file plus a
 `package.json#browxai` field with three required keys (`apiVersion`,
 `namespace`, `register`).
+
+## Your first plugin in ten minutes
+
+This builds a plugin with one tool, `hello.greet`, installs it from a
+local directory and calls it. It needs `browxai` on your PATH, Node 22 or
+newer, and `pnpm` or `npm` on PATH (`browxai plugin install` shells out to
+one of them). The plugin is plain JavaScript, so there is no build step and
+no `zod` dependency.
+
+1. Create the directory and its `package.json`.
+
+   ```sh
+   mkdir hello-plugin && cd hello-plugin
+   ```
+
+   ```json
+   {
+     "name": "browxai-plugin-hello",
+     "version": "0.1.0",
+     "type": "module",
+     "browxai": {
+       "apiVersion": "1.0.0",
+       "browxaiVersion": ">=0.14.0",
+       "namespace": "hello",
+       "register": "index.js",
+       "capabilities": [],
+       "dependsOn": []
+     }
+   }
+   ```
+
+   `namespace` is the prefix of every tool name. `register` is the entry
+   file, relative to this directory. `capabilities` is empty because the
+   tool touches no page. Every field is described in
+   [The manifest](#the-manifest-packagejsonbrowxai).
+
+2. Write the entry file, `index.js`.
+
+   ```js
+   export function register(api) {
+     api.log.info("registering tools", { namespace: api.namespace });
+
+     api.registerTool(
+       `${api.namespace}.greet`,
+       {
+         description: "Greets someone by name.",
+         inputSchema: {
+           type: "object",
+           properties: { name: { type: "string", description: "Who to greet." } },
+           required: ["name"],
+         },
+       },
+       async (args) => ({
+         content: [
+           { type: "text", text: JSON.stringify({ ok: true, greeting: `Hello, ${args.name}` }) },
+         ],
+       }),
+     );
+   }
+
+   export default register;
+   ```
+
+   The tool name is built from `api.namespace`, so it starts with `hello.`.
+   A name without that prefix makes `registerTool` throw (see
+   [Namespace rule](#namespace-rule-why-mandatory)). The tool declares the
+   `name` argument in `inputSchema`, because the host drops arguments a
+   schema does not name. The handler returns one JSON text item with an
+   `ok` field. See [The `register(api)` function](#the-registerapi-function).
+
+3. Install it by path, from the directory that holds `hello-plugin/`.
+
+   ```sh
+   cd ..
+   browxai plugin install file:./hello-plugin
+   browxai plugin list
+   ```
+
+   `install` prints the name and version it installed with `trust=local`,
+   then a note that the server must restart. `list` shows
+   `browxai-plugin-hello` among the declared plugins. Details of what the
+   command writes are in [Running a local plugin](#running-a-local-plugin).
+
+4. Start a server and call the tool. Plugins load once, when the server
+   starts, so start it after the install. In one terminal:
+
+   ```sh
+   browxai serve --socket /tmp/browxai.sock
+   ```
+
+   In a second terminal:
+
+   ```sh
+   browxai call hello.greet '{"name":"Ada"}' --socket /tmp/browxai.sock
+   browxai call plugins_list --socket /tmp/browxai.sock
+   ```
+
+   The first call prints one JSON document whose `data` is the handler's
+   JSON, with `ok: true` and a `greeting` for Ada. In the `plugins_list`
+   result, `browxai-plugin-hello` should read `status: "loaded"`. Any
+   other status carries a `statusReason`. An MCP client pointed at the same
+   server lists the tool as `hello.greet`, and the SDK reaches it as
+   `client.plugins.hello.greet({ name })` (see
+   [SDK typing for plugin tools](#sdk-typing-for-plugin-tools)).
+
+5. Run `browxai doctor --verbose`. Its plugins section checks `plugins.json`,
+   the install, the lock pin and the manifest without running your code. A
+   passing run prints `browxai-plugin-hello@0.1.0 (ns=hello, lock ok)`; plain
+   `browxai doctor` collapses a passing section to a single `plugins` line. A
+   failing row ends with a one-line fix.
+
+There is no hot reload. The edit loop is under
+[Running a local plugin](#running-a-local-plugin).
+
+Where to go next:
+
+- Publish it: [Publishing to npm](#publishing-to-npm) covers the package
+  name, `dist/`, `schema.d.ts` and the `files` list.
+- Call other tools from yours: [Call-graph enforcement](#call-graph-enforcement)
+  and `dependsOn`.
+- Needs `eval`, `canvas` or another capability: declare it, see
+  [Capability declarations](#capability-declarations).
+- How operators see your plugin: [Trust tiers](#trust-tiers) and
+  [`docs/plugin-governance.md`](./plugin-governance.md).
+- A larger reference: [Worked example](#worked-example) and
+  [Real-world plugins](#real-world-plugins).
 
 ## The manifest (`package.json#browxai`)
 

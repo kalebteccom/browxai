@@ -132,6 +132,7 @@ This item had no number because it needed a decision before it needed work. The 
 
 ### 10. Plugin ecosystem growth (M)
 
+- **Status.** Partly built. The authoring guide has a "Your first plugin in ten minutes" section: a one-tool plugin, the `file:` install, a call through `serve --socket` and `browxai call`, and a `doctor` check. The section was followed step by step on a clean workspace against 0.26.2 and matched, apart from the `--verbose` flag on the `doctor` step, which is now in the text. Not built: a run on a machine that has never had browxai, the scaffold command, and a community listing in the plugins overview.
 - **What.** Make the first outside plugin easy to write and easy to trust: a scaffold command for an adopter's own repo, a listing in the plugins overview, and a worked example that goes from `register(api)` to a published package.
 - **Why.** Four first-party plugins ship (`example`, `figma`, `tldraw`, `excalidraw`) and the runtime has trust tiers and a lockfile. No community plugin is listed.
 - **Risk.** Medium. Every plugin runs in process with full Node access, which the governance page already states. Growth must not weaken tier labels or lockfile pins.
