@@ -421,3 +421,112 @@ canvas-app adapter.
 [`docs/plugins-first-party.md`](./plugins-first-party.md) is the
 operator-facing reference for these plugins: every op with args,
 return shape, and error codes, plus a usage walkthrough.
+
+## Replay player panels (draft schema)
+
+> **Draft.** This section describes a manifest schema only. The replay
+> player does not load third-party panels yet, so a manifest written
+> today is checked and then ignored. The loader, an example panel and
+> the runtime API the script calls come in later releases, and the
+> fields below can still change before then.
+
+A player panel is a tab in the offline replay player that opens a
+`.browx` archive (RFC 0007, phase 4). It is a different kind of
+extension from the tool plugins above: it runs in the reviewer's
+browser, inside the player's single HTML file, and never in the
+browxai server. The schema lives in `src/replay/panel-manifest.ts`,
+and `parsePanelManifest(value)` checks a parsed JSON value against it.
+It returns `{ ok: true, manifest }` or `{ ok: false, errors }`, with
+one error line per problem, each starting with the field path.
+
+### Fields
+
+- **`manifestVersion`** (required): `1`. Any other value is refused,
+  so a player never half-loads a panel written for a newer contract.
+- **`id`** (required): 2 to 32 characters of `a-z`, `0-9` and `-`,
+  starting with a letter. It becomes a CSS class and a data attribute
+  in the player. `network`, `console`, `ws`, `coverage` and `element`
+  are reserved for the built-in panels.
+- **`title`** (required): the tab label, 1 to 40 characters on one
+  line.
+- **`version`** (required): the panel's own version, as
+  `major.minor.patch`.
+- **`description`** (optional): up to 280 characters.
+- **`data`** (required): what the panel reads from the archive.
+  - `eventTypes`: 1 to 32 event types such as `net/response`,
+    `console/message` or `annotate/span`, each `source/name` and up to
+    64 characters. A panel sees only the types it declares. A type the
+    archive does not contain gives the panel an empty list.
+  - `minTier`: the lowest capture tier the panel needs, one of
+    `actions`, `replay` or `reexecutable`. DOM, network and WebSocket
+    events are recorded from `replay` up, so declaring one of them
+    with `minTier: "actions"` is refused. Response bodies need
+    `reexecutable`.
+- **`extensionPoints`** (required): what the panel asks of the player,
+  one or more of:
+  - `list`: rows rendered from the declared events into the panel's
+    own container.
+  - `details`: a pane that shows the selected row in full.
+  - `playhead-marker`: a mark on the row at the playhead, updated on
+    every seek.
+  - `seek-on-select`: a row carrying `data-t` moves the playhead when
+    clicked.
+- **`entry`** (required): the panel's content, embedded as text.
+  - `script`: the panel's JavaScript, up to 256 KiB of UTF-8.
+  - `style` (optional): its CSS, up to 64 KiB of UTF-8.
+
+Any other key, at any level, is an error.
+
+### Constraints
+
+The player opens from disk with no server and no account. A panel
+keeps that property:
+
+- **No network access.** A URL with `http://`, `https://`, `ws://` or
+  `wss://`, and a protocol-relative reference such as `"//host/x"` or
+  `url(//host/x)`, is refused in every text field. The script may not
+  call `fetch()`, `sendBeacon()` or `importScripts()`, construct
+  `XMLHttpRequest`, `WebSocket`, `EventSource`, `RTCPeerConnection` or
+  a `Worker`, or import a module. The style may not use `@import`, and
+  `url()` takes only `data:` and `#fragment` values. The XML namespace
+  names for SVG, XHTML, XLink and MathML are allowed, because
+  `createElementNS` needs them and nothing fetches them.
+- **Embedded content only.** There is no `src`, `href` or path field.
+  The script and style are inlined into the player, so a closing
+  `</script` or `</style` tag inside them is refused.
+- **Masked data only.** A panel reads the event log the player already
+  holds, which was masked at capture. The manifest has no field for
+  secrets, files or capabilities, and the script may not call the
+  browser's file pickers or file system entry points.
+- **Size caps.** 256 KiB of script and 64 KiB of style per panel. The
+  player parses every panel when the file opens, and one panel near
+  the cap is already carrying a bundled framework.
+
+The content checks match the plain spellings of these calls. A script
+that builds the name at runtime can get past them, so they are a
+declaration check. When the loader lands, the player page has to
+carry a Content-Security-Policy that blocks network requests, and
+that policy is what holds at runtime.
+
+### A complete manifest
+
+This panel lists every response with its time on the replay clock,
+marks the rows already played, and seeks when a row is clicked. The
+`registerPanel` call follows the sketch in RFC 0007. The player does
+not define it yet.
+
+```json
+{
+  "manifestVersion": 1,
+  "id": "response-times",
+  "title": "Responses",
+  "version": "0.1.0",
+  "description": "Every response on the timeline. Rows already played are dimmed, and a click seeks the replay.",
+  "data": { "eventTypes": ["net/response"], "minTier": "replay" },
+  "extensionPoints": ["list", "playhead-marker", "seek-on-select"],
+  "entry": {
+    "script": "registerPanel({ id: 'response-times', title: 'Responses', eventTypes: ['net/response'], mount(root, api) { const rows = api.events('net/response').map((e) => { const row = document.createElement('div'); row.className = 'response-row'; row.dataset.t = String(e.t); row.textContent = (e.t / 1000).toFixed(2) + ' s'; root.append(row); return row; }); api.onSeek((t) => rows.forEach((r) => r.toggleAttribute('data-past', Number(r.dataset.t) <= t))); } });",
+    "style": ".response-row { font-variant-numeric: tabular-nums; } .response-row[data-past] { opacity: 0.6; }"
+  }
+}
+```
