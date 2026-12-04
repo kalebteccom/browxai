@@ -67,6 +67,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         popoverController.update(loadingPopoverModel())
 
         companion.onAction = { [weak self] action in self?.perform(action) }
+        companion.onWillClose = { [weak self] in self?.windowDidClose() }
+        onboarding.onWillClose = { [weak self] in self?.windowDidClose() }
         companion.onSelectPane = { [weak self] pane in
             if pane == .mcpClients { self?.refreshMcp() }
         }
@@ -83,6 +85,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if shouldShowOnboarding(completedFlag: UserDefaults.standard.bool(forKey: onboardingCompletedDefaultsKey)) {
             presentOnboarding()
         }
+    }
+
+    /// Closing the companion window or the welcome only closes that window. The status item and the
+    /// daemon keep running; Quit is the only way out.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -139,8 +147,78 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         presentCompanion()
     }
 
+    // MARK: - Dock presence (Tailscale style)
+
+    private var mainMenuInstalled = false
+
+    /// A window is about to show: take a Dock icon and a Cmd+Tab entry, and a standard menu bar.
+    private func enterDockMode() {
+        installMainMenuIfNeeded()
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    }
+
+    /// A window closed. With none left, go back to menu bar only and stop refreshing for it.
+    /// Runs on the next turn so the closing window no longer counts as visible. A minimized window still
+    /// counts: its Dock tile must stay reachable.
+    private func windowDidClose() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let visible = [self.companion.window, self.onboarding.window]
+                .compactMap { $0 }.filter { $0.isVisible || $0.isMiniaturized }.count
+            if desiredDockPresence(visibleWindowCount: visible) == .menuBarOnly {
+                if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
+            }
+            if !self.isMenuOpen && !self.isPopoverOpen && visible == 0 { self.stopOpenTimer() }
+        }
+    }
+
+    /// The minimal standard menu bar the app shows while it has a Dock icon: App (Hide, Quit), Edit
+    /// (Cut, Copy, Paste, Select All) and Window (Minimize, Close).
+    private func installMainMenuIfNeeded() {
+        guard !mainMenuInstalled else { return }
+        mainMenuInstalled = true
+        let name = "Browxai"
+        let main = NSMenu()
+
+        func item(_ title: String, _ action: Selector?, _ key: String, target: AnyObject? = nil,
+            modifiers: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = modifiers
+            i.target = target
+            return i
+        }
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let host = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            items.forEach { menu.addItem($0) }
+            host.submenu = menu
+            return host
+        }
+
+        main.addItem(submenu(name, [
+            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", modifiers: [.command, .option]),
+            .separator(),
+            item("Quit \(name)", #selector(quitApp(_:)), "q", target: self),
+        ]))
+        main.addItem(submenu("Edit", [
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ]))
+        let windowMenu = submenu("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        main.addItem(windowMenu)
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windowMenu.submenu
+    }
+
     private func presentOnboarding() {
         if popover.isShown { popover.performClose(nil) }
+        enterDockMode()
         updateOnboarding()
         onboarding.present()
         triggerRefresh()
@@ -156,6 +234,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func presentCompanion() {
         if popover.isShown { popover.performClose(nil) }
+        enterDockMode()
         updateCompanion()
         companion.present()
         refreshMcp()
@@ -637,8 +716,15 @@ let showCompanionNotificationName = Notification.Name("com.kalebtec.browxai.show
 func otherRunningStatusBarInstance() -> NSRunningApplication? {
     guard let bundleID = Bundle.main.bundleIdentifier else { return nil }
     let me = ProcessInfo.processInfo.processIdentifier
-    return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
-        $0.processIdentifier != me && !$0.isTerminated && $0.activationPolicy == .accessory
+    return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first { app in
+        let policy: PeerActivationPolicy
+        switch app.activationPolicy {
+        case .regular: policy = .regular
+        case .accessory: policy = .accessory
+        default: policy = .prohibited
+        }
+        return isOtherStatusBarInstance(
+            peerPid: app.processIdentifier, myPid: me, peerTerminated: app.isTerminated, peerPolicy: policy)
     }
 }
 

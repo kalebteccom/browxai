@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- `Browxai.app` behaves like a menu bar app with a window, as Tailscale does. It starts menu bar only. Opening the companion window or the welcome gives it a Dock icon, a Cmd+Tab entry and a standard menu bar (Hide, Quit, Edit, Window). Closing the window with the red button or Cmd+W closes only the window: the status item and the daemon keep running, and the Dock icon goes away. Opening the app again while a window is open now finds the running copy instead of starting a second status item.
+
 ### Added
 
 - A draft manifest schema for replay player panels, `parsePanelManifest` in `src/replay/panel-manifest.ts`, documented in the plugin authoring guide. It checks a panel's id, title, version, the event types and minimum capture tier it reads, its extension points and its embedded script and style, and refuses remote URLs, network and filesystem calls and unknown keys. The player does not load panels yet, so nothing changes at runtime.

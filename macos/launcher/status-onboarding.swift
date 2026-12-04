@@ -11,6 +11,7 @@ private let onboardingInset: CGFloat = 32
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     var onAction: ((MenuRow.Action) -> Void)?
     var onFinished: (() -> Void)?
+    var onWillClose: (() -> Void)?
 
     private let body = NSView()
     private let footer = NSStackView()
@@ -59,6 +60,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         reportFinished()
+        onWillClose?()
     }
 
     private func reportFinished() {

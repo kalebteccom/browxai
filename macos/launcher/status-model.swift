@@ -701,3 +701,34 @@ func buildStatusMenuRows(
 
     return rows
 }
+
+// MARK: - Dock presence and single instance (pure)
+
+/// How the app shows itself. The menu bar item is always there. While a window is open the app also
+/// takes a Dock icon and a Cmd+Tab entry (activation policy regular), like Tailscale. With no window
+/// it goes back to menu bar only (accessory), so closing a window never stops the app or the daemon.
+enum DockPresence: Equatable {
+    case menuBarOnly
+    case dockAndMenuBar
+}
+
+func desiredDockPresence(visibleWindowCount: Int) -> DockPresence {
+    visibleWindowCount > 0 ? .dockAndMenuBar : .menuBarOnly
+}
+
+/// Activation policy of another process, as the single-instance check needs it.
+enum PeerActivationPolicy: Equatable {
+    case regular
+    case accessory
+    case prohibited
+}
+
+/// True when `peer` is another running copy of this app's status bar UI. A copy with a window open is
+/// `regular`, one without is `accessory`; the daemon and CLI processes of the same bundle are
+/// `prohibited` and never match, so they do not block a launch.
+func isOtherStatusBarInstance(
+    peerPid: Int32, myPid: Int32, peerTerminated: Bool, peerPolicy: PeerActivationPolicy
+) -> Bool {
+    guard peerPid != myPid, !peerTerminated else { return false }
+    return peerPolicy == .accessory || peerPolicy == .regular
+}
