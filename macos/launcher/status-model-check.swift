@@ -1196,6 +1196,16 @@ enum StatusModelCheck {
         check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
         check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
+        // Dock presence and single instance (status-model.swift)
+        check(desiredDockPresence(visibleWindowCount: 0) == .menuBarOnly, "dock: no window means menu bar only")
+        check(desiredDockPresence(visibleWindowCount: 1) == .dockAndMenuBar, "dock: one window takes a Dock icon")
+        check(desiredDockPresence(visibleWindowCount: 2) == .dockAndMenuBar, "dock: two windows keep the Dock icon")
+        check(isOtherStatusBarInstance(peerPid: 10, myPid: 20, peerTerminated: false, peerPolicy: .accessory), "instance: accessory copy matches")
+        check(isOtherStatusBarInstance(peerPid: 10, myPid: 20, peerTerminated: false, peerPolicy: .regular), "instance: regular copy (window open) matches")
+        check(!isOtherStatusBarInstance(peerPid: 10, myPid: 20, peerTerminated: false, peerPolicy: .prohibited), "instance: daemon and CLI processes do not match")
+        check(!isOtherStatusBarInstance(peerPid: 20, myPid: 20, peerTerminated: false, peerPolicy: .accessory), "instance: never matches itself")
+        check(!isOtherStatusBarInstance(peerPid: 10, myPid: 20, peerTerminated: true, peerPolicy: .regular), "instance: a terminated copy does not match")
+
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
             exit(1)

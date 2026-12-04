@@ -179,8 +179,9 @@ private final class CompanionSidebarController: NSViewController, NSTableViewDat
     }
 }
 
-final class CompanionWindowController: NSWindowController {
+final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     var onAction: ((MenuRow.Action) -> Void)?
+    var onWillClose: (() -> Void)?
 
     private let split = NSSplitViewController()
     private let sidebar = CompanionSidebarController()
@@ -226,6 +227,7 @@ final class CompanionWindowController: NSWindowController {
         if !window.setFrameUsingName("BrowxaiCompanion") { window.center() }
         window.setFrameAutosaveName("BrowxaiCompanion")
         super.init(window: window)
+        window.delegate = self
 
         sidebar.onSelect = { [weak self] pane in self?.select(pane) }
         content.onWidthChange = { [weak self] width in
@@ -238,6 +240,10 @@ final class CompanionWindowController: NSWindowController {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onWillClose?()
     }
 
     func present() {

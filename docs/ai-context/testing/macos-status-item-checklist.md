@@ -144,6 +144,14 @@ stays open. The timer stops itself once all are closed.
      the login item on and off, and after an action (for example Start helper)
      a one line result in a strip at the bottom edge that disappears on the next
      refresh without an action.
+   - Dock behavior. With no window open there is no Dock icon and Browxai is not in
+     Cmd+Tab. Click Open Browxai. Expected: the Browxai icon appears in the Dock, the
+     app shows in Cmd+Tab, and the menu bar shows Browxai, Edit and Window menus with
+     Hide (Cmd+H), Quit (Cmd+Q), Copy, Paste, Select All, Minimize (Cmd+M) and Close
+     (Cmd+W). Close the window with the red button, then again with Cmd+W. Expected:
+     only the window closes, the status item stays, the daemon keeps running, and the
+     Dock icon disappears. Open the app from Finder while the window is open.
+     Expected: the window comes to the front and there is still one status item.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
 9. **MCP Clients and Settings panes**
