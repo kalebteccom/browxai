@@ -149,6 +149,7 @@ This item had no number because it needed a decision before it needed work. The 
 
 ### 12. Signed macOS app (RFC 0012) (L)
 
+- **Status.** Built, signed, notarized and shipping. Since 0.24.0 `Browxai.app` has been built, signed and notarized on the owner's Mac from each release tag and checked with `verify-app.sh`, and the designated requirement has stayed the same across builds, so Accessibility and Screen Recording grants survive an update. The 0.26.2 zip and its `.sha256` are assets of the GitHub Release. The app hosts the daemon as a login agent, carries the desktop helper as a nested login item, and has a menu bar status item, a popover, a companion window (Overview, Permissions, MCP Clients, Settings), a first-run welcome and one-click setup of Claude Code, Codex, Claude Desktop and Cursor, each behind a confirmation. It shows a Dock icon while a window is open. The macOS UI has no CI coverage, so each release carries a manual checklist (`docs/ai-context/testing/macos-status-item-checklist.md`). Still the owner's: creating the Homebrew tap and running `brew audit` on the cask, and the x86_64 and universal builds.
 - **What.** A signed, hardened-runtime, notarized, stapled `.app` that hosts `browxai serve --socket` as a user login agent and carries the CLI inside it, shipped as a zip and a Homebrew cask. It can also embed the cloud host agent as an optional helper, so one app is one permission identity, one notarization and one update channel. `npm install` keeps working as it does today.
 - **Why.** The daemon on a Mac runs under Terminal or a bare `node`, so permission prompts name the wrong program and a grant to `node` covers every Node program. browxai asks macOS for almost nothing itself, so the app adds no permission. It adds a stable name and identity for the permissions its child tools need (Local Network for the iOS device lane is the first), a switch in System Settings, and a download Gatekeeper accepts. RFC 0012 lists each feature and whether it triggers a permission prompt.
 - **Decisions.** Sign and notarize on the owner's Mac, with no signing key or notary credential in CI. `release.yml` stays unchanged. The bundle carries an official Node binary, `dist/` and a compiled launcher. Entitlements start at `allow-jit` on `node` alone.
@@ -182,12 +183,13 @@ This item had no number because it needed a decision before it needed work. The 
 
 ## Next release
 
-Items 1 to 5 are shipped, and item 8 is built as a guide with the compose file and a release smoke test still open. What comes next, in this order:
+Items 1 to 5 are shipped, item 8 is built as a guide with the compose file and a release smoke test still open, and item 12 ships as a signed, notarized app. Open work, in rough order:
 
-- **Item 6, dated evidence for every engine.** The table first, filled from the latest testbed report, with blanks marked "not run".
-- **Item 9, replay player panels.** The panel manifest schema and its docs, with no player change.
-- **Item 10, plugin ecosystem growth.** The "write your first plugin" section in the authoring guide, checked by following it on a clean machine.
+- **Item 9, replay player panels.** The manifest schema and its docs landed as a draft. Next: a panel loader that runs a panel under a strict content security policy with no network, one example panel and an element panel.
+- **Item 10, plugin ecosystem growth.** The first-plugin section landed and was followed on a clean workspace. Next: the scaffold command, a run on a machine that has never had browxai, and a community listing.
+- **Item 6, dated evidence.** The table exists and the CI rows are re-dated each release. The hardware rows (Android, Safari, `macos-app`, `windows-app`, real iPhone) wait for the owner's runs.
+- **Native blind secret typing (RFC 0019).** Slices 1 to 3 are merged behind the off-by-default `native-secrets` capability. Slice 4, the hardware verification on an emulator, a simulator and real phones, is open.
 
-Two items stay parked. Item 11, the natural-language action layer, waits for the owner's yes or no on its RFC. Item 7, the iOS lane, has its plan and script written and waits for the owner to run it on a Mac with Xcode. Item 12 has its RFC, scripts and slice 2 sources written, and waits for the owner to build and sign them on a Mac.
+Two items stay parked. Item 11, the natural-language action layer, waits for the owner's yes or no on its RFC. Item 7, the iOS lane, has its plan and script written and waits for the owner to run it on a Mac with Xcode.
 
 See also the [tool reference](./tool-reference.md), the [threat model](./threat-model.md) and the [plugins overview](./plugins.md). Design records live in [docs/rfcs](../docs/rfcs/README.md).
