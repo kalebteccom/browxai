@@ -31,11 +31,11 @@
 // new handler reaching for a `Page` fails here with a count, not a style opinion.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, sep } from "node:path";
 import ts from "typescript";
 import depcruiseConfig from "../../.dependency-cruiser.cjs";
+import { readCachedFile, walkCachedTsSources } from "./_source-cache.js";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "../../src");
 
@@ -112,15 +112,6 @@ const HANDLE_OWNERS: ReadonlyArray<{ re: RegExp; why: string }> = [
  *  `previous - N` in the same commit. */
 const BUDGET = 94;
 
-function sourceFiles(dir: string, acc: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) sourceFiles(full, acc);
-    else if (name.endsWith(".ts") && !name.endsWith(".test.ts")) acc.push(full);
-  }
-  return acc;
-}
-
 /** Repo-relative, forward-slashed, so the patterns read the same on any OS. */
 function rel(file: string): string {
   return `src/${relative(SRC, file).split(sep).join("/")}`;
@@ -133,7 +124,7 @@ function isHandleOwner(path: string): boolean {
 function parse(file: string): ts.SourceFile {
   return ts.createSourceFile(
     file,
-    readFileSync(file, "utf8"),
+    readCachedFile(file),
     ts.ScriptTarget.ESNext,
     /* setParentNodes */ true,
     ts.ScriptKind.TS,
@@ -282,7 +273,7 @@ function methodCalls(sf: ts.SourceFile, method: string): number {
 }
 
 describe("L1 — the Playwright-Page bypass is counted and only shrinks", () => {
-  const files = sourceFiles(SRC).map((f) => ({ path: rel(f), ast: parse(f) }));
+  const files = walkCachedTsSources(SRC).map((f) => ({ path: rel(f), ast: parse(f) }));
 
   it.each(PORTED_PAGE_METHODS.map((m) => [m.method, m.port] as const))(
     "[%s] is called only below the seam — its port (%s) owns it",

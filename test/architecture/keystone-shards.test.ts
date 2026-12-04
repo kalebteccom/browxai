@@ -7,9 +7,9 @@
 //
 // Regenerate: node scripts/keystone-shard.mjs --rebalance <timings.json>
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readCachedFile } from "./_source-cache.js";
 import {
   checkShardMap,
   isStale,
@@ -34,7 +34,7 @@ describe("keystone shard map", () => {
   });
 
   it("has as many shards as browser.yml has keystone-N steps, and the steps pass that count", () => {
-    const yml = readFileSync(join(__dirname, "..", "..", ".woodpecker", "browser.yml"), "utf8");
+    const yml = readCachedFile(join(__dirname, "..", "..", ".woodpecker", "browser.yml"));
     const steps = [...yml.matchAll(/^\s*name: keystone-(\d+)$/gm)].map((m) => Number(m[1]));
     expect(steps).toEqual(map.shards.map((_, i) => i + 1));
     const counts = [...yml.matchAll(/^\s*- .*keystone-shard\.mjs .*--count (\d+)/gm)].map(

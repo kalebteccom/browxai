@@ -9,26 +9,15 @@
 // checks against the live handler list.
 
 import { describe, it, expect } from "vitest";
-import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readCachedFile, walkCachedTsSources } from "./_source-cache.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-function sources(dir: string): string[] {
-  const out: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...sources(p));
-    else if (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts")) out.push(p);
-  }
-  return out;
-}
-
-const SRC = sources(join(ROOT, "src"));
+const SRC = walkCachedTsSources(join(ROOT, "src"));
 const rel = (p: string): string => relative(ROOT, p).split("\\").join("/");
-const holding = (re: RegExp): string[] =>
-  SRC.filter((p) => re.test(readFileSync(p, "utf8"))).map(rel);
+const holding = (re: RegExp): string[] => SRC.filter((p) => re.test(readCachedFile(p))).map(rel);
 
 describe("live view isolation", () => {
   it("reads the screencast in one file only, the operator frame source", () => {
@@ -70,7 +59,7 @@ describe("live view isolation", () => {
       "src/helper/operator-view-hub.ts",
       "src/helper/operator-screencast.ts",
     ]) {
-      const text = readFileSync(join(ROOT, f), "utf8");
+      const text = readCachedFile(join(ROOT, f));
       expect(text, f).not.toMatch(/node:fs|writeFile|appendFile|createWriteStream/);
       // A log line there carries a reason code, never frame data or an error message.
       for (const call of text.match(/log\.\w+\([^)]*\)/g) ?? []) {

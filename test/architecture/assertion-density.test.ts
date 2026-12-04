@@ -16,10 +16,10 @@
 // the contract) fails here.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import ts from "typescript";
+import { readCachedFile } from "./_source-cache.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -51,7 +51,7 @@ const MIN_INVARIANTS_PER_MODULE = 1;
  *  definition) in a source file, walking the real TypeScript AST so the count
  *  tracks the live calls. */
 function countInvariantCalls(relPath: string): number {
-  const source = readFileSync(join(ROOT, relPath), "utf8");
+  const source = readCachedFile(join(ROOT, relPath));
   const sf = ts.createSourceFile(relPath, source, ts.ScriptTarget.Latest, true);
   let count = 0;
   const visit = (node: ts.Node): void => {
@@ -84,7 +84,7 @@ describe("L8 — load-bearing modules carry the asserted invariants", () => {
 
   it("every load-bearing module imports invariant from the shared helper (one idiom)", () => {
     for (const mod of LOAD_BEARING_MODULES) {
-      const src = readFileSync(join(ROOT, mod), "utf8");
+      const src = readCachedFile(join(ROOT, mod));
       expect(
         src,
         `${mod} must import invariant from the shared util/invariant helper (one assertion idiom ` +

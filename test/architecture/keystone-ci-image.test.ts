@@ -7,13 +7,13 @@
 //
 // Image docs: docs/ai-context/testing/keystone-ci-image.md
 
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readCachedFile } from "./_source-cache.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const read = (rel: string): string => readFileSync(join(root, rel), "utf8");
+const read = (rel: string): string => readCachedFile(join(root, rel));
 
 const pin = (JSON.parse(read("package.json")) as { dependencies: Record<string, string> })
   .dependencies["playwright-core"];

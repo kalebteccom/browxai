@@ -16,11 +16,11 @@
 // a regex cannot tell the difference.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, sep } from "node:path";
 import ts from "typescript";
 import depcruiseConfig from "../../.dependency-cruiser.cjs";
+import { readCachedFile, walkCachedTsSources } from "./_source-cache.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SRC = join(ROOT, "src");
@@ -36,15 +36,6 @@ const PORT_RULE = (depcruiseConfig as { forbidden: ForbiddenRule[] }).forbidden.
   (r) => r.name === "ports-name-no-vendor-type",
 );
 
-function sourceFiles(dir: string, acc: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) sourceFiles(full, acc);
-    else if (name.endsWith(".ts") && !name.endsWith(".test.ts")) acc.push(full);
-  }
-  return acc;
-}
-
 /** Repo-relative, forward-slashed, so the patterns read the same on any OS. */
 function rel(file: string): string {
   return `src/${relative(SRC, file).split(sep).join("/")}`;
@@ -54,7 +45,7 @@ function rel(file: string): string {
 function portInterfacesIn(file: string): string[] {
   const src = ts.createSourceFile(
     file,
-    readFileSync(file, "utf8"),
+    readCachedFile(file),
     ts.ScriptTarget.ESNext,
     /* setParentNodes */ false,
     ts.ScriptKind.TS,
@@ -70,7 +61,7 @@ function portInterfacesIn(file: string): string[] {
 }
 
 describe("L1 — every capability port sits where the port rule guards it", () => {
-  const ports = sourceFiles(SRC).flatMap((file) =>
+  const ports = walkCachedTsSources(SRC).flatMap((file) =>
     portInterfacesIn(file).map((name) => ({ name, path: rel(file) })),
   );
 

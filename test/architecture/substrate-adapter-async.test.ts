@@ -28,10 +28,10 @@
 //      set of adapters derived from the bundle itself.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { listCachedDirNames, readCachedFile } from "./_source-cache.js";
 import { PlaywrightActionSubstrate } from "../../src/page/action-substrate.js";
 import { PlaywrightCaptureSubstrate } from "../../src/page/capture-substrate.js";
 import { PlaywrightStorageSubstrate } from "../../src/page/storage-substrate.js";
@@ -62,7 +62,7 @@ interface PromiseMethod {
  *  with whether it is `async`. Interface members have no body and are skipped —
  *  a port cannot be `async`, only its implementations can. */
 function promiseMethods(file: string): PromiseMethod[] {
-  const text = readFileSync(file, "utf8");
+  const text = readCachedFile(file);
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
   const found: PromiseMethod[] = [];
   const visit = (node: ts.Node, cls: string): void => {
@@ -87,7 +87,7 @@ function promiseMethods(file: string): PromiseMethod[] {
   return found;
 }
 
-const ADAPTER_FILES = readdirSync(PAGE_DIR)
+const ADAPTER_FILES = listCachedDirNames(PAGE_DIR)
   .filter((f) => ADAPTER_FILE.test(f))
   .sort();
 
@@ -159,7 +159,7 @@ const DRIVEN: ReadonlyArray<{ cls: string; make: () => object }> = [
  *  adapter forces an entry in `DRIVEN` instead of slipping in uncovered. */
 function thunkInjectedInBundle(): string[] {
   const file = join(PAGE_DIR, "substrate-bundle.ts");
-  const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
+  const sf = ts.createSourceFile(file, readCachedFile(file), ts.ScriptTarget.ESNext, true);
   const names = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (

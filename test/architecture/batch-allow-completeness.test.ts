@@ -11,9 +11,9 @@
 // proving the derivation, which is what let the hand-list disappear. The 71-entry
 // size stays the behaviour-preservation oracle against the P0 snapshot.
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { readCachedFile } from "./_source-cache.js";
 import { registeredToolNames, batchAllowedTools, toolRegistrations } from "./_surface.js";
 
 describe("L2 — the batch allow-set is derived from the registrations", () => {
@@ -40,7 +40,7 @@ describe("the tool reference names the batch allow-set", () => {
   const MARKER = "Allowed inner tools, every tool registered `batchable`:";
 
   it("the `batch` section lists exactly the batchable tools", async () => {
-    const line = readFileSync(TOOL_REFERENCE, "utf8")
+    const line = readCachedFile(TOOL_REFERENCE)
       .split("\n")
       .find((l) => l.startsWith(MARKER));
     expect(line, `docs/tool-reference.md has no line starting "${MARKER}"`).toBeDefined();
