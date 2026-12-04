@@ -206,7 +206,7 @@ describe("live view — capability unset", () => {
     daemon.send({ type: "view.start", session: "off" });
     await waitFor(() => ofType(daemon, "error").length === 1);
     expect(ofType(daemon, "error")[0]).toMatchObject({ code: "view-disabled", session: "off" });
-    await sleep(1_500); // absence window: no frame may be sent
+    await sleep(1_500); // observation window: verify no frame or view.started is sent
     expect(ofType(daemon, "frame")).toEqual([]);
     expect(ofType(daemon, "view.started")).toEqual([]);
   });
@@ -312,9 +312,8 @@ describe("live view — capability set, managed Chromium", () => {
     daemon.send({ type: "view.stop", session: "a" });
     await waitFor(() => stopped("a").length === 1);
     expect(stopped("a")[0]).toMatchObject({ reason: "daemon" });
-    await sleep(400); // lets a frame already in flight land before counting
     const n = ofType(daemon, "frame").length;
-    await sleep(1_000); // absence window: no frame after stop
+    await sleep(1_000); // observation window: verify no frame arrives after view.stopped
     expect(ofType(daemon, "frame").length).toBe(n);
     const again = await call<{ ok: boolean }>("navigate", { session: "a", url: base });
     expect(again.ok).toBe(true);

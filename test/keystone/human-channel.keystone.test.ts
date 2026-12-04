@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createServer } from "../../src/server.js";
 import { BrowxBridge } from "../../src/helper/bridge.js";
+import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -44,8 +45,11 @@ function captureTickets(): void {
   };
 }
 async function nextTicket(seen: number): Promise<string> {
-  for (let i = 0; i < 100 && tickets.length <= seen; i++)
-    await new Promise((r) => setTimeout(r, 50));
+  await waitFor(() => tickets.length > seen, {
+    timeoutMs: 5_000,
+    intervalMs: 25,
+    what: "a prompt with a ticket on stderr",
+  });
   expect(tickets.length, "a prompt with a ticket was printed").toBeGreaterThan(seen);
   return tickets[tickets.length - 1]!;
 }
@@ -146,7 +150,8 @@ async function asHuman(page: Page, expression: string): Promise<void> {
 
 /** Navigate an attached session as test setup. `navigate` is held on an attached
  *  session, so it runs under a grant, and the grant is then cut to one second
- *  and left to expire. The call the test makes next has no grant to use. */
+ *  and polled via `list_approvals` until it expires. The call the test makes next
+ *  has no grant to use. */
 async function navigateAsSetup(
   call: ReturnType<typeof caller>,
   session: string,
@@ -155,12 +160,50 @@ async function navigateAsSetup(
   await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 600 });
   await call("navigate", { session, url });
   await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 1 });
-  await new Promise((r) => setTimeout(r, 1_200));
+  await waitFor(
+    async () => {
+      const { approvals } = await call<{ approvals: Array<{ scope: string }> }>(
+        "list_approvals",
+        {},
+      );
+      return !approvals.some((g) => g.scope === "byob_action");
+    },
+    { timeoutMs: 5_000, intervalMs: 25, what: "byob_action grant expiration" },
+  );
 }
 
-/** Settles-within check: resolves to "pending" if `p` has not settled after `ms`. */
+/** Observation window for negative assertions: resolves to "pending" if `p` does not settle within `ms`. */
 async function stillPending<T>(p: Promise<T>, ms: number): Promise<"pending" | T> {
+  // Observation window: proves forged or stale signals do not release the held prompt.
   return Promise.race([p, new Promise<"pending">((r) => setTimeout(() => r("pending"), ms))]);
+}
+
+async function waitForCdp(endpoint: string): Promise<void> {
+  await waitFor(
+    async () => {
+      try {
+        return (await fetch(`${endpoint}/json/version`)).ok;
+      } catch {
+        return false;
+      }
+    },
+    { timeoutMs: 30_000, intervalMs: 50, what: "attached Chrome CDP port" },
+  );
+}
+
+async function findObservedPage(observer: Browser, marker: string): Promise<Page> {
+  let hit: Page | undefined;
+  await waitFor(
+    () => {
+      hit = observer
+        .contexts()
+        .flatMap((c) => c.pages())
+        .find((p) => p.url().includes(marker));
+      return hit !== undefined;
+    },
+    { timeoutMs: 5_000, intervalMs: 25, what: `page with ${marker}` },
+  );
+  return hit!;
 }
 
 beforeAll(async () => {
@@ -272,16 +315,7 @@ describeAttached("human channel — attached Chromium, confirm hook", () => {
       ],
       { stdio: ["ignore", "ignore", "ignore"] },
     );
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${endpoint}/json/version`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error("attached Chrome never opened its CDP port");
-      await new Promise((r) => setTimeout(r, 200));
-    }
+    await waitForCdp(endpoint);
     server = await createServer({ attachCdp: endpoint, headless: true });
     observer = await chromium.connectOverCDP(endpoint);
   }, KEYSTONE_TIMEOUT);
@@ -298,17 +332,7 @@ describeAttached("human channel — attached Chromium, confirm hook", () => {
     if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
   }, KEYSTONE_TIMEOUT);
 
-  const findPage = async (marker: string): Promise<Page> => {
-    for (let i = 0; i < 50; i++) {
-      const hit = observer
-        .contexts()
-        .flatMap((c) => c.pages())
-        .find((p) => p.url().includes(marker));
-      if (hit) return hit;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    throw new Error(`no page with ${marker}`);
-  };
+  const findPage = (marker: string): Promise<Page> => findObservedPage(observer, marker);
 
   it(
     "a byob_action confirm stays held under page forgery and releases on the human path",
@@ -441,16 +465,7 @@ describeAttached("human channel — answers are tied to their prompt", () => {
       ],
       { stdio: ["ignore", "ignore", "ignore"] },
     );
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${endpoint}/json/version`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error("attached Chrome never opened its CDP port");
-      await new Promise((r) => setTimeout(r, 200));
-    }
+    await waitForCdp(endpoint);
     server = await createServer({ attachCdp: endpoint, headless: true });
     observer = await chromium.connectOverCDP(endpoint);
   }, KEYSTONE_TIMEOUT);
@@ -474,14 +489,7 @@ describeAttached("human channel — answers are tied to their prompt", () => {
       const session = "human-ticket";
       await call("open_session", { session, mode: "attached" });
       await navigateAsSetup(call, session, `${base}/plain?ks=ticket`);
-      let page: Page | undefined;
-      for (let i = 0; i < 50 && !page; i++) {
-        page = observer
-          .contexts()
-          .flatMap((c) => c.pages())
-          .find((p) => p.url().includes("ks=ticket"));
-        if (!page) await new Promise((r) => setTimeout(r, 100));
-      }
+      const page = await findObservedPage(observer, "ks=ticket");
       expect(page).toBeTruthy();
 
       let seen = tickets.length;
@@ -503,10 +511,10 @@ describeAttached("human channel — answers are tied to their prompt", () => {
       });
       const current = await nextTicket(seen);
       expect(current).not.toBe(stale);
-      await asHuman(page!, `__browx.confirm(true, "${stale}")`);
-      await asHuman(page!, "__browx.confirm(true)");
+      await asHuman(page, `__browx.confirm(true, "${stale}")`);
+      await asHuman(page, "__browx.confirm(true)");
       expect(await stillPending(second, 1_500)).toBe("pending");
-      await asHuman(page!, `__browx.confirm(false, "${current}")`);
+      await asHuman(page, `__browx.confirm(false, "${current}")`);
       const r = await second;
       expect(r.timedOut).toBe(false);
       expect(r.value).toBe(false);
