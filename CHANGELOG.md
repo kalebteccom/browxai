@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.26.3] - 2026-12-04
+
+**Upgrading from 0.26.2.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged, and no tool, config key or package export changes. The draft replay panel manifest schema in `src/replay/panel-manifest.ts` is new, but it is not exported from the package entry point and the player loads no panels yet, so nothing changes at runtime. The `Browxai.app` change (a Dock icon, a Cmd+Tab entry and a standard menu bar while a window is open, and closing a window closes only the window) ships in the separate macOS app bundle, outside the npm tarball.
+
 ### Changed
 
 - `Browxai.app` behaves like a menu bar app with a window, as Tailscale does. It starts menu bar only. Opening the companion window or the welcome gives it a Dock icon, a Cmd+Tab entry and a standard menu bar (Hide, Quit, Edit, Window). Closing the window with the red button or Cmd+W closes only the window: the status item and the daemon keep running, and the Dock icon goes away. Opening the app again while a window is open now finds the running copy instead of starting a second status item.
