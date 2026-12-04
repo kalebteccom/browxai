@@ -33,9 +33,14 @@ After the run, `test/keystone/skip-reporter.ts` prints `keystone: N run, M skipp
 
 A keystone that returns early from inside a test body still passes silently, and no check catches it. Put the condition in a gate.
 
-### Waiting in keystones
+## Zero-sleep waits
 
-A keystone waits on state through `waitFor` from `test/keystone/fixture.ts`. New keystones add no fixed sleeps, and an existing sleep is replaced with a `waitFor` on the condition it stood in for when its keystone is next edited.
+Applies to unit tests, plugin-integration tests, keystones, and check scripts.
+
+- **Wait on state or events, not fixed timers.** Replace fixed sleeps (`waitForTimeout`, `setTimeout`, sleep helpers) with a concrete event listener or a bounded state wait that polls fast (`25-50 ms`), such as `waitFor` from `test/keystone/fixture.ts`. New keystones add no fixed sleeps, and existing sleeps are replaced with state waits when their file is next edited.
+- **Allow fixed sleeps only for two narrow cases.** Keep a sleep only for a genuine negative-assertion observation window ("nothing happens for N ms") or an unavoidable external-fake settle gap, and require a concise one-line comment explaining why.
+- **Never rewrite layout or static scripts into slow sleep-and-recheck loops.** Avoid slow poll loops in `scripts/check-layout.mjs` and `website/` checks that blow CI budgets; any state wait must poll fast (`25-50 ms`) with a bounded timeout.
+- **Unit timeout budget (`15 s` CI) and `fsyncSync`.** `vitest.config.ts` sets `testTimeout` to `15 s` in CI (`5 s` locally). On contended CI runners, `fsyncSync`-heavy higher-level unit tests can exceed that budget. Stub only `fsyncSync` via `vi.mock("node:fs", ...)` in higher-level tests, while keeping real `fsync` durability tests in the dedicated store/config unit tests (`src/util/config-file-write.test.ts`, `src/cli/runtime-store.test.ts`, `src/cli/init-user-config.test.ts`).
 
 ## The decision rule
 

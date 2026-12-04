@@ -173,6 +173,40 @@ Good acceptance criteria for a browxai feature:
 
 Asserting heap counts of an interface-typed value is meaningless: interfaces compile to no runtime artifact. If the assertion needs a runtime presence, verify the asserted type has it (class, constructor, Map/Set) before approving.
 
+## Zero-sleep waits
+
+Fixed sleeps make tests slow on fast machines and flaky on busy CI boxes.
+
+1. **Wait on state or events, not clocks.** Replace fixed sleeps (`waitForTimeout`, `setTimeout`, sleep helpers) with a concrete event listener or a bounded state wait that polls fast (`25-50 ms`), such as `waitFor` from `test/keystone/fixture.ts`.
+2. **Allow fixed sleeps only for two narrow cases.** Keep a sleep only for a genuine negative-assertion observation window ("nothing happens for N ms") or an unavoidable external-fake settle gap, and always add a concise one-line comment explaining why.
+3. **Never rewrite layout or static scripts into slow sleep-and-recheck loops.** Avoid slow poll loops in `scripts/check-layout.mjs` and `website/` checks that blow CI budgets; any state wait must poll fast (`25-50 ms`) against a bounded timeout.
+4. **Respect the `15 s` CI `testTimeout` on `fsyncSync`-heavy unit tests.** `vitest.config.ts` sets `testTimeout` to `15 s` in CI (`5 s` locally). In higher-level unit tests that perform many atomic writes, stub only `fsyncSync` via `vi.mock("node:fs", ...)` so disk flushes do not blow the timeout, while keeping real `fsync` durability tests in the dedicated store/config unit tests (`src/util/config-file-write.test.ts`, `src/cli/runtime-store.test.ts`, `src/cli/init-user-config.test.ts`).
+
+```ts
+// Bad: fixed sleep hoping state has settled
+await page.waitForTimeout(500);
+
+// Good: fast-polling bounded state wait (25-50 ms interval)
+await waitFor(() => hits["POST /events"] === 1, {
+  intervalMs: 25,
+  timeoutMs: 5_000,
+  what: "event beacon received",
+});
+
+// Allowed exception: negative-assertion observation window with a one-line reason
+// Negative window: confirm no spurious retry fires within 200 ms after abort.
+await new Promise((r) => setTimeout(r, 200));
+expect(retries).toBe(0);
+```
+
+```ts
+// Higher-level unit test: stub only fsyncSync so atomic writes stay within CI testTimeout
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, fsyncSync: () => {} };
+});
+```
+
 ## Test verification protocol
 
 When writing or reviewing tests, check that the test actually works. Verify by hand. Don't install or run external testing tools.
