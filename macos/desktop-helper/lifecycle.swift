@@ -59,19 +59,46 @@ func desktopHelperStartDecision(managed: Bool, stopMarkerPresent: Bool) -> Deskt
     return managed && stopMarkerPresent ? .stayStopped : .serve
 }
 
-/// Any directory entry at the marker path counts as a Stop. A marker can only
-/// keep the helper down, so an odd entry there fails toward stopped.
+/// Only a missing marker (ENOENT) means not stopped. Any entry there, or any
+/// other lstat error (EACCES, EPERM, ELOOP, ENOTDIR), counts as a Stop: a marker
+/// can only keep the helper down, so an unreadable path fails toward stopped.
 func desktopHelperStopMarkerPresent(at path: String) -> Bool {
     var st = stat()
-    return lstat(path, &st) == 0
+    if lstat(path, &st) == 0 { return true }
+    return errno != ENOENT
+}
+
+/// Open the marker's directory without following a final symlink and check it is
+/// a directory owned by this user and not writable by group or others. Returns
+/// the descriptor, or why not. With `missingIsOk`, ENOENT gives (-1, nil).
+private func openStopMarkerDirectory(_ directory: String, missingIsOk: Bool) -> (Int32, String?) {
+    let dirFd = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard dirFd >= 0 else {
+        if missingIsOk && errno == ENOENT { return (-1, nil) }
+        return (-1, "could not open \(directory): \(String(cString: strerror(errno)))")
+    }
+    var dirStat = stat()
+    guard fstat(dirFd, &dirStat) == 0,
+        (dirStat.st_mode & S_IFMT) == S_IFDIR,
+        dirStat.st_uid == getuid(),
+        (dirStat.st_mode & 0o022) == 0
+    else {
+        close(dirFd)
+        return (-1, "\(directory) is not a private directory owned by this user")
+    }
+    return (dirFd, nil)
 }
 
 /// Write the Stop marker (mode 0600) and create its directory (mode 0700) when
-/// missing. Returns nil on success, or why it could not.
+/// missing. The file is opened relative to a checked directory descriptor with
+/// O_NOFOLLOW and O_NONBLOCK, so a symlink or a FIFO at the marker path refuses at
+/// once and a directory swapped in after the check is never written into.
+/// Returns nil on success, or why it could not.
 func writeDesktopHelperStopMarker(at path: String) -> String? {
     let directory = (path as NSString).deletingLastPathComponent
-    var dirStat = stat()
-    if lstat(directory, &dirStat) != 0 {
+    let name = (path as NSString).lastPathComponent
+    var probe = stat()
+    if lstat(directory, &probe) != 0 && errno == ENOENT {
         do {
             try FileManager.default.createDirectory(
                 atPath: directory,
@@ -81,28 +108,45 @@ func writeDesktopHelperStopMarker(at path: String) -> String? {
         } catch {
             return "could not create \(directory)"
         }
-        guard lstat(directory, &dirStat) == 0 else { return "could not create \(directory)" }
     }
-    guard (dirStat.st_mode & S_IFMT) == S_IFDIR, dirStat.st_uid == getuid() else {
-        return "\(directory) is not a directory owned by this user"
-    }
-    let fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    let (dirFd, dirProblem) = openStopMarkerDirectory(directory, missingIsOk: false)
+    if let dirProblem = dirProblem { return dirProblem }
+    defer { close(dirFd) }
+    let fd = openat(dirFd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
     guard fd >= 0 else { return "could not write \(path): \(String(cString: strerror(errno)))" }
+    defer { close(fd) }
+    var fileStat = stat()
+    guard fstat(fd, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG, fileStat.st_uid == getuid() else {
+        return "\(path) is not a regular file owned by this user"
+    }
+    guard fchmod(fd, 0o600) == 0 else {
+        return "could not set mode 0600 on \(path): \(String(cString: strerror(errno)))"
+    }
     let body = Array("stopped by the operator\n".utf8)
-    _ = body.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
-    close(fd)
+    let written = body.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
+    guard written == body.count else { return "could not write \(path): short write" }
     return nil
 }
 
-/// Remove the Stop marker. Nothing there is success. Refuses anything that is
-/// not a regular file owned by this user, so a Start cannot delete other data.
+/// Remove the Stop marker. Nothing there (or no directory) is success. Works
+/// relative to a checked directory descriptor and refuses anything that is not a
+/// regular file owned by this user, so a Start cannot delete other data.
 func clearDesktopHelperStopMarker(at path: String) -> String? {
+    let directory = (path as NSString).deletingLastPathComponent
+    let name = (path as NSString).lastPathComponent
+    let (dirFd, dirProblem) = openStopMarkerDirectory(directory, missingIsOk: true)
+    if let dirProblem = dirProblem { return dirProblem }
+    if dirFd < 0 { return nil }
+    defer { close(dirFd) }
     var st = stat()
-    guard lstat(path, &st) == 0 else { return nil }
+    guard fstatat(dirFd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+        if errno == ENOENT { return nil }
+        return "could not read \(path): \(String(cString: strerror(errno)))"
+    }
     guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid() else {
         return "\(path) is not a regular file owned by this user"
     }
-    guard unlink(path) == 0 else {
+    guard unlinkat(dirFd, name, 0) == 0 else {
         return "could not remove \(path): \(String(cString: strerror(errno)))"
     }
     return nil

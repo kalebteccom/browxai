@@ -1253,6 +1253,55 @@ enum StatusModelCheck {
         check(
             writeDesktopHelperStopMarker(at: linkDir + "/" + desktopHelperStopMarkerName) != nil,
             "lifecycle: Stop refuses a symlinked run dir")
+
+        // Fail closed: only ENOENT means not stopped.
+        let plainFile = lifeRoot.appendingPathComponent("plain").path
+        FileManager.default.createFile(atPath: plainFile, contents: Data("x".utf8))
+        check(desktopHelperStopMarkerPresent(at: plainFile + "/" + desktopHelperStopMarkerName), "lifecycle: ENOTDIR counts as stopped")
+        let loopLink = lifeRoot.appendingPathComponent("loop").path
+        try? FileManager.default.createSymbolicLink(atPath: loopLink, withDestinationPath: loopLink)
+        check(desktopHelperStopMarkerPresent(at: loopLink + "/" + desktopHelperStopMarkerName), "lifecycle: ELOOP counts as stopped")
+        let lockedDir = lifeRoot.appendingPathComponent("locked", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: lockedDir, withIntermediateDirectories: true, attributes: nil)
+        chmod(lockedDir, 0o000)
+        if getuid() != 0 {
+            check(desktopHelperStopMarkerPresent(at: lockedDir + "/" + desktopHelperStopMarkerName), "lifecycle: EACCES counts as stopped")
+        }
+        chmod(lockedDir, 0o700)
+        check(!desktopHelperStopMarkerPresent(at: lockedDir + "/" + desktopHelperStopMarkerName), "lifecycle: ENOENT alone means not stopped")
+        check(clearDesktopHelperStopMarker(at: lifeRoot.path + "/absent-dir/" + desktopHelperStopMarkerName) == nil, "lifecycle: Start with no run dir is fine")
+
+        // FIFO, symlink, loose directory, truncation.
+        let fifoDir = lifeRoot.appendingPathComponent("fifo", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: fifoDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fifoMarker = fifoDir + "/" + desktopHelperStopMarkerName
+        check(mkfifo(fifoMarker, 0o600) == 0, "lifecycle: test FIFO created")
+        check(writeDesktopHelperStopMarker(at: fifoMarker) != nil, "lifecycle: Stop refuses a FIFO at the marker path without hanging")
+        check(clearDesktopHelperStopMarker(at: fifoMarker) != nil, "lifecycle: Start refuses to delete a FIFO")
+        let linkMarkerDir = lifeRoot.appendingPathComponent("linkmarker", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: linkMarkerDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let victim = lifeRoot.appendingPathComponent("victim").path
+        FileManager.default.createFile(atPath: victim, contents: Data("keep".utf8))
+        let linkMarker = linkMarkerDir + "/" + desktopHelperStopMarkerName
+        try? FileManager.default.createSymbolicLink(atPath: linkMarker, withDestinationPath: victim)
+        check(writeDesktopHelperStopMarker(at: linkMarker) != nil, "lifecycle: Stop refuses a symlink at the marker path")
+        check((try? String(contentsOfFile: victim, encoding: .utf8)) == "keep", "lifecycle: the symlink target is untouched")
+        check(clearDesktopHelperStopMarker(at: linkMarker) != nil, "lifecycle: Start refuses to delete a symlink")
+        let looseDir = lifeRoot.appendingPathComponent("loose", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: looseDir, withIntermediateDirectories: true, attributes: nil)
+        chmod(looseDir, 0o770)
+        check(writeDesktopHelperStopMarker(at: looseDir + "/" + desktopHelperStopMarkerName) != nil, "lifecycle: Stop refuses a group-writable run dir")
+        let truncDir = lifeRoot.appendingPathComponent("trunc", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: truncDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let truncMarker = truncDir + "/" + desktopHelperStopMarkerName
+        FileManager.default.createFile(
+            atPath: truncMarker, contents: Data(String(repeating: "z", count: 200).utf8), attributes: [.posixPermissions: 0o644])
+        check(writeDesktopHelperStopMarker(at: truncMarker) == nil, "lifecycle: Stop over an existing marker succeeds")
+        check(
+            (try? String(contentsOfFile: truncMarker, encoding: .utf8)) == "stopped by the operator\n",
+            "lifecycle: Stop truncates the old marker")
+        var truncStat = stat()
+        check(lstat(truncMarker, &truncStat) == 0 && (truncStat.st_mode & 0o777) == 0o600, "lifecycle: Stop resets the marker to 0600")
         try? FileManager.default.removeItem(at: lifeRoot)
 
         if let plist = try? String(contentsOfFile: "macos/desktop-helper/agent.plist.in", encoding: .utf8) {

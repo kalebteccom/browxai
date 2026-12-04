@@ -25,6 +25,12 @@ private var listenFd: Int32 = -1
 private var shouldStop = false
 private var lastActivityAt = CFAbsoluteTimeGetCurrent()
 private let activityLock = NSLock()
+/// Set for a managed helper: the Stop marker path checked before every input or
+/// mutating request, so a Stop lands before the 1 s watch timer fires.
+private var managedStopMarker: String? = nil
+private let mutatingMethods: Set<String> = [
+    "launch", "quit", "focusWindow", "act", "setValue", "pointer", "keys", "text", "scroll",
+]
 
 private func touchActivity() {
     activityLock.lock()
@@ -175,6 +181,12 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], rol
             code: "desktop-helper-peer-method-forbidden",
             message: "peer role is not allowed to call method '\(method)'"
         )
+    }
+    // G13: every mutating perform* calls requireNotStopped(), which this latch trips.
+    if let marker = managedStopMarker, mutatingMethods.contains(method),
+        desktopHelperStopMarkerPresent(at: marker)
+    {
+        triggerOperatorStop()
     }
     do {
         switch method {
@@ -490,6 +502,7 @@ for src in [termSrc, intSrc] {
 // G13: refuse input first, then exit cleanly.
 var stopMarkerWatch: DispatchSourceTimer? = nil
 if managed {
+    managedStopMarker = stopMarker
     let watch = DispatchSource.makeTimerSource(queue: sigQueue)
     watch.schedule(deadline: .now() + 1, repeating: 1)
     watch.setEventHandler {
