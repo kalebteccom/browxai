@@ -30,6 +30,7 @@ surface" covers.
 ### Security
 
 - A desktop session never targets Browxai itself. `com.kalebtec.browxai` (the app with the companion window) and `com.kalebtec.browxai.desktop-helper` refuse a session open, `desktop_app_launch` and `desktop_app_quit` with the new code `desktop-app-self`, checked before `BROWX_DESKTOP_APPS`, so listing either changes nothing. `desktop_app_list` leaves them out. The macOS desktop helper refuses them too: input whose target pid belongs to either is refused, input is refused while either is frontmost, and a pointer event on their windows fails the hit test.
+- `daemon-settings.json` joins the protected workspace files. Tools that read or write an agent-chosen workspace path refuse it, for a workspace pointed at the Browxai.app support directory, where the app will keep its daemon settings.
 
 ## [0.26.3] - 2026-12-04
 

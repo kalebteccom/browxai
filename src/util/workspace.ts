@@ -180,6 +180,11 @@ const PROTECTED_FILES = [
   "chrome.port",
   // The key profile_snapshot MACs its manifests with (session/profile-snapshot.ts).
   ".browx-snapshot-key",
+  // The Browxai.app settings file the launcher turns into the daemon's
+  // environment, its capability ceiling among it. It lives in the app's support
+  // directory, outside the default workspace; this covers a workspace pointed
+  // at that directory.
+  "daemon-settings.json",
 ];
 // `profile-snapshots` is restored over a profile. `browxai chrome start` now runs
 // on `profile` or `profiles/<name>`; `chrome-profile` is where releases before

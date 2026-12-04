@@ -162,6 +162,8 @@ describe("protected workspace paths", () => {
       "Profile-Snapshots/s1",
       "chrome-profile/Default/Cookies",
       ".browx-snapshot-key",
+      "daemon-settings.json",
+      "Daemon-Settings.JSON",
       "extensions/helper/background.js",
       "Extensions/helper/manifest.json",
     ])
@@ -203,6 +205,7 @@ describe("read-protected workspace paths", () => {
     for (const p of [
       ".browx-snapshot-key",
       "config.json",
+      "daemon-settings.json",
       "plugins.json",
       "profile/Default/Cookies",
       "profiles/a/Cookies",
