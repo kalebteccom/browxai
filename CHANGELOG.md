@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- A draft manifest schema for replay player panels, `parsePanelManifest` in `src/replay/panel-manifest.ts`, documented in the plugin authoring guide. It checks a panel's id, title, version, the event types and minimum capture tier it reads, its extension points and its embedded script and style, and refuses remote URLs, network and filesystem calls and unknown keys. The player does not load panels yet, so nothing changes at runtime.
+
 ## [0.26.2] - 2026-12-03
 
 **Upgrading from 0.26.1.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged. Registered secrets are masked in one more place: `diagnostics_note` text, where the diagnostics JSONL now holds the `<NAME>` alias. The `Browxai.app` change (one-click Claude Desktop and Cursor setup in the MCP Clients pane) ships in the separate macOS app bundle, outside the npm tarball. It edits a client config file only after a confirmation that names the file, and it writes a private backup first. It changes nothing at launch.
