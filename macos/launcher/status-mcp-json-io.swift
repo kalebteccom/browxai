@@ -25,11 +25,16 @@ func mcpJsonConfigPath(_ client: McpJsonClient, home: String) -> String {
     "\(home)/\(client.configRelativePath)"
 }
 
-func detectMcpJsonClient(_ client: McpJsonClient, home: String) -> McpJsonDetection {
+/// `applicationDirectories` defaults to /Applications and ~/Applications; tests pass their own so the
+/// result does not depend on what is installed on the machine that runs them.
+func detectMcpJsonClient(
+    _ client: McpJsonClient, home: String, applicationDirectories: [String]? = nil
+) -> McpJsonDetection {
     let path = mcpJsonConfigPath(client, home: home)
-    let appInstalled = client.appBundleNames.contains {
-        isDirectory("/Applications/\($0)") || isDirectory("\(home)/Applications/\($0)")
-    }
+    let appDirs = applicationDirectories ?? ["/Applications", "\(home)/Applications"]
+    let appInstalled =
+        client.appBundleNames.contains { name in appDirs.contains { isDirectory("\($0)/\(name)") } }
+        || client.detectionMarkers.contains { access("\(home)/\($0)", F_OK) == 0 }
     var st = stat()
     if lstat(path, &st) != 0 {
         return McpJsonDetection(client: client, installed: appInstalled, file: .absent)

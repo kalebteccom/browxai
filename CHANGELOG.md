@@ -15,6 +15,10 @@ surface" covers.
 - The macOS helper reads the human-first idle time from named input event types on the HID state, and no longer counts a raised window's `AXMain` as key focus. It reads the frontmost app only from Accessibility and refuses input when that read fails. It gives a window a window server number only when the match is unambiguous; two stacked windows of one size and title get a synthetic id, which a session never holds and input refuses. Pointer input also refuses when another full window of the same app covers the point.
 - `desktop_window_focus` reports `ok: true` only after a fresh read shows the window has the key focus. Otherwise it refuses with the new code `desktop-window-focus-failed`. The macOS helper now raises the window, makes it main and focused, and activates the app through Accessibility before it waits up to 1.5 s for the key focus to move.
 
+### Changed
+
+- `Browxai.app` MCP Clients pane shows Antigravity when it is detected (the app, the `agy` tool or its settings folder, or an existing `~/.gemini/config/mcp_config.json`). It is left out entirely when Antigravity is not found. Connect, Update and Remove edit only the `browxai` entry of `~/.gemini/config/mcp_config.json` behind the same confirmation, private backup and atomic replace as Claude Desktop and Cursor. An entry that is switched off (`disabled: true`) shows as switched off with an Enable button, and an entry that runs another command shows as a different launcher.
+
 ## [0.26.3] - 2026-12-04
 
 **Upgrading from 0.26.2.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged, and no tool, config key or package export changes. The draft replay panel manifest schema in `src/replay/panel-manifest.ts` is new, but it is not exported from the package entry point and the player loads no panels yet, so nothing changes at runtime. The `Browxai.app` change (a Dock icon, a Cmd+Tab entry and a standard menu bar while a window is open, and closing a window closes only the window) ships in the separate macOS app bundle, outside the npm tarball.

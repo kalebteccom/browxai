@@ -179,6 +179,14 @@ stays open. The timer stops itself once all are closed.
      and check the entry is gone. Repeat for Cursor (`~/.cursor/mcp.json`).
      Put garbage in the file and click Connect: Expected: the row says the
      config can't be changed and the file is untouched.
+   - Antigravity row. With Antigravity (the app, the `agy` tool or its settings
+     folder) on the Mac, the pane shows an Antigravity row; on a Mac without it
+     there is no Antigravity row at all. With an existing `browxai` entry that runs
+     `node` with args, the row says it connects to a different launcher: Update
+     shows a confirmation naming `~/.gemini/config/mcp_config.json`, writes a
+     `mcp_config.json.browxai-bak-<date>` file next to it, keeps every other
+     server, and replaces the entry with the launcher only. An entry with
+     `"disabled": true` shows as switched off with Enable and Remove.
    - Move the app to a path with a space and Connect again. Expected: the row
      says Connected to a different launcher until you click Update.
    - Expand Manual setup. Expected: six snippets (launcher JSON, Claude Code
