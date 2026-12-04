@@ -70,40 +70,14 @@ async function shoot(page, width, height, scale) {
   }
 }
 
-/**
- * Waits for the state a scroll step leads to: two animation frames have run (layout, content-visibility and
- * lazy-load observers), every image in the viewport has loaded or failed, then one more frame.
- * A stalled image is capped at 5 s so a dead request cannot hang the run.
- */
-const settleViewport = (page) =>
-  page.evaluate(async () => {
-    const frame = () =>
-      new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
-    await frame();
-    const pending = [...document.images]
-      .filter((i) => {
-        const r = i.getBoundingClientRect();
-        return !i.complete && r.bottom > 0 && r.top < window.innerHeight;
-      })
-      .map(
-        (i) =>
-          new Promise((r) => {
-            i.addEventListener("load", r, { once: true });
-            i.addEventListener("error", r, { once: true });
-          }),
-      );
-    await Promise.race([Promise.all(pending), new Promise((r) => setTimeout(r, 5000))]);
-    await frame();
-  });
-
 /** Walk down the page once so lazy content is loaded, then back to the top. */
 async function warm(page, height, step) {
   for (let y = 0; y < height; y += step) {
     await page.evaluate((top) => window.scrollTo(0, top), y);
-    await settleViewport(page);
+    await page.waitForTimeout(60);
   }
   await page.evaluate(() => window.scrollTo(0, 0));
-  await settleViewport(page);
+  await page.waitForTimeout(150);
 }
 
 async function capture(browser, pg, vp, scheme) {

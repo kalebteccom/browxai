@@ -37,19 +37,6 @@ import { chromium } from "playwright-core";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ALLOW = resolve(HERE, "check-layout-allow.json");
 
-// Waits for the style state a measurement needs: every running finite CSS transition or animation has
-// finished, then two animation frames have run so style recalculation and layout reflect the end state.
-const settle = (page) =>
-  page.evaluate(async () => {
-    const running = document
-      .getAnimations()
-      .filter(
-        (a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime),
-      );
-    await Promise.all(running.map((a) => a.finished.catch(() => {})));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  });
-
 const PAGES = [
   "/",
   "/getting-started/",
@@ -622,7 +609,7 @@ async function runJob(browser, base, path, kind) {
       await page.evaluate((x) => {
         document.documentElement.dataset.theme = x;
       }, t);
-      await settle(page);
+      await page.waitForTimeout(60);
     };
     const states = [
       ["light", setTheme("light")],
@@ -633,21 +620,10 @@ async function runJob(browser, base, path, kind) {
       states.push([
         "after copy click",
         async () => {
-          const clicked = await page
+          await page
             .click(".browx-copy button, button.browx-copy", { timeout: 2000 })
-            .then(
-              () => true,
-              () => false,
-            );
-          // The click handler leaves "idle" for "copied" or "failed" once the clipboard call settles.
-          if (clicked)
-            await page
-              .waitForSelector('button.browx-copy:not([data-state="idle"])', {
-                state: "attached",
-                timeout: 2000,
-              })
-              .catch(() => {});
-          await settle(page);
+            .catch(() => {});
+          await page.waitForTimeout(150);
         },
       ]);
     }
@@ -660,7 +636,7 @@ async function runJob(browser, base, path, kind) {
       await load();
       if (!(await page.$("nav.sidebar > button"))) continue;
       await page.click("nav.sidebar > button", { timeout: 3000 }).catch(() => {});
-      await settle(page);
+      await page.waitForTimeout(150);
       for (const t of THEMES) await measure(v, t, "base", "nav");
     }
     for (const v of vps) {
@@ -670,27 +646,8 @@ async function runJob(browser, base, path, kind) {
       await page
         .waitForSelector("dialog[open] input", { state: "visible", timeout: 3000 })
         .catch(() => {});
-      const filled = await page.fill("dialog[open] input", "agent").then(
-        () => true,
-        () => false,
-      );
-      // Search results are loaded once at least one has its link and none is still a loading placeholder.
-      if (filled)
-        await page
-          .waitForFunction(
-            () => {
-              const d = document.querySelector("dialog[open]");
-              return (
-                !!d &&
-                !!d.querySelector(".pagefind-ui__result-link") &&
-                !d.querySelector(".pagefind-ui__loading")
-              );
-            },
-            undefined,
-            { timeout: 5000 },
-          )
-          .catch(() => {});
-      await settle(page);
+      await page.fill("dialog[open] input", "agent").catch(() => {});
+      await page.waitForTimeout(500);
       for (const t of THEMES) await measure(v, t, "base", "search");
     }
   }
