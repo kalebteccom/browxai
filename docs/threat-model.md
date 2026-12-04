@@ -1103,6 +1103,9 @@ path (`pdf_save`, `dom_export`, `element_export`, `page_archive`, `asset_export`
 `export_playwright_script`, the file-picker write target) refuse
 `<workspace>/config.json`, `plugins.json`, `plugins-lock.json`, `chrome.pid`, `chrome.profile`, `chrome.port`, the snapshot key,
 `daemon-settings.json` (the Browxai.app settings file, for a workspace pointed at the app's support directory),
+the backup and temp copies the safe writers put beside a protected file (any name starting
+`<file>.browxai-bak-` or `.<file>.browxai-tmp-` in the workspace root, because a backup holds
+the file's contents and a temp file is renamed over it),
 the `plugins/`, `extensions/`, `profile/`, `profiles/` and `profile-snapshots/` trees, the
 `BROWX_DEFAULT_PROFILE` directory and the `chrome-profile/` directory that
 releases before 0.13.0 used for `chrome start`, case-insensitively and after
