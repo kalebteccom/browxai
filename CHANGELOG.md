@@ -20,6 +20,10 @@ surface" covers.
 
 - A draft manifest schema for replay player panels, `parsePanelManifest` in `src/replay/panel-manifest.ts`, documented in the plugin authoring guide. It checks a panel's id, title, version, the event types and minimum capture tier it reads, its extension points and its embedded script and style, and refuses remote URLs, network and filesystem calls and unknown keys. The player does not load panels yet, so nothing changes at runtime.
 
+### Fixed
+
+- `shortcut` works on the desktop-app engines (`macos-app`, `windows-app`, `linux-app`). It used to refuse there with "has no browser page", so an agent had to send one `press` per key and pass the human-first check on every keystroke. A chord such as `Meta+T` or `Control+Shift+K`, or a sequence of up to 8 chords, now goes to the target window through the desktop helper as one guarded action: one human-first check, one foreground fence and one input-limit charge for the whole call, with every chord parsed and every `<NAME>` alias refused before anything is sent. The result reports `sent`, the chords the helper accepted. The handled report stays browser-only. `safari`, `ios-app` and `android-app` now refuse `shortcut` by name with a hint to use `press`, instead of the "no browser page" error. Browser engines are unchanged.
+
 ## [0.26.2] - 2026-12-03
 
 **Upgrading from 0.26.1.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged. Registered secrets are masked in one more place: `diagnostics_note` text, where the diagnostics JSONL now holds the `<NAME>` alias. The `Browxai.app` change (one-click Claude Desktop and Cursor setup in the MCP Clients pane) ships in the separate macOS app bundle, outside the npm tarball. It edits a client config file only after a confirmation that names the file, and it writes a private backup first. It changes nothing at launch.

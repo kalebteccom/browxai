@@ -91,3 +91,31 @@ describe("engine tool-gate: act_and_diff refusal on phone engines", () => {
     expect(assertEngineSubInterface("act_and_diff", "chromium", "page")).toBeNull();
   });
 });
+
+describe("engine tool-gate: shortcut refusal on engines with no key-chord path", () => {
+  it("refuses shortcut by name on safari, ios-app and android-app with a press hint", () => {
+    for (const engine of ["safari", "ios-app", "android-app"] as const) {
+      const refusal = assertEngineRefuses("shortcut", engine);
+      expect(refusal, `shortcut should refuse on ${engine}`).not.toBeNull();
+      expect(refusal!.error).toBe(`tool "shortcut" is refused on the "${engine}" engine`);
+      expect(refusal!.hint).toMatch(/no key-chord path/);
+      expect(refusal!.hint).toContain("`press`");
+    }
+  });
+
+  it("lets shortcut through on the browser and desktop-app engines", () => {
+    for (const engine of [
+      "chromium",
+      "firefox",
+      "webkit",
+      "android",
+      "electron",
+      "macos-app",
+      "windows-app",
+      "linux-app",
+    ] as const) {
+      expect(assertEngineRefuses("shortcut", engine), engine).toBeNull();
+      expect(assertEngineSupports("shortcut", engine), engine).toBeNull();
+    }
+  });
+});

@@ -443,3 +443,106 @@ describe("DesktopActionSubstrate: ActionResult.structure and guard-rail propagat
     expect(h4.helper.calls.some((c) => c.method === "act")).toBe(false);
   });
 });
+
+describe("DesktopActionSubstrate: shortcut", () => {
+  type Helper = ReturnType<typeof makeHarness>["helper"];
+  const sentChords = (helper: Helper) =>
+    helper.calls
+      .filter((c) => c.method === "keys")
+      .map((c) => (c.params as { chord: unknown }).chord);
+  const count = (helper: Helper, method: string) =>
+    helper.methods().filter((m) => m === method).length;
+
+  it("sends a chord sequence after one human-first check, one fence and one charge", async () => {
+    let charges = 0;
+    const h = makeHarness();
+    h.handle.guard.take = () => {
+      charges += 1;
+    };
+    const keys = ["Meta+A", "Cmd+C", "Control+Shift+K"];
+    const res = await h.actions.shortcut({ keys });
+    expect(res).toMatchObject({ ok: true, sent: 3, keys });
+    expect(charges).toBe(1);
+    expect(count(h.helper, "humanIdleMs")).toBe(1);
+    expect(count(h.helper, "frontmost")).toBe(1);
+    expect(sentChords(h.helper)).toEqual([
+      { key: "A", modifiers: ["meta"] },
+      { key: "C", modifiers: ["meta"] },
+      { key: "K", modifiers: ["control", "shift"] },
+    ]);
+    expect(res.clipboardNote).toMatch(/OS clipboard itself/);
+    expect(res.note).toMatch(/cannot say whether the app handled them/);
+  });
+
+  it("omits the clipboard note when no chord is copy, cut or paste", async () => {
+    const { actions } = makeHarness();
+    const res = await actions.shortcut({ keys: ["Meta+T"] });
+    expect(res.ok).toBe(true);
+    expect(res.clipboardNote).toBeUndefined();
+  });
+
+  it("refuses an invalid chord anywhere in the list before any helper call", async () => {
+    const { actions, helper } = makeHarness();
+    const res = await actions.shortcut({ keys: ["Meta+T", "Hyper+X"] });
+    expect(res).toMatchObject({ ok: false, sent: 0 });
+    expect(res.error).toMatch(/^desktop-key-invalid: unknown modifier "Hyper"/);
+    expect(helper.calls).toHaveLength(0);
+  });
+
+  it("refuses <SECRET> aliases and over-long sequences before any helper call", async () => {
+    const { actions, helper } = makeHarness({ secrets: ["API_TOKEN"] });
+    const alias = await actions.shortcut({ keys: ["Meta+A", "<API_TOKEN>"] });
+    expect(alias.ok).toBe(false);
+    expect(alias.error).toMatch(/^native-secret-unsupported:/);
+    const long = await actions.shortcut({ keys: Array.from({ length: 9 }, () => "Tab") });
+    expect(long.ok).toBe(false);
+    expect(long.error).toMatch(/^desktop-shortcut-too-long: 9 chords/);
+    expect(helper.calls).toHaveLength(0);
+  });
+
+  it("refuses while the person is active and sends no key", async () => {
+    const { actions, helper } = makeHarness({ desktopOver: { idleMs: 400 } });
+    const res = await actions.shortcut({ keys: ["Meta+T"] });
+    expect(res).toMatchObject({ ok: false, sent: 0 });
+    expect(res.error).toMatch(/^desktop-human-active: /);
+    expect(helper.methods()).not.toContain("keys");
+  });
+
+  it("stops at the first failing chord and reports how many went out", async () => {
+    const { actions, helper, handle } = makeHarness();
+    const send = handle.driver.keys.bind(handle.driver);
+    let attempts = 0;
+    handle.driver.keys = async (target, chord) => {
+      attempts += 1;
+      if (attempts === 2) {
+        throw new DesktopError(DESKTOP_CODES.humanActive, "human typed mid-sequence");
+      }
+      return send(target, chord);
+    };
+    const res = await actions.shortcut({ keys: ["Meta+A", "Meta+C", "Meta+V"] });
+    expect(res).toMatchObject({ ok: false, sent: 1 });
+    expect(res.error).toMatch(/^desktop-human-active: human typed mid-sequence/);
+    expect(attempts).toBe(2);
+    expect(sentChords(helper)).toEqual([{ key: "A", modifiers: ["meta"] }]);
+  });
+
+  it("focuses a target element first, and refuses a secure field before focus or keys", async () => {
+    const h = makeHarness();
+    const ok = await h.actions.shortcut({
+      keys: ["Meta+A"],
+      target: { selector: '[identifier="input-name"]' },
+    });
+    expect(ok.ok).toBe(true);
+    expect(h.helper.methods().filter((m) => m === "act" || m === "keys")).toEqual(["act", "keys"]);
+
+    const s = makeHarness();
+    const secure = await s.actions.shortcut({
+      keys: ["Meta+V"],
+      target: { selector: '[identifier="input-password"]' },
+    });
+    expect(secure).toMatchObject({ ok: false, sent: 0 });
+    expect(secure.error).toMatch(/^desktop-secure-field: /);
+    expect(s.helper.methods()).not.toContain("act");
+    expect(s.helper.methods()).not.toContain("keys");
+  });
+});

@@ -68,6 +68,7 @@ const RUNS: ReadonlyArray<[string, EngineSubInterface]> = [
   ["hover", "input"],
   ["fill", "input"],
   ["press", "input"],
+  ["shortcut", "input"],
   ["scroll", "input"],
   ["wait_for", "snapshot"],
   ["verify_visible", "element"],

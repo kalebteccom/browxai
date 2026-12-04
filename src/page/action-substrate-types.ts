@@ -52,6 +52,25 @@ export interface SubstrateMouseResult {
   coords?: Point;
 }
 
+export interface SubstrateShortcutArgs {
+  /** Ordered chords in Playwright key syntax ("Meta+T", "Control+Shift+K"). */
+  keys: string[];
+  target?: actions.ActionTarget;
+}
+
+/** What an engine-native `shortcut` reports. The browser path's handled report
+ *  (document listeners, `preventDefault`) has no equivalent on an engine that
+ *  sends OS key events, so this shape says what was sent, not what the app did. */
+export interface SubstrateShortcutResult {
+  ok: boolean;
+  keys: string[];
+  /** Chords the helper accepted, in order. Equals `keys.length` on success. */
+  sent: number;
+  error?: string;
+  note: string;
+  clipboardNote?: string;
+}
+
 /** The action capability port. One instance wraps one session's engine handle;
  *  the methods carry no engine type, so the handlers above this seam are
  *  engine-blind. Mirrors the SnapshotSubstrate / NetworkSubstrate shape. */
@@ -89,4 +108,8 @@ export interface ActionSubstrate {
   doubleClick?(target: actions.ActionTarget): Promise<SubstrateDoubleClickResult>;
   drag?(args: SubstrateDragArgs): Promise<SubstrateDragResult>;
   mouse?(phase: "down" | "move" | "up", coords?: Point): Promise<SubstrateMouseResult>;
+  /** Optional engine-native key-chord sequence for Page-free engines with an
+   *  OS keyboard path (desktop-app engines). Browser engines leave it unset and
+   *  `shortcut` runs its page-side handled report instead. */
+  shortcut?(args: SubstrateShortcutArgs): Promise<SubstrateShortcutResult>;
 }
