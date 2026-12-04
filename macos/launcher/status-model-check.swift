@@ -1206,6 +1206,61 @@ enum StatusModelCheck {
         check(!isOtherStatusBarInstance(peerPid: 20, myPid: 20, peerTerminated: false, peerPolicy: .accessory), "instance: never matches itself")
         check(!isOtherStatusBarInstance(peerPid: 10, myPid: 20, peerTerminated: true, peerPolicy: .regular), "instance: a terminated copy does not match")
 
+        // Antigravity (status-mcp-json-model.swift, status-mcp-json-io.swift, status-companion-model.swift)
+        check(McpJsonClient.antigravity.title == "Antigravity" && McpJsonClient.antigravity.configRelativePath == ".gemini/config/mcp_config.json", "antigravity: title and config path")
+        check(McpJsonClient.antigravity.configFileLabel == "~/.gemini/config/mcp_config.json", "antigravity: config label")
+        check(McpJsonClient.antigravity.restartHint == "Restart Antigravity to load it.", "antigravity: restart hint")
+        check(McpJsonClient.antigravity.omitWhenNotDetected && !McpJsonClient.claudeDesktop.omitWhenNotDetected && !McpJsonClient.cursor.omitWhenNotDetected, "antigravity: only it is omitted when not detected")
+        check(Set(McpJsonClient.antigravity.detectionMarkers) == [".gemini/antigravity-cli", ".gemini/antigravity", ".local/bin/agy"], "antigravity: detection markers")
+        let disabledJSON = Data(#"{"mcpServers":{"other":{"command":"/o"},"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":true}}}"#.utf8)
+        check(parseMcpJsonDetection(disabledJSON) == .disabled(configuredCommand: "node"), "antigravity: disabled entry parses as disabled")
+        let enabledJSON = Data(#"{"mcpServers":{"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":false}}}"#.utf8)
+        check(parseMcpJsonDetection(enabledJSON) == .present(configuredCommand: "node"), "antigravity: disabled false parses as present")
+        check(mcpJsonStatus(McpJsonDetection(client: .antigravity, installed: true, file: .disabled(configuredCommand: "node")), wrapperPath: jw) == .disabled, "antigravity: disabled status")
+        let agyCards = buildMcpJsonClientCards(
+            detections: [McpJsonDetection(client: .antigravity, installed: true, file: .present(configuredCommand: "node"))],
+            wrapperPath: cardW, pendingAction: nil)
+        check(agyCards.map { $0.id } == ["json-claude-desktop", "json-cursor", "json-antigravity"], "antigravity: card shown when detected, after the other two, got \(agyCards.map { $0.id })")
+        let agyOnly = agyCards.filter { $0.id == "json-antigravity" }.first
+        check(agyOnly?.headline == "Connected to a different launcher" && agyOnly?.buttons.map { $0.action } == [.mcpJsonOperation(.antigravity, .update), .mcpJsonOperation(.antigravity, .remove)], "antigravity: a node entry shows as a different launcher with Update and Remove")
+        let agyDisabledCard = buildMcpJsonClientCards(
+            detections: [McpJsonDetection(client: .antigravity, installed: true, file: .disabled(configuredCommand: "node"))],
+            wrapperPath: cardW, pendingAction: nil).first { $0.id == "json-antigravity" }
+        check(agyDisabledCard?.headline == "Switched off" && agyDisabledCard?.buttons.map { $0.title } == ["Enable", "Remove"], "antigravity: disabled entry offers Enable and Remove")
+        let agyNotDetected = buildMcpJsonClientCards(
+            detections: [McpJsonDetection(client: .antigravity, installed: false, file: .absent)],
+            wrapperPath: cardW, pendingAction: nil)
+        check(!agyNotDetected.contains { $0.id == "json-antigravity" }, "antigravity: no card at all when not detected")
+        check(agyNotDetected.contains { $0.id == "json-claude-desktop" && $0.headline == "Not found" }, "claude desktop still shows Not found")
+        let agyConfirm = mcpJsonConfirmationText(client: .antigravity, operation: .update)
+        check(agyConfirm.body.contains("~/.gemini/config/mcp_config.json") && agyConfirm.body.contains("backup"), "antigravity: confirmation names the file and the backup")
+        check(agyConfirm.body.contains("custom args or env") && agyConfirm.body.contains("backup keeps the previous copy"), "antigravity: update confirmation warns that args and env are replaced")
+        check(!mcpJsonConfirmationText(client: .antigravity, operation: .add).body.contains("custom args"), "antigravity: add confirmation has no args warning")
+
+        // Antigravity detection and edits against a throwaway home.
+        let ahome = (resolveRealPath(realMcpHome) ?? realMcpHome) + "/ahome"
+        try? mfm.createDirectory(atPath: ahome, withIntermediateDirectories: true)
+        check(!detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: empty home is not installed")
+        try? mfm.createDirectory(atPath: ahome + "/.gemini/antigravity-cli", withIntermediateDirectories: true)
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: the cli folder marks it installed")
+        try? mfm.removeItem(atPath: ahome + "/.gemini/antigravity-cli")
+        write(ahome + "/.local/bin/agy", "#!/bin/sh\n", mode: 0o755)
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: the agy tool marks it installed")
+        try? mfm.removeItem(atPath: ahome + "/.local/bin/agy")
+        check(!detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: markers gone means not installed again")
+        let agyConfig = ahome + "/.gemini/config/mcp_config.json"
+        write(agyConfig, #"{"mcpServers":{"other":{"command":"/o"},"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":true}}}"#, mode: 0o600)
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).installed, "antigravity detect: an existing config marks it installed")
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .disabled(configuredCommand: "node"), "antigravity detect: reads the disabled entry")
+        let agyMsg = performMcpJsonOperation(client: .antigravity, operation: .update, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_000))
+        check(agyMsg == "Updated Antigravity. Restart Antigravity to load it. A backup is next to the file.", "antigravity edit: update, got \(agyMsg)")
+        let agyAfter = (try? Data(contentsOf: URL(fileURLWithPath: agyConfig))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let agyServers = agyAfter?["mcpServers"] as? [String: Any]
+        check((agyServers?["browxai"] as? [String: String]) == ["command": fakeWrapper] && (agyServers?["other"] as? [String: String]) == ["command": "/o"], "antigravity edit: entry replaced with the launcher only, other server kept")
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .present(configuredCommand: fakeWrapper), "antigravity edit: no longer disabled")
+        let agyRm = performMcpJsonOperation(client: .antigravity, operation: .remove, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_010))
+        check(agyRm.hasPrefix("Removed from Antigravity."), "antigravity edit: remove, got \(agyRm)")
+
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
             exit(1)

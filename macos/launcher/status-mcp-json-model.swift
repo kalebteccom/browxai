@@ -15,11 +15,13 @@ import Foundation
 enum McpJsonClient: CaseIterable, Equatable {
     case claudeDesktop
     case cursor
+    case antigravity
 
     var title: String {
         switch self {
         case .claudeDesktop: return "Claude Desktop"
         case .cursor: return "Cursor"
+        case .antigravity: return "Antigravity"
         }
     }
 
@@ -28,6 +30,7 @@ enum McpJsonClient: CaseIterable, Equatable {
         switch self {
         case .claudeDesktop: return ["Claude.app"]
         case .cursor: return ["Cursor.app"]
+        case .antigravity: return ["Antigravity.app"]
         }
     }
 
@@ -36,15 +39,30 @@ enum McpJsonClient: CaseIterable, Equatable {
         switch self {
         case .claudeDesktop: return "Library/Application Support/Claude/claude_desktop_config.json"
         case .cursor: return ".cursor/mcp.json"
+        case .antigravity: return ".gemini/config/mcp_config.json"
         }
     }
 
     var configFileLabel: String { "~/" + configRelativePath }
 
+    /// Home-relative paths whose presence shows the client is installed even without an app bundle
+    /// (a command line tool, or a settings folder).
+    var detectionMarkers: [String] {
+        switch self {
+        case .claudeDesktop, .cursor: return []
+        case .antigravity: return [".gemini/antigravity-cli", ".gemini/antigravity", ".local/bin/agy"]
+        }
+    }
+
+    /// True for a client whose card is left out entirely when it is not detected, instead of a
+    /// "Not found" card.
+    var omitWhenNotDetected: Bool { self == .antigravity }
+
     var restartHint: String {
         switch self {
         case .claudeDesktop: return "Quit and reopen Claude Desktop to load it."
         case .cursor: return "Restart Cursor to load it."
+        case .antigravity: return "Restart Antigravity to load it."
         }
     }
 }
@@ -107,6 +125,8 @@ func transformMcpJsonConfig(
 enum McpJsonFileState: Equatable {
     case absent
     case present(configuredCommand: String?)
+    /// The `browxai` entry exists but is switched off (`disabled: true`).
+    case disabled(configuredCommand: String?)
     case unreadable(String)
 }
 
@@ -122,6 +142,8 @@ enum McpJsonStatus: Equatable {
     case notConnected
     case connected
     case differentPath(String)
+    /// The entry is there but switched off, so the client does not run it.
+    case disabled
 }
 
 func mcpJsonStatus(_ detection: McpJsonDetection, wrapperPath: String?) -> McpJsonStatus {
@@ -130,6 +152,8 @@ func mcpJsonStatus(_ detection: McpJsonDetection, wrapperPath: String?) -> McpJs
         return .unreadable(reason)
     case .absent:
         return detection.installed ? .notConnected : .notInstalled
+    case .disabled:
+        return .disabled
     case .present(let command):
         guard let configured = command else { return .notConnected }
         if let wrapper = wrapperPath, configured == wrapper { return .connected }
@@ -148,7 +172,13 @@ func parseMcpJsonDetection(_ data: Data) -> McpJsonFileState {
     if let servers = root["mcpServers"], !(servers is [String: Any]) {
         return .unreadable("mcpServers is not an object.")
     }
-    return .present(configuredCommand: claudeConfiguredCommand(fromJSON: data))
+    let command = claudeConfiguredCommand(fromJSON: data)
+    if let servers = (parsed as? [String: Any])?["mcpServers"] as? [String: Any],
+        let entry = servers[mcpServerName] as? [String: Any], entry["disabled"] as? Bool == true
+    {
+        return .disabled(configuredCommand: command)
+    }
+    return .present(configuredCommand: command)
 }
 
 // MARK: - Confirmation and result text
@@ -167,9 +197,12 @@ func mcpJsonConfirmationText(client: McpJsonClient, operation: McpOperation) -> 
         title = "Remove Browxai from \(client.title)?"
         action = "remove the \"\(mcpServerName)\" entry from"
     }
-    let body =
+    var body =
         "Browxai will \(action) \(client.configFileLabel). A backup of the file is saved next to it first. "
         + "Other servers and settings are kept, but the file is rewritten, so key order and spacing may change."
+    if operation == .update {
+        body += " Any custom args or env on the existing browxai entry are replaced; the backup keeps the previous copy."
+    }
     return (title, body)
 }
 

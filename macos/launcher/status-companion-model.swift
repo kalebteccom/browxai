@@ -317,11 +317,16 @@ func buildMcpJsonClientCards(
     detections: [McpJsonDetection], wrapperPath: String?, pendingAction: PendingAction?
 ) -> [McpClientCard] {
     let busy = pendingAction != nil
-    return McpJsonClient.allCases.map { client in
+    return McpJsonClient.allCases.compactMap { client -> McpClientCard? in
         let detection =
             detections.first { $0.client == client }
             ?? McpJsonDetection(client: client, installed: false, file: .absent)
-        let id = "json-" + (client == .claudeDesktop ? "claude-desktop" : "cursor")
+        let id: String
+        switch client {
+        case .claudeDesktop: id = "json-claude-desktop"
+        case .cursor: id = "json-cursor"
+        case .antigravity: id = "json-antigravity"
+        }
         let canAdd = wrapperPath != nil && !busy
         func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
             McpClientButton(title: title, action: .mcpJsonOperation(client, op), enabled: enabled)
@@ -329,9 +334,19 @@ func buildMcpJsonClientCards(
         let running = pendingAction == .mcpOperation
         switch mcpJsonStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
+            // A client that is only offered when it is detected gets no "Not found" card at all.
+            if client.omitWhenNotDetected { return nil }
             return McpClientCard(
                 id: id, title: client.title, state: .off, headline: "Not found",
                 detail: "\(client.title) is not installed here. Use the manual setup below.", buttons: [])
+        case .disabled:
+            return McpClientCard(
+                id: id, title: client.title, state: .warning, headline: "Switched off",
+                detail: "The browxai entry in \(client.configFileLabel) is disabled, so \(client.title) does not run it.",
+                buttons: [
+                    button(running ? "Enabling..." : "Enable", .update, enabled: canAdd),
+                    button("Remove", .remove, enabled: !busy),
+                ])
         case .unreadable(let reason):
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Config can't be changed",
