@@ -156,8 +156,9 @@ final class LaunchResultBox {
 
 /// Launch the nested `Browxai Desktop Helper.app` strictly inside `appBundleURL`
 /// (derived from the realpath-resolved `layout.contents.deletingLastPathComponent()`)
-/// with `arguments = ["serve"]`, `activates = false`, then poll `desktop-helper.sock`
-/// up to `pollTimeoutSec`.
+/// with `arguments = ["serve", "--managed"]`, `activates = false`, then poll
+/// `desktop-helper.sock` up to `pollTimeoutSec`. Start is the operator's re-enable,
+/// so it clears the Stop marker first.
 func performStartDesktopHelper(
     appBundleURL: URL,
     socketPath: String,
@@ -173,8 +174,12 @@ func performStartDesktopHelper(
         return "Cannot start helper: \(reason)"
     }
 
+    if let reason = clearDesktopHelperStopMarker(at: desktopHelperStopMarkerPath(socketPath: socketPath)) {
+        return "Cannot start helper: \(reason)"
+    }
+
     let config = NSWorkspace.OpenConfiguration()
-    config.arguments = ["serve"]
+    config.arguments = ["serve", desktopHelperManagedFlag]
     config.activates = false
     config.createsNewApplicationInstance = false
 
@@ -205,6 +210,26 @@ func performStartDesktopHelper(
         }
     }
     return "Helper did not answer on socket within \(Int(pollTimeoutSec))s"
+}
+
+// MARK: - Stop Desktop Helper (operator Stop)
+
+/// Write the Stop marker next to `desktop-helper.sock`, then wait up to
+/// `pollTimeoutSec` for the socket to go quiet. A managed helper sees the marker
+/// within a second, refuses input and exits 0, so launchd does not restart it and
+/// the daemon does not start it again until Start clears the marker.
+func performStopDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval = 5.0) -> String {
+    if let reason = writeDesktopHelperStopMarker(at: desktopHelperStopMarkerPath(socketPath: socketPath)) {
+        return "Stop helper failed: \(reason)"
+    }
+    let deadline = CFAbsoluteTimeGetCurrent() + pollTimeoutSec
+    while CFAbsoluteTimeGetCurrent() < deadline {
+        if case .notRunning = probeDesktopHelperHello(socketPath: socketPath, timeoutSec: 0.75) {
+            return "Helper stopped"
+        }
+        usleep(200_000)
+    }
+    return "Stop recorded (helper still answering; it was not started with --managed)"
 }
 
 // MARK: - Permissions request & System Settings panes

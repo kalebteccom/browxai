@@ -3,12 +3,14 @@
 //
 // Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
 //   swiftc -O -target arm64-apple-macos14.0 \
-//     protocol.swift peer-auth.swift accessibility.swift capture.swift input.swift main.swift \
-//     -o browxai-desktop-helper
+//     protocol.swift peer-auth.swift accessibility.swift capture.swift input.swift lifecycle.swift \
+//     main.swift -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
 // Default socket: ~/Library/Application Support/Browxai/run/desktop-helper.sock
-// Exits cleanly after 5 minutes of idle time.
+// With `--managed` (Browxai.app, launchd, the browxai daemon) it stays up and exits
+// cleanly when the operator Stop marker appears; see lifecycle.swift. Run by hand
+// without it, it exits cleanly after 5 minutes of idle time.
 
 import ApplicationServices
 import CoreGraphics
@@ -16,7 +18,6 @@ import Darwin
 import Foundation
 
 let helperVersion = "0.1.0"
-let defaultIdleTimeoutSeconds: TimeInterval = 300
 let maxSocketPathBytes = 103
 
 private var activeSocketPath: String? = nil
@@ -416,7 +417,8 @@ private func cleanupSocket() {
 // MARK: - CLI entry point
 
 var socketPathArg: String? = nil
-var idleTimeout = defaultIdleTimeoutSeconds
+var idleTimeoutArg: TimeInterval? = nil
+var managed = false
 var cliArgs = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < cliArgs.count {
@@ -439,8 +441,11 @@ while i < cliArgs.count {
             stderrLog("--idle-timeout requires a positive number of seconds")
             exit(2)
         }
-        idleTimeout = secs
+        idleTimeoutArg = secs
         i += 2
+    case desktopHelperManagedFlag:
+        managed = true
+        i += 1
     default:
         stderrLog("unknown argument: \(arg)")
         exit(2)
@@ -454,6 +459,15 @@ let chosenSocket = expandTilde(
         ?? defaultSocketPath()
 )
 let allowUnsigned = env[allowUnsignedPeerEnv] == "1"
+let idlePolicy = desktopHelperIdlePolicy(managed: managed, idleTimeout: idleTimeoutArg)
+let stopMarker = desktopHelperStopMarkerPath(socketPath: chosenSocket)
+if desktopHelperStartDecision(managed: managed, stopMarkerPresent: desktopHelperStopMarkerPresent(at: stopMarker))
+    == .stayStopped
+{
+    // A clean exit, so launchd's KeepAlive(SuccessfulExit=false) leaves it down.
+    stderrLog("stopped by the operator (\(stopMarker) exists); start it from Browxai.app")
+    exit(0)
+}
 let selfTeam = ownTeamIdentifier()
 
 signal(SIGPIPE, SIG_IGN)
@@ -471,6 +485,25 @@ for src in [termSrc, intSrc] {
     src.resume()
 }
 
+// A managed helper watches for the operator Stop marker on its own timer, so a
+// Stop lands within a second even while a client connection blocks the main loop.
+// G13: refuse input first, then exit cleanly.
+var stopMarkerWatch: DispatchSourceTimer? = nil
+if managed {
+    let watch = DispatchSource.makeTimerSource(queue: sigQueue)
+    watch.schedule(deadline: .now() + 1, repeating: 1)
+    watch.setEventHandler {
+        guard desktopHelperStopMarkerPresent(at: stopMarker) else { return }
+        triggerOperatorStop()
+        stderrLog("operator Stop (\(stopMarker)), exiting")
+        shouldStop = true
+        cleanupSocket()
+        exit(0)
+    }
+    watch.resume()
+    stopMarkerWatch = watch
+}
+
 listenFd = openListeningSocket(at: chosenSocket)
 guard listenFd >= 0 else {
     exit(1)
@@ -479,7 +512,7 @@ defer { cleanupSocket() }
 
 touchActivity()
 
-// Poll accept() with a 1-second timeout so the 5-minute idle timer exits cleanly.
+// Poll accept() with a 1-second timeout so a standalone helper's idle timer exits cleanly.
 while !shouldStop {
     var pfd = pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)
     let ready = poll(&pfd, 1, 1000)
@@ -488,8 +521,8 @@ while !shouldStop {
         break
     }
     if ready == 0 {
-        if idleDuration() >= idleTimeout {
-            stderrLog("idle timeout reached (\(Int(idleTimeout))s), exiting")
+        if desktopHelperShouldExitIdle(idlePolicy, idleSeconds: idleDuration()) {
+            stderrLog("idle timeout reached, exiting")
             break
         }
         continue
