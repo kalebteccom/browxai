@@ -396,6 +396,11 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
     - Reconnect after a restart. With a bridged client connected, change a
       capability in the pane. Expected: the client's next call after the
       restart works without restarting the client, with any open session gone.
+      The daemon declares no `tools.listChanged` and the bridge sends no
+      `notifications/tools/list_changed`, so a tool the change newly lists
+      (with the default `toolList: enabled`) shows up in the client only after
+      it lists tools again, usually on its own restart. Note what each client
+      does.
     - Light and Dark appearance for the MCP Clients footer line and the
       Runs its own server row.
 
