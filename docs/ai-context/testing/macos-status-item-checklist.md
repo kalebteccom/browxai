@@ -3,7 +3,8 @@
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and
-Settings panes (step 9) and the first-run welcome (step 10). All live GUI and
+Settings panes (step 9), the first-run welcome (step 10) and the desktop helper
+staying up, coming back and staying stopped (step 11). All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
 by a local self-check (the command is in `macos/launcher/status-model-check.swift`),
@@ -70,16 +71,21 @@ stays open. The timer stops itself once all are closed.
        (`SMAppService.openSystemSettingsLoginItems()`) and `Disable Login Item`.
    - On macOS 12: hides the toggle and displays a read-only hint to run
      `browxai-launcher login-item register` in Terminal for the `launchctl` script.
-4. **Desktop Helper (`Start Helper` + three states)**
-   - **Cold start (helper not running):** `com.kalebtec.browxai.desktop-helper`
-     ships with `RunAtLoad = false`. Expected:
+4. **Desktop Helper (`Start Helper`, `Stop Helper` + three states)**
+   - **Cold start (helper not running):** nothing registers the
+     `com.kalebtec.browxai.desktop-helper` launchd agent yet, so the helper
+     runs only when started. Expected:
      - `Desktop Helper: Not running (socket not active)`
      - `Start Helper` row is visible and enabled (only shown in this state).
      - Clicking `Start Helper` validates `Contents/Library/LoginItems/Browxai Desktop Helper.app`
        inside `Bundle.main` (exists, directory, `CFBundleIdentifier == com.kalebtec.browxai.desktop-helper`),
-       launches it via `NSWorkspace.openApplication` with `arguments = ["serve"]`
-       and `activates = false` (equivalent to `open -g -a ... --args serve`),
-       and polls `desktop-helper.sock` up to 5 s.
+       removes the operator Stop marker `desktop-helper.stopped` next to the
+       socket, launches it via `NSWorkspace.openApplication` with
+       `arguments = ["serve", "--managed"]` and `activates = false` (equivalent to
+       `open -g -a ... --args serve --managed`), and polls `desktop-helper.sock` up to 5 s.
+   - **Running (any permission state):** `Stop Helper` is shown, and the popover's
+     Desktop helper row has a Stop button. Clicking it writes the Stop marker
+     and polls until the socket stops answering (`Status: Helper stopped`).
    - **Running, permissions missing:** `Start Helper` disappears; menu shows
      `Desktop Helper: Running (permissions missing)`, `Accessibility: ...`,
      `Screen Recording: ...`, and `Request Accessibility / Screen Recording`.
@@ -219,6 +225,43 @@ stays open. The timer stops itself once all are closed.
     - Close the welcome with the window close button halfway through. Expected:
       it does not come back on the next launch.
 
+11. **Desktop helper stays up, comes back, stays stopped**
+    Needs a signed `Browxai.app` built from this branch, `native-desktop` on and
+    `BROWX_DESKTOP_APPS` set (for example `com.apple.finder`). `RUN` below is
+    `~/Library/Application Support/Browxai/run`.
+    - Start the helper from the menu (`Start Helper`). Leave it alone for 6
+      minutes (longer than the old 5 minute idle exit). Expected:
+      `pgrep -fl browxai-desktop-helper` still lists it, with `--managed` in its
+      arguments, and the menu still reads `Desktop Helper: Running`.
+    - Kill it hard: `pkill -9 -f browxai-desktop-helper`. Expected: the menu
+      shows `Not running` within a few seconds, and `RUN/desktop-helper.sock` is
+      gone or refuses (`nc -U "$RUN/desktop-helper.sock" </dev/null` fails).
+    - From an MCP client on the app's daemon, `open_session` with
+      `engine: "macos-app"`. Expected: the session opens within about 8 s,
+      `pgrep -fl browxai-desktop-helper` lists a new pid, and the Accessibility
+      and Screen Recording grants still apply (no new TCC prompt). Close the
+      session.
+    - Kill it again and at once open two `macos-app` sessions from two
+      clients. Expected: exactly one new helper pid.
+    - Click `Stop Helper`. Expected: `Status: Helper stopped`, the menu reads
+      `Not running`, `ls -l "$RUN/desktop-helper.stopped"` shows a mode 600
+      file, and `pgrep` lists no helper.
+    - With the Stop in place, `open_session` on `macos-app`. Expected: it refuses
+      with `desktop-stopped-by-operator`, and `pgrep` still lists no helper.
+      Wait 30 s and check again: still none.
+    - Log out and back in (or restart the Mac), then check `pgrep` again.
+      Expected: no helper, and the session open still refuses.
+    - Click `Start Helper`. Expected: the marker is gone, the helper answers,
+      and `open_session` on `macos-app` opens.
+    - Standalone helper: run
+      `".../Browxai Desktop Helper.app/Contents/MacOS/browxai-desktop-helper" serve --socket /tmp/dh.sock --idle-timeout 20`
+      from Terminal. Expected: it exits on its own after about 20 s with
+      `idle timeout reached, exiting`.
+    - Only if the launchd agent gets registered later: `launchctl print
+gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
+      `kill -9` on the helper brings it back after about 10 s, and `Stop Helper`
+      leaves it down (state `not running`, last exit code 0).
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
@@ -230,3 +273,6 @@ stays open. The timer stops itself once all are closed.
   login item registered and stopped without a `KeepAlive` restart loop.
 - macOS 12 runtime fallback behavior (compiled at `-target arm64-apple-macos12.0`
   and `-target x86_64-apple-macos12.0` only).
+- All of step 11: the `--managed` helper staying up, the daemon's on-demand
+  start through LaunchServices and its TCC identity, the Stop marker exit, and
+  launchd `KeepAlive` on the helper agent (which nothing registers yet).
