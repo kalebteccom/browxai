@@ -27,6 +27,10 @@ surface" covers.
 
 - An operator Stop for the macOS desktop helper. `Stop Helper` in the `Browxai.app` menu (and Stop in the popover) writes `desktop-helper.stopped` next to the helper socket. A managed helper refuses input at once and exits cleanly within a second, sessions refuse with `desktop-stopped-by-operator` and start nothing, and the helper stays down across logins until `Start Helper` removes the marker. The helper's launchd agent template now restarts it after a crash (`KeepAlive` with `SuccessfulExit` false, 10 second throttle) and leaves a clean exit down. Nothing registers that agent yet. The `Browxai.app` changes ship in the separate macOS app bundle, outside the npm tarball.
 
+### Security
+
+- A desktop session never targets Browxai itself. `com.kalebtec.browxai` (the app with the companion window) and `com.kalebtec.browxai.desktop-helper` refuse a session open, `desktop_app_launch` and `desktop_app_quit` with the new code `desktop-app-self`, checked before `BROWX_DESKTOP_APPS`, so listing either changes nothing. `desktop_app_list` leaves them out. The macOS desktop helper refuses them too: input whose target pid belongs to either is refused, input is refused while either is frontmost, and a pointer event on their windows fails the hit test.
+
 ## [0.26.3] - 2026-12-04
 
 **Upgrading from 0.26.2.** Nothing to do. Default browser servers (`read,navigation,action,human`) are unchanged, and no tool, config key or package export changes. The draft replay panel manifest schema in `src/replay/panel-manifest.ts` is new, but it is not exported from the package entry point and the player loads no panels yet, so nothing changes at runtime. The `Browxai.app` change (a Dock icon, a Cmd+Tab entry and a standard menu bar while a window is open, and closing a window closes only the window) ships in the separate macOS app bundle, outside the npm tarball.

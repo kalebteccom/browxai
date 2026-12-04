@@ -4076,6 +4076,8 @@ Other rules under `native-secrets`:
 
 None of these is a config-store key, so `set_config` cannot change them. A limit of `0` forbids the action. A value that is not a whole number refuses the session.
 
+Browxai's own app (`com.kalebtec.browxai`) and its desktop helper (`com.kalebtec.browxai.desktop-helper`) are never a target. A session open, `desktop_app_launch` or `desktop_app_quit` on either refuses with `desktop-app-self`, even when `BROWX_DESKTOP_APPS` lists it, and `desktop_app_list` leaves them out. The macOS helper refuses input to them as well.
+
 ### Tools
 
 Each takes `session` and needs a desktop session; on any other engine it refuses with `desktop-engine-required`. A refusal carries `code` next to `error`.

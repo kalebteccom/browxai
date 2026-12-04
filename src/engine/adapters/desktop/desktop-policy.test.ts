@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DesktopPlatform } from "../../desktop-types.js";
-import { desktopAppVerdict } from "./desktop-app-policy.js";
+import { BROWXAI_SELF_BUNDLE_IDS, desktopAppVerdict, isBrowxaiSelf } from "./desktop-app-policy.js";
 import { desktopAppsFrom } from "./desktop-config.js";
 import { DEFAULT_TREE_BUDGET, effectiveTreeBudget, treeCeilingFrom } from "./desktop-budget.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
@@ -110,6 +110,50 @@ describe("desktopAppVerdict (G1, G3, G4)", () => {
     expect(verdict("quit", "com.example.notes")).toMatchObject({
       kind: "refuse",
       code: "desktop-app-not-allowlisted",
+    });
+  });
+});
+
+describe("desktopAppVerdict: Browxai itself (desktop-app-self)", () => {
+  const SELF = ["com.kalebtec.browxai", "COM.KALEBTEC.BROWXAI.DESKTOP-HELPER"];
+  const listed = desktopAppsFrom(
+    { BROWX_DESKTOP_APPS: "com.kalebtec.browxai,com.kalebtec.browxai.desktop-helper" },
+    "macos",
+  );
+
+  it("names exactly the app and its helper", () => {
+    expect(BROWXAI_SELF_BUNDLE_IDS).toEqual([
+      "com.kalebtec.browxai",
+      "com.kalebtec.browxai.desktop-helper",
+    ]);
+  });
+
+  it.each(SELF)("%s is refused for every verb, listed or not", (raw) => {
+    for (const list of [[], listed]) {
+      for (const verb of ["open", "launch", "quit"] as const) {
+        const v = desktopAppVerdict(verb, parseIdentity("macos", raw), list, "macos");
+        expect(v, `${verb} with ${list.length} listed`).toMatchObject({
+          kind: "refuse",
+          code: "desktop-app-self",
+        });
+        expect(v.kind === "refuse" && v.error).toMatch(/^desktop-app-self: .*Browxai itself/);
+      }
+    }
+  });
+
+  it("matches exact ids only, so another kalebtec bundle id is an ordinary app", () => {
+    for (const raw of ["com.kalebtec.browxai.fixture-macos", "com.kalebtec.browxaix"]) {
+      expect(isBrowxaiSelf(parseIdentity("macos", raw)), raw).toBe(false);
+    }
+    expect(isBrowxaiSelf(parseIdentity("linux", "exe:/usr/bin/com.kalebtec.browxai"))).toBe(false);
+  });
+
+  it("a guard never reports Browxai itself as listed", () => {
+    const guard = new SessionDesktopGuard("macos", listed, DEFAULT_DESKTOP_LIMITS);
+    expect(guard.listed("com.kalebtec.browxai")).toBe(false);
+    expect(guard.listed("com.kalebtec.browxai.desktop-helper")).toBe(false);
+    expect(guard.verdict("open", "com.kalebtec.browxai")).toMatchObject({
+      code: "desktop-app-self",
     });
   });
 });
