@@ -266,6 +266,81 @@ export interface CapabilityConfig {
   /** Non-fatal startup warnings — e.g. a retired capability was supplied.
    *  The caller (server.ts) logs these; they never abort startup. */
   warnings: readonly string[];
+  /** Where the start-time list came from, so a refusal can say why a capability
+   *  is off. Set by the server from its config store; absent for a set resolved
+   *  from an env alone (a unit test, the metadata collector). */
+  sources?: CapabilitySources;
+}
+
+/** The inputs to the start-time capability set. The effective set is the saved
+ *  list (the `project` layer over the `user` layer) when one exists, else
+ *  `ceiling`, and in both cases only the names `ceiling` holds. */
+export interface CapabilitySources {
+  /** `BROWX_CAPABILITIES` when set, else the default set. */
+  ceiling: readonly string[];
+  /** True when `BROWX_CAPABILITIES` set `ceiling`. */
+  ceilingFromEnv: boolean;
+  /** The saved layer whose `capabilities` list won the merge, when one did. */
+  saved?: { scope: "user" | "project"; list: readonly string[] };
+  /** How a message names the saved config file. Never an absolute home path. */
+  configFile: string;
+}
+
+/** Why a capability is off: `not-requested` when neither the environment nor
+ *  the defaults ask for it, `saved-config` when they do and a saved list leaves
+ *  it out, `ceiling` when a saved list asks for it and the start-time list does
+ *  not allow it. */
+export type CapabilityOffCause = "not-requested" | "saved-config" | "ceiling";
+
+export interface CapabilityOffReason {
+  cause: CapabilityOffCause;
+  /** One or two sentences naming the source and the fix. Holds capability
+   *  names, a config key and the config file label, nothing else. */
+  detail: string;
+}
+
+/** Why `capability` is missing from the active set, or undefined when it is on
+ *  or the set carries no sources. */
+export function capabilityOffReason(
+  capability: Capability,
+  caps: CapabilityConfig,
+): CapabilityOffReason | undefined {
+  const src = caps.sources;
+  if (!src || caps.enabled.has(capability)) return undefined;
+  const startList = src.ceilingFromEnv
+    ? "BROWX_CAPABILITIES"
+    : "the default set (BROWX_CAPABILITIES is not set)";
+  const assignment = `BROWX_CAPABILITIES=${[...new Set([...src.ceiling, capability])].join(",")}`;
+  const restart = "then restart the server.";
+  if (src.saved) {
+    const { scope, list } = src.saved;
+    const key = `${scope}.capabilities`;
+    if (src.ceiling.includes(capability) && !list.includes(capability)) {
+      return {
+        cause: "saved-config",
+        detail:
+          `"${capability}" is in ${startList}, but the saved config file ${src.configFile} narrows it: ` +
+          `its ${key} list leaves "${capability}" out, and a saved list replaces the start-time list and can only narrow it. ` +
+          `Add "${capability}" to ${key} in that file or delete the key, or run reset_config({scope:"${scope}"}) ` +
+          `to clear the whole ${scope} layer, ${restart}`,
+      };
+    }
+    if (list.includes(capability)) {
+      return {
+        cause: "ceiling",
+        detail:
+          `The saved config file ${src.configFile} lists "${capability}" in ${key}, but ${startList} leaves it out. ` +
+          `The start-time list is the operator's ceiling, and a saved list cannot add to it. ` +
+          `Set ${assignment} in the server's environment, ${restart}`,
+      };
+    }
+  }
+  return {
+    cause: "not-requested",
+    detail: src.ceilingFromEnv
+      ? `"${capability}" is not in BROWX_CAPABILITIES, and that list replaces the default set. Set ${assignment}, ${restart}`
+      : `"${capability}" is off by default and BROWX_CAPABILITIES is not set. Set ${assignment} in the server's environment, ${restart}`,
+  };
 }
 
 /** Runtime context the few dynamic capability warnings need to render their

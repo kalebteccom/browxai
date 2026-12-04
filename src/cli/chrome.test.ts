@@ -262,6 +262,21 @@ describe("browxai chrome stop", () => {
     expect(signals).not.toContain("SIGKILL");
     expect(err).toMatch(/not sending SIGKILL/);
   });
+
+  it("lets start replace a record whose pid another process now holds, sending no signal", async () => {
+    proc.commandLine = "/usr/bin/vim notes.txt";
+    expect(await runChrome(["start"])).toBe(0);
+    expect(signals.every((s) => s === 0)).toBe(true);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(root, "chrome.port"), "utf8")).toBe("9222");
+  });
+
+  it("keeps start refusing while the recorded pid is still that Chrome", async () => {
+    proc.commandLine = chromeOn(join(root, "profiles", "work"));
+    expect(await runChrome(["start"])).toBe(1);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(err).toContain("already running (pid 4242)");
+  });
 });
 
 describe("browxai chrome arguments", () => {

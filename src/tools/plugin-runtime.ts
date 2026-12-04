@@ -10,7 +10,7 @@ import type {
   PluginToolResponse,
 } from "../plugin/types.js";
 import { RUNTIME_API_VERSION } from "../plugin/manifest.js";
-import { capabilitiesWith, type Capability } from "../util/capabilities.js";
+import { capabilitiesWith, capabilityOffReason, type Capability } from "../util/capabilities.js";
 import { log } from "../util/logging.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import { activeSecretRegistries, maskToolResponse } from "./host-egress-mask.js";
@@ -120,11 +120,13 @@ export async function wirePluginRuntime(
     const declared = pluginToolCapabilities.get(toolName) ?? [];
     const cap = declared.find((c) => !caps.enabled.has(c));
     if (cap === undefined) return null; // every declared capability is on, or none declared
+    const whyOff = capabilityOffReason(cap, caps);
     return jsonResult({
       ok: false,
       error: `plugin tool "${toolName}" is disabled: its capability "${cap}" is not enabled on this server`,
       requiredCapability: cap,
       activeCapabilities: [...caps.enabled],
+      ...(whyOff ? { whyOff } : {}),
       hint:
         "Add the capability to `BROWX_CAPABILITIES` and restart the browxai server. The variable replaces the default set, so keep the defaults in it, e.g. " +
         `\`BROWX_CAPABILITIES=${capabilitiesWith(cap)}\`. ` +

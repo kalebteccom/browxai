@@ -20,7 +20,7 @@ import { ConfigStore } from "../util/config-store.js";
 import { pluginChecks } from "./doctor-plugins.js";
 import { probeCdp } from "./doctor-cdp.js";
 import { attachCapabilityCheck, cdpAttachRow } from "./doctor-attach.js";
-import { capabilitiesRow } from "./doctor-capabilities.js";
+import { capabilitiesRow, savedCapabilitiesRow } from "./doctor-capabilities.js";
 import { toolListRow } from "./doctor-tool-list.js";
 import { toolProfileRow } from "./doctor-tool-profile.js";
 import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
@@ -186,6 +186,8 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
   const capabilities = capabilitiesRow();
   const enabledCapabilities: ReadonlySet<Capability> = capabilities.enabled;
   checks.push(capabilities.row);
+  const narrowed = capabilities.row.ok ? savedCapabilitiesRow() : null;
+  if (narrowed) checks.push(narrowed);
   if (capabilities.row.ok) {
     const attachWarn = attachCapabilityCheck(cdpEnv, enabledCapabilities);
     if (attachWarn) checks.push(attachWarn);

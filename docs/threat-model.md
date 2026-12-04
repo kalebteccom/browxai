@@ -1099,7 +1099,7 @@ the server's environment (`BROWX_CAPABILITIES`, `BROWX_CONFIRM_REQUIRED`,
 path (`pdf_save`, `dom_export`, `element_export`, `page_archive`, `asset_export`,
 `screenshot`, heap snapshots, traces, HAR, video, replay, `dump_storage_state`,
 `export_playwright_script`, the file-picker write target) refuse
-`<workspace>/config.json`, `plugins.json`, `plugins-lock.json`, `chrome.pid`, `chrome.profile`, the snapshot key,
+`<workspace>/config.json`, `plugins.json`, `plugins-lock.json`, `chrome.pid`, `chrome.profile`, `chrome.port`, the snapshot key,
 the `plugins/`, `extensions/`, `profile/`, `profiles/` and `profile-snapshots/` trees, the
 `BROWX_DEFAULT_PROFILE` directory and the `chrome-profile/` directory that
 releases before 0.13.0 used for `chrome start`, case-insensitively and after

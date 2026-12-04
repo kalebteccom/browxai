@@ -39,6 +39,7 @@ import type { ActionContext } from "../page/actionresult.js";
 import {
   capabilitiesWith,
   capabilityMissing,
+  capabilityOffReason,
   isToolEnabled,
   declareToolCapability,
   toolCapabilityMap,
@@ -179,13 +180,15 @@ export function buildHost(deps: HostDeps): ToolHost {
     requiredCapability: Capability | null,
     active: Capability[],
     reason?: string,
-  ): ToolResponse =>
-    jsonResult({
+  ): ToolResponse => {
+    const whyOff = requiredCapability ? capabilityOffReason(requiredCapability, caps) : undefined;
+    return jsonResult({
       ok: false,
       error: `tool "${toolName}" is disabled: its capability${requiredCapability ? ` "${requiredCapability}"` : ""} is not enabled on this server`,
       requiredCapability,
       activeCapabilities: active,
       ...(reason ? { reason } : {}),
+      ...(whyOff ? { whyOff } : {}),
       hint:
         "Add the capability to `BROWX_CAPABILITIES` and restart the browxai server. The variable replaces the default set, so keep the defaults in it, e.g. `" +
         capabilitiesWith(requiredCapability ?? "<capability>") +
@@ -193,6 +196,7 @@ export function buildHost(deps: HostDeps): ToolHost {
         docsUrl.threatModelConfiguring +
         ".",
     });
+  };
 
   /** Disabled-tool early-return shape. Used at the top of each handler:
    *    const g = gateCheck("foo"); if (g) return g;

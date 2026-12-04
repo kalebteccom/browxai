@@ -321,6 +321,9 @@ describe("write paths stay inside the real workspace", () => {
     expect(() => assertWritableWorkspacePath(root, join(root, "chrome.profile"), "t")).toThrow(
       /only the operator changes/,
     );
+    expect(() => assertWritableWorkspacePath(root, join(root, "chrome.port"), "t")).toThrow(
+      /only the operator changes/,
+    );
   });
 
   it("assertWriteStaysInside checks the real path and nothing else", () => {
