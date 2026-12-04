@@ -252,6 +252,10 @@ host, dependency layering, a budget) additionally runs `pnpm depcruise` directly
 for fast feedback. See
 [`docs/ai-context/architecture/fitness-functions.md`](docs/ai-context/architecture/fitness-functions.md).
 
+### Playwright specs and waits
+
+New Playwright specs follow the Kalebtec E2E component-object standard: scoped Locator roots, components of at most 120 lines, lazy row handles, state-based waits, and shared test ids and fixtures. Keystones are tool-level vitest tests that drive the MCP server, so only the zero-sleep rule applies to them. Use `waitFor` from `test/keystone/fixture.ts` and add no new fixed sleeps. Existing sleeps migrate when a keystone is touched. The Playwright scripts under `scripts/` wait on real state (finished animations, a loaded result list, an attribute) and use no `waitForTimeout`.
+
 ## Related
 
 - [`SECURITY.md`](SECURITY.md) — vulnerability reporting + threat model summary.
