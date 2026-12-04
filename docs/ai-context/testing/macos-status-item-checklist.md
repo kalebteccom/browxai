@@ -3,8 +3,9 @@
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and
-Settings panes (step 9), the first-run welcome (step 10) and the desktop helper
-staying up, coming back and staying stopped (step 11). All live GUI and
+Settings panes (step 9), the first-run welcome (step 10), the desktop helper
+staying up, coming back and staying stopped (step 11) and the Capabilities
+pane (step 12). All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
 by a local self-check (the command is in `macos/launcher/status-model-check.swift`),
@@ -261,6 +262,77 @@ stays open. The timer stops itself once all are closed.
 gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       `kill -9` on the helper brings it back after about 10 s, and `Stop Helper`
       leaves it down (state `not running`, last exit code 0).
+
+12. **Capabilities pane**
+    This build does not pass the settings file to the daemon yet, so these steps
+    check what the pane shows and writes, never a change in the daemon's live set.
+    Before you start, copy `~/.browxai/config.json` and
+    `~/Library/Application Support/Browxai/daemon-settings.json` (if present)
+    somewhere safe, and restore them at the end.
+    - Open the companion window. Expected: the sidebar reads Overview,
+      Permissions, Capabilities, MCP Clients, Settings. Choose Capabilities.
+      Expected: "Reading capability settings..." for at most a few seconds, then
+      the pane: a sources card (Ceiling, Saved, Live), an orange notice saying
+      this build does not pass the settings file to the daemon yet, four groups
+      (On by default, Off by default, High reach, Environment only), Saved
+      config, Desktop apps, Add app..., Reload and three footer lines.
+    - With the daemon running, Live lists the daemon's capabilities (compare with
+      `browxai call get_config`). Stop the daemon from the popover. Expected:
+      within a few seconds Live says the daemon is stopped and the rows say
+      "The daemon is stopped. It turns this on when it starts." Start it again.
+      Expected: Live lists the set again. With the daemon running but the socket
+      path broken (for example `launchctl setenv BROWX_SOCKET /tmp/none.sock`
+      and relaunch the app), Expected: "Browxai could not ask the daemon."
+      Undo the setenv afterwards.
+    - Environment only rows (self-approval, human-gate-override, credentials,
+      captcha, native-secrets, operator-channel, live-view) have no switch.
+    - Turn on clipboard. Expected: a sheet titled "Turn on clipboard?" with the
+      off by default tier copy, a paragraph naming
+      `~/Library/Application Support/Browxai/daemon-settings.json` and saying
+      the daemon applies it the next time it starts, the this-build notice, and
+      Cancel and Turn on. Cancel. Expected: the switch goes back to off and no
+      file appears. Repeat and confirm. Expected: "Saved. This build does not
+      pass the settings file to the daemon yet." at the bottom, the file exists
+      at mode 600 in a 700 folder and holds the four defaults plus clipboard.
+    - Turn on native-desktop. Expected: a warning-style sheet with the
+      native-desktop warning and the High reach paragraph. Confirm. Expected: a
+      backup `daemon-settings.json.browxai-bak-<date>` at mode 600 next to it.
+    - Stale view. With the pane open, edit `daemon-settings.json` by hand (for
+      example drop clipboard), then flip a switch without clicking Reload and
+      confirm. Expected: "The Browxai settings file changed while it was being
+      edited. Nothing was changed. Reload and try again." and your hand edit is
+      kept. Click Reload. Expected: the pane shows your edit.
+    - Put `"self-approval"` into the file's capabilities by hand and Reload.
+      Expected: a notice naming the problem and every switch, Add app... and the
+      app buttons disabled. Restore the file.
+    - Saved list. Write `{"user":{"capabilities":["read","navigation","action","human"]},"headless":false}`
+      into `~/.browxai/config.json` with native-desktop on in the settings file,
+      and Reload. Expected: the native-desktop row is orange and says
+      "Off: your saved config (~/.browxai/config.json, user.capabilities) leaves
+      it out.", and the Saved config card says the list leaves out native-desktop
+      with a Remove saved list button. Click it. Expected: a sheet titled "Remove
+      your saved capability list?" naming `~/.browxai/config.json`. Confirm.
+      Expected: the file keeps `headless` and every other key, only
+      `user.capabilities` is gone, and a backup sits next to it.
+    - Add a `project.capabilities` list by hand and Reload. Expected: the card
+      says the project list wins and Browxai does not edit it. Relaunch the app
+      with `launchctl setenv BROWX_CONFIG_READONLY 1` set. Expected: Remove
+      saved list is disabled and the card says why. Undo the setenv.
+    - Desktop apps. Click Add app.... Expected: a sheet with a picker of running
+      apps (Browxai itself is not in it) and a bundle id field. Pick an app and
+      Continue. Expected: "Allow agents to read and act on <name>?" naming the
+      app and its bundle id. Confirm. Expected: the row shows "Opens with no
+      prompt. Sessions open on it by default." Add `com.apple.Terminal` by
+      typing it. Expected: a warning sheet saying every session open asks you
+      first, and a paragraph saying sessions keep opening on the first app.
+      Type `com.kalebtec.browxai` and `not a bundle`. Expected: "Browxai cannot
+      control itself." and "not a bundle is not a bundle id.", nothing written.
+      Remove the default app while two others remain. Expected: refused with
+      "Make another app the default first." Use Make default, then Remove.
+    - Light and Dark appearance: readable text, no clipped rows, switches and
+      buttons line up at the window's minimum width (640 pt) and when wider.
+    - Close the window. Expected: no further `node ... call get_config` process
+      in Activity Monitor.
 
 ## Unverified in S2
 
