@@ -412,6 +412,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .loginItemUnregister: disableLoginItem(nil)
         case .openLoginItemsSettings: openLoginItemsSettings(nil)
         case .startHelper: startDesktopHelper(nil)
+        case .stopHelper: stopDesktopHelper(nil)
         case .requestPermissions: requestHelperPermissions(nil)
         case .openAccessibilitySettings: openAccessibilitySettings(nil)
         case .openScreenRecordingSettings: openScreenRecordingSettings(nil)
@@ -565,6 +566,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 item = NSMenuItem(
                     title: row.title, action: #selector(startDesktopHelper(_:)), keyEquivalent: "")
                 item.target = self
+            case .stopHelper:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(stopDesktopHelper(_:)), keyEquivalent: "")
+                item.target = self
             case .requestPermissions:
                 item = NSMenuItem(
                     title: row.title,
@@ -678,6 +683,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let socketPath = resolveDesktopHelperSocketPath()
         runAsyncAction(.startHelper) {
             performStartDesktopHelper(appBundleURL: appBundleURL, socketPath: socketPath)
+        }
+    }
+
+    @objc private func stopDesktopHelper(_ sender: Any?) {
+        let socketPath = resolveDesktopHelperSocketPath()
+        runAsyncAction(.stopHelper) {
+            performStopDesktopHelper(socketPath: socketPath)
         }
     }
 

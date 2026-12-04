@@ -1,5 +1,6 @@
-// Local standalone self-check for macos/launcher/status-model.swift and
-// macos/desktop-helper/peer-auth.swift (`peerMayCall`).
+// Local standalone self-check for macos/launcher/status-model.swift,
+// macos/desktop-helper/peer-auth.swift (`peerMayCall`) and
+// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -8,7 +9,8 @@
 //     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
-//     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift macos/launcher/status-model-check.swift \
+//     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
+//     macos/desktop-helper/lifecycle.swift macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -17,8 +19,10 @@ import Foundation
 @main
 enum StatusModelCheck {
     static var failures = 0
+    static var checks = 0
 
     static func check(_ condition: Bool, _ message: String) {
+        checks += 1
         if !condition {
             FileHandle.standardError.write(Data(("FAIL: " + message + "\n").utf8))
             failures += 1
@@ -562,6 +566,11 @@ enum StatusModelCheck {
         check(!readyRows.contains { $0.action == .daemonStart }, "running daemon hides Start")
         check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item shows Disable")
         check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
+        check(readyRows.contains { $0.action == .stopHelper && $0.enabled }, "running helper shows Stop Helper")
+        check(
+            buildStatusMenuRows(readySnapshot, pendingAction: .stopHelper, homeDirectory: "/Users/alice")
+                .contains { $0.title == "Stopping Helper..." && !$0.enabled },
+            "pending Stop Helper shows a disabled progress title")
         check(!readyRows.contains { $0.action == .requestPermissions }, "all-granted helper hides Request Permissions")
         check(readyRows.contains { $0.action == .openAccessibilitySettings }, "shows Open Accessibility Settings")
         check(readyRows.contains { $0.action == .openScreenRecordingSettings }, "shows Open Screen Recording Settings")
@@ -628,6 +637,7 @@ enum StatusModelCheck {
         )
         let coldRows = buildStatusMenuRows(coldStartMac12, homeDirectory: "/Users/alice")
         check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start Helper")
+        check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop Helper")
         check(!coldRows.contains { $0.action == .requestPermissions }, "not-running helper hides Request Permissions")
         check(
             coldRows.contains { $0.title.contains("launchctl") && !$0.enabled },
@@ -712,8 +722,12 @@ enum StatusModelCheck {
             popHealthy.rows.map { $0.title }
                 == ["Background service", "Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
             "popover: row order")
-        check(popHealthy.rows.filter { $0.action != .none }.map { $0.action } == [.loginItemUnregister],
-            "popover: healthy offers only the login item toggle")
+        check(popHealthy.rows.filter { $0.action != .none }.map { $0.action } == [.stopHelper, .loginItemUnregister],
+            "popover: healthy offers the helper Stop and the login item toggle")
+        check(
+            buildPopoverModel(popSnap(), pendingAction: .stopHelper).rows.first { $0.title == "Desktop helper" }?.actionTitle
+                == "Stopping...",
+            "popover: pending helper Stop title")
 
         let popMissing = buildPopoverModel(
             popSnap(helper: .reachable(
@@ -1196,6 +1210,110 @@ enum StatusModelCheck {
         check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
         check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
+        // Desktop helper lifecycle (macos/desktop-helper/lifecycle.swift)
+        check(desktopHelperManagedFlag == "--managed", "lifecycle: managed flag spelling")
+        check(desktopHelperIdlePolicy(managed: true, idleTimeout: nil) == .stayUp, "lifecycle: managed helper stays up")
+        check(desktopHelperIdlePolicy(managed: true, idleTimeout: 30) == .stayUp, "lifecycle: managed ignores --idle-timeout")
+        check(desktopHelperIdlePolicy(managed: false, idleTimeout: nil) == .exitAfter(300), "lifecycle: standalone keeps 300 s")
+        check(desktopHelperIdlePolicy(managed: false, idleTimeout: 42) == .exitAfter(42), "lifecycle: standalone takes --idle-timeout")
+        check(!desktopHelperShouldExitIdle(.stayUp, idleSeconds: 1e9), "lifecycle: stayUp never exits on idle")
+        check(!desktopHelperShouldExitIdle(.exitAfter(300), idleSeconds: 299.9), "lifecycle: below the limit stays")
+        check(desktopHelperShouldExitIdle(.exitAfter(300), idleSeconds: 300), "lifecycle: at the limit exits")
+        check(
+            desktopHelperStopMarkerPath(socketPath: "/Users/a/Library/Application Support/Browxai/run/desktop-helper.sock")
+                == "/Users/a/Library/Application Support/Browxai/run/desktop-helper.stopped",
+            "lifecycle: marker sits next to the socket")
+        check(desktopHelperStartDecision(managed: true, stopMarkerPresent: true) == .stayStopped, "lifecycle: managed + marker stays stopped")
+        check(desktopHelperStartDecision(managed: true, stopMarkerPresent: false) == .serve, "lifecycle: managed without marker serves")
+        check(desktopHelperStartDecision(managed: false, stopMarkerPresent: true) == .serve, "lifecycle: standalone ignores marker")
+
+        let lifeRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("status-model-check-lifecycle-\(getpid())", isDirectory: true)
+        try? FileManager.default.removeItem(at: lifeRoot)
+        let runDir = lifeRoot.appendingPathComponent("run", isDirectory: true).path
+        let marker = desktopHelperStopMarkerPath(socketPath: runDir + "/desktop-helper.sock")
+        check(!desktopHelperStopMarkerPresent(at: marker), "lifecycle: no marker before Stop")
+        check(writeDesktopHelperStopMarker(at: marker) == nil, "lifecycle: Stop writes the marker")
+        check(desktopHelperStopMarkerPresent(at: marker), "lifecycle: marker present after Stop")
+        var markerStat = stat()
+        check(lstat(marker, &markerStat) == 0 && (markerStat.st_mode & 0o777) == 0o600, "lifecycle: marker mode 0600")
+        var runStat = stat()
+        check(lstat(runDir, &runStat) == 0 && (runStat.st_mode & 0o777) == 0o700, "lifecycle: Stop creates run dir 0700")
+        check(writeDesktopHelperStopMarker(at: marker) == nil, "lifecycle: a second Stop is fine")
+        check(clearDesktopHelperStopMarker(at: marker) == nil, "lifecycle: Start clears the marker")
+        check(!desktopHelperStopMarkerPresent(at: marker), "lifecycle: marker gone after Start")
+        check(clearDesktopHelperStopMarker(at: marker) == nil, "lifecycle: Start with no marker is fine")
+        try? FileManager.default.createDirectory(atPath: marker, withIntermediateDirectories: true, attributes: nil)
+        check(clearDesktopHelperStopMarker(at: marker) != nil, "lifecycle: Start refuses to delete a directory at the marker path")
+        check(desktopHelperStopMarkerPresent(at: marker), "lifecycle: an odd entry at the marker path still counts as stopped")
+        let realDir = lifeRoot.appendingPathComponent("real", isDirectory: true).path
+        let linkDir = lifeRoot.appendingPathComponent("link").path
+        try? FileManager.default.createDirectory(atPath: realDir, withIntermediateDirectories: true, attributes: nil)
+        try? FileManager.default.createSymbolicLink(atPath: linkDir, withDestinationPath: realDir)
+        check(
+            writeDesktopHelperStopMarker(at: linkDir + "/" + desktopHelperStopMarkerName) != nil,
+            "lifecycle: Stop refuses a symlinked run dir")
+
+        // Fail closed: only ENOENT means not stopped.
+        let plainFile = lifeRoot.appendingPathComponent("plain").path
+        FileManager.default.createFile(atPath: plainFile, contents: Data("x".utf8))
+        check(desktopHelperStopMarkerPresent(at: plainFile + "/" + desktopHelperStopMarkerName), "lifecycle: ENOTDIR counts as stopped")
+        let loopLink = lifeRoot.appendingPathComponent("loop").path
+        try? FileManager.default.createSymbolicLink(atPath: loopLink, withDestinationPath: loopLink)
+        check(desktopHelperStopMarkerPresent(at: loopLink + "/" + desktopHelperStopMarkerName), "lifecycle: ELOOP counts as stopped")
+        let lockedDir = lifeRoot.appendingPathComponent("locked", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: lockedDir, withIntermediateDirectories: true, attributes: nil)
+        chmod(lockedDir, 0o000)
+        if getuid() != 0 {
+            check(desktopHelperStopMarkerPresent(at: lockedDir + "/" + desktopHelperStopMarkerName), "lifecycle: EACCES counts as stopped")
+        }
+        chmod(lockedDir, 0o700)
+        check(!desktopHelperStopMarkerPresent(at: lockedDir + "/" + desktopHelperStopMarkerName), "lifecycle: ENOENT alone means not stopped")
+        check(clearDesktopHelperStopMarker(at: lifeRoot.path + "/absent-dir/" + desktopHelperStopMarkerName) == nil, "lifecycle: Start with no run dir is fine")
+
+        // FIFO, symlink, loose directory, truncation.
+        let fifoDir = lifeRoot.appendingPathComponent("fifo", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: fifoDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fifoMarker = fifoDir + "/" + desktopHelperStopMarkerName
+        check(mkfifo(fifoMarker, 0o600) == 0, "lifecycle: test FIFO created")
+        check(writeDesktopHelperStopMarker(at: fifoMarker) != nil, "lifecycle: Stop refuses a FIFO at the marker path without hanging")
+        check(clearDesktopHelperStopMarker(at: fifoMarker) != nil, "lifecycle: Start refuses to delete a FIFO")
+        let linkMarkerDir = lifeRoot.appendingPathComponent("linkmarker", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: linkMarkerDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let victim = lifeRoot.appendingPathComponent("victim").path
+        FileManager.default.createFile(atPath: victim, contents: Data("keep".utf8))
+        let linkMarker = linkMarkerDir + "/" + desktopHelperStopMarkerName
+        try? FileManager.default.createSymbolicLink(atPath: linkMarker, withDestinationPath: victim)
+        check(writeDesktopHelperStopMarker(at: linkMarker) != nil, "lifecycle: Stop refuses a symlink at the marker path")
+        check((try? String(contentsOfFile: victim, encoding: .utf8)) == "keep", "lifecycle: the symlink target is untouched")
+        check(clearDesktopHelperStopMarker(at: linkMarker) != nil, "lifecycle: Start refuses to delete a symlink")
+        let looseDir = lifeRoot.appendingPathComponent("loose", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: looseDir, withIntermediateDirectories: true, attributes: nil)
+        chmod(looseDir, 0o770)
+        check(writeDesktopHelperStopMarker(at: looseDir + "/" + desktopHelperStopMarkerName) != nil, "lifecycle: Stop refuses a group-writable run dir")
+        let truncDir = lifeRoot.appendingPathComponent("trunc", isDirectory: true).path
+        try? FileManager.default.createDirectory(atPath: truncDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let truncMarker = truncDir + "/" + desktopHelperStopMarkerName
+        FileManager.default.createFile(
+            atPath: truncMarker, contents: Data(String(repeating: "z", count: 200).utf8), attributes: [.posixPermissions: 0o644])
+        check(writeDesktopHelperStopMarker(at: truncMarker) == nil, "lifecycle: Stop over an existing marker succeeds")
+        check(
+            (try? String(contentsOfFile: truncMarker, encoding: .utf8)) == "stopped by the operator\n",
+            "lifecycle: Stop truncates the old marker")
+        var truncStat = stat()
+        check(lstat(truncMarker, &truncStat) == 0 && (truncStat.st_mode & 0o777) == 0o600, "lifecycle: Stop resets the marker to 0600")
+        try? FileManager.default.removeItem(at: lifeRoot)
+
+        if let plist = try? String(contentsOfFile: "macos/desktop-helper/agent.plist.in", encoding: .utf8) {
+            check(plist.contains("<string>\(desktopHelperManagedFlag)</string>"), "agent plist: passes --managed")
+            check(
+                plist.contains("<key>SuccessfulExit</key>\n    <false/>"),
+                "agent plist: KeepAlive restarts only on a non-clean exit")
+            check(plist.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"), "agent plist: 10 s throttle")
+        } else {
+            check(false, "agent plist: run from the repository root so macos/desktop-helper/agent.plist.in is readable")
+        }
+
         // Dock presence and single instance (status-model.swift)
         check(desiredDockPresence(visibleWindowCount: 0) == .menuBarOnly, "dock: no window means menu bar only")
         check(desiredDockPresence(visibleWindowCount: 1) == .dockAndMenuBar, "dock: one window takes a Dock icon")
@@ -1265,6 +1383,6 @@ enum StatusModelCheck {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
             exit(1)
         }
-        print("status-model-check: all assertions passed")
+        print("status-model-check: all \(checks) assertions passed")
     }
 }

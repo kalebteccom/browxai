@@ -151,13 +151,14 @@ func buildPopoverModel(
     // Desktop helper and permissions
     switch snapshot.helper {
     case .reachable(let summary):
+        let stopTitle = pendingAction == .stopHelper ? "Stopping..." : "Stop"
         rows.append(
             PopoverRow(
                 title: "Desktop helper",
                 detail: summary.stopped
                     ? "Paused (v\(summary.helperVersion))" : "Running (v\(summary.helperVersion))",
                 state: summary.stopped ? .warning : .ok,
-                actionTitle: nil, action: .none, actionEnabled: false))
+                actionTitle: stopTitle, action: .stopHelper, actionEnabled: !busy))
         let missing = !summary.accessibility || !summary.screenRecording
         let allowTitle = pendingAction == .requestPermissions ? "Asking..." : "Allow"
         rows.append(

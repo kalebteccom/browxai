@@ -297,9 +297,18 @@ export {
   connectMacosHelper,
   defaultMacosHelperSocketPath,
   macosHelperSocketPath,
+  macosHelperStopMarkerPath,
   MACOS_HELPER_SOCKET_ENV,
+  MACOS_HELPER_STOP_MARKER,
   type ConnectMacosOptions,
+  type MacosHelperAutoStart,
 } from "./adapters/desktop/connect-macos.js";
+export {
+  MACOS_DESKTOP_HELPER_APP_REL,
+  MACOS_DESKTOP_HELPER_BUNDLE_ID,
+  parseSignature,
+  type SignatureFacts,
+} from "./adapters/desktop/macos-helper-bundle.js";
 export {
   HELPER_PINS,
   HELPER_PATH_ENV,

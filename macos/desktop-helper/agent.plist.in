@@ -17,8 +17,20 @@
   MachServices entry for launchd registration and passes `serve` to the helper.
   When started (by launchd or by the daemon launching the signed helper app),
   the helper creates ~/Library/Application Support/Browxai/run (mode 0700) and
-  binds desktop-helper.sock (mode 0600) itself, then exits cleanly after 5
-  minutes of idle time.
+  binds desktop-helper.sock (mode 0600) itself.
+
+  `--managed` turns the idle exit off. KeepAlive restarts the helper after a
+  crash or a signal. A clean exit (status 0) stays down: that is how the helper
+  leaves after an operator Stop (the desktop-helper.stopped marker next to the
+  socket), and with the marker present it exits 0 again at once, so a Stop
+  survives a login or a reload until Browxai.app's Start clears the marker.
+  ThrottleInterval spaces restarts at least ten seconds apart, so a helper that
+  fails at start (exit 1, for example a bad socket directory) cannot loop fast.
+  SuccessfulExit implies RunAtLoad, so RunAtLoad says so explicitly.
+
+  Nothing registers this plist with SMAppService yet: Browxai.app starts the
+  helper through LaunchServices and the daemon starts it on demand. The keys
+  above apply as soon as it is registered.
 -->
 <plist version="1.0">
 <dict>
@@ -30,6 +42,7 @@
   <array>
     <string>@HELPER_EXECUTABLE@</string>
     <string>serve</string>
+    <string>--managed</string>
   </array>
   <key>AssociatedBundleIdentifiers</key>
   <array>
@@ -42,10 +55,13 @@
     <true/>
   </dict>
   <key>RunAtLoad</key>
-  <false/>
+  <true/>
   <key>KeepAlive</key>
-  <false/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>ThrottleInterval</key>
-  <integer>5</integer>
+  <integer>10</integer>
 </dict>
 </plist>

@@ -424,6 +424,7 @@ enum PendingAction: Equatable {
     case loginItemRegister
     case loginItemUnregister
     case startHelper
+    case stopHelper
     case requestPermissions
     case mcpOperation
 }
@@ -452,6 +453,8 @@ struct MenuRow: Equatable {
         case loginItemUnregister
         case openLoginItemsSettings
         case startHelper
+        /// Operator Stop: write the Stop marker; a managed helper exits cleanly and stays down.
+        case stopHelper
         case requestPermissions
         case openAccessibilitySettings
         case openScreenRecordingSettings
@@ -590,9 +593,11 @@ func buildStatusMenuRows(
     let axTitle: String
     let srTitle: String
     var showStartHelper = false
+    var showStopHelper = false
     var showRequestPermissions = false
     switch snapshot.helper {
     case .reachable(let summary):
+        showStopHelper = true
         if summary.stopped {
             helperTitle = "Desktop Helper: Running (v\(summary.helperVersion), paused)"
         } else if !summary.accessibility || !summary.screenRecording {
@@ -623,6 +628,18 @@ func buildStatusMenuRows(
                 title: startHelperTitle,
                 enabled: !busy,
                 action: .startHelper,
+                separatorBefore: false
+            )
+        )
+    }
+    if showStopHelper {
+        let stopHelperTitle =
+            pendingAction == .stopHelper ? "Stopping Helper..." : "Stop Helper"
+        rows.append(
+            MenuRow(
+                title: stopHelperTitle,
+                enabled: !busy,
+                action: .stopHelper,
                 separatorBefore: false
             )
         )
