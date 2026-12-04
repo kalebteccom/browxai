@@ -130,7 +130,7 @@ stays open. The timer stops itself once all are closed.
 8. **Companion window and single instance**
    - In the popover click Open Browxai. Expected: a window titled Browxai opens in
      front with a sidebar (Overview, Permissions). Overview shows the headline,
-     the service switch, the five component rows, Version, Signature and Socket
+     the service switch, the five component rows, Version and Socket (no signature row)
      (Copy puts the full socket path on the clipboard) and Restart service while
      the daemon runs. Permissions shows an Accessibility card and a Screen
      Recording card with Allow (only when missing) and Open Settings.

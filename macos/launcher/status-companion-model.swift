@@ -68,18 +68,11 @@ func buildCompanionOverview(
     let popover = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: feedback)
     let busy = pendingAction != nil
 
-    let signature: String
-    if let team = snapshot.teamID, !team.isEmpty {
-        signature = "Signed by team \(team)"
-    } else {
-        signature = "Not signed"
-    }
     let socket = abbreviateHomePath(snapshot.daemonSocketPath, homeDirectory: homeDirectory)
     let details = [
         CompanionDetail(
             label: "Version", value: popover.footer.replacingOccurrences(of: "Version ", with: ""),
             action: .none, actionTitle: nil),
-        CompanionDetail(label: "Signature", value: signature, action: .none, actionTitle: nil),
         CompanionDetail(label: "Socket", value: socket, action: .copySocket, actionTitle: "Copy"),
     ]
 
