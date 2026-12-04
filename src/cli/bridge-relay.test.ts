@@ -495,7 +495,8 @@ describe("bridge relay: a lost daemon connection", () => {
   });
 });
 
-const LIST_CHANGED = notification("notifications/tools/list_changed");
+/** The exact wire frame: the relay sends it with no `params`. */
+const LIST_CHANGED: Msg = { jsonrpc: "2.0", method: "notifications/tools/list_changed" };
 const LISTS: Msg = { capabilities: { tools: { listChanged: true } } };
 
 /** A started relay whose client finished the handshake with a daemon that declares
