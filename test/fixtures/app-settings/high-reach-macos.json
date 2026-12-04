@@ -1,0 +1,34 @@
+{
+  "terminal": [
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "com.github.wez.wezterm"
+  ],
+  "script-editor": ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"],
+  "browser": [
+    "com.apple.Safari",
+    "com.google.Chrome",
+    "org.mozilla.firefox",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "org.chromium.Chromium"
+  ],
+  "password-manager": [
+    "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.1password.1password",
+    "com.bitwarden.desktop"
+  ],
+  "system-settings": ["com.apple.systempreferences", "com.apple.ActivityMonitor"],
+  "installer": ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"],
+  "remote-access": [
+    "com.apple.ScreenSharing",
+    "com.apple.RemoteDesktop",
+    "com.teamviewer.TeamViewer",
+    "com.microsoft.rdc.macos"
+  ],
+  "security": ["com.apple.DirectoryUtility", "com.apple.Console"]
+}

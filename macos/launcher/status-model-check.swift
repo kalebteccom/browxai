@@ -1,6 +1,7 @@
 // Local standalone self-check for macos/launcher/status-model.swift,
-// macos/desktop-helper/peer-auth.swift (`peerMayCall`) and
-// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker).
+// macos/desktop-helper/peer-auth.swift (`peerMayCall`),
+// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker) and the capability
+// settings model (status-capability-check.swift, against test/fixtures/app-settings/).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -10,7 +11,10 @@
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
-//     macos/desktop-helper/lifecycle.swift macos/launcher/status-model-check.swift \
+//     macos/desktop-helper/lifecycle.swift \
+//     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
+//     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
+//     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -1378,8 +1382,11 @@ enum StatusModelCheck {
         let agyRm = performMcpJsonOperation(client: .antigravity, operation: .remove, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_010))
         check(agyRm.hasPrefix("Removed from Antigravity."), "antigravity edit: remove, got \(agyRm)")
 
+        // Capability and desktop app settings (status-capability-check.swift)
+        checkCapabilitySettings()
+
         if failures > 0 {
-            FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
+            FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
             exit(1)
         }
         print("status-model-check: all \(checks) assertions passed")

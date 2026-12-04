@@ -1,0 +1,98 @@
+{
+  "cases": [
+    {
+      "name": "resolved view",
+      "document": {
+        "isError": false,
+        "data": {
+          "scope": "resolved",
+          "config": {
+            "testAttributes": ["data-testid", "data-test", "data-cy", "data-qa"],
+            "capabilities": ["action", "human", "native-desktop", "navigation", "read"],
+            "confirmRequired": [
+              "navigate_off_allowlist",
+              "byob_action",
+              "native_device_app",
+              "native_desktop_app"
+            ],
+            "allowedOrigins": [],
+            "blockedOrigins": [],
+            "headless": false,
+            "hideOverlaySelectors": [],
+            "plugins": [],
+            "toolList": "enabled",
+            "toolProfile": "full",
+            "chromiumSandbox": "auto",
+            "unstable": {}
+          }
+        },
+        "images": []
+      },
+      "live": ["action", "human", "native-desktop", "navigation", "read"]
+    },
+    {
+      "name": "resolved view with a saved list waiting for a restart",
+      "document": {
+        "isError": false,
+        "data": {
+          "scope": "resolved",
+          "config": { "capabilities": ["action", "human", "navigation", "read"] },
+          "capabilitiesPendingRestart": {
+            "active": ["action", "human", "navigation", "read"],
+            "persisted": ["navigation", "read"],
+            "note": "The change applies after you restart the browxai server."
+          }
+        },
+        "images": []
+      },
+      "live": ["action", "human", "navigation", "read"]
+    },
+    {
+      "name": "an empty live set",
+      "document": {
+        "isError": false,
+        "data": { "scope": "resolved", "config": { "capabilities": [] } },
+        "images": []
+      },
+      "live": []
+    },
+    {
+      "name": "cut by --max-chars",
+      "document": {
+        "isError": false,
+        "text": "{\"scope\":\"resolved\",\"config\":{\"capab",
+        "images": [],
+        "truncated": { "originalChars": 900, "maxChars": 32 }
+      },
+      "live": null
+    },
+    {
+      "name": "a tool error",
+      "document": { "isError": true, "text": "get_config failed", "images": [] },
+      "live": null
+    },
+    {
+      "name": "another scope",
+      "document": {
+        "isError": false,
+        "data": { "scope": "env", "config": { "capabilities": ["read"] } },
+        "images": []
+      },
+      "live": null
+    },
+    {
+      "name": "capabilities is not a list of strings",
+      "document": {
+        "isError": false,
+        "data": { "scope": "resolved", "config": { "capabilities": ["read", 1] } },
+        "images": []
+      },
+      "live": null
+    },
+    {
+      "name": "no config",
+      "document": { "isError": false, "data": { "scope": "resolved" }, "images": [] },
+      "live": null
+    }
+  ]
+}

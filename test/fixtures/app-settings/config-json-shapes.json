@@ -1,0 +1,247 @@
+{
+  "listKeys": [
+    "testAttributes",
+    "capabilities",
+    "confirmRequired",
+    "allowedOrigins",
+    "blockedOrigins",
+    "hideOverlaySelectors",
+    "plugins"
+  ],
+  "modes": {
+    "toolList": ["all", "enabled"],
+    "toolProfile": ["full", "core"],
+    "chromiumSandbox": ["auto", "on", "off"]
+  },
+  "cases": [
+    {
+      "name": "user list only",
+      "text": "{\"user\":{\"capabilities\":[\"read\",\"navigation\"]}}",
+      "accepted": true,
+      "user": ["read", "navigation"],
+      "project": null
+    },
+    {
+      "name": "user and project lists",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]},\"project\":{\"capabilities\":[\"read\",\"action\"]}}",
+      "accepted": true,
+      "user": ["read"],
+      "project": ["read", "action"]
+    },
+    {
+      "name": "empty object",
+      "text": "{}",
+      "accepted": true,
+      "user": null,
+      "project": null
+    },
+    {
+      "name": "empty user section",
+      "text": "{\"user\":{}}",
+      "accepted": true,
+      "user": null,
+      "project": null
+    },
+    {
+      "name": "empty capability list",
+      "text": "{\"user\":{\"capabilities\":[]}}",
+      "accepted": true,
+      "user": [],
+      "project": null
+    },
+    {
+      "name": "a name that is not a capability is kept as saved",
+      "text": "{\"user\":{\"capabilities\":[\"read\",\"bogus\"]}}",
+      "accepted": true,
+      "user": ["read", "bogus"],
+      "project": null
+    },
+    {
+      "name": "unknown top-level key",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]},\"futureKey\":{\"x\":1}}",
+      "accepted": true,
+      "user": ["read"],
+      "project": null
+    },
+    {
+      "name": "unknown key inside a section",
+      "text": "{\"user\":{\"capabilities\":[\"read\"],\"somethingNew\":true}}",
+      "accepted": true,
+      "user": ["read"],
+      "project": null
+    },
+    {
+      "name": "other keys and every mode",
+      "text": "{\"user\":{\"headless\":true,\"toolList\":\"all\",\"toolProfile\":\"core\",\"chromiumSandbox\":\"on\",\"allowedOrigins\":[\"https://a.example\"],\"actionTimeoutMs\":1e3}}",
+      "accepted": true,
+      "user": null,
+      "project": null
+    },
+    {
+      "name": "pretty printed with a trailing newline",
+      "text": "{\n  \"project\": {\n    \"capabilities\": [\n      \"read\"\n    ]\n  }\n}\n",
+      "accepted": true,
+      "user": null,
+      "project": ["read"]
+    },
+    {
+      "name": "non-ASCII text in another key",
+      "text": "{\"user\":{\"capabilities\":[\"read\"],\"note\":\"caf\\u00e9 ü\"}}",
+      "accepted": true,
+      "user": ["read"],
+      "project": null
+    },
+    {
+      "name": "not JSON",
+      "text": "{\"user\":",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "empty file",
+      "text": "",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "byte order mark",
+      "text": "{}",
+      "accepted": false,
+      "error": "invalid-json",
+      "bom": true
+    },
+    {
+      "name": "trailing text",
+      "text": "{} x",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "trailing comma",
+      "text": "{\"user\":{},}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "comment",
+      "text": "// saved\n{}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "top level array",
+      "text": "[]",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "top level null",
+      "text": "null",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "top level string",
+      "text": "\"x\"",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "top level number",
+      "text": "42",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "user is a list",
+      "text": "{\"user\":[]}",
+      "accepted": false,
+      "error": "scope-not-object",
+      "where": "user"
+    },
+    {
+      "name": "user is null",
+      "text": "{\"user\":null}",
+      "accepted": false,
+      "error": "scope-not-object",
+      "where": "user"
+    },
+    {
+      "name": "project is a string",
+      "text": "{\"user\":{},\"project\":\"x\"}",
+      "accepted": false,
+      "error": "scope-not-object",
+      "where": "project"
+    },
+    {
+      "name": "capabilities is a string",
+      "text": "{\"user\":{\"capabilities\":\"read\"}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "user.capabilities"
+    },
+    {
+      "name": "capabilities is null",
+      "text": "{\"user\":{\"capabilities\":null}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "user.capabilities"
+    },
+    {
+      "name": "capabilities holds a number",
+      "text": "{\"user\":{\"capabilities\":[\"read\",1]}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "user.capabilities"
+    },
+    {
+      "name": "capabilities holds a boolean",
+      "text": "{\"project\":{\"capabilities\":[true]}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "project.capabilities"
+    },
+    {
+      "name": "allowedOrigins is a string",
+      "text": "{\"user\":{\"allowedOrigins\":\"https://a.example\"}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "user.allowedOrigins"
+    },
+    {
+      "name": "plugins holds a list",
+      "text": "{\"project\":{\"plugins\":[[\"a\"]]}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "project.plugins"
+    },
+    {
+      "name": "toolList is not a mode",
+      "text": "{\"user\":{\"toolList\":\"some\"}}",
+      "accepted": false,
+      "error": "bad-mode",
+      "where": "user.toolList"
+    },
+    {
+      "name": "toolProfile is a number",
+      "text": "{\"user\":{\"toolProfile\":1}}",
+      "accepted": false,
+      "error": "bad-mode",
+      "where": "user.toolProfile"
+    },
+    {
+      "name": "chromiumSandbox is a boolean",
+      "text": "{\"project\":{\"chromiumSandbox\":true}}",
+      "accepted": false,
+      "error": "bad-mode",
+      "where": "project.chromiumSandbox"
+    },
+    {
+      "name": "a good user section does not save a bad project section",
+      "text": "{\"user\":{\"capabilities\":[\"read\"]},\"project\":{\"capabilities\":\"x\"}}",
+      "accepted": false,
+      "error": "list-not-strings",
+      "where": "project.capabilities"
+    }
+  ]
+}

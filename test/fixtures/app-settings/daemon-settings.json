@@ -1,0 +1,357 @@
+{
+  "maxDesktopApps": 64,
+  "version": 1,
+  "cases": [
+    {
+      "name": "version only",
+      "text": "{\"version\": 1}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": null,
+      "desktopApp": null
+    },
+    {
+      "name": "capabilities only",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"]}",
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+      "desktopApps": null,
+      "desktopApp": null
+    },
+    {
+      "name": "one app needs no default",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"company.thebrowser.Browser\"]}",
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+      "desktopApps": ["company.thebrowser.Browser"],
+      "desktopApp": null
+    },
+    {
+      "name": "two apps and a default in another case",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"com.example.mail\", \"com.example.notes\"], \"desktopApp\": \"COM.EXAMPLE.NOTES\"}",
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+      "desktopApps": ["com.example.mail", "com.example.notes"],
+      "desktopApp": "COM.EXAMPLE.NOTES"
+    },
+    {
+      "name": "an empty app list",
+      "text": "{\"version\": 1, \"desktopApps\": []}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": [],
+      "desktopApp": null
+    },
+    {
+      "name": "a listed high-reach app",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.apple.Terminal\"]}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": ["com.apple.Terminal"],
+      "desktopApp": null
+    },
+    {
+      "name": "64 apps",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.app0\", \"com.example.app1\", \"com.example.app2\", \"com.example.app3\", \"com.example.app4\", \"com.example.app5\", \"com.example.app6\", \"com.example.app7\", \"com.example.app8\", \"com.example.app9\", \"com.example.app10\", \"com.example.app11\", \"com.example.app12\", \"com.example.app13\", \"com.example.app14\", \"com.example.app15\", \"com.example.app16\", \"com.example.app17\", \"com.example.app18\", \"com.example.app19\", \"com.example.app20\", \"com.example.app21\", \"com.example.app22\", \"com.example.app23\", \"com.example.app24\", \"com.example.app25\", \"com.example.app26\", \"com.example.app27\", \"com.example.app28\", \"com.example.app29\", \"com.example.app30\", \"com.example.app31\", \"com.example.app32\", \"com.example.app33\", \"com.example.app34\", \"com.example.app35\", \"com.example.app36\", \"com.example.app37\", \"com.example.app38\", \"com.example.app39\", \"com.example.app40\", \"com.example.app41\", \"com.example.app42\", \"com.example.app43\", \"com.example.app44\", \"com.example.app45\", \"com.example.app46\", \"com.example.app47\", \"com.example.app48\", \"com.example.app49\", \"com.example.app50\", \"com.example.app51\", \"com.example.app52\", \"com.example.app53\", \"com.example.app54\", \"com.example.app55\", \"com.example.app56\", \"com.example.app57\", \"com.example.app58\", \"com.example.app59\", \"com.example.app60\", \"com.example.app61\", \"com.example.app62\", \"com.example.app63\"], \"desktopApp\": \"com.example.app63\"}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": [
+        "com.example.app0",
+        "com.example.app1",
+        "com.example.app2",
+        "com.example.app3",
+        "com.example.app4",
+        "com.example.app5",
+        "com.example.app6",
+        "com.example.app7",
+        "com.example.app8",
+        "com.example.app9",
+        "com.example.app10",
+        "com.example.app11",
+        "com.example.app12",
+        "com.example.app13",
+        "com.example.app14",
+        "com.example.app15",
+        "com.example.app16",
+        "com.example.app17",
+        "com.example.app18",
+        "com.example.app19",
+        "com.example.app20",
+        "com.example.app21",
+        "com.example.app22",
+        "com.example.app23",
+        "com.example.app24",
+        "com.example.app25",
+        "com.example.app26",
+        "com.example.app27",
+        "com.example.app28",
+        "com.example.app29",
+        "com.example.app30",
+        "com.example.app31",
+        "com.example.app32",
+        "com.example.app33",
+        "com.example.app34",
+        "com.example.app35",
+        "com.example.app36",
+        "com.example.app37",
+        "com.example.app38",
+        "com.example.app39",
+        "com.example.app40",
+        "com.example.app41",
+        "com.example.app42",
+        "com.example.app43",
+        "com.example.app44",
+        "com.example.app45",
+        "com.example.app46",
+        "com.example.app47",
+        "com.example.app48",
+        "com.example.app49",
+        "com.example.app50",
+        "com.example.app51",
+        "com.example.app52",
+        "com.example.app53",
+        "com.example.app54",
+        "com.example.app55",
+        "com.example.app56",
+        "com.example.app57",
+        "com.example.app58",
+        "com.example.app59",
+        "com.example.app60",
+        "com.example.app61",
+        "com.example.app62",
+        "com.example.app63"
+      ],
+      "desktopApp": "com.example.app63"
+    },
+    {
+      "name": "a human-gate capability",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"self-approval\"]}",
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "self-approval"],
+      "desktopApps": null,
+      "desktopApp": null
+    },
+    {
+      "name": "pretty printed",
+      "text": "{\n  \"version\": 1,\n  \"capabilities\": [\n    \"read\"\n  ]\n}\n",
+      "accepted": true,
+      "capabilities": ["read"],
+      "desktopApps": null,
+      "desktopApp": null
+    },
+    {
+      "name": "not JSON",
+      "text": "{\"version\":",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "empty file",
+      "text": "",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "byte order mark",
+      "text": "{\"version\":1}",
+      "accepted": false,
+      "error": "invalid-json",
+      "bom": true
+    },
+    {
+      "name": "top level list",
+      "text": "[]",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "unknown key",
+      "text": "{\"version\": 1, \"capabilites\": [\"read\"]}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "capabilites"
+    },
+    {
+      "name": "no version",
+      "text": "{\"capabilities\": [\"read\"]}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "a later version",
+      "text": "{\"version\": 2}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version as text",
+      "text": "{\"version\": \"1\"}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version as a fraction",
+      "text": "{\"version\": 1.5}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version as true",
+      "text": "{\"version\": true}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "capabilities is text",
+      "text": "{\"version\": 1, \"capabilities\": \"read\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "capabilities"
+    },
+    {
+      "name": "capabilities holds a number",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", 1]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "capabilities"
+    },
+    {
+      "name": "capabilities is null",
+      "text": "{\"version\": 1, \"capabilities\": null}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "capabilities"
+    },
+    {
+      "name": "an empty capability list",
+      "text": "{\"version\": 1, \"capabilities\": []}",
+      "accepted": false,
+      "error": "empty-capabilities"
+    },
+    {
+      "name": "an unknown capability",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"bogus\"]}",
+      "accepted": false,
+      "error": "unknown-capability",
+      "detail": "bogus"
+    },
+    {
+      "name": "a capability with spaces",
+      "text": "{\"version\": 1, \"capabilities\": [\" read\"]}",
+      "accepted": false,
+      "error": "unknown-capability",
+      "detail": " read"
+    },
+    {
+      "name": "a retired capability",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"unstable\"]}",
+      "accepted": false,
+      "error": "retired-capability",
+      "detail": "unstable"
+    },
+    {
+      "name": "a repeated capability",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"read\"]}",
+      "accepted": false,
+      "error": "duplicate-capability",
+      "detail": "read"
+    },
+    {
+      "name": "desktopApps is text",
+      "text": "{\"version\": 1, \"desktopApps\": \"com.example.mail\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "desktopApps"
+    },
+    {
+      "name": "desktopApps holds a number",
+      "text": "{\"version\": 1, \"desktopApps\": [1]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "desktopApps"
+    },
+    {
+      "name": "not a bundle id",
+      "text": "{\"version\": 1, \"desktopApps\": [\"mail\"]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "mail"
+    },
+    {
+      "name": "two ids in one entry",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.a,com.example.b\"]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "com.example.a,com.example.b"
+    },
+    {
+      "name": "an id with a leading space",
+      "text": "{\"version\": 1, \"desktopApps\": [\" com.example.mail\"]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": " com.example.mail"
+    },
+    {
+      "name": "the same app twice in another case",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\", \"COM.example.MAIL\"], \"desktopApp\": \"com.example.mail\"}",
+      "accepted": false,
+      "error": "duplicate-app",
+      "detail": "COM.example.MAIL"
+    },
+    {
+      "name": "Browxai itself",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.kalebtec.browxai\"]}",
+      "accepted": false,
+      "error": "self-app",
+      "detail": "com.kalebtec.browxai"
+    },
+    {
+      "name": "the desktop helper in another case",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\", \"COM.KALEBTEC.BROWXAI.DESKTOP-HELPER\"], \"desktopApp\": \"com.example.mail\"}",
+      "accepted": false,
+      "error": "self-app",
+      "detail": "COM.KALEBTEC.BROWXAI.DESKTOP-HELPER"
+    },
+    {
+      "name": "65 apps",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.app0\", \"com.example.app1\", \"com.example.app2\", \"com.example.app3\", \"com.example.app4\", \"com.example.app5\", \"com.example.app6\", \"com.example.app7\", \"com.example.app8\", \"com.example.app9\", \"com.example.app10\", \"com.example.app11\", \"com.example.app12\", \"com.example.app13\", \"com.example.app14\", \"com.example.app15\", \"com.example.app16\", \"com.example.app17\", \"com.example.app18\", \"com.example.app19\", \"com.example.app20\", \"com.example.app21\", \"com.example.app22\", \"com.example.app23\", \"com.example.app24\", \"com.example.app25\", \"com.example.app26\", \"com.example.app27\", \"com.example.app28\", \"com.example.app29\", \"com.example.app30\", \"com.example.app31\", \"com.example.app32\", \"com.example.app33\", \"com.example.app34\", \"com.example.app35\", \"com.example.app36\", \"com.example.app37\", \"com.example.app38\", \"com.example.app39\", \"com.example.app40\", \"com.example.app41\", \"com.example.app42\", \"com.example.app43\", \"com.example.app44\", \"com.example.app45\", \"com.example.app46\", \"com.example.app47\", \"com.example.app48\", \"com.example.app49\", \"com.example.app50\", \"com.example.app51\", \"com.example.app52\", \"com.example.app53\", \"com.example.app54\", \"com.example.app55\", \"com.example.app56\", \"com.example.app57\", \"com.example.app58\", \"com.example.app59\", \"com.example.app60\", \"com.example.app61\", \"com.example.app62\", \"com.example.app63\", \"com.example.app64\"], \"desktopApp\": \"com.example.app0\"}",
+      "accepted": false,
+      "error": "too-many-apps",
+      "detail": "65"
+    },
+    {
+      "name": "desktopApp is a number",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"desktopApp\": 1}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "desktopApp"
+    },
+    {
+      "name": "desktopApp is empty",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"desktopApp\": \"\"}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": ""
+    },
+    {
+      "name": "desktopApp off the list",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"desktopApp\": \"com.example.notes\"}",
+      "accepted": false,
+      "error": "default-not-listed",
+      "detail": "com.example.notes"
+    },
+    {
+      "name": "desktopApp with no list",
+      "text": "{\"version\": 1, \"desktopApp\": \"com.example.mail\"}",
+      "accepted": false,
+      "error": "default-not-listed",
+      "detail": "com.example.mail"
+    },
+    {
+      "name": "two apps and no default",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\", \"com.example.notes\"]}",
+      "accepted": false,
+      "error": "no-default-app"
+    }
+  ]
+}
