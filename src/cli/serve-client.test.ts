@@ -42,6 +42,12 @@ async function connected(listed: (name: string) => boolean = () => true) {
 }
 
 describe("the daemon's tools/list", () => {
+  it("declares tools.listChanged, so a client behind the bridge accepts the bridge's notice", async () => {
+    const { client } = await connected();
+    expect(client.getServerCapabilities()).toEqual({ tools: { listChanged: true } });
+    await client.close();
+  });
+
   it("lists a tool with its full description, its input schema and its capability", async () => {
     const { client } = await connected();
     const { tools } = await client.listTools();

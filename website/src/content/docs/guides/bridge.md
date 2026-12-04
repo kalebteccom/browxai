@@ -145,6 +145,11 @@ The bridge stays up, so the client does not have to restart its server.
   `--start` it asks the launcher once for each loss.
 - If the new daemon negotiates a different protocol version or different
   capabilities, the bridge exits 3 and the client starts it again.
+- Once the new daemon has answered the handshake, the bridge sends the client
+  `notifications/tools/list_changed`. A restarted daemon may have other
+  capabilities on, and so list other tools. A client that honours the
+  notification reads `tools/list` again. A client that ignores it keeps the list
+  it read at start until it lists again.
 
 A restarted daemon has lost every session and every ref. Cookies and logins of a
 persistent profile are on disk and are still there. Navigate and take a snapshot

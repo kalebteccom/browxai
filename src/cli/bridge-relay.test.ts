@@ -495,6 +495,129 @@ describe("bridge relay: a lost daemon connection", () => {
   });
 });
 
+const LIST_CHANGED = notification("notifications/tools/list_changed");
+const LISTS: Msg = { capabilities: { tools: { listChanged: true } } };
+
+/** A started relay whose client finished the handshake with a daemon that declares
+ *  `tools.listChanged`. */
+async function initializedListing(over: Partial<RelayOptions> = {}) {
+  const r = rig(over);
+  await r.start();
+  await r.fromClient(INIT);
+  await r.daemons[0]!.send(initResult(LISTS));
+  await settle();
+  await r.fromClient(INITIALIZED);
+  r.toClient.length = 0;
+  return r;
+}
+
+/** Notifications the client got, by method. */
+const notices = (msgs: Msg[]): unknown[] =>
+  msgs.filter((m) => m.id === undefined).map((m) => m.method);
+
+describe("bridge relay: the tool list after a reconnect", () => {
+  it("tells the client the tool list may have changed once the new daemon answered", async () => {
+    const r = await initializedListing();
+    await r.daemons[0]!.drop();
+    await r.wake();
+    // Nothing yet: the new daemon has not answered the repeated handshake.
+    expect(r.toClient).toEqual([]);
+    await r.daemons[1]!.send(initResult(LISTS));
+    await settle();
+    expect(r.toClient).toEqual([LIST_CHANGED]);
+    expect(r.daemons[1]!.received).toEqual([INIT, INITIALIZED]);
+    expect(r.logs.some((l) => l.message.includes("tool list may have changed"))).toBe(true);
+  });
+
+  it("sends it after every restored connection, and never while the first one lasts", async () => {
+    const r = await initializedListing();
+    await r.fromClient(request(1, "tools/list"));
+    await r.daemons[0]!.send(result(1, { tools: [] }));
+    await settle();
+    expect(notices(r.toClient)).toEqual([]);
+    for (const i of [1, 2]) {
+      await r.daemons[i - 1]!.drop();
+      await r.wake();
+      await r.daemons[i]!.send(initResult(LISTS));
+      await settle();
+    }
+    expect(notices(r.toClient)).toEqual([
+      "notifications/tools/list_changed",
+      "notifications/tools/list_changed",
+    ]);
+  });
+
+  it("sends the held calls on to the daemon and the notice to the client", async () => {
+    const r = await initializedListing();
+    await r.daemons[0]!.drop();
+    await r.wake();
+    await r.fromClient(request(21, "tools/list"));
+    await r.daemons[1]!.send(initResult(LISTS));
+    await settle();
+    expect(r.daemons[1]!.received).toEqual([INIT, INITIALIZED, request(21, "tools/list")]);
+    expect(r.toClient).toEqual([LIST_CHANGED]);
+    await r.daemons[1]!.send(result(21, { tools: [{ name: "new_tool" }] }));
+    await settle();
+    expect(r.toClient).toEqual([LIST_CHANGED, result(21, { tools: [{ name: "new_tool" }] })]);
+  });
+
+  it("sends nothing when the daemon does not declare tools.listChanged", async () => {
+    const r = await initialized();
+    await r.daemons[0]!.drop();
+    await r.wake();
+    await r.daemons[1]!.send(initResult());
+    await settle();
+    await r.fromClient(request(4));
+    expect(r.toClient).toEqual([]);
+    expect(r.daemons[1]!.received.at(-1)).toEqual(request(4));
+  });
+
+  it("sends nothing to a client that never sent notifications/initialized", async () => {
+    const r = rig();
+    await r.start();
+    await r.fromClient(INIT);
+    await r.daemons[0]!.send(initResult(LISTS));
+    await settle();
+    r.toClient.length = 0;
+    await r.daemons[0]!.drop();
+    await r.wake();
+    await r.daemons[1]!.send(initResult(LISTS));
+    await settle();
+    expect(r.toClient).toEqual([]);
+    expect(r.daemons[1]!.received).toEqual([INIT]);
+  });
+
+  it("sends nothing when the new daemon negotiated different terms and the relay ends", async () => {
+    const r = await initializedListing();
+    await r.daemons[0]!.drop();
+    await r.wake();
+    await r.daemons[1]!.send(initResult());
+    const end = await r.relay.done;
+    expect(end.code).toBe(3);
+    expect(notices(r.toClient)).toEqual([]);
+  });
+
+  it("sends nothing when the new daemon refused the repeated handshake", async () => {
+    const r = await initializedListing();
+    await r.daemons[0]!.drop();
+    await r.wake();
+    await r.daemons[1]!.send({
+      jsonrpc: "2.0",
+      id: "init-1",
+      error: { code: -32603, message: "no" },
+    });
+    await settle();
+    expect(notices(r.toClient)).toEqual([]);
+  });
+
+  it("passes a notice the daemon sends itself unchanged, with none added", async () => {
+    const r = await initializedListing();
+    await r.daemons[0]!.send(LIST_CHANGED);
+    await settle();
+    expect(r.toClient).toEqual([LIST_CHANGED]);
+  });
+});
+
 describe("bridge relay: the end", () => {
   it("waits for the responses on their way when the client closes its input, then exits 0", async () => {
     const r = await initialized();

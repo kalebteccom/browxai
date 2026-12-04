@@ -35,6 +35,11 @@ export function serverVersionOf(result: Record<string, unknown>): string | undef
   return typeof version === "string" ? version : undefined;
 }
 
+/** Whether an `initialize` result declares `capabilities.tools.listChanged: true`. */
+export function declaresToolListChanged(result: Record<string, unknown>): boolean {
+  return asRecord(asRecord(result.capabilities)?.tools)?.listChanged === true;
+}
+
 /** Deep equality of two JSON values. The order of an object's keys does not count. */
 export function sameJson(a: unknown, b: unknown): boolean {
   if (a === b) return true;

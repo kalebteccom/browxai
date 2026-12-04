@@ -10,7 +10,8 @@
 // The capability behind each tool is the one the call-time gate reads:
 // `isToolEnabled` for core tools, and the capability a plugin declared for its own
 // tools. Capabilities are read once at server start, so the answer does not change
-// while the server runs and no `tools/list_changed` notification is needed.
+// while the server runs and the server sends no `tools/list_changed` notification.
+// `browxai bridge` sends one to its client after it reconnects to a restarted daemon.
 //
 // The `toolProfile` key (src/util/tool-profile.ts) narrows the same listing. A tool
 // is listed when it passes the `toolList` mode first and then the profile, so `core`

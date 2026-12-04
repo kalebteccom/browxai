@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import {
+  declaresToolListChanged,
   kindOf,
   methodOf,
   requestIdOf,
@@ -61,5 +62,20 @@ describe("sameJson and sameTerms", () => {
     expect(sameTerms(base, { ...base, capabilities: { tools: { listChanged: true } } })).toBe(
       false,
     );
+  });
+});
+
+describe("declaresToolListChanged", () => {
+  it("is true only for tools.listChanged set to true", () => {
+    expect(declaresToolListChanged({ capabilities: { tools: { listChanged: true } } })).toBe(true);
+    expect(declaresToolListChanged({ capabilities: { tools: { listChanged: false } } })).toBe(
+      false,
+    );
+    expect(declaresToolListChanged({ capabilities: { tools: {} } })).toBe(false);
+    expect(declaresToolListChanged({ capabilities: { tools: { listChanged: "yes" } } })).toBe(
+      false,
+    );
+    expect(declaresToolListChanged({ capabilities: {} })).toBe(false);
+    expect(declaresToolListChanged({})).toBe(false);
   });
 });

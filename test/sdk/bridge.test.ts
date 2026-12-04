@@ -5,7 +5,8 @@
 // The headline check: an MCP client behind the bridge sees what a client connected
 // straight to the socket sees. The handshake result, the tool listing and a gated tool's
 // refusal are compared field by field. The second half stops and restarts a daemon under
-// a running bridge. The browser-backed flow is the keystone's.
+// a running bridge, and checks the client is told its tool list may have changed. The
+// browser-backed flow is the keystone's.
 //
 // Skipped on Windows: the daemon test relies on POSIX socket file semantics.
 
@@ -17,7 +18,10 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ResultSchema,
+  ToolListChangedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { createClientServer, type ClientHandlers } from "../../src/cli/serve-client.js";
 import { listenPrivate } from "../../src/cli/serve-socket.js";
 import { startServeForTests } from "../../src/cli/serve.js";
@@ -51,8 +55,10 @@ async function bridgedClient(socket: string, extraEnv: Record<string, string> = 
   const stderr: string[] = [];
   transport.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk.toString("utf8")));
   const client = new Client({ name: "bridge-test", version: "0.0.0" });
+  let listChanged = 0;
+  client.setNotificationHandler(ToolListChangedNotificationSchema, () => void listChanged++);
   await client.connect(transport, { timeout: CHILD_REQUEST_TIMEOUT });
-  return { client, stderr: () => stderr.join("") };
+  return { client, stderr: () => stderr.join(""), listChanged: () => listChanged };
 }
 
 const firstJson = (res: { content?: unknown }): Record<string, unknown> => {
@@ -106,7 +112,7 @@ skipIfWindows("an MCP client behind browxai bridge and a real daemon", () => {
   it("gets the handshake result a direct socket client gets", () => {
     expect(bridged.client.getServerVersion()).toEqual(direct.getServerVersion());
     expect(bridged.client.getServerCapabilities()).toEqual(direct.getServerCapabilities());
-    expect(bridged.client.getServerCapabilities()).toEqual({ tools: {} });
+    expect(bridged.client.getServerCapabilities()).toEqual({ tools: { listChanged: true } });
     expect(bridged.client.getServerVersion()?.name).toBe("browxai");
   });
 
@@ -252,6 +258,7 @@ skipIfWindows("browxai bridge across a daemon restart", () => {
         await bridged.client.callTool({ name: "probe_echo", arguments: { n: 1 } }),
       );
       expect(before).toEqual({ args: { n: 1 }, generation: 1 });
+      expect(bridged.listChanged()).toBe(0);
 
       const inFlight = bridged.client.callTool({ name: "probe_slow", arguments: {} }).then(
         () => undefined,
@@ -291,6 +298,12 @@ skipIfWindows("browxai bridge across a daemon restart", () => {
       );
       expect(logged).toBe(true);
       expect(bridged.stderr()).toContain("daemon connection lost");
+      // The restarted daemon's list can differ, so the client is told to read it again.
+      const told = await until(
+        () => Promise.resolve(bridged.listChanged() > 0 ? bridged.listChanged() : undefined),
+        "the tool list notice",
+      );
+      expect(told).toBe(1);
     },
     CHILD_TIMEOUT,
   );
