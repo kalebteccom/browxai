@@ -21,24 +21,34 @@ function win(windowId: string, focused: boolean): DesktopWindow {
 describe("lockedTargetWindow", () => {
   it("grants the first pick and keeps it when the focus moves to another window", () => {
     const lock = new SessionWindowLock();
-    expect(lockedTargetWindow([win("a", false), win("b", true)], lock, "app").windowId).toBe("b");
-    expect(lock.windowId).toBe("b");
-    // The person clicks window a: the session still answers with b.
-    expect(lockedTargetWindow([win("a", true), win("b", false)], lock, "app").windowId).toBe("b");
+    const first = lockedTargetWindow([win("11", false), win("22", true)], lock, "app", "macos");
+    expect(first.windowId).toBe("22");
+    expect(lock.windowId).toBe("22");
+    // The person clicks window 11: the session still answers with 22.
+    const again = lockedTargetWindow([win("11", true), win("22", false)], lock, "app", "macos");
+    expect(again.windowId).toBe("22");
   });
 
   it("follows only an explicit grant", () => {
     const lock = new SessionWindowLock();
-    lock.grant("a");
-    expect(lockedTargetWindow([win("a", false), win("b", true)], lock, "app").windowId).toBe("a");
+    lock.grant("11");
+    const w = lockedTargetWindow([win("11", false), win("22", true)], lock, "app", "macos");
+    expect(w.windowId).toBe("11");
+  });
+
+  it("reads a synthetic macOS window id but never grants it", () => {
+    const lock = new SessionWindowLock();
+    const w = lockedTargetWindow([win("ax-100-0", true)], lock, "app", "macos");
+    expect(w.windowId).toBe("ax-100-0");
+    expect(lock.windowId).toBeUndefined();
   });
 
   it("refuses when the granted window has closed, and does not pick another", () => {
     const lock = new SessionWindowLock();
-    lock.grant("gone");
-    expect(() => lockedTargetWindow([win("a", true)], lock, "app")).toThrow(
+    lock.grant("99");
+    expect(() => lockedTargetWindow([win("11", true)], lock, "app", "macos")).toThrow(
       /^desktop-window-not-found: .*desktop_window_focus/,
     );
-    expect(lock.windowId).toBe("gone");
+    expect(lock.windowId).toBe("99");
   });
 });

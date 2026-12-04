@@ -52,20 +52,35 @@ private func framesClose(_ a: CGRect, _ b: CGRect) -> Bool {
         && abs(a.size.height - b.size.height) <= 4
 }
 
+/// The window server windows that could be this AX window: exact title and
+/// frame matches, else frame-only matches.
+private func cgCandidates(title: String, frame: CGRect, cgWindows: [CgWindowRecord]) -> [CgWindowRecord] {
+    let exact = cgWindows.filter { $0.title == title && framesClose($0.frame, frame) }
+    if !exact.isEmpty { return exact }
+    return cgWindows.filter { framesClose($0.frame, frame) }
+}
+
+/// A window server number only when the match is unambiguous: exactly one
+/// candidate, a candidate no other AX window of this app also has, and not yet
+/// claimed in this call. Two stacked same-size windows with the same or empty
+/// title get the synthetic `ax-<pid>-<index>` id, which input refuses, so one
+/// window server number never names two AX windows (RFC 0016 G5).
 private func matchWindowId(
     pid: Int32,
     index: Int,
-    title: String,
     frame: CGRect,
-    cgWindows: [CgWindowRecord]
+    candidates: [CgWindowRecord],
+    candidateUses: [UInt32: Int],
+    claimed: inout Set<UInt32>
 ) -> (id: String, onScreen: Bool) {
-    if let exact = cgWindows.first(where: { $0.title == title && framesClose($0.frame, frame) }) {
-        return (String(exact.windowID), exact.onScreen)
+    if candidates.count == 1, let only = candidates.first,
+        candidateUses[only.windowID] == 1, !claimed.contains(only.windowID)
+    {
+        claimed.insert(only.windowID)
+        return (String(only.windowID), only.onScreen)
     }
-    if let byFrame = cgWindows.first(where: { framesClose($0.frame, frame) }) {
-        return (String(byFrame.windowID), byFrame.onScreen)
-    }
-    return ("ax-\(pid)-\(index)", frame.width > 0 && frame.height > 0)
+    let onScreen = candidates.first?.onScreen ?? (frame.width > 0 && frame.height > 0)
+    return ("ax-\(pid)-\(index)", onScreen)
 }
 
 func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
@@ -154,8 +169,11 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
     }
     let focusedWin = attrs[kAXFocusedWindowAttribute as String]
     let cgWindows = currentCgWindows(for: pid)
-    var out: [(AXUIElement, WireWindow)] = []
-    for (idx, winEl) in rawWindows.enumerated() {
+    // First pass: each AX window's attributes and its window server candidates,
+    // so an id shared by two AX windows' candidate lists is given to neither.
+    var entries: [(el: AXUIElement, title: String, pos: CGPoint, size: CGSize, minimized: Bool, candidates: [CgWindowRecord])] = []
+    var candidateUses: [UInt32: Int] = [:]
+    for winEl in rawWindows {
         AXUIElementSetMessagingTimeout(winEl, axMessagingTimeoutSeconds)
         let wAttrs = axCopyMultiple(
             winEl,
@@ -170,12 +188,31 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
         let pos = axPoint(wAttrs[kAXPositionAttribute as String])
         let sz = axSize(wAttrs[kAXSizeAttribute as String])
         let minimized = axBool(wAttrs[kAXMinimizedAttribute as String]) ?? false
+        let candidates = cgCandidates(title: title, frame: CGRect(origin: pos, size: sz), cgWindows: cgWindows)
+        for c in Set(candidates.map { $0.windowID }) { candidateUses[c, default: 0] += 1 }
+        entries.append((winEl, title, pos, sz, minimized, candidates))
+    }
+    var claimed = Set<UInt32>()
+    var out: [(AXUIElement, WireWindow)] = []
+    for (idx, entry) in entries.enumerated() {
+        let winEl = entry.el
+        let title = entry.title
+        let pos = entry.pos
+        let sz = entry.size
+        let minimized = entry.minimized
         // Strict: only the app's AXFocusedWindow (its key window) is focused.
         // AXMain is not key focus: a raised window can report AXMain while key
         // events still go to another window of the app (RFC 0016 G5).
         let isFocused = focusedWin != nil && CFEqual(winEl, focusedWin)
         let cgRect = CGRect(origin: pos, size: sz)
-        let matched = matchWindowId(pid: pid, index: idx, title: title, frame: cgRect, cgWindows: cgWindows)
+        let matched = matchWindowId(
+            pid: pid,
+            index: idx,
+            frame: cgRect,
+            candidates: entry.candidates,
+            candidateUses: candidateUses,
+            claimed: &claimed
+        )
         let wire = WireWindow(
             windowId: matched.id,
             pid: pid,
@@ -268,8 +305,16 @@ func frontmostCgWindowNumber(pid: Int32, skippingInside inside: CGRect) -> UInt3
 }
 
 func readFrontmost() -> WireForeground {
-    let livePid = AXIsProcessTrusted() ? liveFrontmostPid() : nil
-    guard let pid = livePid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+    // With Accessibility trusted, only the live AX read names the frontmost
+    // pid. A nil read (timeout, mid-switch) answers pid 0 and no window, so
+    // every check downstream refuses; the workspace value can be stale here.
+    let resolved: Int32?
+    if AXIsProcessTrusted() {
+        resolved = liveFrontmostPid()
+    } else {
+        resolved = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+    guard let pid = resolved else {
         return WireForeground(pid: 0, identity: nil, focusedWindowId: nil)
     }
     let identity = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier

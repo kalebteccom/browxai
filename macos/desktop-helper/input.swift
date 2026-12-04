@@ -91,13 +91,15 @@ private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) thro
 }
 
 private func requireForeground(target: WireInputTarget) throws {
-    // The accessibility server's focused application is read live. The
-    // workspace value is the fallback only: it updates through run-loop
-    // notifications this helper's accept loop does not service.
-    guard let frontPid = liveFrontmostPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+    // Only the accessibility server's live read authorizes the pid. The
+    // workspace value updates through run-loop notifications this helper's
+    // accept loop does not service, so it is never a fallback: a nil AX read
+    // refuses. The workspace bundle id is kept only for the protected-surface
+    // check below.
+    guard let frontPid = liveFrontmostPid() else {
         throw HelperError(
             code: "desktop-target-not-frontmost",
-            message: "no frontmost application; call desktop_window_focus first."
+            message: "the frontmost application could not be read from Accessibility; input was not sent. Retry, or call desktop_window_focus first."
         )
     }
     let frontBundles = [
@@ -139,7 +141,7 @@ private func requireForeground(target: WireInputTarget) throws {
     guard let targetNumber = UInt32(target.windowId) else {
         throw HelperError(
             code: windowNotFrontmostCode,
-            message: "window '\(target.windowId)' has no window server number, so it cannot be confirmed frontmost; input was not sent."
+            message: "window '\(target.windowId)' could not be matched to one window server window (two windows of the app may share a size, position and title), so it cannot be confirmed as the key window; input was not sent. Ask the person to move or resize one of the windows, then call desktop_window_list and desktop_window_focus."
         )
     }
     let f = targetWin.window.frame
@@ -183,6 +185,21 @@ private func requirePointInTarget(target: WireInputTarget, at point: CGPoint) th
             code: "desktop-point-not-in-target",
             message: "point (\(Int(point.x)), \(Int(point.y))) belongs to another process; pointer event was not sent."
         )
+    }
+    // Another full window of the same app over the point refuses. A window
+    // that lies inside the target's frame is treated as the target's own popup
+    // and passes, as does a hit window with no window server number.
+    if let hitId = hit.windowId, hitId != target.windowId, UInt32(hitId) != nil,
+        let hitWin = wins.first(where: { $0.window.windowId == hitId })
+    {
+        let h = hitWin.window.frame
+        let hitRect = CGRect(x: h.x, y: h.y, width: h.width, height: h.height)
+        if !rect.insetBy(dx: -1, dy: -1).contains(hitRect) {
+            throw HelperError(
+                code: "desktop-point-not-in-target",
+                message: "point (\(Int(point.x)), \(Int(point.y))) is covered by another window of the target application; pointer event was not sent."
+            )
+        }
     }
 }
 

@@ -14,12 +14,41 @@
 //   G8  human first: no mouse or key event from the person within the pause
 
 import type { NativePoint, NativeRect } from "../../native-types.js";
-import type { DesktopForeground, DesktopHit, DesktopInputTarget } from "../../desktop-types.js";
+import type {
+  DesktopForeground,
+  DesktopHit,
+  DesktopInputTarget,
+  DesktopPlatform,
+} from "../../desktop-types.js";
 import { HUMAN_IDLE_ENV } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES } from "./desktop-errors.js";
 
 /** null when input may proceed, else the refusal. */
 export type FenceDecision = DesktopError | null;
+
+/**
+ * Whether a window id names exactly one OS window, so a session may hold it as
+ * its window lock. The macOS helper gives a window server number only when the
+ * match is unambiguous, and a synthetic `ax-<pid>-<index>` id otherwise (for
+ * example two stacked same-size windows with the same title). A synthetic id
+ * cannot be confirmed as the key window, so it is never granted. The helper
+ * also refuses input to any id that is not a window server number.
+ */
+export function lockableWindowId(platform: DesktopPlatform, windowId: string): boolean {
+  if (windowId.length === 0) return false;
+  return platform !== "macos" || !windowId.startsWith("ax-");
+}
+
+/** The refusal for a window that cannot hold the lock. */
+export function unlockableWindowError(windowId: string): DesktopError {
+  return new DesktopError(
+    DESKTOP_CODES.windowNotFrontmost,
+    `window ${windowId} could not be matched to exactly one OS window (two windows of the app ` +
+      "may share a size, position and title), so it cannot be confirmed as the key window and " +
+      "the input was not sent. Ask the person to move or resize one of the windows, then call " +
+      "`desktop_window_list` and `desktop_window_focus`.",
+  );
+}
 
 /**
  * G5. `listed` says whether an identity is on BROWX_DESKTOP_APPS: the refusal

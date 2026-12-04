@@ -17,6 +17,8 @@ import {
   humanFirstFence,
   humanIdleMsFrom,
   insideWindowFence,
+  lockableWindowId,
+  unlockableWindowError,
   type DesktopElementPath,
   type DesktopInputTarget,
   type DesktopKeyChord,
@@ -122,18 +124,25 @@ export function rectCenter(node: DesktopNode): NativePoint {
 }
 
 /** The input target for `window`, refused unless it is the session's locked
- *  window (RFC 0016 G5 window lock). The window always comes from the session's
- *  screen, so a mismatch means the grant moved between the read and the send. */
+ *  window (RFC 0016 G5 window lock). An unbound lock binds here, once, to the
+ *  window the first action addresses, so no input is dispatched with an
+ *  unbound lock; a later action on another window refuses. A window id that
+ *  cannot be confirmed (a synthetic macOS id) never binds and always refuses. */
 function lockedInputTarget(
   handle: DesktopSessionHandle,
   window: DesktopWindow,
 ): DesktopInputTarget {
+  if (!lockableWindowId(handle.platform, window.windowId)) {
+    throw unlockableWindowError(window.windowId);
+  }
   const granted = handle.windowLock.windowId;
-  if (granted !== undefined && granted !== window.windowId) {
+  if (granted === undefined) {
+    handle.windowLock.grant(window.windowId);
+  } else if (granted !== window.windowId) {
     throw new DesktopError(
       DESKTOP_CODES.windowNotFrontmost,
       "the window this input was resolved against is not this session's window, so the input " +
-        "was not sent. Take a fresh `snapshot` and retry.",
+        "was not sent. Call `desktop_window_focus` to move the session to that window.",
     );
   }
   return { pid: handle.target.pid, windowId: window.windowId };

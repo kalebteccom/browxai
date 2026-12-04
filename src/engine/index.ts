@@ -279,6 +279,8 @@ export {
 } from "./adapters/desktop/desktop-errors.js";
 export {
   foregroundFence,
+  lockableWindowId,
+  unlockableWindowError,
   hitTestFence,
   insideWindowFence,
   humanFirstFence,

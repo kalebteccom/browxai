@@ -15,6 +15,10 @@ import {
   DESKTOP_EXTRA_CODES,
   refusalFrom,
 } from "../engine/adapters/desktop/desktop-errors.js";
+import {
+  lockableWindowId,
+  unlockableWindowError,
+} from "../engine/adapters/desktop/desktop-fence.js";
 import type { ConfirmDecision } from "../policy/confirm.js";
 import { log } from "../util/logging.js";
 
@@ -101,6 +105,9 @@ export async function focusDesktopWindow(
       `no window of "${handle.target.identity}" matches (${matching.length} matched by title, ` +
         `${all.length} in all). Call \`desktop_window_list\` to see them.`,
     );
+  }
+  if (!lockableWindowId(handle.platform, window.windowId)) {
+    throw unlockableWindowError(window.windowId);
   }
   handle.guard.take("focus");
   handle.windowLock.grant(window.windowId);

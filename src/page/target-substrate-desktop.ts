@@ -22,7 +22,12 @@ export class DesktopTargetSubstrate implements TargetSubstrate {
   async title(): Promise<string> {
     try {
       const windows = await this.handle.driver.windows(this.handle.target.pid);
-      const win = lockedTargetWindow(windows, this.handle.windowLock, this.handle.target.identity);
+      const win = lockedTargetWindow(
+        windows,
+        this.handle.windowLock,
+        this.handle.target.identity,
+        this.handle.platform,
+      );
       return win.title || this.handle.target.name;
     } catch {
       return this.handle.target.name;

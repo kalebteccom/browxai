@@ -162,6 +162,30 @@ describe("preflightDesktopInput", () => {
     expect(helper.methods()).toEqual([]);
   });
 
+  it("binds an unbound lock to the first action's window, then refuses another window", async () => {
+    const { handle, helper } = makeHandle();
+    expect(handle.windowLock.windowId).toBeUndefined();
+    await preflightDesktopInput(handle, WINDOW, {});
+    expect(handle.windowLock.windowId).toBe("w1");
+    const before = helper.methods().length;
+    const other = { ...WINDOW, windowId: "w2" };
+    await expect(preflightDesktopInput(handle, other, {})).rejects.toThrow(
+      /^desktop-target-window-not-frontmost: /,
+    );
+    expect(helper.methods().length).toBe(before);
+    expect(handle.windowLock.windowId).toBe("w1");
+  });
+
+  it("never binds a synthetic macOS window id and refuses input to it", async () => {
+    const { handle, helper } = makeHandle();
+    const synthetic = { ...WINDOW, windowId: "ax-100-0" };
+    await expect(preflightDesktopInput(handle, synthetic, {})).rejects.toThrow(
+      /^desktop-target-window-not-frontmost: .*move or resize one of the windows/,
+    );
+    expect(handle.windowLock.windowId).toBeUndefined();
+    expect(helper.methods()).toEqual([]);
+  });
+
   it("refuses when the key window is another window of the target app", async () => {
     const { handle, helper } = makeHandle();
     helper.desktop.frontmost = { pid: 100, focusedWindowId: "w9" };
