@@ -1,6 +1,7 @@
 import type { ToolHost } from "./host.js";
 import { capabilityMissing, resolveConfirmHooks, type Capability } from "../util/capabilities.js";
 import { policyWidening } from "../util/config-ceiling.js";
+import { ConfigWriteError } from "../util/config-file-write.js";
 import { resolveOriginPolicy } from "../policy/origin.js";
 import { TOOL_LIST_MODES } from "../util/tool-list.js";
 import { TOOL_PROFILES } from "../util/tool-profile.js";
@@ -63,6 +64,25 @@ export function registerConfigApprovalTools(host: ToolHost): void {
   // ---------- config store ----------
 
   const refusal = (body: Record<string, unknown>) => jsonResult(body);
+
+  /** Run one config-store write. A file the store will not overwrite (a link,
+   *  another user's, malformed, changing under it) is a refusal, not a silent
+   *  success: the file and the store's copy are both left as they were. */
+  const persisted = (write: () => void) => {
+    try {
+      write();
+      return null;
+    } catch (e) {
+      if (!(e instanceof ConfigWriteError)) throw e;
+      return refusal({
+        ok: false,
+        error: e.code,
+        reason: e.reason,
+        path: e.path,
+        hint: "Nothing was saved. Fix or remove the file named in `path`, then try again. The server keeps running on the config it read at start.",
+      });
+    }
+  };
 
   const CONFIG_PATCH_SCHEMA = {
     testAttributes: z.array(z.string()).optional(),
@@ -219,7 +239,8 @@ export function registerConfigApprovalTools(host: ToolHost): void {
             hint: "`set_config` can only tighten policy keys: add confirm hooks and blocked origins, narrow allowed origins and plugins, turn disableWebSecurity off, raise chromiumSandbox toward on. Loosening one is the operator's decision, made in the server's environment (BROWX_CONFIRM_REQUIRED, BROWX_ALLOWED_ORIGINS, BROWX_BLOCKED_ORIGINS, BROWX_DISABLE_WEB_SECURITY, BROWX_PLUGINS, BROWX_CHROMIUM_SANDBOX).",
           });
         }
-        configStore.setLayer(scope, patch);
+        const failed = persisted(() => configStore.setLayer(scope, patch));
+        if (failed) return failed;
         return jsonResult({
           ok: true,
           scope,
@@ -237,7 +258,8 @@ export function registerConfigApprovalTools(host: ToolHost): void {
         inputSchema: { scope: z.enum(["user", "project"]).describe("Persistent layer to clear.") },
       },
       async ({ scope }) => {
-        configStore.resetLayer(scope);
+        const failed = persisted(() => configStore.resetLayer(scope));
+        if (failed) return failed;
         return jsonResult({ ok: true, cleared: scope, resolved: configStore.resolve() });
       },
     );

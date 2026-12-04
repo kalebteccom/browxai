@@ -1144,6 +1144,17 @@ the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
 restrictions.
 
+**A config write applies one patch to the file as it is now.** Several writers share
+`config.json`: every running browxai server and the Browxai.app settings pane. `set_config`
+and `reset_config` re-read the file, change only the scope they name, keep every key browxai
+does not know, and replace the file through a 0600 temp file, `fsync` and `rename(2)`, again
+if the file changed in between. They refuse, with `error: "config-not-written"` and the file
+left as it is, when the file is a symlink, not a regular file, owned by another user, over
+8 MB, or malformed: a running server never replaces a broken file with its in-memory copy,
+and never undoes an edit made after it started. The re-read changes only the file. What the
+running server enforces stays what it read at start plus its own patches, and the live
+capability set is fixed at start in any case, so a re-read cannot widen a running server.
+
 `BROWX_CONFIG_READONLY=1` goes further for embedders that manage config
 themselves: `set_config`, `reset_config` and `approve_actions` are not registered,
 so no harness can offer them to the model, and the config store refuses writes.

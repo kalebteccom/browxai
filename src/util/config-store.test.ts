@@ -1,7 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ConfigWriteError } from "./config-file-write.js";
 import {
   ConfigStore,
   envLayer,
@@ -320,6 +330,110 @@ describe("ConfigStore BROWX_CONFIG_READONLY", () => {
     expect(readFileSync(join(dir, "config.json"), "utf8")).toBe(before);
     // Reads still resolve the persisted layers.
     expect(s.resolve().headless).toBe(true);
+  });
+});
+
+describe("ConfigStore writes against the file on disk", () => {
+  const cfg = () => join(dir, "config.json");
+  const onDisk = () => JSON.parse(readFileSync(cfg(), "utf8")) as Record<string, unknown>;
+
+  it("keeps unknown keys at the top level and inside a layer", () => {
+    writeFileSync(
+      cfg(),
+      JSON.stringify({
+        user: { capabilities: ["read"], futureKey: { a: [1, 2] } },
+        appNote: "kept",
+        "x-nested": { deep: { list: [true, null, 1.5] } },
+      }),
+    );
+    const s = new ConfigStore(dir, {});
+    s.setLayer("user", { headless: true });
+    expect(onDisk()).toEqual({
+      user: { capabilities: ["read"], futureKey: { a: [1, 2] }, headless: true },
+      appNote: "kept",
+      "x-nested": { deep: { list: [true, null, 1.5] } },
+    });
+    s.resetLayer("user");
+    expect(onDisk()).toEqual({
+      appNote: "kept",
+      "x-nested": { deep: { list: [true, null, 1.5] } },
+    });
+  });
+
+  it("does not undo an edit another writer made after this server started", () => {
+    writeFileSync(cfg(), JSON.stringify({ user: { capabilities: ["read"] } }));
+    const s = new ConfigStore(dir, { BROWX_CAPABILITIES: "read,navigation,native-desktop" });
+    // The Browxai.app pane adds back the names the saved list left out.
+    writeFileSync(
+      cfg(),
+      JSON.stringify({
+        user: { capabilities: ["read", "navigation", "native-desktop"] },
+        project: { blockedOrigins: ["https://blocked.example"] },
+      }),
+    );
+    s.setLayer("user", { headless: true });
+    expect(onDisk()).toEqual({
+      user: { capabilities: ["read", "navigation", "native-desktop"], headless: true },
+      project: { blockedOrigins: ["https://blocked.example"] },
+    });
+    s.resetLayer("user");
+    expect(onDisk()).toEqual({ project: { blockedOrigins: ["https://blocked.example"] } });
+  });
+
+  it("never widens what the running server resolves from a re-read", () => {
+    writeFileSync(cfg(), JSON.stringify({ user: { capabilities: ["read"] } }));
+    const s = new ConfigStore(dir, { BROWX_CAPABILITIES: "read,navigation,eval" });
+    expect(s.resolve().capabilities).toEqual(["read"]);
+    // Another writer removes the narrowing and loosens an origin list on disk.
+    writeFileSync(cfg(), JSON.stringify({ user: { allowedOrigins: [] } }));
+    s.setLayer("user", { headless: true });
+    expect(onDisk()).toEqual({ user: { allowedOrigins: [], headless: true } });
+    // The store's own view is what it read at start plus its own patch.
+    expect(s.resolve().capabilities).toEqual(["read"]);
+    expect(s.getLayer("user")).toEqual({ capabilities: ["read"], headless: true });
+    // The next start reads the file.
+    expect(
+      new ConfigStore(dir, { BROWX_CAPABILITIES: "read,navigation,eval" }).resolve().capabilities,
+    ).toEqual(["read", "navigation", "eval"]);
+  });
+
+  it("merges an unstable patch onto the unstable keys on disk", () => {
+    writeFileSync(cfg(), JSON.stringify({ user: { unstable: { a: 1, b: 2 } } }));
+    const s = new ConfigStore(dir, {});
+    writeFileSync(cfg(), JSON.stringify({ user: { unstable: { a: 1, c: 3 } } }));
+    s.setLayer("user", { unstable: { b: 4 } });
+    expect(onDisk()).toEqual({ user: { unstable: { a: 1, c: 3, b: 4 } } });
+    expect(s.getLayer("user")).toEqual({ unstable: { a: 1, b: 4 } });
+  });
+
+  it("refuses to overwrite a file that became malformed, and keeps its own copy as it was", () => {
+    writeFileSync(cfg(), JSON.stringify({ user: { capabilities: ["read"] } }));
+    const s = new ConfigStore(dir, {});
+    for (const broken of ["{ half", JSON.stringify({ user: { capabilities: "read" } }), "[]"]) {
+      writeFileSync(cfg(), broken);
+      expect(() => s.setLayer("user", { headless: true })).toThrow(ConfigWriteError);
+      expect(() => s.resetLayer("user")).toThrow(/malformed.*left as it is/);
+      expect(readFileSync(cfg(), "utf8")).toBe(broken);
+      expect(s.getLayer("user")).toEqual({ capabilities: ["read"] });
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("refuses a config.json that is a symlink", () => {
+    const target = join(dir, "elsewhere.json");
+    writeFileSync(target, JSON.stringify({ user: { capabilities: ["read"] } }));
+    symlinkSync(target, cfg());
+    // The start-time read follows the link; only a write refuses it.
+    const s = new ConfigStore(dir, {});
+    expect(() => s.setLayer("user", { headless: true })).toThrow(/symbolic link/);
+    expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ user: { capabilities: ["read"] } });
+    expect(lstatSync(cfg()).isSymbolicLink()).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")("writes the file at 0600 and leaves no temp file", () => {
+    const s = new ConfigStore(dir, {});
+    s.setLayer("project", { headless: false });
+    expect(statSync(cfg()).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir)).toEqual(["config.json"]);
   });
 });
 

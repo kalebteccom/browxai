@@ -4,17 +4,20 @@
 //   built-in defaults < env (legacy BROWX_*) < user < project < session patch
 //
 // Persistent layers live in `<workspace>/config.json` as
-// `{ "user": {...}, "project": {...} }` and are mutated ONLY via
-// set_config / reset_config (the MCP tools). The file is machine-managed —
-// a malformed file degrades to "ignore that layer + warn", never a crash.
+// `{ "user": {...}, "project": {...} }`. Within browxai only set_config and
+// reset_config change them, through `editConfigFile` (config-file-write.ts),
+// which re-reads the file and applies just the patch, because the Browxai.app
+// settings pane and other running servers write the same file. A malformed
+// file stops the server at start and is never overwritten by a write.
 //
 // `workspace` (root path) is intentionally NOT config — it's the *location*
 // the store itself lives at, resolved before the store exists.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "./logging.js";
 import { invariant } from "./invariant.js";
+import { editConfigFile } from "./config-file-write.js";
 import { isToolListMode, parseToolList, TOOL_LIST_MODES, type ToolListMode } from "./tool-list.js";
 import {
   isToolProfile,
@@ -236,6 +239,22 @@ export function configReadonlyFromEnv(env: NodeJS.ProcessEnv = process.env): boo
   return v === "1" || v === "true";
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** `patch` over `current`: keys replace, `unstable` shallow-merges. Keys of
+ *  `current` the patch does not name, known or not, are kept. */
+function mergeLayer(current: ConfigLayer | undefined, patch: ConfigLayer): ConfigLayer {
+  const base = current ?? {};
+  const unstable = isPlainObject(base.unstable) ? base.unstable : {};
+  return {
+    ...base,
+    ...patch,
+    ...(patch.unstable ? { unstable: { ...unstable, ...patch.unstable } } : {}),
+  };
+}
+
 export class ConfigStore {
   private filePath: string;
   private workspaceRoot: string;
@@ -280,14 +299,13 @@ export class ConfigStore {
     }
   }
 
-  private save(): void {
-    try {
-      writeFileSync(this.filePath, JSON.stringify(this.persisted, null, 2) + "\n", "utf8");
-    } catch (e) {
-      log.warn(`config: failed to write ${CONFIG_FILE}`, {
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
+  /** Apply one edit to the file as it is on disk now, not to the copy this
+   *  store loaded: another server or the Browxai.app pane may have changed it
+   *  since, and keys this store does not know must survive. Throws
+   *  `ConfigWriteError` and leaves the file as it was when the file is a link,
+   *  not this user's, too large, malformed, or keeps changing. */
+  private write(edit: (file: Record<string, unknown>) => void): void {
+    editConfigFile(this.filePath, parsePersisted, edit);
   }
 
   /** Merge one layer onto an accumulator. Arrays replace; unstable shallow-merges. */
@@ -440,16 +458,17 @@ export class ConfigStore {
     return entry?.read(this) ?? {};
   }
 
-  /** Persist a patch into `user` or `project`. The only writer of config.json. */
+  /** Persist a patch into `user` or `project`. The file gets the patch merged
+   *  onto what it holds now; this store's copy gets it merged onto what the
+   *  copy held. The copy never takes in another writer's change, so nothing read
+   *  from disk after start reaches what this server resolves. The live
+   *  capability set is fixed at start in any case (server.ts). */
   setLayer(scope: PersistentScope, patch: ConfigLayer): void {
     this.assertWritable();
-    const current = this.persisted[scope] ?? {};
-    this.persisted[scope] = {
-      ...current,
-      ...patch,
-      ...(patch.unstable ? { unstable: { ...(current.unstable ?? {}), ...patch.unstable } } : {}),
-    };
-    this.save();
+    this.write((file) => {
+      file[scope] = mergeLayer(file[scope] as ConfigLayer | undefined, patch);
+    });
+    this.persisted[scope] = mergeLayer(this.persisted[scope], patch);
     log.info(`config: set scope="${scope}"`, { keys: Object.keys(patch) });
   }
 
@@ -463,8 +482,10 @@ export class ConfigStore {
   /** Clear a persistent layer entirely. */
   resetLayer(scope: PersistentScope): void {
     this.assertWritable();
+    this.write((file) => {
+      delete file[scope];
+    });
     delete this.persisted[scope];
-    this.save();
     log.info(`config: reset scope="${scope}"`);
   }
 }
