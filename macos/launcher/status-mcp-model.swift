@@ -8,10 +8,39 @@
 // - Claude Code is always addressed with `--scope user`, for remove as well as add, so a
 //   project or local entry of the same name is never touched.
 // - Detection reads config files. It never asks a client to health-check the server.
+// - The entry runs the app's wrapper with the fixed argument `bridge`, so the client reaches
+//   the app's daemon through `browxai bridge` (src/cli/bridge.ts) and the daemon's ceiling
+//   applies. An entry that runs the wrapper with no arguments is the older form: it starts a
+//   separate stdio server per client, and the pane offers to update it.
 
 import Foundation
 
 let mcpServerName = "browxai"
+
+/// The arguments after the wrapper in every entry this app writes, the same entry
+/// `browxai init` writes when it runs from the app (`bridgeEntry` in src/cli/init.ts).
+let mcpBridgeArguments = ["bridge"]
+
+/// What a configured `browxai` entry runs, as far as this app is concerned.
+enum McpEntryForm: Equatable {
+    /// This app's wrapper with `bridge`: the client uses the daemon.
+    case bridge
+    /// This app's wrapper with no arguments: an entry from before the bridge, which
+    /// starts its own stdio server.
+    case ownServer
+    /// Anything else, shown as the command and its arguments.
+    case other(String)
+}
+
+/// Classify a configured entry. `args` is nil when the entry has no `args` key.
+func mcpEntryForm(command: String, args: [String]?, wrapperPath: String?) -> McpEntryForm {
+    let list = args ?? []
+    if let wrapper = wrapperPath, command == wrapper {
+        if list == mcpBridgeArguments { return .bridge }
+        if list.isEmpty { return .ownServer }
+    }
+    return .other(([command] + list).joined(separator: " "))
+}
 
 enum McpClient: CaseIterable, Equatable {
     case claudeCode
@@ -54,8 +83,11 @@ enum McpOperation: Equatable {
 enum McpClientStatus: Equatable {
     case notInstalled
     case notConnected
+    /// This app's wrapper with `bridge`.
     case connected
-    /// Configured, but pointing at a different command than this app's launcher.
+    /// This app's wrapper with no arguments: the older entry that starts its own server.
+    case ownServer
+    /// Configured, but running something else: another launcher, or other arguments.
     case differentPath(String)
 }
 
@@ -68,6 +100,8 @@ struct McpClientDetection: Equatable {
     let configuredCommand: String?
     /// Real directory the tool was found in (first on the child's PATH), or nil.
     var binaryDirectory: String? = nil
+    /// The `args` of the configured entry, nil when it has none.
+    var configuredArgs: [String]? = nil
 }
 
 func mcpClientStatus(_ detection: McpClientDetection, wrapperPath: String?) -> McpClientStatus {
@@ -77,10 +111,11 @@ func mcpClientStatus(_ detection: McpClientDetection, wrapperPath: String?) -> M
     guard let configured = detection.configuredCommand else {
         return detection.binaryPath == nil ? .notInstalled : .notConnected
     }
-    if let wrapper = wrapperPath, configured == wrapper {
-        return .connected
+    switch mcpEntryForm(command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath) {
+    case .bridge: return .connected
+    case .ownServer: return .ownServer
+    case .other(let shown): return .differentPath(shown)
     }
-    return .differentPath(configured)
 }
 
 // MARK: - Argv
@@ -91,9 +126,9 @@ func mcpArgvSteps(client: McpClient, operation: McpOperation, wrapperPath: Strin
     func add(_ wrapper: String) -> [String] {
         switch client {
         case .claudeCode:
-            return ["mcp", "add", "--scope", "user", mcpServerName, "--", wrapper]
+            return ["mcp", "add", "--scope", "user", mcpServerName, "--", wrapper] + mcpBridgeArguments
         case .codex:
-            return ["mcp", "add", mcpServerName, "--", wrapper]
+            return ["mcp", "add", mcpServerName, "--", wrapper] + mcpBridgeArguments
         }
     }
     let remove: [String]
@@ -139,7 +174,22 @@ func mcpConfirmationText(
     let body =
         "Browxai will run:\n\n\(lines)\n\nThis changes \(client.configFileLabel). "
         + "Entries other than \"\(mcpServerName)\" are left alone."
+        + mcpBridgeSentence(clientTitle: client.title, operation: operation)
     return (verb, body)
+}
+
+/// What a bridge entry means, for the add and update confirmations. Empty for a remove.
+func mcpBridgeSentence(clientTitle: String, operation: McpOperation) -> String {
+    switch operation {
+    case .remove:
+        return ""
+    case .add:
+        return "\n\nThe entry runs browxai bridge, so \(clientTitle) uses the Browxai daemon and the capabilities and desktop apps set in the Capabilities pane."
+    case .update:
+        return "\n\nThe new entry runs browxai bridge, so \(clientTitle) uses the Browxai daemon and the capabilities and desktop apps set in the Capabilities pane. "
+            + "The old entry is replaced. If it ran browxai with no arguments, it started its own server, which ignores that pane. "
+            + "Restart \(clientTitle) after the update so it reconnects. Sessions the old entry opened end."
+    }
 }
 
 /// Fixed result line. Process output is never shown.
@@ -174,10 +224,25 @@ func claudeConfiguredCommand(fromJSON data: Data) -> String? {
     return command
 }
 
-/// `command` of the `[mcp_servers.browxai]` table in a Codex config. A read-only line scan,
-/// not a TOML parser: it handles the table header (bare or quoted key), stops at the next
-/// table header, and reads a basic or literal string value.
-func codexConfiguredCommand(fromTOML text: String) -> String? {
+/// `mcpServers.browxai.args` from a JSON config. Nil when the entry or the key is absent. A
+/// value that is not a list of strings comes back as one element holding a description, so it
+/// never reads as "no arguments".
+func jsonConfiguredArgs(fromJSON data: Data) -> [String]? {
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let servers = root["mcpServers"] as? [String: Any],
+        let entry = servers[mcpServerName] as? [String: Any],
+        let raw = entry["args"]
+    else { return nil }
+    guard let list = raw as? [Any], list.allSatisfy({ $0 is String && !($0 is NSNumber) }) else {
+        return ["(args that are not a list of strings)"]
+    }
+    return list.compactMap { $0 as? String }
+}
+
+/// The value of `key` in the `[mcp_servers.browxai]` table of a Codex config, as raw text. A
+/// read-only line scan, not a TOML parser: it handles the table header (bare or quoted key) and
+/// stops at the next table header.
+private func codexTableValue(_ key: String, fromTOML text: String) -> String? {
     var inTable = false
     // components(separatedBy:) splits CRLF too; split(separator: "\n") would keep "\r\n" as one character.
     for rawLine in text.components(separatedBy: .newlines) {
@@ -192,13 +257,73 @@ func codexConfiguredCommand(fromTOML text: String) -> String? {
                 || header == "[mcp_servers.'\(mcpServerName)']"
             continue
         }
-        guard inTable, line.hasPrefix("command") else { continue }
-        let afterKey = line.dropFirst("command".count).trimmingCharacters(in: .whitespaces)
+        guard inTable, line.hasPrefix(key) else { continue }
+        let afterKey = line.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
         guard afterKey.hasPrefix("=") else { continue }
-        let value = afterKey.dropFirst().trimmingCharacters(in: .whitespaces)
-        return parseTomlString(value)
+        return afterKey.dropFirst().trimmingCharacters(in: .whitespaces)
     }
     return nil
+}
+
+/// `command` of the `[mcp_servers.browxai]` table in a Codex config: a basic or literal string.
+func codexConfiguredCommand(fromTOML text: String) -> String? {
+    codexTableValue("command", fromTOML: text).flatMap(parseTomlString)
+}
+
+/// `args` of the `[mcp_servers.browxai]` table in a Codex config. Nil when the key is absent.
+/// Only a one-line array of basic or literal strings is read; anything else comes back as one
+/// element holding the raw text, so it never reads as "no arguments".
+func codexConfiguredArgs(fromTOML text: String) -> [String]? {
+    guard let raw = codexTableValue("args", fromTOML: text) else { return nil }
+    return parseTomlStringArray(raw) ?? [raw]
+}
+
+/// `["a", 'b']` on one line, with an optional trailing comma and comment. Nil for anything else.
+func parseTomlStringArray(_ value: String) -> [String]? {
+    var chars = Array(value)
+    guard chars.first == "[" else { return nil }
+    chars.removeFirst()
+    var out: [String] = []
+    var i = 0
+    func skipSpace() { while i < chars.count, chars[i] == " " || chars[i] == "\t" { i += 1 } }
+    while true {
+        skipSpace()
+        guard i < chars.count else { return nil }
+        if chars[i] == "]" { i += 1; break }
+        let quote = chars[i]
+        guard quote == "\"" || quote == "'" else { return nil }
+        var item = ""
+        i += 1
+        var closed = false
+        while i < chars.count {
+            let ch = chars[i]
+            if quote == "\"" && ch == "\\" {
+                guard i + 1 < chars.count else { return nil }
+                let next = chars[i + 1]
+                switch next {
+                case "\"", "\\": item.append(next)
+                case "n": item.append("\n")
+                case "t": item.append("\t")
+                default: return nil
+                }
+                i += 2
+                continue
+            }
+            if ch == quote { closed = true; i += 1; break }
+            item.append(ch)
+            i += 1
+        }
+        guard closed else { return nil }
+        out.append(item)
+        skipSpace()
+        guard i < chars.count else { return nil }
+        if chars[i] == "," { i += 1; continue }
+        if chars[i] == "]" { i += 1; break }
+        return nil
+    }
+    skipSpace()
+    guard i == chars.count || chars[i] == "#" else { return nil }
+    return out
 }
 
 private func parseTomlString(_ value: String) -> String? {

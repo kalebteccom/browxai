@@ -7,7 +7,8 @@
 //   - G7 hit test + window bounds: pointer events refuse if another process owns the point.
 //   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms),
 //     checked again before every posted event or down/up pair, not once per call.
-//   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI.
+//   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI,
+//     and never on Browxai's own app or this helper (the companion window holds its settings).
 //   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
 //   - G13 operator Stop: refuse all mutations once operatorStop is latched.
 //   - D27 polite quit: NSRunningApplication.terminate() only, never forceTerminate().
@@ -26,11 +27,17 @@ private let windowNotFrontmostCode = "desktop-target-window-not-frontmost"
 private let focusWaitSeconds: TimeInterval = 0.75
 private let focusPollSeconds: TimeInterval = 0.05
 
+// Lowercased: every lookup lowercases the bundle id first. The two Browxai ids
+// match the TypeScript refusal (`desktop-app-self` in desktop-app-policy.ts), so
+// input never lands on the companion window even when a session's target check
+// passed and the window then came to the front.
 private let deniedSystemBundleIds: Set<String> = [
     "com.apple.securityagent",
     "com.apple.loginwindow",
     "com.apple.usernotificationcenter",
     "com.apple.coreservicesuiagent",
+    "com.kalebtec.browxai",
+    "com.kalebtec.browxai.desktop-helper",
 ]
 
 private let stopLock = NSLock()
@@ -90,7 +97,27 @@ private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) thro
     }
 }
 
+private func requireTargetNotDenied(pid: Int32) throws {
+    // The helper's own pid is refused without a lookup, so a missing bundle id
+    // can never let input through to it.
+    if pid == getpid() {
+        throw HelperError(
+            code: "desktop-app-self",
+            message: "the target pid \(pid) is the desktop helper itself; input was not sent."
+        )
+    }
+    if let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased(),
+        deniedSystemBundleIds.contains(bundleId)
+    {
+        throw HelperError(
+            code: bundleId.hasPrefix("com.kalebtec.browxai") ? "desktop-app-self" : "desktop-app-high-reach",
+            message: "the target pid \(pid) is a protected surface; input was not sent."
+        )
+    }
+}
+
 private func requireForeground(target: WireInputTarget) throws {
+    try requireTargetNotDenied(pid: target.pid)
     // Only the accessibility server's live read authorizes the pid. The
     // workspace value updates through run-loop notifications this helper's
     // accept loop does not service, so it is never a fallback: a nil AX read

@@ -1,6 +1,8 @@
 // Local standalone self-check for macos/launcher/status-model.swift,
-// macos/desktop-helper/peer-auth.swift (`peerMayCall`) and
-// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker).
+// macos/desktop-helper/peer-auth.swift (`peerMayCall`),
+// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker), the capability
+// settings model (status-capability-check.swift, against test/fixtures/app-settings/)
+// and the owner authentication gate with a fake authenticator (status-owner-auth-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -10,7 +12,16 @@
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
-//     macos/desktop-helper/lifecycle.swift macos/launcher/status-model-check.swift \
+//     macos/desktop-helper/lifecycle.swift \
+//     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
+//     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
+//     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
+//     macos/launcher/status-capability-write-check.swift \
+//     macos/launcher/status-capability-pane-model.swift macos/launcher/status-capability-pane-io.swift \
+//     macos/launcher/status-capability-pane-check.swift \
+//     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
+//     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
+//     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
 import AppKit
@@ -804,8 +815,8 @@ enum StatusModelCheck {
 
         // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
         check(
-            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "MCP Clients", "Settings"],
-            "companion: four sidebar panes")
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "MCP Clients", "Settings"],
+            "companion: five sidebar panes")
         check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
         check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
         check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")
@@ -818,13 +829,14 @@ enum StatusModelCheck {
             appSnippets[0].text.contains("\"command\": \"/Applications/Browxai.app/Contents/Resources/bin/browxai\""),
             "mcp snippets: JSON uses the packaged launcher")
         check(
-            appSnippets[1].text == "claude mcp add --scope user browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'",
+            appSnippets[1].text == "claude mcp add --scope user browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai' 'bridge'",
             "mcp snippets: Claude Code command")
         check(buildMcpSnippets(wrapperPath: nil).count == 2, "mcp snippets: only the two npx entries without a packaged launcher")
         if let json = try? JSONSerialization.jsonObject(with: Data(appSnippets[0].text.utf8)) as? [String: Any],
             let servers = json["mcpServers"] as? [String: Any]
         {
             check(servers["browxai"] != nil, "mcp snippets: JSON parses and names browxai")
+            check(jsonConfiguredArgs(fromJSON: Data(appSnippets[0].text.utf8)) == ["bridge"], "mcp snippets: JSON runs the bridge")
         } else {
             check(false, "mcp snippets: JSON snippet must parse")
         }
@@ -875,13 +887,16 @@ enum StatusModelCheck {
         let w = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
         check(
             mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: w)
-                == [["mcp", "add", "--scope", "user", "browxai", "--", w]], "mcp argv: claude add")
+                == [["mcp", "add", "--scope", "user", "browxai", "--", w, "bridge"]], "mcp argv: claude add")
         check(
             mcpArgvSteps(client: .claudeCode, operation: .remove, wrapperPath: nil)
                 == [["mcp", "remove", "--scope", "user", "browxai"]], "mcp argv: claude remove pins user scope")
         check(
-            mcpArgvSteps(client: .codex, operation: .add, wrapperPath: w) == [["mcp", "add", "browxai", "--", w]],
+            mcpArgvSteps(client: .codex, operation: .add, wrapperPath: w) == [["mcp", "add", "browxai", "--", w, "bridge"]],
             "mcp argv: codex add")
+        check(
+            mcpArgvSteps(client: .claudeCode, operation: .update, wrapperPath: w)?.last?.suffix(2) == [w, "bridge"],
+            "mcp argv: update ends with the bridge entry")
         check(
             mcpArgvSteps(client: .codex, operation: .remove, wrapperPath: nil) == [["mcp", "remove", "browxai"]],
             "mcp argv: codex remove")
@@ -896,9 +911,20 @@ enum StatusModelCheck {
             steps: mcpArgvSteps(client: .claudeCode, operation: .add, wrapperPath: w)!)
         check(confirm.title == "Connect Browxai to Claude Code?", "mcp confirm: title")
         check(
-            confirm.body.contains("'/Users/a b/.local/bin/claude' mcp add --scope user browxai -- " + w)
+            confirm.body.contains("'/Users/a b/.local/bin/claude' mcp add --scope user browxai -- " + w + " bridge")
                 && confirm.body.contains("~/.claude.json"),
             "mcp confirm: exact command and file")
+        check(confirm.body.contains("The entry runs browxai bridge, so Claude Code uses the Browxai daemon"), "mcp confirm: add names the bridge")
+        let updConfirm = mcpConfirmationText(
+            client: .codex, operation: .update, binaryPath: "/b/codex",
+            steps: mcpArgvSteps(client: .codex, operation: .update, wrapperPath: w)!)
+        check(updConfirm.body.contains("The new entry runs browxai bridge") && updConfirm.body.contains("Restart Codex after the update so it reconnects."), "mcp confirm: update names the bridge and the reconnect")
+        check(updConfirm.body.contains("started its own server, which ignores that pane"), "mcp confirm: update explains the old form")
+        let rmConfirm = mcpConfirmationText(
+            client: .codex, operation: .remove, binaryPath: "/b/codex",
+            steps: mcpArgvSteps(client: .codex, operation: .remove, wrapperPath: nil)!)
+        check(!rmConfirm.body.contains("bridge"), "mcp confirm: remove does not mention the bridge")
+        check(!(confirm.body + updConfirm.body).contains("\u{2014}"), "mcp confirm: no em dash")
         check(
             mcpResultMessage(client: .codex, operation: .update, failedStep: 1, stepCount: 2, exitCode: 3, timedOut: false)
                 .contains("adding it again failed (exit code 3)"),
@@ -937,6 +963,26 @@ enum StatusModelCheck {
         check(codexConfiguredCommand(fromTOML: "[mcp_servers.browxai]\ncommand = unquoted\n") == nil, "codex config: unquoted value refused")
         check(codexConfiguredCommand(fromTOML: "") == nil, "codex config: empty file")
 
+        // Bridge entries: the args readers and the entry form.
+        check(jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x","args":["bridge"]}}}"#.utf8)) == ["bridge"], "json args: reads the list")
+        check(jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x"}}}"#.utf8)) == nil, "json args: absent key is nil")
+        check(jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x","args":[]}}}"#.utf8)) == [], "json args: empty list")
+        check(jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x","args":"bridge"}}}"#.utf8))?.count == 1 && jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x","args":"bridge"}}}"#.utf8)) != ["bridge"], "json args: a string is not read as a list")
+        check(jsonConfiguredArgs(fromJSON: Data(#"{"mcpServers":{"browxai":{"command":"/x","args":[1]}}}"#.utf8))?.isEmpty == false, "json args: a number is never read as no arguments")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.browxai]\ncommand = \"/x\"\nargs = [\"bridge\"]\n") == ["bridge"], "codex args: one-line array")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.browxai]\nargs = [ 'bridge', ]  # note\n") == ["bridge"], "codex args: literal string, trailing comma and comment")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.browxai]\ncommand = \"/x\"\n") == nil, "codex args: absent key is nil")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.browxai]\nargs = []\n") == [], "codex args: empty array")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.other]\nargs = [\"x\"]\n[mcp_servers.browxai]\ncommand = \"/x\"\n") == nil, "codex args: another table's args are not matched")
+        check(codexConfiguredArgs(fromTOML: "[mcp_servers.browxai]\nargs = [\n  \"bridge\",\n]\n") == ["["], "codex args: a multi-line array comes back raw, never as no arguments")
+        check(parseTomlStringArray("[\"a\\\"b\", 'c']") == ["a\"b", "c"] && parseTomlStringArray("[\"a\" \"b\"]") == nil && parseTomlStringArray("[\"a\"] x") == nil, "toml array: escapes, separators, trailing text")
+        check(mcpEntryForm(command: w, args: ["bridge"], wrapperPath: w) == .bridge, "entry form: bridge")
+        check(mcpEntryForm(command: w, args: nil, wrapperPath: w) == .ownServer && mcpEntryForm(command: w, args: [], wrapperPath: w) == .ownServer, "entry form: no args is the older form")
+        check(mcpEntryForm(command: w, args: ["bridge", "--socket", "/tmp/s"], wrapperPath: w) == .other(w + " bridge --socket /tmp/s"), "entry form: other arguments are shown")
+        check(mcpEntryForm(command: "/old", args: ["bridge"], wrapperPath: w) == .other("/old bridge"), "entry form: another launcher")
+        check(mcpEntryForm(command: w, args: ["bridge"], wrapperPath: nil) == .other(w + " bridge"), "entry form: no packaged launcher")
+        check(mcpBridgeArguments == ["bridge"], "entry form: the init entry's arguments")
+
         check(nodeVersionPrecedes("v9.0.0", "v26.5.0") && !nodeVersionPrecedes("v26.5.0", "v9.0.0"), "semver: numeric not lexicographic")
         check(nodeVersionPrecedes("v22.1.0", "v22.10.0"), "semver: minor numeric")
         let dirs = clientBinaryDirectories(home: "/Users/t", nodeVersionDirs: ["v9.0.0", "v26.5.0", "../evil", "v20.1.0/x", "notes"])
@@ -949,7 +995,9 @@ enum StatusModelCheck {
         let none = McpClientDetection(client: .codex, binaryPath: nil, configuredCommand: nil)
         check(mcpClientStatus(none, wrapperPath: w) == .notInstalled, "mcp status: not installed")
         check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: nil), wrapperPath: w) == .notConnected, "mcp status: not connected")
-        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: w), wrapperPath: w) == .connected, "mcp status: connected")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: w, configuredArgs: ["bridge"]), wrapperPath: w) == .connected, "mcp status: connected")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: w), wrapperPath: w) == .ownServer, "mcp status: wrapper with no args is the older form")
+        check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: nil, configuredCommand: w, configuredArgs: []), wrapperPath: w) == .ownServer, "mcp status: older form without the tool")
         check(mcpClientStatus(McpClientDetection(client: .codex, binaryPath: "/b", configuredCommand: "/old"), wrapperPath: w) == .differentPath("/old"), "mcp status: different path")
 
         // File readers, validators and the runner against a throwaway home.
@@ -1004,7 +1052,7 @@ enum StatusModelCheck {
         let msg = performMcpOperation(client: .claudeCode, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
         check(msg == "Connected to Claude Code. Restart Claude Code to load it.", "e2e: add success line, got \(msg)")
         let argv = (try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) ?? ""
-        check(argv == "mcp add --scope user browxai -- \(fakeWrapper)\n", "e2e: exact argv, got \(argv)")
+        check(argv == "mcp add --scope user browxai -- \(fakeWrapper) bridge\n", "e2e: exact argv, got \(argv)")
         let childEnv = (try? String(contentsOfFile: realMcpHome + "/env.txt", encoding: .utf8)) ?? ""
         check(!childEnv.contains("SECRET_TOKEN") && childEnv.contains("HOME=" + realMcpHome), "e2e: minimal child environment")
         let msg2 = performMcpOperation(client: .codex, operation: .add, appContents: appContents, home: realMcpHome, user: NSUserName())
@@ -1038,10 +1086,11 @@ enum StatusModelCheck {
         check(nvmPath.hasPrefix((resolveRealPath(nvmBin) ?? "?") + ":/usr/bin"), "nvm: child PATH leads with the bin dir, got \(nvmPath)")
 
         // Integrated client cards (status-companion-model.swift)
-        check(appSnippets[3].text == "[mcp_servers.browxai]\ncommand = \"/Applications/Browxai.app/Contents/Resources/bin/browxai\"", "codex snippet: TOML block")
-        check(appSnippets[2].text == "codex mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai'", "codex snippet: command")
+        check(appSnippets[3].text == "[mcp_servers.browxai]\ncommand = \"/Applications/Browxai.app/Contents/Resources/bin/browxai\"\nargs = [\"bridge\"]", "codex snippet: TOML block")
+        check(appSnippets[2].text == "codex mcp add browxai -- '/Applications/Browxai.app/Contents/Resources/bin/browxai' 'bridge'", "codex snippet: command")
         check(tomlStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "toml literal: quote and backslash")
         check(codexConfiguredCommand(fromTOML: appSnippets[3].text) == "/Applications/Browxai.app/Contents/Resources/bin/browxai", "codex snippet round-trips through the reader")
+        check(codexConfiguredArgs(fromTOML: appSnippets[3].text) == ["bridge"], "codex snippet args round-trip through the reader")
         let cardW = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
         let cards0 = buildMcpClientCards(
             detections: [
@@ -1052,10 +1101,17 @@ enum StatusModelCheck {
         check(cards0[0].headline == "Not connected" && cards0[0].buttons == [McpClientButton(title: "Connect", action: .mcpOperation(.claudeCode, .add), enabled: true)], "mcp cards: Connect offered")
         check(cards0[1].buttons.map { $0.action } == [.mcpOperation(.codex, .update), .mcpOperation(.codex, .remove)], "mcp cards: Update and Remove for another launcher")
         let cards1 = buildMcpClientCards(
-            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW, configuredArgs: ["bridge"])],
             wrapperPath: cardW, pendingAction: nil)
         check(cards1[0].headline == "Connected" && cards1[0].buttons.map { $0.title } == ["Remove"], "mcp cards: connected offers Remove")
+        check(cards1[0].detail.contains("browxai bridge"), "mcp cards: connected names the bridge")
         check(cards1[1].headline == "Not found" && cards1[1].buttons.isEmpty, "mcp cards: missing client has no button")
+        let cardsOld = buildMcpClientCards(
+            detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
+            wrapperPath: cardW, pendingAction: nil)
+        check(cardsOld[0].headline == "Runs its own server" && cardsOld[0].state == .warning, "mcp cards: the older entry is recognized")
+        check(cardsOld[0].buttons.map { $0.action } == [.mcpOperation(.claudeCode, .update), .mcpOperation(.claudeCode, .remove)], "mcp cards: the older entry is offered Update")
+        check(cardsOld[0].detail.contains("ignores the Capabilities pane") && cardsOld[0].detail.contains("restart Claude Code"), "mcp cards: the older entry says why and what next")
         let cardsBusy = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
             wrapperPath: cardW, pendingAction: .mcpOperation)
@@ -1072,8 +1128,8 @@ enum StatusModelCheck {
         let jw = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
         if case .success(let created) = transformMcpJsonConfig(existing: nil, operation: .add, wrapperPath: jw) {
             let obj = jsonObject(created)
-            let entry = (obj?["mcpServers"] as? [String: Any])?["browxai"] as? [String: String]
-            check(entry == ["command": jw], "json edit: absent file gets a new entry")
+            let entry = (obj?["mcpServers"] as? [String: Any])?["browxai"] as? [String: Any]
+            check(entry?.count == 2 && entry?["command"] as? String == jw && entry?["args"] as? [String] == ["bridge"], "json edit: absent file gets a bridge entry")
             check(created.map { String(decoding: $0, as: UTF8.self).hasSuffix("}\n") } == true, "json edit: output ends with a newline")
             check(created.map { String(decoding: $0, as: UTF8.self).contains("\"/Applications/Browxai.app/") } == true, "json edit: slashes are not escaped")
         } else { check(false, "json edit: add to an absent file must succeed") }
@@ -1083,8 +1139,15 @@ enum StatusModelCheck {
             check(obj["globalShortcut"] as? String == "Ctrl+Space" && obj["n"] as? Int == 7 && obj["on"] as? Bool == true && (obj["list"] as? [Any])?.count == 3, "json edit: unrelated keys are kept")
             let servers = obj["mcpServers"] as? [String: Any]
             check((servers?["other"] as? [String: Any])?["command"] as? String == "/o" && ((servers?["other"] as? [String: Any])?["env"] as? [String: String]) == ["K": "v"], "json edit: other servers are kept whole")
-            check(servers?["browxai"] as? [String: String] == ["command": jw], "json edit: the browxai entry is replaced")
+            let entry = servers?["browxai"] as? [String: Any]
+            check(entry?.count == 2 && entry?["command"] as? String == jw && entry?["args"] as? [String] == ["bridge"], "json edit: the browxai entry is replaced by the bridge entry")
         } else { check(false, "json edit: update of a rich file must succeed") }
+        let oldForm = Data(#"{"mcpServers":{"browxai":{"command":"/Applications/Browxai.app/Contents/Resources/bin/browxai"}}}"#.utf8)
+        if case .success(let migrated) = transformMcpJsonConfig(existing: oldForm, operation: .update, wrapperPath: jw) {
+            check(migrated != nil && migrated.map { jsonConfiguredArgs(fromJSON: $0) } == ["bridge"], "json edit: the older entry is rewritten as a bridge entry")
+        } else { check(false, "json edit: update of the older entry must succeed") }
+        let bridgeForm = Data(#"{"mcpServers":{"browxai":{"command":"/Applications/Browxai.app/Contents/Resources/bin/browxai","args":["bridge"]}}}"#.utf8)
+        check(transformMcpJsonConfig(existing: bridgeForm, operation: .update, wrapperPath: jw) == .success(nil), "json edit: a bridge entry is left alone")
         if case .success(let removed) = transformMcpJsonConfig(existing: richJSON, operation: .remove, wrapperPath: nil), let obj = jsonObject(removed) {
             let servers = obj["mcpServers"] as? [String: Any]
             check(servers?["browxai"] == nil && servers?["other"] != nil, "json edit: remove drops only browxai")
@@ -1111,7 +1174,12 @@ enum StatusModelCheck {
         check(mcpJsonStatus(jDet(false, .absent), wrapperPath: jw) == .notInstalled, "json status: not installed")
         check(mcpJsonStatus(jDet(true, .absent), wrapperPath: jw) == .notConnected, "json status: installed without a file")
         check(mcpJsonStatus(jDet(true, .present(configuredCommand: nil)), wrapperPath: jw) == .notConnected, "json status: file without an entry")
-        check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw)), wrapperPath: jw) == .connected, "json status: connected")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw, configuredArgs: ["bridge"])), wrapperPath: jw) == .connected, "json status: connected")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw)), wrapperPath: jw) == .ownServer, "json status: the older entry")
+        check(mcpJsonStatus(jDet(true, .present(configuredCommand: jw, configuredArgs: ["-x"])), wrapperPath: jw) == .differentPath(jw + " -x"), "json status: other arguments")
+        check(parseMcpJsonDetection(bridgeForm) == .present(configuredCommand: jw, configuredArgs: ["bridge"]), "json detect: reads the args")
+        let jUpd = mcpJsonConfirmationText(client: .cursor, operation: .update)
+        check(jUpd.body.contains("The new entry runs browxai bridge") && jUpd.body.contains("Restart Cursor after the update"), "json confirm: update names the bridge")
         check(mcpJsonStatus(jDet(true, .present(configuredCommand: "/old")), wrapperPath: jw) == .differentPath("/old"), "json status: different launcher")
         check(mcpJsonStatus(jDet(true, .unreadable("x")), wrapperPath: jw) == .unreadable("x"), "json status: unreadable")
         check(parseMcpJsonDetection(Data("nope".utf8)) == .unreadable("The file is not valid JSON."), "json detect: malformed")
@@ -1133,7 +1201,8 @@ enum StatusModelCheck {
         check(createMsg == "Connected to Claude Desktop. Quit and reopen Claude Desktop to load it.", "json io: create, got \(createMsg)")
         var cst = stat()
         check(stat(cfg, &cst) == 0 && (cst.st_mode & 0o777) == 0o600, "json io: new file is 0600")
-        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .present(configuredCommand: fakeWrapper), "json io: detects the written entry")
+        check(detectMcpJsonClient(.claudeDesktop, home: jhome).file == .present(configuredCommand: fakeWrapper, configuredArgs: ["bridge"]), "json io: detects the written bridge entry")
+        check(mcpJsonStatus(detectMcpJsonClient(.claudeDesktop, home: jhome), wrapperPath: fakeWrapper) == .connected, "json io: the written entry counts as connected")
         check(((try? mfm.contentsOfDirectory(atPath: cfgDir)) ?? []).sorted() == ["claude_desktop_config.json"], "json io: no backup or temp file for a new file")
 
         let original = #"{"globalShortcut":"Ctrl+Space","mcpServers":{"other":{"command":"/o"},"browxai":{"command":"/old"}}}"#
@@ -1185,7 +1254,7 @@ enum StatusModelCheck {
         let cursorDir = jhome + "/.cursor"
         try? mfm.createDirectory(atPath: cursorDir, withIntermediateDirectories: true)
         let cursorMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: appContents, home: jhome)
-        check(cursorMsg == "Connected to Cursor. Restart Cursor to load it." && detectMcpJsonClient(.cursor, home: jhome).file == .present(configuredCommand: fakeWrapper), "json io: Cursor path, got \(cursorMsg)")
+        check(cursorMsg == "Connected to Cursor. Restart Cursor to load it." && detectMcpJsonClient(.cursor, home: jhome).file == .present(configuredCommand: fakeWrapper, configuredArgs: ["bridge"]), "json io: Cursor path, got \(cursorMsg)")
         let noWrapperMsg = performMcpJsonOperation(client: .cursor, operation: .add, appContents: URL(fileURLWithPath: realMcpHome + "/NoApp/Contents"), home: jhome)
         check(noWrapperMsg.contains("no packaged launcher"), "json io: add without a launcher refused")
 
@@ -1198,6 +1267,12 @@ enum StatusModelCheck {
         check(jcards.map { $0.id } == ["json-claude-desktop", "json-cursor"], "json cards: ids in order")
         check(jcards[0].buttons == [McpClientButton(title: "Connect", action: .mcpJsonOperation(.claudeDesktop, .add), enabled: true)] && jcards[0].detail.contains("backup"), "json cards: Connect with a backup note")
         check(jcards[1].buttons.map { $0.action } == [.mcpJsonOperation(.cursor, .update), .mcpJsonOperation(.cursor, .remove)], "json cards: Update and Remove for another launcher")
+        let jcardsOld = buildMcpJsonClientCards(
+            detections: [McpJsonDetection(client: .claudeDesktop, installed: true, file: .present(configuredCommand: cardW))],
+            wrapperPath: cardW, pendingAction: nil)
+        check(jcardsOld[0].headline == "Runs its own server" && jcardsOld[0].buttons.map { $0.action } == [.mcpJsonOperation(.claudeDesktop, .update), .mcpJsonOperation(.claudeDesktop, .remove)], "json cards: the older entry is offered Update")
+        check(jcardsOld[0].detail.contains("backup"), "json cards: the update names the backup")
+        check(mcpClientsFooter.contains("browxai bridge") && !mcpClientsFooter.contains("\u{2014}"), "mcp footer: names the bridge, no em dash")
         let jcardsOther = buildMcpJsonClientCards(
             detections: [
                 McpJsonDetection(client: .claudeDesktop, installed: true, file: .unreadable("The file is not valid JSON.")),
@@ -1332,7 +1407,7 @@ enum StatusModelCheck {
         let disabledJSON = Data(#"{"mcpServers":{"other":{"command":"/o"},"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":true}}}"#.utf8)
         check(parseMcpJsonDetection(disabledJSON) == .disabled(configuredCommand: "node"), "antigravity: disabled entry parses as disabled")
         let enabledJSON = Data(#"{"mcpServers":{"browxai":{"command":"node","args":["x"],"env":{"K":"v"},"disabled":false}}}"#.utf8)
-        check(parseMcpJsonDetection(enabledJSON) == .present(configuredCommand: "node"), "antigravity: disabled false parses as present")
+        check(parseMcpJsonDetection(enabledJSON) == .present(configuredCommand: "node", configuredArgs: ["x"]), "antigravity: disabled false parses as present")
         check(mcpJsonStatus(McpJsonDetection(client: .antigravity, installed: true, file: .disabled(configuredCommand: "node")), wrapperPath: jw) == .disabled, "antigravity: disabled status")
         let agyCards = buildMcpJsonClientCards(
             detections: [McpJsonDetection(client: .antigravity, installed: true, file: .present(configuredCommand: "node"))],
@@ -1373,13 +1448,21 @@ enum StatusModelCheck {
         check(agyMsg == "Updated Antigravity. Restart Antigravity to load it. A backup is next to the file.", "antigravity edit: update, got \(agyMsg)")
         let agyAfter = (try? Data(contentsOf: URL(fileURLWithPath: agyConfig))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let agyServers = agyAfter?["mcpServers"] as? [String: Any]
-        check((agyServers?["browxai"] as? [String: String]) == ["command": fakeWrapper] && (agyServers?["other"] as? [String: String]) == ["command": "/o"], "antigravity edit: entry replaced with the launcher only, other server kept")
-        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .present(configuredCommand: fakeWrapper), "antigravity edit: no longer disabled")
+        let agyEntry = agyServers?["browxai"] as? [String: Any]
+        check(agyEntry?.count == 2 && agyEntry?["command"] as? String == fakeWrapper && agyEntry?["args"] as? [String] == ["bridge"] && (agyServers?["other"] as? [String: String]) == ["command": "/o"], "antigravity edit: entry replaced with the bridge entry, other server kept")
+        check(detectMcpJsonClient(.antigravity, home: ahome, applicationDirectories: []).file == .present(configuredCommand: fakeWrapper, configuredArgs: ["bridge"]), "antigravity edit: no longer disabled")
         let agyRm = performMcpJsonOperation(client: .antigravity, operation: .remove, appContents: appContents, home: ahome, now: Date(timeIntervalSince1970: 5_000_010))
         check(agyRm.hasPrefix("Removed from Antigravity."), "antigravity edit: remove, got \(agyRm)")
 
+        // Capability and desktop app settings (status-capability-check.swift)
+        checkCapabilitySettings()
+        // The launcher handoff of the settings file (status-daemon-env-check.swift)
+        checkDaemonEnvHandoff()
+        // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
+        checkOwnerAuthentication()
+
         if failures > 0 {
-            FileHandle.standardError.write(Data(("status-model-check: \(failures) failure(s)\n").utf8))
+            FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
             exit(1)
         }
         print("status-model-check: all \(checks) assertions passed")

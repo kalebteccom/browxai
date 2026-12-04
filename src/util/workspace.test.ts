@@ -16,6 +16,7 @@ import {
   assertReadableWorkspacePath,
   assertWritableWorkspacePath,
   assertWriteStaysInside,
+  protectedFileCopy,
   resolveDefaultProfileDir,
   resolveWorkspace,
   resolveWorkspaceReadPath,
@@ -162,6 +163,8 @@ describe("protected workspace paths", () => {
       "Profile-Snapshots/s1",
       "chrome-profile/Default/Cookies",
       ".browx-snapshot-key",
+      "daemon-settings.json",
+      "Daemon-Settings.JSON",
       "extensions/helper/background.js",
       "Extensions/helper/manifest.json",
     ])
@@ -175,6 +178,47 @@ describe("protected workspace paths", () => {
     expect(resolveWorkspaceWritePath(root, "extensions-notes/a.txt", "t")).toBe(
       join(root, "extensions-notes", "a.txt"),
     );
+  });
+
+  it("refuses the backup and temp copies the safe writers create beside a protected file", () => {
+    const root = join(tmp, "ws-copies");
+    mkdirSync(root);
+    for (const p of [
+      "config.json.browxai-bak-20261204-101500",
+      "config.json.browxai-bak-20261204-101500-2",
+      ".config.json.browxai-tmp-0a1b2c3d",
+      "daemon-settings.json.browxai-bak-20261204-101500",
+      ".daemon-settings.json.browxai-tmp-ffffffff",
+      "Daemon-Settings.json.BROWXAI-BAK-x",
+      ".DAEMON-SETTINGS.JSON.browxai-tmp-",
+      "plugins.json.browxai-tmp-1",
+      ".browx-snapshot-key.browxai-bak-1",
+      "..browx-snapshot-key.browxai-tmp-1",
+    ]) {
+      expect(() => resolveWorkspaceWritePath(root, p, "t"), p).toThrow(
+        /refusing to write .*a backup or temp copy of the workspace/,
+      );
+      expect(() => assertReadableWorkspacePath(root, join(root, p), "t"), p).toThrow(
+        /refusing to read/,
+      );
+    }
+    // Names that only look alike, and copies outside the workspace root.
+    for (const p of [
+      "config.json.bak",
+      "config.json.browxai-backup",
+      "my-config.json.browxai-bak-1",
+      "config.jsonbrowxai-bak-1",
+      "exports/config.json.browxai-bak-20261204-101500",
+      "exports/.daemon-settings.json.browxai-tmp-0a1b2c3d",
+    ])
+      expect(resolveWorkspaceWritePath(root, p, "t"), p).toBe(join(root, p));
+  });
+
+  it("names the protected file a copy belongs to", () => {
+    expect(protectedFileCopy("config.json.browxai-bak-20261204-101500")).toBe("config.json");
+    expect(protectedFileCopy(".daemon-settings.json.browxai-tmp-00")).toBe("daemon-settings.json");
+    expect(protectedFileCopy("config.json")).toBeNull();
+    expect(protectedFileCopy("notes.txt")).toBeNull();
   });
 
   it("follows a symlink inside the workspace before deciding", () => {
@@ -203,6 +247,7 @@ describe("read-protected workspace paths", () => {
     for (const p of [
       ".browx-snapshot-key",
       "config.json",
+      "daemon-settings.json",
       "plugins.json",
       "profile/Default/Cookies",
       "profiles/a/Cookies",

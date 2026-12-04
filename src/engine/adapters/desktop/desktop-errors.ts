@@ -56,6 +56,9 @@ export const DESKTOP_EXTRA_CODES = {
   ambiguous: "desktop-app-ambiguous",
   /** An app on the built-in high-reach list that the operator did not list. */
   highReach: "desktop-app-high-reach",
+  /** Browxai's own app or its desktop helper. Refused for every verb, listed or
+   *  not: a session on the companion window could click its own settings. */
+  selfApp: "desktop-app-self",
   /** A session open or launch that needs a person, refused because nobody was asked. */
   needsPerson: "desktop-app-needs-person",
   /** A limit or budget variable that is not a whole number. */

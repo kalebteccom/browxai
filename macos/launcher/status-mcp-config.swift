@@ -98,17 +98,21 @@ func findClientBinary(_ client: McpClient, home: String) -> ClientTool? {
 func detectMcpClient(_ client: McpClient, home: String) -> McpClientDetection {
     let tool = findClientBinary(client, home: home)
     let command: String?
+    let args: [String]?
     switch client {
     case .claudeCode:
-        command = readMcpConfigFile(path: "\(home)/.claude.json", home: home)
-            .flatMap { claudeConfiguredCommand(fromJSON: $0) }
+        let data = readMcpConfigFile(path: "\(home)/.claude.json", home: home)
+        command = data.flatMap { claudeConfiguredCommand(fromJSON: $0) }
+        args = data.flatMap { jsonConfiguredArgs(fromJSON: $0) }
     case .codex:
-        command = readMcpConfigFile(path: "\(home)/.codex/config.toml", home: home)
+        let text = readMcpConfigFile(path: "\(home)/.codex/config.toml", home: home)
             .flatMap { String(data: $0, encoding: .utf8) }
-            .flatMap { codexConfiguredCommand(fromTOML: $0) }
+        command = text.flatMap { codexConfiguredCommand(fromTOML: $0) }
+        args = text.flatMap { codexConfiguredArgs(fromTOML: $0) }
     }
     return McpClientDetection(
-        client: client, binaryPath: tool?.path, configuredCommand: command, binaryDirectory: tool?.directory)
+        client: client, binaryPath: tool?.path, configuredCommand: command, binaryDirectory: tool?.directory,
+        configuredArgs: args)
 }
 
 func detectAllMcpClients(home: String = NSHomeDirectory()) -> [McpClientDetection] {

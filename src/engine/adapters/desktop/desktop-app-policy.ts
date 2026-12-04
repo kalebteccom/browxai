@@ -3,6 +3,7 @@
 // so every row tests without a desktop.
 //
 //                              open, launch                quit
+//   Browxai itself             refuse (desktop-app-self)   refuse
 //   list empty                 refuse (not allowlisted)    refuse
 //   listed, not high-reach     allow                       allow
 //   listed, high-reach         a person, every time        allow
@@ -12,12 +13,39 @@
 // "A person" is the `native_desktop_app` confirm hook. `approve_actions` cannot
 // grant it, and with no human channel it refuses. Quit is polite only, and only
 // for an app on the list.
+//
+// "Browxai itself" is the app's own bundle id and its desktop helper's. It is
+// checked first, so listing it on BROWX_DESKTOP_APPS changes nothing: a session
+// on the companion window could otherwise click the controls that set what the
+// agent may do. The helper refuses input to both ids again on its side.
 
 import type { DesktopAppVerb, DesktopAppVerdict, DesktopPlatform } from "../../desktop-types.js";
 import { APPS_ENV, notAllowlistedError, onDesktopList } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import { highReachCategory } from "./desktop-high-reach.js";
 import { formatIdentity, type DesktopIdentity } from "./desktop-identity.js";
+
+/** Browxai's own bundle ids: the app with the companion window, and the desktop
+ *  helper. Exact ids, compared without case, as every bundle id is. */
+export const BROWXAI_SELF_BUNDLE_IDS: readonly string[] = [
+  "com.kalebtec.browxai",
+  "com.kalebtec.browxai.desktop-helper",
+];
+
+/** Whether `id` names Browxai's own app or its desktop helper. */
+export function isBrowxaiSelf(id: DesktopIdentity): boolean {
+  if (id.form !== "bundle") return false;
+  const value = id.value.toLowerCase();
+  return BROWXAI_SELF_BUNDLE_IDS.some((self) => self.toLowerCase() === value);
+}
+
+function selfRefusal(identity: string, verb: DesktopAppVerb): DesktopError {
+  return new DesktopError(
+    DESKTOP_EXTRA_CODES.selfApp,
+    `"${identity}" is Browxai itself, so ${verb} is refused. A desktop session never reaches ` +
+      `Browxai's own windows, even when ${APPS_ENV} lists it.`,
+  );
+}
 
 function refuse(identity: string, error: DesktopError): DesktopAppVerdict {
   return { kind: "refuse", identity, code: error.code, error: error.message };
@@ -30,6 +58,7 @@ export function desktopAppVerdict(
   platform: DesktopPlatform,
 ): DesktopAppVerdict {
   const identity = formatIdentity(id);
+  if (isBrowxaiSelf(id)) return refuse(identity, selfRefusal(identity, verb));
   if (apps.length === 0) return refuse(identity, notAllowlistedError(platform));
   const listed = onDesktopList(apps, id);
   const category = highReachCategory(id);

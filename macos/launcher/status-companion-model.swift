@@ -8,6 +8,7 @@ import Foundation
 enum CompanionPane: Int, CaseIterable, Equatable {
     case overview
     case permissions
+    case capabilities
     case mcpClients
     case settings
 
@@ -15,6 +16,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         switch self {
         case .overview: return "Overview"
         case .permissions: return "Permissions"
+        case .capabilities: return "Capabilities"
         case .mcpClients: return "MCP Clients"
         case .settings: return "Settings"
         }
@@ -25,6 +27,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         switch self {
         case .overview: return "gauge"
         case .permissions: return "hand.raised"
+        case .capabilities: return "switch.2"
         case .mcpClients: return "link"
         case .settings: return "gearshape"
         }
@@ -191,19 +194,23 @@ func tomlStringLiteral(_ value: String) -> String {
     return out + "\""
 }
 
-/// Config snippets a user can paste into an MCP client. Browxai never writes client config.
-/// `wrapperPath` is the packaged launcher inside the app bundle, or nil when it is not present.
+/// Config snippets a user can paste into an MCP client. `wrapperPath` is the packaged launcher
+/// inside the app bundle, or nil when it is not present. The app's snippets run `browxai bridge`,
+/// the same entry the one-click connect writes, so the client uses the app's daemon.
 func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
     var snippets: [McpSnippet] = []
     if let path = wrapperPath {
+        let args = mcpBridgeArguments.map(jsonStringLiteral).joined(separator: ", ")
+        let tomlArgs = mcpBridgeArguments.map(tomlStringLiteral).joined(separator: ", ")
+        let shellArgs = mcpBridgeArguments.map(shellQuote).joined(separator: " ")
         snippets.append(
             McpSnippet(
                 title: "Claude Desktop, Cursor and .mcp.json",
-                subtitle: "Uses the launcher inside this app, so nothing else needs installing.",
+                subtitle: "Uses the launcher inside this app and the Browxai daemon, so nothing else needs installing.",
                 text: """
                     {
                       "mcpServers": {
-                        "browxai": { "command": \(jsonStringLiteral(path)) }
+                        "browxai": { "command": \(jsonStringLiteral(path)), "args": [\(args)] }
                       }
                     }
                     """))
@@ -211,17 +218,17 @@ func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
             McpSnippet(
                 title: "Claude Code",
                 subtitle: "Run this once in a terminal.",
-                text: "claude mcp add --scope user browxai -- \(shellQuote(path))"))
+                text: "claude mcp add --scope user browxai -- \(shellQuote(path)) \(shellArgs)"))
         snippets.append(
             McpSnippet(
                 title: "Codex (command)",
                 subtitle: "Run this once in a terminal.",
-                text: "codex mcp add browxai -- \(shellQuote(path))"))
+                text: "codex mcp add browxai -- \(shellQuote(path)) \(shellArgs)"))
         snippets.append(
             McpSnippet(
                 title: "Codex (config file)",
                 subtitle: "Add to ~/.codex/config.toml, then restart Codex.",
-                text: "[mcp_servers.browxai]\ncommand = \(tomlStringLiteral(path))"))
+                text: "[mcp_servers.browxai]\ncommand = \(tomlStringLiteral(path))\nargs = [\(tomlArgs)]"))
     }
     snippets.append(
         McpSnippet(
@@ -243,6 +250,21 @@ func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
 }
 
 // MARK: - Integrated clients (one-click connect)
+
+func mcpConnectedDetail(_ configFileLabel: String) -> String {
+    "Browxai is set up in \(configFileLabel) and uses the Browxai daemon through browxai bridge."
+}
+
+func mcpOwnServerDetail(_ clientTitle: String) -> String {
+    "This entry is from an older version of Browxai. It starts a separate Browxai server for \(clientTitle), "
+        + "which ignores the Capabilities pane. Update it to use the Browxai daemon, then restart \(clientTitle)."
+}
+
+/// The line under the MCP Clients cards.
+let mcpClientsFooter =
+    "Every entry Browxai writes runs browxai bridge, so the client uses the Browxai daemon and the ceiling "
+    + "set in the Capabilities pane. A daemon restart ends the sessions it holds. The bridge connects again "
+    + "when the daemon is back."
 
 struct McpClientButton: Equatable {
     let title: String
@@ -291,8 +313,16 @@ func buildMcpClientCards(
         case .connected:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .ok, headline: "Connected",
-                detail: "Browxai is set up in \(client.configFileLabel).",
+                detail: mcpConnectedDetail(client.configFileLabel),
                 buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
+        case .ownServer:
+            return McpClientCard(
+                id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Runs its own server",
+                detail: mcpOwnServerDetail(client.title),
+                buttons: [
+                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button("Remove", .remove, enabled: canWrite && !busy),
+                ])
         case .differentPath(let path):
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Connected to a different launcher",
@@ -355,8 +385,16 @@ func buildMcpJsonClientCards(
         case .connected:
             return McpClientCard(
                 id: id, title: client.title, state: .ok, headline: "Connected",
-                detail: "Browxai is set up in \(client.configFileLabel).",
+                detail: mcpConnectedDetail(client.configFileLabel),
                 buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: !busy)])
+        case .ownServer:
+            return McpClientCard(
+                id: id, title: client.title, state: .warning, headline: "Runs its own server",
+                detail: mcpOwnServerDetail(client.title) + " A backup is saved first.",
+                buttons: [
+                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button("Remove", .remove, enabled: !busy),
+                ])
         case .differentPath(let path):
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Connected to a different launcher",

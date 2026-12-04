@@ -3,8 +3,10 @@
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and
-Settings panes (step 9), the first-run welcome (step 10) and the desktop helper
-staying up, coming back and staying stopped (step 11). All live GUI and
+Settings panes (step 9), the first-run welcome (step 10), the desktop helper
+staying up, coming back and staying stopped (step 11), the Capabilities pane
+(step 12) and the launcher handoff, restart and bridge entries (step 13).
+All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
 by a local self-check (the command is in `macos/launcher/status-model-check.swift`),
@@ -167,8 +169,9 @@ stays open. The timer stops itself once all are closed.
      `~/.codex/config.toml`), and a collapsed Manual setup section (open when no
      client is installed).
    - Click Connect on Claude Code. Expected: a confirmation naming the exact
-     `claude mcp add --scope user browxai -- <app>/Contents/Resources/bin/browxai`
-     command and `~/.claude.json`, with Cancel as the default button. Cancel
+     `claude mcp add --scope user browxai -- <app>/Contents/Resources/bin/browxai bridge`
+     command and `~/.claude.json`, a paragraph saying the entry runs browxai
+     bridge and uses the Browxai daemon, with Cancel as the default button. Cancel
      changes nothing. Confirm. Expected: "Connected to Claude Code. Restart
      Claude Code to load it.", the row turns Connected, and `claude mcp list`
      shows browxai. Repeat for Codex (`codex mcp list`). Remove each. Expected:
@@ -179,7 +182,8 @@ stays open. The timer stops itself once all are closed.
      `~/Library/Application Support/Claude/claude_desktop_config.json` and the
      backup, then "Connected to Claude Desktop. Quit and reopen Claude Desktop
      to load it." Check the file: the other servers and settings are still
-     there, the `browxai` entry holds the full path to the app's launcher, a
+     there, the `browxai` entry holds the full path to the app's launcher and
+     `"args": ["bridge"]`, a
      `claude_desktop_config.json.browxai-bak-<date>` file with mode 600 sits
      next to it, and Claude Desktop lists the server after a restart. Remove it
      and check the entry is gone. Repeat for Cursor (`~/.cursor/mcp.json`).
@@ -261,6 +265,169 @@ stays open. The timer stops itself once all are closed.
 gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       `kill -9` on the helper brings it back after about 10 s, and `Stop Helper`
       leaves it down (state `not running`, last exit code 0).
+
+12. **Capabilities pane**
+    These steps check what the pane shows and writes. Step 13 checks that the
+    daemon picks the change up. Before you start, copy `~/.browxai/config.json`,
+    `~/Library/Application Support/Browxai/daemon-settings.json` (if present)
+    and the MCP client configs somewhere safe, and restore them at the end.
+    - Open the companion window. Expected: the sidebar reads Overview,
+      Permissions, Capabilities, MCP Clients, Settings. Choose Capabilities.
+      Expected: "Reading capability settings..." for at most a few seconds, then
+      the pane: a sources card (Ceiling, Saved, Live), no notice about the
+      launcher, five groups (On by default, Off by default, High reach,
+      Asks you first, Environment only), Saved config, Desktop apps, Add app..., Reload and
+      four footer lines, the first saying MCP Clients entries reach the daemon
+      through browxai bridge.
+    - With the daemon running, Live lists the daemon's capabilities (compare with
+      `browxai call get_config`). Stop the daemon from the popover. Expected:
+      within a few seconds Live says the daemon is stopped and the rows say
+      "The daemon is stopped. It turns this on when it starts." Start it again.
+      Expected: Live lists the set again. With the daemon running but the socket
+      path broken (for example `launchctl setenv BROWX_SOCKET /tmp/none.sock`
+      and relaunch the app), Expected: "Browxai could not ask the daemon."
+      Undo the setenv afterwards.
+    - Environment only rows (credentials, captcha, native-secrets,
+      operator-channel, live-view) have no switch. Asks you first holds
+      self-approval and human-gate-override, each with a switch.
+    - Owner authentication, ON. Stop the daemon first. Turn on self-approval.
+      Expected: a warning-style sheet with the self-approval warning, the
+      paragraph that starts "Removes a check that asks you.", the save paragraph
+      and a last paragraph saying macOS asks for Touch ID, your Apple Watch or
+      your login password next. Confirm. Expected: the macOS authentication
+      sheet reads "Browxai is trying to turn on self-approval in its settings
+      file." and offers Touch ID (or the password on a Mac without it). While it
+      is up, the pane's switches are disabled. Authenticate. Expected: "Saved."
+      at the bottom and the file holds self-approval.
+    - Owner authentication, cancel. Note the file's bytes (`shasum` it). Turn on
+      human-gate-override, confirm the sheet, then Cancel the macOS
+      authentication sheet. Expected: "Authentication was cancelled, so
+      human-gate-override stays off. Nothing was changed.", the switch goes back
+      to off, and the file's `shasum` and its backups are unchanged.
+    - Owner authentication, OFF. Turn self-approval off. Expected: the standard
+      "Turn off self-approval?" sheet, no macOS authentication sheet after you
+      confirm, and the file no longer holds self-approval.
+    - Owner authentication, other switches. With self-approval on in the file,
+      turn on clipboard. Expected: no authentication sheet, and the file keeps
+      self-approval. With `launchctl setenv BROWX_CAPABILITIES read,navigation,action,human,self-approval`
+      and no settings file, relaunch the app and turn on clipboard. Expected:
+      the sheet says self-approval stays off because the file takes it only from
+      its own switch, no authentication sheet, and the file has no
+      self-approval. Undo the setenv.
+    - Stop the daemon first. Turn on clipboard. Expected: a sheet titled "Turn
+      on clipboard?" with the off by default tier copy, a paragraph naming
+      `~/Library/Application Support/Browxai/daemon-settings.json` and saying
+      the daemon applies it the next time it starts, and Cancel and Turn on.
+      Cancel. Expected: the switch goes back to off and no file appears. Repeat
+      and confirm. Expected: "Saved. The Browxai daemon applies it the next time
+      it starts." at the bottom, the daemon stays stopped, and the file exists
+      at mode 600 in a 700 folder and holds the four defaults plus clipboard.
+      Start the daemon again.
+    - Turn on native-desktop. Expected: a warning-style sheet with the
+      native-desktop warning and the High reach paragraph. Confirm. Expected: a
+      backup `daemon-settings.json.browxai-bak-<date>` at mode 600 next to it.
+    - Stale view. With the pane open, edit `daemon-settings.json` by hand (for
+      example drop clipboard), then flip a switch without clicking Reload and
+      confirm. Expected: "The Browxai settings file changed while it was being
+      edited. Nothing was changed. Reload and try again." and your hand edit is
+      kept. Click Reload. Expected: the pane shows your edit.
+    - Put `"live-view"` into the file's capabilities by hand and Reload.
+      Expected: a notice naming the problem and saying the daemon starts with
+      the default capabilities and no desktop app, Ceiling reads "The default
+      set, because the Browxai settings file cannot be used", the desktop apps
+      note says the daemon reaches no desktop app, and every switch, Add app...
+      and the app buttons are disabled. Restore the file.
+    - Saved list. Write `{"user":{"capabilities":["read","navigation","action","human"]},"headless":false}`
+      into `~/.browxai/config.json` with native-desktop on in the settings file,
+      and Reload. Expected: the native-desktop row is orange and says
+      "Off: your saved config (~/.browxai/config.json, user.capabilities) leaves
+      it out.", and the Saved config card says the list leaves out native-desktop
+      with a Remove saved list button. Click it. Expected: a sheet titled "Remove
+      your saved capability list?" naming `~/.browxai/config.json`, a last
+      paragraph saying Browxai restarts the daemon so it applies the change now,
+      and Remove list and restart. Confirm. Expected: the file keeps `headless`
+      and every other key, only `user.capabilities` is gone, a backup sits next
+      to it, the daemon restarts, and native-desktop turns green.
+    - Add a `project.capabilities` list by hand and Reload. Expected: the card
+      says the project list wins and Browxai does not edit it. Relaunch the app
+      with `launchctl setenv BROWX_CONFIG_READONLY 1` set. Expected: Remove
+      saved list is disabled and the card says why. Undo the setenv.
+    - Desktop apps. Click Add app.... Expected: a sheet with a picker of running
+      apps (Browxai itself is not in it) and a bundle id field. Pick an app and
+      Continue. Expected: "Allow agents to read and act on <name>?" naming the
+      app and its bundle id. Confirm. Expected: the row shows "Opens with no
+      prompt. Sessions open on it by default." Add `com.apple.Terminal` by
+      typing it. Expected: a warning sheet saying every session open asks you
+      first, and a paragraph saying sessions keep opening on the first app.
+      Type `com.kalebtec.browxai` and `not a bundle`. Expected: "Browxai cannot
+      control itself." and "not a bundle is not a bundle id.", nothing written.
+      Remove the default app while two others remain. Expected: refused with
+      "Make another app the default first." Use Make default, then Remove.
+    - Light and Dark appearance: readable text, no clipped rows, switches and
+      buttons line up at the window's minimum width (640 pt) and when wider.
+    - Close the window. Expected: no further `node ... call get_config` process
+      in Activity Monitor, and `lsof -p <app pid> | grep -c PIPE` does not grow
+      across several Reload clicks.
+
+13. **Launcher handoff, restart and bridge entries**
+    The launcher reads the settings file at every daemon start. A change in the
+    pane restarts a running daemon. Use the same backups as step 12.
+    - Restart. With the daemon running, turn on clipboard. Expected: a sheet
+      whose save paragraph ends "and restarts the Browxai daemon. Open sessions
+      will close." and a Turn on and restart button. Open a session from a
+      connected client first, then confirm. Expected: the popover shows the
+      daemon restarting, then "Saved. Daemon restarted. The pane shows what the
+      daemon reports now." The daemon's pid changed (popover or
+      `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`), and the open
+      session is gone.
+    - Effective state. Within about ten seconds of the restart, Live lists
+      clipboard and the clipboard row reads "On." with no pending restart.
+      `browxai call get_config` in a terminal shows the same set.
+      `ps eww <daemon pid> | tr ' ' '\n' | grep BROWX_` shows
+      `BROWX_CAPABILITIES` with the file's list and no other new `BROWX_*`
+      variable.
+    - Desktop apps. Add an app and confirm "Allow and restart". Expected:
+      `BROWX_DESKTOP_APPS` in the daemon's environment holds it, and a
+      `macos-app` session on it opens when native-desktop is on. Remove it.
+      Expected: the variable is gone after the restart.
+    - Precedence. `launchctl setenv BROWX_CAPABILITIES read,navigation,action,human,eval`,
+      restart the daemon from the popover, and Reload. Expected: a notice that
+      the launch environment differs from the settings file and the file wins,
+      and Live does not list eval. Undo the setenv.
+    - Fail closed. Write `{"version":1,"capabilities":["read","operator-channel"]}`
+      into the settings file and restart the daemon from the popover. Expected:
+      `~/Library/Logs/Browxai/browxai.log` has a line saying the settings file
+      cannot be used (capability-not-offered) and the daemon starts with the
+      default capabilities and no desktop app. Live lists read, navigation,
+      action and human, `BROWX_DESKTOP_APPS` is absent from the daemon's
+      environment, and the pane shows the notice from step 12. Make the file a
+      symlink to a valid copy and restart. Expected: the same fail-closed start.
+      Restore the file.
+    - Restart failure (optional, hard to provoke). Open a sheet while the
+      daemon runs, then `launchctl bootout gui/$(id -u)/com.kalebtec.browxai.agent`
+      in a terminal before you confirm. Expected: "Saved." followed by the
+      restart result line as it is, then "The change stays saved." Register the
+      login item again from the popover.
+    - Bridge entry reconnect. In MCP Clients, a client connected with an older
+      build shows "Runs its own server" with Update and Remove (set one up by
+      hand with `claude mcp add --scope user browxai -- <app>/Contents/Resources/bin/browxai`).
+      Click Update. Expected: a confirmation listing the remove and the add
+      with `bridge`, and a paragraph saying the old entry is replaced and to
+      restart the client. Confirm, restart the client. Expected: the row reads
+      Connected, the client lists browxai's tools, `ps` shows `cli.js bridge`
+      under the client and no `cli.js` without arguments, and a capability
+      turned on in the pane is live for that client. Repeat for Codex, Claude
+      Desktop and Cursor (JSON entries keep a backup).
+    - Reconnect after a restart. With a bridged client connected, change a
+      capability in the pane. Expected: the client's next call after the
+      restart works without restarting the client, with any open session gone.
+      The daemon declares no `tools.listChanged` and the bridge sends no
+      `notifications/tools/list_changed`, so a tool the change newly lists
+      (with the default `toolList: enabled`) shows up in the client only after
+      it lists tools again, usually on its own restart. Note what each client
+      does.
+    - Light and Dark appearance for the MCP Clients footer line and the
+      Runs its own server row.
 
 ## Unverified in S2
 

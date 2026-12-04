@@ -1,0 +1,32 @@
+{
+  "self": ["com.kalebtec.browxai", "com.kalebtec.browxai.desktop-helper"],
+  "valid": [
+    "com.example.mail",
+    "company.thebrowser.Browser",
+    "COM.EXAMPLE.MAIL",
+    "org.mozilla.firefox",
+    "a.b",
+    "dev.warp.Warp-Stable",
+    "com.example.app-1.helper",
+    "1.2.3",
+    "com.kalebtec.browxai",
+    "com.kalebtec.browxai.fixture-macos"
+  ],
+  "invalid": [
+    "",
+    "mail",
+    "com.",
+    ".com.example",
+    "com..example",
+    "com.example.",
+    "com.example mail",
+    "com.example.*",
+    "com.example.mail*",
+    "com.example.a,com.example.b",
+    "com.example_mail.app",
+    "com.exämple.mail",
+    "com/example/mail",
+    "exe:/usr/bin/mail",
+    "path:C:\\Apps\\mail.exe"
+  ]
+}

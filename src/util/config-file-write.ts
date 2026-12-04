@@ -1,0 +1,225 @@
+// The one write path for `<workspace>/config.json`.
+//
+// The file has more than one writer: every running browxai server (the daemon and
+// each stdio server a client started) and the Browxai.app settings pane. So a
+// write never puts the server's in-memory copy on disk. It re-reads the file,
+// applies one edit to what it read, and replaces the file atomically:
+//
+// - the file must be a regular file owned by this user, not a symlink, at most
+//   8 MB, and is read through a descriptor opened with O_NOFOLLOW and checked
+//   again with fstat (the same rules the app's Swift writer applies);
+// - a file that does not parse, or fails the store's shape check, is refused and
+//   left as it is: the in-memory state never replaces a broken file;
+// - unknown keys at every level survive, because the edit works on the parsed
+//   file, not on the store's typed view of it;
+// - the new bytes go to a 0600 temp file in the same directory (O_EXCL,
+//   O_NOFOLLOW), are synced, and replace the file with rename(2) only if the file
+//   still holds the bytes the edit was based on. Otherwise the edit runs again on
+//   the new contents, a bounded number of times.
+//
+// Nothing here changes what a running server enforces. The caller decides what
+// its in-memory copy holds; this module only writes the file.
+
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { basename, dirname, join } from "node:path";
+
+/** Largest config file a write reads, as the app's writer caps it. */
+export const MAX_CONFIG_FILE_BYTES = 8 * 1024 * 1024;
+
+/** Infix of the temp file a write creates next to the file:
+ *  `.<file><infix><hex>`. Workspace protection covers the pattern. */
+export const CONFIG_TEMP_INFIX = ".browxai-tmp-";
+
+/** How many times an edit is re-applied when the file changes under it. */
+const MAX_ATTEMPTS = 3;
+
+/** A write that left the file as it was. `reason` says why, for the caller's refusal. */
+export class ConfigWriteError extends Error {
+  readonly code = "config-not-written";
+  constructor(
+    readonly path: string,
+    readonly reason: string,
+  ) {
+    super(`config: ${path} was not written: ${reason}. The file was left as it is.`);
+    this.name = "ConfigWriteError";
+  }
+}
+
+const NOFOLLOW = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+
+function errnoCode(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/** True when the platform has user ids and `uid` is not this process's. */
+function ownedByOther(uid: number): boolean {
+  const me = process.getuid?.();
+  return me !== undefined && uid !== me;
+}
+
+/** The file's bytes, or null when there is no file. Throws `ConfigWriteError`
+ *  for a symlink, anything but a regular file, another owner, or a file over the cap. */
+export function readConfigBytes(path: string): Buffer | null {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    if (errnoCode(e) === "ENOENT") return null;
+    throw new ConfigWriteError(path, `it could not be checked (${errnoCode(e) ?? String(e)})`);
+  }
+  if (st.isSymbolicLink()) throw new ConfigWriteError(path, "it is a symbolic link");
+  if (!st.isFile()) throw new ConfigWriteError(path, "it is not a regular file");
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | NOFOLLOW);
+  } catch (e) {
+    throw new ConfigWriteError(path, `it could not be opened (${errnoCode(e) ?? String(e)})`);
+  }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) throw new ConfigWriteError(path, "it is not a regular file");
+    if (ownedByOther(opened.uid)) throw new ConfigWriteError(path, "another user owns it");
+    if (opened.size > MAX_CONFIG_FILE_BYTES)
+      throw new ConfigWriteError(path, `it is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    // cap: stops at end of file or one read past the size cap.
+    for (;;) {
+      const chunk = Buffer.alloc(64 * 1024);
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_CONFIG_FILE_BYTES)
+        throw new ConfigWriteError(path, `it is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+      chunks.push(chunk.subarray(0, n));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Parse the bytes read for a write. A file that does not parse, or that `check`
+ *  rejects, is refused: the write never replaces a file it cannot read. */
+function parseForWrite(
+  path: string,
+  bytes: Buffer | null,
+  check: (raw: unknown) => void,
+): Record<string, unknown> {
+  if (bytes === null) return {};
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bytes.toString("utf8"));
+  } catch (e) {
+    throw new ConfigWriteError(
+      path,
+      `it is malformed (${e instanceof Error ? e.message : String(e)}); fix or remove it`,
+    );
+  }
+  try {
+    check(raw);
+  } catch (e) {
+    throw new ConfigWriteError(
+      path,
+      `it is malformed (${e instanceof Error ? e.message : String(e)}); fix or remove it`,
+    );
+  }
+  return raw as Record<string, unknown>;
+}
+
+/** Write `data` to a new 0600 temp file next to `path` and sync it. Returns its path. */
+function writeTemp(path: string, data: Buffer): string {
+  const tmp = join(
+    dirname(path),
+    `.${basename(path)}${CONFIG_TEMP_INFIX}${randomBytes(4).toString("hex")}`,
+  );
+  const fd = openSync(
+    tmp,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+    0o600,
+  );
+  try {
+    let offset = 0;
+    // cap: each write moves `offset` forward until the buffer is out.
+    while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset);
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  closeSync(fd);
+  return tmp;
+}
+
+/** Flush the directory entry after a rename. Some platforms cannot open a
+ *  directory for this; the rename itself already happened. */
+function syncDirectory(dir: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(dir, fsConstants.O_RDONLY);
+    fsyncSync(fd);
+  } catch {
+    /* best effort */
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function sameBytes(a: Buffer | null, b: Buffer | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.equals(b);
+}
+
+/**
+ * Re-read `path`, apply `edit` to the parsed file and replace it atomically.
+ * `check` is the shape check a file must pass to be edited (it throws on a bad
+ * file). Throws `ConfigWriteError` when the file is left as it was.
+ */
+export function editConfigFile(
+  path: string,
+  check: (raw: unknown) => void,
+  edit: (file: Record<string, unknown>) => void,
+): void {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const before = readConfigBytes(path);
+    const file = parseForWrite(path, before, check);
+    edit(file);
+    const data = Buffer.from(JSON.stringify(file, null, 2) + "\n", "utf8");
+    let tmp: string;
+    try {
+      tmp = writeTemp(path, data);
+    } catch (e) {
+      throw new ConfigWriteError(
+        path,
+        `the new contents could not be written (${errnoCode(e) ?? String(e)})`,
+      );
+    }
+    try {
+      // Another writer may have replaced the file since it was read. Its edit
+      // wins the race; this one is applied again on top of it.
+      if (!sameBytes(readConfigBytes(path), before)) continue;
+      renameSync(tmp, path);
+    } catch (e) {
+      if (e instanceof ConfigWriteError) throw e;
+      throw new ConfigWriteError(path, `it could not be replaced (${errnoCode(e) ?? String(e)})`);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    syncDirectory(dirname(path));
+    return;
+  }
+  throw new ConfigWriteError(path, "it kept changing while it was being written; try again");
+}

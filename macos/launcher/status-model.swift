@@ -427,6 +427,10 @@ enum PendingAction: Equatable {
     case stopHelper
     case requestPermissions
     case mcpOperation
+    /// A confirmed write from the Capabilities pane.
+    case capabilityWrite
+    /// The system authentication sheet is up for a Capabilities pane change.
+    case capabilityAuthentication
 }
 
 struct ActionFeedback: Equatable {
@@ -470,6 +474,8 @@ struct MenuRow: Equatable {
         case mcpOperation(McpClient, McpOperation)
         /// The same for a client that keeps its servers in a JSON file (Claude Desktop, Cursor).
         case mcpJsonOperation(McpJsonClient, McpOperation)
+        /// A control in the Capabilities pane. Every change asks first.
+        case capabilitySetting(CapabilityPaneAction)
         case quit
     }
 

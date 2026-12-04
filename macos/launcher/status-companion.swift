@@ -195,6 +195,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private var manualExpanded: Bool?
     var onSelectPane: ((CompanionPane) -> Void)?
     private var lastSettings: CompanionSettings?
+    private var lastCapabilities: CapabilityPane?
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -271,18 +272,26 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
     func update(
         overview: CompanionOverview, cards: [PermissionCard],
-        snippets: [McpSnippet], mcpCards: [McpClientCard], settings: CompanionSettings
+        snippets: [McpSnippet], mcpCards: [McpClientCard], settings: CompanionSettings,
+        capabilities: CapabilityPane?
     ) {
         lastOverview = overview
         lastCards = cards
         lastSnippets = snippets
         lastMcpCards = mcpCards
         lastSettings = settings
+        lastCapabilities = capabilities
         content.setStatus(overview.popover.feedback)
         renderSelectedPane()
     }
 
     @objc private func buttonClicked(_ sender: Any) {
+        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+    }
+
+    /// A capability switch: report the change it asks for. The controller confirms
+    /// first, and the next render puts the switch back if the person cancels.
+    @objc private func capabilitySwitchChanged(_ sender: Any) {
         if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
 
@@ -319,6 +328,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             fillOverview(stack, overview, width: width)
         case .permissions:
             fillPermissions(stack, lastCards, width: width)
+        case .capabilities:
+            guard let pane = lastCapabilities else {
+                stack.addArrangedSubview(
+                    makeLabel("Reading capability settings...", font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
+                return
+            }
+            fillCapabilities(stack, pane, width: width)
         case .mcpClients:
             fillMcpClients(stack, lastMcpCards, lastSnippets, width: width)
         case .settings:
@@ -543,6 +559,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(sectionTitle("CONNECT"))
         stack.addArrangedSubview(
             groupedCard(cards.map { mcpClientRow($0, width: width - 28) }, width: width))
+        let footer = makeLabel(mcpClientsFooter, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 4)
+        footer.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(footer, width))
 
         // Manual setup: open by default only when no client was found.
         let anyInstalled = cards.contains { $0.state != .off }
@@ -623,5 +642,129 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
         note.preferredMaxLayoutWidth = width
         stack.addArrangedSubview(fixedWidth(note, width))
+    }
+
+    // MARK: - Capabilities pane
+
+    private func stateDot(_ state: PopoverRowState) -> NSView {
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.layer?.backgroundColor = popoverStateColor(state).cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        return dot
+    }
+
+    private func wrapped(_ text: String, size: CGFloat, color: NSColor, width: CGFloat, lines: Int = 6) -> NSTextField {
+        let label = makeLabel(text, font: .systemFont(ofSize: size), color: color, lines: lines)
+        label.preferredMaxLayoutWidth = width
+        return label
+    }
+
+    /// Dot, title and detail on the left; `trailing` controls on the right.
+    private func capabilityRow(
+        state: PopoverRowState, title: String, detail: String, trailing: [NSView], width: CGFloat
+    ) -> NSView {
+        let textWidth = max(160, width - 30 - CGFloat(trailing.count) * 110)
+        let name = makeLabel(title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        let info = wrapped(detail, size: 11, color: .secondaryLabelColor, width: textWidth)
+        let texts = NSStackView(views: [name, info])
+        texts.orientation = .vertical
+        texts.alignment = .leading
+        texts.spacing = 1
+        let row = NSStackView(views: [stateDot(state), texts, spacerView()] + trailing)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return fixedWidth(row, width)
+    }
+
+    private func smallButton(_ model: CompanionButton) -> ActionButton {
+        let b = button(model)
+        b.controlSize = .small
+        return b
+    }
+
+    private func fillCapabilities(_ stack: NSStackView, _ pane: CapabilityPane, width: CGFloat) {
+        let rowWidth = width - 28
+        stack.addArrangedSubview(paneTitle("Capabilities"))
+        stack.addArrangedSubview(fixedWidth(wrapped(
+            "Choose what agents connected to Browxai can do and which desktop apps they can reach. Every change asks you first and keeps a backup of the file it edits.",
+            size: 13, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        var sourceRows: [NSView] = []
+        for source in pane.sources {
+            let label = makeLabel(source.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.widthAnchor.constraint(equalToConstant: 60).isActive = true
+            let value = wrapped(source.value, size: 12, color: .labelColor, width: rowWidth - 70, lines: 3)
+            let row = NSStackView(views: [label, value, spacerView()])
+            row.orientation = .horizontal
+            row.alignment = .firstBaseline
+            row.spacing = 8
+            sourceRows.append(fixedWidth(row, rowWidth))
+        }
+        stack.addArrangedSubview(groupedCard(sourceRows, width: width))
+
+        if !pane.notices.isEmpty {
+            stack.addArrangedSubview(groupedCard(pane.notices.map { notice in
+                let row = NSStackView(views: [stateDot(.warning), wrapped(notice, size: 12, color: .labelColor, width: rowWidth - 20)])
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = 10
+                return fixedWidth(row, rowWidth)
+            }, width: width))
+        }
+
+        for group in pane.groups {
+            stack.addArrangedSubview(sectionTitle(group.title))
+            stack.addArrangedSubview(fixedWidth(wrapped(group.blurb, size: 11, color: .secondaryLabelColor, width: width, lines: 4), width))
+            stack.addArrangedSubview(groupedCard(group.rows.map { model in
+                var trailing: [NSView] = []
+                if let toggle = model.toggle {
+                    let control = ActionSwitch()
+                    control.state = toggle.isOn ? .on : .off
+                    control.isEnabled = toggle.enabled
+                    control.rowAction = toggle.action
+                    control.target = self
+                    control.action = #selector(capabilitySwitchChanged(_:))
+                    control.setAccessibilityLabel(model.name)
+                    trailing.append(control)
+                }
+                return capabilityRow(state: model.state, title: model.name, detail: model.detail, trailing: trailing, width: rowWidth)
+            }, width: width))
+        }
+
+        stack.addArrangedSubview(sectionTitle("SAVED CONFIG"))
+        let saved = pane.saved
+        stack.addArrangedSubview(groupedCard([
+            capabilityRow(
+                state: saved.state, title: saved.headline, detail: saved.detail,
+                trailing: saved.button.map { [smallButton($0)] } ?? [], width: rowWidth),
+        ], width: width))
+
+        stack.addArrangedSubview(sectionTitle("DESKTOP APPS"))
+        let desktop = pane.desktop
+        stack.addArrangedSubview(fixedWidth(wrapped(desktop.intro, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+        for note in desktop.notes {
+            stack.addArrangedSubview(fixedWidth(wrapped(note, size: 12, color: .labelColor, width: width, lines: 3), width))
+        }
+        if !desktop.rows.isEmpty {
+            stack.addArrangedSubview(groupedCard(desktop.rows.map { row in
+                capabilityRow(
+                    state: row.state, title: row.bundleId, detail: row.detail,
+                    trailing: row.buttons.map { smallButton($0) }, width: rowWidth)
+            }, width: width))
+        }
+        let actions = NSStackView(views: [button(desktop.addButton), button(pane.reload)])
+        actions.orientation = .horizontal
+        actions.spacing = 8
+        stack.addArrangedSubview(actions)
+
+        for line in pane.footer {
+            stack.addArrangedSubview(fixedWidth(wrapped(line, size: 11, color: .secondaryLabelColor, width: width, lines: 4), width))
+        }
     }
 }

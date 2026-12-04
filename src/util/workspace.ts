@@ -180,7 +180,33 @@ const PROTECTED_FILES = [
   "chrome.port",
   // The key profile_snapshot MACs its manifests with (session/profile-snapshot.ts).
   ".browx-snapshot-key",
+  // The Browxai.app settings file the launcher turns into the daemon's
+  // environment, its capability ceiling among it. It lives in the app's support
+  // directory, outside the default workspace; this covers a workspace pointed
+  // at that directory.
+  "daemon-settings.json",
 ];
+
+/** Infixes of the sibling files a safe writer creates for a protected file:
+ *  `<file>.browxai-bak-<stamp>` (the Browxai.app writer's backups, the newest
+ *  three kept) and `.<file>.browxai-tmp-<hex>` (the temp file of the app's writer
+ *  and of `editConfigFile`). A backup holds what the file held; a temp file is
+ *  renamed over the file, so writing either would reach the file itself. */
+const PROTECTED_COPY_INFIXES = [".browxai-bak-", ".browxai-tmp-"];
+
+/** The protected file whose backup or temp copy `name` is named as, or null.
+ *  `name` is a lowercased base name. Matched by prefix, so every stamp and
+ *  random suffix is covered, and a name the writers never create but that
+ *  starts the same way is refused too. */
+export function protectedFileCopy(name: string): string | null {
+  for (const f of PROTECTED_FILES) {
+    for (const infix of PROTECTED_COPY_INFIXES) {
+      const stem = f.toLowerCase() + infix;
+      if (name.startsWith(stem) || name.startsWith("." + stem)) return f;
+    }
+  }
+  return null;
+}
 // `profile-snapshots` is restored over a profile. `browxai chrome start` now runs
 // on `profile` or `profiles/<name>`; `chrome-profile` is where releases before
 // 0.13.0 put it, and workspaces that still hold one keep it protected.
@@ -269,6 +295,10 @@ function protectedHit(
   const target = realish(resolve(abs)).toLowerCase();
   const under = (dir: string) => target === dir || target.startsWith(dir + sep);
   for (const f of PROTECTED_FILES) if (target === join(rootReal, f)) return `the workspace ${f}`;
+  if (dirname(target) === rootReal) {
+    const copy = protectedFileCopy(basename(target));
+    if (copy) return `a backup or temp copy of the workspace ${copy}`;
+  }
   for (const d of dirs) if (under(join(rootReal, d))) return `under the workspace ${d}/`;
   const dp = env.BROWX_DEFAULT_PROFILE?.trim();
   if (dp) {

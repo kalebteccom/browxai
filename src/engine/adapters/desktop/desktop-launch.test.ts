@@ -133,6 +133,29 @@ describe("steps 3 to 6: settings, allowlist, target, app policy", () => {
   });
 });
 
+describe("step 6: Browxai itself", () => {
+  it.each(["com.kalebtec.browxai", "com.kalebtec.browxai.desktop-helper"])(
+    "a listed %s refuses with desktop-app-self before the helper is reached",
+    async (self) => {
+      const desktop = defaultDesktop({
+        apps: [{ identity: self, pid: 7, name: "Browxai", frontmost: true }],
+      });
+      desktop.hello.platform = "macos";
+      const { connect } = connector(desktop);
+      const confirm = vi.fn(async () => ({ ok: true, reason: "approved", asked: true }));
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          {},
+          deps({ env: { BROWX_DESKTOP_APPS: self }, hostPlatform: "darwin", connect, confirm }),
+        ),
+      ).rejects.toThrow(/^desktop-app-self: /);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("step 7: the helper", () => {
   it.each(["macos-app", "windows-app", "linux-app"] as const)(
     "%s refuses with <kind>-helper-missing in this build",
