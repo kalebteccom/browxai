@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
@@ -126,11 +126,16 @@ describeChromium("secret-cut masking keystone", () => {
     async () => {
       await call("click", { selector: "#post" });
       let read = "";
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        read += await call("worker_messages_read", {});
-        if (read.includes("<TOKEN>")) break;
-        await new Promise((r) => setTimeout(r, 100));
+      try {
+        await waitFor(
+          async () => {
+            read += await call("worker_messages_read", {});
+            return read.includes("<TOKEN>");
+          },
+          { timeoutMs: 5_000, intervalMs: 25, what: "worker message carrying <TOKEN>" },
+        );
+      } catch (err) {
+        if (!(err instanceof Error) || !err.message.includes("not met within")) throw err;
       }
       expectNoHead(read, "worker_messages_read");
       expect(read).toContain("x".repeat(3990) + "<TOKEN>");

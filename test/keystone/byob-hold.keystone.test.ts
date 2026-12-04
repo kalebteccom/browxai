@@ -24,7 +24,7 @@ import {
   type FakeDaemon,
   type Frame,
 } from "../../src/helper/__fixtures__/operator-daemon.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -62,14 +62,6 @@ async function call(name: string, args: Record<string, unknown>): Promise<Result
   if (!fn) throw new Error(`byob-hold keystone: no handler "${name}"`);
   const res = await fn(args);
   return JSON.parse((res.content[0] as { text: string }).text) as Result;
-}
-
-async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("byob-hold keystone: condition never held");
-    await new Promise((r) => setTimeout(r, 25));
-  }
 }
 
 beforeAll(async () => {
@@ -110,24 +102,33 @@ beforeAll(async () => {
   chrome.stderr?.on("data", (c: Buffer) => {
     stderr += c.toString();
   });
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${endpoint}/json/version`)).ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (chrome.exitCode !== null || Date.now() > deadline) {
-      throw new Error(`Chrome never opened ${endpoint}: ${stderr.trim() || "(no stderr)"}`);
-    }
-    await new Promise((r) => setTimeout(r, 200));
+  try {
+    await waitFor(
+      async () => {
+        try {
+          if ((await fetch(`${endpoint}/json/version`)).ok) return true;
+        } catch {
+          /* not up yet */
+        }
+        if (chrome.exitCode !== null) {
+          throw new Error(`Chrome never opened ${endpoint}: ${stderr.trim() || "(no stderr)"}`);
+        }
+        return false;
+      },
+      { timeoutMs: 30_000, intervalMs: 50, what: `Chrome CDP endpoint ${endpoint}` },
+    );
+  } catch {
+    throw new Error(`Chrome never opened ${endpoint}: ${stderr.trim() || "(no stderr)"}`);
   }
 
   daemon = await startFakeDaemon();
   process.env.BROWX_OPERATOR_SOCKET = daemon.socketPath;
   process.env.BROWX_OPERATOR_TOKEN = daemon.token;
   server = await createServer({ attachCdp: endpoint, headless: true });
-  await waitFor(() => daemon.authenticated === 1);
+  await waitFor(() => daemon.authenticated === 1, {
+    intervalMs: 25,
+    what: "byob-hold keystone: daemon authenticated",
+  });
   // The operator says no to everything, at once.
   void (async () => {
     for (;;) {

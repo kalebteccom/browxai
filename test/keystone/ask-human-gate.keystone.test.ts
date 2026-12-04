@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
 const DEFAULT_CAPS = "read,navigation,action,human";
@@ -426,9 +426,13 @@ describe("open_session reopening an ask-human session name", () => {
       // The session the prefix did not match is still open and untouched.
       expect(await liveSessions(call)).toContain("ks-other-b");
 
-      // Fixed on purpose: lets the session sit idle past the 10 ms threshold.
-      await new Promise((r) => setTimeout(r, 50));
-      await call("close_sessions", { idleMs: 10 });
+      await waitFor(
+        async () => {
+          const res = await call<{ closed: string[] }>("close_sessions", { idleMs: 10 });
+          return res.closed.includes("ks-other-b");
+        },
+        { intervalMs: 25, what: "idle session ks-other-b reaped" },
+      );
       expect(
         (await reopen(call, "ks-other-b", { fsPickerPolicy: "allow" })).requiredCapability,
       ).toBe("human-gate-override");

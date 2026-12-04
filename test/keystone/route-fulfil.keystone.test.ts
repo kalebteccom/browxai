@@ -26,6 +26,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
+import { waitFor } from "./fixture.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
 
@@ -120,11 +121,16 @@ async function has(call: Call, session: string, token: string): Promise<boolean>
 /** Poll until the page shows `token`. The fetch and the worker report after
  *  the load event, so a single read straight after `navigate` can be early. */
 async function appears(call: Call, session: string, token: string): Promise<boolean> {
-  const deadline = Date.now() + 15_000;
-  for (;;) {
-    if (await has(call, session, token)) return true;
-    if (Date.now() > deadline) return false;
-    await new Promise((r) => setTimeout(r, 150));
+  try {
+    await waitFor(() => has(call, session, token), {
+      timeoutMs: 15_000,
+      intervalMs: 50,
+      what: `page token "${token}"`,
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("not met within")) return false;
+    throw err;
   }
 }
 

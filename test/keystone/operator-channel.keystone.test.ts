@@ -98,6 +98,7 @@ function operatorEnv(d: FakeDaemon): NodeJS.ProcessEnv {
   return { BROWX_OPERATOR_SOCKET: d.socketPath, BROWX_OPERATOR_TOKEN: d.token };
 }
 
+// Fixed on purpose: negative-assertion observation window proving a held promise stays pending.
 async function stillPending<T>(p: Promise<T>, ms: number): Promise<"pending" | T> {
   return Promise.race([p, new Promise<"pending">((r) => setTimeout(() => r("pending"), ms))]);
 }
