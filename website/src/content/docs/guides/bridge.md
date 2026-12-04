@@ -45,8 +45,14 @@ no `env`:
 }
 ```
 
-`browxai init <workspace>` writes these for you when you run it with the app's
-`browxai` command. The user-level entries for Cursor, Codex and Claude Desktop, and
+The app's MCP Clients pane writes the same entries in one click, and so does
+`browxai init <workspace>` when you run it with the app's `browxai` command. The
+pane marks an entry it wrote before this change, which runs the command with no
+arguments and starts its own server, and offers to update it. That older entry
+does not follow the capabilities and desktop apps set in the app's Capabilities
+pane. After an update, restart the client so it reconnects through the bridge.
+
+`init` writes these too. The user-level entries for Cursor, Codex and Claude Desktop, and
 the line it prints for Claude Code, name the bridge. Run from an npm install or a
 source checkout, `init` writes the stdio server as before. It decides by where it
 runs from and does not look for an installed app.
