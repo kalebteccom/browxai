@@ -1,0 +1,33 @@
+# CI image for the browser keystone shards (.woodpecker/browser.yml, steps keystone-1 to keystone-4).
+#
+# Why it exists: every shard used to run `playwright-core install-deps chromium firefox webkit`
+# on a fresh node:26-bookworm container, an apt update plus about 190 MB of packages, 93 s on
+# every shard of every pipeline. The OS libraries live in the container, so they are baked in here
+# once. The browsers themselves still come from the host cache volume (the `browsers` step).
+#
+# The tag is `browxai-ci:node26-pw<PLAYWRIGHT_VERSION>`. PLAYWRIGHT_VERSION must equal the exact
+# `playwright-core` dependency in package.json, and browser.yml must use that tag:
+# test/architecture/keystone-ci-image.test.ts fails when the three disagree. When playwright-core
+# is bumped, rebuild the image with the new version and update the tag in browser.yml in the same
+# commit. How to build and load it on the CI box: docs/ai-context/testing/keystone-ci-image.md.
+#
+#   docker build -f deploy/ci/keystone.Dockerfile \
+#     --build-arg PLAYWRIGHT_VERSION=1.65.1 -t browxai-ci:node26-pw1.65.1 deploy/ci
+FROM node:26-bookworm
+
+ARG PLAYWRIGHT_VERSION=1.65.1
+ARG PNPM_VERSION=9.0.0
+
+# install-deps only needs the playwright-core CLI, not the browsers: no browser is downloaded here.
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+RUN npm install --global --prefix /tmp/pw "playwright-core@${PLAYWRIGHT_VERSION}" \
+ && /tmp/pw/bin/playwright-core install-deps chromium firefox webkit \
+ && rm -rf /tmp/pw /root/.npm /var/lib/apt/lists/*
+
+# node:26 no longer ships corepack, so it is installed here (browser.yml used to do that on every shard). The steps run
+# `corepack enable` and then pnpm; preparing the version from package.json's
+# packageManager field here saves the download. A different version still works, it is fetched.
+RUN (command -v corepack >/dev/null || npm install --global corepack) \
+ && corepack enable \
+ && corepack prepare "pnpm@${PNPM_VERSION}" --activate \
+ && rm -rf /root/.npm
