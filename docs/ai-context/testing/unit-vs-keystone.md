@@ -33,6 +33,10 @@ After the run, `test/keystone/skip-reporter.ts` prints `keystone: N run, M skipp
 
 A keystone that returns early from inside a test body still passes silently, and no check catches it. Put the condition in a gate.
 
+### Waiting in keystones
+
+A keystone waits on state through `waitFor` from `test/keystone/fixture.ts`. New keystones add no fixed sleeps, and an existing sleep is replaced with a `waitFor` on the condition it stood in for when its keystone is next edited.
+
 ## The decision rule
 
 - Pure logic, no page touch → **unit**.
