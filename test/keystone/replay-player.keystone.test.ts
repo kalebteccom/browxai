@@ -57,6 +57,7 @@ import {
 import { DEFAULT_DROPPED_HEADERS, Redactor, ROOT_PATH } from "../../src/replay/redact.js";
 import { SecretRegistry } from "../../src/util/secrets.js";
 import { buildPlayerHtml, packPlayerHtml } from "../../scripts/build-replay-player.js";
+import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 180_000;
@@ -115,19 +116,29 @@ async function freePort(): Promise<number> {
 }
 
 async function waitForCdp(url: string, proc: ChildProcess, stderr: () => string): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${url}/json/version`)).ok) return;
-    } catch {
-      /* not up yet */
-    }
-    if (proc.exitCode !== null) {
-      throw new Error(`Chrome exited with code ${proc.exitCode}: ${stderr().trim() || "(silent)"}`);
-    }
-    if (Date.now() > deadline) throw new Error(`CDP never came up: ${stderr().trim()}`);
-    await new Promise((r) => setTimeout(r, 200));
+  let exitedError: Error | undefined;
+  try {
+    await waitFor(
+      async () => {
+        try {
+          if ((await fetch(`${url}/json/version`)).ok) return true;
+        } catch {
+          /* not up yet */
+        }
+        if (proc.exitCode !== null) {
+          exitedError = new Error(
+            `Chrome exited with code ${proc.exitCode}: ${stderr().trim() || "(silent)"}`,
+          );
+          return true;
+        }
+        return false;
+      },
+      { timeoutMs: 30_000, intervalMs: 50, what: "CDP endpoint" },
+    );
+  } catch {
+    throw new Error(`CDP never came up: ${stderr().trim()}`);
   }
+  if (exitedError) throw exitedError;
 }
 
 const chromeGate = engineGate("chromium");
@@ -336,11 +347,20 @@ async function captureSession(): Promise<Captured> {
   };
 
   try {
+    let sawMarker = false;
+    let sawTyped = false;
+    let sawSaved = false;
     browser = await chromium.connectOverCDP(endpoint);
     const context = browser.contexts()[0] as BrowserContext;
     capture = await attachDomCapture(context, {
       clockOrigin,
-      onEvent: (e) => void log.append(e),
+      onEvent: (e) => {
+        const payloadJson = JSON.stringify(e.payload);
+        if (!sawMarker && payloadJson.includes(MARKER)) sawMarker = true;
+        if (!sawTyped && payloadJson.includes(TYPED)) sawTyped = true;
+        if (!sawSaved && payloadJson.includes("Saved OK")) sawSaved = true;
+        void log.append(e);
+      },
     });
 
     await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 600 });
@@ -376,9 +396,13 @@ async function captureSession(): Promise<Captured> {
     // into the log the way a future capture source or a plugin would.
     log.record(FUTURE_TYPE, { frames: [1, 2, 3] }, { v: 4 });
 
-    // rrweb's emit is async through the exposeBinding and it has no completion
-    // signal to poll, so this stays a fixed settle window.
-    await new Promise((r) => setTimeout(r, 1500));
+    // Wait until rrweb's async exposeBinding has delivered the full snapshot,
+    // the typed input value, and the post-click mutation into the log.
+    await waitFor(() => sawMarker && sawTyped && sawSaved, {
+      timeoutMs: 15_000,
+      intervalMs: 25,
+      what: "rrweb DOM capture events",
+    });
     await capture.detach();
     const stats = await log.close();
     expect(stats.counts["dom/rrweb"] ?? 0).toBeGreaterThan(0);
@@ -487,23 +511,24 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         // iframe. A mounted-but-empty stage passes a visibility check and fails
         // this.
         let replayed: { html: string; typed: string | null } = { html: "", typed: null };
-        const deadline = Date.now() + 30_000;
-        while (Date.now() < deadline) {
-          const read = await call<{ value?: unknown }>("eval_js", {
-            session: "review",
-            expr: `(() => {
-              const f = document.querySelector('#stage iframe');
-              const d = f && f.contentDocument;
-              if (!d || !d.body) return { html: "", typed: null };
-              const input = d.getElementById('task');
-              return { html: d.body.innerHTML, typed: input ? input.value : null };
-            })()`,
-            timeoutMs: 20_000,
-          });
-          replayed = read.value as typeof replayed;
-          if (replayed.html.includes(MARKER)) break;
-          await new Promise((r) => setTimeout(r, 250));
-        }
+        await waitFor(
+          async () => {
+            const read = await call<{ value?: unknown }>("eval_js", {
+              session: "review",
+              expr: `(() => {
+                const f = document.querySelector('#stage iframe');
+                const d = f && f.contentDocument;
+                if (!d || !d.body) return { html: "", typed: null };
+                const input = d.getElementById('task');
+                return { html: d.body.innerHTML, typed: input ? input.value : null };
+              })()`,
+              timeoutMs: 20_000,
+            });
+            replayed = read.value as typeof replayed;
+            return replayed.html.includes(MARKER);
+          },
+          { timeoutMs: 30_000, intervalMs: 50, what: "replayed DOM marker" },
+        ).catch(() => undefined);
         expect(replayed.html).toContain(MARKER);
         expect(replayed.typed).toBe(TYPED);
       } finally {

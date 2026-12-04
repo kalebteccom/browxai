@@ -20,6 +20,7 @@ import type { AddressInfo } from "node:net";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { attachDomCapture, type DomCaptureHandle } from "../../src/replay/dom-capture.js";
 import type { ReplayEvent } from "../../src/replay/schema.js";
+import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -144,11 +145,11 @@ async function startCapture(maskSelectors: string[] = []): Promise<Capture> {
 }
 
 async function settle(cap: Capture, want: (events: Capture["events"]) => boolean): Promise<void> {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    if (want(cap.events)) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  await waitFor(() => want(cap.events), {
+    timeoutMs: 15_000,
+    intervalMs: 25,
+    what: "captured DOM event",
+  }).catch(() => undefined);
 }
 
 function stream(cap: Capture): string {
