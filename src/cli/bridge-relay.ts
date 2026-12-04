@@ -10,6 +10,14 @@
 // connection. Nothing is replayed: a click sent again to a restarted daemon would run
 // against a session that no longer exists.
 //
+// The one message the relay writes on its own, apart from those error responses, is
+// `notifications/tools/list_changed` to the client once a new connection has finished
+// the repeated handshake. A daemon reads its capabilities once at start, so its tool
+// list is fixed for the life of its process, and a reconnect is the only point where
+// the list the client holds can be out of date. The relay sends it only when the
+// daemon declared `tools.listChanged`, and only to a client that finished its own
+// handshake. A client that ignores it keeps the list it has.
+//
 // Both ends are MCP `Transport` objects, so a test drives the relay with in-memory pairs.
 
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -17,6 +25,7 @@ import { ErrorCode, type JSONRPCMessage, type RequestId } from "@modelcontextpro
 import { SendQueue, type FlowControl } from "./bridge-queue.js";
 import {
   asRecord,
+  declaresToolListChanged,
   methodOf,
   requestIdOf,
   sameTerms,
@@ -79,6 +88,11 @@ const DEFAULTS = {
 type State = "up" | "handshake" | "down" | "closed";
 
 const LOST = "browxai bridge: the connection to the daemon was lost";
+
+const TOOL_LIST_CHANGED: JSONRPCMessage = {
+  jsonrpc: "2.0",
+  method: "notifications/tools/list_changed",
+};
 
 export class BridgeRelay {
   /** Resolves once, when the relay has ended and both sides are closed. */
@@ -313,6 +327,12 @@ export class BridgeRelay {
     const held = this._held;
     this._held = [];
     for (const m of held) this._toDaemon?.push(m);
+    // The new daemon may be a restarted one with other capabilities enabled, so its
+    // tool list can differ from the one the client read.
+    if (this._initialized !== undefined && declaresToolListChanged(result)) {
+      this._toClient.push(TOOL_LIST_CHANGED);
+      this._log("told the client the tool list may have changed");
+    }
   }
 
   private _onDaemonGone(link: DaemonLink): void {

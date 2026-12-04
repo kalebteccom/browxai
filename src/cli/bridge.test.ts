@@ -323,7 +323,7 @@ describe.skipIf(process.platform === "win32")("browxai bridge against a daemon",
       capabilities: unknown;
       serverInfo: { name: string };
     };
-    expect(init.capabilities).toEqual({ tools: {} });
+    expect(init.capabilities).toEqual({ tools: { listChanged: true } });
     expect(init.serverInfo.name).toBe("browxai");
 
     p.send({ jsonrpc: "2.0", method: "notifications/initialized" });

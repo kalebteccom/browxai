@@ -25,7 +25,15 @@ export type ClientHandlers = Pick<
 
 /** A new MCP server for one client connection, not yet connected to a transport. */
 export function createClientServer(browxai: ClientHandlers): McpServer {
-  const mcp = new McpServer({ name: NAME, version: VERSION }, { capabilities: { tools: {} } });
+  // `listChanged`: the list is fixed for the life of this process, but a client behind
+  // `browxai bridge` outlives it. The bridge sends `notifications/tools/list_changed`
+  // when it reconnects to a restarted daemon, whose capabilities may differ. This
+  // server sends none itself. The stdio server declares the same, through the SDK's
+  // `McpServer`.
+  const mcp = new McpServer(
+    { name: NAME, version: VERSION },
+    { capabilities: { tools: { listChanged: true } } },
+  );
   // The full description, the input schema and the capability of each tool (see
   // `listedTool`). The schema is for the client to read: the call handler below does
   // not apply it.
