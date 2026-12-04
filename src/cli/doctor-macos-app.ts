@@ -6,6 +6,7 @@
 // not verify, has no team id or lacks the hardened runtime, and an informational
 // line otherwise (shown only by `--verbose`).
 
+import { parseSignature } from "../engine/index.js";
 import type { Check } from "./doctor.js";
 import {
   appLauncherOf,
@@ -15,6 +16,8 @@ import {
   type CommandRunner,
 } from "./macos-app.js";
 
+// The parser moved to the engine, which checks the helper's signature before a start.
+export { parseSignature, type SignatureFacts } from "../engine/index.js";
 export {
   appBundleOf,
   MACOS_APP_BUNDLE_ID,
@@ -27,33 +30,8 @@ const CODESIGN = "/usr/bin/codesign";
 
 export type MacosAppOptions = AppLocationOptions;
 
-/** What `codesign -dv --verbose=4` says about a bundle. */
-export interface SignatureFacts {
-  identifier?: string;
-  /** Undefined when the signature carries no team (an ad hoc signature). */
-  team?: string;
-  adhoc: boolean;
-  runtime: boolean;
-}
-
 const NOT_IN_APP =
   "not running from the signed Browxai app. Permission grants then attach to the launching terminal or MCP client.";
-
-/** Reads the fields doctor shows out of `codesign -dv --verbose=4` output. */
-export function parseSignature(text: string): SignatureFacts {
-  const identifier = /^Identifier=(.+)$/m.exec(text)?.[1]?.trim();
-  const rawTeam = /^TeamIdentifier=(.+)$/m.exec(text)?.[1]?.trim();
-  const flags = /^CodeDirectory\b.*\bflags=0x[0-9a-f]+\(([^)]*)\)/im.exec(text)?.[1] ?? "";
-  const flagNames = flags.split(",").map((f) => f.trim().toLowerCase());
-  const adhoc = /^Signature=adhoc$/m.test(text) || flagNames.includes("adhoc");
-  const team = rawTeam && rawTeam.toLowerCase() !== "not set" ? rawTeam : undefined;
-  return {
-    ...(identifier ? { identifier } : {}),
-    ...(team ? { team } : {}),
-    adhoc,
-    runtime: flagNames.includes("runtime"),
-  };
-}
 
 function firstLine(text: string): string {
   return (

@@ -6,7 +6,13 @@
 // Informational / warning only: never fails doctor.
 
 import { existsSync } from "node:fs";
-import { connectMacosHelper, macosHelperSocketPath, type DesktopHello } from "../engine/index.js";
+import {
+  connectMacosHelper,
+  MACOS_DESKTOP_HELPER_APP_REL,
+  MACOS_DESKTOP_HELPER_BUNDLE_ID,
+  macosHelperSocketPath,
+  type DesktopHello,
+} from "../engine/index.js";
 import type { Check } from "./doctor.js";
 import { parseSignature } from "./doctor-macos-app.js";
 import { plistString, runCommand, runningAppBundle, type CommandRunner } from "./macos-app.js";
@@ -15,8 +21,8 @@ const NAME = "desktop";
 const CODESIGN = "/usr/bin/codesign";
 const SW_VERS = "/usr/bin/sw_vers";
 
-export const DESKTOP_HELPER_BUNDLE_ID = "com.kalebtec.browxai.desktop-helper";
-export const DESKTOP_HELPER_APP_REL = "Contents/Library/LoginItems/Browxai Desktop Helper.app";
+export const DESKTOP_HELPER_BUNDLE_ID = MACOS_DESKTOP_HELPER_BUNDLE_ID;
+export const DESKTOP_HELPER_APP_REL = MACOS_DESKTOP_HELPER_APP_REL;
 
 export interface MacosDesktopDoctorDeps {
   env?: NodeJS.ProcessEnv;
