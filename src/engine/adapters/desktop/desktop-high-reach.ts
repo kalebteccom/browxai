@@ -51,6 +51,7 @@ const MACOS: Table = {
     "com.microsoft.edgemac",
     "com.brave.Browser",
     "org.chromium.Chromium",
+    "company.thebrowser.Browser",
   ],
   "password-manager": [
     "com.apple.keychainaccess",

@@ -118,7 +118,7 @@ let desktopHighReachMacos: [(category: String, ids: [String])] = [
     ("script-editor", ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"]),
     ("browser", [
         "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox",
-        "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium",
+        "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium", "company.thebrowser.Browser",
     ]),
     ("password-manager", [
         "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop",

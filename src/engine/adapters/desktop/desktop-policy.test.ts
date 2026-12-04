@@ -21,6 +21,7 @@ describe("the high-reach list (G4)", () => {
   it.each([
     ["macos", "com.apple.Terminal", "terminal"],
     ["macos", "COM.GOOGLE.CHROME", "browser"],
+    ["macos", "Company.TheBrowser.Browser", "browser"],
     ["macos", "com.apple.keychainaccess", "password-manager"],
     ["macos", "com.apple.systempreferences", "system-settings"],
     ["windows", "path:C:\\Windows\\System32\\cmd.exe", "terminal"],

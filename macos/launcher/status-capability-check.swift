@@ -230,7 +230,8 @@ extension StatusModelCheck {
         check(desktopEntryVerdict("com.apple.Terminal") == .confirmEveryOpen(category: "terminal"), "desktop: terminal asks")
         check(desktopEntryVerdictText(desktopEntryVerdict("COM.GOOGLE.CHROME")) == "Browser: every session open asks you first.", "desktop: browser text")
         check(desktopEntryVerdictText(desktopEntryVerdict("com.apple.keychainaccess")) == "Password manager: every session open asks you first.", "desktop: category label")
-        check(desktopEntryVerdictText(desktopEntryVerdict("company.thebrowser.Browser")) == "Opens with no prompt.", "desktop: unlisted app opens")
+        check(desktopEntryVerdictText(desktopEntryVerdict("company.thebrowser.Browser")) == "Browser: every session open asks you first.", "desktop: Arc is a browser")
+        check(desktopEntryVerdictText(desktopEntryVerdict("com.example.mail")) == "Opens with no prompt.", "desktop: unlisted app opens")
         check(desktopEntryVerdict("com.kalebtec.browxai.desktop-helper") == .refuse && desktopEntryVerdictText(.refuse) == "Browxai cannot control itself.", "desktop: Browxai refused")
         check(desktopEntryVerdict("com.kalebtec.browxai.fixture-macos") == .allow, "desktop: exact ids only")
     }
