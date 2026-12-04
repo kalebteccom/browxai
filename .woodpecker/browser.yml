@@ -55,7 +55,7 @@ steps:
           exit "$rc"
         fi
   # OS libraries live in the container, not in the browser cache, so each shard installs them itself.
-  # SHARDS: the shard number is the digit in the step name and the shard count is the `/4` below, so adding or removing a keystone-N step means changing that denominator in the same commit (a step count below the denominator leaves a slice of test/keystone unrun, and the workflow still passes). Vitest sorts the files by the sha1 of their path and gives shard N the Nth contiguous slice: floor(files / 4) files each, and the first (files mod 4) shards get one more (vitest 4.1.12). 54 files make slices of 14/14/13/13.
+  # SHARDS: the shard number is the digit in the step name and the shard count is the `--count 4` below. scripts/keystone-shard.mjs prints the files test/keystone/shards.json gives shard N (balanced by measured file time), plus each keystone file the map does not name whose sha1 mod 4 falls on N, and vitest runs only those paths. A script error or an empty list fails the step. Adding or removing a keystone-N step means `--count`, the steps and shards.json change in one commit (node scripts/keystone-shard.mjs --rebalance <timings.json> --count N); test/architecture/keystone-shards.test.ts fails when they disagree. The skip reporter and its must-run check see the files this shard ran.
   - &shard
     <<: *step
     name: keystone-1
@@ -68,7 +68,7 @@ steps:
       - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium firefox webkit
       # BROWX_REQUIRE_BROWSER=1: a keystone whose Playwright browser is missing fails here (test/keystone/keystone-gate.ts).
       # BROWX_CHANNEL=chromium: the image has no Google Chrome, and a session with no channel is refused without it. The keystones keep this one BROWX_ variable when they clear the rest.
-      - BROWX_CHANNEL=chromium BROWX_REQUIRE_BROWSER=1 bash scripts/gate-slot.sh pnpm test:keystone --shard=$(echo $CI_STEP_NAME | tr -dc 1-9)/4
+      - files=$(node scripts/keystone-shard.mjs $(echo $CI_STEP_NAME | tr -dc 1-9) --count 4) || exit 1; [ -n "$files" ] || exit 1; BROWX_CHANNEL=chromium BROWX_REQUIRE_BROWSER=1 bash scripts/gate-slot.sh pnpm test:keystone $files
   - <<: *shard
     name: keystone-2
   - <<: *shard

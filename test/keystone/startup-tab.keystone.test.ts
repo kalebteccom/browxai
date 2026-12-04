@@ -2,6 +2,7 @@
 // Firefox. Verifies each newly opened session reports a single page (the
 // browser's blank startup tab was closed on persistent launch) and completes
 // its first navigate to the local fixture with `navigation.changed === true`.
+// The launches in each mode run two at a time.
 
 import { it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,6 +14,10 @@ import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 180_000;
 const SESSIONS_PER_MODE = 8;
+/** Concurrent launches per mode. Two halves the serial time while four keystone
+ *  shards share the box, so a cold Firefox launch stays well inside the 5 s default
+ *  deadline of the first navigate. Raise it only after measuring in CI. */
+const LAUNCH_LANES = 2;
 
 type Server = Awaited<ReturnType<typeof createServer>>;
 
@@ -59,41 +64,62 @@ function isolatedEnv(): { restore: () => void } {
   };
 }
 
+async function runFreshSession(
+  server: Server,
+  fixture: Fixture,
+  mode: "persistent" | "incognito",
+  session: string,
+): Promise<void> {
+  const openArgs: Record<string, unknown> =
+    mode === "persistent" ? { session, mode, profile: session } : { session, mode };
+  const opened = await callJson<Opened>(server, "open_session", openArgs);
+  expect(opened.ok, `${session}: ${opened.error ?? "open_session failed"}`).toBe(true);
+  try {
+    const listed = await callJson<ListedSessions>(server, "list_sessions", {});
+    const entry = listed.sessions.find((s) => s.id === session);
+    expect(entry?.pages, `${session}: expected 1 open page after launch`).toBe(1);
+
+    const nav = await callJson<NavigateResult>(server, "navigate", {
+      session,
+      url: `${fixture.url}/`,
+    });
+    const diag = JSON.stringify({
+      session,
+      error: nav.error,
+      failure: nav.failure,
+      warnings: nav.warnings,
+      navigation: nav.navigation,
+      network: nav.network?.summary,
+    });
+    expect(nav.ok, diag).toBe(true);
+    expect(nav.navigation?.changed, diag).toBe(true);
+  } finally {
+    await callJson(server, "close_session", { session }).catch(() => undefined);
+  }
+}
+
+/** Run the SESSIONS_PER_MODE fresh launches over LAUNCH_LANES concurrent lanes.
+ *  Each session still gets its own browser launch (and its own profile in
+ *  persistent mode), its own page count check and its own first navigate. The
+ *  launches dominate this file's time, so overlapping them cuts the wall time
+ *  without dropping a launch. Every lane runs to the end before the first
+ *  failure is rethrown, so no session outlives the test. */
 async function runFreshSessions(
   server: Server,
   fixture: Fixture,
   mode: "persistent" | "incognito",
   prefix: string,
 ): Promise<void> {
-  for (let i = 1; i <= SESSIONS_PER_MODE; i++) {
-    const session = `${prefix}-${mode}-${i}`;
-    const openArgs: Record<string, unknown> =
-      mode === "persistent" ? { session, mode, profile: session } : { session, mode };
-    const opened = await callJson<Opened>(server, "open_session", openArgs);
-    expect(opened.ok, `${session}: ${opened.error ?? "open_session failed"}`).toBe(true);
-    try {
-      const listed = await callJson<ListedSessions>(server, "list_sessions", {});
-      const entry = listed.sessions.find((s) => s.id === session);
-      expect(entry?.pages, `${session}: expected 1 open page after launch`).toBe(1);
-
-      const nav = await callJson<NavigateResult>(server, "navigate", {
-        session,
-        url: `${fixture.url}/`,
-      });
-      const diag = JSON.stringify({
-        session,
-        error: nav.error,
-        failure: nav.failure,
-        warnings: nav.warnings,
-        navigation: nav.navigation,
-        network: nav.network?.summary,
-      });
-      expect(nav.ok, diag).toBe(true);
-      expect(nav.navigation?.changed, diag).toBe(true);
-    } finally {
-      await callJson(server, "close_session", { session }).catch(() => undefined);
+  let next = 1;
+  const lane = async (): Promise<void> => {
+    while (next <= SESSIONS_PER_MODE) {
+      const i = next++;
+      await runFreshSession(server, fixture, mode, `${prefix}-${mode}-${i}`);
     }
-  }
+  };
+  const results = await Promise.allSettled(Array.from({ length: LAUNCH_LANES }, lane));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 gatedDescribe(engineGate("chromium"))("startup tab on Chromium (bundled)", () => {
