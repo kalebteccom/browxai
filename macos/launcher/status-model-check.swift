@@ -780,10 +780,9 @@ enum StatusModelCheck {
             HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false)))
         let compOverview = buildCompanionOverview(compSnap, homeDirectory: "/Users/tester")
         check(compOverview.popover.health == .attention, "companion: overview reuses the popover health")
-        check(compOverview.details.map { $0.label } == ["Version", "Signature", "Socket"], "companion: detail rows")
+        check(compOverview.details.map { $0.label } == ["Version", "Socket"], "companion: detail rows (no signature row)")
         check(compOverview.details[0].value == "1.2.3 (Node 26.0.0)", "companion: version detail")
-        check(compOverview.details[1].value == "Not signed", "companion: unsigned signature detail")
-        check(compOverview.details[2].action == .copySocket, "companion: socket detail copies")
+        check(compOverview.details[1].action == .copySocket, "companion: socket detail copies")
         check(compOverview.buttons.map { $0.action } == [.daemonRestart], "companion: running offers Restart")
         check(
             buildCompanionOverview(popSnap(daemon: .stopped, helper: .notRunning)).buttons.isEmpty,

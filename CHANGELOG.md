@@ -21,6 +21,7 @@ surface" covers.
 ### Changed
 
 - `Browxai.app` MCP Clients pane shows Antigravity when it is detected (the app, the `agy` tool or its settings folder, or an existing `~/.gemini/config/mcp_config.json`). It is left out entirely when Antigravity is not found. Connect, Update and Remove edit only the `browxai` entry of `~/.gemini/config/mcp_config.json` behind the same confirmation, private backup and atomic replace as Claude Desktop and Cursor. An entry that is switched off (`disabled: true`) shows as switched off with an Enable button, and an entry that runs another command shows as a different launcher.
+- The `Browxai.app` Overview no longer shows a Signature row. Version and Socket stay. Copy diagnostics still carries the signing team.
 
 ### Added
 
