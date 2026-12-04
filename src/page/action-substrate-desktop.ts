@@ -24,6 +24,8 @@ import type {
   SubstrateDragArgs,
   SubstrateDragResult,
   SubstrateMouseResult,
+  SubstrateShortcutArgs,
+  SubstrateShortcutResult,
 } from "./action-substrate-types.js";
 import { directDispatchUnsupported } from "./actions-direct-dispatch.js";
 import type * as actions from "./actions-types.js";
@@ -55,6 +57,7 @@ import {
   type DesktopActionDeps,
 } from "./desktop-action-helpers.js";
 import { DESKTOP_ACTION_MAX_AGE_MS, type DesktopScreen } from "./desktop-screen.js";
+import { runDesktopShortcut } from "./desktop-shortcut.js";
 import type { GestureRequest, GestureResult, Point } from "./gesture-types.js";
 import { nativeAliasRefusal } from "./native-secrets.js";
 import { observeStructure } from "./native-structure.js";
@@ -426,6 +429,10 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     return runDesktopMouse(this.deps, phase, coords, lastPointerByHandle.get(this.handle), (pt) => {
       this.rememberPointer(pt);
     });
+  }
+
+  shortcut(args: SubstrateShortcutArgs): Promise<SubstrateShortcutResult> {
+    return runDesktopShortcut(this.deps, args, this.secrets);
   }
 
   gesture(req: GestureRequest): Promise<GestureResult> {

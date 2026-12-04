@@ -108,6 +108,18 @@ export const ANDROID_CAPABILITIES: EngineCapabilities = {
  *  when that gate read `page`, which safari also omits. `deep: false` (no CDP)
  *  gates the ~26 CDP-deep tools via the existing caps.deep gate with no per-engine
  *  edit. */
+/** Safari refuses `shortcut` by name. Its WebDriver Classic lane sends keys
+ *  into one element as text (`press` with a target), with no page-level chord and
+ *  no held modifier, and the handled report needs a Playwright `Page`. */
+const SAFARI_REFUSED_TOOLS: ReadonlyMap<string, string> = new Map([
+  [
+    "shortcut",
+    "The safari engine has no key-chord path: safaridriver sends keys into one element as " +
+      "text, with no held modifier. Use `press` on a target element for a single key, or open " +
+      'a chromium session (`open_session({ engine: "chromium" })`) for chords.',
+  ],
+]);
+
 export const SAFARI_CAPABILITIES: EngineCapabilities = {
   engine: "safari",
   subInterfaces: new Set<EngineSubInterface>([
@@ -120,6 +132,7 @@ export const SAFARI_CAPABILITIES: EngineCapabilities = {
     "capture",
   ]),
   deep: false,
+  refusedTools: SAFARI_REFUSED_TOOLS,
 };
 
 /** ios-app (the iOS Simulator over XCUITest — the FIRST native-app engine, and the
@@ -147,12 +160,20 @@ export const SAFARI_CAPABILITIES: EngineCapabilities = {
  *  `caps.deep` gate with no per-engine edit. */
 /** Tools every phone native-app engine refuses by name. `act_and_diff` diffs a
  *  DOM (`classDelta`, `styleDelta`, `attrDelta` inside a CSS `scope`), which a
- *  native app does not have. */
+ *  native app does not have. `shortcut` sends modifier chords, and neither
+ *  phone input path has one: XCUITest and `adb shell input` send one key or
+ *  button at a time, with no held Control, Command or Shift. */
 const PHONE_REFUSED_TOOLS: ReadonlyMap<string, string> = new Map([
   [
     "act_and_diff",
     "act_and_diff diffs a DOM, and an app on a phone has none. Run the action on its own and " +
       "call `snapshot` before and after it.",
+  ],
+  [
+    "shortcut",
+    "This engine has no key-chord path: the phone's input pipeline sends one key or button at " +
+      "a time, with no held modifier. Use `press` for a single key (`enter`, `back`, a " +
+      "character) or tap the control the shortcut would trigger.",
   ],
 ]);
 

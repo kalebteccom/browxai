@@ -213,7 +213,7 @@ export function registerActionCoreTools(
     {
       capability: "action",
       description:
-        'Send a keyboard chord ("Control+C") or an ordered list of chords (["Control+A","Control+C"]) and report whether the app handled it: the active element, which keydown/copy/cut/paste listeners fired, and whether the app called preventDefault. Use `press` for a single key when you do not need that report. An optional `ref`/`selector` is focused first, else the chord goes to the page. Copy, cut and paste use a per-session clipboard buffer only with the `clipboard` capability (off by default); the OS clipboard is written at the copy/cut or paste moment and never read back. The handled-report works without it.',
+        'Send a keyboard chord ("Control+C") or an ordered list of chords (["Control+A","Control+C"]) and report whether the app handled it: the active element, which keydown/copy/cut/paste listeners fired, and whether the app called preventDefault. Use `press` for a single key when you do not need that report. An optional `ref`/`selector` is focused first, else the chord goes to the page. Copy, cut and paste use a per-session clipboard buffer only with the `clipboard` capability (off by default); the OS clipboard is written at the copy/cut or paste moment and never read back. The handled-report works without it. On a desktop-app session the chords go to the target window as OS key events in one guarded call, with no handled report; `safari`, `ios-app` and `android-app` refuse.',
       inputSchema: {
         keys: z
           .union([z.string(), z.array(z.string()).min(1)])
@@ -227,15 +227,35 @@ export function registerActionCoreTools(
       const g = host.gateCheck("shortcut");
       if (g) return g;
       const e = await host.entryFor(args.session);
+      // An engine with no key-chord path (safari, ios-app, android-app) refuses
+      // by name here, before a target resolves or a key is sent.
+      const eg = host.engineGate("shortcut", e);
+      if (eg) return eg;
       const hasTarget = !!(args.ref || args.selector || args.named);
       const target = hasTarget ? host.asTarget(args, "shortcut", e.refs) : undefined;
       const td = host.actionTimeout(args);
+      const keys = Array.isArray(args.keys) ? args.keys : [args.keys];
+      // A Page-free engine with an OS keyboard (the desktop-app engines) sends
+      // the chords through its action substrate as one guarded action.
+      const actions = host.actionsFor(e);
+      if (actions.shortcut) {
+        try {
+          const result = await withDeadline(actions.shortcut({ keys, target }), td.ms, "shortcut");
+          return jsonResult(td.warning ? { ...result, warning: td.warning } : result);
+        } catch (err) {
+          return errorResult(err);
+        }
+      }
+      // Any other engine without a Page refuses with the standard envelope
+      // instead of reaching `requirePage`.
+      const pg = host.subInterfaceGate("shortcut", "page", e);
+      if (pg) return pg;
       try {
         const result = await withDeadline(
           runShortcut(
             requirePage(e.session),
             e.refs,
-            { keys: args.keys, target },
+            { keys, target },
             {
               clipboardEnabled: host.caps.enabled.has("clipboard"),
               clipboard: e.clipboard,
