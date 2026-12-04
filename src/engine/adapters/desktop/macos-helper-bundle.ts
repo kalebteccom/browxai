@@ -68,12 +68,32 @@ export type MacosCommandRunner = (
   args: readonly string[],
 ) => Promise<MacosCommandResult>;
 
+/** Variables passed through to plutil, codesign and open. `open` hands its
+ *  environment to the app it starts, so the daemon's own settings stay out. */
+const COMMAND_ENV_KEYS = ["HOME", "USER", "LOGNAME", "TMPDIR", "BROWX_DESKTOP_HUMAN_IDLE_MS"];
+
+/** The minimal environment for the helper commands: a fixed PATH plus the allowlist. */
+export function macosHelperCommandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+  for (const key of COMMAND_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
 const runCommand: MacosCommandRunner = (file, args) =>
   new Promise((resolve) => {
     execFile(
       file,
       [...args],
-      { encoding: "utf8", timeout: RUN_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 1 << 20 },
+      {
+        encoding: "utf8",
+        timeout: RUN_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        maxBuffer: 1 << 20,
+        env: macosHelperCommandEnv(),
+      },
       (err, stdout, stderr) => {
         const code = (err as { code?: unknown } | null)?.code;
         const status = err ? (typeof code === "number" ? code : null) : 0;
@@ -118,7 +138,10 @@ function signatureProblem(helper: SignatureFacts | undefined, app: SignatureFact
     return `the helper signing identifier is "${helper.identifier ?? "none"}"`;
   }
   if (!helper.team || helper.adhoc) return "the helper signature has no Developer ID team";
-  if (!app?.team || app.team !== helper.team) return "the helper team differs from Browxai.app's";
+  if (!app || app.identifier !== MACOS_BROWXAI_APP_BUNDLE_ID || app.adhoc || !app.runtime) {
+    return "Browxai.app is not signed as com.kalebtec.browxai with the hardened runtime";
+  }
+  if (!app.team || app.team !== helper.team) return "the helper team differs from Browxai.app's";
   if (!helper.runtime) return "the helper is not signed with the hardened runtime";
   return undefined;
 }
@@ -165,6 +188,8 @@ export async function launchVerifiedMacosHelper(deps: MacosHelperBundleDeps = {}
   const check = await verifyMacosHelperBundle(deps);
   if (!check.ok) throw new Error(check.reason);
   const run = deps.run ?? runCommand;
+  // The bundle could change between the codesign check and open; LaunchServices
+  // re-checks the signature at launch, and that boundary is accepted.
   const r = await run(OPEN, ["-g", "-j", check.helperApp, "--args", ...MACOS_DESKTOP_HELPER_ARGS]);
   if (r.status !== 0) {
     const detail = r.stderr.trim().split("\n")[0] ?? "";
@@ -172,12 +197,15 @@ export async function launchVerifiedMacosHelper(deps: MacosHelperBundleDeps = {}
   }
 }
 
-async function pathExists(path: string): Promise<boolean> {
+/** True when anything is at `path`. Only ENOENT means absent: any other lstat
+ *  error (EACCES, EPERM, ELOOP, ENOTDIR) counts as present, so an unreadable
+ *  Stop marker fails toward stopped. */
+export async function stopMarkerPresent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code !== "ENOENT";
   }
 }
 
@@ -185,6 +213,6 @@ async function pathExists(path: string): Promise<boolean> {
 export function defaultMacosHelperAutoStart(): MacosHelperAutoStart {
   return {
     launch: () => launchVerifiedMacosHelper(),
-    stopped: pathExists,
+    stopped: stopMarkerPresent,
   };
 }

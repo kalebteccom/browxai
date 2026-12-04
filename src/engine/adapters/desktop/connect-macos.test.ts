@@ -191,6 +191,66 @@ describe("connectMacosHelper auto-start", () => {
     expect(a.launches + b.launches).toBe(1);
   });
 
+  it("gives two concurrent sessions the one failed start's reason, fast", async () => {
+    const state: MacosAutoStartState = {};
+    let launches = 0;
+    let fail: (err: Error) => void = () => undefined;
+    const pending = new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    });
+    const launch = async () => {
+      launches += 1;
+      return pending;
+    };
+    const a = harness(["ENOENT"], { state, launch });
+    const b = harness(["ENOENT"], { state, launch });
+    b.clock = a.clock;
+    const both = Promise.all([
+      refusal(connectMacosHelper(a.opts)),
+      refusal(connectMacosHelper(b.opts)),
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    fail(new Error("browxai is not running from Browxai.app"));
+    const [errA, errB] = await both;
+    expect(launches).toBe(1);
+    for (const err of [errA, errB]) {
+      expect(err.code).toBe("macos-app-helper-missing");
+      expect(err.message).toContain("Auto-start refused: browxai is not running from Browxai.app");
+    }
+    expect(a.sleeps).toEqual([]);
+    expect(b.sleeps).toEqual([]);
+    expect(state.inFlight).toBeUndefined();
+  });
+
+  it("fails fast inside the cooldown after a failed start, and retries after it", async () => {
+    const state: MacosAutoStartState = {};
+    const failing = async () => {
+      throw new Error("the helper signature does not verify");
+    };
+    const first = harness(["ENOENT"], { state, launch: failing });
+    await refusal(connectMacosHelper(first.opts));
+    expect(state.lastFailureReason).toBe("the helper signature does not verify");
+
+    let launches = 0;
+    const counting = async () => {
+      launches += 1;
+      throw new Error("the helper signature does not verify");
+    };
+    const second = harness(["ENOENT"], { state, launch: counting });
+    second.clock.t = first.clock.t + 1_000;
+    const err = await refusal(connectMacosHelper(second.opts));
+    expect(err.message).toContain("Auto-start refused: the helper signature does not verify");
+    expect(launches).toBe(0);
+    expect(second.sleeps).toEqual([]);
+    expect(second.connects).toHaveLength(1);
+
+    const third = harness(["ENOENT", "ok"], { state });
+    third.clock.t = first.clock.t + MACOS_AUTOSTART_DEFAULTS.cooldownMs;
+    await connectMacosHelper(third.opts);
+    expect(third.launches).toBe(1);
+    expect(state.lastFailureReason).toBeUndefined();
+  });
+
   it("never starts the helper for an overridden socket path", async () => {
     const h = harness(["ENOENT"], {}, { env: { BROWX_DESKTOP_HELPER_SOCKET: "/tmp/dev.sock" } });
     const err = await refusal(connectMacosHelper(h.opts));

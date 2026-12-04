@@ -48,7 +48,12 @@ export function macosHelperStopMarkerPath(socketPath: string): string {
 
 /** Process-wide start throttle, shared by every session unless a test passes its own. */
 export interface MacosAutoStartState {
+  /** When the last start began. Starts are at least `cooldownMs` apart. */
   lastStartAt?: number;
+  /** The start running now; concurrent sessions share its outcome. */
+  inFlight?: Promise<void>;
+  /** Why the last start failed, kept for its cooldown so callers fail fast. */
+  lastFailureReason?: string;
 }
 
 /** How a macos-app session starts the helper when its socket is gone. */
@@ -133,16 +138,35 @@ async function startAndConnect(
   const cooldownMs = auto.cooldownMs ?? MACOS_AUTOSTART_DEFAULTS.cooldownMs;
   const state = auto.state ?? sharedAutoStartState;
 
+  const refused = (reason: string) =>
+    helperMissing(`Auto-start refused: ${reason}. (${socketPath})`);
+  const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
   const startedAt = now();
-  if (state.lastStartAt === undefined || startedAt - state.lastStartAt >= cooldownMs) {
-    // Claim the slot before the await, so concurrent sessions start it once.
-    state.lastStartAt = startedAt;
+  if (state.inFlight) {
+    // Another session is starting it: share that outcome, start nothing more.
     try {
-      await auto.launch();
+      await state.inFlight;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      throw helperMissing(`Auto-start refused: ${reason}. (${socketPath})`);
+      throw refused(reasonOf(err));
     }
+  } else if (state.lastStartAt === undefined || startedAt - state.lastStartAt >= cooldownMs) {
+    // Claim the slot with no await in between, so concurrent sessions start it once.
+    state.lastStartAt = startedAt;
+    state.lastFailureReason = undefined;
+    const run = auto.launch();
+    state.inFlight = run;
+    try {
+      await run;
+    } catch (err) {
+      state.lastFailureReason = reasonOf(err);
+      throw refused(state.lastFailureReason);
+    } finally {
+      state.inFlight = undefined;
+    }
+  } else if (state.lastFailureReason !== undefined) {
+    // Inside the cooldown after a failed start: no socket to wait for.
+    throw refused(state.lastFailureReason);
   }
 
   // cap: waitMs / pollMs retries; each pass sleeps pollMs before it tries again.

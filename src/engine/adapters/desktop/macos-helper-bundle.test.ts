@@ -1,10 +1,15 @@
 // Signed helper bundle checks before a macos-app session starts the helper.
 // plutil, codesign, open and realpath are fakes, so nothing runs.
 
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   launchVerifiedMacosHelper,
   MACOS_DESKTOP_HELPER_APP_REL,
+  macosHelperCommandEnv,
+  stopMarkerPresent,
   verifyMacosHelperBundle,
   type MacosCommandRunner,
   type MacosHelperBundleDeps,
@@ -22,6 +27,9 @@ interface Fake {
   helperTeam?: string;
   adhoc?: boolean;
   runtime?: boolean;
+  appSigningId?: string;
+  appAdhoc?: boolean;
+  appRuntime?: boolean;
   verifyStatus?: number;
   openStatus?: number;
   realHelper?: string | Error;
@@ -31,9 +39,9 @@ function fake(f: Fake = {}): { deps: MacosHelperBundleDeps; calls: [string, stri
   const calls: [string, string[]][] = [];
   const appTeam = f.appTeam ?? "TEAM123456";
   const helperTeam = f.helperTeam ?? appTeam;
-  const flags = f.runtime === false ? "flags=0x0(none)" : "flags=0x10000(runtime)";
-  const sig = (id: string, team: string) =>
-    `Identifier=${id}\n${f.adhoc ? "Signature=adhoc\nTeamIdentifier=not set" : `TeamIdentifier=${team}`}\nCodeDirectory v=20500 ${flags}\n`;
+  const sig = (id: string, team: string, adhoc = false, runtime = true) =>
+    `Identifier=${id}\n${adhoc ? "Signature=adhoc\nTeamIdentifier=not set" : `TeamIdentifier=${team}`}\n` +
+    `CodeDirectory v=20500 ${runtime ? "flags=0x10000(runtime)" : "flags=0x0(none)"}\n`;
   const run: MacosCommandRunner = async (file, args) => {
     calls.push([file, [...args]]);
     const target = args.at(-1) ?? "";
@@ -51,11 +59,22 @@ function fake(f: Fake = {}): { deps: MacosHelperBundleDeps; calls: [string, stri
     }
     if (file === "/usr/bin/codesign") {
       if (args[0] === "--verify") return { status: f.verifyStatus ?? 0, stdout: "", stderr: "" };
-      if (target === APP)
-        return { status: 0, stdout: "", stderr: sig("com.kalebtec.browxai", appTeam) };
+      if (target === APP) {
+        const appSig = sig(
+          f.appSigningId ?? "com.kalebtec.browxai",
+          appTeam,
+          f.appAdhoc,
+          f.appRuntime !== false,
+        );
+        return { status: 0, stdout: "", stderr: appSig };
+      }
       if (target === HELPER) {
         const id = f.signingId ?? "com.kalebtec.browxai.desktop-helper";
-        return { status: 0, stdout: "", stderr: sig(id, helperTeam) };
+        return {
+          status: 0,
+          stdout: "",
+          stderr: sig(id, helperTeam, f.adhoc, f.runtime !== false),
+        };
       }
     }
     if (file === "/usr/bin/open") {
@@ -100,6 +119,13 @@ describe("verifyMacosHelperBundle", () => {
     ["an ad hoc signature", { adhoc: true }, "no Developer ID team"],
     ["no hardened runtime", { runtime: false }, "hardened runtime"],
     ["a failing strict verify", { verifyStatus: 1 }, "does not verify"],
+    [
+      "an app signed as something else",
+      { appSigningId: "com.example.app" },
+      "Browxai.app is not signed",
+    ],
+    ["an ad hoc signed app", { appAdhoc: true }, "Browxai.app is not signed"],
+    ["an app without the hardened runtime", { appRuntime: false }, "Browxai.app is not signed"],
   ];
   it.each(refusals)("refuses %s", async (_name, f, reason) => {
     const res = await verifyMacosHelperBundle(fake(f).deps);
@@ -129,5 +155,65 @@ describe("launchVerifiedMacosHelper", () => {
     await expect(launchVerifiedMacosHelper(deps)).rejects.toThrow(
       "LaunchServices did not start the helper: LSOpen failed",
     );
+  });
+});
+
+describe("macosHelperCommandEnv", () => {
+  it("passes a fixed PATH and only the allowlisted variables", () => {
+    const env = macosHelperCommandEnv({
+      PATH: "/evil/bin:/usr/bin",
+      HOME: "/Users/t",
+      USER: "t",
+      LOGNAME: "t",
+      TMPDIR: "/var/folders/x/T/",
+      BROWX_DESKTOP_HUMAN_IDLE_MS: "2000",
+      BROWX_SECRET_TOKEN: "s3cret",
+      NODE_OPTIONS: "--require /tmp/x.js",
+      DYLD_INSERT_LIBRARIES: "/tmp/x.dylib",
+    });
+    expect(env).toEqual({
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/t",
+      USER: "t",
+      LOGNAME: "t",
+      TMPDIR: "/var/folders/x/T/",
+      BROWX_DESKTOP_HUMAN_IDLE_MS: "2000",
+    });
+  });
+
+  it("leaves out variables that are not set", () => {
+    expect(macosHelperCommandEnv({ HOME: "/Users/t" })).toEqual({
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/t",
+    });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("stopMarkerPresent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "browxai-stop-marker-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("is false only when nothing is there", async () => {
+    await expect(stopMarkerPresent(join(dir, "absent"))).resolves.toBe(false);
+  });
+
+  it("is true for a file at the path", async () => {
+    writeFileSync(join(dir, "marker"), "x");
+    await expect(stopMarkerPresent(join(dir, "marker"))).resolves.toBe(true);
+  });
+
+  it("fails toward stopped on ENOTDIR", async () => {
+    writeFileSync(join(dir, "plain"), "x");
+    await expect(stopMarkerPresent(join(dir, "plain", "marker"))).resolves.toBe(true);
+  });
+
+  it("fails toward stopped on ELOOP", async () => {
+    symlinkSync(join(dir, "loop"), join(dir, "loop"));
+    await expect(stopMarkerPresent(join(dir, "loop", "marker"))).resolves.toBe(true);
+  });
+
+  it("is false for a missing file in an existing directory", async () => {
+    mkdirSync(join(dir, "run"));
+    await expect(stopMarkerPresent(join(dir, "run", "marker"))).resolves.toBe(false);
   });
 });
