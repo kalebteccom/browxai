@@ -11,6 +11,7 @@
 import type { DesktopApp, DesktopSessionHandle, DesktopWindow } from "../engine/index.js";
 import {
   DesktopError,
+  DESKTOP_CODES,
   DESKTOP_EXTRA_CODES,
   refusalFrom,
 } from "../engine/adapters/desktop/desktop-errors.js";
@@ -82,7 +83,10 @@ export interface WindowSelector {
 }
 
 /** The one tool that moves focus on purpose (G6): raise and focus one of the
- *  target app's own windows. */
+ *  target app's own windows, and grant it to the session (the G5 window lock).
+ *  The grant moves before the focus is confirmed, so after a focus that fails,
+ *  input refuses until the asked-for window has the key focus. The answer is checked against a fresh frontmost read: a key window that did not
+ *  move refuses with `desktop-window-focus-failed`. */
 export async function focusDesktopWindow(
   handle: DesktopSessionHandle,
   selector: WindowSelector = {},
@@ -99,11 +103,27 @@ export async function focusDesktopWindow(
     );
   }
   handle.guard.take("focus");
+  handle.windowLock.grant(window.windowId);
   await handle.driver.focusWindow(window.windowId);
+  const fg = await handle.driver.frontmost();
+  const moved = fg.pid === handle.target.pid && fg.focusedWindowId === window.windowId;
   log.info("desktop: focus", {
     engine: handle.engine,
     app: handle.target.identity,
     windowId: window.windowId,
+    confirmed: moved,
   });
-  return window;
+  if (!moved) {
+    throw new DesktopError(
+      DESKTOP_CODES.windowFocusFailed,
+      `the OS did not move the key focus to window ${window.windowId} of ` +
+        `"${handle.target.identity}". The session's window is now ${window.windowId}, and ` +
+        "input refuses until it has the key focus. Ask the person to click it, or retry " +
+        "`desktop_window_focus`.",
+    );
+  }
+  const fresh = (await handle.driver.windows(handle.target.pid)).find(
+    (w) => w.windowId === window.windowId,
+  );
+  return { ...(fresh ?? window), focused: true };
 }

@@ -6,8 +6,9 @@
 // daemon runs them too, before it asks, so the refusal comes back structured and
 // names the variable or the tool that fixes it.
 //
-//   G5  foreground fence: the frontmost app is the target pid, and the target
-//       window is the focused one
+//   G5  foreground fence: the frontmost app is the target pid, and the
+//       session's locked window is the app's key window. An unknown key
+//       window refuses.
 //   G7  hit test: the process at the point is the target pid (the pid, not the
 //       window, so the app's own sheets and menus are in reach)
 //   G8  human first: no mouse or key event from the person within the pause
@@ -30,17 +31,26 @@ export function foregroundFence(
   fg: DesktopForeground,
   listed: (identity: string) => boolean,
 ): FenceDecision {
-  const sameApp = fg.pid === target.pid;
-  const sameWindow = fg.focusedWindowId === undefined || fg.focusedWindowId === target.windowId;
-  if (sameApp && sameWindow) return null;
-  const named = fg.identity !== undefined && listed(fg.identity) ? ` ("${fg.identity}")` : "";
-  const what = sameApp
-    ? "another window of the target app has the focus"
-    : `another app${named} is frontmost`;
+  if (fg.pid !== target.pid) {
+    const named = fg.identity !== undefined && listed(fg.identity) ? ` ("${fg.identity}")` : "";
+    return new DesktopError(
+      DESKTOP_CODES.notFrontmost,
+      `another app${named} is frontmost, so the input was not sent. An action never raises a ` +
+        "window on its own. Call `desktop_window_focus` first, then retry.",
+    );
+  }
+  // The window lock: the session's window must be the app's key window. A
+  // helper that cannot name the key window does not pass, because keys and
+  // text go to whichever window of the app has the key focus.
+  if (fg.focusedWindowId === target.windowId) return null;
+  const what =
+    fg.focusedWindowId === undefined
+      ? "the helper could not confirm which window of the target app has the key focus"
+      : "another window of the target app has the key focus";
   return new DesktopError(
-    DESKTOP_CODES.notFrontmost,
-    `${what}, so the input was not sent. An action never raises a window on its own. Call ` +
-      "`desktop_window_focus` first, then retry.",
+    DESKTOP_CODES.windowNotFrontmost,
+    `${what}, and this session may only send input to its own window, so the input was not ` +
+      "sent. Call `desktop_window_focus` to focus the session's window, then retry.",
   );
 }
 

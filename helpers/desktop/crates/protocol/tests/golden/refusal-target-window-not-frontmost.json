@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "error": {
+    "code": -32000,
+    "message": "desktop-target-window-not-frontmost: the session's window is not the key and frontmost window of the target app, so the input was not sent.",
+    "data": {
+      "code": "desktop-target-window-not-frontmost"
+    }
+  }
+}

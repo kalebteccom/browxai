@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
+import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import { defaultDesktop, fakeHelper } from "../engine/adapters/desktop/__fixtures__/fake-helper.js";
 import type { DesktopSessionHandle } from "../engine/index.js";
 import type { SessionEntry } from "../session/registry.js";
@@ -20,6 +21,7 @@ function desktopEntry(): SessionEntry {
       verdict: (_v, id) => ({ kind: "allow", identity: id }),
       take: () => undefined,
     },
+    windowLock: new SessionWindowLock(),
     close: () => driver.close(),
   };
   return {

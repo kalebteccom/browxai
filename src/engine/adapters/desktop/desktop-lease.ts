@@ -32,6 +32,20 @@ export class DesktopLeaseTable {
   }
 }
 
+/** The session's window lock (RFC 0016 G5): one granted window id. Per session,
+ *  never shared, so two sessions never move each other's grant. */
+export class SessionWindowLock {
+  private granted: string | undefined;
+
+  get windowId(): string | undefined {
+    return this.granted;
+  }
+
+  grant(windowId: string): void {
+    this.granted = windowId;
+  }
+}
+
 /** The process-wide table every desktop engine shares: a pid is one process
  *  whichever engine kind names it. */
 export const DESKTOP_LEASES = new DesktopLeaseTable();

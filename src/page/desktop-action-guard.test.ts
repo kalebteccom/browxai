@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { DesktopHelperClient } from "../engine/adapters/desktop/desktop-client.js";
+import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import {
   defaultDesktop,
   fakeHelper,
@@ -74,6 +75,7 @@ function makeHandle(
         if (opts.rateLimitError) throw opts.rateLimitError;
       },
     },
+    windowLock: new SessionWindowLock(),
     close: () => driver.close(),
   };
   return { handle, helper };
@@ -149,6 +151,23 @@ describe("preflightDesktopInput", () => {
     const target = await preflightDesktopInput(handle, WINDOW, {}, { point: { x: 250, y: 150 } });
     expect(target).toEqual({ pid: 100, windowId: "w1" });
     expect(helper.methods()).toEqual(["humanIdleMs", "frontmost", "hitTest"]);
+  });
+
+  it("refuses a window other than the session's granted one before calling the helper", async () => {
+    const { handle, helper } = makeHandle();
+    handle.windowLock.grant("w2");
+    await expect(preflightDesktopInput(handle, WINDOW, {})).rejects.toThrow(
+      /^desktop-target-window-not-frontmost: /,
+    );
+    expect(helper.methods()).toEqual([]);
+  });
+
+  it("refuses when the key window is another window of the target app", async () => {
+    const { handle, helper } = makeHandle();
+    helper.desktop.frontmost = { pid: 100, focusedWindowId: "w9" };
+    await expect(preflightDesktopInput(handle, WINDOW, {})).rejects.toThrow(
+      /^desktop-target-window-not-frontmost: /,
+    );
   });
 
   it("refuses inside-window violations before calling the helper", async () => {

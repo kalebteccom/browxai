@@ -16,6 +16,7 @@ import {
   type DesktopTree,
   type DesktopTreeBudget,
   type DesktopWindow,
+  type DesktopWindowLock,
 } from "../engine/index.js";
 import type { A11yNode } from "./a11y-types.js";
 import { composeDesktopTree } from "./desktop-hierarchy.js";
@@ -56,6 +57,35 @@ export function pickTargetWindow(
   return chosen;
 }
 
+/**
+ * The session's own window (RFC 0016 G5 window lock). With no grant yet, the
+ * first pick (`pickTargetWindow`) becomes the grant. With a grant, only that
+ * window answers: the session never follows the focus to another window of the
+ * app, so input cannot drift into a window the person is using. A granted
+ * window that has closed refuses until `desktop_window_focus` grants another.
+ */
+export function lockedTargetWindow(
+  windows: readonly DesktopWindow[],
+  lock: DesktopWindowLock,
+  identity: string,
+): DesktopWindow {
+  const granted = lock.windowId;
+  if (granted === undefined) {
+    const chosen = pickTargetWindow(windows, identity);
+    lock.grant(chosen.windowId);
+    return chosen;
+  }
+  const win = windows.find((w) => w.windowId === granted);
+  if (!win) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.windowNotFound,
+      `this session's window (${granted}) of "${identity}" is no longer open. Call ` +
+        "`desktop_window_list`, then `desktop_window_focus` to grant the session another window.",
+    );
+  }
+  return win;
+}
+
 export class DesktopScreen {
   private last: DesktopScreenView | undefined;
   private lastPruned: boolean | undefined;
@@ -76,10 +106,10 @@ export class DesktopScreen {
     return effectiveTreeBudget(treeCeilingFrom(this.env));
   }
 
-  /** Resolve the target app's active window. */
+  /** Resolve the session's locked window (granted on first use). */
   async targetWindow(): Promise<DesktopWindow> {
     const windows = await this.handle.driver.windows(this.handle.target.pid);
-    return pickTargetWindow(windows, this.handle.target.identity);
+    return lockedTargetWindow(windows, this.handle.windowLock, this.handle.target.identity);
   }
 
   /** Return the most recently read view without issuing a helper call. */

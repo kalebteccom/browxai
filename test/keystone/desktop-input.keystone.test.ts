@@ -236,6 +236,26 @@ describePosix("desktop-input keystone (fake POSIX socket helper)", () => {
       const focused = parseJson(await server.handlers.desktop_window_focus!({ session }));
       expect(focused, JSON.stringify(focused)).toMatchObject({ ok: true });
 
+      // 6b. Window lock (G5): the target app is frontmost but another of its
+      // windows has the key focus (the person's window). Nothing is sent.
+      helper.state.frontmost = {
+        pid: 5100,
+        identity: helper.state.primaryIdentity,
+        focusedWindowId: "w-person",
+      };
+      helper.clearCalls();
+      const otherWindow = parseJson(await server.handlers.press!({ session, key: "Meta+t" }));
+      expect(otherWindow, JSON.stringify(otherWindow)).toMatchObject({ ok: false });
+      expect(String(otherWindow.error)).toMatch(/^desktop-target-window-not-frontmost: /);
+      expect(helper.calls.some((c) => ["act", "pointer", "keys", "text"].includes(c.method))).toBe(
+        false,
+      );
+      helper.state.frontmost = {
+        pid: 5100,
+        identity: helper.state.primaryIdentity,
+        focusedWindowId: "w1",
+      };
+
       // 7. Guard rail: Hit-test fence (G7) refuses occluded points.
       helper.state.hit = { pid: 5200, windowId: "other" };
       helper.clearCalls();

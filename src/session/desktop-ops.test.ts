@@ -146,9 +146,22 @@ describe("desktop_window_list and desktop_window_focus", () => {
 
   it("focuses a window by exact title, and the focus limit holds", async () => {
     const w = await focusDesktopWindow(handle, { title: "Preferences" });
-    expect(w.windowId).toBe("w2");
-    expect(helper.calls.at(-1)).toEqual({ method: "focusWindow", params: { windowId: "w2" } });
+    expect(w).toMatchObject({ windowId: "w2", focused: true });
+    expect(helper.calls).toContainEqual({ method: "focusWindow", params: { windowId: "w2" } });
+    // The focus is confirmed against a fresh frontmost read after the raise.
+    const after = helper.methods().slice(helper.methods().indexOf("focusWindow"));
+    expect(after).toContain("frontmost");
+    expect(handle.windowLock.windowId).toBe("w2");
     await expect(focusDesktopWindow(handle)).rejects.toMatchObject({ code: "desktop-rate-limit" });
+  });
+
+  it("refuses with desktop-window-focus-failed when the key focus did not move", async () => {
+    helper.desktop.focusMoves = false;
+    await expect(focusDesktopWindow(handle, { title: "Preferences" })).rejects.toMatchObject({
+      code: "desktop-window-focus-failed",
+    });
+    // The grant moved anyway, so input aims at no window but the one asked for.
+    expect(handle.windowLock.windowId).toBe("w2");
   });
 
   it("refuses a selector that matches nothing, without spending the limit", async () => {

@@ -1,11 +1,11 @@
 // DesktopTargetSubstrate: structural identity for a desktop-app session.
 //
 // `url()` returns `app://<identity>` (RFC 0016 section 9 / D17), matching the
-// `SecretRegistry.materialize` scope rule. `title()` returns the active window's
+// `SecretRegistry.materialize` scope rule. `title()` returns the session's window's
 // title when reachable, falling back to the app's name.
 
 import type { DesktopSessionHandle } from "../engine/index.js";
-import { pickTargetWindow } from "./desktop-screen.js";
+import { lockedTargetWindow } from "./desktop-screen.js";
 import type { TargetSubstrate } from "./target-substrate-types.js";
 
 export class DesktopTargetSubstrate implements TargetSubstrate {
@@ -22,7 +22,7 @@ export class DesktopTargetSubstrate implements TargetSubstrate {
   async title(): Promise<string> {
     try {
       const windows = await this.handle.driver.windows(this.handle.target.pid);
-      const win = pickTargetWindow(windows, this.handle.target.identity);
+      const win = lockedTargetWindow(windows, this.handle.windowLock, this.handle.target.identity);
       return win.title || this.handle.target.name;
     } catch {
       return this.handle.target.name;

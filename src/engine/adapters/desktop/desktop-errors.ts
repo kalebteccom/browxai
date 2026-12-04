@@ -8,6 +8,12 @@
 export const DESKTOP_CODES = {
   notAllowlisted: "desktop-app-not-allowlisted",
   notFrontmost: "desktop-target-not-frontmost",
+  /** The target app is frontmost, but the session's locked window is not its
+   *  key and frontmost window (or the helper could not tell which window is). */
+  windowNotFrontmost: "desktop-target-window-not-frontmost",
+  /** `desktop_window_focus` asked the OS to focus the window, and the key
+   *  window did not move to it within the bounded wait. */
+  windowFocusFailed: "desktop-window-focus-failed",
   pointNotInTarget: "desktop-point-not-in-target",
   humanActive: "desktop-human-active",
   rateLimit: "desktop-rate-limit",

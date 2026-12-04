@@ -13,15 +13,21 @@ const target = { pid: 100, windowId: "w1" };
 const listed = (identity: string) => identity === "com.example.notes";
 
 describe("foregroundFence (G5)", () => {
-  it("passes when the target app and window are frontmost", () => {
+  it("passes when the target app is frontmost and the locked window has the key focus", () => {
     expect(foregroundFence(target, { pid: 100, focusedWindowId: "w1" }, listed)).toBeNull();
-    expect(foregroundFence(target, { pid: 100 }, listed)).toBeNull();
   });
 
-  it("refuses another window of the target app", () => {
+  it("refuses another window of the target app with the window-lock code", () => {
     const r = foregroundFence(target, { pid: 100, focusedWindowId: "w2" }, listed);
-    expect(r?.code).toBe("desktop-target-not-frontmost");
+    expect(r?.code).toBe("desktop-target-window-not-frontmost");
     expect(r?.message).toContain("another window of the target app");
+    expect(r?.message).toContain("desktop_window_focus");
+  });
+
+  it("refuses when the helper cannot name the key window", () => {
+    const r = foregroundFence(target, { pid: 100 }, listed);
+    expect(r?.code).toBe("desktop-target-window-not-frontmost");
+    expect(r?.message).toContain("could not confirm");
   });
 
   it("names the frontmost app only when it is on the list", () => {

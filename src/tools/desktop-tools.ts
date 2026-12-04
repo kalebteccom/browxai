@@ -149,7 +149,7 @@ export function registerDesktopTools(
     {
       capability: "native-desktop",
       description:
-        "Raise and focus one of the target app's own windows. The only tool that moves focus on purpose: an action never raises a window by itself, and input refuses with `desktop-target-not-frontmost` until the target window has the focus. Pick the window by exact `title` and `index`; omitted, the first window. Rate-limited per session (BROWX_DESKTOP_MAX_FOCUS, default 60). " +
+        "Raise and focus one of the target app's own windows and make it the session's window: input goes only to that window, and refuses with `desktop-target-window-not-frontmost` while another window has the key focus (`desktop-target-not-frontmost` while another app is frontmost). The only tool that moves focus on purpose: an action never raises a window by itself. Answers `ok: true` only after a fresh read shows the window has the key focus, else `desktop-window-focus-failed`. Pick the window by exact `title` and `index`; omitted, the first window. Rate-limited per session (BROWX_DESKTOP_MAX_FOCUS, default 60). " +
         REQUIRES,
       inputSchema: {
         window: z

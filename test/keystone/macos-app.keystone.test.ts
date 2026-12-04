@@ -84,7 +84,7 @@ describeGate("macos-app desktop helper (manual Mac keystone)", () => {
               { kind: "click", at: { x: 1, y: 1 }, button: "left" },
             ),
           ).rejects.toThrow(
-            /^desktop-(target-not-frontmost|human-active|point-not-in-target|stopped-by-operator): /,
+            /^desktop-(target-not-frontmost|target-window-not-frontmost|human-active|point-not-in-target|stopped-by-operator): /,
           );
         } finally {
           await driver.close();

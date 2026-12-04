@@ -1,9 +1,12 @@
 // macOS guarded input dispatch and app/window lifecycle (RFC 0016 sections 5.2, 8.2, 9).
 //
 // In-helper last-moment security invariants:
-//   - G5 foreground fence: frontmost app pid and focused window must match target.
+//   - G5 foreground fence and window lock: the frontmost app is the target pid, and the
+//     target window is the app's key window (AXFocusedWindow) and its topmost normal
+//     window, checked immediately before every posted event or down/up pair.
 //   - G7 hit test + window bounds: pointer events refuse if another process owns the point.
-//   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms).
+//   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms),
+//     checked again before every posted event or down/up pair, not once per call.
 //   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI.
 //   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
 //   - G13 operator Stop: refuse all mutations once operatorStop is latched.
@@ -19,6 +22,9 @@ private let defaultHumanIdlePauseMs = 1500
 private let maxTextChunkUtf16 = 32
 private let maxIdentifierResolveNodes = 2000
 private let maxLaunchWaitSeconds: TimeInterval = 10.0
+private let windowNotFrontmostCode = "desktop-target-window-not-frontmost"
+private let focusWaitSeconds: TimeInterval = 0.75
+private let focusPollSeconds: TimeInterval = 0.05
 
 private let deniedSystemBundleIds: Set<String> = [
     "com.apple.securityagent",
@@ -85,39 +91,74 @@ private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) thro
 }
 
 private func requireForeground(target: WireInputTarget) throws {
-    guard let front = NSWorkspace.shared.frontmostApplication else {
+    // The accessibility server's focused application is read live. The
+    // workspace value is the fallback only: it updates through run-loop
+    // notifications this helper's accept loop does not service.
+    guard let frontPid = liveFrontmostPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else {
         throw HelperError(
             code: "desktop-target-not-frontmost",
             message: "no frontmost application; call desktop_window_focus first."
         )
     }
-    if let bundleId = front.bundleIdentifier?.lowercased(), deniedSystemBundleIds.contains(bundleId) {
+    let frontBundles = [
+        NSRunningApplication(processIdentifier: frontPid)?.bundleIdentifier,
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+    ]
+    if frontBundles.contains(where: { $0.map { deniedSystemBundleIds.contains($0.lowercased()) } ?? false }) {
         throw HelperError(
             code: "desktop-target-not-frontmost",
             message: "a protected system surface is frontmost; input was not sent."
         )
     }
-    guard front.processIdentifier == target.pid else {
+    guard frontPid == target.pid else {
         throw HelperError(
             code: "desktop-target-not-frontmost",
             message: "another application is frontmost; call desktop_window_focus first."
         )
     }
     let wins = axWindowsFor(pid: target.pid)
-    guard wins.contains(where: { $0.window.windowId == target.windowId }) else {
+    guard let targetWin = wins.first(where: { $0.window.windowId == target.windowId }) else {
         throw HelperError(
             code: "desktop-window-not-found",
             message: "window '\(target.windowId)' was not found for pid \(target.pid)"
         )
     }
-    if let focused = wins.first(where: { $0.window.focused })?.window.windowId,
-        focused != target.windowId
-    {
+    // Window lock, part one: keys and text go to the app's key window, so the
+    // session's window must be exactly that window. No key window refuses.
+    let keyId = wins.first(where: { $0.window.focused })?.window.windowId
+    guard keyId == target.windowId else {
         throw HelperError(
-            code: "desktop-target-not-frontmost",
-            message: "another window of the target application has focus; call desktop_window_focus first."
+            code: windowNotFrontmostCode,
+            message: keyId == nil
+                ? "the target application names no key window, so the session's window cannot be confirmed; input was not sent. Call desktop_window_focus first."
+                : "another window of the target application has the key focus; input was not sent. Call desktop_window_focus first."
         )
     }
+    // Window lock, part two: the session's window is the app's topmost normal
+    // window on screen. Needs a window server number; an index-based id refuses.
+    guard let targetNumber = UInt32(target.windowId) else {
+        throw HelperError(
+            code: windowNotFrontmostCode,
+            message: "window '\(target.windowId)' has no window server number, so it cannot be confirmed frontmost; input was not sent."
+        )
+    }
+    let f = targetWin.window.frame
+    let targetRect = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+    guard frontmostCgWindowNumber(pid: target.pid, skippingInside: targetRect) == targetNumber else {
+        throw HelperError(
+            code: windowNotFrontmostCode,
+            message: "another window of the target application is in front of the session's window; input was not sent. Call desktop_window_focus first."
+        )
+    }
+}
+
+/// Every check that must hold at the instant an event is posted. Called before
+/// each event or down/up pair, so a person who comes back mid-action, or a key
+/// window that moves mid-action, stops the next event (RFC 0016 G5, G8, G13).
+private func requireSafeToPost(target: WireInputTarget) throws {
+    try requireNotStopped()
+    try requireHumanIdle()
+    try requireForeground(target: target)
 }
 
 private func requirePointInTarget(target: WireInputTarget, at point: CGPoint) throws {
@@ -241,6 +282,8 @@ func performElementAction(path: WireElementPath, action: String) throws {
 
     let el = try resolveElement(path: path)
     AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+    // The element walk can take a while: check again right before acting.
+    try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
 
     if action == "focus" {
         let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -292,6 +335,7 @@ func performSetValue(path: WireElementPath, text: String) throws {
         )
     }
     AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+    try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
     let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
     guard err == .success else {
         throw HelperError(
@@ -336,22 +380,36 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
 
     let source = CGEventSource(stateID: .privateState)
     let (downType, upType, cgButton) = mouseButtonTypes(event.button)
+    // Checked before each event, and before each down/up pair as a whole: a
+    // refusal between a down and its up would leave the button held. An `up`
+    // on its own is never refused, for the same reason.
+    func check() throws {
+        try requireSafeToPost(target: target)
+        try requirePointInTarget(target: target, at: point)
+    }
 
     switch event.kind {
     case "move":
+        try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
     case "down":
+        try check()
         try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
     case "up":
         try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
     case "click":
+        try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+        try check()
         try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
         try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
     case "doubleClick":
+        try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+        try check()
         try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
         try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        try check()
         try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 2)
         try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 2)
     default:
@@ -373,6 +431,7 @@ func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy
     try requirePointInTarget(target: target, at: point)
 
     let source = CGEventSource(stateID: .privateState)
+    try requireSafeToPost(target: target)
     try postMouse(source: source, type: .mouseMoved, at: point, button: .left)
     guard let ev = CGEvent(
         scrollWheelEvent2Source: source,
@@ -384,6 +443,8 @@ func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy
     ) else {
         throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent scroll event.")
     }
+    try requireSafeToPost(target: target)
+    try requirePointInTarget(target: target, at: point)
     ev.post(tap: .cgSessionEventTap)
 }
 
@@ -465,6 +526,7 @@ func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
             down.flags = flags
             up.flags = flags
         }
+        try requireSafeToPost(target: target)
         down.postToPid(target.pid)
         up.postToPid(target.pid)
         return
@@ -488,6 +550,7 @@ func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
     }
     down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+    try requireSafeToPost(target: target)
     down.postToPid(target.pid)
     up.postToPid(target.pid)
 }
@@ -504,16 +567,17 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
     var sent = 0
     var offset = 0
 
-    // Send in chunks of at most 32 UTF-16 code units, verifying focus before each chunk (RFC 0016 §5.2).
+    // Send in chunks of at most 32 UTF-16 code units. Before each chunk every
+    // check runs again: the operator Stop, the person's idle time, the frontmost
+    // app and the session's key window (RFC 0016 section 5.2, G5, G8).
     while offset < units.count {
-        try requireNotStopped()
-        try requireHumanIdle()
         try requireNotSecureInput(pid: target.pid)
-        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        if frontPid != target.pid {
+        do {
+            try requireSafeToPost(target: target)
+        } catch let err as HelperError where sent > 0 {
             throw HelperError(
                 code: "desktop-focus-moved",
-                message: "focus moved away from target pid \(target.pid) after sending \(sent) characters.",
+                message: "\(err.code): \(err.message) Stopped after sending \(sent) characters.",
                 sent: sent
             )
         }
@@ -607,15 +671,58 @@ func performFocusWindow(windowId: String) throws {
         }
         let wins = axWindowsFor(pid: app.processIdentifier)
         if let matched = wins.first(where: { $0.window.windowId == windowId }) {
-            _ = app.activate(options: [])
-            AXUIElementSetMessagingTimeout(matched.element, axMessagingTimeoutSeconds)
-            _ = AXUIElementSetAttributeValue(matched.element, kAXMainAttribute as CFString, kCFBooleanTrue)
-            _ = AXUIElementPerformAction(matched.element, kAXRaiseAction as CFString)
+            try focusAndConfirm(app: app, window: matched.element, windowId: windowId)
             return
         }
     }
     throw HelperError(
         code: "desktop-window-not-found",
         message: "window '\(windowId)' was not found on any running application."
+    )
+}
+
+/// Whether `windowId` is the key window of the frontmost app `pid` right now.
+private func isKeyWindowOfFrontmost(pid: Int32, windowId: String) -> Bool {
+    guard liveFrontmostPid() == pid else { return false }
+    return keyWindowId(pid: pid) == windowId
+}
+
+/// Raise, make main and key, and activate, then wait (bounded) for the key
+/// window to be `windowId`. The window is raised and made key before the app is
+/// activated: activating first brings the app's current key window forward,
+/// which on a multi-window app is the window the person was using. The
+/// sequence runs twice at most. A focus that does not land throws
+/// `desktop-window-focus-failed`; it never reports success on its own word.
+private func focusAndConfirm(app: NSRunningApplication, window: AXUIElement, windowId: String) throws {
+    let pid = app.processIdentifier
+    let appEl = appElement(for: pid)
+    AXUIElementSetMessagingTimeout(window, axMessagingTimeoutSeconds)
+    for _ in 0..<2 {
+        _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, window)
+        // AX frontmost works from a background agent; NSRunningApplication
+        // activation from a process that is not active can be declined.
+        _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        _ = app.activate(options: [])
+        let deadline = Date().addingTimeInterval(focusWaitSeconds)
+        while Date() < deadline {
+            if isKeyWindowOfFrontmost(pid: pid, windowId: windowId) { return }
+            // Let workspace notifications for this thread be delivered. With no
+            // run-loop source the call returns at once, so sleep instead.
+            if !RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(focusPollSeconds)) {
+                Thread.sleep(forTimeInterval: focusPollSeconds)
+            }
+        }
+    }
+    if isKeyWindowOfFrontmost(pid: pid, windowId: windowId) { return }
+    let keyNow = liveFrontmostPid() == pid ? keyWindowId(pid: pid) : nil
+    throw HelperError(
+        code: "desktop-window-focus-failed",
+        message: keyNow == nil
+            ? "macOS did not make window '\(windowId)' the key window, and the target application is not frontmost."
+            : "macOS did not make window '\(windowId)' the key window; another window of the target application kept the key focus."
     )
 }

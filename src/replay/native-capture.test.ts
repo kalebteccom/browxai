@@ -25,6 +25,7 @@ import type {
 } from "../engine/native-types.js";
 import type { A11yNode } from "../page/a11y-types.js";
 import { parseLogcatLine } from "../engine/adapters/android-app/adb-commands.js";
+import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import { stopNativeDeviceLogs } from "../page/native-log-tail.js";
 import { startNativeVideo, stopNativeVideo } from "../page/native-video.js";
 import { RefRegistry } from "../page/refs.js";
@@ -583,6 +584,7 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
       target: { identity: "com.apple.TextEdit", pid: 9001, name: "TextEdit", launched: false },
       driver: {} as DesktopDriver,
       guard: {} as DesktopGuard,
+      windowLock: new SessionWindowLock(),
       close: async () => undefined,
     };
     const session: BrowserSession = {
@@ -767,6 +769,7 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
       target: { identity: "com.apple.Notes", pid: 4001, name: "Notes", launched: false },
       driver: {} as DesktopDriver,
       guard: {} as DesktopGuard,
+      windowLock: new SessionWindowLock(),
       close: async () => undefined,
     };
     const session: BrowserSession = {
