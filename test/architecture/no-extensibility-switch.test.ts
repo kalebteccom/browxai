@@ -32,10 +32,11 @@
 // hand-copied list of "bad" switches that could itself drift.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import ts from "typescript";
+import { readCachedFile } from "./_source-cache.js";
 
 const SRC_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../src");
 
@@ -173,7 +174,7 @@ describe("D6 / L1 — no extensibility switch (dispatch over a string key)", () 
     const violations: Finding[] = [];
     for (const [i, abs] of files.entries()) {
       if (!existsSync(abs)) continue;
-      const source = readFileSync(abs, "utf8");
+      const source = readCachedFile(abs);
       for (const f of dispatchSwitches(abs, source)) {
         violations.push({ ...f, file: GUARDED_FILES[i] });
       }

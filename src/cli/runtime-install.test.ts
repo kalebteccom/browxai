@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addVersion,
   fakeAgent,
@@ -14,6 +14,15 @@ import type { SmokeResult } from "./runtime-smoke.js";
 import { SHIM_TEXT } from "./runtime-shim.js";
 import { readCurrent, readState, switchCurrent } from "./runtime-store.js";
 import { runRuntime, type RuntimeDeps } from "./runtime.js";
+
+// Skip real kernel fsyncSync calls here: one install runs writeFileAtomic 8-9
+// times (plus 4 in applyUserConfig on --write-client-config), and real flushes
+// can each stall for seconds on a busy CI disk. Real fsync durability is
+// covered in runtime-store.test.ts and init-user-config.test.ts.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, fsyncSync: () => {} };
+});
 
 let rt: TempRuntime | undefined;
 afterEach(() => {

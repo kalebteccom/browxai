@@ -10,10 +10,10 @@
 // budget tracks the live interface declarations, not a hand-copied list.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import ts from "typescript";
+import { readCachedFile } from "./_source-cache.js";
 
 const HOST_PATH = join(dirname(fileURLToPath(import.meta.url)), "../../src/tools/host.ts");
 
@@ -50,7 +50,7 @@ interface InterfaceShape {
 /** Parse `host.ts` and return each interface's own-member count + how many
  *  interfaces it `extends`. */
 function interfaceShapes(path: string): Map<string, InterfaceShape> {
-  const source = readFileSync(path, "utf8");
+  const source = readCachedFile(path);
   const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, /* setParentNodes */ true);
   const shapes = new Map<string, InterfaceShape>();
   sf.forEachChild((node) => {

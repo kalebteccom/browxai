@@ -15,9 +15,9 @@
 // matched, and neither is a comment line.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, sep } from "node:path";
+import { readCachedFile, walkCachedTsSources } from "./_source-cache.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCANNED = ["src/page", "src/session", "src/util"].map((d) => join(ROOT, d));
@@ -297,20 +297,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
 ];
 
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else if (p.endsWith(".ts") && !p.endsWith(".test.ts")) out.push(p);
-  }
-  return out;
-}
-
 function headCuts(): Array<{ file: string; line: string }> {
   const found: Array<{ file: string; line: string }> = [];
-  for (const abs of SCANNED.flatMap((d) => walk(d))) {
+  for (const abs of SCANNED.flatMap((d) => walkCachedTsSources(d))) {
     const file = relative(ROOT, abs).split(sep).join("/");
-    for (const line of readFileSync(abs, "utf8").split("\n")) {
+    for (const line of readCachedFile(abs).split("\n")) {
       if (COMMENT_LINE.test(line)) continue;
       for (const _ of line.matchAll(HEAD_CUT)) found.push({ file, line: line.trim() });
     }

@@ -8,10 +8,10 @@
 // failure. This file fails on a skip written any other way, and checks the gate
 // and the reporter themselves.
 
-import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RunnerTask, RunnerTestSuite } from "vitest";
+import { listCachedDirNames, readCachedFile } from "./_source-cache.js";
 import {
   engineGate,
   gatedDescribe,
@@ -60,9 +60,9 @@ const DIRECT_SKIP =
 describe("keystone skips", () => {
   it("no keystone file skips except through keystone-gate.ts", () => {
     const offenders: string[] = [];
-    for (const name of readdirSync(KEYSTONE_DIR).filter((n) => n.endsWith(".ts"))) {
+    for (const name of listCachedDirNames(KEYSTONE_DIR).filter((n) => n.endsWith(".ts"))) {
       if (name === GATE_FILE) continue;
-      readFileSync(join(KEYSTONE_DIR, name), "utf8")
+      readCachedFile(join(KEYSTONE_DIR, name))
         .split("\n")
         .forEach((line, i) => {
           if (DIRECT_SKIP.test(line))
@@ -86,8 +86,8 @@ describe("CI keystone runs", () => {
     const runs: string[] = [];
     const offenders: string[] = [];
     for (const dir of CI_DIRS) {
-      for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
-        const lines = readFileSync(join(dir, name), "utf8").split("\n");
+      for (const name of listCachedDirNames(dir).filter((n) => /\.ya?ml$/.test(n))) {
+        const lines = readCachedFile(join(dir, name)).split("\n");
         lines.forEach((line, i) => {
           if (line.trim().startsWith("#") || !line.includes("pnpm test:keystone")) return;
           const where = `${name}:${i + 1}`;
@@ -216,7 +216,7 @@ describe("skip summary", () => {
 describe("must-run keystones", () => {
   it("lists only files that exist and skip for the Chromium gate alone", () => {
     for (const path of MUST_RUN_KEYSTONES) {
-      const src = readFileSync(join(__dirname, "..", "..", path), "utf8");
+      const src = readCachedFile(join(__dirname, "..", "..", path));
       expect(src, `${path} gates on the host, so it skips by design`).not.toMatch(/\bhostGate\(/);
     }
     expect(new Set(MUST_RUN_KEYSTONES).size).toBe(MUST_RUN_KEYSTONES.length);
@@ -408,7 +408,7 @@ describe("keystone time budgets", () => {
 
   it("allow-lists only keystone files that exist, each with a reason", () => {
     for (const [path, reason] of Object.entries(KEYSTONE_SLOW_ALLOW)) {
-      expect(() => readFileSync(join(__dirname, "..", "..", path), "utf8"), path).not.toThrow();
+      expect(() => readCachedFile(join(__dirname, "..", "..", path)), path).not.toThrow();
       expect(path).toMatch(/^test\/keystone\/.+\.keystone\.test\.ts$/);
       expect(reason.trim(), path).not.toBe("");
     }

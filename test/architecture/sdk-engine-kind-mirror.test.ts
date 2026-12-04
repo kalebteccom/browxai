@@ -9,11 +9,11 @@
 // engines. The SDK copy stays hand-written; this only fails when the two differ.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import ts from "typescript";
 import { ENGINE_KINDS } from "../../src/engine/index.js";
+import { readCachedFile } from "./_source-cache.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SDK_FILE = "src/sdk/tool-types-session.ts";
@@ -22,7 +22,7 @@ const SDK_FILE = "src/sdk/tool-types-session.ts";
 function sdkEngineKinds(): string[] {
   const source = ts.createSourceFile(
     SDK_FILE,
-    readFileSync(join(ROOT, SDK_FILE), "utf8"),
+    readCachedFile(join(ROOT, SDK_FILE)),
     ts.ScriptTarget.Latest,
     true,
   );
