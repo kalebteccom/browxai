@@ -1,7 +1,7 @@
 # RFC 0020: Capability and desktop app settings in the Browxai.app companion window
 
 **Date:** 2026-12-04
-**Status:** Draft (design only; no code). Pending owner decisions in section 9 and a security review before S2.
+**Status:** Accepted. Owner decisions in section 9 are settled and the slices S1 to S4 and the Q2 owner authentication are written, not yet run on a Mac.
 **Extends:** [RFC 0012](0012-signed-macos-app.md) (the app and its login agent), [RFC 0013](0013-stdio-socket-bridge.md) (the bridge and the shared daemon), [RFC 0016](0016-native-desktop-engines.md) (`native-desktop` and `BROWX_DESKTOP_APPS`).
 
 ---
