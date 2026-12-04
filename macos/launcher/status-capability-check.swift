@@ -40,6 +40,7 @@ extension StatusModelCheck {
         checkCapabilityGoldens()
         checkConfigShapeGolden()
         checkDaemonSettingsGolden()
+        checkNotOfferedCapabilities()
         checkLiveCapabilitiesGolden()
         checkStrictJSON()
         checkCapabilityRows()
@@ -119,6 +120,15 @@ extension StatusModelCheck {
                 check(error.detail == c["detail"] as? String, "daemon settings: \(name) detail \(error.detail ?? "nil")")
                 check(!error.message.isEmpty && !error.message.contains("\u{2014}"), "daemon settings: \(name) message")
             }
+        }
+    }
+
+    static func checkNotOfferedCapabilities() {
+        let notOffered = capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }
+        check(notOffered.count == 7, "daemon settings: seven capabilities are never offered")
+        for name in notOffered {
+            let text = #"{"version":1,"capabilities":["read","\#(name)"]}"#
+            check(parseDaemonSettings(Data(text.utf8)) == .failure(.capabilityNotOffered(name)), "daemon settings: \(name) refused as not offered")
         }
     }
 

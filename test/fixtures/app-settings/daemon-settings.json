@@ -124,14 +124,6 @@
       "desktopApp": "com.example.app63"
     },
     {
-      "name": "a human-gate capability",
-      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"self-approval\"]}",
-      "accepted": true,
-      "capabilities": ["read", "navigation", "action", "human", "self-approval"],
-      "desktopApps": null,
-      "desktopApp": null
-    },
-    {
       "name": "pretty printed",
       "text": "{\n  \"version\": 1,\n  \"capabilities\": [\n    \"read\"\n  ]\n}\n",
       "accepted": true,
@@ -241,6 +233,27 @@
       "accepted": false,
       "error": "unknown-capability",
       "detail": " read"
+    },
+    {
+      "name": "self-approval",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"self-approval\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "self-approval"
+    },
+    {
+      "name": "human-gate-override",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"human-gate-override\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "human-gate-override"
+    },
+    {
+      "name": "operator-channel",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"operator-channel\"]}",
+      "accepted": false,
+      "error": "capability-not-offered",
+      "detail": "operator-channel"
     },
     {
       "name": "a retired capability",

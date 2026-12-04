@@ -230,6 +230,19 @@ describe("daemon-settings.json", () => {
     if (apps.length > 0) expect(() => desktopTargetFrom(env, "macos", apps)).not.toThrow();
   });
 
+  it("refuses the capabilities the pane never offers, and accepts none of them", () => {
+    const tiers = golden<{ tiers: Record<string, string[]> }>("capabilities.json").tiers;
+    const notOffered = new Set([...tiers.humanGate!, ...tiers.needsSetup!]);
+    const refused = settings.cases.filter((c) => c.error === "capability-not-offered");
+    expect(refused.map((c) => c.detail).sort()).toEqual(
+      ["human-gate-override", "operator-channel", "self-approval"].sort(),
+    );
+    for (const c of refused) expect(notOffered.has(c.detail!), c.name).toBe(true);
+    for (const c of accepted) {
+      for (const name of c.capabilities ?? []) expect(notOffered.has(name), c.name).toBe(false);
+    }
+  });
+
   it("refuses each capability the daemon would refuse or ignore", () => {
     // A name with surrounding space is left out: the daemon trims it, the app refuses it.
     const named = settings.cases.filter(

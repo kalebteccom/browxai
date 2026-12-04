@@ -279,6 +279,10 @@ enum DaemonSettingsError: Error, Equatable {
     case wrongType(String)
     case emptyCapabilities
     case unknownCapability(String)
+    /// A capability the pane never offers: it removes a check that asks the person,
+    /// or needs another env setting the file cannot carry (operator-channel without
+    /// its socket and token stops the daemon at start).
+    case capabilityNotOffered(String)
     case retiredCapability(String)
     case duplicateCapability(String)
     case invalidBundleId(String)
@@ -298,6 +302,7 @@ enum DaemonSettingsError: Error, Equatable {
         case .wrongType: return "wrong-type"
         case .emptyCapabilities: return "empty-capabilities"
         case .unknownCapability: return "unknown-capability"
+        case .capabilityNotOffered: return "capability-not-offered"
         case .retiredCapability: return "retired-capability"
         case .duplicateCapability: return "duplicate-capability"
         case .invalidBundleId: return "invalid-bundle-id"
@@ -312,7 +317,7 @@ enum DaemonSettingsError: Error, Equatable {
     /// The key or value the error names, when it names one.
     var detail: String? {
         switch self {
-        case .unknownKey(let s), .wrongType(let s), .unknownCapability(let s), .retiredCapability(let s),
+        case .unknownKey(let s), .wrongType(let s), .unknownCapability(let s), .capabilityNotOffered(let s), .retiredCapability(let s),
             .duplicateCapability(let s), .invalidBundleId(let s), .duplicateApp(let s), .selfApp(let s),
             .defaultNotListed(let s):
             return s
@@ -332,6 +337,7 @@ enum DaemonSettingsError: Error, Equatable {
         case .wrongType(let k): return "\(k) in the Browxai settings file has the wrong type."
         case .emptyCapabilities: return "The Browxai settings file turns every capability off."
         case .unknownCapability(let c): return "\(c) is not a capability."
+        case .capabilityNotOffered(let c): return "\(c) is set in the environment only, never in the Browxai settings file."
         case .retiredCapability(let c): return "\(c) is a retired capability."
         case .duplicateCapability(let c): return "\(c) is listed twice."
         case .invalidBundleId(let id): return "\(id) is not a bundle id."
@@ -386,7 +392,8 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
         var seen = Set<String>()
         for name in list {
             if retiredCapabilityNames.contains(name) { return .failure(.retiredCapability(name)) }
-            if capabilityTier(name) == nil { return .failure(.unknownCapability(name)) }
+            guard let tier = capabilityTier(name) else { return .failure(.unknownCapability(name)) }
+            if !tier.offeredInPane { return .failure(.capabilityNotOffered(name)) }
             if !seen.insert(name).inserted { return .failure(.duplicateCapability(name)) }
         }
         settings.capabilities = list
