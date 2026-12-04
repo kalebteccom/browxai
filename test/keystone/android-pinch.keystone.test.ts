@@ -19,6 +19,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
+import { waitFor } from "./fixture.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 import { createFakeAdb, type FakeAdbHandle } from "./support/fake-adb.js";
 
@@ -37,12 +38,11 @@ async function callJson<T = Record<string, unknown>>(
 }
 
 async function waitForFile(filePath: string, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (existsSync(filePath)) return;
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  throw new Error(`timed out waiting for sentinel file: ${filePath}`);
+  await waitFor(() => existsSync(filePath), {
+    timeoutMs,
+    intervalMs: 25,
+    what: `sentinel file ${filePath}`,
+  });
 }
 
 describePosix("android-pinch keystone (RFC 0018 S2 stand-in adb)", () => {

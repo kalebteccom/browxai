@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
 
@@ -63,17 +63,22 @@ afterAll(async () => {
 }, KEYSTONE_TIMEOUT);
 
 async function waitForSeed(session: string): Promise<void> {
-  for (let i = 0; i < 60; i++) {
-    const r = await callJson<{ ok: boolean }>("verify_text", {
-      session,
-      selector: '[data-testid="storage-seed-state"]',
-      text: "ready",
-      exact: true,
-    });
-    if (r.ok) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error("idb-put keystone: storage seeding never reached 'ready'");
+  await waitFor(
+    async () => {
+      const r = await callJson<{ ok: boolean }>("verify_text", {
+        session,
+        selector: '[data-testid="storage-seed-state"]',
+        text: "ready",
+        exact: true,
+      });
+      return r.ok;
+    },
+    {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      what: "idb-put keystone: storage seeding reaching 'ready'",
+    },
+  );
 }
 
 async function rawIdbRead(

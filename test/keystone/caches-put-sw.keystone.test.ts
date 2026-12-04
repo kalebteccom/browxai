@@ -21,6 +21,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
+import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -58,6 +59,7 @@ const PAGE = `<!doctype html>
 })();
 </script>
 <script src="/app.js"></script>
+<script>${say("script=settled")}</script>
 </body></html>`;
 
 const RESPONSES: Record<string, { type: string; body: string }> = {
@@ -94,11 +96,15 @@ async function has(session: string, token: string): Promise<boolean> {
 
 /** Poll until the page shows `token`. */
 async function appears(session: string, token: string): Promise<boolean> {
-  const deadline = Date.now() + 15_000;
-  for (;;) {
-    if (await has(session, token)) return true;
-    if (Date.now() > deadline) return false;
-    await new Promise((r) => setTimeout(r, 150));
+  try {
+    await waitFor(() => has(session, token), {
+      timeoutMs: 15_000,
+      intervalMs: 25,
+      what: `page token "${token}"`,
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -211,8 +217,8 @@ describeChromium("caches_put behind a cache-first service worker, default capabi
 
       await call("navigate", { session, url: `${base}/page` });
       expect(await appears(session, "sw=controlling")).toBe(true);
-      // Give the script tag time to load and be refused.
-      await appears(session, "script=cached");
+      // Wait for the trailing classic script after /app.js to prove /app.js finished and was refused.
+      expect(await appears(session, "script=settled")).toBe(true);
       expect(await has(session, "script=cached")).toBe(false);
       await call("close_session", { session });
     },

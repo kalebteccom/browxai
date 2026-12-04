@@ -616,7 +616,7 @@ describe("headless-CI keystone — frame-scoped observation", () => {
           listing = await callJson("frames_list", { session });
           return (listing!.frames ?? []).length >= 3;
         },
-        { timeoutMs: 15_000, intervalMs: 100 },
+        { timeoutMs: 15_000 },
       ).catch(() => undefined);
       expect(listing!.ok).toBe(true);
       expect(listing!.frames.length).toBeGreaterThanOrEqual(3);
@@ -706,10 +706,30 @@ describe("headless-CI keystone — Shadow DOM deep piercing", () => {
       const session = "ks-shadow";
       await callJson("open_session", { session, mode: "incognito" });
       await callJson("navigate", { session, url: `${fixture.url}/` });
-      // Custom-element upgrades + the shadow attachment happen on
-      // `connectedCallback`, which is microtask-deferred relative to
-      // navigation settlement. Give it a beat to land.
-      await new Promise((r) => setTimeout(r, 50));
+      // Wait for custom-element upgrades and shadow attachment on connectedCallback
+      // before running the snapshot and shadow_trees assertions.
+      let trees = undefined as
+        | {
+            trees: Array<{
+              hostTag: string;
+              mode: "open" | "closed";
+              children: Array<{ tag: string; text?: string }>;
+            }>;
+            closedShadowAvailable: boolean;
+            warnings: string[];
+            tokensEstimate: number;
+          }
+        | undefined;
+      await waitFor(
+        async () => {
+          trees = await callJson("shadow_trees", { session });
+          return (
+            trees!.trees.some((t) => t.hostTag === "open-widget") &&
+            trees!.trees.some((t) => t.hostTag === "closed-widget")
+          );
+        },
+        { timeoutMs: 10_000, intervalMs: 25, what: "open-widget and closed-widget shadow trees" },
+      ).catch(() => undefined);
 
       // (1) Default `snapshot` (no `includeShadow`) — back-compat. The
       // shadow content must NOT leak into the standard tree (Playwright's
@@ -721,27 +741,17 @@ describe("headless-CI keystone — Shadow DOM deep piercing", () => {
 
       // (2) `shadow_trees` with no ref — walks the whole document, must
       // discover BOTH the open and closed widget hosts via the CDP path.
-      const trees = await callJson<{
-        trees: Array<{
-          hostTag: string;
-          mode: "open" | "closed";
-          children: Array<{ tag: string; text?: string }>;
-        }>;
-        closedShadowAvailable: boolean;
-        warnings: string[];
-        tokensEstimate: number;
-      }>("shadow_trees", { session });
-      expect(typeof trees.tokensEstimate).toBe("number");
-      expect(trees.tokensEstimate).toBeGreaterThan(0);
-      const openHost = trees.trees.find((t) => t.hostTag === "open-widget");
-      const closedHost = trees.trees.find((t) => t.hostTag === "closed-widget");
+      expect(typeof trees!.tokensEstimate).toBe("number");
+      expect(trees!.tokensEstimate).toBeGreaterThan(0);
+      const openHost = trees!.trees.find((t) => t.hostTag === "open-widget");
+      const closedHost = trees!.trees.find((t) => t.hostTag === "closed-widget");
       expect(openHost, "open-widget host surfaced").toBeTruthy();
       expect(openHost!.mode).toBe("open");
       expect(openHost!.children.some((c) => c.tag === "button")).toBe(true);
       expect(closedHost, "closed-widget host surfaced — proves CDP pierce works").toBeTruthy();
       expect(closedHost!.mode).toBe("closed");
       expect(closedHost!.children.some((c) => c.tag === "button")).toBe(true);
-      expect(trees.closedShadowAvailable).toBe(true);
+      expect(trees!.closedShadowAvailable).toBe(true);
 
       // (3) `find({pierce:'closed'})` discovers the closed-shadow CTA's
       // test-attr, but warns it's inspect-only. The selectorHint will be

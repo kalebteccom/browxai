@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { createServer } from "../../src/server.js";
 import { attachByobDesktop } from "../../src/session/byob-attach.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -42,26 +42,32 @@ async function freePort(): Promise<number> {
 }
 
 async function waitForCdp(url: string, proc: ChildProcess, stderr: () => string): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      const res = await fetch(`${url}/json/version`);
-      if (res.ok) return;
-    } catch {
-      /* not up yet */
-    }
-    // A Chrome that died is the common failure and it never recovers, so report
-    // its exit code and stderr instead of burning the full deadline on a
-    // timeout that says nothing about why.
-    if (proc.exitCode !== null) {
-      throw new Error(
-        `Chrome exited with code ${proc.exitCode} before opening ${url}: ${stderr().trim() || "(no stderr)"}`,
-      );
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`CDP endpoint ${url} never came up: ${stderr().trim() || "(no stderr)"}`);
-    }
-    await new Promise((r) => setTimeout(r, 200));
+  let exitedError: Error | undefined;
+  try {
+    await waitFor(
+      async () => {
+        try {
+          const res = await fetch(`${url}/json/version`);
+          if (res.ok) return true;
+        } catch {
+          /* not up yet */
+        }
+        // A Chrome that died is the common failure and it never recovers, so report
+        // its exit code and stderr instead of burning the full deadline on a
+        // timeout that says nothing about why.
+        if (proc.exitCode !== null) {
+          exitedError = new Error(
+            `Chrome exited with code ${proc.exitCode} before opening ${url}: ${stderr().trim() || "(no stderr)"}`,
+          );
+          throw exitedError;
+        }
+        return false;
+      },
+      { timeoutMs: 30_000, intervalMs: 50, what: `CDP endpoint ${url}` },
+    );
+  } catch {
+    if (exitedError) throw exitedError;
+    throw new Error(`CDP endpoint ${url} never came up: ${stderr().trim() || "(no stderr)"}`);
   }
 }
 

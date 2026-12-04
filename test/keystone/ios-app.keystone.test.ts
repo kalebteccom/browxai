@@ -32,6 +32,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { createServer } from "../../src/server.js";
 import { IosSimulator, listSimulators } from "../../src/engine/adapters/ios/simulator.js";
 import { pngSize } from "../../src/page/native-png-crop.js";
+import { waitFor } from "./fixture.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
@@ -619,6 +620,7 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
         'process.on("SIGINT", finish);',
         'process.on("SIGTERM", finish);',
         'writeFileSync(readyFile, "ready");',
+        "// Safety exit cap so the fake recorder exits if SIGINT never arrives.",
         "setTimeout(finish, 15_000);",
         "",
       ].join("\n"),
@@ -848,10 +850,11 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
 
     // Wait for the stand-in recorder process to finish Node startup and register
     // its SIGINT handler before sending stop_video (avoids cold-start flake under CI load).
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(recordReadyPath) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
+    await waitFor(() => existsSync(recordReadyPath), {
+      timeoutMs: 5_000,
+      intervalMs: 25,
+      what: "record-video helper SIGINT readiness",
+    }).catch(() => undefined);
     expect(existsSync(recordReadyPath), "record-video helper never signaled SIGINT readiness").toBe(
       true,
     );

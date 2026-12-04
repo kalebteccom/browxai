@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
 
@@ -62,21 +62,26 @@ afterAll(async () => {
   if (workspace) rmSync(workspace, { recursive: true, force: true });
 }, KEYSTONE_TIMEOUT);
 
-// Poll the fixture page's #storageSeedState until it reports "ready" — the
-// page seeds caches + IDB in an async IIFE and the keystone shouldn't race
+// Poll the fixture page's #storageSeedState until it reports "ready" because the
+// page seeds caches and IDB in an async IIFE and the keystone must not race
 // against the initial population.
 async function waitForSeed(session: string): Promise<void> {
-  for (let i = 0; i < 60; i++) {
-    const r = await callJson<{ ok: boolean }>("verify_text", {
-      session,
-      selector: '[data-testid="storage-seed-state"]',
-      text: "ready",
-      exact: true,
-    });
-    if (r.ok) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error("cache-idb keystone: storage seeding never reached 'ready'");
+  await waitFor(
+    async () => {
+      const r = await callJson<{ ok: boolean }>("verify_text", {
+        session,
+        selector: '[data-testid="storage-seed-state"]',
+        text: "ready",
+        exact: true,
+      });
+      return r.ok;
+    },
+    {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      what: "cache-idb keystone: storage seeding reaching 'ready'",
+    },
+  );
 }
 
 describe("cache + idb keystone —  storage CRUD against real Chromium", () => {
