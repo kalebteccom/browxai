@@ -8,6 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- A prerelease tag (a `-` in the version, such as `v0.28.0-next.1`) now creates its GitHub Release flagged as a prerelease, the same rule that publishes it to npm's `next` dist-tag. GitHub's latest release, which the Homebrew cask's livecheck follows, stays on the last stable version. Stable tags are unchanged.
+
+### Added
+
+- `scripts/macos/verify-app.sh` takes an optional `BROWXAI_HELPER_DR_BASELINE`, a file with the designated requirement of the nested `Browxai Desktop Helper.app` from an earlier build. When it is set, the helper's requirement must equal the file, or the file is written on the first run, the same way `BROWXAI_DR_BASELINE` works for the app. The helper holds the Accessibility and Screen Recording grants, so a changed requirement would lose them on update. Signing is unchanged.
+
 ## [0.27.0] - 2026-12-05
 
 **Upgrading from 0.26.3.** Default browser servers (`read,navigation,action,human`) are unchanged. The `Browxai.app` pieces below (the Capabilities pane, its settings writers and launcher, the operator Stop menu items, Antigravity and the bridge entries in MCP Clients, and the Overview change) ship in the separate macOS app bundle, outside the npm tarball. Four behavior changes to know. `browxai bridge` now sends `notifications/tools/list_changed` after each daemon reconnect, and a bridge started against a pre-0.27 daemon exits once with code 3 when it reconnects to a 0.27 daemon; the client starts it again. On macOS, an element verb falls back to pointer or key events only on `desktop-action-unsupported`, so a macOS helper from an earlier build never falls back; update `Browxai.app` with the package. `desktop_window_focus` now refuses with `desktop-human-active` while the person is using the mouse or keyboard, on every desktop platform. Desktop input is locked to the session's own window and refuses with `desktop-target-window-not-frontmost` when another window of the app has the focus.
