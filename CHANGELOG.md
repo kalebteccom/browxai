@@ -48,6 +48,7 @@ surface" covers.
 - `daemon-settings.json` joins the protected workspace files. Tools that read or write an agent-chosen workspace path refuse it, for a workspace pointed at the Browxai.app support directory, where the app will keep its daemon settings.
 - Arc (`company.thebrowser.Browser`) is on the macOS high-reach browser list. A `macos-app` session on it used to open with no prompt when the operator listed it on `BROWX_DESKTOP_APPS`. It now asks a person through `native_desktop_app` at every session open, as Safari, Chrome, Firefox, Edge, Brave and Chromium do, and an Arc that is not listed refuses with `desktop-app-high-reach`. The `Browxai.app` Capabilities pane shows the same warning for it.
 - The backup and temp copies the safe writers put beside a protected workspace file are protected too. A tool that reads or writes an agent-chosen workspace path refuses any name in the workspace root that starts `<file>.browxai-bak-` or `.<file>.browxai-tmp-` for a protected file, such as `config.json.browxai-bak-20261204-101500` or `.daemon-settings.json.browxai-tmp-0a1b2c3d`.
+- The signed `Browxai.app` 0.27.0 was built, signed, notarized and stapled once on one Mac (macOS 26.5, arm64, 2026-12-05) and attached to the GitHub Release. `verify-app.sh` passed, including the designated requirement baseline and the nested desktop helper checks, and the app installed over 0.26.3 passed `codesign --verify --deep --strict`, `spctl` and `stapler validate`. The x86_64 and universal builds were not run.
 
 ## [0.26.3] - 2026-12-04
 
