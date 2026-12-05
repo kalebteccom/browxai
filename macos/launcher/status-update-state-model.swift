@@ -153,7 +153,12 @@ private func parseHeld(_ value: Any) throws -> [HeldUpdate] {
         guard let rawReason = object["reason"].flatMap(jsonString), let reason = HeldUpdateReason(rawValue: rawReason) else {
             throw UpdateStateError.wrongType("held.reason")
         }
-        if out.contains(where: { $0.version == version }) { throw UpdateStateError.duplicateHeld(version) }
+        // Same precedence, same version: `updateVersionRefusal` compares holds this way.
+        if let v = parseSemVer(version),
+            out.contains(where: { parseSemVer($0.version).map { compareSemVer($0, v) == 0 } ?? false })
+        {
+            throw UpdateStateError.duplicateHeld(version)
+        }
         out.append(HeldUpdate(version: version, reason: reason))
     }
     return out
@@ -208,6 +213,8 @@ func encodeUpdateState(_ state: UpdateState) -> Data {
 
 // MARK: - The file on disk
 
+/// What is on disk. `.invalid` and `.unreadable` are never overwritten by the app
+/// (see `effectiveUpdateState`).
 enum UpdateStateFile: Equatable {
     case absent
     case unreadable(String)
@@ -217,6 +224,12 @@ enum UpdateStateFile: Equatable {
 
 /// The state the app acts on. A file it cannot use turns both automatic
 /// behaviours off and holds nothing; a manual check still runs.
+///
+/// The fail-closed state is for deciding, never for writing back. S2 must not
+/// save over a file that reads as `.invalid` or `.unreadable`, after a manual
+/// check or any other time: the file may still hold a `highWater` mark or a held
+/// list the app cannot read, and overwriting it would erase them. Leave it for
+/// the person to fix or remove.
 func effectiveUpdateState(_ file: UpdateStateFile) -> UpdateState {
     switch file {
     case .absent: return UpdateState()

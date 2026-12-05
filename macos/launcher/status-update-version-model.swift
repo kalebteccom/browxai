@@ -190,19 +190,30 @@ func isPinnedAssetURL(_ url: String, tag: String, assetName: String) -> Bool {
     url == pinnedAssetURLString(tag: tag, assetName: assetName)
 }
 
+/// The release page "View on GitHub" opens. The API's `html_url` must be this
+/// exactly, so no other scheme, host or path reaches the release-notes link.
+func pinnedReleasePageURLString(tag: String) -> String {
+    "https://github.com/\(updateRepositoryPath)/releases/tag/\(tag)"
+}
+
 /// Hosts a download may be redirected to. Provisional: spike U1 measures the real
 /// chain, and a host GitHub adds later fails closed until it is listed.
 let updateRedirectHosts: [String] = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 let maxUpdateRedirects = 3
 
 /// F2: whether a download may follow a redirect to `target` after
-/// `redirectsFollowed` earlier ones. `https` in lower case, a listed host in lower
-/// case with no trailing dot, no user, no password and no port but 443.
+/// `redirectsFollowed` earlier ones. Printable ASCII only (no space, tab, CR, LF
+/// or NUL), `https` in lower case, a listed host in lower case with no trailing
+/// dot, no user or password (not even empty ones), no port but 443, and the same
+/// host under both URLComponents and URL, so the two parsers cannot disagree.
 func updateRedirectAllowed(_ target: String, redirectsFollowed: Int) -> Bool {
     guard redirectsFollowed >= 0, redirectsFollowed < maxUpdateRedirects,
+        !target.isEmpty, target.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }),
         let parts = URLComponents(string: target), parts.scheme == "https",
-        parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
-        let host = parts.percentEncodedHost, parts.host == host
+        parts.percentEncodedUser == nil, parts.percentEncodedPassword == nil,
+        parts.port == nil || parts.port == 443,
+        let host = parts.percentEncodedHost, parts.host == host,
+        URL(string: target)?.host == host
     else { return false }
     return updateRedirectHosts.contains(host)
 }

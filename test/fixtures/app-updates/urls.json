@@ -136,6 +136,68 @@
       "accepted": false
     }
   ],
+  "releasePages": [
+    {
+      "name": "the pinned release page",
+      "tag": "v0.27.1",
+      "url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+      "accepted": true
+    },
+    {
+      "name": "a file URL",
+      "tag": "v0.27.1",
+      "url": "file:///etc/passwd",
+      "accepted": false
+    },
+    {
+      "name": "an smb URL",
+      "tag": "v0.27.1",
+      "url": "smb://evil.example/share",
+      "accepted": false
+    },
+    {
+      "name": "another host",
+      "tag": "v0.27.1",
+      "url": "https://evil.example/kalebteccom/browxai/releases/tag/v0.27.1",
+      "accepted": false
+    },
+    {
+      "name": "http",
+      "tag": "v0.27.1",
+      "url": "http://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+      "accepted": false
+    },
+    {
+      "name": "another tag",
+      "tag": "v0.27.1",
+      "url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.0",
+      "accepted": false
+    },
+    {
+      "name": "a fork",
+      "tag": "v0.27.1",
+      "url": "https://github.com/someone/browxai/releases/tag/v0.27.1",
+      "accepted": false
+    },
+    {
+      "name": "a trailing slash",
+      "tag": "v0.27.1",
+      "url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1/",
+      "accepted": false
+    },
+    {
+      "name": "a query",
+      "tag": "v0.27.1",
+      "url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1?x=1",
+      "accepted": false
+    },
+    {
+      "name": "empty",
+      "tag": "v0.27.1",
+      "url": "",
+      "accepted": false
+    }
+  ],
   "redirects": [
     {
       "name": "github.com",
@@ -260,6 +322,66 @@
     {
       "name": "empty",
       "url": "",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a CR LF in the path",
+      "url": "https://github.com/a\r\nb",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a space in the path",
+      "url": "https://github.com/a b",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a tab in the path",
+      "url": "https://github.com/a\tb",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a raw NUL in the path",
+      "url": "https://github.com/a\u0000b",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a percent NUL in the host",
+      "url": "https://github.com%00.evil.example/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a percent-encoded host",
+      "url": "https://%67ithub.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an empty user and password",
+      "url": "https://:@github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an empty user",
+      "url": "https://@github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a user and password on a listed host",
+      "url": "https://u:p@github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a backslash before the host",
+      "url": "https://evil.example\\@github.com/x",
       "redirectsFollowed": 0,
       "accepted": false
     }

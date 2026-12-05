@@ -656,6 +656,13 @@
       "error": "too-many-held"
     },
     {
+      "name": "a version held twice under two spellings",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"1.0.0-01\",\"reason\":\"launch\"},{\"version\":\"1.0.0-1\",\"reason\":\"launch\"}]}",
+      "accepted": false,
+      "error": "duplicate-held",
+      "detail": "1.0.0-1"
+    },
+    {
       "name": "a version held twice",
       "text": "{\"version\":1,\"held\":[{\"version\":\"0.27.1\",\"reason\":\"launch\"},{\"version\":\"0.27.1\",\"reason\":\"health-check\"}]}",
       "accepted": false,

@@ -127,6 +127,12 @@ extension StatusModelCheck {
             let got = isPinnedAssetURL(c["url"] as? String ?? "", tag: c["tag"] as? String ?? "", assetName: c["asset"] as? String ?? "")
             check(got == (c["accepted"] as? Bool), "urls: F1 \(c["name"] ?? "?")")
         }
+        let pages = g["releasePages"] as? [[String: Any]] ?? []
+        check(pages.count >= 8, "urls: release page cases are populated")
+        for c in pages {
+            let got = (c["url"] as? String) == pinnedReleasePageURLString(tag: c["tag"] as? String ?? "")
+            check(got == (c["accepted"] as? Bool), "urls: release page \(c["name"] ?? "?")")
+        }
         for c in g["redirects"] as? [[String: Any]] ?? [] {
             let got = updateRedirectAllowed(c["url"] as? String ?? "", redirectsFollowed: c["redirectsFollowed"] as? Int ?? 0)
             check(got == (c["accepted"] as? Bool), "urls: F2 \(c["name"] ?? "?")")
@@ -187,6 +193,7 @@ extension StatusModelCheck {
                 check(offer.version == want["version"] && offer.label.rawValue == want["label"], "releases: \(name) version and label")
                 check(offer.zip.name == want["zip"] && offer.checksum.name == want["checksum"], "releases: \(name) assets")
                 check(offer.tag == "v" + offer.version, "releases: \(name) tag")
+                check(offer.htmlURL == pinnedReleasePageURLString(tag: offer.tag), "releases: \(name) release page is pinned")
             } else {
                 check(decision == .none(code: expect["none"] as? String ?? "?"), "releases: \(name) refused as \(expect["none"] ?? "?"), got \(decision)")
                 if let detail = expect["detail"] as? String {

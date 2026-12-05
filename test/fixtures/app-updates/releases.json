@@ -920,7 +920,7 @@
         "prerelease": false,
         "created_at": "2026-12-01T09:00:00Z",
         "published_at": "2026-12-01T10:00:00Z",
-        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.28.0-next.1",
         "body": "Fixed things.",
         "author": {
           "login": "someone"
@@ -978,7 +978,7 @@
         "prerelease": false,
         "created_at": "2026-12-01T09:00:00Z",
         "published_at": "2026-12-01T10:00:00Z",
-        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/0.27.1",
         "body": "Fixed things.",
         "author": {
           "login": "someone"
@@ -1506,7 +1506,7 @@
         "prerelease": false,
         "created_at": "2026-12-01T09:00:00Z",
         "published_at": "2026-12-01T10:00:00Z",
-        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v1.0.0",
         "body": "Fixed things.",
         "author": {
           "login": "someone"
@@ -2493,6 +2493,961 @@
       },
       "expect": {
         "none": "bad-digest"
+      }
+    },
+    {
+      "name": "a release page elsewhere",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://evil.example/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "release-url"
+      }
+    },
+    {
+      "name": "a release page as a file URL",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "file:///etc/passwd",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "release-url"
+      }
+    },
+    {
+      "name": "a release page as an smb URL",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "smb://evil.example/share",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "release-url"
+      }
+    },
+    {
+      "name": "a release page for another tag",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.0",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "release-url"
+      }
+    },
+    {
+      "name": "a release page with a trailing slash",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1/",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "release-url"
+      }
+    },
+    {
+      "name": "a malformed checksum digest",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": "sha256:XYZ",
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "bad-checksum-digest"
+      }
+    },
+    {
+      "name": "a sha256 checksum digest",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "offer": {
+          "version": "0.27.1",
+          "label": "arm64",
+          "zip": "browxai-0.27.1-macos-arm64.zip",
+          "checksum": "browxai-0.27.1-macos-arm64.zip.sha256"
+        }
+      }
+    },
+    {
+      "name": "a checksum uploaded later starts the delay",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T12:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-03T00:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "none": "delay"
+      }
+    },
+    {
+      "name": "a checksum uploaded later, 24 hours on",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-04T00:00:00Z",
+        "manual": false
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-03T00:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "offer": {
+          "version": "0.27.1",
+          "label": "arm64",
+          "zip": "browxai-0.27.1-macos-arm64.zip",
+          "checksum": "browxai-0.27.1-macos-arm64.zip.sha256"
+        }
+      }
+    },
+    {
+      "name": "a checksum uploaded later, on a manual check",
+      "context": {
+        "runningVersion": "0.27.0",
+        "ownLabel": "arm64",
+        "highWater": null,
+        "held": [],
+        "skipped": null,
+        "now": "2026-12-03T00:00:01Z",
+        "manual": true
+      },
+      "release": {
+        "url": "https://api.github.com/repos/kalebteccom/browxai/releases/1",
+        "tag_name": "v0.27.1",
+        "name": "0.27.1",
+        "draft": false,
+        "prerelease": false,
+        "created_at": "2026-12-01T09:00:00Z",
+        "published_at": "2026-12-01T10:00:00Z",
+        "html_url": "https://github.com/kalebteccom/browxai/releases/tag/v0.27.1",
+        "body": "Fixed things.",
+        "author": {
+          "login": "someone"
+        },
+        "assets": [
+          {
+            "name": "sbom.cdx.json",
+            "size": 2000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/sbom.cdx.json",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-arm64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-arm64.zip.sha256",
+            "created_at": "2026-12-03T00:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-x64.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-x64.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip",
+            "size": 90000000,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          },
+          {
+            "name": "browxai-0.27.1-macos-universal.zip.sha256",
+            "size": 96,
+            "browser_download_url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.1-macos-universal.zip.sha256",
+            "created_at": "2026-12-01T11:00:00Z",
+            "digest": null,
+            "content_type": "application/zip",
+            "id": 7
+          }
+        ]
+      },
+      "expect": {
+        "offer": {
+          "version": "0.27.1",
+          "label": "arm64",
+          "zip": "browxai-0.27.1-macos-arm64.zip",
+          "checksum": "browxai-0.27.1-macos-arm64.zip.sha256"
+        }
       }
     },
     {

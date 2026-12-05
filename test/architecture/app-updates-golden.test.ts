@@ -162,6 +162,7 @@ describe("urls.json", () => {
     maxRedirects: number;
     redirectHosts: string[];
     assetURLs: { name: string; tag: string; asset: string; url: string; accepted: boolean }[];
+    releasePages: { name: string; tag: string; url: string; accepted: boolean }[];
     redirects: { name: string; url: string; redirectsFollowed: number; accepted: boolean }[];
   }>("urls.json");
 
@@ -178,8 +179,13 @@ describe("urls.json", () => {
     expect(c.url === pinned).toBe(c.accepted);
   });
 
+  it.each(g.releasePages.map((c) => [c.name, c] as const))("release page: %s", (_n, c) => {
+    expect(c.url === `https://github.com/${g.repository}/releases/tag/${c.tag}`).toBe(c.accepted);
+  });
+
   it.each(g.redirects.map((c) => [c.name, c] as const))("F2: %s", (_n, c) => {
-    const m = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:\/\S*)?$/.exec(c.url);
+    // Printable ASCII only after the host: no space, tab, CR, LF or NUL.
+    const m = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:\/[\x21-\x7E]*)?$/.exec(c.url);
     const ok =
       m !== null &&
       g.redirectHosts.includes(m[1]!) &&
@@ -201,7 +207,11 @@ describe("urls.json", () => {
 interface ReleaseCase {
   name: string;
   context: { runningVersion: string; highWater: string | null; held: string[]; manual: boolean };
-  release?: { tag_name: string; assets: { name: string; browser_download_url: string }[] };
+  release?: {
+    tag_name: string;
+    html_url: unknown;
+    assets: { name: string; browser_download_url: string }[];
+  };
   text?: string;
   bom?: boolean;
   fillAssetsTo?: number;
@@ -232,7 +242,9 @@ describe("releases.json", () => {
     "checksum-url",
     "asset-size",
     "checksum-size",
+    "release-url",
     "bad-digest",
+    "bad-checksum-digest",
     "delay",
     "skipped",
     "too-large",
@@ -262,6 +274,9 @@ describe("releases.json", () => {
       ).toBeNull();
       expect(o.zip).toBe(`browxai-${o.version}-macos-${o.label}.zip`);
       expect(o.checksum).toBe(`${o.zip}.sha256`);
+      expect(c.release!.html_url, c.name).toBe(
+        `https://github.com/kalebteccom/browxai/releases/tag/${c.release!.tag_name}`,
+      );
       for (const name of [o.zip, o.checksum]) {
         const a = c.release!.assets.find((x) => x.name === name);
         expect(a?.browser_download_url, `${c.name}: ${name}`).toBe(

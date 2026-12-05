@@ -225,10 +225,14 @@ func evaluateRelease(_ release: GitHubRelease, context: UpdateCheckContext) -> U
     guard isPinnedAssetURL(checksum.downloadURL, tag: release.tagName, assetName: checksum.name) else {
         return .none(code: "checksum-url")
     }
+    guard release.htmlURL == pinnedReleasePageURLString(tag: release.tagName) else { return .none(code: "release-url") }
     if zip.size == 0 || zip.size > maxUpdateZipBytes { return .none(code: "asset-size") }
     if checksum.size == 0 || checksum.size > maxUpdateChecksumBytes { return .none(code: "checksum-size") }
     if let d = zip.digest, !isSHA256Digest(d) { return .none(code: "bad-digest") }
-    if !releaseDelayElapsed(createdAt: zip.createdAt, now: context.now, manual: context.manual) {
+    if let d = checksum.digest, !isSHA256Digest(d) { return .none(code: "bad-checksum-digest") }
+    // The later of the two uploads starts the window, so a replaced or late
+    // checksum file waits the full 24 hours too.
+    if !releaseDelayElapsed(createdAt: max(zip.createdAt, checksum.createdAt), now: context.now, manual: context.manual) {
         return .none(code: "delay")
     }
     if !context.manual, let skip = context.skipped.flatMap(parseSemVer), compareSemVer(skip, version) == 0 {
