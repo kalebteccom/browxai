@@ -60,11 +60,12 @@ function open(d: FakeDaemon = daemon): OperatorChannel {
 }
 
 async function until(cond: () => boolean, ms = 3_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error("condition not met in time");
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  await vi.waitFor(
+    () => {
+      if (!cond()) throw new Error("condition not met in time");
+    },
+    { timeout: ms, interval: 10 },
+  );
 }
 
 beforeEach(async () => {
@@ -92,6 +93,7 @@ describe("openOperatorChannel — the gate", () => {
     expect(openOperatorChannel(OFF, env)).toBeNull();
     expect(env.BROWX_OPERATOR_SOCKET).toBeUndefined();
     expect(env.BROWX_OPERATOR_TOKEN).toBeUndefined();
+    // Negative window: confirm no background socket connection opens within 150 ms with the capability off.
     await new Promise((r) => setTimeout(r, 150));
     expect(daemon.connections).toBe(0);
     const out = logged.join("");
@@ -110,6 +112,7 @@ describe("openOperatorChannel — the gate", () => {
         /BROWX_OPERATOR_SOCKET and BROWX_OPERATOR_TOKEN must both be set/,
       );
     }
+    // Negative window: confirm no background socket connection opens within 150 ms after rejecting missing env vars.
     await new Promise((r) => setTimeout(r, 150));
     expect(daemon.connections).toBe(0);
   });
@@ -423,7 +426,7 @@ describe("OperatorChannel — frames", () => {
     await until(() => daemon.frames.some((f) => f.type === "error"));
     daemon.answer(req.id, { decision: "done", value: 31 });
     await expect(answer).resolves.toMatchObject({ value: 31 });
-    // No redial and resend loop.
+    // Negative window: confirm no redial loop fires within 400 ms (past the 250 ms reconnect backoff).
     await new Promise((r) => setTimeout(r, 400));
     expect(daemon.connections).toBe(1);
   });
@@ -524,7 +527,7 @@ describe("OperatorChannel — pending limits", () => {
         () => "refused" as const,
         () => "refused" as const,
       ),
-      new Promise<"waiting">((r) => setTimeout(() => r("waiting"), 25)),
+      new Promise<"waiting">((r) => setImmediate(() => r("waiting"))),
     ]);
   }
 
@@ -583,6 +586,7 @@ describe("OperatorChannel — pending limits", () => {
     const ch = open();
     const same = Array.from({ length: 10 }, () => ch.ask(pageAsk("p", 1)));
     const req = await daemon.nextRequest();
+    // Negative window: confirm the 9 duplicate asks send no extra request frames within 200 ms.
     await new Promise((r) => setTimeout(r, 200));
     expect(daemon.frames.filter((f) => f.type === "request")).toHaveLength(1);
     daemon.answer(req.id, { decision: "approve" });

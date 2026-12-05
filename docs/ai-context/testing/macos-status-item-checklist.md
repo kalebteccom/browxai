@@ -1,5 +1,7 @@
 # macOS Menu Bar App (status item, popover, companion window, welcome) Manual Checklist
 
+For the single ordered index of all macOS manual checks (steps 7 to 13, desktop helper, Arc window lock, and RFC 0019 S4 hardware checks), see [`macos-manual-checks.md`](macos-manual-checks.md).
+
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and

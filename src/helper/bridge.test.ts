@@ -131,6 +131,7 @@ describe("BrowxBridge — operator channel", () => {
       ticket: "abc123",
       ts: Date.now(),
     });
+    // Negative window: confirm the DevTools signal does not settle the operator request within 20 ms.
     await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe(false);
     release({ decision: "deny" });
@@ -146,12 +147,17 @@ describe("BrowxBridge — operator channel", () => {
 
   it("aborts requests that are out when the bridge detaches", async () => {
     let signal: AbortSignal | undefined;
+    let markAsked!: () => void;
+    const asked = new Promise<void>((r) => {
+      markAsked = r;
+    });
     const b = withOperator((_req, s) => {
       signal = s;
+      markAsked();
       return new Promise(() => undefined);
     });
     void b.awaitSignal("respond", 1_000, "t", approval).catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 5));
+    await asked;
     await b.detach();
     expect(signal?.aborted).toBe(true);
   });

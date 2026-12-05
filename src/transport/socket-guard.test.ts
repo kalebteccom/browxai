@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -117,14 +117,19 @@ describe.skipIf(process.platform === "win32")("connectOwnSocket against real fil
     const socket = await connectOwnSocket(path);
     expect(socket.destroyed).toBe(false);
     socket.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(accepted).toBe(1);
+    await vi.waitFor(
+      () => {
+        expect(accepted).toBe(1);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
   });
 
   it("refuses a socket that group or others can reach, and opens no connection", async () => {
     chmodSync(path, 0o666);
     await expect(connectOwnSocket(path)).rejects.toThrow(SocketGuardError);
     await expect(connectOwnSocket(path)).rejects.toThrow("has mode 666");
+    // Negative window: confirm the server accepts no connection within 20 ms after mode refusal.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(accepted).toBe(0);
   });
@@ -133,6 +138,7 @@ describe.skipIf(process.platform === "win32")("connectOwnSocket against real fil
     const link = join(dir, "link.sock");
     symlinkSync(path, link);
     await expect(connectOwnSocket(link)).rejects.toThrow("is a symbolic link");
+    // Negative window: confirm the server accepts no connection within 20 ms after symlink refusal.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(accepted).toBe(0);
   });

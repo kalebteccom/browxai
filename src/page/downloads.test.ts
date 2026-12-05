@@ -248,10 +248,14 @@ describe("attachDownloadCapture", () => {
       const cb = f.listener();
       expect(cb).toBeDefined();
       cb!(f.download);
-      // listener is sync-fire-and-forget — yield for the inner async path.
-      await new Promise((r) => setTimeout(r, 10));
+      // listener is sync-fire-and-forget: wait for the inner async cancel path.
+      await vi.waitFor(
+        () => {
+          expect(f.cancelled()).toBe(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       expect(reg.list()).toEqual([]);
-      expect(f.cancelled()).toBe(1);
       expect(f.saveCalls.length).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -267,7 +271,12 @@ describe("attachDownloadCapture", () => {
 
       attachDownloadCapture(f.context as any, reg);
       f.listener()!(f.download);
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(
+        () => {
+          expect(reg.list()).toHaveLength(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       const all = reg.list();
       expect(all.length).toBe(1);
       expect(all[0]!.suggestedFilename).toBe("report.pdf");
@@ -296,7 +305,12 @@ describe("attachDownloadCapture", () => {
 
       attachDownloadCapture(f.context as any, reg);
       f.listener()!(f.download);
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(
+        () => {
+          expect(reg.list()).toHaveLength(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       const [entry] = reg.list();
       expect(entry!.suggestedFilename).toBe("r".repeat(189) + "<TOKEN>.csv");
       expect(entry!.rawSuggestedFilename).toBeUndefined();
@@ -317,7 +331,12 @@ describe("attachDownloadCapture", () => {
 
       attachDownloadCapture(f.context as any, reg);
       f.listener()!(f.download);
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(
+        () => {
+          expect(reg.list()).toHaveLength(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       const [entry] = reg.list();
       expect(entry!.suggestedFilename).toBe('q1: "draft"?.csv');
       expect(entry!.rawSuggestedFilename).toBeUndefined();
@@ -341,7 +360,12 @@ describe("attachDownloadCapture", () => {
 
       attachDownloadCapture(f.context as any, reg);
       f.listener()!(f.download);
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(
+        () => {
+          expect(reg.list()).toHaveLength(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       const [entry] = reg.list();
       expect(entry!.suggestedFilename).toBe("CON.<TOKEN>");
       expect(entry!.rawSuggestedFilename).toBeUndefined();
@@ -362,7 +386,12 @@ describe("attachDownloadCapture", () => {
 
       attachDownloadCapture(f.context as any, reg);
       f.listener()!(f.download);
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(
+        () => {
+          expect(reg.list()).toHaveLength(1);
+        },
+        { timeout: 2_000, interval: 5 },
+      );
       const [entry] = reg.list();
       expect(entry).toBeDefined();
       // on-disk path is inside the storage dir.
