@@ -128,7 +128,7 @@ extension StatusModelCheck {
         check(pane.footer.first?.contains("An entry from an older version of Browxai starts its own server") == true, "pane: footer names the older entries")
 
         check(pane.desktop.rows.count == 1, "pane: one desktop app")
-        check(pane.desktop.rows.first.map { $0.isDefault && $0.state == .ok && $0.detail == "Opens with no prompt. Sessions open on it by default." } == true, "pane: a single app is the default")
+        check(pane.desktop.rows.first.map { $0.isDefault && $0.state == .warning && $0.detail == "Browser: every session open asks you first. Sessions open on it by default." } == true, "pane: a single app is the default, and Arc asks first")
         check(pane.desktop.rows.first?.buttons == [CompanionButton(title: "Remove", action: .capabilitySetting(.removeDesktopApp("company.thebrowser.Browser")), enabled: true)], "pane: single app offers Remove only")
         check(pane.desktop.notes.isEmpty, "pane: no desktop note while native-desktop is requested")
         check(pane.desktop.addButton.enabled && pane.reload.enabled, "pane: add and reload enabled")
