@@ -15,7 +15,9 @@ import {
   DESKTOP_EXTRA_CODES,
   refusalFrom,
 } from "../engine/adapters/desktop/desktop-errors.js";
+import { humanIdleMsFrom } from "../engine/adapters/desktop/desktop-config.js";
 import {
+  humanFirstFence,
   lockableWindowId,
   unlockableWindowError,
 } from "../engine/adapters/desktop/desktop-fence.js";
@@ -90,10 +92,16 @@ export interface WindowSelector {
  *  target app's own windows, and grant it to the session (the G5 window lock).
  *  The grant moves before the focus is confirmed, so after a focus that fails,
  *  input refuses until the asked-for window has the key focus. The answer is checked against a fresh frontmost read: a key window that did not
- *  move refuses with `desktop-window-focus-failed`. */
+ *  move refuses with `desktop-window-focus-failed`.
+ *
+ *  G8 applies here too: raising a window while the person types moves their
+ *  keystrokes into it, so the focus refuses with `desktop-human-active` inside
+ *  the pause (BROWX_DESKTOP_HUMAN_IDLE_MS), before the limit is spent or the
+ *  lock moves. The macOS helper checks the same pause again before it raises. */
 export async function focusDesktopWindow(
   handle: DesktopSessionHandle,
   selector: WindowSelector = {},
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<DesktopWindow> {
   const all = await handle.driver.windows(handle.target.pid);
   const matching =
@@ -109,6 +117,8 @@ export async function focusDesktopWindow(
   if (!lockableWindowId(handle.platform, window.windowId)) {
     throw unlockableWindowError(window.windowId);
   }
+  const humanErr = humanFirstFence(await handle.driver.humanIdleMs(), humanIdleMsFrom(env));
+  if (humanErr) throw humanErr;
   handle.guard.take("focus");
   handle.windowLock.grant(window.windowId);
   await handle.driver.focusWindow(window.windowId);

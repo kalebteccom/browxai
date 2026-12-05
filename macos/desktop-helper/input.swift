@@ -6,7 +6,8 @@
 //     window, checked immediately before every posted event or down/up pair.
 //   - G7 hit test + window bounds: pointer events refuse if another process owns the point.
 //   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms),
-//     checked again before every posted event or down/up pair, not once per call.
+//     checked again before every posted event or down/up pair, not once per call, and
+//     before `focusWindow` raises a window.
 //   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI,
 //     and never on Browxai's own app or this helper (the companion window holds its settings).
 //   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
@@ -774,11 +775,15 @@ private func isKeyWindowOfFrontmost(pid: Int32, windowId: String) -> Bool {
 /// which on a multi-window app is the window the person was using. The
 /// sequence runs twice at most. A focus that does not land throws
 /// `desktop-window-focus-failed`; it never reports success on its own word.
+/// Each pass first refuses `desktop-human-active` inside the human-first pause.
 private func focusAndConfirm(app: NSRunningApplication, window: AXUIElement, windowId: String) throws {
     let pid = app.processIdentifier
     let appEl = appElement(for: pid)
     AXUIElementSetMessagingTimeout(window, axMessagingTimeoutSeconds)
     for _ in 0..<2 {
+        // G8: a window raised while the person types takes their next keystrokes.
+        // Checked before each raise, after Stop, trust and the protected-surface skip.
+        try requireHumanIdle()
         _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
