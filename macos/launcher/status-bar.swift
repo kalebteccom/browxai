@@ -2,9 +2,11 @@
 //
 // Runs only when browxai-launcher is started with no CLI arguments (or only
 // `-psn_*`) and non-TTY stdin. No SwiftUI, no WebKit, no deprecated
-// NSUserNotification, no timers while the menu is closed. Refreshes on
+// NSUserNotification. No status timers while the menu is closed: refreshes on
 // menuWillOpen and every 3 seconds while open; all probes and actions run off
-// the main thread on a dedicated serial queue so the menu never blocks.
+// the main thread on a dedicated serial queue so the menu never blocks. The one
+// timer that runs with everything closed is the update check's
+// (status-update-runner.swift), on its own queue.
 
 import AppKit
 import Foundation
@@ -43,6 +45,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
     private let ownerAuthenticator: OwnerAuthenticator = LocalOwnerAuthenticator()
     private var companionPane: CompanionPane = .overview
+    /// The update check timer, and the last model it reported. Nothing renders
+    /// the model yet; the Settings pane's Updates section reads it.
+    private var updateRunner: UpdateCheckRunner?
+    private var updateModel: UpdateModel?
 
     init(layout: Layout) {
         self.layout = layout
@@ -91,6 +97,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         ) { [weak self] _ in self?.presentCompanion() }
         // Probe once at launch so the icon badge is right before the first click.
         triggerRefresh()
+        let runner = UpdateCheckRunner(layout: layout)
+        runner.onChange = { [weak self] model in self?.updateModel = model }
+        runner.start()
+        updateRunner = runner
         if shouldShowOnboarding(completedFlag: UserDefaults.standard.bool(forKey: onboardingCompletedDefaultsKey)) {
             presentOnboarding()
         }
@@ -104,6 +114,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func applicationWillTerminate(_ notification: Notification) {
         stopOpenTimer()
+        updateRunner?.stop()
     }
 
     // MARK: - NSMenuDelegate

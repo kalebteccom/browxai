@@ -2,8 +2,8 @@
 // `~/Library/Application Support/Browxai/update-state.json`. A strict validator in
 // the style of `parseDaemonSettings`: a version field, unknown keys refused at
 // every level, a size cap, and the strict RFC 8259 check of
-// status-capability-model.swift. S2 writes the file through `replaceSettingsFile`;
-// this slice only reads and encodes.
+// status-capability-model.swift. status-update-state-io.swift writes the file
+// through `replaceSettingsFile`; this file only reads and encodes.
 //
 // A file that is invalid or unreadable fails closed: automatic checks and
 // automatic install are off, and "Check for Updates..." still works. A missing
@@ -118,7 +118,7 @@ private func boolField(_ value: Any, _ key: String) throws -> Bool {
 }
 
 /// An ETag as a server sends it: printable ASCII, at most 256 bytes.
-private func isValidETag(_ s: String) -> Bool {
+func isStorableUpdateETag(_ s: String) -> Bool {
     let bytes = Array(s.utf8)
     return !bytes.isEmpty && bytes.count <= maxUpdateETagBytes && bytes.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
 }
@@ -183,7 +183,7 @@ func parseUpdateState(_ data: Data) -> Result<UpdateState, UpdateStateError> {
         if let v = root["held"] { state.held = try parseHeld(v) }
         if let v = root["etag"] {
             guard let s = jsonString(v) else { return .failure(.wrongType("etag")) }
-            guard isValidETag(s) else { return .failure(.invalidETag) }
+            guard isStorableUpdateETag(s) else { return .failure(.invalidETag) }
             state.etag = s
         }
     } catch let error as UpdateStateError {

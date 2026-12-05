@@ -3,8 +3,9 @@
 // macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
 // macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
-// the owner authentication gate with a fake authenticator (status-owner-auth-check.swift)
-// and the update check models (status-update-check.swift, against test/fixtures/app-updates/).
+// the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
+// the update check models (status-update-check.swift, against test/fixtures/app-updates/)
+// and the update check itself with a fake transport (status-update-fetch-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -25,7 +26,10 @@
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
 //     macos/launcher/status-update-schedule-model.swift macos/launcher/status-update-state-model.swift \
-//     macos/launcher/status-update-check.swift \
+//     macos/launcher/status-update-machine-model.swift macos/launcher/status-update-fetch-model.swift \
+//     macos/launcher/status-update-scheduler-model.swift macos/launcher/status-update-state-io.swift \
+//     macos/launcher/status-update-session-io.swift macos/launcher/status-update-coordinator.swift \
+//     macos/launcher/status-update-check.swift macos/launcher/status-update-fetch-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1489,6 +1493,8 @@ enum StatusModelCheck {
         checkOwnerAuthentication()
         // The update check models (status-update-check.swift)
         checkUpdateModels()
+        // The update check with a fake transport, the state file and the scheduler (status-update-fetch-check.swift)
+        checkUpdateFetch()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

@@ -6,8 +6,8 @@
 // This file holds the version cases to `compareVersions` and `isVersion`, the
 // schedule to the runtime updater's `SCHEDULE`, the labels and asset names to
 // scripts/macos/release-app.sh and make-cask.sh, the repository to package.json
-// and the bundle id to `MACOS_APP_BUNDLE_ID`, and checks every other file is well
-// formed. macos/launcher/status-update-check.swift (local, not in CI) holds the
+// and the bundle id to `MACOS_APP_BUNDLE_ID`, the check's rate-limit answers to a
+// reference clamp, and checks every other file is well formed. macos/launcher/status-update-check.swift (local, not in CI) holds the
 // Swift models to the same files, so neither side drifts without a failure.
 
 import { describe, expect, it } from "vitest";
@@ -458,5 +458,111 @@ describe("update-state.json", () => {
       expect(() => JSON.parse((c.bom ? "﻿" : "") + c.text), c.name).toThrow();
     }
     expect(g.cases.find((c) => c.error === "too-large")?.padTo).toBeGreaterThan(g.maxBytes);
+  });
+});
+
+describe("check.json", () => {
+  const g = golden<{
+    request: {
+      method: string;
+      url: string;
+      headers: [string, string][];
+      conditionalHeader: string;
+    };
+    requestTimeoutSeconds: number;
+    resourceTimeoutSeconds: number;
+    maxBodyBytes: number;
+    rateLimit: { minWaitSeconds: number; maxWaitSeconds: number };
+    timerMaxSleepSeconds: number;
+    phases: string[];
+    busyPhases: string[];
+    moves: Record<string, string[]>;
+    answers: {
+      name: string;
+      status: number;
+      headers: Record<string, string>;
+      now: string;
+      rateLimitedUntil?: string;
+      failure?: string;
+    }[];
+  }>("check.json");
+  const urls = golden<{ latestReleaseURL: string }>("urls.json");
+  const releases = golden<{ maxResponseBytes: number }>("releases.json");
+  const schedule = golden<{ constants: Record<string, number> }>("schedule.json");
+
+  it("makes one GET to the pinned URL with a fixed User-Agent and no identifiers", () => {
+    expect(g.request.method).toBe("GET");
+    expect(g.request.url).toBe(urls.latestReleaseURL);
+    expect(g.request.headers).toEqual([
+      ["Accept", "application/vnd.github+json"],
+      ["User-Agent", "Browxai-update-check"],
+    ]);
+    expect(g.request.conditionalHeader).toBe("If-None-Match");
+    // No version, build number or other digits in the User-Agent.
+    expect(g.request.headers.find(([n]) => n === "User-Agent")?.[1]).not.toMatch(/\d/);
+    for (const [name] of g.request.headers) {
+      expect(["authorization", "cookie"]).not.toContain(name.toLowerCase());
+    }
+  });
+
+  it("shares the S1 body cap and the schedule's backoff ceiling", () => {
+    expect(g.maxBodyBytes).toBe(releases.maxResponseBytes);
+    expect(g.rateLimit.maxWaitSeconds).toBe(schedule.constants.backoffMaxSeconds);
+    expect(g.requestTimeoutSeconds).toBeLessThan(g.resourceTimeoutSeconds);
+    expect(g.timerMaxSleepSeconds).toBeLessThan(schedule.constants.intervalSeconds!);
+  });
+
+  it("lists a move set for every phase, reaches each from idle, and never moves in place", () => {
+    expect(g.phases).toEqual([
+      "idle",
+      "checking",
+      "available",
+      "downloading",
+      "verifying",
+      "ready",
+      "installing",
+      "failed",
+    ]);
+    expect(Object.keys(g.moves).sort()).toEqual([...g.phases].sort());
+    const reached = new Set(["idle"]);
+    const queue = ["idle"];
+    while (queue.length > 0) {
+      for (const next of g.moves[queue.pop()!]!) {
+        expect(g.phases).toContain(next);
+        if (!reached.has(next)) {
+          reached.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    expect(reached.size).toBe(g.phases.length);
+    for (const p of g.phases) expect(g.moves[p]).not.toContain(p);
+    // Nothing that is running may start a check.
+    for (const p of g.busyPhases) expect(g.moves[p]).not.toContain("checking");
+  });
+
+  /** A non-negative decimal integer of at most 12 digits, as the Swift reader takes it. */
+  const integer = (s: string | undefined): number | undefined =>
+    s !== undefined && /^\d{1,12}$/.test(s) ? Number(s) : undefined;
+
+  it.each(g.answers.map((c) => [c.name, c] as const))("answer: %s", (_n, c) => {
+    const now = seconds(c.now);
+    let until: number | undefined;
+    if (c.status === 403 || c.status === 429) {
+      const after = integer(c.headers["retry-after"]);
+      const reset = integer(c.headers["x-ratelimit-reset"]);
+      if (after !== undefined) until = now + after;
+      else if (c.headers["x-ratelimit-remaining"] === "0" && reset !== undefined) until = reset;
+    }
+    if (until === undefined) {
+      expect(c.rateLimitedUntil).toBeUndefined();
+      expect(c.failure).toBe(c.status === 304 ? "unexpected-not-modified" : `http-${c.status}`);
+      return;
+    }
+    const wait = Math.min(
+      Math.max(until - now, g.rateLimit.minWaitSeconds),
+      g.rateLimit.maxWaitSeconds,
+    );
+    expect(seconds(c.rateLimitedUntil!)).toBe(now + wait);
   });
 });
