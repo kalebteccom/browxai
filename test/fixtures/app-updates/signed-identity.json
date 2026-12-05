@@ -1,0 +1,230 @@
+{
+  "comment": "F9 on the values S6 reads from the signed Info.plist and the main executable of a staged bundle.",
+  "bundleIdentifier": "com.kalebtec.browxai",
+  "cases": [
+    {
+      "name": "a matching build",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": null
+    },
+    {
+      "name": "a universal build offered as universal",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["x86_64", "arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "universal",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": null
+    },
+    {
+      "name": "the desktop helper's id",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai.desktop-helper",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "bundle-id"
+    },
+    {
+      "name": "the bundle id in another case",
+      "facts": {
+        "bundleIdentifier": "COM.KALEBTEC.BROWXAI",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "bundle-id"
+    },
+    {
+      "name": "no bundle id",
+      "facts": {
+        "bundleIdentifier": null,
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "bundle-id"
+    },
+    {
+      "name": "a signed version other than the tag",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.2",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "version-mismatch"
+    },
+    {
+      "name": "a signed version with a v",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "v0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "version-mismatch"
+    },
+    {
+      "name": "no signed version",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": null,
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "version-mismatch"
+    },
+    {
+      "name": "a thin build offered as universal",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "universal",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "architecture"
+    },
+    {
+      "name": "an x64 build offered as arm64",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["x86_64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "architecture"
+    },
+    {
+      "name": "no architectures",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": []
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "architecture"
+    },
+    {
+      "name": "a same-version replay",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.0",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.0",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "not-newer"
+    },
+    {
+      "name": "an older signed release",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.26.0",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.26.0",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "not-newer"
+    },
+    {
+      "name": "below the high-water mark",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": "0.27.1",
+      "held": [],
+      "refusal": "not-above-high-water"
+    },
+    {
+      "name": "a held version",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.27.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.27.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": ["0.27.1"],
+      "refusal": "held"
+    },
+    {
+      "name": "a signed prerelease",
+      "facts": {
+        "bundleIdentifier": "com.kalebtec.browxai",
+        "shortVersion": "0.28.0-next.1",
+        "architectures": ["arm64"]
+      },
+      "offeredVersion": "0.28.0-next.1",
+      "offeredLabel": "arm64",
+      "running": "0.27.0",
+      "highWater": null,
+      "held": [],
+      "refusal": "prerelease"
+    }
+  ]
+}

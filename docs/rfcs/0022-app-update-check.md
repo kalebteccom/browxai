@@ -1,7 +1,7 @@
 # RFC 0022: Update check and update to latest in Browxai.app
 
 **Date:** 2026-12-05
-**Status:** Draft. Design only, no code. Every slice from S6 on waits on the Mac spike steps in section 8.
+**Status:** Draft. S1 is written: the pure Swift models and the golden files under `test/fixtures/app-updates/`, checked by the TypeScript golden test and the local self-check. Nothing makes a network call yet. Every slice from S6 on waits on the Mac spike steps in section 8.
 **Extends:** [RFC 0012](0012-signed-macos-app.md) (the signed app, its identity design, section "Updates" and decision D9), [RFC 0015](0015-runtime-updates.md) (the npm runtime updater, its channels, holds and provenance pin), [RFC 0020](0020-app-capability-settings.md) (the companion window, the safe writer, owner authentication).
 
 ---

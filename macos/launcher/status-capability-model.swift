@@ -140,7 +140,7 @@ func desktopHighReachCategory(_ bundleId: String) -> String? {
 /// JSON as the daemon's JSON.parse accepts it. JSONSerialization alone is looser
 /// (it takes a trailing comma), so the bytes pass a strict RFC 8259 syntax check
 /// first. That check also refuses a byte order mark, as JSON.parse does.
-private func parseJSONValue(_ data: Data) -> Any? {
+func parseJSONValue(_ data: Data) -> Any? {
     guard isStrictJSON(data) else { return nil }
     return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
 }
@@ -240,7 +240,7 @@ func isStrictJSON(_ data: Data, maxDepth: Int = 256) -> Bool {
 }
 
 /// JSONSerialization hands back booleans as NSNumber; this tells them apart.
-private func isJSONBool(_ value: Any) -> Bool {
+func isJSONBool(_ value: Any) -> Bool {
     guard let n = value as? NSNumber else { return false }
     return CFGetTypeID(n) == CFBooleanGetTypeID()
 }
@@ -256,7 +256,7 @@ private func jsonStringList(_ value: Any) -> [String]? {
     return out
 }
 
-private func jsonString(_ value: Any) -> String? {
+func jsonString(_ value: Any) -> String? {
     if isJSONBool(value) || value is NSNumber { return nil }
     return value as? String
 }

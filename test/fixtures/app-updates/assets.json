@@ -1,0 +1,76 @@
+{
+  "comment": "Architecture labels as the case \"$APP_ARCHS\" in scripts/macos/release-app.sh maps them, the label order of RFC 0022 Q10 and the asset names release-app.sh writes.",
+  "archLabels": [
+    {
+      "archs": ["arm64"],
+      "label": "arm64"
+    },
+    {
+      "archs": ["x86_64"],
+      "label": "x64"
+    },
+    {
+      "archs": ["arm64", "x86_64"],
+      "label": "universal"
+    },
+    {
+      "archs": ["x86_64", "arm64"],
+      "label": "universal"
+    },
+    {
+      "archs": [],
+      "label": null
+    },
+    {
+      "archs": ["i386"],
+      "label": null
+    },
+    {
+      "archs": ["arm64e"],
+      "label": null
+    },
+    {
+      "archs": ["arm64", "arm64e"],
+      "label": null
+    },
+    {
+      "archs": ["x86_64", "i386"],
+      "label": null
+    },
+    {
+      "archs": ["x64"],
+      "label": null
+    }
+  ],
+  "labelPreference": {
+    "arm64": ["arm64", "universal"],
+    "x64": ["x64", "universal"],
+    "universal": ["universal"]
+  },
+  "assetNames": [
+    {
+      "version": "0.27.0",
+      "label": "arm64",
+      "zip": "browxai-0.27.0-macos-arm64.zip",
+      "checksum": "browxai-0.27.0-macos-arm64.zip.sha256"
+    },
+    {
+      "version": "0.27.0",
+      "label": "x64",
+      "zip": "browxai-0.27.0-macos-x64.zip",
+      "checksum": "browxai-0.27.0-macos-x64.zip.sha256"
+    },
+    {
+      "version": "0.27.0",
+      "label": "universal",
+      "zip": "browxai-0.27.0-macos-universal.zip",
+      "checksum": "browxai-0.27.0-macos-universal.zip.sha256"
+    },
+    {
+      "version": "1.2.3",
+      "label": "arm64",
+      "zip": "browxai-1.2.3-macos-arm64.zip",
+      "checksum": "browxai-1.2.3-macos-arm64.zip.sha256"
+    }
+  ]
+}

@@ -1,0 +1,673 @@
+{
+  "comment": "Cases for update-state.json. `text` is the file, after a UTF-8 byte order mark when `bom` is set; `padTo` appends spaces until the file has that many bytes.",
+  "version": 1,
+  "maxBytes": 16384,
+  "maxHeld": 32,
+  "maxETagBytes": 256,
+  "maxFailures": 1000,
+  "keys": [
+    "version",
+    "autoCheck",
+    "autoInstall",
+    "highWater",
+    "lastCheck",
+    "etag",
+    "held",
+    "skipped"
+  ],
+  "results": ["up-to-date", "available", "not-modified", "failed"],
+  "heldReasons": ["launch", "health-check"],
+  "cases": [
+    {
+      "name": "version only",
+      "text": "{\"version\":1}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "every key",
+      "text": "{\"version\":1,\"autoCheck\":false,\"autoInstall\":true,\"highWater\":\"0.27.0\",\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"available\",\"failures\":0},\"etag\":\"W/\\\"abc123\\\"\",\"held\":[{\"version\":\"0.27.1\",\"reason\":\"launch\"}],\"skipped\":\"0.27.2\"}",
+      "accepted": true,
+      "state": {
+        "autoCheck": false,
+        "autoInstall": true,
+        "highWater": "0.27.0",
+        "lastCheck": {
+          "at": "2026-12-05T07:00:00Z",
+          "result": "available",
+          "failures": 0
+        },
+        "etag": "W/\"abc123\"",
+        "held": [
+          {
+            "version": "0.27.1",
+            "reason": "launch"
+          }
+        ],
+        "skipped": "0.27.2"
+      }
+    },
+    {
+      "name": "automatic checks off",
+      "text": "{\"version\":1,\"autoCheck\":false}",
+      "accepted": true,
+      "state": {
+        "autoCheck": false,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "automatic install on",
+      "text": "{\"version\":1,\"autoInstall\":true}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": true,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "a prerelease high-water mark",
+      "text": "{\"version\":1,\"highWater\":\"0.28.0-next.1\"}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": "0.28.0-next.1",
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "a failed check",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"failed\",\"failures\":3}}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": {
+          "at": "2026-12-05T07:00:00Z",
+          "result": "failed",
+          "failures": 3
+        },
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "a last check with no failure count",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"not-modified\"}}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": {
+          "at": "2026-12-05T07:00:00Z",
+          "result": "not-modified",
+          "failures": 0
+        },
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "the failure cap",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"failed\",\"failures\":1000}}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": {
+          "at": "2026-12-05T07:00:00Z",
+          "result": "failed",
+          "failures": 1000
+        },
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "32 held versions",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"0.1.0\",\"reason\":\"health-check\"},{\"version\":\"0.2.0\",\"reason\":\"health-check\"},{\"version\":\"0.3.0\",\"reason\":\"health-check\"},{\"version\":\"0.4.0\",\"reason\":\"health-check\"},{\"version\":\"0.5.0\",\"reason\":\"health-check\"},{\"version\":\"0.6.0\",\"reason\":\"health-check\"},{\"version\":\"0.7.0\",\"reason\":\"health-check\"},{\"version\":\"0.8.0\",\"reason\":\"health-check\"},{\"version\":\"0.9.0\",\"reason\":\"health-check\"},{\"version\":\"0.10.0\",\"reason\":\"health-check\"},{\"version\":\"0.11.0\",\"reason\":\"health-check\"},{\"version\":\"0.12.0\",\"reason\":\"health-check\"},{\"version\":\"0.13.0\",\"reason\":\"health-check\"},{\"version\":\"0.14.0\",\"reason\":\"health-check\"},{\"version\":\"0.15.0\",\"reason\":\"health-check\"},{\"version\":\"0.16.0\",\"reason\":\"health-check\"},{\"version\":\"0.17.0\",\"reason\":\"health-check\"},{\"version\":\"0.18.0\",\"reason\":\"health-check\"},{\"version\":\"0.19.0\",\"reason\":\"health-check\"},{\"version\":\"0.20.0\",\"reason\":\"health-check\"},{\"version\":\"0.21.0\",\"reason\":\"health-check\"},{\"version\":\"0.22.0\",\"reason\":\"health-check\"},{\"version\":\"0.23.0\",\"reason\":\"health-check\"},{\"version\":\"0.24.0\",\"reason\":\"health-check\"},{\"version\":\"0.25.0\",\"reason\":\"health-check\"},{\"version\":\"0.26.0\",\"reason\":\"health-check\"},{\"version\":\"0.27.0\",\"reason\":\"health-check\"},{\"version\":\"0.28.0\",\"reason\":\"health-check\"},{\"version\":\"0.29.0\",\"reason\":\"health-check\"},{\"version\":\"0.30.0\",\"reason\":\"health-check\"},{\"version\":\"0.31.0\",\"reason\":\"health-check\"},{\"version\":\"0.32.0\",\"reason\":\"health-check\"}]}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": null,
+        "held": [
+          {
+            "version": "0.1.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.2.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.3.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.4.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.5.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.6.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.7.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.8.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.9.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.10.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.11.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.12.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.13.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.14.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.15.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.16.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.17.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.18.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.19.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.20.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.21.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.22.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.23.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.24.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.25.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.26.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.27.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.28.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.29.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.30.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.31.0",
+            "reason": "health-check"
+          },
+          {
+            "version": "0.32.0",
+            "reason": "health-check"
+          }
+        ],
+        "skipped": null
+      }
+    },
+    {
+      "name": "an empty held list",
+      "text": "{\"version\":1,\"held\":[]}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "a strong etag",
+      "text": "{\"version\":1,\"etag\":\"\\\"0123456789abcdef\\\"\"}",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": null,
+        "lastCheck": null,
+        "etag": "\"0123456789abcdef\"",
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "pretty printed",
+      "text": "{\n  \"version\": 1,\n  \"autoCheck\": true,\n  \"highWater\": \"0.27.0\"\n}\n",
+      "accepted": true,
+      "state": {
+        "autoCheck": true,
+        "autoInstall": false,
+        "highWater": "0.27.0",
+        "lastCheck": null,
+        "etag": null,
+        "held": [],
+        "skipped": null
+      }
+    },
+    {
+      "name": "over the size cap",
+      "text": "{\"version\":1}",
+      "accepted": false,
+      "error": "too-large",
+      "padTo": 16385
+    },
+    {
+      "name": "a trailing comma",
+      "text": "{\"version\": 1,}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "a byte order mark",
+      "text": "{\"version\":1}",
+      "accepted": false,
+      "error": "invalid-json",
+      "bom": true
+    },
+    {
+      "name": "a comment",
+      "text": "/* x */ {\"version\": 1}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "single quotes",
+      "text": "{'version': 1}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "a list",
+      "text": "[]",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "a string",
+      "text": "\"x\"",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "null",
+      "text": "null",
+      "accepted": false,
+      "error": "root-not-object"
+    },
+    {
+      "name": "an install journal, which this version does not know",
+      "text": "{\"version\":1,\"journal\":{}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "journal"
+    },
+    {
+      "name": "a misspelled key",
+      "text": "{\"version\":1,\"autoUpdate\":true}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "autoUpdate"
+    },
+    {
+      "name": "an unknown last-check key",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"up-to-date\",\"failures\":0,\"etag\":\"x\"}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "lastCheck.etag"
+    },
+    {
+      "name": "an unknown held key",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"0.27.1\",\"reason\":\"launch\",\"note\":\"x\"}]}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "held.note"
+    },
+    {
+      "name": "no version",
+      "text": "{\"autoCheck\":true}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version 2",
+      "text": "{\"version\":2}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version as a string",
+      "text": "{\"version\":\"1\"}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version with a fraction",
+      "text": "{\"version\": 1.5}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "version as a boolean",
+      "text": "{\"version\":true}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "autoCheck as a string",
+      "text": "{\"version\":1,\"autoCheck\":\"true\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "autoCheck"
+    },
+    {
+      "name": "autoCheck as a number",
+      "text": "{\"version\":1,\"autoCheck\":1}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "autoCheck"
+    },
+    {
+      "name": "autoCheck null",
+      "text": "{\"version\":1,\"autoCheck\":null}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "autoCheck"
+    },
+    {
+      "name": "autoInstall as a string",
+      "text": "{\"version\":1,\"autoInstall\":\"yes\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "autoInstall"
+    },
+    {
+      "name": "autoInstall as a number",
+      "text": "{\"version\":1,\"autoInstall\":1}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "autoInstall"
+    },
+    {
+      "name": "highWater as a number",
+      "text": "{\"version\":1,\"highWater\":27}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "highWater"
+    },
+    {
+      "name": "skipped null",
+      "text": "{\"version\":1,\"skipped\":null}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "skipped"
+    },
+    {
+      "name": "lastCheck as a string",
+      "text": "{\"version\":1,\"lastCheck\":\"x\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck"
+    },
+    {
+      "name": "lastCheck without a time",
+      "text": "{\"version\":1,\"lastCheck\":{\"result\":\"failed\"}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck.at"
+    },
+    {
+      "name": "lastCheck with an unknown result",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"ok\",\"failures\":0}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck.result"
+    },
+    {
+      "name": "a negative failure count",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"up-to-date\",\"failures\":-1}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck.failures"
+    },
+    {
+      "name": "a failure count over the cap",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"up-to-date\",\"failures\":1001}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck.failures"
+    },
+    {
+      "name": "a failure count with a fraction",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00Z\",\"result\":\"up-to-date\",\"failures\":1.5}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "lastCheck.failures"
+    },
+    {
+      "name": "held as an object",
+      "text": "{\"version\":1,\"held\":{}}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "held"
+    },
+    {
+      "name": "a held entry as a string",
+      "text": "{\"version\":1,\"held\":[\"0.27.1\"]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "held"
+    },
+    {
+      "name": "a held entry with an unknown reason",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"0.27.1\",\"reason\":\"other\"}]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "held.reason"
+    },
+    {
+      "name": "a held entry without a version",
+      "text": "{\"version\":1,\"held\":[{\"reason\":\"launch\"}]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "held.version"
+    },
+    {
+      "name": "etag as a number",
+      "text": "{\"version\":1,\"etag\":5}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "etag"
+    },
+    {
+      "name": "a high-water mark with a v",
+      "text": "{\"version\":1,\"highWater\":\"v0.27.0\"}",
+      "accepted": false,
+      "error": "invalid-version",
+      "detail": "highWater"
+    },
+    {
+      "name": "a skipped version with two parts",
+      "text": "{\"version\":1,\"skipped\":\"0.27\"}",
+      "accepted": false,
+      "error": "invalid-version",
+      "detail": "skipped"
+    },
+    {
+      "name": "a held version with build metadata",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"1.0.0+b\",\"reason\":\"launch\"}]}",
+      "accepted": false,
+      "error": "invalid-version",
+      "detail": "held.version"
+    },
+    {
+      "name": "a time with a space",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05 07:00:00\",\"result\":\"up-to-date\",\"failures\":0}}",
+      "accepted": false,
+      "error": "invalid-time",
+      "detail": "lastCheck.at"
+    },
+    {
+      "name": "a time with fractions",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00.5Z\",\"result\":\"up-to-date\",\"failures\":0}}",
+      "accepted": false,
+      "error": "invalid-time",
+      "detail": "lastCheck.at"
+    },
+    {
+      "name": "a time with an offset",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-12-05T07:00:00+01:00\",\"result\":\"up-to-date\",\"failures\":0}}",
+      "accepted": false,
+      "error": "invalid-time",
+      "detail": "lastCheck.at"
+    },
+    {
+      "name": "month 13",
+      "text": "{\"version\":1,\"lastCheck\":{\"at\":\"2026-13-05T07:00:00Z\",\"result\":\"up-to-date\",\"failures\":0}}",
+      "accepted": false,
+      "error": "invalid-time",
+      "detail": "lastCheck.at"
+    },
+    {
+      "name": "an empty etag",
+      "text": "{\"version\":1,\"etag\":\"\"}",
+      "accepted": false,
+      "error": "invalid-etag"
+    },
+    {
+      "name": "an etag with a tab",
+      "text": "{\"version\":1,\"etag\":\"a\\tb\"}",
+      "accepted": false,
+      "error": "invalid-etag"
+    },
+    {
+      "name": "an etag over 256 bytes",
+      "text": "{\"version\":1,\"etag\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "accepted": false,
+      "error": "invalid-etag"
+    },
+    {
+      "name": "an etag outside ASCII",
+      "text": "{\"version\":1,\"etag\":\"é\"}",
+      "accepted": false,
+      "error": "invalid-etag"
+    },
+    {
+      "name": "33 held versions",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"0.1.0\",\"reason\":\"health-check\"},{\"version\":\"0.2.0\",\"reason\":\"health-check\"},{\"version\":\"0.3.0\",\"reason\":\"health-check\"},{\"version\":\"0.4.0\",\"reason\":\"health-check\"},{\"version\":\"0.5.0\",\"reason\":\"health-check\"},{\"version\":\"0.6.0\",\"reason\":\"health-check\"},{\"version\":\"0.7.0\",\"reason\":\"health-check\"},{\"version\":\"0.8.0\",\"reason\":\"health-check\"},{\"version\":\"0.9.0\",\"reason\":\"health-check\"},{\"version\":\"0.10.0\",\"reason\":\"health-check\"},{\"version\":\"0.11.0\",\"reason\":\"health-check\"},{\"version\":\"0.12.0\",\"reason\":\"health-check\"},{\"version\":\"0.13.0\",\"reason\":\"health-check\"},{\"version\":\"0.14.0\",\"reason\":\"health-check\"},{\"version\":\"0.15.0\",\"reason\":\"health-check\"},{\"version\":\"0.16.0\",\"reason\":\"health-check\"},{\"version\":\"0.17.0\",\"reason\":\"health-check\"},{\"version\":\"0.18.0\",\"reason\":\"health-check\"},{\"version\":\"0.19.0\",\"reason\":\"health-check\"},{\"version\":\"0.20.0\",\"reason\":\"health-check\"},{\"version\":\"0.21.0\",\"reason\":\"health-check\"},{\"version\":\"0.22.0\",\"reason\":\"health-check\"},{\"version\":\"0.23.0\",\"reason\":\"health-check\"},{\"version\":\"0.24.0\",\"reason\":\"health-check\"},{\"version\":\"0.25.0\",\"reason\":\"health-check\"},{\"version\":\"0.26.0\",\"reason\":\"health-check\"},{\"version\":\"0.27.0\",\"reason\":\"health-check\"},{\"version\":\"0.28.0\",\"reason\":\"health-check\"},{\"version\":\"0.29.0\",\"reason\":\"health-check\"},{\"version\":\"0.30.0\",\"reason\":\"health-check\"},{\"version\":\"0.31.0\",\"reason\":\"health-check\"},{\"version\":\"0.32.0\",\"reason\":\"health-check\"},{\"version\":\"0.33.0\",\"reason\":\"health-check\"}]}",
+      "accepted": false,
+      "error": "too-many-held"
+    },
+    {
+      "name": "a version held twice under two spellings",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"1.0.0-01\",\"reason\":\"launch\"},{\"version\":\"1.0.0-1\",\"reason\":\"launch\"}]}",
+      "accepted": false,
+      "error": "duplicate-held",
+      "detail": "1.0.0-1"
+    },
+    {
+      "name": "a version held twice",
+      "text": "{\"version\":1,\"held\":[{\"version\":\"0.27.1\",\"reason\":\"launch\"},{\"version\":\"0.27.1\",\"reason\":\"health-check\"}]}",
+      "accepted": false,
+      "error": "duplicate-held",
+      "detail": "0.27.1"
+    }
+  ]
+}
