@@ -1,0 +1,267 @@
+{
+  "comment": "F1: the pinned asset URL, compared byte for byte. F2: the redirect rule (https in lower case, a listed host in lower case, no user, no port but 443, at most maxRedirects).",
+  "repository": "kalebteccom/browxai",
+  "latestReleaseURL": "https://api.github.com/repos/kalebteccom/browxai/releases/latest",
+  "maxRedirects": 3,
+  "redirectHosts": [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com"
+  ],
+  "assetURLs": [
+    {
+      "name": "the pinned zip URL",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": true
+    },
+    {
+      "name": "the pinned checksum URL",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip.sha256",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip.sha256",
+      "accepted": true
+    },
+    {
+      "name": "http",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "http://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "the API host",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://api.github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "a host in another case",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://GitHub.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "a fork",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai-fork/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "another owner",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/someone/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "a trailing slash",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip/",
+      "accepted": false
+    },
+    {
+      "name": "a query",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip?x=1",
+      "accepted": false
+    },
+    {
+      "name": "a fragment",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip#x",
+      "accepted": false
+    },
+    {
+      "name": "a user",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://x@github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "an explicit port",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com:443/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "another tag",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.1/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "another asset",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-x64.zip",
+      "accepted": false
+    },
+    {
+      "name": "a percent-encoded name",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64%2Ezip",
+      "accepted": false
+    },
+    {
+      "name": "a dot-dot path",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/../v0.26.0/browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "a doubled slash",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0//browxai-0.27.0-macos-arm64.zip",
+      "accepted": false
+    },
+    {
+      "name": "trailing space",
+      "tag": "v0.27.0",
+      "asset": "browxai-0.27.0-macos-arm64.zip",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/browxai-0.27.0-macos-arm64.zip ",
+      "accepted": false
+    }
+  ],
+  "redirects": [
+    {
+      "name": "github.com",
+      "url": "https://github.com/kalebteccom/browxai/releases/download/v0.27.0/x.zip",
+      "redirectsFollowed": 0,
+      "accepted": true
+    },
+    {
+      "name": "the objects host with a query",
+      "url": "https://objects.githubusercontent.com/github-production-release-asset/1?X-Amz-Signature=abc",
+      "redirectsFollowed": 1,
+      "accepted": true
+    },
+    {
+      "name": "the release-assets host",
+      "url": "https://release-assets.githubusercontent.com/github-production-release-asset/1",
+      "redirectsFollowed": 2,
+      "accepted": true
+    },
+    {
+      "name": "no path",
+      "url": "https://github.com",
+      "redirectsFollowed": 0,
+      "accepted": true
+    },
+    {
+      "name": "an explicit 443",
+      "url": "https://github.com:443/x",
+      "redirectsFollowed": 0,
+      "accepted": true
+    },
+    {
+      "name": "a fourth redirect",
+      "url": "https://objects.githubusercontent.com/x",
+      "redirectsFollowed": 3,
+      "accepted": false
+    },
+    {
+      "name": "a negative count",
+      "url": "https://github.com/x",
+      "redirectsFollowed": -1,
+      "accepted": false
+    },
+    {
+      "name": "http",
+      "url": "http://objects.githubusercontent.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an upper-case scheme",
+      "url": "HTTPS://github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an unlisted host",
+      "url": "https://evil.example/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a listed host as a prefix",
+      "url": "https://objects.githubusercontent.com.evil.example/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a listed host as a suffix",
+      "url": "https://evilgithub.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a subdomain",
+      "url": "https://foo.github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a listed host as the user",
+      "url": "https://github.com@evil.example/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a user on a listed host",
+      "url": "https://evil@github.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "another port",
+      "url": "https://github.com:8443/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an upper-case host",
+      "url": "https://GitHub.com/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a trailing dot",
+      "url": "https://github.com./x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "an address",
+      "url": "https://140.82.112.3/x",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "a file URL",
+      "url": "file:///etc/passwd",
+      "redirectsFollowed": 0,
+      "accepted": false
+    },
+    {
+      "name": "empty",
+      "url": "",
+      "redirectsFollowed": 0,
+      "accepted": false
+    }
+  ]
+}

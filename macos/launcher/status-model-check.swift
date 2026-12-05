@@ -2,8 +2,9 @@
 // macos/desktop-helper/peer-auth.swift (`peerMayCall`),
 // macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
 // macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the capability
-// settings model (status-capability-check.swift, against test/fixtures/app-settings/)
-// and the owner authentication gate with a fake authenticator (status-owner-auth-check.swift).
+// settings model (status-capability-check.swift, against test/fixtures/app-settings/),
+// the owner authentication gate with a fake authenticator (status-owner-auth-check.swift)
+// and the update check models (status-update-check.swift, against test/fixtures/app-updates/).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -22,6 +23,9 @@
 //     macos/launcher/status-capability-pane-check.swift \
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
+//     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
+//     macos/launcher/status-update-schedule-model.swift macos/launcher/status-update-state-model.swift \
+//     macos/launcher/status-update-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1483,6 +1487,8 @@ enum StatusModelCheck {
         checkDaemonEnvHandoff()
         // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
         checkOwnerAuthentication()
+        // The update check models (status-update-check.swift)
+        checkUpdateModels()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

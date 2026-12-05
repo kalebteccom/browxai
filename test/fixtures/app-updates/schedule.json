@@ -1,0 +1,267 @@
+{
+  "comment": "When the app checks. Seconds and UTC times. `random` is what the injected random source returns.",
+  "constants": {
+    "firstCheckDelaySeconds": 600,
+    "intervalSeconds": 86400,
+    "jitterSeconds": 3600,
+    "backoffFirstSeconds": 3600,
+    "backoffMaxSeconds": 86400,
+    "publishDelaySeconds": 86400,
+    "manualMinIntervalSeconds": 60
+  },
+  "backoff": [
+    {
+      "failures": 0,
+      "seconds": 0
+    },
+    {
+      "failures": 1,
+      "seconds": 3600
+    },
+    {
+      "failures": 2,
+      "seconds": 7200
+    },
+    {
+      "failures": 3,
+      "seconds": 14400
+    },
+    {
+      "failures": 4,
+      "seconds": 28800
+    },
+    {
+      "failures": 5,
+      "seconds": 57600
+    },
+    {
+      "failures": 6,
+      "seconds": 86400
+    },
+    {
+      "failures": 7,
+      "seconds": 86400
+    },
+    {
+      "failures": 40,
+      "seconds": 86400
+    }
+  ],
+  "jitter": [
+    {
+      "random": 0,
+      "seconds": 0
+    },
+    {
+      "random": 0.25,
+      "seconds": 900
+    },
+    {
+      "random": 0.5,
+      "seconds": 1800
+    },
+    {
+      "random": 0.9999999,
+      "seconds": 3599
+    },
+    {
+      "random": 1,
+      "seconds": 3599
+    },
+    {
+      "random": -1,
+      "seconds": 0
+    },
+    {
+      "random": 7,
+      "seconds": 3599
+    }
+  ],
+  "due": [
+    {
+      "name": "first launch",
+      "autoCheck": true,
+      "launchedAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": null,
+      "random": 0.5,
+      "due": "2026-12-05T08:10:00Z"
+    },
+    {
+      "name": "automatic checks off",
+      "autoCheck": false,
+      "launchedAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": null,
+      "random": 0.5,
+      "due": null
+    },
+    {
+      "name": "a day after an answer, with jitter",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "up-to-date",
+        "failures": 0
+      },
+      "random": 0.5,
+      "due": "2026-12-06T07:30:00Z"
+    },
+    {
+      "name": "not-modified counts as an answer",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "not-modified",
+        "failures": 0
+      },
+      "random": 0,
+      "due": "2026-12-06T07:00:00Z"
+    },
+    {
+      "name": "an overdue check waits for 10 minutes after launch",
+      "autoCheck": true,
+      "launchedAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-01T07:00:00Z",
+        "result": "available",
+        "failures": 0
+      },
+      "random": 0.5,
+      "due": "2026-12-05T08:10:00Z"
+    },
+    {
+      "name": "one failure backs off an hour",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "failed",
+        "failures": 1
+      },
+      "random": 0.5,
+      "due": "2026-12-05T08:00:00Z"
+    },
+    {
+      "name": "three failures back off four hours",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "failed",
+        "failures": 3
+      },
+      "random": 0.5,
+      "due": "2026-12-05T11:00:00Z"
+    },
+    {
+      "name": "the backoff stops at a day",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "failed",
+        "failures": 9
+      },
+      "random": 0.5,
+      "due": "2026-12-06T07:00:00Z"
+    },
+    {
+      "name": "a failure recorded with no count backs off an hour",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2026-12-05T07:00:00Z",
+        "result": "failed",
+        "failures": 0
+      },
+      "random": 0.5,
+      "due": "2026-12-05T08:00:00Z"
+    },
+    {
+      "name": "a last check in the future counts as now",
+      "autoCheck": true,
+      "launchedAt": "2026-12-01T00:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "lastCheck": {
+        "at": "2030-01-01T00:00:00Z",
+        "result": "up-to-date",
+        "failures": 0
+      },
+      "random": 0,
+      "due": "2026-12-06T08:00:00Z"
+    }
+  ],
+  "delay": [
+    {
+      "name": "scheduled, just uploaded",
+      "createdAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-05T08:00:01Z",
+      "manual": false,
+      "elapsed": false
+    },
+    {
+      "name": "scheduled, one second short",
+      "createdAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-06T07:59:59Z",
+      "manual": false,
+      "elapsed": false
+    },
+    {
+      "name": "scheduled, at 24 hours",
+      "createdAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-06T08:00:00Z",
+      "manual": false,
+      "elapsed": true
+    },
+    {
+      "name": "manual, just uploaded",
+      "createdAt": "2026-12-05T08:00:00Z",
+      "now": "2026-12-05T08:00:01Z",
+      "manual": true,
+      "elapsed": true
+    },
+    {
+      "name": "scheduled, uploaded in the future",
+      "createdAt": "2026-12-07T08:00:00Z",
+      "now": "2026-12-05T08:00:00Z",
+      "manual": false,
+      "elapsed": false
+    }
+  ],
+  "manual": [
+    {
+      "name": "never checked by hand",
+      "now": "2026-12-05T08:00:00Z",
+      "lastManualAt": null,
+      "allowed": true
+    },
+    {
+      "name": "59 seconds after the last",
+      "now": "2026-12-05T08:00:59Z",
+      "lastManualAt": "2026-12-05T08:00:00Z",
+      "allowed": false
+    },
+    {
+      "name": "a minute after the last",
+      "now": "2026-12-05T08:01:00Z",
+      "lastManualAt": "2026-12-05T08:00:00Z",
+      "allowed": true
+    },
+    {
+      "name": "a clock moved back",
+      "now": "2026-12-05T07:00:00Z",
+      "lastManualAt": "2026-12-05T08:00:00Z",
+      "allowed": true
+    }
+  ]
+}
