@@ -5,7 +5,8 @@
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
 // the update check models (status-update-check.swift, against test/fixtures/app-updates/)
-// and the update check itself with a fake transport (status-update-fetch-check.swift).
+// the update check itself with a fake transport (status-update-fetch-check.swift)
+// and the Settings pane's Updates section (status-update-section-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -30,6 +31,7 @@
 //     macos/launcher/status-update-scheduler-model.swift macos/launcher/status-update-state-io.swift \
 //     macos/launcher/status-update-session-io.swift macos/launcher/status-update-coordinator.swift \
 //     macos/launcher/status-update-check.swift macos/launcher/status-update-fetch-check.swift \
+//     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -857,9 +859,10 @@ enum StatusModelCheck {
         let settingsModel = buildCompanionSettings(compSnap, macOSVersion: "Version 14.5 (Build X)", homeDirectory: "/Users/tester")
         check(settingsModel.loginRow?.title == "Start at login", "settings: login row present")
         check(
-            settingsModel.buttons.map { $0.title } == ["Show welcome", "Release notes", "Copy diagnostics", "Quit Browxai"],
+            settingsModel.buttons.map { $0.title } == ["Show welcome", "All release notes", "Copy diagnostics", "Quit Browxai"],
             "settings: buttons")
-        check(settingsModel.buttons[1].action == .openReleaseNotes, "settings: release notes action")
+        check(settingsModel.buttons[1].action == .openReleaseNotes(tag: nil), "settings: all release notes opens the list")
+        check(settingsModel.updates == nil, "settings: no Updates section without an update input")
         check(settingsModel.buttons[2].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
         check(settingsModel.diagnostics.hasPrefix("Browxai 1.2.3 (Node 26.0.0)\nmacOS Version 14.5 (Build X)"), "diagnostics: header lines")
         check(settingsModel.diagnostics.contains("Screen Recording: Not allowed"), "diagnostics: permission state")
@@ -1495,6 +1498,8 @@ enum StatusModelCheck {
         checkUpdateModels()
         // The update check with a fake transport, the state file and the scheduler (status-update-fetch-check.swift)
         checkUpdateFetch()
+        // The Updates section, the Overview hint, the popover line and the toggle write (status-update-section-check.swift)
+        checkUpdateSection()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

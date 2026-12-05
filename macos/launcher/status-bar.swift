@@ -45,10 +45,14 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
     private let ownerAuthenticator: OwnerAuthenticator = LocalOwnerAuthenticator()
     private var companionPane: CompanionPane = .overview
-    /// The update check timer, and the last model it reported. Nothing renders
-    /// the model yet; the Settings pane's Updates section reads it.
+    /// The update check timer, and the last model it reported. The Settings
+    /// pane's Updates section, the Overview Version row and the popover read it.
     private var updateRunner: UpdateCheckRunner?
     private var updateModel: UpdateModel?
+    /// A check is on its way and its model has not arrived.
+    private var updateChecking = false
+    /// A toggle write is on its way to the state file.
+    private var updateSavingToggle = false
 
     init(layout: Layout) {
         self.layout = layout
@@ -86,6 +90,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             self?.companionPane = pane
             if pane == .mcpClients { self?.refreshMcp() }
             if pane == .capabilities { self?.refreshCapabilities() }
+            if pane == .settings { self?.updateRunner?.refresh() }
         }
         onboarding.onAction = { [weak self] action in self?.perform(action) }
         onboarding.onFinished = {
@@ -98,7 +103,21 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         // Probe once at launch so the icon badge is right before the first click.
         triggerRefresh()
         let runner = UpdateCheckRunner(layout: layout)
-        runner.onChange = { [weak self] model in self?.updateModel = model }
+        runner.onChange = { [weak self] model in
+            guard let self = self else { return }
+            self.updateModel = model
+            self.updateChecking = false
+            self.renderCurrentState()
+        }
+        runner.onCheckStarted = { [weak self] in
+            guard let self = self else { return }
+            self.updateChecking = true
+            self.renderCurrentState()
+        }
+        runner.onManualRefused = { [weak self] decision in
+            guard let self = self, let line = updateRefusalMessage(decision, now: Date()) else { return }
+            self.lastFeedback = ActionFeedback(message: line)
+        }
         runner.start()
         updateRunner = runner
         if shouldShowOnboarding(completedFlag: UserDefaults.standard.bool(forKey: onboardingCompletedDefaultsKey)) {
@@ -271,8 +290,45 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         renderCurrentState()
     }
 
-    private func openReleaseNotes() {
-        if let url = URL(string: releaseNotesURLString) { NSWorkspace.shared.open(url) }
+    /// The list of every release, or one release's pinned page (`releaseNotesURL`).
+    private func openReleaseNotes(tag: String?) {
+        if let url = URL(string: releaseNotesURL(tag: tag)) { NSWorkspace.shared.open(url) }
+    }
+
+    // MARK: - Updates
+
+    private var runningAppVersion: String {
+        infoValue(layout, "CFBundleShortVersionString") ?? ""
+    }
+
+    private func updateSectionInput() -> UpdateSectionInput {
+        UpdateSectionInput(
+            runningVersion: runningAppVersion, model: updateModel, checking: updateChecking,
+            savingToggle: updateSavingToggle, now: Date())
+    }
+
+    /// "Check for Updates...". Runs with automatic checks off too.
+    private func checkForUpdates() {
+        guard let runner = updateRunner, updateCommandEnabled(updateDisplayPhase(updateSectionInput())) else { return }
+        lastFeedback = nil
+        runner.checkNow()
+    }
+
+    private func showUpdates() {
+        companion.select(.settings)
+        presentCompanion()
+    }
+
+    private func setUpdateAutoCheck(_ on: Bool) {
+        guard let runner = updateRunner, !updateSavingToggle else { return }
+        updateSavingToggle = true
+        renderCurrentState()
+        runner.setAutoCheck(on) { [weak self] result in
+            guard let self = self else { return }
+            self.updateSavingToggle = false
+            self.lastFeedback = ActionFeedback(message: updateAutoCheckMessage(result, on: on))
+            self.renderCurrentState()
+        }
     }
 
     /// The packaged launcher inside the app bundle (realpath, regular executable), when this build has one.
@@ -361,7 +417,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard companion.isShown || lastSnapshot != nil else { return }
         guard let snapshot = lastSnapshot else { return }
         companion.update(
-            overview: buildCompanionOverview(snapshot, pendingAction: pendingAction, feedback: lastFeedback),
+            overview: buildCompanionOverview(
+                snapshot, pendingAction: pendingAction, feedback: lastFeedback,
+                updateHint: updateAvailableHint(updateModel)),
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
             snippets: buildMcpSnippets(wrapperPath: packagedWrapperPath()),
             mcpCards: buildMcpClientCards(
@@ -370,7 +428,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     detections: lastMcpJson, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction),
             settings: buildCompanionSettings(
                 snapshot, pendingAction: pendingAction,
-                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString),
+                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                updates: updateSectionInput()),
             capabilities: capabilityFiles.map { buildCapabilityPane($0, busy: pendingAction != nil) })
     }
 
@@ -496,7 +555,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func updatePopover() {
         let model: PopoverModel
         if let snapshot = lastSnapshot {
-            model = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: lastFeedback)
+            model = buildPopoverModel(
+                snapshot, pendingAction: pendingAction, feedback: lastFeedback,
+                updateHint: updateAvailableHint(updateModel))
         } else {
             model = loadingPopoverModel()
         }
@@ -554,7 +615,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .copySocket: copySocketPath(nil)
         case .openCompanion: presentCompanion()
         case .copyText(let text): copyToClipboard(text)
-        case .openReleaseNotes: openReleaseNotes()
+        case .openReleaseNotes(let tag): openReleaseNotes(tag: tag)
+        case .checkForUpdates: checkForUpdates()
+        case .showUpdates: showUpdates()
+        case .setUpdateAutoCheck(let on): setUpdateAutoCheck(on)
         case .showOnboarding: presentOnboarding()
         case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
         case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
@@ -739,7 +803,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
-            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation, .capabilitySetting:
+            case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation, .capabilitySetting,
+                .checkForUpdates, .showUpdates, .setUpdateAutoCheck:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

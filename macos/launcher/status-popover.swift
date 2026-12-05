@@ -147,6 +147,16 @@ final class StatusPopoverViewController: NSViewController {
             root.addArrangedSubview(label)
         }
         root.addArrangedSubview(makeSeparator(width: inner))
+        if let hint = model.updateHint {
+            // A plain link-style line: it opens the Updates section and installs nothing.
+            let link = ActionButton(title: hint, target: self, action: #selector(rowButtonClicked(_:)))
+            link.rowAction = .showUpdates
+            link.isBordered = false
+            link.font = .systemFont(ofSize: 11)
+            link.contentTintColor = .secondaryLabelColor
+            link.setAccessibilityLabel("\(hint). Show the Updates section")
+            root.addArrangedSubview(link)
+        }
         root.addArrangedSubview(makeFooter(model, width: inner))
 
         view.layoutSubtreeIfNeeded()

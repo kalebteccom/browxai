@@ -190,6 +190,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             paragraph(
                 "Setup takes a minute: start the background service and allow two macOS permissions. You can skip it and come back from Settings.",
                 width: width))
+        let note = makeLabel(onboardingUpdateCheckNote, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 3)
+        note.preferredMaxLayoutWidth = width
+        stack.addArrangedSubview(fixedWidth(note, width))
     }
 
     private func fillSetup(_ stack: NSStackView, width: CGFloat) {
