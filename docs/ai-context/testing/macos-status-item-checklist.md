@@ -529,6 +529,41 @@ true` in `STATE`.
       window width, and VoiceOver names both switches by their titles.
     - Restore `STATE` from the backup.
 
+16. **Check for Updates... in the Browxai menu and the status item menu**
+    Needs a `Browxai.app` built from this branch and `api.github.com`
+    reachable.
+    - Browxai menu. Open the companion window so the app has a Dock icon, then
+      open the Browxai menu at the top left of the screen. Expected, top to
+      bottom: About Browxai, Check for Updates..., a separator, Hide Browxai
+      (Cmd+H), Hide Others (Cmd+Option+H), a separator, Quit Browxai (Cmd+Q).
+      Edit and Window are unchanged.
+    - About Browxai. Expected: the standard About panel with the app icon, the
+      name and the version from `Info.plist`.
+    - Check for Updates... from the Browxai menu, with the window on another
+      pane (Overview). Expected: the window switches to Settings, the Updates
+      line reads "Checking for updates..." until the answer arrives, then the
+      same result the Settings button gives. The line does not go back to the
+      earlier result before the answer arrives.
+    - Disabled during a check. Open the Browxai menu while "Checking for
+      updates..." shows (on a slow link, or with Network Link Conditioner).
+      Expected: Check for Updates... is greyed out with the same title, and
+      enabled again once the line changes.
+    - Within a minute. Choose Check for Updates... from the menu again.
+      Expected: Settings shows, nothing is sent, and the line "Browxai checked
+      less than a minute ago. Try again after HH:MM." appears, as for the
+      button.
+    - Status item menu with no window open. Close every Browxai window (the
+      Dock icon goes away), right-click the menu bar mark. Expected: Check for
+      Updates... sits directly under the Version row and above Signature, and
+      Quit Browxai stays last. Choose it. Expected: the companion window opens
+      on Settings with the check running, the Dock icon and the Browxai menu
+      appear, and the Browxai menu has the items above.
+    - Status item row during a check. Right-click the mark while "Checking for
+      updates..." shows. Expected: the row is greyed out.
+    - Hide and Quit. With the window open, Cmd+H hides Browxai,
+      Cmd+Option+H hides other apps, and Cmd+Q quits the status bar app without
+      stopping the daemon.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,

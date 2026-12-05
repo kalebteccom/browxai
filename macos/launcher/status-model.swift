@@ -507,6 +507,7 @@ func buildStatusMenuRows(
     _ snapshot: StatusSnapshot,
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
+    updatePhase: UpdatePhase = .idle,
     homeDirectory: String = NSHomeDirectory()
 ) -> [MenuRow] {
     var rows: [MenuRow] = []
@@ -701,7 +702,7 @@ func buildStatusMenuRows(
         )
     }
 
-    // 4. Version, Signature, Socket, Quit
+    // 4. Version, Check for Updates..., Signature, Socket, Quit
     let versionTitle: String
     if let nodeVer = snapshot.nodeVersion, !nodeVer.isEmpty {
         versionTitle = "Version: \(snapshot.appVersion) (Node \(nodeVer))"
@@ -717,6 +718,8 @@ func buildStatusMenuRows(
     let displaySocket = abbreviateHomePath(snapshot.daemonSocketPath, homeDirectory: homeDirectory)
 
     rows.append(MenuRow(title: versionTitle, enabled: false, action: .none, separatorBefore: true))
+    // With no window open the app has no main menu, so the update command lives here too.
+    rows.append(statusMenuUpdateRow(phase: updatePhase))
     rows.append(
         MenuRow(title: signatureTitle, enabled: false, action: .none, separatorBefore: false))
     rows.append(

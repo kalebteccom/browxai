@@ -15,11 +15,16 @@ final class UpdateCheckRunner {
     private let queue = DispatchQueue(label: "com.kalebtec.browxai.update-check", qos: .utility)
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
-    /// Main thread only. A manual check and a tick queued and not yet returned.
-    /// The queue is serial, so two checks never run side by side; these flags
-    /// only keep presses and wakes from piling up behind a running check.
-    private var manualQueued = false
+    /// Main thread only. The checks started and not yet returned, and a tick
+    /// queued and not yet returned. The queue is serial, so two checks never run
+    /// side by side; these flags only keep presses and wakes from piling up behind
+    /// a running check, and say whether one runs (`isChecking`).
+    private var inFlight = UpdateChecksInFlight()
     private var tickQueued = false
+    /// Main thread only. True from a manual press, or from a due scheduled check's
+    /// start, until that check's model arrives. Unaffected by `refresh` and toggle
+    /// reports, which can arrive while a check runs.
+    var isChecking: Bool { inFlight.checking }
     /// Called on the main thread after every check, every refusal, every toggle
     /// write and every `refresh`. The Settings pane's Updates section renders it.
     var onChange: ((UpdateModel) -> Void)?
@@ -86,8 +91,8 @@ final class UpdateCheckRunner {
 
     /// "Check for Updates...". The S3 button and the S5 menu commands call this.
     func checkNow() {
-        guard !manualQueued else { return }
-        manualQueued = true
+        guard !inFlight.manual else { return }
+        inFlight.manual = true
         onCheckStarted?()
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -95,7 +100,7 @@ final class UpdateCheckRunner {
             let model = self.coordinator.model()
             let wake = self.coordinator.nextWake()
             DispatchQueue.main.async {
-                self.manualQueued = false
+                self.inFlight.manual = false
                 if case .refused(let decision) = result { self.onManualRefused?(decision) }
                 self.finish(model: model, wake: wake)
             }
@@ -114,12 +119,16 @@ final class UpdateCheckRunner {
             guard let self = self else { return }
             // A due check is about to run: say so before the request goes out.
             if let due = self.coordinator.model().nextCheck, due <= Date() {
-                DispatchQueue.main.async { self.onCheckStarted?() }
+                DispatchQueue.main.async {
+                    self.inFlight.scheduled = true
+                    self.onCheckStarted?()
+                }
             }
             let wake = self.coordinator.scheduledTick().wake
             let model = self.coordinator.model()
             DispatchQueue.main.async {
                 self.tickQueued = false
+                self.inFlight.scheduled = false
                 self.finish(model: model, wake: wake)
             }
         }

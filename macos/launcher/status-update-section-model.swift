@@ -39,6 +39,19 @@ struct UpdateSectionInput: Equatable {
     var timeZone: TimeZone = .current
 }
 
+/// The checks the runner started and has not finished, on the main thread. The
+/// section's `checking` comes from here, so a model that was read before a check
+/// started (a `refresh` queued ahead of "Check for Updates...") cannot end the
+/// "Checking for updates..." line while that check still runs.
+struct UpdateChecksInFlight: Equatable {
+    /// "Check for Updates..." was pressed and its result has not arrived.
+    var manual = false
+    /// A due scheduled check said it is about to ask and has not returned.
+    var scheduled = false
+
+    var checking: Bool { manual || scheduled }
+}
+
 /// The phase the section shows: `checking` while the runner says a check is on
 /// its way, the model's phase otherwise.
 func updateDisplayPhase(_ input: UpdateSectionInput) -> UpdatePhase {
