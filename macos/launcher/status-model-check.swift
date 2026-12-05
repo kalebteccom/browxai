@@ -1,6 +1,7 @@
 // Local standalone self-check for macos/launcher/status-model.swift,
 // macos/desktop-helper/peer-auth.swift (`peerMayCall`),
-// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker), the capability
+// macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
+// macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/)
 // and the owner authentication gate with a fake authenticator (status-owner-auth-check.swift).
 // Not compiled into Browxai.app and not run in CI.
@@ -12,7 +13,7 @@
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
-//     macos/desktop-helper/lifecycle.swift \
+//     macos/desktop-helper/lifecycle.swift macos/desktop-helper/ax-action-model.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
 //     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
@@ -1283,6 +1284,28 @@ enum StatusModelCheck {
         let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpOperation)
         check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
         check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
+
+        // Accessibility action outcome (macos/desktop-helper/ax-action-model.swift)
+        check(axErrorActionUnsupportedRaw == AXError.actionUnsupported.rawValue, "ax: action-unsupported raw value matches AXError")
+        check(axErrorAttributeUnsupportedRaw == AXError.attributeUnsupported.rawValue, "ax: attribute-unsupported raw value matches AXError")
+        check(axErrorSuccessRaw == AXError.success.rawValue, "ax: success raw value matches AXError")
+        check(axActionSupport(actionNames: ["AXPress", "AXShowMenu"], action: "AXPress") == .supported, "ax: listed action is supported")
+        check(axActionSupport(actionNames: ["AXShowMenu"], action: "AXPress") == .missing, "ax: unlisted action is missing")
+        check(axActionSupport(actionNames: [], action: "AXPress") == .missing, "ax: empty action list is missing")
+        check(axActionSupport(actionNames: nil, action: "AXPress") == .unknown, "ax: unreadable action list is unknown")
+        check(axSettableSupport(readError: 0, settable: true) == .supported, "ax: settable value is supported")
+        check(axSettableSupport(readError: 0, settable: false) == .missing, "ax: read-only value is missing")
+        check(axSettableSupport(readError: AXError.attributeUnsupported.rawValue, settable: false) == .missing, "ax: no value attribute is missing")
+        check(axSettableSupport(readError: AXError.cannotComplete.rawValue, settable: false) == .unknown, "ax: busy app settable read is unknown")
+        check(axActionRefusalCode(support: .missing, callError: nil) == "desktop-action-unsupported", "ax: missing route, no call, unsupported")
+        check(axActionRefusalCode(support: .supported, callError: AXError.cannotComplete.rawValue) == "desktop-action-failed", "ax: busy app is failed")
+        check(axActionRefusalCode(support: .unknown, callError: AXError.cannotComplete.rawValue) == "desktop-action-failed", "ax: busy app with unknown list is failed")
+        check(axActionRefusalCode(support: .supported, callError: AXError.failure.rawValue) == "desktop-action-failed", "ax: generic failure is failed")
+        check(axActionRefusalCode(support: .supported, callError: AXError.invalidUIElement.rawValue) == "desktop-action-failed", "ax: element gone is failed")
+        check(axActionRefusalCode(support: .supported, callError: AXError.illegalArgument.rawValue) == "desktop-action-failed", "ax: illegal argument is failed")
+        check(axActionRefusalCode(support: .unknown, callError: AXError.actionUnsupported.rawValue) == "desktop-action-unsupported", "ax: action-unsupported call result is unsupported")
+        check(axActionRefusalCode(support: .unknown, callError: AXError.attributeUnsupported.rawValue) == "desktop-action-unsupported", "ax: attribute-unsupported call result is unsupported")
+        check(axActionRefusalCode(support: .supported, callError: nil) == "desktop-action-failed", "ax: no call result defaults to failed")
 
         // Desktop helper lifecycle (macos/desktop-helper/lifecycle.swift)
         check(desktopHelperManagedFlag == "--managed", "lifecycle: managed flag spelling")

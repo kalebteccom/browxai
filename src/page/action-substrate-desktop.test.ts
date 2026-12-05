@@ -20,7 +20,9 @@ import {
 import {
   DesktopError,
   DESKTOP_CODES,
+  DESKTOP_ENGINE_FOR,
   type DesktopNode,
+  type DesktopPlatform,
   type DesktopSessionHandle,
 } from "../engine/index.js";
 import { DesktopActionSubstrate } from "./action-substrate-desktop.js";
@@ -78,6 +80,7 @@ function makeHarness(
     secrets?: string[];
     env?: NodeJS.ProcessEnv;
     rateLimitError?: DesktopError;
+    platform?: DesktopPlatform;
   } = {},
 ) {
   const tree = opts.tree ?? fixtureTree();
@@ -110,9 +113,10 @@ function makeHarness(
   });
   const { helper, transport } = fakeHelper(desktop);
   const driver = new DesktopHelperClient(transport);
+  const platform = opts.platform ?? "macos";
   const handle: DesktopSessionHandle = {
-    engine: "macos-app",
-    platform: "macos",
+    engine: DESKTOP_ENGINE_FOR[platform],
+    platform,
     target: { identity: "com.example.fixture", pid: 100, name: "Fixture", launched: false },
     driver,
     guard: {
@@ -134,16 +138,16 @@ function makeHarness(
 }
 
 describe("DesktopActionSubstrate: click, fill, press", () => {
-  it("clicks an element via AX press first and falls back to pointer only on action-failed", async () => {
+  it("clicks an element via AX press first and falls back to pointer only on action-unsupported", async () => {
     const { actions, helper } = makeHarness();
     const ok = await actions.click({ target: { selector: '[identifier="btn-save"]' } });
     expect(ok.ok).toBe(true);
     expect(helper.calls.some((c) => c.method === "act")).toBe(true);
     expect(helper.calls.some((c) => c.method === "pointer")).toBe(false);
 
-    // When AX press fails with desktop-action-failed, fall back to fenced pointer click.
+    // The element does not list AXPress: fall back to a fenced pointer click.
     helper.calls.length = 0;
-    helper.refuse("act", "desktop-action-failed", "button does not support AXPress");
+    helper.refuse("act", "desktop-action-unsupported", "button does not list AXPress");
     const fallback = await actions.click({ target: { selector: '[identifier="btn-save"]' } });
     expect(fallback.ok).toBe(true);
     expect(helper.calls.some((c) => c.method === "hitTest")).toBe(true);
@@ -152,6 +156,42 @@ describe("DesktopActionSubstrate: click, fill, press", () => {
       target: { pid: 100, windowId: "w1" },
       event: { kind: "click", at: { x: 280, y: 156 }, button: "left" },
     });
+  });
+
+  it("on macOS, a failed AX call (busy app) is returned as it is, with no pointer or key event", async () => {
+    const { actions, helper } = makeHarness();
+    helper.refuse("act", "desktop-action-failed", "AXError -25204");
+    const click = await actions.click({ target: { selector: '[identifier="btn-save"]' } });
+    expect(click.ok).toBe(false);
+    expect(click.error).toMatch(/^desktop-action-failed: /);
+
+    helper.refuse("setValue", "desktop-action-failed", "AXError -25204");
+    const fill = await actions.fill({
+      target: { selector: '[identifier="input-name"]' },
+      value: "Grace",
+    });
+    expect(fill.ok).toBe(false);
+    expect(fill.error).toMatch(/^desktop-action-failed: /);
+
+    helper.refuse("act", "desktop-action-failed", "AXError -25204");
+    const press = await actions.press({
+      target: { selector: '[identifier="input-name"]' },
+      key: "Enter",
+    });
+    expect(press.ok).toBe(false);
+    expect(press.error).toMatch(/^desktop-action-failed: /);
+
+    for (const sent of ["pointer", "text", "keys"]) {
+      expect(helper.calls.some((c) => c.method === sent)).toBe(false);
+    }
+  });
+
+  it("on Windows, desktop-action-failed (a missing UIA pattern) still falls back to the pointer", async () => {
+    const { actions, helper } = makeHarness({ platform: "windows" });
+    helper.refuse("act", "desktop-action-failed", "element does not support InvokePattern");
+    const click = await actions.click({ target: { selector: '[identifier="btn-save"]' } });
+    expect(click.ok).toBe(true);
+    expect(helper.calls.some((c) => c.method === "pointer")).toBe(true);
   });
 
   it("refuses dispatch: direct and supports fenced window-relative coords and right-click", async () => {

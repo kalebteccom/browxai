@@ -3,8 +3,8 @@
 //
 // Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
 //   swiftc -O -target arm64-apple-macos14.0 \
-//     protocol.swift peer-auth.swift accessibility.swift capture.swift input.swift lifecycle.swift \
-//     main.swift -o browxai-desktop-helper
+//     protocol.swift peer-auth.swift accessibility.swift capture.swift ax-action-model.swift \
+//     input.swift lifecycle.swift main.swift -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
 // Default socket: ~/Library/Application Support/Browxai/run/desktop-helper.sock

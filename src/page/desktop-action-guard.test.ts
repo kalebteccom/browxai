@@ -107,25 +107,46 @@ describe("parseDesktopKeyChord", () => {
 });
 
 describe("isActionFallbackError", () => {
-  it("only allows fallback for action-failed / action-unsupported errors", () => {
-    expect(isActionFallbackError(new DesktopError("desktop-action-failed", "nope"))).toBe(true);
-    expect(isActionFallbackError(new DesktopError("desktop-action-unsupported", "nope"))).toBe(
-      true,
-    );
-    expect(isActionFallbackError(new DesktopError("linux-app-action-unsupported", "no act"))).toBe(
-      true,
-    );
+  const unsupported = new DesktopError("desktop-action-unsupported", "no AXPress");
+  const failed = new DesktopError("desktop-action-failed", "AXError -25204");
+  const linuxUnsupported = new DesktopError("linux-app-action-unsupported", "no act");
 
-    // Every guard refusal or transport error must propagate immediately without fallback.
-    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.notFrontmost, "fg"))).toBe(false);
-    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.humanActive, "idle"))).toBe(false);
-    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.pointNotInTarget, "hit"))).toBe(
-      false,
-    );
-    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.stopped, "stop"))).toBe(false);
-    expect(isActionFallbackError(new DesktopError(DESKTOP_CODES.secureField, "sec"))).toBe(false);
-    expect(isActionFallbackError(new Error("generic failure"))).toBe(false);
+  it("macOS falls back only when the element lacks the action, never on a failed call", () => {
+    expect(isActionFallbackError(unsupported, "macos")).toBe(true);
+    // A busy app answers kAXErrorCannotComplete: the pointer must not stand in for it.
+    expect(isActionFallbackError(failed, "macos")).toBe(false);
+    expect(isActionFallbackError(linuxUnsupported, "macos")).toBe(false);
   });
+
+  it("Windows keeps falling back on desktop-action-failed, its missing-pattern code", () => {
+    expect(isActionFallbackError(failed, "windows")).toBe(true);
+    expect(isActionFallbackError(unsupported, "windows")).toBe(true);
+    expect(isActionFallbackError(linuxUnsupported, "windows")).toBe(false);
+  });
+
+  it("Linux keeps its earlier set", () => {
+    expect(isActionFallbackError(linuxUnsupported, "linux")).toBe(true);
+    expect(isActionFallbackError(unsupported, "linux")).toBe(true);
+    expect(isActionFallbackError(failed, "linux")).toBe(true);
+  });
+
+  it.each(["macos", "windows", "linux"] as const)(
+    "[%s] every guard refusal or transport error propagates without fallback",
+    (platform) => {
+      for (const code of [
+        DESKTOP_CODES.notFrontmost,
+        DESKTOP_CODES.windowNotFrontmost,
+        DESKTOP_CODES.humanActive,
+        DESKTOP_CODES.pointNotInTarget,
+        DESKTOP_CODES.stopped,
+        DESKTOP_CODES.secureField,
+        DESKTOP_CODES.staleElement,
+      ]) {
+        expect(isActionFallbackError(new DesktopError(code, "guard"), platform)).toBe(false);
+      }
+      expect(isActionFallbackError(new Error("generic failure"), platform)).toBe(false);
+    },
+  );
 });
 
 describe("coordinate projection and bounds", () => {

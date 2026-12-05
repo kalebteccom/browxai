@@ -326,14 +326,17 @@ func performElementAction(path: WireElementPath, action: String) throws {
 
     let el = try resolveElement(path: path)
     AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
-    // The element walk can take a while: check again right before acting.
-    try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
 
+    // The element walk and the action-list read can take a while: each branch
+    // checks again right before acting.
     if action == "focus" {
+        let support = attributeSettableSupport(el, kAXFocusedAttribute as String)
+        if support == .missing { throw notSettableError(kAXFocusedAttribute as String) }
+        try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
         let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard err == .success else {
             throw HelperError(
-                code: "desktop-action-failed",
+                code: axActionRefusalCode(support: support, callError: err.rawValue),
                 message: "element did not accept AXFocused (AXError \(err.rawValue))."
             )
         }
@@ -356,13 +359,45 @@ func performElementAction(path: WireElementPath, action: String) throws {
         )
     }
 
+    let support = axActionSupport(actionNames: elementActionNames(el), action: axAction)
+    if support == .missing {
+        throw HelperError(
+            code: axActionRefusalCode(support: .missing, callError: nil),
+            message: "the element does not list \(axAction) in its Accessibility actions."
+        )
+    }
+    try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
     let err = AXUIElementPerformAction(el, axAction as CFString)
     guard err == .success else {
         throw HelperError(
-            code: "desktop-action-failed",
+            code: axActionRefusalCode(support: support, callError: err.rawValue),
             message: "AXUIElementPerformAction(\(axAction)) failed (AXError \(err.rawValue))."
         )
     }
+}
+
+/// The element's `kAXActionNamesAttribute`, or nil when the read fails (a busy
+/// app). A nil list leaves the call to decide.
+private func elementActionNames(_ el: AXUIElement) -> [String]? {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(el, &names) == .success, let list = names as? [String] else {
+        return nil
+    }
+    return list
+}
+
+/// Whether the element lets `attribute` be written.
+private func attributeSettableSupport(_ el: AXUIElement, _ attribute: String) -> AxRouteSupport {
+    var settable = DarwinBoolean(false)
+    let err = AXUIElementIsAttributeSettable(el, attribute as CFString, &settable)
+    return axSettableSupport(readError: err.rawValue, settable: settable.boolValue)
+}
+
+private func notSettableError(_ attribute: String) -> HelperError {
+    HelperError(
+        code: axActionRefusalCode(support: .missing, callError: nil),
+        message: "the element's \(attribute) is not settable."
+    )
 }
 
 func performSetValue(path: WireElementPath, text: String) throws {
@@ -379,11 +414,13 @@ func performSetValue(path: WireElementPath, text: String) throws {
         )
     }
     AXUIElementSetMessagingTimeout(el, axMessagingTimeoutSeconds)
+    let support = attributeSettableSupport(el, kAXValueAttribute as String)
+    if support == .missing { throw notSettableError(kAXValueAttribute as String) }
     try requireSafeToPost(target: WireInputTarget(pid: path.pid, windowId: path.windowId))
     let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
     guard err == .success else {
         throw HelperError(
-            code: "desktop-action-failed",
+            code: axActionRefusalCode(support: support, callError: err.rawValue),
             message: "AXUIElementSetAttributeValue(AXValue) failed (AXError \(err.rawValue))."
         )
     }

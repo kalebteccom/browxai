@@ -23,6 +23,7 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.bro
      macos/desktop-helper/peer-auth.swift \
      macos/desktop-helper/accessibility.swift \
      macos/desktop-helper/capture.swift \
+     macos/desktop-helper/ax-action-model.swift \
      macos/desktop-helper/input.swift \
      macos/desktop-helper/lifecycle.swift \
      macos/desktop-helper/main.swift \

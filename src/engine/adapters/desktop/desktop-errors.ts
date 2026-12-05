@@ -97,6 +97,14 @@ export const DESKTOP_EXTRA_CODES = {
   windowsClientSidMismatch: "windows-app-client-sid-mismatch",
   /** The helper socket path failed POSIX owner/mode/symlink safety checks. */
   socketUnsafe: "desktop-helper-socket-unsafe",
+  /** The element does not list the Accessibility action, or its value is not
+   *  settable. The one helper error a macOS session may answer with a pointer
+   *  or typed fallback. */
+  actionUnsupported: "desktop-action-unsupported",
+  /** The element lists the action but the call failed (a busy or hung app, an
+   *  element that went away). On macOS it never falls back to the pointer or
+   *  keys; the Windows helper still reports a missing UIA pattern this way. */
+  actionFailed: "desktop-action-failed",
 } as const;
 
 export class DesktopError extends Error {

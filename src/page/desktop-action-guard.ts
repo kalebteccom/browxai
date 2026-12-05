@@ -12,6 +12,7 @@
 import {
   DesktopError,
   DESKTOP_CODES,
+  DESKTOP_EXTRA_CODES,
   foregroundFence,
   hitTestFence,
   humanFirstFence,
@@ -23,6 +24,7 @@ import {
   type DesktopInputTarget,
   type DesktopKeyChord,
   type DesktopNode,
+  type DesktopPlatform,
   type DesktopSessionHandle,
   type DesktopWindow,
   type NativePoint,
@@ -43,20 +45,35 @@ import {
 } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
 
-/** Error code helpers emit when a single accessibility element does not support
- *  an action or writable value, signalling the substrate may try pointer or
- *  typed fallback. */
-export const DESKTOP_ACTION_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
-  "desktop-action-failed",
-  "desktop-action-unsupported",
-  "linux-app-action-unsupported",
-]);
+/** Per platform, the helper error codes that mean "this element has no
+ *  accessibility route for the verb", so the substrate may try a pointer or
+ *  typed fallback. Every other error propagates.
+ *
+ *  - macOS: only `desktop-action-unsupported`, which the helper sends when the
+ *    element does not list the action or its value is not settable. An
+ *    Accessibility call that fails for any other reason (a busy app, an element
+ *    that went away) reports `desktop-action-failed` and is returned as it is,
+ *    so a slow app never turns into a pointer click. A helper that predates the
+ *    split sends `desktop-action-failed` for both cases and so never falls back.
+ *  - Windows: the helper reports a missing UI Automation pattern as
+ *    `desktop-action-failed`, so that code still falls back there.
+ *  - Linux: the helper reports both cases as `linux-app-action-unsupported`. */
+export const DESKTOP_ACTION_FALLBACK_CODES: Readonly<Record<DesktopPlatform, ReadonlySet<string>>> =
+  {
+    macos: new Set([DESKTOP_EXTRA_CODES.actionUnsupported]),
+    windows: new Set([DESKTOP_EXTRA_CODES.actionUnsupported, DESKTOP_EXTRA_CODES.actionFailed]),
+    linux: new Set([
+      DESKTOP_EXTRA_CODES.actionUnsupported,
+      DESKTOP_EXTRA_CODES.actionFailed,
+      DESKTOP_CODES.linuxActionUnsupported,
+    ]),
+  };
 
-/** True only when an error explicitly indicates the element lacks an AX action
- *  or writable value; every guard refusal or transport error returns false so it
- *  propagates immediately without fallback. */
-export function isActionFallbackError(err: unknown): boolean {
-  return err instanceof DesktopError && DESKTOP_ACTION_UNSUPPORTED_CODES.has(err.code);
+/** True only when the error says the element lacks the accessibility action or
+ *  a writable value on this platform's helper; every guard refusal, transport
+ *  error or failed call returns false so it propagates without a fallback. */
+export function isActionFallbackError(err: unknown, platform: DesktopPlatform): boolean {
+  return err instanceof DesktopError && DESKTOP_ACTION_FALLBACK_CODES[platform].has(err.code);
 }
 
 type DesktopModifier = DesktopKeyChord["modifiers"][number];
