@@ -13,6 +13,11 @@
 #                              earlier build. If the file exists, the new requirement
 #                              must match it exactly. If it does not, it is created.
 #                              This is the check that a TCC grant survives an upgrade.
+#   BROWXAI_HELPER_DR_BASELINE the same check for the nested desktop helper
+#                              (Browxai Desktop Helper.app), which holds the
+#                              Accessibility and Screen Recording grants. If the file
+#                              exists, the helper's requirement must match it exactly.
+#                              If it does not, it is created.
 #   BROWXAI_CLOUD_HELPER_SHA256
 #                              when set, the bundled helper's recorded source digest
 #                              must equal it.
@@ -278,6 +283,24 @@ else
   [ -z "$dh_ents" ] && ok "desktop helper carries no entitlements" || fail "desktop helper carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
   codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
   codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
+  if [ -n "${BROWXAI_HELPER_DR_BASELINE:-}" ]; then
+    dh_dr="$(codesign -d -r- "$DH_APP" 2>&1 | sed -n 's/^designated => //p')"
+    if [ -z "$dh_dr" ]; then
+      fail "could not read the desktop helper's designated requirement"
+    else
+      printf '%s\n' "$dh_dr"
+      if [ -f "$BROWXAI_HELPER_DR_BASELINE" ]; then
+        if [ "$(cat "$BROWXAI_HELPER_DR_BASELINE")" = "$dh_dr" ]; then
+          ok "desktop helper requirement equals the baseline in BROWXAI_HELPER_DR_BASELINE"
+        else
+          fail "desktop helper requirement differs from the baseline in BROWXAI_HELPER_DR_BASELINE. An Accessibility or Screen Recording grant made to the old helper will not apply."
+        fi
+      else
+        printf '%s\n' "$dh_dr" >"$BROWXAI_HELPER_DR_BASELINE"
+        ok "baseline written to BROWXAI_HELPER_DR_BASELINE"
+      fi
+    fi
+  fi
   dh_icon_name="$(plutil -extract CFBundleIconFile raw -o - "$DH_APP/Contents/Info.plist" 2>/dev/null || true)"
   if [ -n "$dh_icon_name" ]; then
     dh_icon_file="$DH_APP/Contents/Resources/${dh_icon_name%.icns}.icns"

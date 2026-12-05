@@ -136,12 +136,17 @@ jobs:
       # The Release body is the tag's CHANGELOG.md section. The script exits 1
       # when the section is missing or empty.
       - run: node scripts/changelog-section.mjs "$GITHUB_REF_NAME" > release-notes.md
+      # A prerelease tag (a "-" in the version, the rule the npm publish step
+      # uses) creates a Release flagged as a prerelease, so GitHub's latest
+      # release, which the Homebrew cask's livecheck follows, never points at it.
+      # A stable tag evaluates to false, the action's default.
       - name: Attach SBOM to GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: sbom.cdx.json
           body_path: release-notes.md
           fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   publish:
     needs: [build, reproducibility]
