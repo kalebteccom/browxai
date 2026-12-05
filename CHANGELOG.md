@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.27.0] - 2026-12-05
+
+**Upgrading from 0.26.3.** Default browser servers (`read,navigation,action,human`) are unchanged. The `Browxai.app` pieces below (the Capabilities pane, its settings writers and launcher, the operator Stop menu items, Antigravity and the bridge entries in MCP Clients, and the Overview change) ship in the separate macOS app bundle, outside the npm tarball. Four behavior changes to know. `browxai bridge` now sends `notifications/tools/list_changed` after each daemon reconnect, and a bridge started against a pre-0.27 daemon exits once with code 3 when it reconnects to a 0.27 daemon; the client starts it again. On macOS, an element verb falls back to pointer or key events only on `desktop-action-unsupported`, so a macOS helper from an earlier build never falls back; update `Browxai.app` with the package. `desktop_window_focus` now refuses with `desktop-human-active` while the person is using the mouse or keyboard, on every desktop platform. Desktop input is locked to the session's own window and refuses with `desktop-target-window-not-frontmost` when another window of the app has the focus.
+
 ### Fixed
 
 - `shortcut` works on the desktop-app engines (`macos-app`, `windows-app`, `linux-app`). It used to refuse there with "has no browser page", so an agent had to send one `press` per key and pass the human-first check on every keystroke. A chord such as `Meta+T` or `Control+Shift+K`, or a sequence of up to 8 chords, now goes to the target window through the desktop helper as one guarded action: one human-first check, one foreground fence and one input-limit charge for the whole call, with every chord parsed and every `<NAME>` alias refused before anything is sent. The result reports `sent`, the chords the helper accepted. The handled report stays browser-only. `safari`, `ios-app` and `android-app` now refuse `shortcut` by name with a hint to use `press`, instead of the "no browser page" error. Browser engines are unchanged.
