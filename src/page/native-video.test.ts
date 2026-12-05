@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isManagedRemoteVideoPath,
   pullVideoFileArgs,
@@ -230,11 +230,14 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     // Simulate segment 0 hitting the 180s platform limit.
     clock = 181_000;
     procs[0]!.finish(0, null, "");
-    // Advance clock before segment 1 starts to observe a non-zero boundary gap.
-    await new Promise((r) => setTimeout(r, 25));
-    expect(procs).toHaveLength(2);
-    expect(pulled).toHaveLength(1);
-    expect(removed).toHaveLength(1);
+    await vi.waitFor(
+      () => {
+        expect(procs).toHaveLength(2);
+        expect(pulled).toHaveLength(1);
+        expect(removed).toHaveLength(1);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
 
     clock = 210_000;
     const summary = await ctrl.stop();
@@ -365,7 +368,12 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     expect(startedCount).toBe(1);
 
     allowed = false;
-    await new Promise((r) => setTimeout(r, 60));
+    await vi.waitFor(
+      () => {
+        expect(state.finalized).toBe(true);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     const summary = await ctrl.stop();
     expect(pullCount).toBe(0);
     expect(existsSync(basePath)).toBe(false);
@@ -388,11 +396,17 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
       { foregroundPollMs: 60_000, token: "fg2" },
     );
     await ctrl2.start();
+    const beforeRotate = procs.length;
     const seg0Proc = procs.at(-1)!;
     seg0Proc.finish(0);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(pullCount).toBe(1);
-    expect(existsSync(base2)).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(procs).toHaveLength(beforeRotate + 1);
+        expect(pullCount).toBe(1);
+        expect(existsSync(base2)).toBe(true);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
 
     // Foreground flips <1s before normal stop(): pre-pull check discards seg 1!
     allowed = false;
@@ -447,7 +461,13 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     expect(startedCount).toBe(1);
     allowed = false;
     firstProc.finish(0);
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(
+      () => {
+        expect(ctrl.summary().truncated).toBe(true);
+        expect(removed).toEqual(["/data/local/tmp/browx-rec-rotfg-000.mp4"]);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
 
     const summary = await ctrl.stop();
     expect(pullCount).toBe(0);
@@ -521,7 +541,13 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
       { maxDurationMs: 25 },
     );
     await timeCtrl.start();
-    await new Promise((r) => setTimeout(r, 70));
+    await vi.waitFor(
+      () => {
+        expect(timeCtrl.summary().truncated).toBe(true);
+        expect(timeProc.stopCount).toBe(1);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     const timeSummary = await timeCtrl.stop();
     expect(timeSummary.truncated).toBe(true);
     expect(timeSummary.truncatedCode).toBe("native-video-time-cap");
@@ -550,10 +576,19 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     );
     await segCtrl.start();
     segProcs[0]!.finish(0);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(segProcs).toHaveLength(2);
+    await vi.waitFor(
+      () => {
+        expect(segProcs).toHaveLength(2);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     segProcs[1]!.finish(0);
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(
+      () => {
+        expect(segCtrl.summary().truncated).toBe(true);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     const segSummary = await segCtrl.stop();
     expect(segProcs).toHaveLength(2);
     expect(segSummary.segments).toHaveLength(2);
@@ -583,7 +618,12 @@ describe("NativeVideoController lifecycle, segmentation, caps, and race guards",
     );
     await sizeCtrl.start();
     sizeProcs[0]!.finish(0);
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(
+      () => {
+        expect(sizeCtrl.summary().truncated).toBe(true);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     const sizeSummary = await sizeCtrl.stop();
     expect(sizeProcs).toHaveLength(1);
     expect(sizeSummary.truncated).toBe(true);

@@ -144,23 +144,29 @@ describe("WsBuffer — frame capture", () => {
   });
 
   it("since(ts) returns only frames at/after the timestamp (per-action slice)", async () => {
-    const { cdp, fire } = fakeCdp();
-    const ws = new WsBuffer(cdp);
-    await ws.attach();
-    fire("Network.webSocketCreated", { requestId: "r", url: "wss://x" });
-    fire("Network.webSocketFrameReceived", {
-      requestId: "r",
-      response: { opcode: 1, payloadData: "before" },
-    });
-    await new Promise((r) => setTimeout(r, 5));
-    const mark = Date.now();
-    await new Promise((r) => setTimeout(r, 5));
-    fire("Network.webSocketFrameReceived", {
-      requestId: "r",
-      response: { opcode: 1, payloadData: "after" },
-    });
-    const sliced = ws.since(mark);
-    expect(sliced.map((f) => f.payload)).toEqual(["after"]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const { cdp, fire } = fakeCdp();
+      const ws = new WsBuffer(cdp);
+      await ws.attach();
+      fire("Network.webSocketCreated", { requestId: "r", url: "wss://x" });
+      fire("Network.webSocketFrameReceived", {
+        requestId: "r",
+        response: { opcode: 1, payloadData: "before" },
+      });
+      vi.setSystemTime(10_005);
+      const mark = Date.now();
+      vi.setSystemTime(10_010);
+      fire("Network.webSocketFrameReceived", {
+        requestId: "r",
+        response: { opcode: 1, payloadData: "after" },
+      });
+      const sliced = ws.since(mark);
+      expect(sliced.map((f) => f.payload)).toEqual(["after"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("frames whose create event was missed get an empty url, still captured", async () => {

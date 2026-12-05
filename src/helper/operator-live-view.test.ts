@@ -46,11 +46,12 @@ function open(caps = BOTH): OperatorChannel {
 }
 
 async function until(cond: () => boolean, ms = 3_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error("condition not met in time");
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  await vi.waitFor(
+    () => {
+      if (!cond()) throw new Error("condition not met in time");
+    },
+    { timeout: ms, interval: 10 },
+  );
 }
 
 const frames = (type: string) => daemon.frames.filter((f) => f.type === type);
@@ -117,9 +118,11 @@ describe("live-view — a stream over the socket", () => {
     daemon.drop();
     await until(() => source.stops === 1);
     await until(() => daemon.authenticated === 2);
+    // Negative window: confirm the view source does not auto-restart within 200 ms after redial.
     await new Promise((r) => setTimeout(r, 200));
     expect(source.starts).toBe(1);
     source.emit("AAAA");
+    // Negative window: confirm emitting to a stopped source sends no frame within 100 ms.
     await new Promise((r) => setTimeout(r, 100));
     expect(frames("frame")).toEqual([]);
   });
