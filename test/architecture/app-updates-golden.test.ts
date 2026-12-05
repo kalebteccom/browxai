@@ -496,6 +496,7 @@ describe("check.json", () => {
     expect(g.request.headers).toEqual([
       ["Accept", "application/vnd.github+json"],
       ["User-Agent", "Browxai-update-check"],
+      ["Accept-Language", "en"],
     ]);
     expect(g.request.conditionalHeader).toBe("If-None-Match");
     // No version, build number or other digits in the User-Agent.
@@ -541,18 +542,30 @@ describe("check.json", () => {
     for (const p of g.busyPhases) expect(g.moves[p]).not.toContain("checking");
   });
 
-  /** A non-negative decimal integer of at most 12 digits, as the Swift reader takes it. */
+  /** The value without HTTP optional whitespace: space and tab only, as the Swift reader trims. */
+  const field = (s: string | undefined): string | undefined => s?.replace(/^[ \t]+|[ \t]+$/g, "");
+
+  /** A non-negative decimal integer of at most 12 ASCII digits, as the Swift reader takes it. */
   const integer = (s: string | undefined): number | undefined =>
-    s !== undefined && /^\d{1,12}$/.test(s) ? Number(s) : undefined;
+    s !== undefined && /^[0-9]{1,12}$/.test(s) ? Number(s) : undefined;
+
+  it("trims padded rate-limit values and refuses other whitespace", () => {
+    const names = g.answers.map((c) => c.name);
+    expect(names.filter((n) => n.includes("padded")).length).toBeGreaterThanOrEqual(2);
+    expect(
+      g.answers.some((c) => Object.values(c.headers).some((v) => /[\u00a0\u3000]/.test(v))),
+    ).toBe(true);
+  });
 
   it.each(g.answers.map((c) => [c.name, c] as const))("answer: %s", (_n, c) => {
     const now = seconds(c.now);
     let until: number | undefined;
     if (c.status === 403 || c.status === 429) {
-      const after = integer(c.headers["retry-after"]);
-      const reset = integer(c.headers["x-ratelimit-reset"]);
+      const after = integer(field(c.headers["retry-after"]));
+      const reset = integer(field(c.headers["x-ratelimit-reset"]));
       if (after !== undefined) until = now + after;
-      else if (c.headers["x-ratelimit-remaining"] === "0" && reset !== undefined) until = reset;
+      else if (field(c.headers["x-ratelimit-remaining"]) === "0" && reset !== undefined)
+        until = reset;
     }
     if (until === undefined) {
       expect(c.rateLimitedUntil).toBeUndefined();

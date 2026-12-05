@@ -3,12 +3,14 @@
 //
 // - An ephemeral session per request: no cookies, no URL cache, no credential
 //   storage, no stored proxy or server credentials offered, and any
-//   authentication challenge but the server's TLS trust is cancelled. App
+//   authentication challenge but the server's TLS trust is cancelled, at
+//   the task level and the session level (client certificates). App
 //   Transport Security stays on; only https URLs are sent.
 // - A 15 second request timeout, a 30 second resource timeout, and a hard
 //   deadline a few seconds past that in case the session never calls back.
 // - Redirects follow `updateRedirectAllowed` (https, a listed host, at most
-//   `maxUpdateRedirects`). Any other redirect is refused and the request fails.
+//   `maxUpdateRedirects`). Any other redirect is refused and the task is
+//   cancelled at once, so its body is never read.
 // - The body is counted as it arrives. A declared length over the cap stops the
 //   request before any body, and the first byte past the cap stops it there.
 
@@ -32,6 +34,13 @@ func updateSessionConfiguration(protocolClasses: [AnyClass]? = nil) -> URLSessio
     config.tlsMinimumSupportedProtocolVersion = .TLSv12
     if let classes = protocolClasses { config.protocolClasses = classes }
     return config
+}
+
+/// The answer to any authentication challenge, task-level or session-level:
+/// the default TLS server trust evaluation, and nothing else. A server or proxy
+/// asking for a password or a client certificate is cancelled.
+func updateChallengeDisposition(authenticationMethod: String) -> URLSession.AuthChallengeDisposition {
+    authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge
 }
 
 /// The request a redirect continues with, or nil to refuse it. Only the URL
@@ -73,22 +82,35 @@ final class UpdateSessionDelegate: NSObject, URLSessionDataDelegate {
         else {
             redirectRefused = true
             completionHandler(nil)
+            // Stop now; the refused 3xx body is never read.
+            task.cancel()
             return
         }
         redirectsFollowed += 1
         completionHandler(next)
     }
 
+    /// Task-level challenges: HTTP authentication and server trust for this task.
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completionHandler(.performDefaultHandling, nil)
-        } else {
-            authenticationAsked = true
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        completionHandler(answer(challenge), nil)
+    }
+
+    /// Session-level challenges: client certificates and connection-wide server
+    /// trust arrive here. Without this method URLSession would apply its default.
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        completionHandler(answer(challenge), nil)
+    }
+
+    private func answer(_ challenge: URLAuthenticationChallenge) -> URLSession.AuthChallengeDisposition {
+        let disposition = updateChallengeDisposition(authenticationMethod: challenge.protectionSpace.authenticationMethod)
+        if disposition == .cancelAuthenticationChallenge { authenticationAsked = true }
+        return disposition
     }
 
     func urlSession(
@@ -109,7 +131,7 @@ final class UpdateSessionDelegate: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !tooLarge else { return }
+        guard !tooLarge, !redirectRefused else { return }
         if body.count + data.count > maxBodyBytes {
             tooLarge = true
             body = Data()
@@ -125,8 +147,9 @@ final class UpdateSessionDelegate: NSObject, URLSessionDataDelegate {
     }
 
     private func finish(error: Error?) -> Result<UpdateHTTPResponse, UpdateTransportFailure> {
-        if tooLarge { return .failure(.tooLarge) }
+        // The refusal cancels the task, so it is read before the cancel error.
         if redirectRefused { return .failure(.redirectRefused) }
+        if tooLarge { return .failure(.tooLarge) }
         if authenticationAsked { return .failure(.authenticationRequired) }
         if let error = error {
             let ns = error as NSError

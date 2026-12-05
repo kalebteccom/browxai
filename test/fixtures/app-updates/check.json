@@ -1,11 +1,12 @@
 {
-  "comment": "The update check (RFC 0022 section 4.1): the one request and its headers, the timeouts and the body cap, the rate-limit clamp, the update phases and every allowed move between them, and what each HTTP answer means. The Swift self-check holds status-update-fetch-model.swift, status-update-session-io.swift and status-update-machine-model.swift to this file.",
+  "comment": "The update check (RFC 0022 section 4.1): the one request and the headers it sets (URLSession adds Host, Accept-Encoding and, on HTTP/1.1, Connection), the timeouts and the body cap, the rate-limit clamp, the update phases and every allowed move between them, and what each HTTP answer means. The Swift self-check holds status-update-fetch-model.swift, status-update-session-io.swift and status-update-machine-model.swift to this file.",
   "request": {
     "method": "GET",
     "url": "https://api.github.com/repos/kalebteccom/browxai/releases/latest",
     "headers": [
       ["Accept", "application/vnd.github+json"],
-      ["User-Agent", "Browxai-update-check"]
+      ["User-Agent", "Browxai-update-check"],
+      ["Accept-Language", "en"]
     ],
     "conditionalHeader": "If-None-Match"
   },
@@ -42,21 +43,28 @@
     {
       "name": "403 with the core limit spent",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1765062000" },
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1765062000"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-06T23:00:00Z"
     },
     {
       "name": "429 with retry-after",
       "status": 429,
-      "headers": { "retry-after": "120" },
+      "headers": {
+        "retry-after": "120"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-06T22:02:00Z"
     },
     {
       "name": "403 with retry-after, the secondary limit",
       "status": 403,
-      "headers": { "retry-after": "600" },
+      "headers": {
+        "retry-after": "600"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-06T22:10:00Z"
     },
@@ -74,28 +82,39 @@
     {
       "name": "a reset time already passed waits the minimum",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1765000000" },
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1765000000"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-06T22:01:00Z"
     },
     {
       "name": "a reset time years ahead waits at most a day",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "4102444800" },
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "4102444800"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-07T22:00:00Z"
     },
     {
       "name": "retry-after of zero waits the minimum",
       "status": 429,
-      "headers": { "retry-after": "0" },
+      "headers": {
+        "retry-after": "0"
+      },
       "now": "2025-12-06T22:00:00Z",
       "rateLimitedUntil": "2025-12-06T22:01:00Z"
     },
     {
       "name": "403 with requests left is a plain failure",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "12", "x-ratelimit-reset": "1765062000" },
+      "headers": {
+        "x-ratelimit-remaining": "12",
+        "x-ratelimit-reset": "1765062000"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-403"
     },
@@ -109,35 +128,47 @@
     {
       "name": "retry-after as an HTTP date is not read",
       "status": 429,
-      "headers": { "retry-after": "Sat, 06 Dec 2025 23:00:00 GMT" },
+      "headers": {
+        "retry-after": "Sat, 06 Dec 2025 23:00:00 GMT"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-429"
     },
     {
       "name": "a negative retry-after is not read",
       "status": 429,
-      "headers": { "retry-after": "-5" },
+      "headers": {
+        "retry-after": "-5"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-429"
     },
     {
       "name": "a reset time with a fraction is not read",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1765062000.5" },
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1765062000.5"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-403"
     },
     {
       "name": "a 13 digit reset time is not read",
       "status": 403,
-      "headers": { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1765062000000" },
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1765062000000"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-403"
     },
     {
       "name": "rate-limit headers on a 500 are ignored",
       "status": 500,
-      "headers": { "retry-after": "120" },
+      "headers": {
+        "retry-after": "120"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-500"
     },
@@ -165,7 +196,9 @@
     {
       "name": "a 301 the transport handed back",
       "status": 301,
-      "headers": { "location": "https://api.github.com/repositories/1/releases/latest" },
+      "headers": {
+        "location": "https://api.github.com/repositories/1/releases/latest"
+      },
       "now": "2025-12-06T22:00:00Z",
       "failure": "http-301"
     },
@@ -175,6 +208,72 @@
       "headers": {},
       "now": "2025-12-06T22:00:00Z",
       "failure": "unexpected-not-modified"
+    },
+    {
+      "name": "retry-after padded with spaces and a tab",
+      "status": 429,
+      "headers": {
+        "retry-after": "  120\t"
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "rateLimitedUntil": "2025-12-06T22:02:00Z"
+    },
+    {
+      "name": "a padded spent limit and reset time",
+      "status": 403,
+      "headers": {
+        "x-ratelimit-remaining": " 0\t",
+        "x-ratelimit-reset": "\t1765062000 "
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "rateLimitedUntil": "2025-12-06T23:00:00Z"
+    },
+    {
+      "name": "retry-after after a no-break space is not a number",
+      "status": 429,
+      "headers": {
+        "retry-after": "\u00a0120"
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "failure": "http-429"
+    },
+    {
+      "name": "a reset time after an ideographic space is not a number",
+      "status": 403,
+      "headers": {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "\u30001765062000"
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "failure": "http-403"
+    },
+    {
+      "name": "remaining 0 after a no-break space is not spent",
+      "status": 403,
+      "headers": {
+        "x-ratelimit-remaining": "\u00a00",
+        "x-ratelimit-reset": "1765062000"
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "failure": "http-403"
+    },
+    {
+      "name": "retry-after with a line feed is not a number",
+      "status": 429,
+      "headers": {
+        "retry-after": "120\n"
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "failure": "http-429"
+    },
+    {
+      "name": "retry-after of only spaces is not a number",
+      "status": 429,
+      "headers": {
+        "retry-after": "   "
+      },
+      "now": "2025-12-06T22:00:00Z",
+      "failure": "http-429"
     }
   ]
 }

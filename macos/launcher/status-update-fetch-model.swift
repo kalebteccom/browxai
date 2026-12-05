@@ -4,9 +4,10 @@
 // transport of status-update-session-io.swift, the self-check a fake, so no test
 // reaches the network.
 //
-// The check makes one GET to the pinned `releases/latest` URL. It sends three
-// headers: `Accept`, a fixed `User-Agent` with no version, and `If-None-Match`
-// only when this process still holds the body that ETag names. A 304 then
+// The check makes one GET to the pinned `releases/latest` URL. It sets four
+// headers: `Accept`, a fixed `User-Agent` with no version, `Accept-Language: en`
+// so the Mac's languages are not sent, and `If-None-Match` only when this
+// process still holds the body that ETag names. A 304 then
 // re-evaluates that body with the current clock and state, so a release held back
 // by the 24 hour delay is offered once the delay has passed.
 
@@ -15,6 +16,8 @@ import Foundation
 let updateCheckAcceptHeader = "application/vnd.github+json"
 /// No version, no build, no identifier (RFC 0022 section 4.1, T12).
 let updateCheckUserAgent = "Browxai-update-check"
+/// Fixed, so URLSession does not send the Mac's preferred languages (T12).
+let updateCheckAcceptLanguage = "en"
 let updateRequestTimeout: TimeInterval = 15
 let updateResourceTimeout: TimeInterval = 30
 /// A rate-limit reset further ahead than this is read as this, so a forged or
@@ -142,6 +145,7 @@ func updateCheckRequest(cached: CachedReleaseAnswer?) -> UpdateHTTPRequest {
     var headers = [
         UpdateHeader(name: "Accept", value: updateCheckAcceptHeader),
         UpdateHeader(name: "User-Agent", value: updateCheckUserAgent),
+        UpdateHeader(name: "Accept-Language", value: updateCheckAcceptLanguage),
     ]
     if let c = cached, isStorableUpdateETag(c.etag) {
         headers.append(UpdateHeader(name: "If-None-Match", value: c.etag))
@@ -189,9 +193,10 @@ enum UpdateCheckOutcome: Equatable {
 func updateRateLimitUntil(status: Int, headers: [String: String], now: Date) -> Date? {
     guard status == 403 || status == 429 else { return nil }
     var until: Date? = nil
-    if let after = headers["retry-after"].flatMap(asciiInteger) {
+    let field = { (name: String) in headers[name].map(trimHTTPWhitespace) }
+    if let after = field("retry-after").flatMap(asciiInteger) {
         until = now.addingTimeInterval(TimeInterval(after))
-    } else if headers["x-ratelimit-remaining"] == "0", let reset = headers["x-ratelimit-reset"].flatMap(asciiInteger) {
+    } else if field("x-ratelimit-remaining") == "0", let reset = field("x-ratelimit-reset").flatMap(asciiInteger) {
         until = Date(timeIntervalSince1970: TimeInterval(reset))
     }
     guard let raw = until else { return nil }
@@ -200,6 +205,15 @@ func updateRateLimitUntil(status: Int, headers: [String: String], now: Date) -> 
 }
 
 /// A non-negative decimal integer of at most 12 digits, nothing else.
+/// A header value without the optional whitespace HTTP allows around it: space
+/// and tab only. Any other whitespace stays and makes the value unreadable.
+func trimHTTPWhitespace(_ s: String) -> String {
+    var bytes = Array(s.utf8)[...]
+    while let b = bytes.first, b == 0x20 || b == 0x09 { bytes = bytes.dropFirst() }
+    while let b = bytes.last, b == 0x20 || b == 0x09 { bytes = bytes.dropLast() }
+    return String(decoding: bytes, as: UTF8.self)
+}
+
 private func asciiInteger(_ s: String) -> Int? {
     let bytes = Array(s.utf8)
     guard !bytes.isEmpty, bytes.count <= 12, bytes.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }

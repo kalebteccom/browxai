@@ -35,6 +35,8 @@ final class StubUpdateURLProtocol: URLProtocol {
     enum Answer {
         case http(status: Int, headers: [String: String], chunks: [Data])
         case redirect(to: String, status: Int)
+        case redirectWithBody(to: String, chunks: [Data])
+        case challenge(method: String)
         case error(URLError.Code)
     }
 
@@ -58,6 +60,24 @@ final class StubUpdateURLProtocol: URLProtocol {
             }
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client.urlProtocolDidFinishLoading(self)
+        case .redirectWithBody(let target, let chunks):
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target])!
+            if let next = URL(string: target) {
+                client.urlProtocol(self, wasRedirectedTo: URLRequest(url: next), redirectResponse: response)
+            }
+            client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            for chunk in chunks { client.urlProtocol(self, didLoad: chunk) }
+            client.urlProtocolDidFinishLoading(self)
+        case .challenge(let method):
+            let space = URLProtectionSpace(host: url.host ?? "", port: 443, protocol: "https", realm: nil, authenticationMethod: method)
+            let challenge = URLAuthenticationChallenge(
+                protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil,
+                sender: StubChallengeSender.shared)
+            StubChallengeSender.shared.onCancel = { [weak self] in
+                guard let self = self else { return }
+                self.client?.urlProtocol(self, didFailWithError: URLError(.userCancelledAuthentication))
+            }
+            client.urlProtocol(self, didReceive: challenge)
         case .http(let status, let headers, let chunks):
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -65,6 +85,22 @@ final class StubUpdateURLProtocol: URLProtocol {
             client.urlProtocolDidFinishLoading(self)
         }
     }
+}
+
+/// The sender a stub challenge reports its answer to.
+final class StubChallengeSender: NSObject, URLAuthenticationChallengeSender {
+    static let shared = StubChallengeSender()
+    var onCancel: (() -> Void)?
+    private(set) var answers: [String] = []
+
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) { answers.append("use") }
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) { answers.append("continue") }
+    func cancel(_ challenge: URLAuthenticationChallenge) {
+        answers.append("cancel")
+        onCancel?()
+    }
+    func performDefaultHandling(for challenge: URLAuthenticationChallenge) { answers.append("default") }
+    func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) { answers.append("reject") }
 }
 
 extension StatusModelCheck {
@@ -123,7 +159,8 @@ extension StatusModelCheck {
         let built = updateCheckRequest(cached: nil)
         check(request["url"] as? String == built.url && built.url == updateLatestReleaseURLString, "check: the request URL is the pinned one")
         let headers = (request["headers"] as? [[String]] ?? []).map { UpdateHeader(name: $0.first ?? "", value: $0.last ?? "") }
-        check(built.headers == headers && headers.count == 2, "check: exactly Accept and User-Agent without a cached body, got \(built.headers)")
+        check(built.headers == headers && headers.count == 3, "check: exactly Accept, User-Agent and Accept-Language without a cached body, got \(built.headers)")
+        check(headers.contains(UpdateHeader(name: "Accept-Language", value: "en")), "check: Accept-Language is pinned to en")
         check(request["conditionalHeader"] as? String == "If-None-Match", "check: the conditional header name")
         check(!updateCheckUserAgent.contains(where: { $0.isNumber }), "check: the User-Agent carries no version")
         check(g["requestTimeoutSeconds"] as? Double == updateRequestTimeout, "check: request timeout")
@@ -230,8 +267,8 @@ extension StatusModelCheck {
     static func checkUpdateRequestAndAnswers() {
         let cache = CachedReleaseAnswer(etag: "W/\"abc\"", body: fakeReleaseBody("0.28.0"))
         let conditional = updateCheckRequest(cached: cache)
-        check(conditional.headers.map { $0.name } == ["Accept", "User-Agent", "If-None-Match"] && conditional.headers.last?.value == "W/\"abc\"", "request: If-None-Match carries the cached ETag")
-        check(updateCheckRequest(cached: CachedReleaseAnswer(etag: "a\nb", body: Data())).headers.count == 2, "request: an ETag with a control byte is never sent")
+        check(conditional.headers.map { $0.name } == ["Accept", "User-Agent", "Accept-Language", "If-None-Match"] && conditional.headers.last?.value == "W/\"abc\"", "request: If-None-Match carries the cached ETag")
+        check(updateCheckRequest(cached: CachedReleaseAnswer(etag: "a\nb", body: Data())).headers.count == 3, "request: an ETag with a control byte is never sent")
         check(!conditional.headers.contains { ["authorization", "cookie"].contains($0.name.lowercased()) }, "request: no credentials or cookies")
 
         // 200 with an offer, and the cache it leaves.
@@ -239,7 +276,7 @@ extension StatusModelCheck {
         let r1 = runUpdateCheck(transport: t1, cached: nil, context: fetchContext())
         check(offeredVersion(r1.outcome) == "0.28.0", "answer: 200 offers 0.28.0, got \(r1.outcome)")
         check(r1.cache == CachedReleaseAnswer(etag: "\"e1\"", body: fakeReleaseBody("0.28.0")), "answer: a decoded 200 with an ETag is cached")
-        check(t1.sent.count == 1 && t1.sent[0].headers.count == 2, "answer: the first check sends no If-None-Match")
+        check(t1.sent.count == 1 && t1.sent[0].headers.count == 3, "answer: the first check sends no If-None-Match")
 
         // 200 without an ETag, and 200 that does not decode.
         check(runUpdateCheck(transport: FakeUpdateTransport([ok(fakeReleaseBody("0.28.0"), etag: nil)]), cached: nil, context: fetchContext()).cache == nil, "answer: no ETag, nothing cached")
@@ -651,6 +688,36 @@ extension StatusModelCheck {
         return r
     }
 
+    /// Both delegate callbacks, called directly on a session that never starts a task.
+    static func checkUpdateChallengeCallbacks() {
+        let session = URLSession(configuration: updateSessionConfiguration(protocolClasses: [StubUpdateURLProtocol.self]))
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: URL(string: "https://update-check.invalid/x")!)
+        func challenge(_ method: String) -> URLAuthenticationChallenge {
+            URLAuthenticationChallenge(
+                protectionSpace: URLProtectionSpace(host: "update-check.invalid", port: 443, protocol: "https", realm: nil, authenticationMethod: method),
+                proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil, sender: StubChallengeSender.shared)
+        }
+        for (level, method, want) in [
+            ("session", NSURLAuthenticationMethodClientCertificate, URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge),
+            ("session", NSURLAuthenticationMethodServerTrust, .performDefaultHandling),
+            ("task", NSURLAuthenticationMethodClientCertificate, .cancelAuthenticationChallenge),
+            ("task", NSURLAuthenticationMethodHTTPBasic, .cancelAuthenticationChallenge),
+            ("task", NSURLAuthenticationMethodServerTrust, .performDefaultHandling),
+        ] {
+            let delegate = UpdateSessionDelegate(maxBodyBytes: 1)
+            var got: URLSession.AuthChallengeDisposition? = nil
+            var credential: URLCredential? = URLCredential(user: "x", password: "y", persistence: .none)
+            if level == "session" {
+                delegate.urlSession(session, didReceive: challenge(method)) { got = $0; credential = $1 }
+            } else {
+                delegate.urlSession(session, task: task, didReceive: challenge(method)) { got = $0; credential = $1 }
+            }
+            check(got == want && credential == nil, "challenge: \(level) level \(method) answers \(want.rawValue) with no credential")
+            check(delegate.authenticationAsked == (want == .cancelAuthenticationChallenge), "challenge: \(level) level \(method) marks the refusal")
+        }
+    }
+
     static func checkUpdateSession() {
         let config = updateSessionConfiguration()
         check(config.httpCookieStorage == nil && config.httpShouldSetCookies == false && config.httpCookieAcceptPolicy == .never, "session: no cookies")
@@ -673,7 +740,7 @@ extension StatusModelCheck {
         guard stubAnswers else { return }
         check(okResult == .success(UpdateHTTPResponse(status: 200, headers: ["etag": "\"s2\"", "x-ratelimit-remaining": "59"], body: Data("{}".utf8))), "session: a 200 with header names in lower case, got \(okResult)")
         let sent = StubUpdateURLProtocol.seen.first?.allHTTPHeaderFields ?? [:]
-        check(sent == ["Accept": updateCheckAcceptHeader, "User-Agent": updateCheckUserAgent, "If-None-Match": "\"s1\""], "session: exactly the three headers are set, got \(sent)")
+        check(sent == ["Accept": updateCheckAcceptHeader, "User-Agent": updateCheckUserAgent, "Accept-Language": "en", "If-None-Match": "\"s1\""], "session: exactly the four headers are set, got \(sent)")
         check(StubUpdateURLProtocol.seen.first?.httpMethod == "GET" && StubUpdateURLProtocol.seen.first?.httpBody == nil, "session: a GET with no body")
 
         // The size cap: declared, streamed, and exactly at the cap.
@@ -710,6 +777,20 @@ extension StatusModelCheck {
             check(stubTransport().send(stubRequest()) == .failure(.redirectRefused), "session: a redirect to \(target) is refused")
             check(StubUpdateURLProtocol.seen.count == 1, "session: the refused redirect to \(target) is not followed")
         }
+        // A refused redirect is cancelled at once: a body past the cap behind it
+        // is never read, and the outcome is the refusal, not the cap or a cancel.
+        StubUpdateURLProtocol.respond = { _ in .redirectWithBody(to: "https://evil.example/x", chunks: [Data(repeating: 0x20, count: 700_000), Data(repeating: 0x20, count: 700_000)]) }
+        check(stubTransport().send(stubRequest()) == .failure(.redirectRefused), "session: a refused redirect with a 1.4 MB body is redirect-refused")
+
+        // Authentication challenges: one rule at the task level and the session level.
+        check(updateChallengeDisposition(authenticationMethod: NSURLAuthenticationMethodServerTrust) == .performDefaultHandling, "challenge: server trust takes the default evaluation")
+        for method in [NSURLAuthenticationMethodClientCertificate, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM, NSURLAuthenticationMethodNegotiate, NSURLAuthenticationMethodDefault, "x-unknown"] {
+            check(updateChallengeDisposition(authenticationMethod: method) == .cancelAuthenticationChallenge, "challenge: \(method) is cancelled")
+        }
+        checkUpdateChallengeCallbacks()
+        StubUpdateURLProtocol.respond = { _ in .challenge(method: NSURLAuthenticationMethodHTTPBasic) }
+        check(stubTransport().send(stubRequest()) == .failure(.authenticationRequired), "session: a server asking for a password is refused")
+
         // Allowed redirects reach the stub only, which the check above proved answers.
         StubUpdateURLProtocol.seen = []
         StubUpdateURLProtocol.respond = { request in
