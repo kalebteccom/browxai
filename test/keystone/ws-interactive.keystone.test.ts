@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
 
@@ -38,13 +38,19 @@ async function pollUntil<T>(
   budgetMs = 5000,
   stepMs = 50,
 ): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const v = await fn();
-    if (ok(v)) return v;
-    if (Date.now() - start > budgetMs) return v;
-    await new Promise((r) => setTimeout(r, stepMs));
+  let last!: T;
+  try {
+    await waitFor(
+      async () => {
+        last = await fn();
+        return ok(last);
+      },
+      { timeoutMs: budgetMs, intervalMs: stepMs, what: "ws state" },
+    );
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes("not met within")) throw err;
   }
+  return last;
 }
 
 beforeAll(async () => {

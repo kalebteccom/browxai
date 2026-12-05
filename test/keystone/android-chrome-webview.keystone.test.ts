@@ -30,6 +30,7 @@ import {
   type FakeDaemon,
   type Frame,
 } from "../../src/helper/__fixtures__/operator-daemon.js";
+import { waitFor } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 import { createFakeAdb, type FakeAdbHandle } from "./support/fake-adb.js";
 
@@ -55,15 +56,6 @@ let server: Awaited<ReturnType<typeof createServer>>;
 let handlers: Handlers;
 const savedEnv: Record<string, string | undefined> = {};
 
-async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  throw new Error("timed out waiting for operator daemon authentication");
-}
-
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createSocket();
@@ -76,23 +68,31 @@ async function freePort(): Promise<number> {
 }
 
 async function waitForCdp(url: string, proc: ChildProcess, stderr: () => string): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      const res = await fetch(`${url}/json/version`);
-      if (res.ok) return;
-    } catch {
-      /* not up yet */
-    }
-    if (proc.exitCode !== null) {
+  let exitedCode: number | null = null;
+  try {
+    await waitFor(
+      async () => {
+        try {
+          const res = await fetch(`${url}/json/version`);
+          if (res.ok) return true;
+        } catch {
+          /* not up yet */
+        }
+        if (proc.exitCode !== null) {
+          exitedCode = proc.exitCode;
+          throw new Error("chrome exited");
+        }
+        return false;
+      },
+      { timeoutMs: 30_000, intervalMs: 50, what: `CDP endpoint ${url}` },
+    );
+  } catch {
+    if (exitedCode !== null) {
       throw new Error(
-        `Chrome exited with code ${proc.exitCode} before opening ${url}: ${stderr().trim() || "(no stderr)"}`,
+        `Chrome exited with code ${exitedCode} before opening ${url}: ${stderr().trim() || "(no stderr)"}`,
       );
     }
-    if (Date.now() > deadline) {
-      throw new Error(`CDP endpoint ${url} never came up: ${stderr().trim() || "(no stderr)"}`);
-    }
-    await new Promise((r) => setTimeout(r, 150));
+    throw new Error(`CDP endpoint ${url} never came up: ${stderr().trim() || "(no stderr)"}`);
   }
 }
 
@@ -233,7 +233,11 @@ beforeAll(async () => {
     "read,navigation,action,human,byob-attach,native-device,operator-channel,self-approval";
   server = await createServer({ headless: true });
   handlers = server.handlers;
-  await waitFor(() => daemon.authenticated === 1);
+  await waitFor(() => daemon.authenticated === 1, {
+    timeoutMs: 5_000,
+    intervalMs: 25,
+    what: "operator daemon authentication",
+  });
   // Operator answers deny immediately so held calls never wait 5 minutes.
   void (async () => {
     try {

@@ -15,6 +15,7 @@ import { openArtifact } from "../../src/replay/player/artifact-open.js";
 import { buildTimeline } from "../../src/replay/player/model.js";
 import { buildConsoleRows } from "../../src/replay/player/panels/console-panel.js";
 import { indexEvents } from "../../src/replay/player/panels/event-index.js";
+import { waitFor } from "./fixture.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 import { createFakeAdb, type FakeAdbHandle } from "./support/fake-adb.js";
 
@@ -28,16 +29,6 @@ function parseText<T>(res: { content: Array<{ type: string; text?: string }> }):
 } {
   const text = (res.content[0] as { text: string }).text;
   return { text, body: JSON.parse(text) as T };
-}
-
-async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  // bound: loop terminates once `Date.now() >= deadline`.
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  return predicate();
 }
 
 describePosix("native-replay keystone: Android .browx archive capture and gates", () => {
@@ -163,16 +154,34 @@ describePosix("native-replay keystone: Android .browx archive capture and gates"
       expect(started.body.ok, started.text).toBe(true);
       expect(started.body.replay?.ok, started.text).toBe(true);
 
-      // Wait until both fake screenrecord and fake logcat have started and logged.
-      const ready = await waitForCondition(() => {
-        const logs = fakeAdb.readLog();
-        return (
-          logs.some((argv) => argv.includes("screenrecord")) &&
-          logs.some((argv) => argv.includes("logcat"))
-        );
-      });
+      // Wait until both fake screenrecord and fake logcat have started and the
+      // masked logcat line has been ingested into the shared native log ring
+      // (which also delivers it synchronously to the replay subscriber).
+      const ready = await waitFor(
+        () => {
+          const logs = fakeAdb.readLog();
+          return (
+            logs.some((argv) => argv.includes("screenrecord")) &&
+            logs.some((argv) => argv.includes("logcat"))
+          );
+        },
+        { timeoutMs: 5_000, intervalMs: 25, what: "fake screenrecord and logcat start" },
+      )
+        .then(() => true)
+        .catch(() => false);
       expect(ready, JSON.stringify(fakeAdb.readLog())).toBe(true);
-      await new Promise((r) => setTimeout(r, 30));
+      await waitFor(
+        async () => {
+          const res = parseText<Array<{ text?: string }>>(
+            await server.handlers.console_read!({ session }),
+          );
+          return (
+            Array.isArray(res.body) &&
+            res.body.some((row) => String(row.text ?? "").includes("<REPLAY_SECRET>"))
+          );
+        },
+        { timeoutMs: 5_000, intervalMs: 25, what: "fake logcat line ingested into replay" },
+      );
 
       const snapped = await server.handlers.snapshot!({ session });
       const snapText = (snapped.content[0] as { text: string }).text;

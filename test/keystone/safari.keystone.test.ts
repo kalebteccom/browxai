@@ -27,7 +27,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
@@ -205,16 +205,19 @@ describeSafari("safari keystone — the fifth engine is real (first non-Playwrig
       });
       expect(clicked.ok, `click: ${JSON.stringify(clicked)}`).toBe(true);
       let savedCount = 0;
-      for (let attempt = 0; attempt < 10 && savedCount === 0; attempt++) {
-        const saved = await callJson<{ count: number }>("text_search", {
-          session,
-          text: "Saved OK",
-          exact: true,
-          includeHidden: true,
-        });
-        savedCount = saved.count;
-        if (savedCount === 0) await new Promise((r) => setTimeout(r, 150));
-      }
+      await waitFor(
+        async () => {
+          const saved = await callJson<{ count: number }>("text_search", {
+            session,
+            text: "Saved OK",
+            exact: true,
+            includeHidden: true,
+          });
+          savedCount = saved.count;
+          return savedCount >= 1;
+        },
+        { timeoutMs: 5_000, intervalMs: 50, what: 'click effect "Saved OK"' },
+      ).catch(() => undefined);
       expect(savedCount, 'click effect "Saved OK" should appear (polled)').toBeGreaterThanOrEqual(
         1,
       );

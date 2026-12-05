@@ -22,13 +22,17 @@ function parseText<T>(res: { content: Array<{ type: string; text?: string }> }):
   return { text, body: JSON.parse(text) as T };
 }
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<boolean> {
+async function waitForCondition(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5_000,
+  intervalMs = 25,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((r) => setTimeout(r, 20));
+    if (await predicate()) return true;
+    await new Promise((r) => setTimeout(r, intervalMs));
   }
-  return predicate();
+  return await predicate();
 }
 
 interface VideoSegmentEnvelope {
@@ -160,6 +164,7 @@ describePosix("native-video keystone: Android emulator/device recording and refu
         fakeAdb.readLog().some((argv) => argv.includes("screenrecord")),
       );
       expect(recReady, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      // Bounded settle window: fake-adb logs argv before installing its SIGINT handler and exposes no ready sentinel.
       await new Promise((r) => setTimeout(r, 25));
 
       const stopped = parseText<{
@@ -235,6 +240,7 @@ describePosix("native-video keystone: Android emulator/device recording and refu
         () => fakeAdb.readLog().filter((argv) => argv.includes("screenrecord")).length >= 2,
       );
       expect(rotated, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      // Bounded settle window: fake-adb logs argv before installing segment 1's SIGINT handler and exposes no ready sentinel.
       await new Promise((r) => setTimeout(r, 25));
 
       // Close directly without calling stop_video; teardown finalizes and caches segments.
@@ -290,13 +296,18 @@ describePosix("native-video keystone: Android emulator/device recording and refu
         fakeAdb.readLog().some((argv) => argv.includes("screenrecord")),
       );
       expect(phoneRecReady, JSON.stringify(fakeAdb.readLog())).toBe(true);
+      // Bounded settle window: fake-adb logs argv before reading state.json and installing its SIGINT handler.
       await new Promise((r) => setTimeout(r, 25));
 
       // Leave the allowlisted app mid-recording -> G5 poll (1s) must stop and
       // discard the tainted segment without pulling it into $BROWX_WORKSPACE.
       fakeAdb.clearLog();
       fakeAdb.update({ foreground: "com.bank.private/.VaultActivity" });
-      await new Promise((r) => setTimeout(r, 1_350));
+      const fgFinalized = await waitForCondition(async () => {
+        const probe = parseText<{ ok?: boolean }>(await server.handlers.get_video!({ session }));
+        return probe.body.ok === true;
+      });
+      expect(fgFinalized, JSON.stringify(fakeAdb.readLog())).toBe(true);
 
       const stopped = parseText<{
         ok?: boolean;

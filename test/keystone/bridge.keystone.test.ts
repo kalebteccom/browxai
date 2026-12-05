@@ -20,7 +20,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { startServeForTests } from "../../src/cli/serve.js";
 import { connectSocketClient } from "../../src/sdk/transport-socket.js";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { gatedDescribe, hostGate } from "./keystone-gate.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -192,18 +192,18 @@ skipIfWindows("an MCP client drives a real browser through browxai bridge", () =
       serveHandle = await startServeForTests({ socketPath, headless: true });
 
       // The bridge reconnects by itself. Until it has, a call is answered with an error.
-      const deadline = Date.now() + 60_000;
       let sessions: Json | undefined;
-      // cap: ends at `deadline`.
-      while (sessions === undefined) {
-        sessions = await callJson(client, "list_sessions", {}).catch(() => undefined);
-        if (sessions === undefined) {
-          expect(Date.now(), "the bridge never reached the restarted daemon").toBeLessThan(
-            deadline,
-          );
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
-      }
+      await waitFor(
+        async () => {
+          sessions = await callJson(client, "list_sessions", {}).catch(() => undefined);
+          return sessions !== undefined;
+        },
+        {
+          timeoutMs: 60_000,
+          intervalMs: 50,
+          what: "the bridge reaching the restarted daemon",
+        },
+      );
       expect(JSON.stringify(sessions)).not.toContain(SESSION);
 
       // The same session id opens a new, empty session, and the old ref means nothing

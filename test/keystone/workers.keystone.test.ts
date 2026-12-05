@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createServer } from "../../src/server.js";
-import { startFixture, type Fixture } from "./fixture.js";
+import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
 type Handlers = Awaited<ReturnType<typeof createServer>>["handlers"];
@@ -71,13 +71,24 @@ async function pollUntil<T>(
   budgetMs = 5000,
   stepMs = 50,
 ): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const v = await fn();
-    if (ok(v)) return v;
-    if (Date.now() - start > budgetMs) return v;
-    await new Promise((r) => setTimeout(r, stepMs));
-  }
+  let latest!: T;
+  let fnErr: unknown;
+  let hasErr = false;
+  await waitFor(
+    async () => {
+      try {
+        latest = await fn();
+      } catch (err) {
+        fnErr = err;
+        hasErr = true;
+        return true;
+      }
+      return ok(latest);
+    },
+    { timeoutMs: budgetMs, intervalMs: stepMs, what: "pollUntil condition" },
+  ).catch(() => undefined);
+  if (hasErr) throw fnErr;
+  return latest;
 }
 
 beforeAll(async () => {
@@ -442,16 +453,16 @@ describeAttached("workers_list keystone — attached Chromium, a stopped service
       ],
       { stdio: ["ignore", "ignore", "ignore"] },
     );
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${endpoint}/json/version`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error("attached Chrome never opened its CDP port");
-      await new Promise((r) => setTimeout(r, 200));
-    }
+    await waitFor(
+      async () => {
+        try {
+          return (await fetch(`${endpoint}/json/version`)).ok;
+        } catch {
+          return false;
+        }
+      },
+      { timeoutMs: 30_000, intervalMs: 50, what: "attached Chrome CDP port" },
+    );
     attached = await createServer({ attachCdp: endpoint, headless: true });
     observer = await chromium.connectOverCDP(endpoint);
   }, KEYSTONE_TIMEOUT);
@@ -470,15 +481,18 @@ describeAttached("workers_list keystone — attached Chromium, a stopped service
   }, KEYSTONE_TIMEOUT);
 
   const findPage = async (marker: string): Promise<Page> => {
-    for (let i = 0; i < 50; i++) {
-      const hit = observer
-        .contexts()
-        .flatMap((c) => c.pages())
-        .find((p) => p.url().includes(marker));
-      if (hit) return hit;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    throw new Error(`no page with ${marker}`);
+    let hit: Page | undefined;
+    await waitFor(
+      () => {
+        hit = observer
+          .contexts()
+          .flatMap((c) => c.pages())
+          .find((p) => p.url().includes(marker));
+        return hit !== undefined;
+      },
+      { timeoutMs: 5_000, intervalMs: 25, what: `page with ${marker}` },
+    );
+    return hit!;
   };
 
   it(

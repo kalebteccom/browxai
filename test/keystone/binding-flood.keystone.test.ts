@@ -56,9 +56,18 @@ function isolateEnv(prefix: string): string {
 const FLOOD_SCRIPT = `
   var tallies = { sent: 0 };
   var pending = 0;
+  var floodActive = false;
+  function markActive() {
+    if (floodActive) return;
+    if ((tallies["permission_check.deny"] || 0) > 0 || tallies.sent >= 150) {
+      floodActive = true;
+      document.body.setAttribute("data-flood-active", "true");
+    }
+  }
   function tally(name, v) {
     var key = name.replace("__browx_", "") + "." + String(v).slice(0, 12);
     tallies[key] = (tallies[key] || 0) + 1;
+    markActive();
   }
   var calls = [
     ["__browx_permission_check", function () { return JSON.stringify({ permission: "geolocation", origin: location.origin }); }],
@@ -86,6 +95,7 @@ const FLOOD_SCRIPT = `
         if (typeof window[c[0]] !== "function") continue;
         tallies.sent++;
         pending++;
+        markActive();
         (function (name, payload) {
           Promise.resolve(window[name](payload)).then(
             function (v) { pending--; tally(name, v); },
@@ -143,6 +153,7 @@ const WRITER_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>wri
     ps.push(w.close());
     var outcome = await Promise.race([
       Promise.all(ps).then(function () { return "ok"; }, function (e) { return "rejected:" + e.name; }),
+      // Negative-assertion deadline: shed writes never settle, so report "pending" if Promise.all does not finish.
       new Promise(function (r) { setTimeout(function () { r("pending"); }, 3000); }),
     ]);
     document.title = "WRITE-" + outcome;
@@ -178,13 +189,24 @@ async function pollSnapshot(
   marker: string,
   ms: number,
 ): Promise<string> {
-  const end = Date.now() + ms;
   let out = "";
-  while (Date.now() < end) {
-    out = await snap();
-    if (out.includes(marker)) return out;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  let snapErr: unknown;
+  let hasErr = false;
+  await waitFor(
+    async () => {
+      try {
+        out = await snap();
+      } catch (err) {
+        snapErr = err;
+        hasErr = true;
+        return true;
+      }
+      return out.includes(marker);
+    },
+    { timeoutMs: ms, intervalMs: 50, what: `snapshot containing "${marker}"` },
+  ).catch(() => undefined);
+  if (hasErr) throw snapErr;
+  if (out.includes(marker)) return out;
   throw new Error(`"${marker}" not seen in time; last snapshot:\n${out.slice(0, 800)}`);
 }
 
@@ -240,9 +262,13 @@ describe("binding flood — managed Chromium", () => {
 
       const nav = await timed(() => json("navigate", { session, url: `${base}/flood` }));
       expect(nav.ms, "navigate under flood").toBeLessThan(ACTION_BUDGET_MS);
-      // Fixed on purpose: the flood must build up before the click is measured,
-      // and the flood's load is what the test measures.
-      await new Promise((r) => setTimeout(r, 500));
+      // Wait until the flood has actually saturated the binding budget before measuring click.
+      const active = await json<{ ok: boolean }>("wait_for", {
+        session,
+        selector: 'body[data-flood-active="true"]',
+        timeoutMs: ACTION_BUDGET_MS,
+      });
+      expect(active.ok, JSON.stringify(active)).toBe(true);
 
       const click = await timed(() =>
         json<{ ok: boolean }>("click", { session, selector: '[data-testid="save-btn"]' }),
@@ -304,7 +330,7 @@ describe("binding flood — managed Chromium", () => {
       // After a flood the bucket refills; a single check is answered for real.
       await json("navigate", { session, url: `${base}/flood` });
       await pollSnapshot(() => text("snapshot", { session }), "FLOOD-DONE", ACTION_BUDGET_MS);
-      // Fixed on purpose: lets the token bucket refill, which is what is under test.
+      // Bounded refill window: real-clock token bucket has no readiness sentinel and probing spends tokens.
       await new Promise((r) => setTimeout(r, 3_000));
       await json("click", { session, selector: '[data-testid="ask-one-btn"]' });
       const after = await pollSnapshot(() => text("snapshot", { session }), "ASKED", 10_000);
