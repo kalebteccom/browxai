@@ -1,13 +1,14 @@
 # macOS Menu Bar App (status item, popover, companion window, welcome) Manual Checklist
 
-For the single ordered index of all macOS manual checks (steps 7 to 13, desktop helper, Arc window lock, and RFC 0019 S4 hardware checks), see [`macos-manual-checks.md`](macos-manual-checks.md).
+For the single ordered index of all macOS manual checks (steps 7 to 14, desktop helper, Arc window lock, and RFC 0019 S4 hardware checks), see [`macos-manual-checks.md`](macos-manual-checks.md).
 
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and
 Settings panes (step 9), the first-run welcome (step 10), the desktop helper
 staying up, coming back and staying stopped (step 11), the Capabilities pane
-(step 12) and the launcher handoff, restart and bridge entries (step 13).
+(step 12), the launcher handoff, restart and bridge entries (step 13) and the
+desktop window focus human-first check and Accessibility fallbacks (step 14).
 All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
@@ -431,6 +432,37 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
     - Light and Dark appearance for the MCP Clients footer line and the
       Runs its own server row.
 
+14. **Desktop window focus waits for the person, and Accessibility fallbacks**
+    Needs a signed `Browxai.app` built from this branch, `native-desktop` on,
+    `com.apple.TextEdit` on `BROWX_DESKTOP_APPS`, the default
+    `BROWX_DESKTOP_HUMAN_IDLE_MS` (1500), and two TextEdit windows open
+    (`Untitled` and `Untitled 2`). From an MCP client on the app's daemon, open
+    a `macos-app` session on TextEdit, call `desktop_window_list`, and, with
+    your hands off the mouse and keyboard, `desktop_window_focus` with
+    `window: { title: "Untitled" }`. Expected: `ok: true`.
+    - Focus while typing. Click into another app (Notes or a terminal) and
+      keep typing without pauses. While you type, have the agent call
+      `desktop_window_focus` with `window: { title: "Untitled 2" }` (ask it
+      to wait a few seconds first, so the call lands mid-typing). Expected:
+      `ok: false` with `code: "desktop-human-active"`, no TextEdit window
+      comes forward, and every key you typed stays in the other app.
+    - The lock did not move. Click the `Untitled` window yourself so TextEdit
+      is in front with `Untitled` key, wait 2 s without touching anything,
+      and have the agent call `press` with `key: "a"`. Expected: `ok: true`
+      and an `a` in `Untitled`. A lock that had moved to `Untitled 2` would
+      refuse with `desktop-target-window-not-frontmost`.
+    - Focus after the pause. Stop typing, keep your hands off the mouse and
+      keyboard for 2 s, and have the agent call the same
+      `desktop_window_focus`. Expected: `ok: true`, `Untitled 2` comes to the
+      front with the key focus.
+    - Accessibility first, pointer only when the element has no action. With
+      TextEdit in front and you idle, have the agent `click` a toolbar or
+      format-bar button found by `snapshot`. Expected: `ok: true` and the
+      mouse cursor does not move (an `AXPress`). Then `click` a static text
+      element with no actions, if `snapshot` shows one. Expected: `ok: true`
+      and the cursor jumps to the element's centre (the pointer fallback ran
+      after `desktop-action-unsupported`).
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
@@ -445,3 +477,6 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
 - All of step 11: the `--managed` helper staying up, the daemon's on-demand
   start through LaunchServices and its TCC identity, the Stop marker exit, and
   launchd `KeepAlive` on the helper agent (which nothing registers yet).
+- All of step 14: the helper's human-first refusal before a window raise, and
+  which TextEdit controls list `AXPress` (the helper builds and the pure
+  classification passes the local self-check; neither has run on a Mac).

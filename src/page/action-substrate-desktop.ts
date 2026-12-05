@@ -190,7 +190,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
         await this.handle.driver.act(resolved.elementPath, "press");
         return desktopResult(action, true, { element: el });
       } catch (err) {
-        if (!isActionFallbackError(err)) throw err;
+        if (!isActionFallbackError(err, this.handle.platform)) throw err;
       }
       const center = rectCenter(resolved.raw);
       const inputTarget = await verifyPointerPoint(this.handle, resolved.window, center);
@@ -255,7 +255,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       await this.handle.driver.setValue(resolved.elementPath, value);
       return desktopResult(action, true, { element: el });
     } catch (err) {
-      if (!isActionFallbackError(err)) throw err;
+      if (!isActionFallbackError(err, this.handle.platform)) throw err;
     }
     const center = rectCenter(resolved.raw);
     await verifyPointerPoint(this.handle, resolved.window, center);
@@ -296,7 +296,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
         const inputTarget = await preflightDesktopInput(this.handle, window, this.env);
         if (resolved) {
           await this.handle.driver.act(resolved.elementPath, "focus").catch((err: unknown) => {
-            if (!isActionFallbackError(err)) throw err;
+            if (!isActionFallbackError(err, this.handle.platform)) throw err;
           });
         }
         await this.handle.driver.keys(inputTarget, chord);

@@ -20,9 +20,13 @@ import {
   assertEngineSubInterface,
   assertEngineSupports,
   capabilitiesFor,
+  DESKTOP_PLATFORM_OF,
+  type DesktopEngineKind,
   type EngineKind,
   type EngineSubInterface,
 } from "../../src/engine/index.js";
+import { DESKTOP_EXTRA_CODES } from "../../src/engine/adapters/desktop/desktop-errors.js";
+import { DESKTOP_ACTION_FALLBACK_CODES } from "../../src/page/desktop-action-guard.js";
 import { registeredToolNames, toolRegistrations } from "./_surface.js";
 
 const KINDS: readonly EngineKind[] = ["macos-app", "windows-app", "linux-app"];
@@ -78,6 +82,20 @@ const RUNS: ReadonlyArray<[string, EngineSubInterface]> = [
   ["screenshot_region", "capture"],
 ];
 
+/** The helper errors after which an element verb may send pointer or key
+ *  events instead (RFC 0021 section 3.5). On macOS only a missing action or a
+ *  value that is not settable does; a failed Accessibility call never does.
+ *  Windows and Linux keep the codes their helpers send for a missing pattern
+ *  or action. */
+const ACTION_FALLBACK: ReadonlyArray<[DesktopEngineKind, readonly string[]]> = [
+  ["macos-app", ["desktop-action-unsupported"]],
+  ["windows-app", ["desktop-action-failed", "desktop-action-unsupported"]],
+  [
+    "linux-app",
+    ["desktop-action-failed", "desktop-action-unsupported", "linux-app-action-unsupported"],
+  ],
+];
+
 beforeAll(async () => {
   await toolRegistrations();
 });
@@ -130,4 +148,16 @@ describe("RFC 0016 section 4: the desktop refusal table", () => {
       expect(assertEngineSubInterface(tool, kind, sub)).toBeNull();
     });
   }
+});
+
+describe("RFC 0021 section 3.5: which action errors fall back to the pointer or keys", () => {
+  it("names both action codes in the refusal code table", () => {
+    expect(DESKTOP_EXTRA_CODES.actionUnsupported).toBe("desktop-action-unsupported");
+    expect(DESKTOP_EXTRA_CODES.actionFailed).toBe("desktop-action-failed");
+  });
+
+  it.each(ACTION_FALLBACK)("[%s] falls back on exactly these codes", (kind, codes) => {
+    const allowed = DESKTOP_ACTION_FALLBACK_CODES[DESKTOP_PLATFORM_OF[kind]];
+    expect([...allowed].sort()).toEqual([...codes].sort());
+  });
 });

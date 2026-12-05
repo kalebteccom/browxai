@@ -173,6 +173,31 @@ describe("desktop_window_list and desktop_window_focus", () => {
     });
   });
 
+  it("refuses while the person is active: nothing raised, lock and limit untouched", async () => {
+    // BROWX_DESKTOP_MAX_FOCUS is 1 here, so a spent limit would refuse the retry.
+    const lockBefore = handle.windowLock.windowId;
+    helper.desktop.idleMs = 200;
+    await expect(
+      focusDesktopWindow(handle, { title: "Preferences" }, { BROWX_DESKTOP_HUMAN_IDLE_MS: "1500" }),
+    ).rejects.toMatchObject({ code: "desktop-human-active" });
+    expect(helper.methods()).not.toContain("focusWindow");
+    expect(handle.windowLock.windowId).toBe(lockBefore);
+
+    // Once the person stops, the same call raises the window and moves the lock.
+    helper.desktop.idleMs = 60_000;
+    await expect(
+      focusDesktopWindow(handle, { title: "Preferences" }, { BROWX_DESKTOP_HUMAN_IDLE_MS: "1500" }),
+    ).resolves.toMatchObject({ windowId: "w2" });
+    expect(handle.windowLock.windowId).toBe("w2");
+  });
+
+  it("a pause of 0 turns the check off, as for input", async () => {
+    helper.desktop.idleMs = 0;
+    await expect(
+      focusDesktopWindow(handle, { title: "Preferences" }, { BROWX_DESKTOP_HUMAN_IDLE_MS: "0" }),
+    ).resolves.toMatchObject({ windowId: "w2" });
+  });
+
   it("passes the helper's own refusal through with its code", async () => {
     helper.refuse("focusWindow", "windows-app-focus-denied", "the OS kept the foreground");
     await expect(focusDesktopWindow(handle)).rejects.toMatchObject({

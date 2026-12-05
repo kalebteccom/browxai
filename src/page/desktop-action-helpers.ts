@@ -170,7 +170,7 @@ export async function runDesktopMenuPick(
   try {
     await deps.handle.driver.act(resolved.elementPath, "showMenu");
   } catch (err) {
-    if (!isActionFallbackError(err)) throw err;
+    if (!isActionFallbackError(err, deps.handle.platform)) throw err;
     await deps.handle.driver.act(resolved.elementPath, "press");
   }
   const opened = await deps.screen.read(deps.refs, {
@@ -198,7 +198,7 @@ export async function runDesktopMenuPick(
   try {
     await deps.handle.driver.act(optPath, "press");
   } catch (err) {
-    if (!isActionFallbackError(err)) throw err;
+    if (!isActionFallbackError(err, deps.handle.platform)) throw err;
     const center = rectCenter(rawOpt);
     const inputTarget = await verifyPointerPoint(deps.handle, opened.window, center);
     await deps.handle.driver.pointer(inputTarget, { kind: "click", at: center, button: "left" });

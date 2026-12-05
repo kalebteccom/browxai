@@ -120,7 +120,7 @@ export async function runDesktopShortcut(
     const inputTarget = await preflightDesktopInput(handle, at.window, env);
     if (at.elementPath) {
       await handle.driver.act(at.elementPath, "focus").catch((err: unknown) => {
-        if (!isActionFallbackError(err)) throw err;
+        if (!isActionFallbackError(err, handle.platform)) throw err;
       });
     }
     for (const chord of parsed) {
