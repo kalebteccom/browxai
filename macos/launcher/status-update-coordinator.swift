@@ -28,6 +28,9 @@ struct UpdateModel: Equatable {
     var stateProblem: String?
     /// When the next scheduled check is due; nil with automatic checks off.
     var nextCheck: Date?
+    /// The last check on record, from the state file or this process, whichever
+    /// is later. The status line reads its time after a relaunch.
+    var lastCheck: UpdateLastCheck? = nil
 }
 
 enum ManualUpdateResult: Equatable {
@@ -103,7 +106,19 @@ final class UpdateCheckCoordinator {
         }
         return UpdateModel(
             phase: phase, autoCheck: state.autoCheck, lastReport: lastReport,
-            stateProblem: updateStateFileProblem(read.file), nextCheck: next)
+            stateProblem: updateStateFileProblem(read.file), nextCheck: next, lastCheck: lastCheck(state))
+    }
+
+    /// The "Check for updates automatically" toggle. Writes `autoCheck` through
+    /// the safe writer, and never over a file that reads as invalid or
+    /// unreadable (`updateAutoCheckChange`).
+    func setAutoCheck(_ on: Bool) -> UpdateAutoCheckResult {
+        let read = store.read()
+        switch updateAutoCheckChange(read.file, on: on) {
+        case .refused(let message): return .refused(message)
+        case .unchanged: return .saved(.unchanged)
+        case .write(let state): return .saved(store.write(state, expected: read.bytes))
+        }
     }
 
     /// The timer fired: run the scheduled check when it is due. Returns the report

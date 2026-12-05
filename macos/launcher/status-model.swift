@@ -466,8 +466,15 @@ struct MenuRow: Equatable {
         case openCompanion
         /// Copy fixed text the app built itself (config snippets, diagnostics).
         case copyText(String)
-        /// Open the project release notes page in the default browser.
-        case openReleaseNotes
+        /// Open release notes in the default browser: the list of every release
+        /// with no tag, one release's pinned page with a tag (`releaseNotesURL`).
+        case openReleaseNotes(tag: String?)
+        /// "Check for Updates...": run the update check now.
+        case checkForUpdates
+        /// Show the companion window on the Settings pane, where the Updates section is.
+        case showUpdates
+        /// The "Check for updates automatically" toggle, asking for this value.
+        case setUpdateAutoCheck(Bool)
         /// Show the first-run welcome again.
         case showOnboarding
         /// Connect, update or remove the Browxai entry in an MCP client, after a confirmation.

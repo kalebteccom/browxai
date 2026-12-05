@@ -20,8 +20,14 @@ final class UpdateCheckRunner {
     /// only keep presses and wakes from piling up behind a running check.
     private var manualQueued = false
     private var tickQueued = false
-    /// Called on the main thread after every check and every refusal. S3 renders it.
+    /// Called on the main thread after every check, every refusal, every toggle
+    /// write and every `refresh`. The Settings pane's Updates section renders it.
     var onChange: ((UpdateModel) -> Void)?
+    /// Called on the main thread when a check is about to make its request, so the
+    /// status line can say "Checking for updates..." before the answer arrives.
+    var onCheckStarted: (() -> Void)?
+    /// Called on the main thread when "Check for Updates..." was refused.
+    var onManualRefused: ((ManualUpdateDecision) -> Void)?
 
     init(coordinator: UpdateCheckCoordinator) {
         self.coordinator = coordinator
@@ -44,6 +50,31 @@ final class UpdateCheckRunner {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.tick() }
         rearm(at: Date().addingTimeInterval(firstUpdateCheckDelay))
+        refresh()
+    }
+
+    /// Read the state file again and report the model. Makes no request.
+    func refresh() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            let model = self.coordinator.model()
+            DispatchQueue.main.async { self.onChange?(model) }
+        }
+    }
+
+    /// The "Check for updates automatically" toggle: write it on the check's
+    /// queue, so it never races a check's own write, then decide again.
+    func setAutoCheck(_ on: Bool, completion: @escaping (UpdateAutoCheckResult) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            let result = self.coordinator.setAutoCheck(on)
+            let model = self.coordinator.model()
+            DispatchQueue.main.async {
+                completion(result)
+                self.onChange?(model)
+                self.settingsChanged()
+            }
+        }
     }
 
     func stop() {
@@ -57,13 +88,15 @@ final class UpdateCheckRunner {
     func checkNow() {
         guard !manualQueued else { return }
         manualQueued = true
+        onCheckStarted?()
         queue.async { [weak self] in
             guard let self = self else { return }
-            _ = self.coordinator.manualCheck()
+            let result = self.coordinator.manualCheck()
             let model = self.coordinator.model()
             let wake = self.coordinator.nextWake()
             DispatchQueue.main.async {
                 self.manualQueued = false
+                if case .refused(let decision) = result { self.onManualRefused?(decision) }
                 self.finish(model: model, wake: wake)
             }
         }
@@ -79,6 +112,10 @@ final class UpdateCheckRunner {
         tickQueued = true
         queue.async { [weak self] in
             guard let self = self else { return }
+            // A due check is about to run: say so before the request goes out.
+            if let due = self.coordinator.model().nextCheck, due <= Date() {
+                DispatchQueue.main.async { self.onCheckStarted?() }
+            }
             let wake = self.coordinator.scheduledTick().wake
             let model = self.coordinator.model()
             DispatchQueue.main.async {

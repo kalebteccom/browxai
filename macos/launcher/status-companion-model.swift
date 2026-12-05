@@ -62,20 +62,25 @@ struct PermissionCard: Equatable {
     let buttons: [CompanionButton]
 }
 
+/// `updateHint` is `updateAvailableHint`: "Update available: 0.27.0" while a
+/// newer version is offered. The Version row then names it and links to the
+/// Updates section.
 func buildCompanionOverview(
     _ snapshot: StatusSnapshot,
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String = NSHomeDirectory(),
+    updateHint: String? = nil
 ) -> CompanionOverview {
-    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: feedback)
+    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: feedback, updateHint: updateHint)
     let busy = pendingAction != nil
 
     let socket = abbreviateHomePath(snapshot.daemonSocketPath, homeDirectory: homeDirectory)
+    let version = popover.footer.replacingOccurrences(of: "Version ", with: "")
     let details = [
-        CompanionDetail(
-            label: "Version", value: popover.footer.replacingOccurrences(of: "Version ", with: ""),
-            action: .none, actionTitle: nil),
+        updateHint.map {
+            CompanionDetail(label: "Version", value: "\(version). \($0)", action: .showUpdates, actionTitle: "Details")
+        } ?? CompanionDetail(label: "Version", value: version, action: .none, actionTitle: nil),
         CompanionDetail(label: "Socket", value: socket, action: .copySocket, actionTitle: "Copy"),
     ]
 
@@ -410,6 +415,8 @@ func buildMcpJsonClientCards(
 // MARK: - Settings pane
 
 struct CompanionSettings: Equatable {
+    /// The Updates section, at the top of the pane (RFC 0022 section 4.8).
+    let updates: UpdateSection?
     /// The Start at login row from the popover model, if present.
     let loginRow: PopoverRow?
     let buttons: [CompanionButton]
@@ -438,15 +445,18 @@ func buildCompanionSettings(
     _ snapshot: StatusSnapshot,
     pendingAction: PendingAction? = nil,
     macOSVersion: String,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String = NSHomeDirectory(),
+    updates: UpdateSectionInput? = nil
 ) -> CompanionSettings {
     let popover = buildPopoverModel(snapshot, pendingAction: pendingAction)
     let diagnostics = buildDiagnostics(snapshot, macOSVersion: macOSVersion, homeDirectory: homeDirectory)
     return CompanionSettings(
+        updates: updates.map(buildUpdateSection),
         loginRow: popover.rows.first { $0.title == "Start at login" },
         buttons: [
             CompanionButton(title: "Show welcome", action: .showOnboarding, enabled: true),
-            CompanionButton(title: "Release notes", action: .openReleaseNotes, enabled: true),
+            // "All release notes": the Updates section has its own "Release notes" for one version.
+            CompanionButton(title: "All release notes", action: .openReleaseNotes(tag: nil), enabled: true),
             CompanionButton(title: "Copy diagnostics", action: .copyText(diagnostics), enabled: true),
             CompanionButton(title: "Quit Browxai", action: .quit, enabled: true),
         ],

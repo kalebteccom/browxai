@@ -289,8 +289,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
 
-    /// A capability switch: report the change it asks for. The controller confirms
-    /// first, and the next render puts the switch back if the person cancels.
+    /// A capability or update switch: report the change it asks for. The controller
+    /// confirms or writes, and the next render puts the switch back if nothing changed.
     @objc private func capabilitySwitchChanged(_ sender: Any) {
         if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
     }
@@ -621,6 +621,15 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
     private func fillSettings(_ stack: NSStackView, _ settings: CompanionSettings, width: CGFloat) {
         stack.addArrangedSubview(paneTitle("Settings"))
+        if let updates = settings.updates {
+            stack.addArrangedSubview(sectionTitle("UPDATES"))
+            stack.addArrangedSubview(groupedCard(
+                makeUpdateSectionRows(
+                    updates, width: width - 28, target: self, buttonAction: #selector(buttonClicked(_:)),
+                    switchAction: #selector(capabilitySwitchChanged(_:))),
+                width: width))
+            stack.addArrangedSubview(sectionTitle("GENERAL"))
+        }
         if let row = settings.loginRow {
             stack.addArrangedSubview(
                 groupedCard(

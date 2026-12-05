@@ -1,14 +1,15 @@
 # macOS Menu Bar App (status item, popover, companion window, welcome) Manual Checklist
 
-For the single ordered index of all macOS manual checks (steps 7 to 14, desktop helper, Arc window lock, and RFC 0019 S4 hardware checks), see [`macos-manual-checks.md`](macos-manual-checks.md).
+For the single ordered index of all macOS manual checks (steps 7 to 15, desktop helper, Arc window lock, and RFC 0019 S4 hardware checks), see [`macos-manual-checks.md`](macos-manual-checks.md).
 
 Manual verification guide for the `Browxai.app` AppKit menu bar app: the status
 item and its right-click menu (steps 1 to 6), the left-click popover (step 7), the
 companion window and single-instance behavior (step 8), the MCP Clients and
 Settings panes (step 9), the first-run welcome (step 10), the desktop helper
 staying up, coming back and staying stopped (step 11), the Capabilities pane
-(step 12), the launcher handoff, restart and bridge entries (step 13) and the
-desktop window focus human-first check and Accessibility fallbacks (step 14).
+(step 12), the launcher handoff, restart and bridge entries (step 13), the
+desktop window focus human-first check and Accessibility fallbacks (step 14) and
+the update check's Updates section (step 15).
 All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
@@ -209,8 +210,9 @@ stays open. The timer stops itself once all are closed.
      the full path to `Browxai.app/Contents/Resources/bin/browxai`. Run the
      Claude Code line in a terminal. Expected: it registers the server with no
      quoting problems, also from a copy of the app at a path with a space.
-   - Choose Settings. Expected: Start at login with its Turn on or Turn off
-     button, Release notes (opens the GitHub releases page), Copy diagnostics
+   - Choose Settings. Expected: the Updates section first (step 15), then
+     Start at login with its Turn on or Turn off
+     button, All release notes (opens the GitHub releases page), Copy diagnostics
      (clipboard holds the version, macOS, signature, socket and component
      states, with no tokens) and Quit Browxai.
    - Close the window. Expected: no refresh activity afterwards.
@@ -219,7 +221,9 @@ stays open. The timer stops itself once all are closed.
     - Reset with `defaults delete com.kalebtec.browxai com.kalebtec.browxai.onboarding.completed.v1`
       (use the bundle id from the app's Info.plist if it differs), then launch
       Browxai.app. Expected: a Welcome window opens with the Browxai app icon, a
-      short intro and Skip and Get started buttons.
+      short intro, the line "Browxai asks GitHub once a day whether a newer
+      version exists and sends nothing about you. You can turn this off in
+      Settings." and Skip and Get started buttons.
     - Get started. Expected: a checklist for the background service, desktop
       helper, Accessibility, Screen Recording and start at login, with Start,
       Allow and Turn on buttons where something is missing. Grant Screen Recording
@@ -463,6 +467,68 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       and the cursor jumps to the element's centre (the pointer fallback ran
       after `desktop-action-unsupported`).
 
+15. **Updates section, Overview hint and popover line**
+    Needs a `Browxai.app` built from this branch. `STATE` below is
+    `~/Library/Application Support/Browxai/update-state.json`. Back it up first
+    if it exists. A check needs `api.github.com`; a release newer than the
+    running copy, with a zip for its architecture, shows the offer. To see the
+    offer against the current release, build the app with a lower version in
+    `package.json` (for example `0.0.1`).
+    - Fresh state. Quit Browxai, move `STATE` aside, launch, open the companion
+      window, choose Settings. Expected: an UPDATES section above GENERAL with
+      a status line "Not checked yet. Browxai checks once a day.", a Check for
+      Updates... button, "Check for updates automatically" switched on and
+      enabled, and "Install updates automatically" switched off and disabled
+      with "Not available yet. This version can check for updates but cannot
+      install them." No request is made in the first 10 minutes (check with
+      `nettop -p <app pid>` or a proxy).
+    - Check for Updates.... Expected: the line reads "Checking for updates..."
+      and the button is disabled until the answer arrives. Up to date: "Browxai
+      X is up to date. Last checked HH:MM." with a green dot. `STATE` now
+      exists, mode 600 in a 700 folder, with `lastCheck` and `highWater`.
+    - Press it again within a minute. Expected: nothing is sent, and the bottom
+      line reads "Browxai checked less than a minute ago. Try again after
+      HH:MM."
+    - Offer (lower-version build). Expected: "Browxai 0.27.0 is available.", a
+      row naming the version with "This version cannot install updates. The
+      release page has the download." and a Release notes button that opens
+      `https://github.com/kalebteccom/browxai/releases/tag/v<version>` in the
+      browser. There is no install button. The Overview Version row reads
+      "<version> (Node <node>). Update available: <new version>" with a Details
+      button that opens Settings. The popover shows "Update available: <new
+      version>" above its footer; clicking it opens Settings. Copy
+      diagnostics holds no update line.
+    - All release notes, under GENERAL. Expected: opens
+      `https://github.com/kalebteccom/browxai/releases`.
+    - Offline. Turn Wi-Fi off and press Check for Updates.... Expected: "Could
+      not reach GitHub. Last checked HH:MM." with an orange dot, no alert, no
+      badge on the menu bar icon. Turn Wi-Fi on and check again: the line goes
+      back to up to date or available.
+    - Toggle off. Switch "Check for updates automatically" off. Expected: the
+      bottom line reads "Automatic update checks are off. Browxai makes no
+      update request until you check by hand.", `STATE` holds `"autoCheck":
+false` and every other key unchanged, and a `.browxai-bak-` backup sits
+      next to it. Leave the app running past the next due time (or set the
+      clock forward) and confirm no request goes out. Check for Updates...
+      still runs a check.
+    - Toggle on. Expected: "Automatic update checks are on." and `"autoCheck":
+true` in `STATE`.
+    - Invalid state file. Quit, write `{"version":1,"autoCheck":"yes"}` to
+      `STATE`, run `shasum` on it, launch and open Settings. Expected: the
+      status line reads "Automatic checks are off because the update state
+      file could not be used.", an orange row gives the full reason
+      (`wrong-type (autoCheck)`), the automatic-check switch is off and
+      disabled with "Fix or remove the update state file to change this.",
+      and Check for Updates... still works. After a check, `shasum` is
+      unchanged.
+    - Rate limit (optional, needs a proxy that answers 403 with
+      `x-ratelimit-remaining: 0` and a reset time). Expected: "GitHub asked
+      Browxai to wait. The next check can run after HH:MM." and a press before
+      then reads "GitHub asked Browxai to wait. Try again after HH:MM."
+    - Light and Dark appearance for the Updates section at the 640 pt minimum
+      window width, and VoiceOver names both switches by their titles.
+    - Restore `STATE` from the backup.
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
@@ -480,3 +546,8 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
 - All of step 14: the helper's human-first refusal before a window raise, and
   which TextEdit controls list `AXPress` (the helper builds and the pure
   classification passes the local self-check; neither has run on a Mac).
+- All of step 15: the Updates section, the Overview hint and the popover line
+  on screen, a real request to GitHub, offline behavior and the toggle write
+  through the app. The status line, button, toggle and hint models and the
+  toggle write against a temp home pass the local self-check; the views and
+  the runner have only been type-checked.
