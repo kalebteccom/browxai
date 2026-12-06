@@ -61,9 +61,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// A toggle write is on its way to the state file.
     private var updateSavingToggle = false
     /// The operator channel this app hosts for the daemon it starts, and the
-    /// alert that answers its desktop app opens (status-operator-host.swift).
+    /// alerts that answer every prompt it sends (status-operator-host.swift).
     private var operatorHost: OperatorHost?
-    private var approvals: ApprovalCoordinator?
+    private var approvals: PromptCoordinator?
     private var approvalsState: OperatorHostState?
 
     init(layout: Layout) {
@@ -160,8 +160,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             paths: OperatorPaths.forHome(NSHomeDirectory()), expectation: expectation,
             inspector: OperatorSystemPeerInspector(expectation: expectation),
             daemon: LaunchdOperatorDaemonControl(label: validatedCurrentAgentLabel()))
-        let coordinator = ApprovalCoordinator(
-            presenter: NSAlertApprovalPresenter(), authenticator: LocalOwnerAuthenticator(),
+        let coordinator = PromptCoordinator(
+            presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
             names: LaunchServicesAppNames(),
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { [weak self] line in

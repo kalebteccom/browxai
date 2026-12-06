@@ -1,19 +1,20 @@
-// Runs the approval flow (status-approval-model.swift) against three seams: the
+// Runs the prompt flow (status-prompt-flow-model.swift) against three seams: the
 // alert presenter, the owner authenticator and the installed-app name lookup.
 // It is the operator host's prompt sink, so prompts and dismissals arrive here
 // one at a time on the owner's queue (the main queue in the app), and answers go
 // back to the server, which checks each one before it is sent.
 //
-// No AppKit here. status-approval-alert.swift holds the NSAlert presenter and
-// the LaunchServices name lookup; the self-check uses fakes.
+// No AppKit here. status-prompt-alert.swift holds the NSAlert presenter and the
+// LaunchServices name lookup; the self-check uses fakes.
 
 import Foundation
 
 /// Shows the alert. Called on the owner's queue.
-protocol ApprovalAlertPresenter: AnyObject {
+protocol PromptPresenter: AnyObject {
     /// Put `content` up. `done` runs once, on the owner's queue, with how the
-    /// alert came down.
-    func show(_ content: ApprovalAlertContent, done: @escaping (ApprovalAlertReturn) -> Void)
+    /// alert came down. For an input, `text` holds what was typed, and the
+    /// field is empty again by the time `done` runs.
+    func show(_ content: PromptContent, done: @escaping (PromptReturn) -> Void)
     /// Take the alert that is up down. Its `done` then runs with `.abandoned`.
     func abort()
 }
@@ -23,39 +24,41 @@ protocol ApprovalAppNames: AnyObject {
     func installedName(bundleID: String) -> String?
 }
 
-final class ApprovalCoordinator: OperatorPromptSink {
-    private var flow: ApprovalFlow
-    private let presenter: ApprovalAlertPresenter
+final class PromptCoordinator: OperatorPromptSink {
+    private var flow: PromptFlow
+    private let presenter: PromptPresenter
     private let authenticator: OwnerAuthenticator
     private let answer: (String, OperatorUIAnswer) -> Void
     private let onNotice: (String) -> Void
 
     init(
-        presenter: ApprovalAlertPresenter, authenticator: OwnerAuthenticator, names: ApprovalAppNames,
+        presenter: PromptPresenter, authenticator: OwnerAuthenticator, names: ApprovalAppNames,
         answer: @escaping (String, OperatorUIAnswer) -> Void, onNotice: @escaping (String) -> Void
     ) {
         self.presenter = presenter
         self.authenticator = authenticator
         self.answer = answer
         self.onNotice = onNotice
-        flow = ApprovalFlow { [weak names] request in
-            buildApprovalAlert(request, installedName: names?.installedName(bundleID: request.app))
+        flow = PromptFlow { [weak names] request in
+            // Only a well-formed bundle id is looked up.
+            let installed = approvalIsShowable(request) ? names?.installedName(bundleID: request.app) : nil
+            return buildPromptContent(request, installedName: installed)
         }
     }
 
-    var phase: ApprovalFlow.Phase { flow.phase }
+    var phase: PromptFlow.Phase { flow.phase }
 
     func present(_ request: OperatorRequest) { run(flow.present(request)) }
 
     func dismiss(id: String, cause: OperatorAbandonCause) { run(flow.dismissed(id: id, cause: cause)) }
 
-    private func run(_ effects: [ApprovalUIEffect]) {
+    private func run(_ effects: [PromptUIEffect]) {
         for effect in effects {
             switch effect {
             case .show(let id, let content):
-                presenter.show(content) { [weak self] choice in
+                presenter.show(content) { [weak self] ret in
                     guard let self = self else { return }
-                    self.run(self.flow.alertReturned(id: id, choice))
+                    self.run(self.flow.alertReturned(id: id, ret))
                 }
             case .abortAlert:
                 presenter.abort()
@@ -66,8 +69,9 @@ final class ApprovalCoordinator: OperatorPromptSink {
                 }
             case .cancelAuthentication:
                 authenticator.cancel()
-            case .answer(let id, let decision):
-                answer(id, OperatorUIAnswer(decision: decision))
+            case .answer(let id, let ui):
+                // The app never sends a grant: an Allow covers one request.
+                answer(id, OperatorUIAnswer(decision: ui.decision, value: ui.value))
             case .notice(let line):
                 onNotice(line)
             }

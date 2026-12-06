@@ -1,5 +1,6 @@
-// Local self-check for the approval alert (status-approval-model.swift,
-// status-approval-coordinator.swift), part of status-model-check.swift. Not
+// Local self-check for the desktop app approval alert (status-approval-model.swift,
+// run by status-prompt-flow-model.swift and status-prompt-coordinator.swift),
+// part of status-model-check.swift. Not
 // compiled into Browxai.app and not run in CI. The text, the buttons, the
 // authentication rule and the flow are checked as pure functions; then the real
 // host and server run on a socket under the per-user temporary directory with a
@@ -10,14 +11,14 @@ import Darwin
 import Foundation
 
 /// An alert the test answers. Used on one queue.
-final class FakeApprovalPresenter: ApprovalAlertPresenter {
+final class FakePromptPresenter: PromptPresenter {
     private let queue: DispatchQueue
-    private(set) var shown: [ApprovalAlertContent] = []
+    private(set) var shown: [PromptContent] = []
     private(set) var aborts = 0
-    private var pending: ((ApprovalAlertReturn) -> Void)?
+    private var pending: ((PromptReturn) -> Void)?
     init(queue: DispatchQueue) { self.queue = queue }
     var isUp: Bool { pending != nil }
-    func show(_ content: ApprovalAlertContent, done: @escaping (ApprovalAlertReturn) -> Void) {
+    func show(_ content: PromptContent, done: @escaping (PromptReturn) -> Void) {
         shown.append(content)
         pending = done
     }
@@ -26,14 +27,21 @@ final class FakeApprovalPresenter: ApprovalAlertPresenter {
         let done = pending
         pending = nil
         // NSAlert reports the abort after its modal loop ends, on a later turn.
-        queue.async { done?(.abandoned) }
+        queue.async { done?(PromptReturn(press: .abandoned)) }
     }
-    /// The person pressed a button.
-    func press(_ choice: ApprovalAlertReturn) {
+    /// The person pressed a button, or Escape.
+    func press(_ ret: PromptReturn) {
         let done = pending
         pending = nil
-        done?(choice)
+        done?(ret)
     }
+}
+
+/// The approval alert's two buttons, and an alert that came down some other way.
+extension PromptReturn {
+    static let deny = PromptReturn(press: .button(0))
+    static let allow = PromptReturn(press: .button(1))
+    static let abandoned = PromptReturn(press: .abandoned)
 }
 
 /// The owner authentication sheet, answered by the test.
@@ -180,8 +188,8 @@ extension StatusModelCheck {
         check(spoof.informative.components(separatedBy: "\n").filter { $0.hasPrefix("App: ") } == ["App: company.thebrowser.Browser"], "app name: a name cannot add an App line")
 
         check(approvalShowableTable(), "showable: only a desktop app open on a named macOS app")
-        let returns: [(Int, ApprovalAlertReturn)] = [(1000, .deny), (1001, .allow), (-1001, .abandoned), (-1000, .abandoned), (0, .abandoned), (1002, .abandoned)]
-        for (raw, want) in returns { check(approvalAlertReturn(modalResponseRaw: raw) == want, "modal response \(raw)") }
+        let returns: [(Int, PromptPress)] = [(1000, .button(0)), (1001, .button(1)), (-1001, .abandoned), (-1000, .abandoned), (0, .escape), (1002, .abandoned)]
+        for (raw, want) in returns { check(promptPress(modalResponseRaw: raw, buttonCount: 2) == want, "modal response \(raw)") }
         check(approvalAbandonNotice(.daemonTimeout) == "An approval request expired." && approvalAbandonNotice(.serverTimeout) == "An approval request expired.", "notice: a timeout expired")
         check(approvalAbandonNotice(.cancelled) != nil && approvalAbandonNotice(.disconnected) != nil && approvalAbandonNotice(.shutdown) == nil, "notice: cancel and disconnect say so, quitting says nothing")
         for r in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
@@ -223,37 +231,39 @@ extension StatusModelCheck {
     static func checkApprovalFlow() {
         let names = FakeApprovalAppNames()
         names.names["company.thebrowser.Browser"] = "Arc"
-        func flow() -> ApprovalFlow { ApprovalFlow { buildApprovalAlert($0, installedName: names.installedName(bundleID: $0.app)) } }
+        func flow() -> PromptFlow { PromptFlow { promptContent(fromApproval: buildApprovalAlert($0, installedName: names.installedName(bundleID: $0.app))) } }
         let arc = approvalRequest(id: "a")
         let notes = approvalRequest(id: "n", app: "com.example.Notes", category: "")
-        let arcContent = buildApprovalAlert(arc, installedName: "Arc")
+        let arcContent = promptContent(fromApproval: buildApprovalAlert(arc, installedName: "Arc"))
         let reason = "let an agent open a session on Arc"
 
         var f = flow()
         check(f.present(arc) == [.show(id: "a", arcContent)], "flow: a prompt is shown")
-        check(f.alertReturned(id: "a", .deny) == [.answer(id: "a", .deny)] && f.phase == .idle, "flow: Deny denies")
+        check(f.alertReturned(id: "a", .deny) == [.answer(id: "a", OperatorUIAnswer(decision: .deny))] && f.phase == .idle, "flow: Deny denies")
 
         f = flow()
         _ = f.present(arc)
-        check(f.alertReturned(id: "a", .abandoned) == [.answer(id: "a", .deny)], "flow: an alert that ends without a button denies")
+        check(f.alertReturned(id: "a", .abandoned) == [.answer(id: "a", OperatorUIAnswer(decision: .deny))], "flow: an alert that ends without a button denies")
 
         f = flow()
         _ = f.present(notes)
-        check(f.alertReturned(id: "n", .allow) == [.answer(id: "n", .approve)], "flow: Allow on an app with no category approves at once")
+        check(f.alertReturned(id: "n", .allow) == [.answer(id: "n", OperatorUIAnswer(decision: .approve))], "flow: Allow on an app with no category approves at once")
 
         for (result, decision) in [(OwnerAuthenticationResult.authenticated, OperatorDecision.approve), (.cancelled, .deny), (.failed, .deny), (.unavailable, .deny)] {
             f = flow()
             _ = f.present(arc)
             check(f.alertReturned(id: "a", .allow) == [.authenticate(id: "a", reason: reason)], "flow: Allow on a browser asks for authentication (\(result))")
             let out = f.authenticationFinished(id: "a", result)
-            check(out.first == .answer(id: "a", decision), "flow: authentication \(result) gives \(decision.rawValue)")
+            check(out.first == .answer(id: "a", OperatorUIAnswer(decision: decision)), "flow: authentication \(result) gives \(decision.rawValue)")
             check(result == .authenticated ? out.count == 1 : out.count == 2, "flow: authentication \(result) notice")
             check(f.phase == .idle, "flow: authentication \(result) leaves the screen")
         }
 
         // Content that claims no authentication cannot skip it.
-        var lying = ApprovalFlow { r in
-            ApprovalAlertContent(title: "t", informative: "i", buttons: ["Deny", "Allow"], needsOwnerAuthentication: false, authenticationReason: nil)
+        var lying = PromptFlow { r in
+            PromptContent(
+                kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow], escape: .deny,
+                accessory: .none, needsOwnerAuthentication: false, authenticationReason: nil)
         }
         _ = lying.present(arc)
         if case .authenticate? = lying.alertReturned(id: "a", .allow).first { check(true, "flow: the request's category decides authentication") } else { check(false, "flow: the request's category decides authentication") }
@@ -284,16 +294,16 @@ extension StatusModelCheck {
         check(f.present(second).isEmpty && f.waiting.map(\.id) == ["b"], "flow: a prompt that arrives while the alert comes down waits")
         let next = f.alertReturned(id: "a", .abandoned)
         check(next.count == 1 && { if case .show(id: "b", _) = next[0] { return true }; return false }(), "flow: then it is shown")
-        check(f.alertReturned(id: "b", .deny) == [.answer(id: "b", .deny)], "flow: and answered on its own")
+        check(f.alertReturned(id: "b", .deny) == [.answer(id: "b", OperatorUIAnswer(decision: .deny))], "flow: and answered on its own")
         f = flow()
         _ = f.present(arc)
         _ = f.present(second)
         _ = f.alertReturned(id: "a", .allow)
         check(f.dismissed(id: "b", cause: .cancelled) == [.notice("An approval request was withdrawn.")] && f.waiting.isEmpty, "flow: a waiting prompt withdrawn is dropped")
-        check(f.authenticationFinished(id: "a", .authenticated) == [.answer(id: "a", .approve)], "flow: the first is still answered")
+        check(f.authenticationFinished(id: "a", .authenticated) == [.answer(id: "a", OperatorUIAnswer(decision: .approve))], "flow: the first is still answered")
 
         f = flow()
-        check(f.present(approvalRequest(id: "h", kind: .confirm)) == [.answer(id: "h", .abort)] && f.phase == .idle, "flow: a prompt it cannot show is refused at once")
+        check(f.present(approvalRequest(id: "h", kind: .choose)) == [.answer(id: "h", OperatorUIAnswer(decision: .abort))] && f.phase == .idle, "flow: a choose with no choices is refused at once")
         check(f.dismissed(id: "zzz", cause: .cancelled).isEmpty, "flow: an unknown dismissal changes nothing")
         _ = f.present(arc)
         check(f.dismissed(id: "a", cause: .shutdown) == [.abortAlert(id: "a")], "flow: quitting takes the alert down with no notice")
@@ -332,13 +342,13 @@ extension StatusModelCheck {
         let host = OperatorHost(
             paths: paths, expectation: expected, inspector: OperatorFakeInspector(good),
             daemon: OperatorFakeDaemonControl(running: false), clock: clock, deliver: { ui.async(execute: $0) })
-        let presenter = FakeApprovalPresenter(queue: ui)
+        let presenter = FakePromptPresenter(queue: ui)
         let auth = FakeApprovalAuthenticator(queue: ui)
         let names = FakeApprovalAppNames()
         names.names["company.thebrowser.Browser"] = "Arc"
         names.names["com.apple.Terminal"] = "Terminal"
         var notices: [String] = []
-        let coordinator = ApprovalCoordinator(
+        let coordinator = PromptCoordinator(
             presenter: presenter, authenticator: auth, names: names,
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { notices.append($0) })
@@ -422,18 +432,7 @@ extension StatusModelCheck {
         expectAnswer("req_e8", "deny", "the app's timer refuses at 90 seconds")
         check(eventually { ui.sync { presenter.aborts } == 2 }, "e2e timeout: the alert is taken down")
 
-        // 8. What the app cannot show is refused at once, with nothing on screen.
-        d.request(opRequestFields(.confirm, id: "req_h"))
-        expectAnswer("req_h", "abort", "await_human is refused at once")
-        var noApp = desktopOpenFrame(id: "req_noapp", app: "x", category: "browser")
-        noApp.removeValue(forKey: "app")
-        d.request(noApp)
-        expectAnswer("req_noapp", "deny", "a desktop open with no app is refused at once")
-        d.request(opRequestFields(.approval, id: "req_nav", grant: true))
-        expectAnswer("req_nav", "deny", "a navigation hook is refused at once")
-        check(shownCount() == 8, "e2e refused: nothing reached the screen")
-
-        // 9. The daemon goes away mid-prompt.
+        // 8. The daemon goes away mid-prompt.
         d.request(desktopOpenFrame(id: "req_e9", app: "com.apple.Terminal", category: "terminal"))
         check(eventually { shownCount() == 9 }, "e2e disconnect: the alert is up")
         d.hangUp()

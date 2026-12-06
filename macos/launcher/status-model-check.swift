@@ -17,7 +17,8 @@
 // checks against a fake daemon on a real socket (status-operator-io-check.swift),
 // the channel's handoff in `run` (status-operator-handoff-check.swift), the app
 // hosting the channel with its restart rules (status-operator-host-check.swift)
-// and the approval alert, end to end with a fake daemon (status-approval-check.swift).
+// and the desktop app approval alert, end to end with a fake daemon
+// (status-approval-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -57,7 +58,8 @@
 //     macos/launcher/status-operator-handoff-check.swift \
 //     macos/launcher/status-operator-host-model.swift macos/launcher/status-operator-host.swift \
 //     macos/launcher/status-operator-host-check.swift \
-//     macos/launcher/status-approval-model.swift macos/launcher/status-approval-coordinator.swift \
+//     macos/launcher/status-approval-model.swift macos/launcher/status-prompt-model.swift \
+//     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
 //     macos/launcher/status-approval-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
