@@ -199,11 +199,17 @@ describe("the desktop_app_launch prompt carries the open's trusted app facts", (
     expect(op.asks).toHaveLength(0);
   });
 
-  it("a phone app keeps the generic prompt, with no app field", async () => {
+  it("a phone app names the app and carries no desktop category", async () => {
     const op = fakeChannel("approve");
     await confirmNativeDeviceApp("app_launch", "com.x", "off", ctxWith(op));
-    expect(op.asks[0]?.prompt).not.toHaveProperty("app");
+    expect(op.asks[0]?.prompt).toHaveProperty("app", "com.x");
     expect(op.asks[0]?.prompt).not.toHaveProperty("category");
+  });
+
+  it("a phone app id with characters outside the label set is left off the frame", async () => {
+    const op = fakeChannel("approve");
+    await confirmNativeDeviceApp("app_launch", "com.x y", "off", ctxWith(op));
+    expect(op.asks[0]?.prompt).not.toHaveProperty("app");
   });
 });
 
