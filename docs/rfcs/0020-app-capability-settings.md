@@ -1,7 +1,7 @@
 # RFC 0020: Capability and desktop app settings in the Browxai.app companion window
 
 **Date:** 2026-12-04
-**Status:** Accepted. Owner decisions in section 9 are settled and the slices S1 to S4 and the Q2 owner authentication are written, not yet run on a Mac.
+**Status:** Accepted. Owner decisions in section 9 are settled and the slices S1 to S4 and the Q2 owner authentication are written, not yet run on a Mac. Section 10 (2026-12-06) amends it with a per-app web accessibility tree switch, slices S6 to S10, no code yet.
 **Extends:** [RFC 0012](0012-signed-macos-app.md) (the app and its login agent), [RFC 0013](0013-stdio-socket-bridge.md) (the bridge and the shared daemon), [RFC 0016](0016-native-desktop-engines.md) (`native-desktop` and `BROWX_DESKTOP_APPS`).
 
 ---
@@ -304,6 +304,95 @@ The owner ruled that `self-approval` and `human-gate-override` should not be env
 - **Build.** The launcher links `LocalAuthentication.framework`, a system framework since macOS 10.10. It needs no entitlement and no Info.plist key, so the hardened runtime signing and notarization path is unchanged, and the launcher target stays macOS 12.
 
 What the authentication protects is the click in the companion window, on top of the `desktop-app-self` refusal (T4). A same-user process that writes `daemon-settings.json` directly does not pass through it. That stays the same-user, out-of-boundary case of T5.
+
+---
+
+## 10. Amendment, 2026-12-06: the web accessibility tree per listed app
+
+[RFC 0021](0021-ax-first-background-input.md) section 4 added `BROWX_DESKTOP_AX_TREE_APPS`, merged as its slice S6: for a listed app, each session open asks the helper to turn on the app's `AXManualAccessibility` flag and puts the prior value back at close. RFC 0021 Q8 left it out of this file: "the file may set only three keys today; adding two is an RFC 0020 change". This amendment adds one of the two. The owner can turn the tree on per listed app from the desktop apps editor (section 5.3), with no environment variable. `BROWX_DESKTOP_BACKGROUND_AX` stays environment-only and out of this amendment.
+
+Nothing in sections 1 to 9 is withdrawn. The settings file grows from three keys to four, the launcher sets or clears four variables, and the desktop apps editor gains one switch per row.
+
+### 10.1 The settings key and the handoff
+
+- **Key.** `axTreeApps`, a list of bundle ids. Every entry must be on `desktopApps`, compared without case like `desktopApp`. `version` stays 1. A launcher from before this amendment refuses the key as `unknown-key` and fails closed (Q4), so a downgrade with the tree on starts the daemon with the default set and no desktop app. The app writes the key only when the list is non-empty, so a file without a tree entry stays readable by that older launcher.
+- **Parser.** `parseDaemonSettings` takes `axTreeApps` after `desktopApps` and `desktopApp`. Refusals: `wrong-type`; `invalid-bundle-id`; `self-app`; `duplicate-app`; and a new `ax-tree-app-not-listed` for an entry not on `desktopApps`, including any entry in a file with no `desktopApps` key. An empty list is accepted and means no tree.
+- **An entry not on `desktopApps`.** The whole file is invalid and the launcher fails closed, the same rule as `default-not-listed`. Dropping only the bad entry would start a daemon the pane did not describe. Without the launcher check, the daemon's own `axTreeAppsFrom` would refuse every desktop session with `desktop-setting-invalid`, a worse place to learn it. The app never writes such a file: removing an app from `desktopApps` removes it from `axTreeApps` in the same write.
+- **Handoff.** `daemonSettingsHandoff` repeats the subset check on the parsed settings and fails closed with `ax-tree-app-not-listed`. `applyDaemonSettingsHandoff` extends the existing rule "a file that sets `desktopApps` owns both" to all three desktop variables. When the file sets `desktopApps`, the launcher removes the inherited `BROWX_DESKTOP_AX_TREE_APPS`, then sets it from `axTreeApps` when that list is non-empty. A file with no `desktopApps` key passes the inherited desktop variables through together, as now. A fail-closed start removes `BROWX_DESKTOP_AX_TREE_APPS` with the other two.
+- **A gap this closes.** Since RFC 0021 S6 merged, the handoff leaves an inherited `BROWX_DESKTOP_AX_TREE_APPS` in place when the file sets `desktopApps`. An inherited value naming an app on the pane's list turns the tree on with nothing in the pane saying so. One naming an app off the list refuses every desktop session. The handoff change in S6 below fixes both.
+- **Comments.** The header of `status-daemon-env-model.swift`, the doc comment on `agentEnvironment()` and section 3 option B name three variables. S6 updates the code comments to four.
+
+### 10.2 The switch
+
+Each row of the desktop apps editor gets a switch titled "Web accessibility tree", off by default. A new app is added with it off.
+
+| Field           | Meaning                                                                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `axTree`        | On the file's `axTreeApps`.                                                                                                                                                   |
+| `axTreeOffered` | Section 10.4. When false, the switch is hidden, or disabled with its reason. A row whose `axTree` is already on always shows an enabled switch, so the owner can turn it off. |
+| `axTreeText`    | On: "Sessions on Arc turn on its web accessibility tree until the session closes." Off: nothing. With `native-desktop` off, the editor's existing line covers it.             |
+
+The switch is offered on every listed row. On an app without the attribute, a session opens with RFC 0021's "no web accessibility tree switch" warning and changes nothing, so a row needs no app-kind check.
+
+Confirmation for turning it on, with the app, the reach, the caveat, the authentication and the restart named:
+
+> Turn on Arc's web accessibility tree?
+>
+> Each session on Arc turns on the app's web accessibility tree until the session closes, so the agent can read and act on the web pages inside it. Browser origin rules and the approval Browxai asks for before an agent acts on a site do not apply. The session can act on any site its window shows.
+>
+> While a session is open, any app with Accessibility access can read Arc's web pages. Password fields stay hidden only when the app marks them as password fields. [What this exposes]
+>
+> macOS asks you to authenticate next.
+>
+> Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai daemon. 2 open sessions will close.
+>
+> [Cancel] [Turn on and restart]
+
+"What this exposes" opens the threat model's "Web accessibility tree" item, which states the password field residual (RFC 0021 spike X1) and the reach. For a high-reach app the per-open approval still asks a person and names the tree (RFC 0021 Q6). For an app that is not high-reach, this sheet is the only time a person agrees, which is why it states the reach in full. Turning the switch off uses the same sheet without the reach and caveat paragraphs.
+
+### 10.3 Owner authentication
+
+Turning a tree on asks for owner authentication after the sheet, with the Q2 flow of section 9.1 unchanged: `LAContext` `.deviceOwnerAuthentication`, and a cancelled, failed or unavailable result writes nothing. Turning one off asks only for the sheet. The need is computed from the write, like `humanGateCapabilitiesTurnedOn`: a write whose `axTreeApps` holds an id the file the pane read did not hold asks, and an `expected` file that does not parse counts as no list. A write that only removes entries, adds an app with the switch off, changes the default or removes an app never asks. The pane never copies an inherited `BROWX_DESKTOP_AX_TREE_APPS` into the file. The reason macOS shows: "turn on the web accessibility tree for Arc in its settings file".
+
+### 10.4 When the switch is offered
+
+Two preconditions, checked differently.
+
+1. **The helper lists `ax-tree` in `hello.features`.** Checked at run time. The launcher role may already call `hello` (`peer-auth.swift`). `HelperHelloSummary` in `status-model.swift` gains `features`, and an absent field reads as none. With the helper not reachable, or reachable without the feature, the switch is disabled and says why: "The desktop helper is not running." or "This desktop helper cannot turn on a web accessibility tree."
+2. **X1 recorded.** Whether a Chromium password input reports the secure subrole with the tree on depends on the browser and its version. No run-time probe answers it. **Recommended: a docs gate plus a hidden preference.** The switch ships behind a default-off app preference, `webAccessibilityTreeSwitch`, which only `defaults write com.kalebtec.browxai webAccessibilityTreeSwitch -bool true` sets. With it off, the editor shows no switch, and a tree entry already in the file still shows, with its off action. Slice S10 removes the preference after the macOS manual check for X1 (item 18) is recorded in a dated investigation note. A per-Mac flag the owner sets after running X1 would make every installer repeat a measurement that belongs to the browser.
+
+The preference gates what the editor offers. It is no security boundary: a same-user process can set it, as it can write the settings file (T5).
+
+### 10.5 Restart and re-probe
+
+The same as a capability switch. A confirmed write restarts a running daemon with `performDaemonRestart()` (`capabilityChangeRestartsDaemon`), and a stopped daemon picks it up at its next start. The tree is read at each session open from the daemon's environment, so nothing short of a restart applies it. Turning one off ends open sessions, and each close restores the prior flag. The helper's restore at connection end covers a daemon that exits first.
+
+After the restart the pane runs the existing live probe (`get_config` over the socket). `get_config` reports no desktop setting, and this amendment adds none to it. The row shows the file's state, labelled "for new sessions", plus whether the daemon is running with `native-desktop` live. Whether the flag is set inside the app now is the session's business, and its warnings carry it.
+
+### 10.6 Agent self-service
+
+No new path. An agent cannot drive the editor: `desktop-app-self` refuses a `macos-app` session on Browxai or the helper (T4). No MCP tool reads or writes `daemon-settings.json` (T2), and `set_config` gains no key, so the tree list stays environment-only in the daemon, as RFC 0016 section 2.2 and the threat model require. Turning a tree on needs owner authentication (section 10.3). A same-user process that edits the file or sets the preference stays T5.
+
+### 10.7 The inherited value
+
+The Q3 rule applies. When the file sets `desktopApps`, its `axTreeApps` replaces an inherited `BROWX_DESKTOP_AX_TREE_APPS`, and the editor header shows the inherited value as replaced, next to the existing `inheritedDesktopApps` line. When the file has no `desktopApps` key, the inherited desktop variables pass through together, and the editor shows the inherited tree list read-only, with "set by the launch environment".
+
+### 10.8 Test plan
+
+- **Shared golden file.** `test/fixtures/app-settings/daemon-settings.json` gains an `axTreeApps` field on every case and new cases. Accepted: one app with the tree; two apps with the tree on one, written in another case; an empty list. Refused: `ax-tree-app-not-listed` for an entry off the list and for the key with no `desktopApps`; `duplicate-app`; `invalid-bundle-id`; `self-app`; `wrong-type`. `app-settings-golden.test.ts` sets `BROWX_DESKTOP_AX_TREE_APPS` for each accepted case and expects `axTreeAppsFrom` to accept it, and expects `axTreeAppsFrom` to throw `desktop-setting-invalid` for each `ax-tree-app-not-listed` case, so the launcher and the daemon agree on the subset rule. The Swift self-check reads the same file.
+- **Handoff, Swift self-check only.** TypeScript does not run the handoff, so `status-daemon-env-check.swift` covers it: a file with the tree sets the variable; a file with `desktopApps` and no tree removes an inherited one; a file with no `desktopApps` passes the inherited one through; an empty `desktopApps` removes it; fail-closed removes it; a parsed list off `desktopApps` fails closed with `ax-tree-app-not-listed`.
+- **Pane model, Swift self-check.** The switch hidden with the preference off, and shown with an entry already on; disabled with the helper unreachable and without `ax-tree`, each with its reason; turning on needs authentication and the sheet names the app and links the caveat; a cancelled, failed or unavailable authentication writes nothing; turning off, removing an app, adding an app and changing the default never ask; removing an app drops its tree entry in the same write; an inherited tree list is never copied into the file; `axTreeApps` is omitted when empty.
+- **Manual on a Mac.** A new item in `docs/ai-context/testing/macos-manual-checks.md` after item 6. With the preference set and `native-desktop` on with Arc listed: turn the tree on and cancel Touch ID ("Nothing was changed"); turn it on and authenticate (the file holds `axTreeApps`, the daemon restarts, a session on Arc shows page content, and the approval names the tree); turn it off with no authentication prompt (the flag probe of item 19 reads the prior value after close); remove Arc from the list (its tree entry is gone); hand-write an entry off the list (the daemon starts fail-closed and the pane shows `ax-tree-app-not-listed`); `launchctl setenv BROWX_DESKTOP_AX_TREE_APPS` with the file owning the list (the editor shows the inherited value replaced, and `get_config({scope:"env"})` over the socket shows no tree variable); stop the helper (the switch is disabled with its reason); clear the preference (no switch).
+
+### 10.9 Slices
+
+| Slice | Scope                                                                                                                                                                                                           | Depends on                            | CI verifies                                      | CI cannot verify                               |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
+| S6    | `axTreeApps` in `DaemonSettings` and `parseDaemonSettings`, `ax-tree-app-not-listed`, the handoff of section 10.1 including the inherited-value removal, the golden cases, the TypeScript cross-check, comments | RFC 0021 S6 (merged)                  | Golden file against `axTreeAppsFrom`             | Swift parser and handoff (self-check, local)   |
+| S7    | Pane model: `HelperHelloSummary.features`, the row fields, the hidden preference, the sheet, the authentication rule and reason, the write                                                                      | S6                                    | Nothing beyond static checks                     | Swift model (self-check)                       |
+| S8    | The switch in the desktop apps editor view and the "What this exposes" link                                                                                                                                     | S7                                    | Nothing beyond static checks                     | Everything; manual item with screenshots in PR |
+| S9    | Docs: the threat model's "Web accessibility tree" item and settings-file row name the switch and its authentication; the manual item; the app guide; CHANGELOG                                                  | S8                                    | `format:check`, `check-copy-rules`, `docs:build` | The manual item is run by hand                 |
+| S10   | Remove the hidden preference                                                                                                                                                                                    | S9, and X1 recorded on Arc and Chrome | Static checks                                    | That the switch shows with no preference set   |
 
 ---
 
