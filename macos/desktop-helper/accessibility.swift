@@ -454,10 +454,11 @@ private let humanInputEventTypes: [CGEventType] = [
     .tabletPointer, .tabletProximity,
 ]
 
-func readHumanIdleMs() -> Int {
-    // .hidSystemState counts hardware HID events. The helper posts its own
-    // events from a .privateState source at the session tap or to a pid, so
-    // they do not reset this age (RFC 0016 G8).
+/// The age of the newest mouse or keyboard event on the HID system state, in
+/// milliseconds. The helper's own posted events can reset it as well, so input
+/// asks `readHumanIdleMs()` (input.swift), which tells them apart (RFC 0016 G8,
+/// human-idle-model.swift).
+func readHidIdleMs() -> Int {
     var smallest = Double.infinity
     for type in humanInputEventTypes {
         let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)

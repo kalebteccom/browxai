@@ -7,7 +7,8 @@
 //   - G7 hit test + window bounds: pointer events refuse if another process owns the point.
 //   - G8 human first: refuse if HID idle time is below BROWX_DESKTOP_HUMAN_IDLE_MS (default 1500 ms),
 //     checked again before every posted event or down/up pair, not once per call, and
-//     before `focusWindow` raises a window.
+//     before `focusWindow` raises a window. An HID event within 100 ms of an
+//     event the helper posted counts as the helper's own (human-idle-model.swift).
 //   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI,
 //     and never on Browxai's own app or this helper (the companion window holds its settings).
 //   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
@@ -77,16 +78,61 @@ func requireNotStopped() throws {
     }
 }
 
+// The helper's own posts and the person's newest event (human-idle-model.swift).
+// Requests run one at a time on the serial queue; the lock keeps the ledger
+// whole if that ever changes.
+private let humanIdleLock = NSLock()
+private var humanIdleLedger = HumanIdleLedger()
+
+private func monotonicNowMs() -> Double {
+    return ProcessInfo.processInfo.systemUptime * 1000.0
+}
+
+/// Record that the helper just posted an event or a down/up pair, so the HID
+/// idle reset it causes is not read as the person.
+private func recordSyntheticPost() {
+    humanIdleLock.lock()
+    humanIdleLedger.recordPost(atMs: monotonicNowMs())
+    humanIdleLock.unlock()
+}
+
+/// The person's idle time in milliseconds: the HID age, with the helper's own
+/// posted events left out. Every input check and the `humanIdleMs` method read it.
+func readHumanIdleMs() -> Int {
+    return readHumanIdle().reading.idleMs
+}
+
+/// The reading and the raw HID age it came from, for the refusal text.
+private func readHumanIdle() -> (reading: HumanIdleReading, hidIdleMs: Int) {
+    humanIdleLock.lock()
+    defer { humanIdleLock.unlock() }
+    let observed = readHidIdleMs()
+    return (humanIdleLedger.read(nowMs: monotonicNowMs(), observedIdleMs: observed), observed)
+}
+
 private func requireHumanIdle() throws {
     let pauseMs = configuredHumanPauseMs()
     if pauseMs == 0 { return }
-    let idleMs = readHumanIdleMs()
-    if idleMs < pauseMs {
+    let (reading, hidIdleMs) = readHumanIdle()
+    if reading.idleMs < pauseMs {
         throw HelperError(
             code: "desktop-human-active",
-            message: "human input detected \(idleMs) ms ago (pause is \(pauseMs) ms); input was not sent."
+            message: "human input detected \(reading.idleMs) ms ago (pause is \(pauseMs) ms); input was not sent. "
+                + humanIdleDiagnostic(reading: reading, hidIdleMs: hidIdleMs)
         )
     }
+}
+
+/// Post at the session tap and record it.
+private func postSynthetic(_ events: CGEvent...) {
+    for ev in events { ev.post(tap: .cgSessionEventTap) }
+    recordSyntheticPost()
+}
+
+/// Post to `pid` and record it.
+private func postSyntheticToPid(_ pid: Int32, _ events: CGEvent...) {
+    for ev in events { ev.postToPid(pid) }
+    recordSyntheticPost()
 }
 
 private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) throws {
@@ -466,7 +512,7 @@ private func postMouse(
     if let state = clickState {
         ev.setIntegerValueField(.mouseEventClickState, value: state)
     }
-    ev.post(tap: .cgSessionEventTap)
+    postSynthetic(ev)
 }
 
 func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
@@ -545,7 +591,7 @@ func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy
     }
     try requireSafeToPost(target: target)
     try requirePointInTarget(target: target, at: point)
-    ev.post(tap: .cgSessionEventTap)
+    postSynthetic(ev)
 }
 
 private let virtualKeyCodes: [String: CGKeyCode] = [
@@ -627,8 +673,7 @@ func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
             up.flags = flags
         }
         try requireSafeToPost(target: target)
-        down.postToPid(target.pid)
-        up.postToPid(target.pid)
+        postSyntheticToPid(target.pid, down, up)
         return
     }
 
@@ -651,8 +696,7 @@ func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
     down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     try requireSafeToPost(target: target)
-    down.postToPid(target.pid)
-    up.postToPid(target.pid)
+    postSyntheticToPid(target.pid, down, up)
 }
 
 func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
@@ -694,8 +738,7 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
         }
         down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
         up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-        down.postToPid(target.pid)
-        up.postToPid(target.pid)
+        postSyntheticToPid(target.pid, down, up)
         sent += chunk.count
         offset = end
     }
