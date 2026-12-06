@@ -787,6 +787,47 @@
       }
     },
     {
+      "name": "desktop app launch, high-reach",
+      "id": "req_00000000000000000000000000000019",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "desktop_app_launch",
+          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every session open asks a person)",
+          "app": "com.apple.Terminal",
+          "category": "terminal"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000019",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "desktop_app_launch",
+        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every session open asks a person)",
+        "app": "com.apple.Terminal",
+        "category": "terminal",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
+    },
+    {
       "name": "await_human input with hostile text",
       "id": "req_00000000000000000000000000000018",
       "createdAt": 1790000000000,

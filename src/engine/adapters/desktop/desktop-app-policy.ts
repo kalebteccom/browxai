@@ -68,6 +68,7 @@ export function desktopAppVerdict(
       kind: "confirm",
       identity,
       why: `on the built-in high-reach list (${category}), so every session open asks a person`,
+      category,
     };
   }
   if (category !== undefined) {

@@ -15,6 +15,7 @@ import type { OperatorChannel, OperatorPrompt } from "../helper/operator-channel
 import type { ConfirmHook } from "../util/capabilities.js";
 import { log } from "../util/logging.js";
 import { confirmNativeDesktopApp, type ConfirmDecision } from "./confirm.js";
+import { desktopAppPrompt, type DesktopAppAsk } from "./desktop-app-prompt.js";
 import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
 
 /** How long an open waits for the operator's answer. */
@@ -25,11 +26,8 @@ const TOOL = "open_session";
 
 /** What the prompt is about. `identity` and `category` come from the operator's
  *  allowlist and the built-in high-reach table; `sessionId` is the agent's. */
-export interface DesktopOpenAsk {
-  identity: string;
-  why: string;
+export interface DesktopOpenAsk extends DesktopAppAsk {
   sessionId: string;
-  category?: string;
 }
 
 export interface DesktopOpenContext {
@@ -39,17 +37,10 @@ export interface DesktopOpenContext {
   waitMs?: number;
 }
 
-/** The approval the operator sees. `app` and `category` are trusted facts; the
- *  summary and the session id are listed as untrusted on the wire. */
+/** The approval the operator sees, from the builder `desktop_app_launch` uses
+ *  too. The session id is listed as untrusted on the wire. */
 export function desktopOpenPrompt(ask: DesktopOpenAsk): OperatorPrompt {
-  return {
-    kind: "approval",
-    scope: HOOK,
-    tool: TOOL,
-    summary: `${TOOL} "${ask.identity}" on this desktop (${ask.why})`,
-    app: ask.identity,
-    ...(ask.category ? { category: ask.category } : {}),
-  };
+  return desktopAppPrompt(TOOL, ask);
 }
 
 function refused(reason: string): ConfirmDecision {

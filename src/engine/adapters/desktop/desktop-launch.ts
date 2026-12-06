@@ -45,7 +45,6 @@ import {
 } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
-import { highReachCategory } from "./desktop-high-reach.js";
 import { formatIdentity, parseIdentity, sameIdentity } from "./desktop-identity.js";
 import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
@@ -175,11 +174,11 @@ export async function launchDesktopSession(
   const verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
   if (verdict.kind === "confirm") {
-    const category = highReachCategory(wanted);
+    // The category is the app policy's, the same fact `desktop_app_launch` asks with.
     const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
     const answer = await ask(identity, verdict.why, {
       sessionId: opts.sessionId ?? "default",
-      ...(category ? { category } : {}),
+      ...(verdict.category ? { category: verdict.category } : {}),
     });
     if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
   }

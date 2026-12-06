@@ -24,8 +24,13 @@ import {
 import type { ConfirmDecision } from "../policy/confirm.js";
 import { log } from "../util/logging.js";
 
-/** Asks a person about one app. */
-export type DesktopConfirm = (identity: string, why: string) => Promise<ConfirmDecision>;
+/** Asks a person about one app. `facts.category` is the app's built-in
+ *  high-reach category, from the app policy, absent when it has none. */
+export type DesktopConfirm = (
+  identity: string,
+  why: string,
+  facts: { category?: string },
+) => Promise<ConfirmDecision>;
 
 /** The allowlist form of `raw`, or a refusal naming the argument. */
 function identityArg(handle: DesktopSessionHandle, raw: string): string {
@@ -56,7 +61,11 @@ export async function launchDesktopApp(
   const verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
   if (verdict.kind === "confirm") {
-    const answer = await confirm(identity, verdict.why);
+    const answer = await confirm(
+      identity,
+      verdict.why,
+      verdict.category ? { category: verdict.category } : {},
+    );
     if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
   }
   handle.guard.take("launch");
