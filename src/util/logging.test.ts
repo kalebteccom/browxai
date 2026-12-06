@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addLogMask, clearLogMasks, log, LOG_MASK_FAILED } from "./logging.js";
+import {
+  addLogMask,
+  clearLogMasks,
+  log,
+  LOG_MASK_FAILED,
+  logThreshold,
+  setLogThreshold,
+} from "./logging.js";
 
 /** Everything the logger wrote, one string per `process.stderr.write` call. */
 let written: string[];
@@ -14,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearLogMasks();
+  setLogThreshold("info");
   vi.restoreAllMocks();
 });
 
@@ -149,5 +157,49 @@ describe("log: two masks in one process", () => {
     log.info(`lost ${VALUE}`);
     expect(written[0]).toContain(LOG_MASK_FAILED);
     expect(written[0]).not.toContain(VALUE);
+  });
+});
+
+describe("log: threshold", () => {
+  it("starts at info, so every level is written", () => {
+    expect(logThreshold()).toBe("info");
+    log.info("i");
+    log.warn("w");
+    log.error("e");
+    expect(written).toHaveLength(3);
+  });
+
+  it("at warn drops info and keeps warn and error", () => {
+    setLogThreshold("warn");
+    log.info("hidden");
+    log.warn("w");
+    log.error("e");
+    expect(written).toHaveLength(2);
+    expect(written[0]).toMatch(/ warn browxai: w\n$/);
+    expect(written[1]).toMatch(/ error browxai: e\n$/);
+  });
+
+  it("at error keeps only error", () => {
+    setLogThreshold("error");
+    log.info("hidden");
+    log.warn("hidden");
+    log.error("e");
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain(" error browxai: e\n");
+  });
+
+  it("a dropped entry never reaches a mask", () => {
+    const mask = vi.fn((text: string) => text);
+    addLogMask(mask);
+    setLogThreshold("warn");
+    log.info("hidden");
+    expect(mask).not.toHaveBeenCalled();
+  });
+
+  it("goes back to writing info once lowered again", () => {
+    setLogThreshold("warn");
+    setLogThreshold("info");
+    log.info("back");
+    expect(written[0]).toContain(" info browxai: back\n");
   });
 });
