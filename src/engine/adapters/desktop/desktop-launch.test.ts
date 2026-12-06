@@ -108,8 +108,64 @@ describe("steps 3 to 6: settings, allowlist, target, app policy", () => {
     expect(confirm).toHaveBeenCalledWith(
       "exe:/usr/bin/konsole",
       expect.stringContaining("high-reach"),
+      { sessionId: "default", category: "terminal" },
     );
     expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("with no operator channel the refusal is the same text, word for word", async () => {
+    const opened = launchDesktopSession(
+      "linux-app",
+      { sessionId: "s1" },
+      deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/konsole" }, operator: null }),
+    );
+    const err = await opened.then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toBe(
+      'desktop-app-needs-person: native_desktop_app: "exe:/usr/bin/konsole" is on the built-in ' +
+        "high-reach list (terminal), so every session open asks a person, so open_session on the " +
+        "desktop needs a person's approval, and this session has no human channel to ask on. " +
+        'Ask the operator to list "exe:/usr/bin/konsole" in BROWX_DESKTOP_APPS if the agent ' +
+        "should reach it. An app on the built-in high-reach list still asks a person at every " +
+        "session open.",
+    );
+  });
+
+  it("with an operator channel the open asks there, and an approval opens the session", async () => {
+    const { connect } = connector(
+      defaultDesktop({
+        apps: [{ identity: "exe:/usr/bin/konsole", pid: 100, name: "Konsole", frontmost: true }],
+      }),
+    );
+    const asks: unknown[] = [];
+    const operator = {
+      ask: vi.fn(async (req: unknown) => {
+        asks.push(req);
+        return { decision: "approve" as const };
+      }),
+      close: () => undefined,
+    };
+    const handle = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "s1" },
+      deps({ env: { BROWX_DESKTOP_APPS: "exe:/usr/bin/konsole" }, connect, operator }),
+    );
+    expect(handle.target.identity).toBe("exe:/usr/bin/konsole");
+    expect(asks).toEqual([
+      expect.objectContaining({
+        session: "s1",
+        timeoutMs: 90_000,
+        prompt: expect.objectContaining({
+          scope: "native_desktop_app",
+          tool: "open_session",
+          app: "exe:/usr/bin/konsole",
+          category: "terminal",
+        }),
+      }),
+    ]);
+    await handle.close();
   });
 
   it("with no channel at open, the real hook decides the wording", async () => {

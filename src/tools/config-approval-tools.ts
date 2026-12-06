@@ -1,5 +1,10 @@
 import type { ToolHost } from "./host.js";
-import { capabilityMissing, resolveConfirmHooks, type Capability } from "../util/capabilities.js";
+import {
+  capabilityMissing,
+  resolveConfirmHooks,
+  startTimeCapabilitiesOn,
+  type Capability,
+} from "../util/capabilities.js";
 import { policyWidening } from "../util/config-ceiling.js";
 import { ConfigWriteError } from "../util/config-file-write.js";
 import { resolveOriginPolicy } from "../policy/origin.js";
@@ -128,7 +133,12 @@ export function registerConfigApprovalTools(host: ToolHost): void {
         // Those diverge after a `set_config({capabilities})` until a restart;
         // reporting the re-resolved value here would lie to the agent.
         const live = [...caps.enabled].sort();
-        const persisted = [...resolved.capabilities].sort();
+        // A start-time capability (the operator channel) holds whatever the
+        // saved list says, so leaving it out of a saved list changes nothing
+        // after a restart either.
+        const persisted = [
+          ...new Set([...resolved.capabilities, ...startTimeCapabilitiesOn(caps)]),
+        ].sort();
         // the LIVE enabled plugin set is whatever the runtime
         // loaded at server start (status === "loaded"). Persisted plugins
         // come from the resolved config layer. They diverge after a

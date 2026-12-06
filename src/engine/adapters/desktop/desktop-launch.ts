@@ -10,7 +10,8 @@
 //   3. Settings: every variable parses, or the session refuses (fail closed).
 //   4. Allowlist: empty refuses with `desktop-app-not-allowlisted`.
 //   5. Target: BROWX_DESKTOP_APP, or the only listed app.
-//   6. App policy: allow, ask a person, or refuse (G3, G4).
+//   6. App policy: allow, ask a person on the operator channel, or refuse
+//      (G3, G4). With no operator channel, asking a person refuses.
 //   7. Helper: connect, `hello`, protocol version, permissions, Stop state.
 //   8. Instance: exactly one running instance of the target, by identity.
 //   9. Lease: one session per pid (G12).
@@ -20,7 +21,9 @@
 // every step.
 
 import type { SessionOptions } from "../../../session/types.js";
-import { confirmNativeDesktopApp, type ConfirmDecision } from "../../../policy/confirm.js";
+import type { ConfirmDecision } from "../../../policy/confirm.js";
+import { confirmDesktopOpen } from "../../../policy/desktop-open-confirm.js";
+import type { OperatorChannel } from "../../../helper/operator-channel.js";
 import { resolveConfirmHooks } from "../../../util/capabilities.js";
 import { log } from "../../../util/logging.js";
 import {
@@ -42,6 +45,7 @@ import {
 } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
+import { highReachCategory } from "./desktop-high-reach.js";
 import { formatIdentity, parseIdentity, sameIdentity } from "./desktop-identity.js";
 import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
@@ -50,13 +54,21 @@ import { desktopLimitsFrom } from "./desktop-limits.js";
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
 
 /** Asks a person about an app at session open. */
-export type DesktopOpenConfirm = (identity: string, why: string) => Promise<ConfirmDecision>;
+export type DesktopOpenConfirm = (
+  identity: string,
+  why: string,
+  facts: { sessionId: string; category?: string },
+) => Promise<ConfirmDecision>;
 
 export interface DesktopLaunchDeps {
   env?: NodeJS.ProcessEnv;
   hostPlatform?: string;
   connect?: DesktopConnector;
+  /** Replaces the default confirm, which asks on `operator`. Tests only. */
   confirm?: DesktopOpenConfirm;
+  /** The server's operator channel, the one human channel that needs no
+   *  session. Without it an open that needs a person refuses. */
+  operator?: OperatorChannel | null;
   leases?: DesktopLeaseTable;
   now?: () => number;
 }
@@ -84,17 +96,14 @@ const HELPER_MISSING: Readonly<Record<DesktopEngineKind, string>> = {
 export const missingHelper: DesktopConnector = (kind) =>
   Promise.reject(new DesktopError(`${kind}-helper-missing`, HELPER_MISSING[kind]));
 
-/** At session open there is no session yet and so no human channel to ask on.
- *  The real hook still decides the wording: without it in BROWX_CONFIRM_REQUIRED
- *  the refusal says so, and with it the refusal says nobody could be asked. */
-function noChannelConfirm(env: NodeJS.ProcessEnv): DesktopOpenConfirm {
-  return (identity, why) =>
-    confirmNativeDesktopApp("open_session", identity, why, {
-      hooks: resolveConfirmHooks(env),
-      policy: { allowed: [], blocked: [] },
-      bridge: null,
-      isByob: false,
-    });
+/** At session open there is no session yet, so no session bridge to ask on.
+ *  The operator channel needs none, and the prompt goes there when the server
+ *  has one. Without it nobody can be asked. The real hook still decides the
+ *  wording: without it in BROWX_CONFIRM_REQUIRED the refusal says so, and with
+ *  it and no channel the refusal says nobody could be asked. */
+function openConfirm(env: NodeJS.ProcessEnv, operator: OperatorChannel | null): DesktopOpenConfirm {
+  return (identity, why, facts) =>
+    confirmDesktopOpen({ identity, why, ...facts }, { hooks: resolveConfirmHooks(env), operator });
 }
 
 function osCheck(kind: DesktopEngineKind, hostPlatform: string): DesktopPlatform {
@@ -166,7 +175,12 @@ export async function launchDesktopSession(
   const verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
   if (verdict.kind === "confirm") {
-    const answer = await (deps.confirm ?? noChannelConfirm(env))(identity, verdict.why);
+    const category = highReachCategory(wanted);
+    const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
+    const answer = await ask(identity, verdict.why, {
+      sessionId: opts.sessionId ?? "default",
+      ...(category ? { category } : {}),
+    });
     if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
   }
   const driver = await (deps.connect ?? missingHelper)(kind);

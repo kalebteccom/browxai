@@ -11,6 +11,7 @@ import type {
   SafariSessionHandle,
 } from "../engine/index.js";
 import type { ChromiumSandboxMode, ChromiumSandboxSource } from "../util/chromium-sandbox.js";
+import type { OperatorChannel } from "../helper/operator-channel.js";
 
 export type SessionMode = "managed" | "byob";
 
@@ -123,6 +124,11 @@ export interface SessionOptions {
    *  file their target lease against it, so two sessions on one Chrome never
    *  claim the same tab. Internal: never set from the wire. */
   sessionId?: string;
+  /** The server's operator channel, for a prompt an engine must put to a person
+   *  before the session exists (a desktop-app open on a high-reach app). The
+   *  session's own bridge wraps the same channel once the session is built.
+   *  Internal: never set from the wire. */
+  operator?: OperatorChannel | null;
 }
 
 export interface BrowserSession {

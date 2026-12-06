@@ -122,6 +122,12 @@ export class BrowxBridge {
     return this.operator !== null;
   }
 
+  /** Whether the operator channel is connected now, or undefined when there is
+   *  none or it cannot say. Used only to word a refusal; it decides nothing. */
+  operatorConnected(): boolean | undefined {
+    return this.operator?.connected?.();
+  }
+
   /** The tail of a human prompt's log line: how it can be answered. */
   answerHint(devtoolsCall: string): string {
     if (this.operator) {
