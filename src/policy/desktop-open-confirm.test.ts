@@ -9,9 +9,12 @@ import { requestFrame } from "../helper/operator-frames.js";
 import type { ConfirmHook } from "../util/capabilities.js";
 import { confirmNativeDesktopApp } from "./confirm.js";
 import {
+  AX_TREE_OPEN_WHY,
+  BACKGROUND_AX_OPEN_WHY,
   DESKTOP_OPEN_WAIT_MS,
   confirmDesktopOpen,
   desktopOpenPrompt,
+  desktopOpenWhy,
   type DesktopOpenAsk,
 } from "./desktop-open-confirm.js";
 
@@ -87,6 +90,44 @@ describe("the prompt", () => {
     expect(DESKTOP_OPEN_WAIT_MS).toBe(90_000);
     expect(op.asks[0]?.timeoutMs).toBe(90_000);
     expect(op.asks[0]?.session).toBe("arc");
+  });
+});
+
+describe("the settings an open names (RFC 0021 section 4.1)", () => {
+  const TREE =
+    "the session turns on the app's web accessibility tree until it closes; browser origin " +
+    "rules and the byob_action hold do not apply, so the session can act on any site this " +
+    "window shows";
+  const BACKGROUND =
+    "background Accessibility input is on, so actions can run without bringing the window " +
+    "to the front";
+
+  it.each([
+    [false, false, ASK.why],
+    [true, false, `${ASK.why}; ${TREE}`],
+    [false, true, `${ASK.why}; ${BACKGROUND}`],
+    [true, true, `${ASK.why}; ${TREE}; ${BACKGROUND}`],
+  ])("tree %s, background %s", (axTree, backgroundAx, expected) => {
+    expect(desktopOpenWhy(ASK.why, { axTree, backgroundAx })).toBe(expected);
+    expect(AX_TREE_OPEN_WHY).toBe(TREE);
+    expect(BACKGROUND_AX_OPEN_WHY).toBe(BACKGROUND);
+  });
+
+  it("the prompt summary and a denial both carry the tree sentence", async () => {
+    const ask = { ...ASK, why: desktopOpenWhy(ASK.why, { axTree: true, backgroundAx: false }) };
+    expect(desktopOpenPrompt(ask)).toMatchObject({ summary: expect.stringContaining(TREE) });
+    const op = channel(async () => ({ decision: "deny" }));
+    const denied = await confirmDesktopOpen(ask, { hooks: HOOKS, operator: op });
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(TREE);
+  });
+
+  it("with no channel the tree open still refuses, and names the tree", async () => {
+    const ask = { ...ASK, why: desktopOpenWhy(ASK.why, { axTree: true, backgroundAx: false }) };
+    const decision = await confirmDesktopOpen(ask, { hooks: HOOKS, operator: null });
+    expect(decision.ok).toBe(false);
+    expect(decision.reason).toContain("no human channel to ask on");
+    expect(decision.reason).toContain(TREE);
   });
 });
 

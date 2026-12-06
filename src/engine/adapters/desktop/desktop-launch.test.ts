@@ -329,3 +329,231 @@ describe("steps 8 and 9: the instance and the lease", () => {
     expect(helper.methods()).not.toContain("quit");
   });
 });
+
+describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
+  const ARC = "company.thebrowser.Browser";
+  const MAIL = "com.example.mail";
+  const TREE_SENTENCE = "turns on the app's web accessibility tree until it closes";
+
+  /** A macOS helper that serves `ax-tree`, with Arc and Mail running. */
+  function macDesktop(over: Partial<FakeDesktop> = {}): FakeDesktop {
+    const desktop = defaultDesktop({
+      apps: [
+        { identity: ARC, pid: 300, name: "Arc", frontmost: true },
+        { identity: MAIL, pid: 301, name: "Mail", frontmost: false },
+      ],
+      ...over,
+    });
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    desktop.hello.features = ["ax-tree"];
+    return desktop;
+  }
+
+  function macDeps(env: NodeJS.ProcessEnv, over: Partial<DesktopLaunchDeps> = {}) {
+    return deps({ env, hostPlatform: "darwin", ...over });
+  }
+
+  const approve = () => vi.fn(async () => ({ ok: true, reason: "human-approved", asked: true }));
+  const arcEnv = (tree?: string): NodeJS.ProcessEnv => ({
+    BROWX_DESKTOP_APPS: ARC,
+    ...(tree === undefined ? {} : { BROWX_DESKTOP_AX_TREE_APPS: tree }),
+  });
+
+  it("turns the tree on after the lease claim, and restores it on close before the lease goes", async () => {
+    const leases = new DesktopLeaseTable();
+    const made = fakeHelper(macDesktop());
+    const client = new DesktopHelperClient(made.transport);
+    const holders: Array<string | undefined> = [];
+    const enable = client.axTreeEnable.bind(client);
+    client.axTreeEnable = async (pid) => {
+      holders.push(leases.holder(pid));
+      return enable(pid);
+    };
+    const restore = client.axTreeRestore.bind(client);
+    client.axTreeRestore = async (pid) => {
+      holders.push(leases.holder(pid));
+      return restore(pid);
+    };
+    const handle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "arc" },
+      macDeps(arcEnv(ARC), { connect: async () => client, confirm: approve(), leases }),
+    );
+    expect(made.helper.methods()).toEqual(["hello", "apps", "axTreeEnable"]);
+    expect(made.helper.calls[2]?.params).toEqual({ pid: 300 });
+    expect(handle.openWarnings).toEqual([]);
+    await handle.close();
+    expect(made.helper.methods()).toEqual([
+      "hello",
+      "apps",
+      "axTreeEnable",
+      "axTreeRestore",
+      "close",
+    ]);
+    expect(made.helper.calls[3]?.params).toEqual({ pid: 300 });
+    // Held at enable and still held at restore; released after.
+    expect(holders).toEqual(["arc", "arc"]);
+    expect(leases.holder(300)).toBeUndefined();
+  });
+
+  it("an enable the helper refuses fails the open, restores, releases the lease and closes", async () => {
+    const leases = new DesktopLeaseTable();
+    const { connect, helper } = connector(macDesktop());
+    helper.refuse("axTreeEnable", "desktop-stopped-by-operator", "the operator stopped the helper");
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { sessionId: "arc" },
+        macDeps(arcEnv(ARC), { connect, confirm: approve(), leases }),
+      ),
+    ).rejects.toThrow(/^desktop-stopped-by-operator: /);
+    expect(helper.methods()).toEqual(["hello", "apps", "axTreeEnable", "axTreeRestore", "close"]);
+    expect(leases.holder(300)).toBeUndefined();
+  });
+
+  it("an enable that never answers fails the open and still asks for a restore", async () => {
+    vi.useFakeTimers();
+    try {
+      const leases = new DesktopLeaseTable();
+      const made = fakeHelper(macDesktop());
+      made.helper.never("axTreeEnable");
+      const client = new DesktopHelperClient(made.transport, { timeoutMs: 50 });
+      const opened = launchDesktopSession(
+        "macos-app",
+        { sessionId: "arc" },
+        macDeps(arcEnv(ARC), { connect: async () => client, confirm: approve(), leases }),
+      ).catch((e: unknown) => e as Error);
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await opened) as Error).toMatchObject({ code: "desktop-helper-timeout" });
+      expect(made.helper.methods()).toContain("axTreeRestore");
+      expect(leases.holder(300)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a tree that was already on is left alone: no restore at close", async () => {
+    const { connect, helper } = connector(macDesktop({ axTree: "already-on" }));
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([]);
+    await handle.close();
+    expect(helper.methods()).toEqual(["hello", "apps", "axTreeEnable", "close"]);
+  });
+
+  it("an app without the attribute opens with a warning and nothing to restore", async () => {
+    const { connect, helper } = connector(macDesktop({ axTree: "unsupported" }));
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([
+      expect.stringMatching(
+        /^BROWX_DESKTOP_AX_TREE_APPS lists "company\.thebrowser\.Browser", but the app has no web accessibility tree switch/,
+      ),
+    ]);
+    await handle.close();
+    expect(helper.methods()).not.toContain("axTreeRestore");
+  });
+
+  it("a helper without the ax-tree feature is never asked, and the session warns", async () => {
+    const desktop = macDesktop();
+    delete desktop.hello.features;
+    const { connect, helper } = connector(desktop);
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([
+      expect.stringMatching(/this desktop helper cannot turn on/),
+    ]);
+    await handle.close();
+    expect(helper.methods()).toEqual(["hello", "apps", "close"]);
+  });
+
+  it("an app off BROWX_DESKTOP_AX_TREE_APPS is never touched", async () => {
+    const env = { BROWX_DESKTOP_APPS: `${ARC},${MAIL}`, BROWX_DESKTOP_APP: MAIL };
+    const { connect, helper } = connector(macDesktop());
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps({ ...env, BROWX_DESKTOP_AX_TREE_APPS: ARC }, { connect }),
+    );
+    await handle.close();
+    expect(helper.methods()).toEqual(["hello", "apps", "close"]);
+  });
+
+  it("a listed app that is not high-reach opens without a prompt and gets the tree", async () => {
+    const env = { BROWX_DESKTOP_APPS: MAIL, BROWX_DESKTOP_AX_TREE_APPS: MAIL };
+    const { connect, helper } = connector(macDesktop());
+    const confirm = approve();
+    const handle = await launchDesktopSession("macos-app", {}, macDeps(env, { connect, confirm }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(helper.calls.find((c) => c.method === "axTreeEnable")?.params).toEqual({ pid: 301 });
+    await handle.close();
+  });
+
+  it.each([
+    [
+      "an entry that does not parse",
+      "company.thebrowser.Browser,not a bundle",
+      /^desktop-app-list-invalid: /,
+    ],
+    ["an entry off BROWX_DESKTOP_APPS", "com.google.Chrome", /^desktop-setting-invalid: /],
+  ])("%s refuses the session before anyone is asked", async (_label, tree, pattern) => {
+    const { connect } = connector(macDesktop());
+    const confirm = approve();
+    await expect(
+      launchDesktopSession("macos-app", {}, macDeps(arcEnv(tree), { connect, confirm })),
+    ).rejects.toThrow(pattern);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["on both lists", arcEnv(ARC), true],
+    ["on BROWX_DESKTOP_APPS only", arcEnv(), false],
+  ])("the high-reach prompt for an app %s", async (_label, env, named) => {
+    const { connect } = connector(macDesktop());
+    const confirm = approve();
+    const handle = await launchDesktopSession("macos-app", {}, macDeps(env, { connect, confirm }));
+    const why = (confirm.mock.calls[0] as unknown as [string, string])[1];
+    expect(why).toMatch(
+      /^on the built-in high-reach list \(browser\), so every session open asks a person/,
+    );
+    expect(why.includes(TREE_SENTENCE)).toBe(named);
+    expect(why.includes("background Accessibility input")).toBe(false);
+    await handle.close();
+  });
+
+  it("a declined prompt for a tree app opens nothing and turns nothing on", async () => {
+    const { connect } = connector(macDesktop());
+    const confirm = vi.fn(async () => ({ ok: false, reason: "human-declined", asked: true }));
+    await expect(
+      launchDesktopSession("macos-app", {}, macDeps(arcEnv(ARC), { connect, confirm })),
+    ).rejects.toThrow(/^desktop-app-needs-person: human-declined/);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("with no operator channel a tree app still refuses with desktop-app-needs-person", async () => {
+    const { connect } = connector(macDesktop());
+    const err = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC), { connect, operator: null }),
+    ).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/^desktop-app-needs-person: native_desktop_app: /);
+    expect(err?.message).toContain(TREE_SENTENCE);
+    expect(err?.message).toContain("no human channel to ask on");
+    expect(connect).not.toHaveBeenCalled();
+  });
+});

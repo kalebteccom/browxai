@@ -299,3 +299,12 @@ describe("desktop page substrates (snapshot, element, capture, target, actions)"
     expect((gesture as { error: string }).error).toMatch(/no touch pipeline/);
   });
 });
+
+describe("open warnings on every desktop snapshot", () => {
+  it("repeats what the session open reported, ahead of the tree warnings", async () => {
+    const screen = new DesktopScreen(makeHandle(GOLDEN.root));
+    const opened = "the app has no web accessibility tree switch";
+    const snapshot = new DesktopSnapshotSubstrate(screen, "macos-app", [opened]);
+    expect((await snapshot.compose(new RefRegistry(), [])).warnings).toEqual([opened]);
+  });
+});

@@ -89,7 +89,7 @@ export function desktopSubstrateBundle(
         engine,
       ),
     snapshot: (e: SessionEntry): SnapshotSubstrate =>
-      new DesktopSnapshotSubstrate(screenOf(e), engine),
+      new DesktopSnapshotSubstrate(screenOf(e), engine, handleOf(e).openWarnings ?? []),
     element: elementsOf,
     target: (e: SessionEntry): TargetSubstrate => new DesktopTargetSubstrate(handleOf(e)),
     network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate(engine, NO_NETWORK),

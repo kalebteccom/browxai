@@ -14,9 +14,12 @@ import type { SnapshotSubstrate } from "./snapshot-substrate-types.js";
 export class DesktopSnapshotSubstrate implements SnapshotSubstrate {
   readonly engine: string;
 
+  /** `openWarnings`: what the session open reported, such as a web
+   *  accessibility tree the app could not turn on. Every snapshot repeats it. */
   constructor(
     private readonly screen: DesktopScreen,
     engine: string,
+    private readonly openWarnings: readonly string[] = [],
   ) {
     this.engine = engine;
   }
@@ -37,7 +40,7 @@ export class DesktopSnapshotSubstrate implements SnapshotSubstrate {
         domWalkNew: 0,
         domWalkCombined: 0,
       },
-      warnings: desktopTreeWarnings(view.tree, view.root, addressable),
+      warnings: [...this.openWarnings, ...desktopTreeWarnings(view.tree, view.root, addressable)],
     };
   }
 

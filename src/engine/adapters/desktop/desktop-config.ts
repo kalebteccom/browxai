@@ -10,6 +10,9 @@
 //   BROWX_DESKTOP_HUMAN_IDLE_MS   the human-first pause, default 1500
 //   BROWX_DESKTOP_MAX_*           the rate limits (desktop-limits.ts) and the
 //                                 snapshot ceiling (desktop-budget.ts)
+//   BROWX_DESKTOP_AX_TREE_APPS    listed apps whose web accessibility tree a
+//                                 session turns on until it closes (RFC 0021
+//                                 section 4.1), comma-separated identities
 
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -19,6 +22,7 @@ export const APPS_ENV = "BROWX_DESKTOP_APPS";
 export const APP_ENV = "BROWX_DESKTOP_APP";
 export const QUIT_ON_CLOSE_ENV = "BROWX_DESKTOP_QUIT_ON_CLOSE";
 export const HUMAN_IDLE_ENV = "BROWX_DESKTOP_HUMAN_IDLE_MS";
+export const AX_TREE_APPS_ENV = "BROWX_DESKTOP_AX_TREE_APPS";
 
 /** RFC 0016 D12. */
 export const DEFAULT_HUMAN_IDLE_MS = 1_500;
@@ -35,6 +39,31 @@ export function desktopAppsFrom(
     if (part.trim() === "") continue;
     const id = parseIdentity(platform, part);
     if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_AX_TREE_APPS, parsed like BROWX_DESKTOP_APPS. An entry that
+ *  does not parse throws `desktop-app-list-invalid`, and an entry that is not on
+ *  BROWX_DESKTOP_APPS throws `desktop-setting-invalid`: the variable only names
+ *  apps the operator already lets a session reach. Unset or empty gives `[]`. */
+export function axTreeAppsFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  apps: readonly DesktopIdentity[],
+): DesktopIdentity[] {
+  const out: DesktopIdentity[] = [];
+  for (const part of (env[AX_TREE_APPS_ENV] ?? "").split(",")) {
+    if (part.trim() === "") continue;
+    const id = parseIdentity(platform, part);
+    if (!onDesktopList(apps, id)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${AX_TREE_APPS_ENV} names "${part.trim()}", which is not on ${APPS_ENV}. List the app ` +
+          `on ${APPS_ENV} first, exactly.`,
+      );
+    }
+    if (!onDesktopList(out, id)) out.push(id);
   }
   return out;
 }

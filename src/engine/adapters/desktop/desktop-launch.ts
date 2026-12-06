@@ -15,6 +15,9 @@
 //   7. Helper: connect, `hello`, protocol version, permissions, Stop state.
 //   8. Instance: exactly one running instance of the target, by identity.
 //   9. Lease: one session per pid (G12).
+//  10. Web accessibility tree: for an app on BROWX_DESKTOP_AX_TREE_APPS, the
+//      helper turns it on (RFC 0021 section 4). Close restores it before the
+//      lease is released, and an open that fails after the call restores too.
 //
 // This build ships no helper, so step 7 refuses with `<kind>-helper-missing` on
 // every OS. Tests inject a connector that reaches the fake helper and drive
@@ -22,7 +25,7 @@
 
 import type { SessionOptions } from "../../../session/types.js";
 import type { ConfirmDecision } from "../../../policy/confirm.js";
-import { confirmDesktopOpen } from "../../../policy/desktop-open-confirm.js";
+import { confirmDesktopOpen, desktopOpenWhy } from "../../../policy/desktop-open-confirm.js";
 import type { OperatorChannel } from "../../../helper/operator-channel.js";
 import { resolveConfirmHooks } from "../../../util/capabilities.js";
 import { log } from "../../../util/logging.js";
@@ -35,12 +38,15 @@ import {
   type DesktopPlatform,
   type DesktopSessionHandle,
 } from "../../desktop-types.js";
+import { AX_TREE_UNTOUCHED, enableAxTree, type AxTreeOpen } from "./desktop-ax-tree.js";
 import { treeCeilingFrom } from "./desktop-budget.js";
 import {
+  axTreeAppsFrom,
   desktopAppsFrom,
   desktopTargetFrom,
   humanIdleMsFrom,
   notAllowlistedError,
+  onDesktopList,
   quitOnCloseFrom,
 } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
@@ -168,7 +174,9 @@ export async function launchDesktopSession(
   humanIdleMsFrom(env);
   const quitOnClose = quitOnCloseFrom(env);
   if (apps.length === 0) throw notAllowlistedError(platform);
+  const axTreeApps = axTreeAppsFrom(env, platform, apps);
   const wanted = desktopTargetFrom(env, platform, apps);
+  const axTree = onDesktopList(axTreeApps, wanted);
   const guard = new SessionDesktopGuard(platform, apps, limits, deps.now);
   const identity = formatIdentity(wanted);
   const verdict = guard.verdict("open", identity);
@@ -176,7 +184,9 @@ export async function launchDesktopSession(
   if (verdict.kind === "confirm") {
     // The category is the app policy's, the same fact `desktop_app_launch` asks with.
     const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
-    const answer = await ask(identity, verdict.why, {
+    // No release reads a background input setting yet, so it is never named.
+    const why = desktopOpenWhy(verdict.why, { axTree, backgroundAx: false });
+    const answer = await ask(identity, why, {
       sessionId: opts.sessionId ?? "default",
       ...(verdict.category ? { category: verdict.category } : {}),
     });
@@ -184,7 +194,8 @@ export async function launchDesktopSession(
   }
   const driver = await (deps.connect ?? missingHelper)(kind);
   try {
-    helloCheck(kind, platform, await driver.hello());
+    const hello = await driver.hello();
+    helloCheck(kind, platform, hello);
     const running = (await driver.apps()).filter((a) => {
       try {
         return sameIdentity(parseIdentity(platform, a.identity), wanted);
@@ -212,6 +223,14 @@ export async function launchDesktopSession(
       opts.sessionId ?? "default",
       identity,
     );
+    let tree: AxTreeOpen = AX_TREE_UNTOUCHED;
+    try {
+      if (axTree) tree = await enableAxTree(driver, hello, app.pid, identity);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    for (const warning of tree.warnings) log.warn(`session.desktop: ${warning}`);
     log.info("session.desktop: attached", { engine: kind, app: identity, pid: app.pid });
     const target = { identity, pid: app.pid, name: app.name, launched: false };
     return {
@@ -221,7 +240,9 @@ export async function launchDesktopSession(
       driver,
       guard,
       windowLock: new SessionWindowLock(),
+      openWarnings: tree.warnings,
       close: async () => {
+        await tree.restore();
         release();
         if (target.launched && quitOnClose) {
           await driver.quit(identity).catch(() => undefined);

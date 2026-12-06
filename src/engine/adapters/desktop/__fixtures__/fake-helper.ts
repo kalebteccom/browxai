@@ -10,6 +10,7 @@
 
 import type {
   DesktopApp,
+  DesktopAxTreeState,
   DesktopForeground,
   DesktopHello,
   DesktopHit,
@@ -78,6 +79,8 @@ export interface FakeDesktop {
   /** Whether `focusWindow` moves the key focus, as the OS usually does. False
    *  scripts a raise the OS ignored, so the key window stays where it was. */
   focusMoves?: boolean;
+  /** What `axTreeEnable` answers. Default `set`. */
+  axTree?: DesktopAxTreeState;
 }
 
 /** A plain node with defaults, for building fixture trees. */
@@ -237,6 +240,8 @@ export class FakeDesktopHelper {
         return { pngBase64: Buffer.from("png").toString("base64"), width: 800, height: 600 };
       case "humanIdleMs":
         return { ms: d.idleMs };
+      case "axTreeEnable":
+        return { state: d.axTree ?? "set" };
       default:
         return null;
     }

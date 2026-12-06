@@ -26,6 +26,10 @@ import {
   type EngineSubInterface,
 } from "../../src/engine/index.js";
 import { DESKTOP_EXTRA_CODES } from "../../src/engine/adapters/desktop/desktop-errors.js";
+import {
+  DESKTOP_FEATURE_AX_TREE,
+  DESKTOP_METHODS,
+} from "../../src/engine/adapters/desktop/desktop-protocol.js";
 import { DESKTOP_ACTION_FALLBACK_CODES } from "../../src/page/desktop-action-guard.js";
 import { registeredToolNames, toolRegistrations } from "./_surface.js";
 
@@ -161,6 +165,26 @@ describe("helper refusals that are not tool refusals", () => {
     (_platform, codes) => {
       expect([...codes]).not.toContain("desktop-ax-error");
       expect([...codes]).not.toContain("desktop-helper-busy");
+    },
+  );
+});
+
+describe("RFC 0021 section 4: the web accessibility tree methods", () => {
+  it("are on the wire, gated by the helper's ax-tree feature", () => {
+    expect(DESKTOP_METHODS).toContain("axTreeEnable");
+    expect(DESKTOP_METHODS).toContain("axTreeRestore");
+    expect(DESKTOP_FEATURE_AX_TREE).toBe("ax-tree");
+  });
+
+  it("name the journal refusal in the code table", () => {
+    expect(DESKTOP_EXTRA_CODES.axTreeJournalFailed).toBe("desktop-ax-tree-journal-failed");
+  });
+
+  it.each(Object.entries(DESKTOP_ACTION_FALLBACK_CODES))(
+    "[%s] never falls back to the pointer or keys after a tree refusal",
+    (_platform, codes) => {
+      expect([...codes]).not.toContain("desktop-ax-tree-journal-failed");
+      expect([...codes]).not.toContain("desktop-setting-invalid");
     },
   );
 });
