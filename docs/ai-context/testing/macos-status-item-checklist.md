@@ -356,10 +356,44 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       and Remove list and restart. Confirm. Expected: the file keeps `headless`
       and every other key, only `user.capabilities` is gone, a backup sits next
       to it, the daemon restarts, and native-desktop turns green.
+    - Stale saved list, switch on. With the daemon running, write the same
+      `{"user":{"capabilities":["read","navigation","action","human"]},"headless":false}`
+      into `~/.browxai/config.json` with native-desktop on in the settings
+      file, and Reload. Expected: the native-desktop switch shows off next to
+      the orange "Off: your saved config (~/.browxai/config.json,
+      user.capabilities) leaves it out.", never a blue switch beside that line.
+      Turn it on. Expected: one sheet whose saved list paragraph reads
+      "Browxai adds native-desktop to your saved list in ~/.browxai/config.json,
+      with a backup. Nothing else in that file changes.", then a restart
+      paragraph. Confirm, and run no CLI command. Expected: `user.capabilities`
+      ends with `"native-desktop"`, `headless` and every other byte are as they
+      were, a backup sits next to the file, the daemon restarts, the status line
+      and the Last change card at the top of the pane read "Saved.
+      native-desktop is on.", the orange line is gone, `browxai call
+get_config` lists native-desktop, and a macos-app session opens on an
+      allowed app.
+    - OFF round trip. Turn native-desktop off and confirm. Expected: no
+      authentication sheet, "Saved. native-desktop is off.", the settings file
+      drops it and `config.json` still lists it. Turn it on again. Expected: the
+      sheet has no saved list paragraph, `config.json` is unchanged, and "Saved.
+      native-desktop is on.".
+    - Human gate past a saved list. With self-approval in the settings file and
+      left out of `user.capabilities`, turn self-approval on. Expected: one
+      sheet, one macOS authentication sheet, then "Saved. self-approval is
+      on.". Cancel the authentication on a second try. Expected: neither file
+      changes.
+    - If a change lands and the daemon still lacks the capability after the
+      restart, Expected: an orange "Saved, but <name> is still off: <reason>."
+      with a Turn on button, never "Saved. <name> is on.".
     - Add a `project.capabilities` list by hand and Reload. Expected: the card
-      says the project list wins and Browxai does not edit it. Relaunch the app
+      says the project list wins and Browxai does not edit it, and the switch of
+      a capability the project list leaves out is off and disabled, its row
+      naming project.capabilities in `~/.browxai/config.json`. Relaunch the app
       with `launchctl setenv BROWX_CONFIG_READONLY 1` set. Expected: Remove
-      saved list is disabled and the card says why. Undo the setenv.
+      saved list is disabled and the card says why, and the switch of a
+      capability the user list leaves out is off and disabled, its row naming
+      BROWX_CONFIG_READONLY. `shasum` both files before and after: unchanged.
+      Undo the setenv.
     - Desktop apps. Click Add app.... Expected: a sheet with a picker of running
       apps (Browxai itself is not in it) and a bundle id field. Pick an app and
       Continue. Expected: "Allow agents to read and act on <name>?" naming the

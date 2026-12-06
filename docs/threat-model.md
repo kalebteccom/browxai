@@ -1164,7 +1164,12 @@ capability set is fixed at start in any case, so a re-read cannot widen a runnin
 
 **The Browxai.app makes one bounded `config.json` edit.** Its settings writer, behind the
 Capabilities pane, adds back to `user.capabilities` the names its own capability ceiling
-holds and the saved list leaves out, or removes that list. It never adds a name outside that ceiling, never writes `project` or any other key,
+holds and the saved list leaves out, or removes that list. A switch that turns a capability
+on adds that one name to a `user.capabilities` list that leaves it out, in the same confirmed
+change that puts it in the ceiling, and writes nothing to a file with no such list. If the
+ceiling write then fails, the name stays in the saved list and turns nothing on, since a saved
+list cannot add to the ceiling. Apart from that one name it never adds a name outside the
+ceiling, never writes `project` or any other key,
 never creates the file, refuses a file the daemon would refuse, and does nothing when the
 daemon's environment sets `BROWX_CONFIG_READONLY`. Its settings file
 (`daemon-settings.json`, in the app's support directory) is written only with values the
@@ -1174,7 +1179,7 @@ setting (`credentials`, `captcha`, `native-secrets`, `operator-channel`, `live-v
 macOS owner authentication (Touch ID, a paired Apple Watch or the login password, through
 the system sheet) that follows the confirmation: a cancelled, failed or unavailable
 authentication writes nothing. A saved-list removal that would let one of them through asks
-the same way. Turning either off needs only the confirmation. The authentication protects
+the same way, and so does a switch that adds one of them to the saved list. Turning either off needs only the confirmation. The authentication protects
 the click in the companion window, on top of the `desktop-app-self` refusal below. It does
 not protect the file: a process running as the same user can write `daemon-settings.json`
 directly, which is the same-user case the `BROWX_*` row under what browxai does not defend
