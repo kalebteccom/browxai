@@ -6,6 +6,7 @@ import {
   byobAttachNeedsEndpoint,
   engineIsAttachOnly,
   engineRequiresCapability,
+  engineUsesBrowserProfile,
   engineVideoUnsupported,
   type SubstrateDeps,
   type PostWireDeps,
@@ -217,6 +218,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       });
       const hasPageSubInterface =
         engineEntry(effectiveEngine).capabilities.subInterfaces.has("page");
+      const usesBrowserProfile = engineUsesBrowserProfile(effectiveEngine);
       let nativeVideoBasePath: string | undefined;
       if (spec?.recordVideo) {
         const videoRefused = engineVideoUnsupported(effectiveEngine);
@@ -334,11 +336,22 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         // persistent: an explicit `profile` names `<workspace>/profiles/<name>`;
         // otherwise every session of the workspace shares its default profile
         // (BROWX_DEFAULT_PROFILE when the operator set one). Two live sessions
-        // cannot hold one profile, so the second is refused by name.
-        const profileDir = resolveProfileDir(workspace, spec?.profile);
-        refuseLiveProfile(registry, id, profileDir, spec?.profile);
-        refuseLockedProfile(profileDir, id);
-        refuseHeldProfile(registry, caps, id, profileDir, spec);
+        // cannot hold one profile, so the second is refused by name. An engine
+        // with no browser profile (a desktop app, a phone) opens none, so no
+        // profile guard applies to it and it records none for a browser
+        // session to collide with. Its own lease rules still hold.
+        let profileDir: string | undefined;
+        if (usesBrowserProfile) {
+          profileDir = resolveProfileDir(workspace, spec?.profile);
+          refuseLiveProfile(registry, id, profileDir, spec?.profile);
+          refuseLockedProfile(profileDir, id);
+          refuseHeldProfile(registry, caps, id, profileDir, spec);
+        } else if (spec?.profile) {
+          log.warn(
+            `session "${id}": ignoring \`profile\` on the "${effectiveEngine}" engine, which ` +
+              "opens no browser profile.",
+          );
+        }
         // first launch — no extensions registered yet (the registry is
         // mutated by the `extensions_*` tools post-creation, and a rebuild
         // path materialises the list into launch flags then).
@@ -549,7 +562,9 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           extensions: newExtensionRegistry(),
           downloads: downloadsReg,
           artifacts: artifactsReg,
-          ...(mode === "persistent" && spec?.profile ? { launchProfile: spec.profile } : {}),
+          ...(mode === "persistent" && usesBrowserProfile && spec?.profile
+            ? { launchProfile: spec.profile }
+            : {}),
           ...(mode === "persistent" && channel ? { launchChannel: channel } : {}),
           openedAt: Date.now(),
           lastActivityAt: Date.now(),

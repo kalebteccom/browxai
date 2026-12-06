@@ -142,6 +142,8 @@ registerEngine({
   // device receives, and photographs the screen, and the same code path aimed at
   // a real handset reaches the operator's phone (RFC 0008 §8).
   requiresCapability: "native-device",
+  // An emulator or a handset, never a browser profile directory.
+  usesBrowserProfile: false,
   makeAdapter: makeAndroidAppAdapter,
   makeSubstrates: (deps) => androidAppSubstrateBundle(deps),
   // Nothing to wire. The Playwright engines attach console, bridge, policy,

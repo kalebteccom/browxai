@@ -25,6 +25,8 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
       error: `desktop-video-unsupported: video recording is not supported on the "${kind}" engine yet.`,
       hint: "Use `screenshot` or `screenshot_region` for desktop visual evidence, or use a browser or mobile engine for video capture.",
     },
+    // A desktop app, never a browser profile directory.
+    usesBrowserProfile: false,
     makeAdapter: async (opts) =>
       buildDesktopSession(await launchDesktopSession(kind, opts, { connect: connectorFor(kind) })),
     makeSubstrates: (deps) => desktopSubstrateBundle(kind, deps),

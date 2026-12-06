@@ -218,6 +218,8 @@ registerEngine({
   // screen, and the same code path aimed at a real device reaches the operator's
   // phone (RFC 0008 §8).
   requiresCapability: "native-device",
+  // A simulator or a phone, never a browser profile directory.
+  usesBrowserProfile: false,
   makeAdapter: makeIosAdapter,
   makeSubstrates: (deps) => iosSubstrateBundle(deps),
   // Nothing to wire. Every Playwright post-creation step (console bridge, dialog
