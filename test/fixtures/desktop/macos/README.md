@@ -24,8 +24,10 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.bro
      macos/desktop-helper/accessibility.swift \
      macos/desktop-helper/capture.swift \
      macos/desktop-helper/ax-action-model.swift \
+     macos/desktop-helper/ax-read-model.swift \
      macos/desktop-helper/input.swift \
      macos/desktop-helper/lifecycle.swift \
+     macos/desktop-helper/serve-model.swift \
      macos/desktop-helper/main.swift \
      -o "$HOME/.browxai-dev/browxai-desktop-helper"
    BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 \

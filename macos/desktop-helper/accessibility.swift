@@ -83,24 +83,80 @@ private func matchWindowId(
     return ("ax-\(pid)-\(index)", onScreen)
 }
 
-func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> [String: AnyObject] {
-    var valuesCF: CFArray?
-    let cfAttrs = attributes as CFArray
-    let err = AXUIElementCopyMultipleAttributeValues(element, cfAttrs, [], &valuesCF)
-    guard err == .success, let values = valuesCF as? [AnyObject] else {
-        return [:]
+/// One attribute read: the values that came back, the AXError of each
+/// attribute that did not, and the error of the multiple-attribute call.
+/// Subscripting gives the value or nil, so a caller that tolerates a missing
+/// attribute (a node in a tree walk) reads it as before; the window list read
+/// asks for the error.
+struct AxAttributeRead {
+    let callError: AXError
+    let retriedSingly: Bool
+    var values: [String: AnyObject] = [:]
+    var errors: [String: AXError] = [:]
+
+    subscript(attribute: String) -> AnyObject? { values[attribute] }
+
+    /// `.success` when the value is there; the attribute's own error otherwise.
+    func error(for attribute: String) -> AXError {
+        if values[attribute] != nil { return .success }
+        return errors[attribute] ?? .noValue
     }
-    var out: [String: AnyObject] = [:]
-    for (idx, attr) in attributes.enumerated() where idx < values.count {
-        let val = values[idx]
-        // Sentinel AXValue of type .axError means the attribute is absent or unsupported.
-        if CFGetTypeID(val) == AXValueGetTypeID() {
-            let axVal = val as! AXValue
-            if AXValueGetType(axVal) == .axError {
+}
+
+/// The AXError an AXValue sentinel stands for, or nil for a real value.
+private func axInlineError(_ val: AnyObject) -> AXError? {
+    guard CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
+    let axVal = val as! AXValue
+    guard AXValueGetType(axVal) == .axError else { return nil }
+    var inline = AXError.failure
+    _ = AXValueGetValue(axVal, .axError, &inline)
+    return inline
+}
+
+/// Read `attributes` in one call. When the call fails as a whole, each
+/// attribute is read again on its own, so one attribute the app cannot answer
+/// does not hide the others; a read that runs into the messaging timeout stops
+/// the retries, so a hung app costs at most one more timeout.
+func axCopyMultiple(_ element: AXUIElement, attributes: [String]) -> AxAttributeRead {
+    var valuesCF: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &valuesCF)
+    if !axShouldRetrySingly(multipleReadError: err.rawValue), let values = valuesCF as? [AnyObject] {
+        var out = AxAttributeRead(callError: err, retriedSingly: false)
+        for (idx, attr) in attributes.enumerated() {
+            guard idx < values.count else {
+                out.errors[attr] = .failure
                 continue
             }
+            if let inline = axInlineError(values[idx]) {
+                out.errors[attr] = inline
+                continue
+            }
+            out.values[attr] = values[idx]
         }
-        out[attr] = val
+        return out
+    }
+    var out = AxAttributeRead(callError: err, retriedSingly: true)
+    var stopError: AXError? = nil
+    for attr in attributes {
+        if let stop = stopError {
+            out.errors[attr] = stop
+            continue
+        }
+        let started = CFAbsoluteTimeGetCurrent()
+        var raw: CFTypeRef?
+        let single = AXUIElementCopyAttributeValue(element, attr as CFString, &raw)
+        if single == .success, let value = raw {
+            out.values[attr] = value
+            continue
+        }
+        out.errors[attr] = single == .success ? .noValue : single
+        if !axContinueSingleRetries(
+            lastError: single.rawValue,
+            elapsedSeconds: CFAbsoluteTimeGetCurrent() - started,
+            timeoutSeconds: Double(axMessagingTimeoutSeconds)
+        ) {
+            stopError = single
+        }
     }
     return out
 }
@@ -161,36 +217,87 @@ func appElement(for pid: Int32) -> AXUIElement {
     return el
 }
 
-func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
+private typealias AxWindowEntry = (
+    el: AXUIElement, title: String, pos: CGPoint, size: CGSize, minimized: Bool, candidates: [CgWindowRecord]
+)
+
+private func readWindowEntry(_ winEl: AXUIElement, cgWindows: [CgWindowRecord]) -> AxWindowEntry {
+    AXUIElementSetMessagingTimeout(winEl, axMessagingTimeoutSeconds)
+    let wAttrs = axCopyMultiple(
+        winEl,
+        attributes: [
+            kAXTitleAttribute as String,
+            kAXPositionAttribute as String,
+            kAXSizeAttribute as String,
+            kAXMinimizedAttribute as String,
+        ]
+    )
+    let title = (wAttrs[kAXTitleAttribute as String] as? String) ?? ""
+    let pos = axPoint(wAttrs[kAXPositionAttribute as String])
+    let sz = axSize(wAttrs[kAXSizeAttribute as String])
+    let minimized = axBool(wAttrs[kAXMinimizedAttribute as String]) ?? false
+    let candidates = cgCandidates(title: title, frame: CGRect(origin: pos, size: sz), cgWindows: cgWindows)
+    return (winEl, title, pos, sz, minimized, candidates)
+}
+
+/// An element read from a single-window attribute, or nil.
+private func axElementValue(_ raw: AnyObject?) -> AXUIElement? {
+    guard let obj = raw, CFGetTypeID(obj) == AXUIElementGetTypeID() else { return nil }
+    return (obj as! AXUIElement)
+}
+
+/// Whether two entries name one window: the same AX element, or one and the
+/// same window server window as each one's only candidate.
+private func sameWindow(_ a: AxWindowEntry, _ b: AxWindowEntry) -> Bool {
+    return CFEqual(a.el, b.el)
+        || axSameSingleCandidate(a.candidates.map { $0.windowID }, b.candidates.map { $0.windowID })
+}
+
+/// The app's windows: its AXWindows list, plus its focused and main windows
+/// when the list leaves them out (a floating window such as Little Arc). An
+/// app with no windows is an empty list. When nothing can be read (the list
+/// fails and neither the focused nor the main window is there) it throws
+/// `desktop-ax-error` with the AXError's name and the pid; a failed read never
+/// reads as an empty list.
+func axWindowsFor(pid: Int32) throws -> [(element: AXUIElement, window: WireWindow)] {
     let app = appElement(for: pid)
-    let attrs = axCopyMultiple(app, attributes: [kAXWindowsAttribute as String, kAXFocusedWindowAttribute as String])
-    guard let rawWindows = attrs[kAXWindowsAttribute as String] as? [AXUIElement] else {
-        return []
+    let windowsKey = kAXWindowsAttribute as String
+    let focusedKey = kAXFocusedWindowAttribute as String
+    let mainKey = kAXMainWindowAttribute as String
+    let attrs = axCopyMultiple(app, attributes: [windowsKey, focusedKey, mainKey])
+    var windowsError = attrs.error(for: windowsKey)
+    var windowsValue: AnyObject? = attrs[windowsKey]
+    // An error for the windows attribute inside a successful multiple read gets
+    // one single read of its own.
+    if windowsValue == nil && !attrs.retriedSingly {
+        var raw: CFTypeRef?
+        windowsError = AXUIElementCopyAttributeValue(app, windowsKey as CFString, &raw)
+        windowsValue = raw
+        if windowsError == .success && raw == nil { windowsError = .noValue }
     }
-    let focusedWin = attrs[kAXFocusedWindowAttribute as String]
+    let listed = windowsValue as? [AXUIElement]
+    let focusedWin = axElementValue(attrs[focusedKey])
     let cgWindows = currentCgWindows(for: pid)
     // First pass: each AX window's attributes and its window server candidates,
     // so an id shared by two AX windows' candidate lists is given to neither.
-    var entries: [(el: AXUIElement, title: String, pos: CGPoint, size: CGSize, minimized: Bool, candidates: [CgWindowRecord])] = []
+    let focusedEntry = focusedWin.map { readWindowEntry($0, cgWindows: cgWindows) }
+    let mainEntry = axElementValue(attrs[mainKey]).map { readWindowEntry($0, cgWindows: cgWindows) }
+    let union = axWindowUnion(
+        listed: listed.map { $0.map { readWindowEntry($0, cgWindows: cgWindows) } },
+        windowsError: windowsError.rawValue,
+        extras: [focusedEntry, mainEntry].compactMap { $0 },
+        isSame: sameWindow
+    )
+    let entries: [AxWindowEntry]
+    switch union {
+    case .axError(let name):
+        throw HelperError(code: desktopAxErrorCode, message: desktopAxErrorMessage(pid: pid, errorName: name))
+    case .windows(let read):
+        entries = read
+    }
     var candidateUses: [UInt32: Int] = [:]
-    for winEl in rawWindows {
-        AXUIElementSetMessagingTimeout(winEl, axMessagingTimeoutSeconds)
-        let wAttrs = axCopyMultiple(
-            winEl,
-            attributes: [
-                kAXTitleAttribute as String,
-                kAXPositionAttribute as String,
-                kAXSizeAttribute as String,
-                kAXMinimizedAttribute as String,
-            ]
-        )
-        let title = (wAttrs[kAXTitleAttribute as String] as? String) ?? ""
-        let pos = axPoint(wAttrs[kAXPositionAttribute as String])
-        let sz = axSize(wAttrs[kAXSizeAttribute as String])
-        let minimized = axBool(wAttrs[kAXMinimizedAttribute as String]) ?? false
-        let candidates = cgCandidates(title: title, frame: CGRect(origin: pos, size: sz), cgWindows: cgWindows)
-        for c in Set(candidates.map { $0.windowID }) { candidateUses[c, default: 0] += 1 }
-        entries.append((winEl, title, pos, sz, minimized, candidates))
+    for entry in entries {
+        for c in Set(entry.candidates.map { $0.windowID }) { candidateUses[c, default: 0] += 1 }
     }
     var claimed = Set<UInt32>()
     var out: [(AXUIElement, WireWindow)] = []
@@ -203,7 +310,7 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
         // Strict: only the app's AXFocusedWindow (its key window) is focused.
         // AXMain is not key focus: a raised window can report AXMain while key
         // events still go to another window of the app (RFC 0016 G5).
-        let isFocused = focusedWin != nil && CFEqual(winEl, focusedWin)
+        let isFocused = focusedEntry.map { sameWindow(entry, $0) } ?? false
         let cgRect = CGRect(origin: pos, size: sz)
         let matched = matchWindowId(
             pid: pid,
@@ -227,8 +334,16 @@ func axWindowsFor(pid: Int32) -> [(element: AXUIElement, window: WireWindow)] {
     return out
 }
 
+/// The frontmost app's pid for reporting: the live Accessibility read, and the
+/// workspace value only when that read gives nothing (no trust, a timeout). The
+/// workspace value can lag: it updates through notifications on a run loop the
+/// helper does not run. Input fences never use the fallback.
+func reportedFrontmostPid() -> Int32? {
+    return liveFrontmostPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+}
+
 func listRunningApps() -> [WireApp] {
-    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let frontPid = reportedFrontmostPid()
     var out: [WireApp] = []
     for app in NSWorkspace.shared.runningApplications {
         guard let bundleId = app.bundleIdentifier, !bundleId.isEmpty else { continue }
@@ -248,7 +363,7 @@ func listRunningApps() -> [WireApp] {
 
 func listWindows(pid: Int32) throws -> [WireWindow] {
     try requireTrusted()
-    return axWindowsFor(pid: pid).map { $0.window }
+    return try axWindowsFor(pid: pid).map { $0.window }
 }
 
 /// The focused application as the accessibility server sees it now. Read live
@@ -270,9 +385,10 @@ func liveFrontmostPid() -> Int32? {
 }
 
 /// The id of the app's key window (its AXFocusedWindow), or nil when the app
-/// does not name one. Never falls back to another window.
+/// does not name one or its windows cannot be read. Never falls back to
+/// another window.
 func keyWindowId(pid: Int32) -> String? {
-    return axWindowsFor(pid: pid).first(where: { $0.window.focused })?.window.windowId
+    return (try? axWindowsFor(pid: pid))?.first(where: { $0.window.focused })?.window.windowId
 }
 
 /// The topmost on-screen, normal-layer window of `pid`, front to back, skipping
@@ -370,7 +486,8 @@ func hitTestPoint(x: Double, y: Double) throws -> WireHit {
     var windowId: String? = nil
     if pid > 0 {
         let pt = CGPoint(x: x, y: y)
-        let wins = axWindowsFor(pid: pid)
+        // A hit on an app whose windows cannot be read names no window, as before.
+        let wins = (try? axWindowsFor(pid: pid)) ?? []
         if let hitWin = wins.first(where: {
             let f = $0.window.frame
             return CGRect(x: f.x, y: f.y, width: f.width, height: f.height).contains(pt)
@@ -502,7 +619,7 @@ private func walkElement(
 
 func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTree {
     try requireTrusted()
-    let wins = axWindowsFor(pid: pid)
+    let wins = try axWindowsFor(pid: pid)
     guard !wins.isEmpty else {
         throw HelperError(
             code: "desktop-window-not-found",
@@ -556,7 +673,7 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
 
 func findElements(query: TreeQuery) throws -> [WireMatch] {
     try requireTrusted()
-    let wins = axWindowsFor(pid: query.pid)
+    let wins = try axWindowsFor(pid: query.pid)
     let targets = query.windowId != nil ? wins.filter { $0.window.windowId == query.windowId } : wins
     let budget = TreeBudget(maxNodes: 2000, maxDepth: 40, maxMs: 3000, includeHidden: false, scope: "window")
     var matches: [WireMatch] = []

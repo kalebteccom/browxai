@@ -146,7 +146,7 @@ private func requireForeground(target: WireInputTarget) throws {
             message: "another application is frontmost; call desktop_window_focus first."
         )
     }
-    let wins = axWindowsFor(pid: target.pid)
+    let wins = try axWindowsFor(pid: target.pid)
     guard let targetWin = wins.first(where: { $0.window.windowId == target.windowId }) else {
         throw HelperError(
             code: "desktop-window-not-found",
@@ -192,7 +192,7 @@ private func requireSafeToPost(target: WireInputTarget) throws {
 }
 
 private func requirePointInTarget(target: WireInputTarget, at point: CGPoint) throws {
-    let wins = axWindowsFor(pid: target.pid)
+    let wins = try axWindowsFor(pid: target.pid)
     guard let matched = wins.first(where: { $0.window.windowId == target.windowId }) else {
         throw HelperError(
             code: "desktop-window-not-found",
@@ -298,7 +298,7 @@ private func walkIndexPath(_ root: AXUIElement, indexPath: [Int]) -> AXUIElement
 }
 
 private func resolveElement(path: WireElementPath) throws -> AXUIElement {
-    let wins = axWindowsFor(pid: path.pid)
+    let wins = try axWindowsFor(pid: path.pid)
     guard let win = wins.first(where: { $0.window.windowId == path.windowId }) else {
         throw HelperError(
             code: "desktop-window-not-found",
@@ -722,7 +722,7 @@ func performLaunch(identity: String) throws -> WireApp {
             message: "macOS did not return a running application handle for '\(identity)'."
         )
     }
-    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let frontPid = reportedFrontmostPid()
     return WireApp(
         identity: app.bundleIdentifier ?? identity,
         pid: app.processIdentifier,
@@ -744,6 +744,7 @@ func performQuit(identity: String) throws {
 func performFocusWindow(windowId: String) throws {
     try requireNotStopped()
     try requireTrusted()
+    var unreadable: [String] = []
     for app in NSWorkspace.shared.runningApplications {
         guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { continue }
         if let bundleId = app.bundleIdentifier?.lowercased(),
@@ -751,7 +752,14 @@ func performFocusWindow(windowId: String) throws {
         {
             continue
         }
-        let wins = axWindowsFor(pid: app.processIdentifier)
+        // One app whose windows cannot be read does not stop the search.
+        let wins: [(element: AXUIElement, window: WireWindow)]
+        do {
+            wins = try axWindowsFor(pid: app.processIdentifier)
+        } catch {
+            unreadable.append(String(app.processIdentifier))
+            continue
+        }
         if let matched = wins.first(where: { $0.window.windowId == windowId }) {
             try focusAndConfirm(app: app, window: matched.element, windowId: windowId)
             return
@@ -760,6 +768,9 @@ func performFocusWindow(windowId: String) throws {
     throw HelperError(
         code: "desktop-window-not-found",
         message: "window '\(windowId)' was not found on any running application."
+            + (unreadable.isEmpty
+                ? ""
+                : " Accessibility could not read the windows of pid \(unreadable.joined(separator: ", ")) (\(desktopAxErrorCode)).")
     )
 }
 
