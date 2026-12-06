@@ -170,7 +170,8 @@
           "kind": "approval",
           "scope": "native_device_app",
           "tool": "app_launch",
-          "summary": "app_launch \"com.apple.Preferences\" on the allowlisted phone (an Apple system app)"
+          "summary": "app_launch \"com.apple.Preferences\" on the allowlisted phone (an Apple system app)",
+          "app": "com.apple.Preferences"
         }
       },
       "class": "page",
@@ -185,6 +186,7 @@
         "scope": "native_device_app",
         "tool": "app_launch",
         "summary": "app_launch \"com.apple.Preferences\" on the allowlisted phone (an Apple system app)",
+        "app": "com.apple.Preferences",
         "untrusted": ["summary", "session"],
         "answers": ["approve", "deny"]
       },
@@ -450,6 +452,43 @@
       }
     },
     {
+      "name": "await_human secret input",
+      "id": "req_00000000000000000000000000000021",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 3600000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "input",
+          "prompt": "Type the one-time code from your phone.",
+          "secret": true
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000021",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790003600000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "Type the one-time code from your phone.",
+        "secret": true,
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "input",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 3600000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
       "name": "await_human choose with too many choices",
       "id": "req_00000000000000000000000000000011",
       "createdAt": 1790000000000,
@@ -586,7 +625,7 @@
         "kind": "approval",
         "scope": "notification",
         "tool": "notification_construct",
-        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
         "untrusted": ["summary", "session"],
         "answers": ["approve", "deny"],
         "truncated": true
@@ -625,7 +664,7 @@
         "kind": "approval",
         "scope": "navigate_off_allowlist",
         "tool": "navigate",
-        "summary": "navigate to https://bank.example.com/login?…#…",
+        "summary": "navigate to https://bank.example.com/login?\u2026#\u2026",
         "untrusted": ["summary", "session"],
         "answers": ["approve", "deny"],
         "grantScopes": ["session", "workspace"]

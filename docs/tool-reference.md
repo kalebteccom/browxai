@@ -3731,7 +3731,7 @@ JSONL records the redacted form, never the raw value.
 
 ## Human and agent helper
 
-### `await_human({ kind?, prompt, choices?, timeoutMs? })`
+### `await_human({ kind?, prompt, choices?, timeoutMs?, secret?, secretName? })`
 
 Blocks the calling agent until the human responds. `kind` defaults to `acknowledge`. `timeoutMs` defaults to 300000 (5 minutes) and is capped at 3600000; an unanswered prompt is denied at the timeout. The `prompt` is logged to stderr, with registered secret values masked. The prompt names the session's isolated world (`browxai-<random>`) and a short ticket. The operator answers from DevTools after switching the console's context dropdown from `top` to that world, which the page's own scripts cannot reach, and passes the ticket as the last argument. An answer without the current ticket, or after its prompt ended, is dropped. The supported kinds:
 
@@ -3742,6 +3742,15 @@ Blocks the calling agent until the human responds. `kind` defaults to `acknowled
 - `pick_element` (in-page hover-pick overlay) is not yet available; it needs the shadow-DOM banner UI.
 
 **Returns:** `{ kind, value, timedOut }`. For typed kinds, `value` is the user-supplied value (boolean / index / string); for `acknowledge`, it's whatever was passed to `proceed(…)` (often `null`).
+
+**Secret input.** For a password, a one-time code or another value the transcript must not hold, pass `kind: "input"` with `secret: true` (default `false`). It needs the off-by-default `secrets` capability; without it the call returns the standard capability refusal with `requiredCapability: "secrets"` before anyone is asked. `secret` on any other kind, or `secretName` without `secret`, returns an `error` and asks nobody. On the operator channel the request frame carries `secret: true`, and `Browxai.app` shows a masked field. The answer is registered in the session's secrets registry under `secretName` (default `HUMAN_SECRET`; `/^[A-Z][A-Z0-9_]*$/`, at most 64 characters; asking again under the same name replaces the value), and the result carries the alias:
+
+```jsonc
+await_human({ kind: "input", prompt: "Type the code from your phone.", secret: true, secretName: "BANK_OTP" })
+// → { "kind": "input", "value": "<BANK_OTP>", "secretName": "BANK_OTP", "timedOut": false }
+```
+
+`fill({ value: "<BANK_OTP>" })` then types it, and every output that would carry the value shows `<BANK_OTP>` (see `register_secret`). The secret has no origin scope, so `fill` types it on any origin. An empty answer registers nothing and returns `value: ""` with no `secretName`. On the DevTools path the operator still types the answer in the console, where it is visible, so the masked field exists only on the operator channel.
 
 **Operator channel.** When the operator started the server with the off-by-default `operator-channel` capability and a socket (`BROWX_OPERATOR_SOCKET`, `BROWX_OPERATOR_TOKEN`), the prompt goes to the host daemon on that socket instead, and only the daemon's answer counts: `done` (with the value its kind needs), or `abort`, which returns `value: null` and an `error` starting `operator-aborted`. DevTools answers are ignored while it is on, an unanswered prompt returns `timedOut: true` at `timeoutMs`, and no CDP is needed, so it also works on engines that have no isolated world. The call and its result look the same to the agent.
 
