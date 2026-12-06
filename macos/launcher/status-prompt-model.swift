@@ -165,7 +165,7 @@ private func promptSessionLine(_ request: OperatorRequest) -> String {
     promptQuoted("Session name from the agent, unverified", request.session, max: approvalSessionMaxChars)
 }
 
-/// The S3 desktop app alert, as prompt content.
+/// The desktop app open alert (status-approval-model.swift), as prompt content.
 func promptContent(fromApproval a: ApprovalAlertContent) -> PromptContent {
     PromptContent(
         kind: .approval, title: a.title, informative: a.informative, buttons: a.buttons, actions: [.deny, .allow],
