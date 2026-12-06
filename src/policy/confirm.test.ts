@@ -537,6 +537,7 @@ describe("confirmNativeDeviceApp — an app a phone's allowlist sends to a perso
       kind: "approval",
       scope: "native_device_app",
       tool: "app_install",
+      app: "com.bank.app",
     });
     expect(prompt.grantable).toBeUndefined();
     const no = operatorBridge("deny");
