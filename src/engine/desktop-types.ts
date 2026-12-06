@@ -165,6 +165,11 @@ export interface DesktopElementPath {
   windowId: string;
   indexPath: number[];
   identifier?: string;
+  /** The raw role and label the snapshot saw at the end of the path. The macOS
+   *  helper checks the node at the index against them and, when the index
+   *  moved, takes the one child of the same parent that matches both. */
+  role?: string;
+  label?: string;
 }
 
 /** A tree query. Every set field must match. */

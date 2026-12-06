@@ -6,7 +6,8 @@
 // serve-model.swift, in status-desktop-helper-check.swift), the web accessibility tree
 // journal and the password field rule (macos/desktop-helper/ax-tree-journal.swift and
 // ax-secure-model.swift, in status-ax-tree-check.swift), the human-first idle
-// time (human-idle-model.swift, in status-desktop-input-check.swift), the stale helper restart at
+// time and element path resolution (human-idle-model.swift and ax-path-model.swift,
+// in status-desktop-input-check.swift), the stale helper restart at
 // app start (status-helper-freshness-check.swift), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
@@ -42,7 +43,8 @@
 //     macos/launcher/status-desktop-helper-check.swift \
 //     macos/desktop-helper/ax-secure-model.swift macos/desktop-helper/ax-tree-journal.swift \
 //     macos/launcher/status-ax-tree-check.swift \
-//     macos/desktop-helper/human-idle-model.swift macos/launcher/status-desktop-input-check.swift \
+//     macos/desktop-helper/human-idle-model.swift macos/desktop-helper/ax-path-model.swift \
+//     macos/launcher/status-desktop-input-check.swift \
 //     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
@@ -1538,7 +1540,7 @@ enum StatusModelCheck {
         checkDesktopHelperServe()
         // The web accessibility tree journal and password fields (status-ax-tree-check.swift)
         checkAxTree()
-        // Human-first idle time (status-desktop-input-check.swift)
+        // Human-first idle time and element paths (status-desktop-input-check.swift)
         checkDesktopInputModels()
         // A helper left from an older build at app start (status-helper-freshness-check.swift)
         checkHelperFreshness()

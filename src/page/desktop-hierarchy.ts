@@ -11,6 +11,7 @@
 import {
   desktopRoleFor,
   shownValue,
+  type DesktopElementPath,
   type DesktopNode,
   type DesktopPlatform,
   type DesktopTree,
@@ -86,6 +87,20 @@ function segmentFor(
   const sameRole = siblings.filter((s) => desktopRoleFor(platform, s, parentRole).role === role);
   if (sameRole.length <= 1) return role;
   return `${role}[${sameRole.indexOf(node) + 1}]`;
+}
+
+/** The element path an act sends for a snapshot node: the index path, the
+ *  identifier when there is one, and the raw role and label, so the macOS helper
+ *  can check the node it finds and re-find it when its index moved. */
+export function desktopElementPathOf(raw: DesktopNode, indexPath: number[]): DesktopElementPath {
+  return {
+    pid: raw.pid,
+    windowId: raw.windowId,
+    indexPath,
+    ...(raw.identifier ? { identifier: raw.identifier } : {}),
+    role: raw.role,
+    ...(raw.label ? { label: raw.label } : {}),
+  };
 }
 
 function decorateDesktopNode(

@@ -22,6 +22,7 @@ import {
   composeDesktopTree,
   countDesktopAddressable,
   DESKTOP_IDENTIFIER_ATTR,
+  desktopElementPathOf,
   desktopTreeWarnings,
 } from "./desktop-hierarchy.js";
 import { DesktopScreen } from "./desktop-screen.js";
@@ -118,6 +119,27 @@ function makeHandle(
     close: () => driver.close(),
   };
 }
+
+describe("desktop element paths", () => {
+  it("an element path carries the raw role and label for the helper's check", () => {
+    const link = node({ role: "AXLink", label: "Docs" });
+    expect(desktopElementPathOf(link, [0, 3])).toEqual({
+      pid: 100,
+      windowId: "w1",
+      indexPath: [0, 3],
+      role: "AXLink",
+      label: "Docs",
+    });
+    const unnamed = node({ role: "AXGroup", identifier: "g1" });
+    expect(desktopElementPathOf(unnamed, [])).toEqual({
+      pid: 100,
+      windowId: "w1",
+      indexPath: [],
+      identifier: "g1",
+      role: "AXGroup",
+    });
+  });
+});
 
 describe("composeDesktopTree from hand-written macOS golden", () => {
   it("maps roles, contextual tab role, identifiers, and masks secure field values", () => {

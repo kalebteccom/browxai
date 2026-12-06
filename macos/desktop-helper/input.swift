@@ -345,20 +345,27 @@ private func findByIdentifier(_ root: AXUIElement, identifier: String) -> AXUIEl
     return nil
 }
 
-private func walkIndexPath(_ root: AXUIElement, indexPath: [Int]) -> AXUIElement? {
-    var current = root
-    for idx in indexPath {
-        guard idx >= 0 else { return nil }
-        AXUIElementSetMessagingTimeout(current, axMessagingTimeoutSeconds)
-        let attrs = axCopyMultiple(current, attributes: [kAXChildrenAttribute as String])
-        guard let children = attrs[kAXChildrenAttribute as String] as? [AXUIElement],
-            idx < children.count
-        else {
-            return nil
-        }
-        current = children[idx]
+/// The live tree for the path resolver: children enumerated exactly as the
+/// snapshot walk enumerates them (`axForEachListedChild`, hidden nodes left
+/// out as in every daemon snapshot), bounded by the identifier search's node budget.
+private final class LiveAxPathTree: AxPathTree {
+    private var reads = 0
+
+    func listedChildren(of node: AxReadNode) -> [AxReadNode] {
+        var out: [AxReadNode] = []
+        axForEachListedChild(
+            of: node,
+            includeHidden: false,
+            proceed: { [unowned self] in
+                self.reads += 1
+                return self.reads <= maxIdentifierResolveNodes
+            }
+        ) { out.append($0) }
+        return out
     }
-    return current
+
+    func role(of node: AxReadNode) -> String { axRoleAndLabel(node.attrs).role }
+    func label(of node: AxReadNode) -> String? { axRoleAndLabel(node.attrs).label }
 }
 
 private func resolveElement(path: WireElementPath) throws -> AXUIElement {
@@ -374,13 +381,20 @@ private func resolveElement(path: WireElementPath) throws -> AXUIElement {
     {
         return byId
     }
-    if let byIndex = walkIndexPath(win.element, indexPath: path.indexPath) {
-        return byIndex
+    let expect = path.role.map { AxPathExpectation(role: $0, label: path.label) }
+    switch axResolvePath(LiveAxPathTree(), root: axReadNode(win.element), indexPath: path.indexPath, expect: expect) {
+    case .found(let node, let reresolved):
+        if reresolved {
+            FileHandle.standardError.write(Data(
+                "browxai-desktop-helper: element path re-resolved by role and label at its last step\n".utf8))
+        }
+        return node.element
+    case .stale(let why):
+        throw HelperError(
+            code: "stale-element",
+            message: "element path could not be resolved in window '\(path.windowId)' (\(why.detail))."
+        )
     }
-    throw HelperError(
-        code: "stale-element",
-        message: "element path could not be resolved in window '\(path.windowId)'."
-    )
 }
 
 func performElementAction(path: WireElementPath, action: String) throws {

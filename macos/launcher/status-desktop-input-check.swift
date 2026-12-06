@@ -1,13 +1,33 @@
 // Local self-check for pure parts of the desktop helper, part of
 // status-model-check.swift. Not compiled into Browxai.app or the helper and not
 // run in CI: the human-first idle time with the helper's own events left out
-// (macos/desktop-helper/human-idle-model.swift).
+// (macos/desktop-helper/human-idle-model.swift), and resolving an element path
+// in a fake tree (ax-path-model.swift).
 
 import Foundation
+
+/// A fake accessibility tree: each node has a role, a label and listed children.
+final class FakeAxNode {
+    let role: String
+    let label: String?
+    var children: [FakeAxNode]
+    init(_ role: String, _ label: String? = nil, _ children: [FakeAxNode] = []) {
+        self.role = role
+        self.label = label
+        self.children = children
+    }
+}
+
+struct FakeAxTree: AxPathTree {
+    func listedChildren(of node: FakeAxNode) -> [FakeAxNode] { node.children }
+    func role(of node: FakeAxNode) -> String { node.role }
+    func label(of node: FakeAxNode) -> String? { node.label }
+}
 
 extension StatusModelCheck {
     static func checkDesktopInputModels() {
         checkHumanIdleLedger()
+        checkElementPathResolution()
     }
 
     // MARK: - Human first
@@ -121,5 +141,127 @@ extension StatusModelCheck {
         _ = bounded.read(nowMs: 9_000, observedIdleMs: 60_000)
         let evicted = bounded.read(nowMs: 9_500, observedIdleMs: 8_500)  // event at 1,000, forgotten
         check(!evicted.newestWasSynthetic, "human idle: an event only a forgotten post explains reads as the person's")
+    }
+
+    // MARK: - Element paths
+
+    static func checkElementPathResolution() {
+        check(axChildListed(width: 10, height: 5, includeHidden: false), "path: a child with an area is listed")
+        check(!axChildListed(width: 0, height: 5, includeHidden: false), "path: a child with no width is left out")
+        check(!axChildListed(width: 10, height: 0, includeHidden: false), "path: a child with no height is left out")
+        check(axChildListed(width: 0, height: 0, includeHidden: true), "path: hidden children are listed when asked for")
+
+        let tree = FakeAxTree()
+        func web() -> (root: FakeAxNode, area: FakeAxNode, link: FakeAxNode) {
+            let link = FakeAxNode("AXLink", "Docs")
+            let area = FakeAxNode("AXWebArea", nil, [
+                FakeAxNode("AXHeading", "Title"), FakeAxNode("AXLink", "Home"), link, FakeAxNode("AXButton", "Go"),
+            ])
+            let root = FakeAxNode("AXWindow", "w", [FakeAxNode("AXToolbar"), FakeAxNode("AXGroup", nil, [area])])
+            return (root, area, link)
+        }
+        let want = AxPathExpectation(role: "AXLink", label: "Docs")
+        func found(_ r: AxPathResolution<FakeAxNode>) -> (FakeAxNode, Bool)? {
+            if case .found(let node, let again) = r { return (node, again) }
+            return nil
+        }
+        func stale(_ r: AxPathResolution<FakeAxNode>) -> AxPathStale? {
+            if case .stale(let why) = r { return why }
+            return nil
+        }
+
+        // The index still matches.
+        var w = web()
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && !again, "path: the index finds the link")
+        } else { check(false, "path: the index finds the link") }
+
+        // Reordered siblings.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && again, "path: reordered siblings re-resolve by role and label")
+        } else { check(false, "path: reordered siblings re-resolve by role and label") }
+
+        // A lazily added sibling ahead of the link.
+        w = web()
+        w.area.children.insert(FakeAxNode("AXStaticText", "new"), at: 0)
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && again, "path: a lazily added sibling re-resolves")
+        } else { check(false, "path: a lazily added sibling re-resolves") }
+
+        // The link moved past the end of the recorded index.
+        w = web()
+        w.area.children = [w.link]
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want))?.0 === w.link,
+              "path: an index past the end still re-resolves the one match")
+
+        // Ambiguous: two links named Docs.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        w.area.children.append(FakeAxNode("AXLink", "Docs"))
+        if let why = stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(why == AxPathStale(step: 3, steps: 3, index: 2, listed: 5, candidates: 2), "path: an ambiguous match is stale")
+            check(why.detail == "step 3 of 3: index 2, 5 children listed, 2 matching the snapshot's role and label",
+                  "path: the stale detail is numbers only")
+        } else { check(false, "path: an ambiguous match is stale") }
+
+        // Gone: no match.
+        w = web()
+        w.area.children.remove(at: 2)
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want))?.candidates == 0,
+              "path: a link that is gone is stale")
+
+        // Same role, other label at the index: not the element.
+        w = web()
+        w.area.children[2] = FakeAxNode("AXLink", "Other")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) != nil,
+              "path: a node with the role but another label is never taken")
+        // Label must match exactly, nil included.
+        let unnamed = AxPathExpectation(role: "AXButton", label: nil)
+        w = web()
+        w.area.children.append(FakeAxNode("AXButton"))
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 0], expect: unnamed))?.0.label == nil,
+              "path: an unnamed node matches an unnamed expectation only")
+
+        // An earlier step out of range is stale, with the step named.
+        w = web()
+        let early = stale(axResolvePath(tree, root: w.root, indexPath: [5, 0, 2], expect: want))
+        check(early == AxPathStale(step: 1, steps: 3, index: 5, listed: 2, candidates: nil), "path: an earlier step out of range is stale")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [-1], expect: nil)) != nil, "path: a negative index is stale")
+
+        // Without an expectation (an older daemon) only the index counts.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: nil))?.0.label == "Home",
+              "path: without a role the index alone decides")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 9], expect: nil))?.candidates == nil,
+              "path: without a role an index past the end is stale")
+
+        // The empty path is the window.
+        w = web()
+        check(found(axResolvePath(tree, root: w.root, indexPath: [], expect: want))?.0 === w.root, "path: an empty path is the window")
+
+        // Hidden children: the walk and the resolver count the same list. A
+        // fake tree that lists like the walk (no zero-area child) finds the
+        // link at the index the snapshot recorded; counting every child would not.
+        struct Sized { let role: String; let label: String?; let width: Double; var children: [Sized] }
+        struct SizedTree: AxPathTree {
+            func listedChildren(of node: Sized) -> [Sized] {
+                node.children.filter { axChildListed(width: $0.width, height: 10, includeHidden: false) }
+            }
+            func role(of node: Sized) -> String { node.role }
+            func label(of node: Sized) -> String? { node.label }
+        }
+        let sizedRoot = Sized(role: "AXWebArea", label: nil, width: 100, children: [
+            Sized(role: "AXGroup", label: nil, width: 0, children: []),
+            Sized(role: "AXGroup", label: nil, width: 0, children: []),
+            Sized(role: "AXLink", label: "Docs", width: 40, children: []),
+        ])
+        let listedIndex = SizedTree().listedChildren(of: sizedRoot).firstIndex { $0.label == "Docs" } ?? -1
+        check(listedIndex == 0, "path: the snapshot records the link at listed index 0")
+        if case .found(let node, let again) = axResolvePath(SizedTree(), root: sizedRoot, indexPath: [listedIndex], expect: want) {
+            check(node.label == "Docs" && !again, "path: the resolver finds it at that index with no re-resolution")
+        } else { check(false, "path: the resolver finds it at that index with no re-resolution") }
     }
 }
