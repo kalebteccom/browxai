@@ -53,6 +53,9 @@ struct PopoverModel: Equatable {
     let footer: String
     /// "Update available: 0.27.0" above the footer while a newer version is offered.
     var updateHint: String? = nil
+    /// A button under the feedback line, from `ActionFeedback.actionTitle`.
+    var feedbackActionTitle: String? = nil
+    var feedbackAction: MenuRow.Action = .none
 }
 
 func overallHealth(for snapshot: StatusSnapshot) -> OverallHealth {
@@ -253,6 +256,7 @@ func buildPopoverModel(
     }
 
     let feedbackText = feedback.flatMap { $0.message.isEmpty ? nil : $0.message }
+    let feedbackButton = feedbackText == nil ? nil : feedback?.actionTitle
 
     return PopoverModel(
         health: health,
@@ -264,7 +268,9 @@ func buildPopoverModel(
         rows: rows,
         feedback: feedbackText,
         footer: footer,
-        updateHint: updateHint
+        updateHint: updateHint,
+        feedbackActionTitle: feedbackButton,
+        feedbackAction: feedbackButton == nil ? .none : feedback?.action ?? .none
     )
 }
 

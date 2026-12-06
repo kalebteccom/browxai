@@ -435,6 +435,9 @@ enum PendingAction: Equatable {
 
 struct ActionFeedback: Equatable {
     let message: String
+    /// A button next to the line, such as Open Login Items. Nil for a plain line.
+    var actionTitle: String? = nil
+    var action: MenuRow.Action = .none
 }
 
 struct StatusSnapshot: Equatable {

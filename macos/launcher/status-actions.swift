@@ -32,21 +32,51 @@ private func waitForDaemonState(
     return false
 }
 
-func performDaemonStart(label: String = pinnedAgentLabel) -> String {
-    guard let args = launchctlStartArgs(uid: getuid(), label: label) else {
-        return "Start refused (unexpected agent label)"
+/// The system side of Start: SMAppService status and register, launchctl print and
+/// kickstart on the pinned label. Nil for any other label. Errors go to the system log
+/// with their detail; the app shows the plain line from `runStartAgent`.
+func systemStartAgentSeams(
+    label: String, progress: @escaping (String) -> Void
+) -> StartAgentSeams? {
+    guard let args = launchctlStartArgs(uid: getuid(), label: label) else { return nil }
+    let plistName = label + ".plist"
+    return StartAgentSeams(
+        readRegistration: { probeLoginItemState(plistName: plistName) },
+        isRunning: {
+            if case .running = probeDaemonStatus(label: label, timeoutSec: 1.0) { return true }
+            return false
+        },
+        register: {
+            if let reason = registerLoginAgentService(plistName: plistName) {
+                NSLog("Browxai Start: login agent register failed: %@", reason)
+                return false
+            }
+            return true
+        },
+        kickstart: {
+            let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
+            if res.timedOut { return .timedOut }
+            if res.exitCode != 0 {
+                let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                NSLog("Browxai Start: launchctl kickstart exited %d: %@", res.exitCode, detail)
+                return .failed
+            }
+            return .ok
+        },
+        waitUntilRunning: { waitForDaemonState(label: label, wantRunning: true, deadlineSec: 3.0) },
+        progress: progress)
+}
+
+/// Start the background service. Registers the login agent first when nothing has
+/// (a fresh install), the same call the Start at login switch makes, so Start at login
+/// reads on afterwards. See status-start-agent-model.swift for each plan.
+func performDaemonStart(
+    label: String = pinnedAgentLabel, progress: @escaping (String) -> Void = { _ in }
+) -> ActionFeedback {
+    guard let seams = systemStartAgentSeams(label: label, progress: progress) else {
+        return ActionFeedback(message: "Start refused (unexpected agent label)")
     }
-    let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
-    if res.timedOut { return "Start daemon timed out" }
-    if res.exitCode != 0 {
-        let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        return detail.isEmpty
-            ? "Start failed (launchctl exit \(res.exitCode))"
-            : "Start failed (\(detail))"
-    }
-    return waitForDaemonState(label: label, wantRunning: true, deadlineSec: 3.0)
-        ? "Daemon started"
-        : "Start requested (waiting for daemon)"
+    return runStartAgent(seams)
 }
 
 func performDaemonStop(label: String = pinnedAgentLabel) -> String {
@@ -98,6 +128,19 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
 
 // MARK: - Login Item Register / Unregister (macOS 13+)
 
+/// The one SMAppService register call for the login agent. The Start at login switch
+/// and Start both use it. Nil on success, the error text otherwise.
+func registerLoginAgentService(plistName: String) -> String? {
+    guard plistName == pinnedAgentPlistName else { return "unexpected plist" }
+    guard #available(macOS 13.0, *) else { return "SMAppService needs macOS 13 or later" }
+    do {
+        try SMAppService.agent(plistName: plistName).register()
+    } catch {
+        return error.localizedDescription
+    }
+    return nil
+}
+
 func performLoginItemRegister(plistName: String = pinnedAgentPlistName) -> String {
     guard plistName == pinnedAgentPlistName else {
         return "Login item register refused (unexpected plist)"
@@ -105,11 +148,8 @@ func performLoginItemRegister(plistName: String = pinnedAgentPlistName) -> Strin
     guard #available(macOS 13.0, *) else {
         return "macOS 13+ required; run 'browxai-launcher login-item register' in Terminal"
     }
-    let service = SMAppService.agent(plistName: plistName)
-    do {
-        try service.register()
-    } catch {
-        return "Login item register failed: \(error.localizedDescription)"
+    if let reason = registerLoginAgentService(plistName: plistName) {
+        return "Login item register failed: \(reason)"
     }
     return "Login item: \(probeLoginItemState(plistName: plistName).summary)"
 }

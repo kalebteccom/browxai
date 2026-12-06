@@ -91,6 +91,10 @@ func buildCompanionOverview(
                 title: pendingAction == .daemonRestart ? "Restarting..." : "Restart service",
                 action: .daemonRestart, enabled: !busy))
     }
+    // The button a feedback line carries, such as Open Login Items after Start.
+    if let title = popover.feedbackActionTitle {
+        buttons.append(CompanionButton(title: title, action: popover.feedbackAction, enabled: true))
+    }
 
     return CompanionOverview(popover: popover, details: details, buttons: buttons)
 }

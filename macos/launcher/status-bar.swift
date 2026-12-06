@@ -330,7 +330,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func updateOnboarding() {
         guard let snapshot = lastSnapshot else { return }
         onboarding.update(
-            setup: buildOnboardingSetup(snapshot, pendingAction: pendingAction),
+            setup: buildOnboardingSetup(snapshot, pendingAction: pendingAction, feedback: lastFeedback),
             snippet: buildMcpSnippets(wrapperPath: packagedWrapperPath()).first)
     }
 
@@ -770,18 +770,25 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func runAsyncAction(
         _ action: PendingAction, then: (() -> Void)? = nil, work: @escaping () -> String
     ) {
+        runAsyncFeedbackAction(action, then: then) { ActionFeedback(message: work()) }
+    }
+
+    /// The same, for work whose line carries a button (Start's Open Login Items).
+    private func runAsyncFeedbackAction(
+        _ action: PendingAction, then: (() -> Void)? = nil, work: @escaping () -> ActionFeedback
+    ) {
         guard pendingAction == nil else { return }
         pendingAction = action
         lastFeedback = nil
         renderCurrentState()
         let layoutCopy = layout
         probeQueue.async { [weak self] in
-            let message = work()
+            let feedback = work()
             let snapshot = collectStatusSnapshot(layoutCopy)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.pendingAction = nil
-                self.lastFeedback = ActionFeedback(message: message)
+                self.lastFeedback = feedback
                 self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 self.renderCurrentState()
@@ -943,7 +950,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             refuseInvalidBundleID()
             return
         }
-        runAsyncAction(.daemonStart) { performDaemonStart(label: label) }
+        // On a fresh install Start registers the agent first and shows
+        // "Starting the Browxai service" while it does (status-start-agent-model.swift).
+        let progress: (String) -> Void = { [weak self] line in
+            DispatchQueue.main.async {
+                guard let self = self, self.pendingAction == .daemonStart else { return }
+                self.lastFeedback = ActionFeedback(message: line)
+                self.renderCurrentState()
+            }
+        }
+        runAsyncFeedbackAction(.daemonStart) { performDaemonStart(label: label, progress: progress) }
     }
 
     @objc private func stopDaemon(_ sender: Any?) {
