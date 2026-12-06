@@ -28,7 +28,11 @@ import { createConnection, type Socket } from "node:net";
 import { randomBytes } from "node:crypto";
 import { log } from "../util/logging.js";
 import { PACKAGE_VERSION } from "../util/version.js";
-import { capabilityMissing, type CapabilityConfig } from "../util/capabilities.js";
+import {
+  capabilityMissing,
+  withStartTimeCapability,
+  type CapabilityConfig,
+} from "../util/capabilities.js";
 import { MAX_UNFLUSHED_BYTES } from "./operator-view.js";
 import { ViewHub, type LiveViewRegistry, type ViewSink } from "./operator-view-hub.js";
 import {
@@ -69,6 +73,9 @@ export interface OperatorAnswer {
  *  `timed out after <n>ms`), on cancel and when the channel is closed. */
 export interface OperatorChannel {
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer>;
+  /** True while the daemon is connected and past the handshake. A caller uses
+   *  it only to say why a request ended; it changes no answer. */
+  connected?(): boolean;
   /** Where sessions register their frame source. Present only with `live-view`
    *  on. The server's session registry wires it; no tool reaches it. */
   readonly liveView?: LiveViewRegistry;
@@ -136,6 +143,10 @@ class OperatorLink implements OperatorChannel {
 
   start(): void {
     this.#connect();
+  }
+
+  connected(): boolean {
+    return this.#state === "ready";
   }
 
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
@@ -448,7 +459,34 @@ export function operatorCombinationWarnings(caps: CapabilityConfig): string[] {
   return out;
 }
 
-/** Open the channel for this server, or return null when it is not wanted.
+/** Where the server's start-time capability list came from. `ceiling` is
+ *  BROWX_CAPABILITIES from the start-time environment (the default set when it
+ *  is unset), before a saved `capabilities` list narrows it. */
+export interface OperatorChannelSources {
+  ceiling: readonly string[];
+}
+
+/** Whether this start opens the channel. `operator-channel` is a
+ *  launcher-hosted safety channel, not an agent power, so with `sources` the
+ *  start-time ceiling decides: a saved list that leaves the name out does not
+ *  close it. A saved list cannot open it either, because a name the ceiling
+ *  leaves out is off whatever the saved list says. A saved list that leaves the
+ *  name out while a variable is missing keeps the channel closed, so a start
+ *  that was never handed a socket and a token does not fail on their absence.
+ *  Without `sources` the decision is `caps` alone. */
+export function operatorChannelWanted(
+  caps: CapabilityConfig,
+  handedOver: boolean,
+  sources?: OperatorChannelSources,
+): boolean {
+  const inSavedSet = !capabilityMissing("operator-channel", caps);
+  if (!sources) return inSavedSet;
+  if (!sources.ceiling.includes("operator-channel")) return false;
+  return inSavedSet || handedOver;
+}
+
+/** Open the channel for this server, or return null when it is not wanted
+ *  (`operatorChannelWanted` decides, from the start-time ceiling in `sources`).
  *
  *  Reads and removes `BROWX_OPERATOR_SOCKET` and `BROWX_OPERATOR_TOKEN` from
  *  `env` in every case. With the capability off nothing is opened and DevTools
@@ -460,22 +498,29 @@ export function operatorCombinationWarnings(caps: CapabilityConfig): string[] {
 export function openOperatorChannel(
   caps: CapabilityConfig,
   env: NodeJS.ProcessEnv = process.env,
+  sources?: OperatorChannelSources,
 ): OperatorChannel | null {
   const { socketPath, token } = takeOperatorEnv(env);
   const liveView = !capabilityMissing("live-view", caps);
-  if (liveView && capabilityMissing("operator-channel", caps)) {
+  const wanted = operatorChannelWanted(caps, !!socketPath && !!token, sources);
+  if (liveView && !wanted) {
     // Frames go only to the daemon, and the daemon is on the operator channel.
     throw new Error(
       "live-view: refusing to start: the live-view capability needs operator-channel, because frames go only to the daemon on its socket",
     );
   }
-  if (capabilityMissing("operator-channel", caps)) {
+  if (!wanted) {
     if (socketPath || token) {
       log.warn(
         "BROWX_OPERATOR_SOCKET or BROWX_OPERATOR_TOKEN is set but the operator-channel capability is off; the channel stays closed and DevTools stays the answer path. Add operator-channel to BROWX_CAPABILITIES to use it.",
       );
     }
     return null;
+  }
+  if (capabilityMissing("operator-channel", caps)) {
+    log.info(
+      "operator-channel: BROWX_CAPABILITIES names it and the saved capabilities list leaves it out; the channel opens, because a saved list does not narrow a start-time safety channel",
+    );
   }
   if (!socketPath || !token) {
     // The capability was asked for, so a channel that is not there would leave
@@ -504,4 +549,17 @@ export function openOperatorChannel(
   const link = new OperatorLink(socketPath, token, liveView);
   link.start();
   return link;
+}
+
+/** The server's channel and its live capability set. `savedCaps` is the set a
+ *  saved list narrowed, `ceiling` the start-time list. When the channel opens,
+ *  the live set names `operator-channel` even if the saved list left it out. */
+export function openServerOperatorChannel(
+  savedCaps: CapabilityConfig,
+  ceiling: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { operator: OperatorChannel | null; caps: CapabilityConfig } {
+  const operator = openOperatorChannel(savedCaps, env, { ceiling });
+  const caps = operator ? withStartTimeCapability(savedCaps, "operator-channel") : savedCaps;
+  return { operator, caps };
 }
