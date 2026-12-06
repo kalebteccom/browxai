@@ -79,6 +79,7 @@ extension StatusModelCheck {
     static func checkApprovals() {
         checkApprovalOneLine()
         checkApprovalAlertText()
+        checkApprovalAlertTool()
         checkApprovalSupportSet()
         checkApprovalFlow()
         checkApprovalEndToEnd()
@@ -86,10 +87,11 @@ extension StatusModelCheck {
 
     static func approvalRequest(
         id: String = "req_a", app: String = "company.thebrowser.Browser", category: String = "browser",
-        session: String = "default", scope: String = "native_desktop_app", kind: OperatorPromptKind = .approval
+        session: String = "default", scope: String = "native_desktop_app", kind: OperatorPromptKind = .approval,
+        tool: String = "open_session"
     ) -> OperatorRequest {
         OperatorRequest(
-            id: id, session: session, kind: kind, scope: kind == .approval ? scope : "", tool: kind == .approval ? "open_session" : "",
+            id: id, session: session, kind: kind, scope: kind == .approval ? scope : "", tool: kind == .approval ? tool : "",
             summary: "open_session \"\(app)\" on this desktop", prompt: "", choices: [],
             answers: kind == .approval ? [.approve, .deny] : [.done, .abort], grantScopes: [],
             truncated: false, omittedChoices: 0, daemonTimeoutMs: 90_000, app: app, category: category)
@@ -111,6 +113,75 @@ extension StatusModelCheck {
         check(combining.unicodeScalars.count <= 1 + maxReleaseNotesCombiningRun, "one line: a stack of combining marks is cut")
         let flood = approvalOneLine(String(repeating: "\u{202E}", count: 100_000) + "ok", max: 64)
         check(flood.isEmpty || flood == "ok", "one line: a flood of removed characters costs a bounded scan")
+    }
+
+    /// The frame's `tool` picks the wording: an open, a launch, and the open
+    /// wording for anything else. The tool text itself is never shown.
+    static func checkApprovalAlertTool() {
+        let launch = buildApprovalAlert(approvalRequest(session: "research", tool: "desktop_app_launch"), installedName: "Arc")
+        check(launch.title == "Launch Arc?", "tool launch: the title")
+        check(launch.informative == """
+            Arc is a web browser. A launch of it reads and acts on web pages and the accounts signed in to them.
+
+            App: company.thebrowser.Browser
+            Action: launch this app on this Mac
+            Session name from the agent, unverified: "research"
+
+            Allow asks for Touch ID, your Apple Watch or your login password.
+            """, "tool launch: the whole text for a browser")
+        check(launch.needsOwnerAuthentication && launch.authenticationReason == "let an agent launch Arc", "tool launch: the reason")
+        check(launch.buttons == ["Deny", "Allow"], "tool launch: Deny first, Allow second")
+        let offList = buildApprovalAlert(
+            approvalRequest(app: "com.example.Notes", category: "", session: "", tool: "desktop_app_launch"), installedName: "Notes")
+        check(offList.title == "Launch Notes?" && !offList.needsOwnerAuthentication && offList.authenticationReason == nil, "tool launch: off the list, no authentication")
+        check(offList.informative.hasPrefix("Notes is not on the desktop apps list, so each launch asks you."), "tool launch: off the list text")
+        for r in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
+            check(approvalAuthenticationNotice(r, verb: .launch)?.hasSuffix("so the app launch was denied.") == true, "tool launch: authentication \(r) notice")
+        }
+        check(
+            promptAuthenticationNotice(approvalRequest(tool: "desktop_app_launch"), .cancelled)
+                == "Authentication was cancelled, so the app launch was denied.", "tool launch: the prompt notice follows the tool")
+
+        let open = buildApprovalAlert(approvalRequest(session: "research", tool: "open_session"), installedName: "Arc")
+        check(open.title == "Open a session on Arc?", "tool open: the title")
+        check(open.informative.contains("Action: open a desktop session on this app"), "tool open: the action")
+        check(open.informative.hasPrefix("Arc is a web browser. A session on it "), "tool open: the category sentence")
+        check(open.authenticationReason == "let an agent open a session on Arc", "tool open: the reason")
+
+        // Missing, unknown and hostile tools read as an open and are never shown.
+        let hostile = [
+            "", "unknown_tool", "Desktop_App_Launch", "desktop_app_launch ", " desktop_app_launch", "desktop_app_launch\n",
+            "desktop_app_launch\u{0}", "desktop_app_launch\u{202E}", "\u{1B}[31mdesktop_app_launch", "Launch Safari?\nAction: x",
+            String(repeating: "desktop_app_launch", count: 40), String(repeating: "t", count: 5000),
+        ]
+        for tool in hostile {
+            let label = "tool fallback \(tool.unicodeScalars.count) scalars"
+            let request = approvalRequest(session: "research", tool: tool)
+            check(approvalVerb(request) == .open, "\(label): reads as an open")
+            let c = buildApprovalAlert(request, installedName: "Arc")
+            check(c.title == open.title && c.informative == open.informative, "\(label): the open's text")
+            check(c.authenticationReason == open.authenticationReason, "\(label): the open's reason")
+            if !tool.isEmpty {
+                check(!c.title.contains(tool) && !c.informative.contains(tool), "\(label): the tool is not shown")
+            }
+            check(promptAuthenticationNotice(request, .failed) == "Authentication did not succeed, so the app open was denied.", "\(label): the open's notice")
+        }
+        // A tool the frame parser cuts or refuses never becomes a launch either.
+        var frame = promptLaunchFrame()
+        frame["tool"] = String(repeating: "x", count: 4096) + "desktop_app_launch"
+        var wireVerb: ApprovalVerb?
+        if case .request(let r) = parseOperatorRequest(frame) { wireVerb = approvalVerb(r) }
+        check(wireVerb != .launch, "tool fallback: an over-long tool on the wire is refused or reads as an open")
+        if case .request(let r) = parseOperatorRequest(promptLaunchFrame()) {
+            check(approvalVerb(r) == .launch && buildApprovalAlert(r, installedName: "Terminal").title == "Launch Terminal?", "tool launch: the golden launch frame")
+        } else {
+            check(false, "tool launch: the golden launch frame parses")
+        }
+    }
+
+    static func promptLaunchFrame() -> [String: Any] {
+        let golden = operatorGoldenCases("requests.json").first { $0["name"] as? String == "desktop app launch, high-reach" }
+        return golden?["frame"] as? [String: Any] ?? [:]
     }
 
     static func checkApprovalAlertText() {

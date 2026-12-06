@@ -542,7 +542,10 @@ here:
 - **A desktop app open says what it reaches.** For `native_desktop_app` on a
   named macOS app, the title names the app by the name its installed bundle
   gives for the trusted bundle id, and the text says what the high-reach
-  category reaches in plain words, with the bundle id and the action.
+  category reaches in plain words, with the bundle id and the action. The
+  words follow the request's tool: `desktop_app_launch` reads as a launch
+  ("Launch Arc?", "launch this app on this Mac"), and `open_session` or any
+  other value reads as a session open. The tool text itself is never shown.
 - **Deny first on every approval.** Deny is the default button and Escape;
   Allow is second. There is no remember option, and an Allow covers that one
   request.

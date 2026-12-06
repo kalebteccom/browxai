@@ -232,6 +232,9 @@ describe("open_session on macos-app for a listed high-reach app", () => {
         kind: "approval",
         scope: "native_desktop_app",
         tool: "open_session",
+        summary:
+          `open_session "${ARC}" on this desktop ` +
+          "(on the built-in high-reach list (browser), so every session open asks a person)",
         app: ARC,
         category: "browser",
       },
@@ -333,6 +336,9 @@ describe("open_session on macos-app for a listed high-reach app", () => {
         kind: "approval",
         scope: "native_desktop_app",
         tool: "desktop_app_launch",
+        summary:
+          `desktop_app_launch "${ARC}" on this desktop ` +
+          "(on the built-in high-reach list (browser), so every launch asks a person)",
         app: ARC,
         category: "browser",
       },

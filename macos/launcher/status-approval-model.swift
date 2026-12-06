@@ -1,6 +1,7 @@
-// Pure model for the approval alert the menu-bar app shows when a desktop
-// session asks to open a named macOS app (the `native_desktop_app` hold, tool
-// `open_session`). Every other prompt's text is in status-prompt-model.swift,
+// Pure model for the approval alert the menu-bar app shows when an agent asks
+// to open a desktop session on a named macOS app, or to launch one from inside
+// a session (the `native_desktop_app` hold, tool `open_session` or
+// `desktop_app_launch`). Every other prompt's text is in status-prompt-model.swift,
 // and the flow that shows them all is status-prompt-flow-model.swift. No
 // AppKit and no LocalAuthentication: the presenter and the authenticator are
 // seams (status-prompt-coordinator.swift), so the self-check drives every path
@@ -10,7 +11,12 @@
 // - The title names the app by the name its installed bundle gives, looked up
 //   from the trusted bundle id. The bundle id itself is on its own line.
 // - The category from browxai's high-reach table, in plain words.
-// - The action, fixed text: "open a desktop session on this app".
+// - The action, fixed text per tool: "open a desktop session on this app", or
+//   "launch this app on this Mac" for `desktop_app_launch`. The title, the
+//   category sentence, the authentication reason and the notices follow the
+//   same split. Only the exact tool `desktop_app_launch` reads as a launch; any
+//   other value, missing, unknown, long or with control characters, reads as a
+//   session open, and the tool text itself is never shown.
 // - The agent's session name, on a line marked as unverified: cut to
 //   `approvalSessionMaxChars`, with control, bidi and other format characters
 //   removed by the release notes sanitizer.
@@ -32,8 +38,43 @@ import Foundation
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
 let approvalAction = "open a desktop session on this app"
+let approvalLaunchAction = "launch this app on this Mac"
 let approvalDenyButton = "Deny"
 let approvalAllowButton = "Allow"
+
+/// What the approval asks to do with the app, read from the frame's `tool`.
+enum ApprovalVerb: Equatable {
+    case open
+    case launch
+}
+
+/// The exact tool `desktop_app_launch` is a launch. Anything else falls back to
+/// the session open wording, the stricter-sounding of the two.
+func approvalVerb(_ request: OperatorRequest) -> ApprovalVerb {
+    request.tool == "desktop_app_launch" ? .launch : .open
+}
+
+/// The fixed words for one verb. `name` is the cleaned app name.
+struct ApprovalVerbWords: Equatable {
+    let verb: ApprovalVerb
+
+    var action: String { verb == .launch ? approvalLaunchAction : approvalAction }
+    /// Before the category's reach clause: "A session on it runs commands as you."
+    var subject: String { verb == .launch ? "A launch of it" : "A session on it" }
+    /// In "so each open asks you".
+    var each: String { verb == .launch ? "launch" : "open" }
+    /// In "so the app open was denied".
+    var noticeNoun: String { verb == .launch ? "app launch" : "app open" }
+
+    func title(_ name: String) -> String {
+        verb == .launch ? "Launch \(name)?" : "Open a session on \(name)?"
+    }
+
+    /// For the system sheet: "Browxai is trying to <reason>."
+    func reason(_ name: String) -> String {
+        verb == .launch ? "let an agent launch \(name)" : "let an agent open a session on \(name)"
+    }
+}
 
 /// Untrusted text as one short line: the release notes sanitizer, then line
 /// breaks and tabs become spaces, runs of spaces collapse, double quotes become
@@ -139,16 +180,17 @@ struct ApprovalAlertContent: Equatable {
 func buildApprovalAlert(_ request: OperatorRequest, installedName: String?) -> ApprovalAlertContent {
     let name = approvalAppName(bundleID: request.app, installedName: installedName)
     let needsAuth = approvalNeedsOwnerAuthentication(request)
+    let verb = ApprovalVerbWords(verb: approvalVerb(request))
     var lines: [String] = []
     if needsAuth {
         let words = approvalCategoryWords(request.category)
-        lines.append("\(name) is \(words.what). A session on it \(words.reach).")
+        lines.append("\(name) is \(words.what). \(verb.subject) \(words.reach).")
     } else {
-        lines.append("\(name) is not on the desktop apps list, so each open asks you.")
+        lines.append("\(name) is not on the desktop apps list, so each \(verb.each) asks you.")
     }
     lines.append("")
     lines.append("App: \(request.app)")
-    lines.append("Action: \(approvalAction)")
+    lines.append("Action: \(verb.action)")
     let session = approvalOneLine(request.session, max: approvalSessionMaxChars)
     lines.append("Session name from the agent, unverified: \(session.isEmpty ? "(none)" : "\"\(session)\"")")
     if needsAuth {
@@ -156,11 +198,11 @@ func buildApprovalAlert(_ request: OperatorRequest, installedName: String?) -> A
         lines.append("Allow asks for Touch ID, your Apple Watch or your login password.")
     }
     return ApprovalAlertContent(
-        title: "Open a session on \(name)?",
+        title: verb.title(name),
         informative: lines.joined(separator: "\n"),
         buttons: [approvalDenyButton, approvalAllowButton],
         needsOwnerAuthentication: needsAuth,
-        authenticationReason: needsAuth ? "let an agent open a session on \(name)" : nil)
+        authenticationReason: needsAuth ? verb.reason(name) : nil)
 }
 
 /// The one-line notice for the status item when a prompt goes away unanswered.
@@ -174,11 +216,12 @@ func approvalAbandonNotice(_ cause: OperatorAbandonCause) -> String? {
     }
 }
 
-func approvalAuthenticationNotice(_ result: OwnerAuthenticationResult) -> String? {
+func approvalAuthenticationNotice(_ result: OwnerAuthenticationResult, verb: ApprovalVerb = .open) -> String? {
+    let noun = ApprovalVerbWords(verb: verb).noticeNoun
     switch result {
     case .authenticated: return nil
-    case .cancelled: return "Authentication was cancelled, so the app open was denied."
-    case .failed: return "Authentication did not succeed, so the app open was denied."
-    case .unavailable: return "This Mac could not ask for Touch ID or your login password, so the app open was denied."
+    case .cancelled: return "Authentication was cancelled, so the \(noun) was denied."
+    case .failed: return "Authentication did not succeed, so the \(noun) was denied."
+    case .unavailable: return "This Mac could not ask for Touch ID or your login password, so the \(noun) was denied."
     }
 }

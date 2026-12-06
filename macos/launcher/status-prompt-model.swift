@@ -373,7 +373,7 @@ func promptAbandonNotice(_ kind: OperatorPromptKind, _ cause: OperatorAbandonCau
 }
 
 func promptAuthenticationNotice(_ request: OperatorRequest, _ result: OwnerAuthenticationResult) -> String? {
-    if approvalIsShowable(request) { return approvalAuthenticationNotice(result) }
+    if approvalIsShowable(request) { return approvalAuthenticationNotice(result, verb: approvalVerb(request)) }
     switch result {
     case .authenticated: return nil
     case .cancelled: return "Authentication was cancelled, so the request was denied."

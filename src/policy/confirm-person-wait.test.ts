@@ -22,7 +22,8 @@ import {
 import { desktopOpenPrompt } from "./desktop-open-confirm.js";
 
 const APP = "company.thebrowser.Browser";
-const WHY = "on the built-in high-reach list (browser), so every session open asks a person";
+// The app policy's `why` for a launch; the open's says "every session open".
+const WHY = "on the built-in high-reach list (browser), so every launch asks a person";
 
 type Mode = "approve" | "deny" | "never" | "drop";
 

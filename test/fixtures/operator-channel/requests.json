@@ -797,7 +797,7 @@
           "kind": "approval",
           "scope": "native_desktop_app",
           "tool": "desktop_app_launch",
-          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every session open asks a person)",
+          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every launch asks a person)",
           "app": "com.apple.Terminal",
           "category": "terminal"
         }
@@ -813,7 +813,7 @@
         "kind": "approval",
         "scope": "native_desktop_app",
         "tool": "desktop_app_launch",
-        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every session open asks a person)",
+        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every launch asks a person)",
         "app": "com.apple.Terminal",
         "category": "terminal",
         "untrusted": ["summary", "session"],
