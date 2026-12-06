@@ -4,9 +4,12 @@
 // Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
 //   swiftc -O -target arm64-apple-macos14.0 \
 //     protocol.swift peer-auth.swift accessibility.swift capture.swift ax-action-model.swift \
-//     input.swift lifecycle.swift main.swift -o browxai-desktop-helper
+//     ax-read-model.swift input.swift lifecycle.swift serve-model.swift main.swift \
+//     -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
+// Up to 8 clients at once, each read on its own thread; every request runs on
+// the main thread, one at a time (serve-model.swift).
 // Default socket: ~/Library/Application Support/Browxai/run/desktop-helper.sock
 // With `--managed` (Browxai.app, launchd, the browxai daemon) it stays up and exits
 // cleanly when the operator Stop marker appears; see lifecycle.swift. Run by hand
@@ -356,7 +359,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], rol
     }
 }
 
-private func handleLine(_ lineData: Data, role: PeerRole) -> (response: Data, shouldClose: Bool) {
+private func handleLine(_ lineData: Data, role: PeerRole) -> DesktopHelperReply {
     guard let obj = try? JSONSerialization.jsonObject(with: lineData, options: []),
         let dict = obj as? [String: Any],
         (dict["jsonrpc"] as? String) == "2.0",
@@ -364,25 +367,75 @@ private func handleLine(_ lineData: Data, role: PeerRole) -> (response: Data, sh
         CFGetTypeID(idNum) != CFBooleanGetTypeID(),
         let method = dict["method"] as? String
     else {
-        return (
-            encodeErr(
+        return DesktopHelperReply(
+            response: encodeErr(
                 id: 0,
                 code: "desktop-helper-protocol-error",
                 message: "malformed JSON-RPC 2.0 request",
                 rpcCode: rpcErrorInvalidRequest
             ),
-            false
+            closeAfter: false
         )
     }
     let id = idNum.intValue
     let params = (dict["params"] as? [String: Any]) ?? [:]
     let resp = dispatchRequest(id: id, method: method, params: params, role: role)
-    return (resp, method == "close")
+    return DesktopHelperReply(response: resp, closeAfter: method == "close")
 }
 
-private func serveClient(fd: Int32, role: PeerRole) {
-    defer { close(fd) }
-    var buffer = Data()
+/// The serial queue every request runs on: the main thread, which does
+/// nothing else once the socket is open.
+private final class MainThreadSerialWork: DesktopHelperSerialWork {
+    private let condition = NSCondition()
+    private var jobs: [() -> Void] = []
+
+    func submit(_ job: @escaping () -> Void) {
+        condition.lock()
+        jobs.append(job)
+        condition.signal()
+        condition.unlock()
+    }
+
+    func runForever() -> Never {
+        while true {
+            condition.lock()
+            while jobs.isEmpty { condition.wait() }
+            let job = jobs.removeFirst()
+            condition.unlock()
+            job()
+        }
+    }
+}
+
+private let serialWork = MainThreadSerialWork()
+private let requestRouter = DesktopHelperRequestRouter(work: serialWork, execute: handleLine)
+private let clientTable = DesktopHelperClientTable()
+
+/// Run one request on the serial queue and wait for its reply. Called on the
+/// connection's own thread.
+private func performOnSerialWork(_ line: Data, role: PeerRole) -> DesktopHelperReply {
+    let done = DispatchSemaphore(value: 0)
+    var reply: DesktopHelperReply? = nil
+    requestRouter.submit(line: line, role: role) { result in
+        reply = result
+        done.signal()
+    }
+    done.wait()
+    return reply!
+}
+
+/// One client connection, on its own thread: peer check, then read, frame,
+/// run each request on the serial queue and write its reply, in order.
+private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUnsignedPeer: Bool) {
+    defer {
+        close(fd)
+        clientTable.release(connectionId)
+        touchActivity()
+    }
+    guard let role = authorizePeer(fd: fd, teamID: teamID, allowUnsignedPeer: allowUnsignedPeer) else {
+        return
+    }
+    var framer = WireLineFramer(maxBytes: maxWireLineBytes)
     var readBuf = [UInt8](repeating: 0, count: 8192)
     while !shouldStop {
         let n = read(fd, &readBuf, readBuf.count)
@@ -392,8 +445,8 @@ private func serveClient(fd: Int32, role: PeerRole) {
         }
         if n == 0 { return }
         touchActivity()
-        buffer.append(contentsOf: readBuf[0..<n])
-        if buffer.count > maxWireLineBytes {
+        switch framer.append(Data(readBuf[0..<n])) {
+        case .overflow:
             _ = writeAll(
                 fd: fd,
                 data: encodeErr(
@@ -403,14 +456,12 @@ private func serveClient(fd: Int32, role: PeerRole) {
                 )
             )
             return
-        }
-        while let newlineIndex = buffer.firstIndex(of: 0x0a) {
-            let lineData = buffer.subdata(in: 0..<newlineIndex)
-            buffer.removeSubrange(0...newlineIndex)
-            if lineData.isEmpty { continue }
-            let (response, closeAfter) = handleLine(lineData, role: role)
-            if !writeAll(fd: fd, data: response) { return }
-            if closeAfter { return }
+        case .lines(let lines):
+            for line in lines {
+                let reply = performOnSerialWork(line, role: role)
+                if !writeAll(fd: fd, data: reply.response) { return }
+                if reply.closeAfter { return }
+            }
         }
     }
 }
@@ -498,7 +549,7 @@ for src in [termSrc, intSrc] {
 }
 
 // A managed helper watches for the operator Stop marker on its own timer, so a
-// Stop lands within a second even while a client connection blocks the main loop.
+// Stop lands within a second even while a long request holds the serial queue.
 // G13: refuse input first, then exit cleanly.
 var stopMarkerWatch: DispatchSourceTimer? = nil
 if managed {
@@ -521,35 +572,54 @@ listenFd = openListeningSocket(at: chosenSocket)
 guard listenFd >= 0 else {
     exit(1)
 }
-defer { cleanupSocket() }
 
 touchActivity()
 
-// Poll accept() with a 1-second timeout so a standalone helper's idle timer exits cleanly.
-while !shouldStop {
-    var pfd = pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)
-    let ready = poll(&pfd, 1, 1000)
-    if ready < 0 {
-        if errno == EINTR { continue }
-        break
+/// Leave through the serial queue, after the request that is running.
+private func exitAfterRunningWork() {
+    serialWork.submit {
+        cleanupSocket()
+        exit(0)
     }
-    if ready == 0 {
-        if desktopHelperShouldExitIdle(idlePolicy, idleSeconds: idleDuration()) {
-            stderrLog("idle timeout reached, exiting")
+}
+
+// The acceptor polls accept() with a 1-second timeout so a standalone helper's
+// idle timer exits cleanly once no client is connected.
+let acceptor = Thread {
+    while !shouldStop {
+        var pfd = pollfd(fd: listenFd, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&pfd, 1, 1000)
+        if ready < 0 {
+            if errno == EINTR { continue }
             break
         }
-        continue
+        if ready == 0 {
+            if desktopHelperIdleExitDue(idlePolicy, idleSeconds: idleDuration(), connectedClients: clientTable.count) {
+                stderrLog("idle timeout reached, exiting")
+                break
+            }
+            continue
+        }
+        let clientFd = accept(listenFd, nil, nil)
+        if clientFd < 0 { continue }
+        touchActivity()
+        guard let connectionId = clientTable.admit() else {
+            _ = writeAll(
+                fd: clientFd,
+                data: encodeErr(id: 0, code: desktopHelperBusyCode, message: desktopHelperBusyMessage())
+            )
+            close(clientFd)
+            continue
+        }
+        let connection = Thread {
+            serveClient(fd: clientFd, connectionId: connectionId, teamID: selfTeam, allowUnsignedPeer: allowUnsigned)
+        }
+        connection.name = "desktop-helper.client.\(connectionId)"
+        connection.start()
     }
-    let clientFd = accept(listenFd, nil, nil)
-    if clientFd < 0 {
-        if errno == EINTR { continue }
-        continue
-    }
-    touchActivity()
-    guard let peerRole = authorizePeer(fd: clientFd, teamID: selfTeam, allowUnsignedPeer: allowUnsigned) else {
-        close(clientFd)
-        continue
-    }
-    serveClient(fd: clientFd, role: peerRole)
-    touchActivity()
+    exitAfterRunningWork()
 }
+acceptor.name = "desktop-helper.acceptor"
+acceptor.start()
+
+serialWork.runForever()

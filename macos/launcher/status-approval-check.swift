@@ -495,12 +495,17 @@ extension StatusModelCheck {
         expectAnswer("req_e7", "approve", "back to back: the second answer")
         check(ui.sync { auth.reasons.count } == 3, "e2e back to back: no authentication for it")
 
-        // 7. The app's own timer: the server refuses at 90 seconds and the alert comes down.
+        // 7. The app's own timer: with no timeout frame from the daemon, the
+        // server refuses 3 seconds after 90 and the alert comes down.
         d.request(desktopOpenFrame(id: "req_e8", app: "com.apple.Terminal", category: "terminal"))
         check(eventually { shownCount() == 8 }, "e2e timeout: the alert is up")
         clock.advance(90_000)
         host.tick()
-        expectAnswer("req_e8", "deny", "the app's timer refuses at 90 seconds")
+        usleep(50_000)
+        check(ui.sync { presenter.aborts } == 1, "e2e timeout: the alert stays up through the grace")
+        clock.advance(operatorPromptDeadlineGraceMs)
+        host.tick()
+        expectAnswer("req_e8", "deny", "the app's timer refuses at 90 seconds plus the grace")
         check(eventually { ui.sync { presenter.aborts } == 2 }, "e2e timeout: the alert is taken down")
 
         // 8. The daemon goes away mid-prompt.

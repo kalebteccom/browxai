@@ -214,6 +214,9 @@ func performStartDesktopHelper(
 
 // MARK: - Stop Desktop Helper (operator Stop)
 
+/// The result line of a Stop that took: the socket no longer answers.
+let desktopHelperStoppedLine = "Helper stopped"
+
 /// Write the Stop marker next to `desktop-helper.sock`, then wait up to
 /// `pollTimeoutSec` for the socket to go quiet. A managed helper sees the marker
 /// within a second, refuses input and exits 0, so launchd does not restart it and
@@ -225,7 +228,7 @@ func performStopDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval =
     let deadline = CFAbsoluteTimeGetCurrent() + pollTimeoutSec
     while CFAbsoluteTimeGetCurrent() < deadline {
         if case .notRunning = probeDesktopHelperHello(socketPath: socketPath, timeoutSec: 0.75) {
-            return "Helper stopped"
+            return desktopHelperStoppedLine
         }
         usleep(200_000)
     }

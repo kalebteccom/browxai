@@ -92,8 +92,15 @@ export class DesktopHelperClient implements DesktopDriver {
 
   private settle(response: RpcResponse): void {
     const call = this.pending.get(response.id);
-    // An answer to nothing pending (a call that already timed out) is dropped.
-    if (!call) return;
+    if (!call) {
+      // The helper refuses a connection over its limit before any request,
+      // with id 0, then closes. That refusal ends the connection.
+      if ("error" in response && response.error.data?.code === DESKTOP_EXTRA_CODES.helperBusy) {
+        this.fail(new DesktopError(DESKTOP_EXTRA_CODES.helperBusy, response.error.message));
+      }
+      // Any other answer to nothing pending (a call that already timed out) is dropped.
+      return;
+    }
     this.pending.delete(response.id);
     clearTimeout(call.timer);
     if ("error" in response) {

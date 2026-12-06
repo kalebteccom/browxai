@@ -52,7 +52,9 @@ export function pickTargetWindow(
   if (!chosen) {
     throw new DesktopError(
       DESKTOP_EXTRA_CODES.windowNotFound,
-      `no open window was found for "${identity}". Open a window in the target app and retry.`,
+      `the helper read the window list of "${identity}" and it is empty: the app has no open ` +
+        "window. Open a window in the target app and retry. A window list the helper cannot " +
+        `read refuses with ${DESKTOP_EXTRA_CODES.axError} instead, naming the Accessibility error.`,
     );
   }
   return chosen;

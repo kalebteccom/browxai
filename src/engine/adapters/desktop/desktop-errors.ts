@@ -75,6 +75,12 @@ export const DESKTOP_EXTRA_CODES = {
   idInvalid: "desktop-app-id-invalid",
   /** No window of the target app matches the selector. */
   windowNotFound: "desktop-window-not-found",
+  /** The macOS helper could not read the target app's windows from
+   *  Accessibility. The message names the AXError and the pid. Never an empty
+   *  window list. */
+  axError: "desktop-ax-error",
+  /** The helper already serves its maximum number of connections. */
+  helperBusy: "desktop-helper-busy",
   /** No signed release artifact is pinned for this OS and architecture yet. */
   helperNotPublished: "desktop-helper-not-published",
   /** Installed or downloaded helper SHA-256 or byte length disagrees with its pin. */

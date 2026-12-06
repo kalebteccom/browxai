@@ -245,11 +245,22 @@ extension StatusModelCheck {
         // The request's own timeout.
         var m = opReadyMachine(now: 100)
         _ = m.received(opLine(opRequestFields(.confirm, id: "t", timeoutMs: 120_000)), now: 100)
-        check(m.nextDeadline == 120_100, "timeout: the request's own")
-        check(m.tick(now: 120_099).isEmpty, "timeout: not yet")
-        let out = m.tick(now: 120_100)
+        check(operatorPromptDeadlineGraceMs == 3_000, "timeout: the grace is 3 seconds")
+        check(m.nextDeadline == 123_100, "timeout: the request's own, plus the grace")
+        check(m.tick(now: 120_100).isEmpty, "timeout: the frame's own deadline leaves it up")
+        check(m.tick(now: 123_099).isEmpty, "timeout: not yet")
+        let out = m.tick(now: 123_100)
         check(opAnswers(out) == ["t=abort"] && opDismissed(out) == ["t:server-timeout"], "timeout: refused and dismissed")
         check(m.nextDeadline == nil, "timeout: nothing left")
+
+        // browxai's own timeout frame inside the grace: dismissed as its
+        // timeout, and the app sends no refusal of its own.
+        var g = opReadyMachine(now: 0)
+        _ = g.received(opLine(opRequestFields(.approval, id: "g", timeoutMs: 90_000)), now: 0)
+        check(g.tick(now: 90_000).isEmpty, "grace: nothing at the frame's deadline")
+        let resolved = g.received(opLine(["type": "resolved", "id": "g", "outcome": "timeout", "by": "browxai"]), now: 91_000)
+        check(opAnswers(resolved).isEmpty && opDismissed(resolved) == ["g:daemon-timeout"], "grace: browxai's timeout frame dismisses without a refusal")
+        check(g.nextDeadline == nil && opAnswers(g.tick(now: 93_000)).isEmpty, "grace: nothing left for the app's timer")
 
         // Bounded by the hard maximum.
         var h = OperatorServerMachine(token: opToken, support: .everyKind, hardMaxMs: 10_000)
@@ -257,8 +268,8 @@ extension StatusModelCheck {
         _ = h.received(opLine(["type": "hello", "nonce": opHello]), now: 0)
         _ = h.received(opLine(["type": "auth", "proof": operatorHandshakeProof(token: opToken, role: .browxai, helloNonce: opHello, daemonNonce: opNonce)]), now: 0)
         _ = h.received(opLine(opRequestFields(.approval, id: "long", timeoutMs: 3_600_000)), now: 0)
-        check(h.nextDeadline == 10_000, "timeout: capped at the hard maximum")
-        check(opAnswers(h.tick(now: 10_000)) == ["long=deny"], "timeout: an approval is denied at the cap")
+        check(h.nextDeadline == 13_000, "timeout: capped at the hard maximum, plus the grace")
+        check(opAnswers(h.tick(now: 13_000)) == ["long=deny"], "timeout: an approval is denied at the cap")
         check(operatorPromptHardMaxMs == 3_600_000, "timeout: the default cap is an hour")
 
         // Queued requests time out from their arrival, and the next one is shown.
@@ -266,9 +277,9 @@ extension StatusModelCheck {
         _ = q.received(opLine(opRequestFields(.approval, id: "q1", timeoutMs: 50_000)), now: 0)
         _ = q.received(opLine(opRequestFields(.approval, id: "q2", timeoutMs: 10_000)), now: 0)
         _ = q.received(opLine(opRequestFields(.approval, id: "q3", timeoutMs: 90_000)), now: 0)
-        let first = q.tick(now: 10_000)
+        let first = q.tick(now: 13_000)
         check(opAnswers(first) == ["q2=deny"] && opDismissed(first).isEmpty && q.activeId == "q1", "timeout: a queued request is refused without showing")
-        let second = q.tick(now: 50_000)
+        let second = q.tick(now: 53_000)
         check(opAnswers(second) == ["q1=deny"] && opPresented(second) == ["q3"], "timeout: the next is shown after one times out")
         let late = q.received(opLine(["type": "ping"]), now: 95_000)
         check(opAnswers(late) == ["q3=deny"], "timeout: timers also run when bytes arrive")

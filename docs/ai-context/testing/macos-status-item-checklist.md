@@ -267,6 +267,29 @@ stays open. The timer stops itself once all are closed.
       Expected: no helper, and the session open still refuses.
     - Click `Start Helper`. Expected: the marker is gone, the helper answers,
       and `open_session` on `macos-app` opens.
+    - Restart the helper: `Stop Helper`, then `Start Helper`. Expected: a new
+      helper pid, and `browxai desktop permissions` answers at once.
+    - List windows on a running app. With TextEdit open with two windows,
+      open a `macos-app` session on it and call `desktop_window_list`.
+      Expected: both windows, one with `focused: true`. On Arc with Little Arc
+      open next to a main window, `desktop_window_list` lists Little Arc too,
+      and `desktop_app_list` shows Arc with `frontmost: true` while Arc is in
+      front. An app whose windows Accessibility cannot read refuses with
+      `desktop-ax-error` naming the AXError and the pid, never an empty list.
+    - Two clients at once. Keep a `macos-app` session open from one MCP
+      client and, while it sits idle, run `browxai desktop permissions` in
+      Terminal. Expected: the command answers within a second or two; before
+      this change it timed out while the session was connected.
+    - A helper from an older build. With the helper running, replace
+      `Browxai.app` with a newer build (or `touch` the helper executable inside
+      the bundle) and relaunch `Browxai.app`. Expected: within a few seconds
+      the menu's `Status:` line reads "Restarted the desktop helper left from
+      an older build: ..." and `pgrep -fl browxai-desktop-helper` lists a new
+      pid started after the replace. Relaunch again: no restart.
+    - Stop stays stopped. Click `Stop Helper`, replace the app or `touch` the
+      helper executable again, relaunch `Browxai.app`. Expected: no helper
+      starts, `desktop-helper.stopped` is still there, and the `Status:` line
+      says nothing about a restart.
     - Standalone helper: run
       `".../Browxai Desktop Helper.app/Contents/MacOS/browxai-desktop-helper" serve --socket /tmp/dh.sock --idle-timeout 20`
       from Terminal. Expected: it exits on its own after about 20 s with
@@ -672,8 +695,12 @@ this app`, and the session name on the "unverified" line. Deny is the
       authentication was cancelled.
     - Time out. Repeat and leave the alert alone. Expected: at 90 seconds the
       alert closes by itself, `open_session` refuses with the no-answer
-      reason, and the menu's `Status:` line reads "An approval request
-      expired."
+      reason ("nobody answered the prompt ... within 90 seconds", never "the
+      operator denied"), and the menu's `Status:` line reads "An approval
+      request expired." The app keeps the alert up for 3 seconds past the
+      frame's deadline so browxai's own timeout arrives first; with the
+      daemon stopped mid-prompt (`kill -STOP <daemon pid>`, then `kill -CONT`)
+      the app closes it by itself about 93 seconds in.
     - Kill the daemon during a prompt. Repeat, and while the alert is up run
       `kill -9 <daemon pid>`. Expected: the alert closes by itself, the menu
       reads `Approvals: Not connected` and then `Approvals: Ready` once launchd

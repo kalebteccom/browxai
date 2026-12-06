@@ -162,10 +162,13 @@ enum HelperSocketCallResult {
 
 /// Verify POSIX socket/parent safety (`checkPosixSocketSafety` parity), connect to
 /// the helper socket, send one JSON-RPC 2.0 line, and read one response line within `timeoutSec`.
+/// `onPeerPid` gets the kernel's pid for the process that accepted the
+/// connection (LOCAL_PEERPID), when it can be read.
 func sendDesktopHelperRPC(
     socketPath: String,
     requestLine: String,
-    timeoutSec: TimeInterval = 1.0
+    timeoutSec: TimeInterval = 1.0,
+    onPeerPid: ((pid_t) -> Void)? = nil
 ) -> HelperSocketCallResult {
     guard socketPath.hasPrefix("/") else {
         return .failed("socket path is not safe: path is not absolute")
@@ -258,6 +261,14 @@ func sendDesktopHelperRPC(
             return .notRunning
         } else {
             return .failed("connect error \(err)")
+        }
+    }
+
+    if let onPeerPid = onPeerPid {
+        var peerPid: pid_t = 0
+        var pidLen = socklen_t(MemoryLayout<pid_t>.size)
+        if getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peerPid, &pidLen) == 0, peerPid > 0 {
+            onPeerPid(peerPid)
         }
     }
 

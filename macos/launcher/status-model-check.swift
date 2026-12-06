@@ -1,7 +1,10 @@
 // Local standalone self-check for macos/launcher/status-model.swift,
 // macos/desktop-helper/peer-auth.swift (`peerMayCall`),
 // macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
-// macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the capability
+// macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the window list
+// read and serving several clients (macos/desktop-helper/ax-read-model.swift and
+// serve-model.swift, in status-desktop-helper-check.swift), the stale helper restart at
+// app start (status-helper-freshness-check.swift), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
 // what a capability switch writes and reports, with a fake daemon (status-capability-toggle-check.swift),
@@ -32,6 +35,9 @@
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
 //     macos/desktop-helper/lifecycle.swift macos/desktop-helper/ax-action-model.swift \
+//     macos/desktop-helper/ax-read-model.swift macos/desktop-helper/serve-model.swift \
+//     macos/launcher/status-desktop-helper-check.swift \
+//     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
 //     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
@@ -1521,6 +1527,11 @@ enum StatusModelCheck {
 
         // Capability and desktop app settings (status-capability-check.swift)
         checkCapabilitySettings()
+        // The window list read and serving several clients (status-desktop-helper-check.swift)
+        checkDesktopHelperReads()
+        checkDesktopHelperServe()
+        // A helper left from an older build at app start (status-helper-freshness-check.swift)
+        checkHelperFreshness()
         // The launcher handoff of the settings file (status-daemon-env-check.swift)
         checkDaemonEnvHandoff()
         // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)

@@ -218,6 +218,43 @@ describe("DesktopHelperClient against the fake helper", () => {
     await expect(c.frontmost()).rejects.toThrow(/^desktop-helper-closed: /);
   });
 
+  it("a busy refusal before any request ends the connection with its code", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.never("apps");
+    const c = new DesktopHelperClient(transport);
+    const pending = c.apps();
+    helper.sendRaw(
+      encodeFrame({
+        jsonrpc: "2.0",
+        id: 0,
+        error: {
+          code: -32000,
+          message: "the desktop helper is already serving 8 connections; close one and retry.",
+          data: { code: "desktop-helper-busy" },
+        },
+      }),
+    );
+    await expect(pending).rejects.toThrow(/^desktop-helper-busy: .*8 connections/);
+    await expect(c.frontmost()).rejects.toThrow(/^desktop-helper-busy: /);
+  });
+
+  it("an id 0 refusal with another code changes nothing", async () => {
+    const { helper, transport } = fakeHelper();
+    const c = new DesktopHelperClient(transport);
+    helper.sendRaw(
+      encodeFrame({
+        jsonrpc: "2.0",
+        id: 0,
+        error: {
+          code: -32600,
+          message: "malformed",
+          data: { code: "desktop-helper-protocol-error" },
+        },
+      }),
+    );
+    await expect(c.apps()).resolves.toBeDefined();
+  });
+
   it("a malformed frame from the helper closes the connection", async () => {
     const { helper, transport } = fakeHelper();
     helper.never("apps");

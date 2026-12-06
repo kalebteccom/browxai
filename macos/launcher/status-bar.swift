@@ -114,6 +114,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         ) { [weak self] _ in self?.presentCompanion() }
         // Probe once at launch so the icon badge is right before the first click.
         triggerRefresh()
+        refreshStaleHelperAtStart()
         let runner = UpdateCheckRunner(layout: layout)
         runner.onChange = { [weak self] model in
             guard let self = self else { return }
@@ -981,6 +982,23 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     @objc private func openLoginItemsSettings(_ sender: Any?) {
         openLoginItemsSettingsOnMain()
+    }
+
+    /// A desktop helper left running from an older build (Browxai.app was
+    /// replaced) is stopped and started again from this bundle. An operator
+    /// Stop stays: with the Stop marker present nothing happens.
+    private func refreshStaleHelperAtStart() {
+        let control = SystemDesktopHelperLifecycle(
+            appBundleURL: layout.contents.deletingLastPathComponent(),
+            socketPath: resolveDesktopHelperSocketPath())
+        probeQueue.async { [weak self] in
+            guard let message = desktopHelperRefreshMessage(refreshStaleDesktopHelper(control)) else { return }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.lastFeedback = ActionFeedback(message: message)
+                self.triggerRefresh()
+            }
+        }
     }
 
     @objc private func startDesktopHelper(_ sender: Any?) {

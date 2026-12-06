@@ -18,6 +18,12 @@ let operatorHandshakeTimeoutMs: UInt64 = 5_000
 /// The longest any prompt stays up, whatever its frame asks. browxai's own
 /// longest wait, an `await_human` at its 1 hour cap, fits.
 let operatorPromptHardMaxMs: UInt64 = 60 * 60 * 1_000
+/// How long after a prompt's own deadline the app waits before it refuses on
+/// its own. browxai's `resolved` timeout frame normally arrives inside this
+/// grace and dismisses the alert, so browxai reports that nobody answered in
+/// time; the app's refusal at the end of the grace only covers a frame that
+/// never comes.
+let operatorPromptDeadlineGraceMs: UInt64 = 3_000
 
 /// Which requests the app can put on screen. Anything else is refused at once.
 /// The app shows `.everyKind`; a narrower set models a kind the app cannot
@@ -302,7 +308,7 @@ struct OperatorServerMachine {
             guard hasRoom(request) else {
                 return refusal(request) + [.event(.refused(id: request.id, code: "queue-full"))]
             }
-            let deadline = now + min(request.daemonTimeoutMs, hardMaxMs)
+            let deadline = now + min(request.daemonTimeoutMs, hardMaxMs) + operatorPromptDeadlineGraceMs
             queue.append(Queued(request: request, deadline: deadline))
             return promote()
         }
@@ -378,7 +384,8 @@ struct OperatorServerMachine {
         return out + promote()
     }
 
-    /// Run the timers: the handshake deadline and every prompt's own.
+    /// Run the timers: the handshake deadline and every prompt's own, each
+    /// prompt's with `operatorPromptDeadlineGraceMs` added.
     mutating func tick(now: UInt64) -> [OperatorServerEffect] {
         switch link {
         case .awaitingHello(let d, _, _), .awaitingAuth(let d, _, _):
