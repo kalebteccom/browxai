@@ -60,6 +60,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var updateModel: UpdateModel?
     /// A toggle write is on its way to the state file.
     private var updateSavingToggle = false
+    /// The operator channel this app hosts for the daemon it starts, and the
+    /// alerts that answer every prompt it sends (status-operator-host.swift).
+    private var operatorHost: OperatorHost?
+    private var approvals: PromptCoordinator?
+    private var approvalsState: OperatorHostState?
 
     init(layout: Layout) {
         self.layout = layout
@@ -122,6 +127,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         runner.start()
         updateRunner = runner
+        startOperatorChannel()
         if shouldShowOnboarding(completedFlag: UserDefaults.standard.bool(forKey: onboardingCompletedDefaultsKey)) {
             presentOnboarding()
         }
@@ -136,6 +142,41 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     func applicationWillTerminate(_ notification: Notification) {
         stopOpenTimer()
         updateRunner?.stop()
+        // Denies a prompt that is open, then removes the socket and the token.
+        operatorHost?.stop()
+    }
+
+    // MARK: - Operator channel and approvals
+
+    /// Host the channel the daemon dials. This runs after the single-instance check in
+    /// `runStatusBarApp`; the host's lock keeps a second copy away from this copy's socket
+    /// and token. A fresh token per start means a daemon already running holds an older
+    /// one, so the host restarts it, which closes its open sessions.
+    private func startOperatorChannel() {
+        let team = readOwnTeamID()
+        let expectation = OperatorPeerExpectation(
+            uid: getuid(), nodePath: resolveRealPath(layout.node) ?? layout.node, appTeam: team)
+        let host = OperatorHost(
+            paths: OperatorPaths.forHome(NSHomeDirectory()), expectation: expectation,
+            inspector: OperatorSystemPeerInspector(expectation: expectation),
+            daemon: LaunchdOperatorDaemonControl(label: validatedCurrentAgentLabel()))
+        let coordinator = PromptCoordinator(
+            presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
+            names: LaunchServicesAppNames(),
+            answer: { [weak host] id, answer in host?.answer(id: id, answer) },
+            onNotice: { [weak self] line in
+                self?.lastFeedback = ActionFeedback(message: line)
+                self?.renderCurrentState()
+            })
+        host.sink = coordinator
+        host.onState = { [weak self] state in
+            self?.approvalsState = state
+            self?.renderCurrentState()
+        }
+        host.onLog = { line in NSLog("%@", line) }
+        operatorHost = host
+        approvals = coordinator
+        approvalsState = host.start()
     }
 
     // MARK: - NSMenuDelegate
@@ -762,7 +803,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             snapshot,
             pendingAction: pendingAction,
             feedback: lastFeedback,
-            updatePhase: updateDisplayPhase(updateSectionInput())
+            updatePhase: updateDisplayPhase(updateSectionInput()),
+            approvals: approvalsState
         )
         renderRows(rows)
     }
@@ -982,6 +1024,24 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func quitApp(_ sender: Any?) {
         stopOpenTimer()
         NSApp.terminate(nil)
+    }
+}
+
+/// The daemon restart the operator host asks for, on the same launchctl path and
+/// validated agent label as Restart Daemon. Without a valid label nothing restarts.
+final class LaunchdOperatorDaemonControl: OperatorDaemonControl {
+    private let label: String?
+
+    init(label: String?) { self.label = label }
+
+    func isRunning() -> Bool {
+        guard let label = label, case .running = probeDaemonStatus(label: label) else { return false }
+        return true
+    }
+
+    func restart() -> String {
+        guard let label = label else { return "Restart refused (unexpected agent label)" }
+        return performDaemonRestart(label: label)
     }
 }
 

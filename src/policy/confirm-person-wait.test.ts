@@ -1,6 +1,7 @@
 // The `native_desktop_app` confirm inside a session (`desktop_app_launch`) waits
 // 90 seconds on the session bridge, refuses with the open's wording when nobody
-// answers, and keeps no grant. Every other scope still waits 5 minutes. The
+// answers, and keeps no grant. Its prompt carries the trusted `app` and
+// `category` the session open sends. Every other scope still waits 5 minutes. The
 // bridge is real; the operator channel behind it is a fake that honours the
 // request's timeout on a fake clock.
 
@@ -18,9 +19,11 @@ import {
   confirmNavigation,
   type ConfirmContext,
 } from "./confirm.js";
+import { desktopOpenPrompt } from "./desktop-open-confirm.js";
 
 const APP = "company.thebrowser.Browser";
-const WHY = "on the built-in high-reach list (browser), so every session open asks a person";
+// The app policy's `why` for a launch; the open's says "every session open".
+const WHY = "on the built-in high-reach list (browser), so every launch asks a person";
 
 type Mode = "approve" | "deny" | "never" | "drop";
 
@@ -132,6 +135,75 @@ describe("native_desktop_app inside a session", () => {
       reason: "human-declined",
       asked: true,
     });
+  });
+});
+
+describe("the desktop_app_launch prompt carries the open's trusted app facts", () => {
+  it("a high-reach app: app and category, as open_session sends them", async () => {
+    const op = fakeChannel("approve");
+    await confirmNativeDesktopApp("desktop_app_launch", APP, WHY, ctxWith(op), {
+      category: "browser",
+    });
+    expect(op.asks[0]?.prompt).toEqual({
+      kind: "approval",
+      scope: "native_desktop_app",
+      tool: "desktop_app_launch",
+      summary: `desktop_app_launch "${APP}" on this desktop (${WHY})`,
+      app: APP,
+      category: "browser",
+    });
+    // One builder: the open's prompt differs only in the tool it names.
+    const open = desktopOpenPrompt({
+      identity: APP,
+      why: WHY,
+      sessionId: "arc",
+      category: "browser",
+    });
+    expect({ ...open, tool: "desktop_app_launch", summary: "" }).toEqual({
+      ...op.asks[0]!.prompt,
+      summary: "",
+    });
+  });
+
+  it("an app off the list that is not high-reach: app, and no category", async () => {
+    const op = fakeChannel("approve");
+    const why = "not on BROWX_DESKTOP_APPS";
+    await confirmNativeDesktopApp("desktop_app_launch", "com.example.notes", why, ctxWith(op), {});
+    expect(op.asks[0]?.prompt).toEqual({
+      kind: "approval",
+      scope: "native_desktop_app",
+      tool: "desktop_app_launch",
+      summary: `desktop_app_launch "com.example.notes" on this desktop (${why})`,
+      app: "com.example.notes",
+    });
+  });
+
+  it("with no operator channel the refusal is unchanged and nothing is asked", async () => {
+    const op = fakeChannel("approve");
+    const decision = await confirmNativeDesktopApp(
+      "desktop_app_launch",
+      APP,
+      WHY,
+      ctxWith(op, { bridge: null }),
+      { category: "browser" },
+    );
+    expect(decision).toEqual({
+      ok: false,
+      reason:
+        `native_desktop_app: "${APP}" is ${WHY}, so desktop_app_launch on the desktop needs a ` +
+        "person's approval, and this session has no human channel to ask on. Ask the operator " +
+        `to list "${APP}" in BROWX_DESKTOP_APPS if the agent should reach it. An app on the ` +
+        "built-in high-reach list still asks a person at every session open.",
+      asked: false,
+    });
+    expect(op.asks).toHaveLength(0);
+  });
+
+  it("a phone app keeps the generic prompt, with no app field", async () => {
+    const op = fakeChannel("approve");
+    await confirmNativeDeviceApp("app_launch", "com.x", "off", ctxWith(op));
+    expect(op.asks[0]?.prompt).not.toHaveProperty("app");
+    expect(op.asks[0]?.prompt).not.toHaveProperty("category");
   });
 });
 

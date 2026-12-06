@@ -89,8 +89,10 @@ export function registerDesktopTools(
         const e = await entryFor(session);
         const handle = requireDesktop(e.session);
         const ctx = host.confirmCtxFor(e);
-        const app = await launchDesktopApp(handle, id, (identity, why) =>
-          confirmNativeDesktopApp("desktop_app_launch", identity, why, ctx),
+        // `identity` is `id` parsed and checked by the session's app policy,
+        // and `facts.category` is that policy's high-reach category.
+        const app = await launchDesktopApp(handle, id, (identity, why, facts) =>
+          confirmNativeDesktopApp("desktop_app_launch", identity, why, ctx, facts),
         );
         return json({ ok: true, app });
       } catch (err) {

@@ -508,7 +508,8 @@ func buildStatusMenuRows(
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
     updatePhase: UpdatePhase = .idle,
-    homeDirectory: String = NSHomeDirectory()
+    homeDirectory: String = NSHomeDirectory(),
+    approvals: OperatorHostState? = nil
 ) -> [MenuRow] {
     var rows: [MenuRow] = []
     let busy = pendingAction != nil
@@ -549,6 +550,11 @@ func buildStatusMenuRows(
         )
         rows.append(
             MenuRow(title: stopTitle, enabled: !busy, action: .daemonStop, separatorBefore: false))
+    }
+    // Whether a high-reach app open can be approved: the operator channel this
+    // app hosts, as its server last reported it.
+    if let approvals = approvals {
+        rows.append(MenuRow(title: approvalsRowTitle(approvals), enabled: false, action: .none, separatorBefore: false))
     }
 
     // 2. Login Item status & actions

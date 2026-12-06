@@ -88,8 +88,20 @@ describe("desktopAppVerdict (G1, G3, G4)", () => {
   });
 
   it("listed and high-reach: a person at every open and launch, quit allowed", () => {
-    expect(verdict("open", "com.apple.Terminal")).toMatchObject({ kind: "confirm" });
-    expect(verdict("launch", "com.apple.Terminal")).toMatchObject({ kind: "confirm" });
+    // The category rides the verdict, so the open and the launch prompt carry the same one.
+    // The `why` names the verb the person is asked about.
+    expect(verdict("open", "com.apple.Terminal")).toEqual({
+      kind: "confirm",
+      identity: "com.apple.Terminal",
+      why: "on the built-in high-reach list (terminal), so every session open asks a person",
+      category: "terminal",
+    });
+    expect(verdict("launch", "com.apple.Terminal")).toEqual({
+      kind: "confirm",
+      identity: "com.apple.Terminal",
+      why: "on the built-in high-reach list (terminal), so every launch asks a person",
+      category: "terminal",
+    });
     expect(verdict("quit", "com.apple.Terminal")).toMatchObject({ kind: "allow" });
   });
 
@@ -107,7 +119,11 @@ describe("desktopAppVerdict (G1, G3, G4)", () => {
       kind: "confirm",
       why: "not on BROWX_DESKTOP_APPS",
     });
-    expect(verdict("launch", "com.example.notes")).toMatchObject({ kind: "confirm" });
+    expect(verdict("launch", "com.example.notes")).toEqual({
+      kind: "confirm",
+      identity: "com.example.notes",
+      why: "not on BROWX_DESKTOP_APPS",
+    });
     expect(verdict("quit", "com.example.notes")).toMatchObject({
       kind: "refuse",
       code: "desktop-app-not-allowlisted",

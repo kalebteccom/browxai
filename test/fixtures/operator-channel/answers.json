@@ -1,0 +1,656 @@
+{
+  "comment": "`checkAnswer` in src/helper/operator-protocol.ts on one answer frame against the rules of the request it names. The Swift side checks every answer it is about to send with `operatorCheckAnswer` and must agree on each case, so it never sends an answer browxai rejects. A value written `{ \"$repeat\": s, \"times\": n }` stands for `s` repeated `n` times; lengths count UTF-16 units, as JavaScript does.",
+  "cases": [
+    {
+      "name": "approve",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "approve"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "approve"
+      }
+    },
+    {
+      "name": "deny",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "deny"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "deny"
+      }
+    },
+    {
+      "name": "done on an approval",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "done"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "an unknown decision",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "yes"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "no decision",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {},
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a value on an approval",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "approve",
+        "value": true
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a null value on an approval",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "approve",
+        "value": null
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a session grant",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 900
+        }
+      },
+      "expect": {
+        "ok": true,
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 900
+        }
+      }
+    },
+    {
+      "name": "a workspace grant at the cap",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "workspace",
+          "ttlSeconds": 86400
+        }
+      },
+      "expect": {
+        "ok": true,
+        "decision": "approve",
+        "grant": {
+          "scope": "workspace",
+          "ttlSeconds": 86400
+        }
+      }
+    },
+    {
+      "name": "a grant over the cap",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "workspace",
+          "ttlSeconds": 86401
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a grant of zero seconds",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 0
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a fractional grant",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 1.5
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a grant ttl as text",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": "60"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a global grant",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "global",
+          "ttlSeconds": 60
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a grant that is not an object",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": "session"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a grant on a deny",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "grantable": "navigate_off_allowlist"
+      },
+      "frame": {
+        "decision": "deny",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 60
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "grant-not-allowed"
+      }
+    },
+    {
+      "name": "a grant where none may ride",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "approve",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 60
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "grant-not-allowed"
+      }
+    },
+    {
+      "name": "acknowledge done",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "acknowledge"
+      },
+      "frame": {
+        "decision": "done"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done"
+      }
+    },
+    {
+      "name": "acknowledge done with a value",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "acknowledge"
+      },
+      "frame": {
+        "decision": "done",
+        "value": true
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "acknowledge abort",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "acknowledge"
+      },
+      "frame": {
+        "decision": "abort"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "abort"
+      }
+    },
+    {
+      "name": "approve on a human request",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "acknowledge"
+      },
+      "frame": {
+        "decision": "approve"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "confirm true",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "confirm"
+      },
+      "frame": {
+        "decision": "done",
+        "value": true
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": true
+      }
+    },
+    {
+      "name": "confirm false",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "confirm"
+      },
+      "frame": {
+        "decision": "done",
+        "value": false
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": false
+      }
+    },
+    {
+      "name": "confirm as a number",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "confirm"
+      },
+      "frame": {
+        "decision": "done",
+        "value": 1
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "confirm with no value",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "confirm"
+      },
+      "frame": {
+        "decision": "done"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "confirm abort with a value",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "confirm"
+      },
+      "frame": {
+        "decision": "abort",
+        "value": true
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "choose the second",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": 1
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": 1
+      }
+    },
+    {
+      "name": "choose past the end",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": 2
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "choose below zero",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": -1
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "choose a fraction",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": 0.5
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "choose as a boolean",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": true
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "choose as text",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "choose",
+        "choiceCount": 2
+      },
+      "frame": {
+        "decision": "done",
+        "value": "0"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "input text",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": "abc"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": "abc"
+      }
+    },
+    {
+      "name": "input empty",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": ""
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": ""
+      }
+    },
+    {
+      "name": "input at the cap",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": {
+          "$repeat": "y",
+          "times": 10000
+        }
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": {
+          "$repeat": "y",
+          "times": 10000
+        }
+      }
+    },
+    {
+      "name": "input over the cap",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": {
+          "$repeat": "y",
+          "times": 10001
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "input at the cap in UTF-16 units",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": {
+          "$repeat": "😀",
+          "times": 5000
+        }
+      },
+      "expect": {
+        "ok": true,
+        "decision": "done",
+        "value": {
+          "$repeat": "😀",
+          "times": 5000
+        }
+      }
+    },
+    {
+      "name": "input over the cap in UTF-16 units",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": {
+          "$repeat": "😀",
+          "times": 5001
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "input as a number",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": 5
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "a grant on a human request",
+      "rules": {
+        "answers": ["done", "abort"],
+        "humanKind": "input"
+      },
+      "frame": {
+        "decision": "done",
+        "value": "a",
+        "grant": {
+          "scope": "session",
+          "ttlSeconds": 60
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "grant-not-allowed"
+      }
+    }
+  ]
+}

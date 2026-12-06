@@ -1,0 +1,866 @@
+{
+  "comment": "Request frames as `requestFrame` in src/helper/operator-frames.ts builds them (identity mask), with the class `classOf` gives. `app` is what the Swift side reads from each frame: the kind, whether a grant may ride, the refusal it sends when it does not show the request, the daemon's timeout, and whether the desktop-app-only support shows it. test/architecture/operator-channel-golden.test.ts rebuilds every frame and checks each refusal is an answer browxai accepts; macos/launcher/status-operator-protocol-check.swift parses every frame.",
+  "cases": [
+    {
+      "name": "confirm hook off the allowlist",
+      "id": "req_00000000000000000000000000000000",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "navigate_off_allowlist",
+          "tool": "navigate",
+          "summary": "navigate to https://pay.example.net/checkout (off the allowed-origins list)",
+          "grantable": "navigate_off_allowlist"
+        }
+      },
+      "class": "hook",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000000",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "navigate_off_allowlist",
+        "tool": "navigate",
+        "summary": "navigate to https://pay.example.net/checkout (off the allowed-origins list)",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "grantScopes": ["session", "workspace"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": true,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "confirm hook on an attached browser",
+      "id": "req_00000000000000000000000000000001",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "s2",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "byob_action",
+          "tool": "click",
+          "summary": "click on an attached browser",
+          "grantable": "byob_action"
+        }
+      },
+      "class": "hook",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000001",
+        "session": "s2",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "byob_action",
+        "tool": "click",
+        "summary": "click on an attached browser",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "grantScopes": ["session", "workspace"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": true,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "desktop app open, person only",
+      "id": "req_00000000000000000000000000000002",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "open_session",
+          "summary": "open_session \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+          "app": "com.apple.Terminal",
+          "category": "terminal"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000002",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "open_session \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+        "app": "com.apple.Terminal",
+        "category": "terminal",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
+    },
+    {
+      "name": "desktop app open, an app off the list",
+      "id": "req_0000000000000000000000000000000d",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "notes",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "open_session",
+          "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+          "app": "com.example.Notes"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_0000000000000000000000000000000d",
+        "session": "notes",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+        "app": "com.example.Notes",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
+    },
+    {
+      "name": "phone app launch, person only",
+      "id": "req_00000000000000000000000000000003",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "phone",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_device_app",
+          "tool": "app_launch",
+          "summary": "app_launch \"com.apple.Preferences\" on the allowlisted phone (an Apple system app)"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000003",
+        "session": "phone",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "native_device_app",
+        "tool": "app_launch",
+        "summary": "app_launch \"com.apple.Preferences\" on the allowlisted phone (an Apple system app)",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "secret fill, person only",
+      "id": "req_00000000000000000000000000000004",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "phone",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_secret_type",
+          "tool": "fill",
+          "summary": "fill: type <PIN> into the password field in \"com.example.bank\""
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000004",
+        "session": "phone",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "native_secret_type",
+        "tool": "fill",
+        "summary": "fill: type <PIN> into the password field in \"com.example.bank\"",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "page permission",
+      "id": "req_00000000000000000000000000000005",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "permission",
+          "tool": "permission_request",
+          "summary": "grant https://meet.example.com the camera permission"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000005",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "permission",
+        "tool": "permission_request",
+        "summary": "grant https://meet.example.com/ the camera permission",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "page notification",
+      "id": "req_00000000000000000000000000000006",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "notification",
+          "tool": "notification_construct",
+          "summary": "from https://chat.example.com, show a notification titled \"New message\""
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000006",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "notification",
+        "tool": "notification_construct",
+        "summary": "from https://chat.example.com,/ show a notification titled \"New message\"",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human acknowledge",
+      "id": "req_00000000000000000000000000000007",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "acknowledge",
+          "prompt": "Solve the captcha, then continue."
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000007",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "human",
+        "humanKind": "acknowledge",
+        "prompt": "Solve the captcha, then continue.",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "acknowledge",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human confirm",
+      "id": "req_00000000000000000000000000000008",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 120000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "confirm",
+          "prompt": "Is the order correct?"
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000008",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000120000,
+        "kind": "human",
+        "humanKind": "confirm",
+        "prompt": "Is the order correct?",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "confirm",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 120000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose",
+      "id": "req_00000000000000000000000000000009",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 120000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Which account should I use?",
+          "choices": ["alice@example.com", "bob@example.com"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000009",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000120000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Which account should I use?",
+        "choices": ["alice@example.com", "bob@example.com"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 120000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human input",
+      "id": "req_00000000000000000000000000000010",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 3600000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "input",
+          "prompt": "Type the code from the letter."
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000010",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790003600000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "Type the code from the letter.",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "input",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 3600000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with too many choices",
+      "id": "req_00000000000000000000000000000011",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Pick one",
+          "choices": [
+            "option 0",
+            "option 1",
+            "option 2",
+            "option 3",
+            "option 4",
+            "option 5",
+            "option 6",
+            "option 7",
+            "option 8",
+            "option 9",
+            "option 10",
+            "option 11",
+            "option 12",
+            "option 13",
+            "option 14",
+            "option 15",
+            "option 16",
+            "option 17",
+            "option 18",
+            "option 19",
+            "option 20",
+            "option 21",
+            "option 22",
+            "option 23",
+            "option 24",
+            "option 25",
+            "option 26",
+            "option 27",
+            "option 28",
+            "option 29",
+            "option 30",
+            "option 31",
+            "option 32",
+            "option 33",
+            "option 34",
+            "option 35",
+            "option 36",
+            "option 37",
+            "option 38",
+            "option 39"
+          ]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000011",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Pick one",
+        "choices": [
+          "option 0",
+          "option 1",
+          "option 2",
+          "option 3",
+          "option 4",
+          "option 5",
+          "option 6",
+          "option 7",
+          "option 8",
+          "option 9",
+          "option 10",
+          "option 11",
+          "option 12",
+          "option 13",
+          "option 14",
+          "option 15",
+          "option 16",
+          "option 17",
+          "option 18",
+          "option 19",
+          "option 20",
+          "option 21",
+          "option 22",
+          "option 23",
+          "option 24",
+          "option 25",
+          "option 26",
+          "option 27",
+          "option 28",
+          "option 29",
+          "option 30",
+          "option 31"
+        ],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"],
+        "omittedChoices": 8
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "approval with a long summary",
+      "id": "req_00000000000000000000000000000012",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "notification",
+          "tool": "notification_construct",
+          "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000012",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "notification",
+        "tool": "notification_construct",
+        "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "truncated": true
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "approval with a query string",
+      "id": "req_00000000000000000000000000000013",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "navigate_off_allowlist",
+          "tool": "navigate",
+          "summary": "navigate to https://bank.example.com/login?token=abc#frag",
+          "grantable": "navigate_off_allowlist"
+        }
+      },
+      "class": "hook",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000013",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "approval",
+        "scope": "navigate_off_allowlist",
+        "tool": "navigate",
+        "summary": "navigate to https://bank.example.com/login?…#…",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "grantScopes": ["session", "workspace"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": true,
+        "refusal": "deny",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with one choice",
+      "id": "req_00000000000000000000000000000014",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Continue with this account?",
+          "choices": ["alice@example.com"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000014",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Continue with this account?",
+        "choices": ["alice@example.com"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with three choices",
+      "id": "req_00000000000000000000000000000015",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Which size?",
+          "choices": ["Small", "Medium", "Large"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000015",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Which size?",
+        "choices": ["Small", "Medium", "Large"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with four choices",
+      "id": "req_00000000000000000000000000000016",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Which region?",
+          "choices": ["North", "East", "South", "West"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000016",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Which region?",
+        "choices": ["North", "East", "South", "West"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "desktop app launch with no app",
+      "id": "req_00000000000000000000000000000017",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "desktop_app_launch",
+          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000017",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "desktop_app_launch",
+        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "desktop app launch, high-reach",
+      "id": "req_00000000000000000000000000000019",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "desktop_app_launch",
+          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every launch asks a person)",
+          "app": "com.apple.Terminal",
+          "category": "terminal"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000019",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "desktop_app_launch",
+        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list (terminal), so every launch asks a person)",
+        "app": "com.apple.Terminal",
+        "category": "terminal",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
+    },
+    {
+      "name": "await_human input with hostile text",
+      "id": "req_00000000000000000000000000000018",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "s\u202e1",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "input",
+          "prompt": "Type the code\n\u202eedoc\u202c \u001b[31mnow\u001b[0m \"Allow\""
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000018",
+        "session": "s\u202e1",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "Type the code\n\u202eedoc\u202c \u001b[31mnow\u001b[0m \"Allow\"",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "input",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    }
+  ]
+}

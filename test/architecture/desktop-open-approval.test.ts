@@ -232,6 +232,9 @@ describe("open_session on macos-app for a listed high-reach app", () => {
         kind: "approval",
         scope: "native_desktop_app",
         tool: "open_session",
+        summary:
+          `open_session "${ARC}" on this desktop ` +
+          "(on the built-in high-reach list (browser), so every session open asks a person)",
         app: ARC,
         category: "browser",
       },
@@ -324,10 +327,23 @@ describe("open_session on macos-app for a listed high-reach app", () => {
     const launched = parse(await server.handlers.desktop_app_launch!({ session, id: ARC }));
     expect(launched.ok, JSON.stringify(launched)).toBe(true);
     expect(operator.asks).toHaveLength(1);
+    // The same trusted app and category as the open, so the app answering it
+    // asks for owner authentication on a launch too.
     expect(operator.asks[0]).toMatchObject({
       session,
-      prompt: { scope: "native_desktop_app", tool: "desktop_app_launch" },
+      timeoutMs: 90_000,
+      prompt: {
+        kind: "approval",
+        scope: "native_desktop_app",
+        tool: "desktop_app_launch",
+        summary:
+          `desktop_app_launch "${ARC}" on this desktop ` +
+          "(on the built-in high-reach list (browser), so every launch asks a person)",
+        app: ARC,
+        category: "browser",
+      },
     });
+    expect(operator.asks[0]?.prompt).not.toHaveProperty("grantable");
     operator.mode = "deny";
     const refused = parse(await server.handlers.desktop_app_launch!({ session, id: ARC }));
     expect(refused.ok).toBe(false);

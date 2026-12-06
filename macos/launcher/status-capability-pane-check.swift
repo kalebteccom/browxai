@@ -105,7 +105,9 @@ extension StatusModelCheck {
         check(Set(pane.groups[4].rows.map { $0.name }) == Set(capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }), "pane: env-only group holds exactly the tier never offered")
         check(!pane.groups[4].blurb.contains("self-approval") && !pane.groups[4].blurb.contains("human-gate-override"), "pane: env-only blurb no longer names the human-gate capabilities")
         check(pane.groups[2].blurb == capabilityTierCopy(.highReach), "pane: high-reach group carries the tier copy")
-        check(pane.groups[4].rows.allSatisfy { $0.detail == "Off. Only the environment can turn it on." && $0.state == .off }, "pane: env-only rows say so")
+        check(pane.groups[4].rows.filter { $0.name != operatorChannelCapability }.allSatisfy { $0.detail == "Off. Only the environment can turn it on." && $0.state == .off }, "pane: env-only rows say so")
+        // The app hands operator-channel to the daemon it starts, so its row says that.
+        check(pane.groups[4].rows.first { $0.name == operatorChannelCapability }?.detail.contains("The Browxai app turns it on") == true, "pane: operator-channel names the app as its source")
 
         let nd = rows.first { $0.name == "native-desktop" }
         // The switch shows the effective state: off, next to the orange reason, and

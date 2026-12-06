@@ -1,0 +1,936 @@
+{
+  "comment": "What the app's alert sends for each request in requests.json. `buttons` are the alert's buttons, the first being the default; `accessory` is what sits under the text (`none`, a `choices` pop-up menu, or a `text` field); `ownerAuthentication` says whether Allow asks for Touch ID or the login password. Each outcome is a button by index (or `escape`, or `abandoned` for an alert the app took down), with the pop-up selection, the typed text and the authentication result where they apply, and the answer frame fields the app sends. No answer carries a grant. test/architecture/operator-channel-golden.test.ts checks every answer with `checkAnswer` against the rules `requestFrame` builds; macos/launcher/status-prompt-check.swift runs every outcome through the app's prompt flow. A value written `{ \"$repeat\": s, \"times\": n }` stands for `s` repeated `n` times.",
+  "cases": [
+    {
+      "request": "confirm hook off the allowlist",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "confirm hook on an attached browser",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "desktop app open, person only",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": true,
+      "outcomes": [
+        {
+          "name": "Allow, authenticated",
+          "press": 1,
+          "authentication": "authenticated",
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication failed",
+          "press": 1,
+          "authentication": "failed",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication unavailable",
+          "press": 1,
+          "authentication": "unavailable",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "desktop app open, an app off the list",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "phone app launch, person only",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": true,
+      "outcomes": [
+        {
+          "name": "Allow, authenticated",
+          "press": 1,
+          "authentication": "authenticated",
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication failed",
+          "press": 1,
+          "authentication": "failed",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication unavailable",
+          "press": 1,
+          "authentication": "unavailable",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "secret fill, person only",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": true,
+      "outcomes": [
+        {
+          "name": "Allow, authenticated",
+          "press": 1,
+          "authentication": "authenticated",
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication failed",
+          "press": 1,
+          "authentication": "failed",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication unavailable",
+          "press": 1,
+          "authentication": "unavailable",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "page permission",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "page notification",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "approval with a long summary",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "approval with a query string",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "desktop app launch with no app",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Allow",
+          "press": 1,
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "desktop app launch, high-reach",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "none",
+      "ownerAuthentication": true,
+      "outcomes": [
+        {
+          "name": "Allow, authenticated",
+          "press": 1,
+          "authentication": "authenticated",
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication failed",
+          "press": 1,
+          "authentication": "failed",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication unavailable",
+          "press": 1,
+          "authentication": "unavailable",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Deny",
+          "press": 0,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human acknowledge",
+      "buttons": ["OK", "Abort"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "OK",
+          "press": 0,
+          "answer": {
+            "decision": "done"
+          }
+        },
+        {
+          "name": "Abort",
+          "press": 1,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human confirm",
+      "buttons": ["No", "Yes"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "No",
+          "press": 0,
+          "answer": {
+            "decision": "done",
+            "value": false
+          }
+        },
+        {
+          "name": "Yes",
+          "press": 1,
+          "answer": {
+            "decision": "done",
+            "value": true
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human choose",
+      "buttons": ["Cancel", "1. alice@example.com", "2. bob@example.com"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "the first choice",
+          "press": 1,
+          "answer": {
+            "decision": "done",
+            "value": 0
+          }
+        },
+        {
+          "name": "the second choice",
+          "press": 2,
+          "answer": {
+            "decision": "done",
+            "value": 1
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 0,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human choose with one choice",
+      "buttons": ["Cancel", "1. alice@example.com"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "the only choice",
+          "press": 1,
+          "answer": {
+            "decision": "done",
+            "value": 0
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 0,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human choose with three choices",
+      "buttons": ["Cancel", "1. Small", "2. Medium", "3. Large"],
+      "accessory": "none",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "the third choice",
+          "press": 3,
+          "answer": {
+            "decision": "done",
+            "value": 2
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 0,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human choose with four choices",
+      "buttons": ["Cancel", "Choose"],
+      "accessory": "choices",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Choose with the first selected",
+          "press": 1,
+          "selected": 0,
+          "answer": {
+            "decision": "done",
+            "value": 0
+          }
+        },
+        {
+          "name": "Choose with the last selected",
+          "press": 1,
+          "selected": 3,
+          "answer": {
+            "decision": "done",
+            "value": 3
+          }
+        },
+        {
+          "name": "Choose with nothing selected",
+          "press": 1,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 0,
+          "selected": 2,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human choose with too many choices",
+      "buttons": ["Cancel", "Choose"],
+      "accessory": "choices",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "Choose the 32nd",
+          "press": 1,
+          "selected": 31,
+          "answer": {
+            "decision": "done",
+            "value": 31
+          }
+        },
+        {
+          "name": "Choose past the 32 sent",
+          "press": 1,
+          "selected": 32,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 0,
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human input",
+      "buttons": ["OK", "Cancel"],
+      "accessory": "text",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "OK with text",
+          "press": 0,
+          "text": "4711",
+          "answer": {
+            "decision": "done",
+            "value": "4711"
+          }
+        },
+        {
+          "name": "OK with nothing typed",
+          "press": 0,
+          "text": "",
+          "answer": {
+            "decision": "done",
+            "value": ""
+          }
+        },
+        {
+          "name": "OK at the cap",
+          "press": 0,
+          "text": {
+            "$repeat": "y",
+            "times": 10000
+          },
+          "answer": {
+            "decision": "done",
+            "value": {
+              "$repeat": "y",
+              "times": 10000
+            }
+          }
+        },
+        {
+          "name": "OK over the cap",
+          "press": 0,
+          "text": {
+            "$repeat": "y",
+            "times": 10001
+          },
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 1,
+          "text": "4711",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "await_human input with hostile text",
+      "buttons": ["OK", "Cancel"],
+      "accessory": "text",
+      "ownerAuthentication": false,
+      "outcomes": [
+        {
+          "name": "typed text goes back as typed",
+          "press": 0,
+          "text": "a \"b\"\nc",
+          "answer": {
+            "decision": "done",
+            "value": "a \"b\"\nc"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ]
+    }
+  ]
+}

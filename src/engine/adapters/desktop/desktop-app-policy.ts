@@ -64,10 +64,15 @@ export function desktopAppVerdict(
   const category = highReachCategory(id);
   if (listed && (category === undefined || verb === "quit")) return { kind: "allow", identity };
   if (listed) {
+    // The trusted `why` names the verb the person is asked about: the prompt,
+    // the log line and a refusal all quote it.
+    const asks =
+      verb === "launch" ? "every launch asks a person" : "every session open asks a person";
     return {
       kind: "confirm",
       identity,
-      why: `on the built-in high-reach list (${category}), so every session open asks a person`,
+      why: `on the built-in high-reach list (${category}), so ${asks}`,
+      category,
     };
   }
   if (category !== undefined) {

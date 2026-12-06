@@ -30,6 +30,13 @@ enum OwnerAuthenticationResult: Equatable {
 /// Apple Watch or the login password). `completion` runs once, on the main thread.
 protocol OwnerAuthenticator {
     func authenticate(reason: String, completion: @escaping (OwnerAuthenticationResult) -> Void)
+    /// Take down a sheet that is up. Its completion may still run, with
+    /// `.cancelled`; a caller that cancelled ignores it.
+    func cancel()
+}
+
+extension OwnerAuthenticator {
+    func cancel() {}
 }
 
 /// The reason the system sheet shows. macOS prints it as

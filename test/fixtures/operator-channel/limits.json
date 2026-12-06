@@ -1,0 +1,21 @@
+{
+  "comment": "The numbers both sides hold the channel to: operator-protocol.ts and operator-frames.ts on one side, status-operator-protocol-model.swift on the other. `maxInputChars` is pinned through answers.json, and `maxChoices` through what `requestFrame` keeps of a longer list. `personOnlyScopes` are the confirm hooks whose prompt never offers a grant.",
+  "version": 1,
+  "maxFrameBytes": 65536,
+  "maxGrantTtlSeconds": 86400,
+  "minTokenLength": 16,
+  "maxInputChars": 10000,
+  "maxChoices": 32,
+  "maxPending": 32,
+  "classLimit": {
+    "hook": 12,
+    "human": 12,
+    "page": 8
+  },
+  "sessionLimit": {
+    "hook": 8,
+    "human": 8,
+    "page": 4
+  },
+  "personOnlyScopes": ["native_desktop_app", "native_device_app", "native_secret_type"]
+}

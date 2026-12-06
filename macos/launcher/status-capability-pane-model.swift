@@ -189,6 +189,26 @@ struct CapabilityPane: Equatable {
     let reload: CompanionButton
 }
 
+/// operator-channel is never in a ceiling the pane reads: `browxai-launcher run`
+/// adds it for the daemon while this app is signed and hosting the channel. The
+/// row says so and reads its state from the daemon's live set.
+func appHostedChannelRow(_ row: CapabilityRow) -> CapabilityPaneRow {
+    let state: PopoverRowState
+    let detail: String
+    switch row.live {
+    case true?:
+        state = .ok
+        detail = "On: the Browxai app hands the daemon this channel at start, so a high-reach app open asks you. Approvals in the status menu says whether it is connected."
+    case false?:
+        state = .off
+        detail = "Off for the running daemon. The Browxai app turns it on at the daemon's next start while the app is signed and running."
+    case nil:
+        state = .unknown
+        detail = "The Browxai app turns it on at the daemon's start while the app is signed and running. Approvals in the status menu says whether it is connected."
+    }
+    return CapabilityPaneRow(name: row.name, state: state, detail: detail, toggle: nil)
+}
+
 private func rowState(_ reason: CapabilityReason) -> PopoverRowState {
     switch reason {
     case .on: return .ok
@@ -263,6 +283,7 @@ func buildCapabilityPane(
     // runs after its next start: in the ceiling and kept by the saved list. One
     // the saved list keeps off shows off, and turning it on runs both steps.
     func paneRow(_ row: CapabilityRow) -> CapabilityPaneRow {
+        if row.name == operatorChannelCapability { return appHostedChannelRow(row) }
         guard row.tier.offeredInPane else {
             return CapabilityPaneRow(
                 name: row.name, state: row.requested ? .ok : .off,

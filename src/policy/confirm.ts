@@ -22,6 +22,7 @@ import type { OperatorGrant, OperatorPrompt } from "../helper/operator-channel.j
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
+import { desktopAppPrompt } from "./desktop-app-prompt.js";
 
 export interface ConfirmContext {
   hooks: ReadonlySet<ConfirmHook>;
@@ -276,6 +277,15 @@ interface PersonOnlyHold {
   /** A wait shorter than the generic 5 minutes, with its own refusal wording.
    *  Absent keeps the generic wait and wording. */
   waitMs?: number;
+  /** The operator prompt, when the hold has its own builder. Absent builds the
+   *  generic approval from the summary words above. */
+  prompt?: (toolName: string, appId: string, why: string, facts: PersonOnlyFacts) => OperatorPrompt;
+}
+
+/** Trusted facts about the app a hold asks on, from the engine's own tables. */
+export interface PersonOnlyFacts {
+  /** The app's built-in high-reach category. Absent when it has none. */
+  category?: string;
 }
 
 const DEVICE_HOLD: PersonOnlyHold = {
@@ -299,6 +309,10 @@ const DESKTOP_HOLD: PersonOnlyHold = {
   // The same bound the session open has, so a launch that nobody answers
   // refuses inside the 120 seconds a `browxai call` waits.
   waitMs: DESKTOP_PERSON_WAIT_MS,
+  // The builder the session open uses, so a launch carries the same trusted
+  // `app` and `category` and the app answering it asks for the same proof.
+  prompt: (toolName, appId, why, facts) =>
+    desktopAppPrompt(toolName, { identity: appId, why, ...facts }),
 };
 
 /**
@@ -314,6 +328,7 @@ async function confirmPersonOnly(
   appId: string,
   why: string,
   ctx: ConfirmContext,
+  facts: PersonOnlyFacts = {},
 ): Promise<ConfirmDecision> {
   const { hook, where } = hold;
   const fix = hold.fix(appId);
@@ -353,7 +368,7 @@ async function confirmPersonOnly(
     ctx,
     hold.label,
     `confirm ${toolName} ${where}: ${appId} (${why})`,
-    {
+    hold.prompt?.(toolName, appId, why, facts) ?? {
       kind: "approval",
       scope: hook,
       tool: toolName,
@@ -383,15 +398,19 @@ export function confirmNativeDeviceApp(
  * the desktop allowlist sends to a person: one off BROWX_DESKTOP_APPS, or one on
  * the built-in high-reach list that the operator listed exactly (RFC 0016 G3,
  * G4). The rules are `confirmPersonOnly`'s, so `approve_actions` can never grant
- * it and no answer carries a grant.
+ * it and no answer carries a grant. `appId` is the identity the engine resolved
+ * and `facts.category` its high-reach category. Both reach the prompt as
+ * trusted fields, so a launch of a high-reach app asks for the same proof as an
+ * open of it.
  */
 export function confirmNativeDesktopApp(
   toolName: string,
   appId: string,
   why: string,
   ctx: ConfirmContext,
+  facts: PersonOnlyFacts = {},
 ): Promise<ConfirmDecision> {
-  return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx);
+  return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx, facts);
 }
 
 /** What a person sees before a blind secret fill: the alias, the app and the

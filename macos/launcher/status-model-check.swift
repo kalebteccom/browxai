@@ -9,12 +9,23 @@
 // the download verification rules (status-update-verify-check.swift),
 // the update check itself with a fake transport (status-update-fetch-check.swift),
 // the Settings pane's Updates section (status-update-section-check.swift),
-// the release notes it shows (status-update-notes-check.swift)
-// and the Browxai application menu with its update command (status-app-menu-check.swift).
-// Not compiled into Browxai.app and not run in CI.
+// the release notes it shows (status-update-notes-check.swift),
+// the Browxai application menu with its update command (status-app-menu-check.swift)
+// and the app's side of the operator channel: the wire rules against
+// test/fixtures/operator-channel/ (status-operator-protocol-check.swift), the state
+// machine (status-operator-server-check.swift) and the socket, the files and the peer
+// checks against a fake daemon on a real socket (status-operator-io-check.swift),
+// the channel's handoff in `run` (status-operator-handoff-check.swift), the app
+// hosting the channel with its restart rules (status-operator-host-check.swift),
+// the desktop app approval alert, end to end with a fake daemon
+// (status-approval-check.swift), and every other prompt kind and scope, against
+// test/fixtures/operator-channel/prompts.json and end to end with a fake daemon
+// (status-prompt-check.swift).
+// Not compiled into Browxai.app and not run in CI. `-lbsm` links
+// audit_token_to_pid for the peer's audit token.
 //
 // Run on macOS:
-//   swiftc -O -target arm64-apple-macos12.0 -parse-as-library \
+//   swiftc -O -target arm64-apple-macos12.0 -parse-as-library -lbsm \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
 //     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
@@ -41,6 +52,17 @@
 //     macos/launcher/status-update-notes-model.swift macos/launcher/status-update-notes-check.swift \
 //     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
 //     macos/launcher/status-app-menu-model.swift macos/launcher/status-app-menu-check.swift \
+//     macos/launcher/status-operator-protocol-model.swift macos/launcher/status-operator-server-model.swift \
+//     macos/launcher/status-operator-access-model.swift macos/launcher/status-operator-io.swift \
+//     macos/launcher/status-operator-protocol-check.swift macos/launcher/status-operator-server-check.swift \
+//     macos/launcher/status-operator-io-check.swift \
+//     macos/launcher/status-operator-handoff-model.swift macos/launcher/status-operator-handoff-io.swift \
+//     macos/launcher/status-operator-handoff-check.swift \
+//     macos/launcher/status-operator-host-model.swift macos/launcher/status-operator-host.swift \
+//     macos/launcher/status-operator-host-check.swift \
+//     macos/launcher/status-approval-model.swift macos/launcher/status-prompt-model.swift \
+//     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
+//     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1515,6 +1537,20 @@ enum StatusModelCheck {
         checkUpdateReleaseNotes()
         // The Browxai menu, the status item row and the checks in flight (status-app-menu-check.swift)
         checkAppMenu()
+        // The operator channel's wire rules and golden files (status-operator-protocol-check.swift)
+        checkOperatorProtocol()
+        // The operator channel's state machine (status-operator-server-check.swift)
+        checkOperatorServerMachine()
+        // The operator channel on a real socket with a fake daemon (status-operator-io-check.swift)
+        checkOperatorIO()
+        // What `run` hands the daemon from the app's token and socket (status-operator-handoff-check.swift)
+        checkOperatorHandoff()
+        // The app hosting the channel: lock, rotation, restarts (status-operator-host-check.swift)
+        checkOperatorHost()
+        // The approval alert and its flow, end to end (status-approval-check.swift)
+        checkApprovals()
+        // Every prompt kind and scope, against prompts.json and end to end (status-prompt-check.swift)
+        checkPrompts()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

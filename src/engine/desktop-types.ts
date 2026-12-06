@@ -264,8 +264,9 @@ export type DesktopAppVerb = "open" | "launch" | "quit";
 /** What the app policy says about one verb on one app (RFC 0016 G1, G3, G4). */
 export type DesktopAppVerdict =
   | { kind: "allow"; identity: string }
-  /** Allowed once a person approves it, through the `native_desktop_app` hook. */
-  | { kind: "confirm"; identity: string; why: string }
+  /** Allowed once a person approves it, through the `native_desktop_app` hook.
+   *  `category` is the app's built-in high-reach category, absent when it has none. */
+  | { kind: "confirm"; identity: string; why: string; category?: string }
   | { kind: "refuse"; identity: string; code: string; error: string };
 
 /** The per-session counters (RFC 0016 G11). */

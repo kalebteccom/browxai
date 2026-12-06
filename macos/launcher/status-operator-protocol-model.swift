@@ -1,0 +1,496 @@
+// The operator channel's wire rules, in Swift, for the app's side of the socket.
+// browxai (the node daemon the launcher starts) dials the socket and speaks
+// src/helper/operator-protocol.ts and src/helper/operator-frames.ts. In that
+// protocol the side that owns the socket is called "daemon" and the side that
+// dials is called "browxai". Browxai.app owns the socket here, so this file takes
+// the "daemon" role in every proof.
+//
+// Pure: no socket, no file and no clock. The golden files under
+// test/fixtures/operator-channel/ are read by this file's self-check and by
+// test/architecture/operator-channel-golden.test.ts, so the two sides cannot
+// drift without a failure.
+//
+// Nothing here returns the token, and no refusal text names a value that was
+// wrong.
+
+import CommonCrypto
+import Foundation
+
+// MARK: - Limits, the same numbers as the TypeScript side
+
+let operatorProtocolVersion = 1
+/// A line longer than this drops the connection (`MAX_FRAME_BYTES`).
+let operatorMaxFrameBytes = 64 * 1024
+/// Upper bound on one grant (`MAX_GRANT_TTL_SECONDS`).
+let operatorMaxGrantTTLSeconds = 24 * 60 * 60
+/// Shortest token browxai accepts (`MIN_TOKEN_LENGTH`).
+let operatorMinTokenLength = 16
+/// The longest `input` answer (`MAX_INPUT_CHARS`), in UTF-16 units as JavaScript counts.
+let operatorMaxInputChars = 10_000
+/// Pending requests in all (`MAX_PENDING`).
+let operatorMaxPending = 32
+
+/// Who a request is for, the way `classOf` in operator-frames.ts sorts it: an
+/// approval that may carry a grant is a confirm hook, any other approval is a
+/// page prompt, and an `await_human` is human.
+enum OperatorPromptClass: String, CaseIterable, Equatable {
+    case hook, human, page
+}
+
+/// `CLASS_LIMIT` and `SESSION_LIMIT`.
+func operatorClassLimit(_ cls: OperatorPromptClass) -> Int {
+    switch cls {
+    case .hook: return 12
+    case .human: return 12
+    case .page: return 8
+    }
+}
+
+func operatorSessionLimit(_ cls: OperatorPromptClass) -> Int {
+    switch cls {
+    case .hook: return 8
+    case .human: return 8
+    case .page: return 4
+    }
+}
+
+/// The confirm hooks a person answers on every call. An answer to one never
+/// carries a grant, whatever the frame says.
+let operatorPersonOnlyScopes: Set<String> = ["native_desktop_app", "native_device_app", "native_secret_type"]
+
+// MARK: - Handshake proofs
+
+enum OperatorProofRole: String {
+    /// The socket owner: this app.
+    case daemon
+    /// The dialer: the node process.
+    case browxai
+}
+
+func operatorHex(_ bytes: [UInt8]) -> String {
+    let digits = Array("0123456789abcdef".utf8)
+    var out = [UInt8]()
+    out.reserveCapacity(bytes.count * 2)
+    for b in bytes {
+        out.append(digits[Int(b >> 4)])
+        out.append(digits[Int(b & 0x0F)])
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+
+private func lowerHexValue(_ c: UInt8) -> UInt8? {
+    switch c {
+    case 0x30...0x39: return c - 0x30
+    case 0x61...0x66: return c - 0x61 + 10
+    default: return nil
+    }
+}
+
+/// Bytes of a lower-case hex string, nil for anything else (upper case included).
+func operatorHexBytes(_ s: String) -> [UInt8]? {
+    let chars = Array(s.utf8)
+    guard chars.count % 2 == 0 else { return nil }
+    var out = [UInt8]()
+    out.reserveCapacity(chars.count / 2)
+    var i = 0
+    while i < chars.count {
+        guard let hi = lowerHexValue(chars[i]), let lo = lowerHexValue(chars[i + 1]) else { return nil }
+        out.append(hi << 4 | lo)
+        i += 2
+    }
+    return out
+}
+
+/// HMAC-SHA-256 keyed by the token over the version, the role and both nonces,
+/// as `handshakeProof` builds it. Node keys a string HMAC with its UTF-8 bytes.
+func operatorHandshakeProof(token: String, role: OperatorProofRole, helloNonce: String, daemonNonce: String) -> String {
+    let key = Array(token.utf8)
+    let message = Array("browxai-operator/\(operatorProtocolVersion)\n\(role.rawValue)\n\(helloNonce)\n\(daemonNonce)".utf8)
+    var mac = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+    CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256), key, key.count, message, message.count, &mac)
+    return operatorHex(mac)
+}
+
+/// `proofMatches`: the presented value must be exactly 64 lower-case hex digits,
+/// compared with the expected proof in constant time.
+func operatorProofMatches(expectedHex: String, presented: Any?) -> Bool {
+    guard let text = presented as? String, text.utf8.count == 64,
+        let given = operatorHexBytes(text), let expected = operatorHexBytes(expectedHex),
+        given.count == expected.count
+    else { return false }
+    var diff: UInt8 = 0
+    for i in 0..<given.count { diff |= given[i] ^ expected[i] }
+    return diff == 0
+}
+
+/// A nonce either side may send: hex, 16 to 128 characters. browxai sends 32.
+func operatorNonceIsValid(_ value: Any?) -> Bool {
+    guard let text = value as? String else { return false }
+    let n = text.utf8.count
+    return n >= 16 && n <= 128 && n % 2 == 0 && operatorHexBytes(text) != nil
+}
+
+// MARK: - JSON values the way JavaScript sees them
+
+/// A JSON number that is not a boolean. JSONSerialization hands both back as
+/// NSNumber, and `true !== 1` on the TypeScript side.
+func operatorNumber(_ value: Any?) -> Double? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    return n.doubleValue
+}
+
+func operatorBool(_ value: Any?) -> Bool? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+    return n.boolValue
+}
+
+/// An integer-valued JSON number (`Number.isInteger`).
+func operatorInteger(_ value: Any?) -> Int? {
+    guard let d = operatorNumber(value), d.isFinite, d == d.rounded(), abs(d) < 9.0e15 else { return nil }
+    return Int(d)
+}
+
+/// String length as JavaScript counts it, in UTF-16 code units.
+func operatorJSLength(_ s: String) -> Int { s.utf16.count }
+
+// MARK: - Framing
+
+/// JSON lines. Bytes go in as they arrive; whole lines come out. A line, or an
+/// unfinished line, longer than `operatorMaxFrameBytes` is an overflow, and the
+/// connection drops. An unfinished line when the peer leaves is discarded.
+struct OperatorLineBuffer {
+    private(set) var pending = Data()
+
+    enum Outcome: Equatable {
+        case lines([Data])
+        case overflow
+    }
+
+    mutating func append(_ chunk: Data) -> Outcome {
+        pending.append(chunk)
+        var lines: [Data] = []
+        while let nl = pending.firstIndex(of: 0x0A) {
+            let line = pending[pending.startIndex..<nl]
+            if line.count > operatorMaxFrameBytes { return .overflow }
+            lines.append(Data(line))
+            pending = Data(pending[pending.index(after: nl)...])
+        }
+        if pending.count > operatorMaxFrameBytes { return .overflow }
+        return .lines(lines)
+    }
+}
+
+enum OperatorFrameDecode: Equatable {
+    case frame(type: String)
+    /// Not JSON, not an object, or no string `type`.
+    case malformed
+    /// An object whose `v` is not this protocol's version.
+    case wrongVersion
+}
+
+/// One line as an object. `decodeOperatorFrame` says what kind of line it was;
+/// `operatorFrameObject` hands back the object for a `.frame`.
+func operatorFrameObject(_ line: Data) -> [String: Any]? {
+    guard let object = try? JSONSerialization.jsonObject(with: line, options: []),
+        let dict = object as? [String: Any]
+    else { return nil }
+    return dict
+}
+
+func decodeOperatorFrame(_ line: Data) -> OperatorFrameDecode {
+    guard let dict = operatorFrameObject(line) else { return .malformed }
+    guard operatorNumber(dict["v"]) == Double(operatorProtocolVersion) else { return .wrongVersion }
+    guard let type = dict["type"] as? String else { return .malformed }
+    return .frame(type: type)
+}
+
+/// One outbound line: the fields plus `v`, as JSON, ending in `\n`. Nil when the
+/// line would exceed the frame limit, so it never goes out.
+func encodeOperatorFrame(_ fields: [String: Any]) -> Data? {
+    var object = fields
+    object["v"] = operatorProtocolVersion
+    guard JSONSerialization.isValidJSONObject(object),
+        var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    else { return nil }
+    guard data.count <= operatorMaxFrameBytes else { return nil }
+    data.append(0x0A)
+    return data
+}
+
+// MARK: - Requests
+
+/// Every request kind browxai sends. `approval` comes from a confirm hook or a
+/// page prompt (`kind: "approval"`); the other four are `await_human`
+/// (`kind: "human"`, by `humanKind`).
+enum OperatorPromptKind: String, CaseIterable, Equatable {
+    case approval, acknowledge, confirm, choose, input
+}
+
+enum OperatorDecision: String, CaseIterable, Equatable {
+    case approve, deny, done, abort
+}
+
+/// One request, as the app shows it. Every text field is untrusted: the agent or
+/// a page wrote it, so a card renders it as data.
+struct OperatorRequest: Equatable {
+    let id: String
+    let session: String
+    let kind: OperatorPromptKind
+    /// Approval only: the confirm hook or page policy name.
+    let scope: String
+    let tool: String
+    let summary: String
+    /// Human only.
+    let prompt: String
+    let choices: [String]
+    /// The decisions the request accepts, from the frame.
+    let answers: [OperatorDecision]
+    /// The grant scopes the frame offers. Empty when no grant may ride.
+    let grantScopes: [String]
+    let truncated: Bool
+    let omittedChoices: Int
+    /// `expiresAt - createdAt`: how long browxai waits.
+    let daemonTimeoutMs: UInt64
+    /// Approval only: the app a desktop-app prompt is about, from the operator's
+    /// own allowlist (not agent text). Empty when the frame has none.
+    var app: String = ""
+    /// Approval only: the app's high-reach category from browxai's own table
+    /// (`terminal`, `browser`, ...). Empty when the app is not on it.
+    var category: String = ""
+    /// Input only: the frame asks for the typed text to be hidden. browxai does
+    /// not send this flag yet, so every input shows a plain field until it does.
+    /// The typed text is handled as a secret either way.
+    var secret: Bool = false
+
+    var promptClass: OperatorPromptClass {
+        kind == .approval ? (grantScopes.isEmpty ? .page : .hook) : .human
+    }
+
+    /// A grant rides only when the frame offers one and the scope is not one a
+    /// person answers every time.
+    var grantAllowed: Bool {
+        kind == .approval && !grantScopes.isEmpty && !operatorPersonOnlyScopes.contains(scope)
+    }
+
+    /// What a refusal says: `deny` where the request takes it, else `abort`.
+    var refusal: OperatorDecision { operatorRefusalDecision(answers: answers.map(\.rawValue), kind: kind.rawValue) }
+}
+
+/// The fail-closed answer for a request, read from its own `answers` list so a
+/// kind the app does not know still gets an answer browxai accepts.
+func operatorRefusalDecision(answers: [String], kind: String?) -> OperatorDecision {
+    if answers.contains("deny") { return .deny }
+    if answers.contains("abort") { return .abort }
+    return kind == "human" ? .abort : .deny
+}
+
+enum OperatorRequestParse: Equatable {
+    case request(OperatorRequest)
+    /// The request has an id the app can answer, and the app refuses it at once.
+    /// `code` is a stable reason for the log, never a value from the frame.
+    case refuse(id: String, decision: OperatorDecision, code: String)
+    /// No usable id: nothing can be answered, so the frame is ignored.
+    case ignore
+}
+
+private let maxIdChars = 128
+/// The field caps in operator-frames.ts, in UTF-16 units. A frame over any of
+/// them is refused. The prompt alerts cut what they show to these or less.
+let operatorMaxNameChars = 128
+/// `MAX_APP_CHARS`: a Windows `path:` identity can be long.
+let operatorMaxAppChars = 512
+let operatorMaxSummaryChars = 1_000
+let operatorMaxPromptChars = 2_000
+/// `MAX_CHOICES`: browxai sends at most this many and counts the rest in `omittedChoices`.
+let operatorMaxChoices = 32
+let operatorMaxChoiceChars = 100
+
+private func boundedString(_ value: Any?, max: Int, allowEmpty: Bool = false) -> String? {
+    guard let s = value as? String else { return nil }
+    let n = operatorJSLength(s)
+    guard n <= max, allowEmpty || n > 0 else { return nil }
+    return s
+}
+
+/// Read a `request` frame. Anything the app cannot show as asked is refused
+/// with the request's own refusal decision.
+func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
+    guard let id = boundedString(f["id"], max: maxIdChars),
+        id.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F })
+    else { return .ignore }
+    let kindText = f["kind"] as? String
+    let answerTexts = (f["answers"] as? [Any])?.compactMap { $0 as? String } ?? []
+    func refuse(_ code: String) -> OperatorRequestParse {
+        .refuse(id: id, decision: operatorRefusalDecision(answers: answerTexts, kind: kindText), code: code)
+    }
+    guard kindText == "approval" || kindText == "human" else { return refuse("unknown-kind") }
+    guard let session = boundedString(f["session"], max: operatorMaxNameChars, allowEmpty: true) else { return refuse("bad-session") }
+    guard let created = operatorNumber(f["createdAt"]), let expires = operatorNumber(f["expiresAt"]),
+        created.isFinite, expires.isFinite, expires > created, expires - created < 9.0e15
+    else { return refuse("bad-timeout") }
+    let timeout = UInt64((expires - created).rounded(.up))
+    let answers = answerTexts.compactMap(OperatorDecision.init(rawValue:))
+    guard answers.count == answerTexts.count, !answers.isEmpty else { return refuse("bad-answers") }
+    let truncated = operatorBool(f["truncated"]) ?? false
+    let omitted = operatorInteger(f["omittedChoices"]) ?? 0
+
+    switch kindText {
+    case "approval":
+        guard answers == [.approve, .deny] else { return refuse("bad-answers") }
+        guard let scope = boundedString(f["scope"], max: operatorMaxNameChars),
+            let tool = boundedString(f["tool"], max: operatorMaxNameChars),
+            let summary = boundedString(f["summary"], max: operatorMaxSummaryChars, allowEmpty: true)
+        else { return refuse("bad-approval") }
+        // `app` and `category` are optional. A frame that carries either in
+        // another shape is refused, so nothing half-read reaches a prompt.
+        var app = ""
+        if let raw = f["app"] {
+            guard let text = boundedString(raw, max: operatorMaxAppChars) else { return refuse("bad-app") }
+            app = text
+        }
+        var category = ""
+        if let raw = f["category"] {
+            guard let text = boundedString(raw, max: operatorMaxNameChars) else { return refuse("bad-category") }
+            category = text
+        }
+        var grantScopes: [String] = []
+        if let raw = f["grantScopes"] {
+            guard let list = raw as? [String], list.allSatisfy({ $0 == "session" || $0 == "workspace" }) else {
+                return refuse("bad-grant-scopes")
+            }
+            grantScopes = list
+        }
+        return .request(OperatorRequest(
+            id: id, session: session, kind: .approval, scope: scope, tool: tool, summary: summary,
+            prompt: "", choices: [], answers: answers, grantScopes: grantScopes,
+            truncated: truncated, omittedChoices: 0, daemonTimeoutMs: timeout, app: app, category: category))
+    case "human":
+        guard answers == [.done, .abort] else { return refuse("bad-answers") }
+        guard let humanText = f["humanKind"] as? String, let kind = OperatorPromptKind(rawValue: humanText),
+            kind != .approval
+        else { return refuse("unknown-human-kind") }
+        guard let prompt = boundedString(f["prompt"], max: operatorMaxPromptChars, allowEmpty: true) else { return refuse("bad-prompt") }
+        var choices: [String] = []
+        if let raw = f["choices"] {
+            guard let list = raw as? [String], list.count <= operatorMaxChoices,
+                list.allSatisfy({ operatorJSLength($0) <= operatorMaxChoiceChars })
+            else { return refuse("bad-choices") }
+            choices = list
+        }
+        if kind == .choose && choices.isEmpty { return refuse("no-choices") }
+        return .request(OperatorRequest(
+            id: id, session: session, kind: kind, scope: "", tool: "", summary: "",
+            prompt: prompt, choices: choices, answers: answers, grantScopes: [],
+            truncated: truncated, omittedChoices: max(0, omitted), daemonTimeoutMs: timeout,
+            secret: kind == .input && operatorBool(f["secret"]) == true))
+    default:
+        return refuse("unknown-kind")
+    }
+}
+
+// MARK: - Answers
+
+/// What a person said about the request on screen.
+enum OperatorAnswerValue: Equatable {
+    case none
+    case bool(Bool)
+    case index(Int)
+    case text(String)
+}
+
+struct OperatorGrant: Equatable {
+    let scope: String
+    let ttlSeconds: Int
+}
+
+struct OperatorUIAnswer: Equatable {
+    let decision: OperatorDecision
+    var value: OperatorAnswerValue = .none
+    var grant: OperatorGrant? = nil
+}
+
+/// `AnswerRules` in operator-protocol.ts: what browxai will accept for one request.
+struct OperatorAnswerRules: Equatable {
+    let answers: [OperatorDecision]
+    var humanKind: OperatorPromptKind? = nil
+    var choiceCount: Int = 0
+    var grantable: Bool = false
+
+    init(answers: [OperatorDecision], humanKind: OperatorPromptKind? = nil, choiceCount: Int = 0, grantable: Bool = false) {
+        self.answers = answers
+        self.humanKind = humanKind
+        self.choiceCount = choiceCount
+        self.grantable = grantable
+    }
+
+    /// The rules browxai holds for `request`, with the app's grant policy on top.
+    init(request: OperatorRequest) {
+        answers = request.answers
+        humanKind = request.kind == .approval ? nil : request.kind
+        choiceCount = request.choices.count
+        grantable = request.grantAllowed
+    }
+}
+
+enum OperatorAnswerCheck: Equatable {
+    case ok(decision: OperatorDecision, hasValue: Bool, grant: OperatorGrant?)
+    case invalid(code: String)
+}
+
+/// `checkAnswer`, on the frame the app is about to send. The app sends only an
+/// answer that passes, so browxai never leaves a request pending over an answer
+/// it rejects.
+func operatorCheckAnswer(_ rules: OperatorAnswerRules, frame: [String: Any]) -> OperatorAnswerCheck {
+    guard let text = frame["decision"] as? String, let decision = OperatorDecision(rawValue: text),
+        rules.answers.contains(decision)
+    else { return .invalid(code: "invalid-answer") }
+    let value = frame["value"]
+    let valueOK: Bool
+    if decision != .done || rules.humanKind == nil || rules.humanKind == .acknowledge {
+        valueOK = value == nil
+    } else {
+        switch rules.humanKind {
+        case .confirm?: valueOK = operatorBool(value) != nil
+        case .choose?:
+            if let i = operatorInteger(value) { valueOK = i >= 0 && i < rules.choiceCount } else { valueOK = false }
+        default:
+            if let s = value as? String { valueOK = operatorJSLength(s) <= operatorMaxInputChars } else { valueOK = false }
+        }
+    }
+    guard valueOK else { return .invalid(code: "invalid-answer") }
+    guard let rawGrant = frame["grant"] else { return .ok(decision: decision, hasValue: value != nil, grant: nil) }
+    guard decision == .approve, rules.grantable else { return .invalid(code: "grant-not-allowed") }
+    guard let g = rawGrant as? [String: Any], let scope = g["scope"] as? String,
+        scope == "session" || scope == "workspace",
+        let ttl = operatorInteger(g["ttlSeconds"]), ttl >= 1, ttl <= operatorMaxGrantTTLSeconds
+    else { return .invalid(code: "invalid-answer") }
+    return .ok(decision: decision, hasValue: value != nil, grant: OperatorGrant(scope: scope, ttlSeconds: ttl))
+}
+
+/// The `answer` frame fields for a person's answer.
+func operatorAnswerFields(id: String, _ answer: OperatorUIAnswer) -> [String: Any] {
+    var fields: [String: Any] = ["type": "answer", "id": id, "decision": answer.decision.rawValue]
+    switch answer.value {
+    case .none: break
+    case .bool(let b): fields["value"] = b
+    case .index(let i): fields["value"] = i
+    case .text(let s): fields["value"] = s
+    }
+    if let g = answer.grant { fields["grant"] = ["scope": g.scope, "ttlSeconds": g.ttlSeconds] }
+    return fields
+}
+
+/// The fields the app sends for a person's answer to `request`: a grant the
+/// request may not carry is dropped, and an answer browxai would reject becomes
+/// the request's refusal.
+func operatorOutgoingAnswer(_ request: OperatorRequest, _ answer: OperatorUIAnswer) -> (fields: [String: Any], decision: OperatorDecision) {
+    var sent = answer
+    if !request.grantAllowed || sent.decision != .approve { sent.grant = nil }
+    let fields = operatorAnswerFields(id: request.id, sent)
+    switch operatorCheckAnswer(OperatorAnswerRules(request: request), frame: fields) {
+    case .ok: return (fields, sent.decision)
+    case .invalid:
+        let refusal = request.refusal
+        return (operatorAnswerFields(id: request.id, OperatorUIAnswer(decision: refusal)), refusal)
+    }
+}
