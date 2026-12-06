@@ -10,6 +10,7 @@ surface" covers.
 
 ### Changed
 
+- `browxai serve` always exits 0 within 10 seconds of `SIGTERM` or `SIGINT`. It used to wait on its shutdown with no bound, so a hung session close left it running until the job manager killed it, and a failed close ended in a non-zero exit. Both made the macOS app's login agent start the daemon again after `launchctl stop`. Now a failed close is logged and the daemon exits 0, a close still running at 10 seconds is cut off with exit 0, and a second signal exits 0 at once. The idle drain's exit 75 and every other exit code are unchanged.
 - A prerelease tag (a `-` in the version, such as `v0.28.0-next.1`) now creates its GitHub Release flagged as a prerelease, the same rule that publishes it to npm's `next` dist-tag. GitHub's latest release, which the Homebrew cask's livecheck follows, stays on the last stable version. Stable tags are unchanged.
 
 ### Added

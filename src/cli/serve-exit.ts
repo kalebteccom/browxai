@@ -1,0 +1,104 @@
+// How `browxai serve` exits. A job manager stops the daemon with SIGTERM
+// (`launchctl stop`, `systemctl stop`) and a terminal with SIGINT. The macOS
+// login agent has `KeepAlive` with `SuccessfulExit` false, so launchd starts
+// the daemon again after any exit that is not 0, a signalled exit included.
+// A stop that hung in `shutdown()` until launchd killed it would then start a
+// daemon in the middle of an app swap.
+//
+// So a stop by signal always exits 0, within SIGNAL_EXIT_BOUND_MS: when
+// `shutdown()` resolves, when it rejects (the error is logged), and when it
+// hangs (the timer fires). A second signal during the stop exits 0 at once,
+// and so does a signal while the idle drain is stopping the daemon. The idle
+// drain keeps its own code (75, serve-drain.ts) and waits for `shutdown()` as
+// before. The process exits once.
+
+import { log as defaultLog } from "../util/logging.js";
+
+export const SIGNAL_EXIT_BOUND_MS = 10_000;
+
+/** A clock a test can drive: `after` runs `fn` once after `ms` unless cancelled. */
+export interface ExitClock {
+  now: () => number;
+  after: (ms: number, fn: () => void) => () => void;
+}
+
+export const systemExitClock: ExitClock = {
+  now: Date.now,
+  after: (ms, fn) => {
+    const t = setTimeout(fn, ms);
+    // The bound never keeps a process alive on its own.
+    t.unref();
+    return () => clearTimeout(t);
+  },
+};
+
+type Log = Pick<typeof defaultLog, "info" | "warn" | "error">;
+
+export interface ServeExitDeps {
+  shutdown: () => Promise<void>;
+  exit: (code: number) => void;
+  clock?: ExitClock;
+  log?: Log;
+}
+
+export interface ServeExit {
+  /** SIGTERM or SIGINT arrived. */
+  signal: (sig: string) => void;
+  /** The idle drain asked for an exit with `code`. */
+  drain: (code: number) => void;
+}
+
+export function serveExit(deps: ServeExitDeps): ServeExit {
+  const clock = deps.clock ?? systemExitClock;
+  const log = deps.log ?? defaultLog;
+  let stopping = false;
+  let exited = false;
+  let cancelBound: (() => void) | undefined;
+  let startedAt = 0;
+
+  const finish = (code: number): void => {
+    if (exited) return;
+    exited = true;
+    cancelBound?.();
+    deps.exit(code);
+  };
+
+  const runShutdown = (): Promise<void> => Promise.resolve().then(() => deps.shutdown());
+
+  return {
+    signal: (sig) => {
+      if (exited) return;
+      if (stopping) {
+        log.info(`serve shutdown (${sig}) during a stop, exiting now`);
+        finish(0);
+        return;
+      }
+      stopping = true;
+      startedAt = clock.now();
+      log.info(`serve shutdown (${sig})`);
+      cancelBound = clock.after(SIGNAL_EXIT_BOUND_MS, () => {
+        log.warn(
+          `serve shutdown did not finish in ${SIGNAL_EXIT_BOUND_MS / 1000} seconds, so the daemon exits 0 without it`,
+        );
+        finish(0);
+      });
+      runShutdown().then(
+        () => finish(0),
+        (err: unknown) => {
+          log.error("serve shutdown failed; the daemon exits 0 because a signal stopped it", {
+            error: err instanceof Error ? err.message : String(err),
+            ms: clock.now() - startedAt,
+          });
+          finish(0);
+        },
+      );
+    },
+    drain: (code) => {
+      if (stopping || exited) return;
+      stopping = true;
+      void runShutdown()
+        .catch(() => undefined)
+        .finally(() => finish(code));
+    },
+  };
+}
