@@ -13,7 +13,9 @@ import Foundation
 
 private let openMenuRefreshIntervalSec: TimeInterval = 3.0
 
-final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
+final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate,
+    NSMenuItemValidation
+{
     private let layout: Layout
     private let probeQueue = DispatchQueue(
         label: "com.kalebtec.browxai.status-probe",
@@ -49,8 +51,6 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// pane's Updates section, the Overview Version row and the popover read it.
     private var updateRunner: UpdateCheckRunner?
     private var updateModel: UpdateModel?
-    /// A check is on its way and its model has not arrived.
-    private var updateChecking = false
     /// A toggle write is on its way to the state file.
     private var updateSavingToggle = false
 
@@ -106,14 +106,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         runner.onChange = { [weak self] model in
             guard let self = self else { return }
             self.updateModel = model
-            self.updateChecking = false
             self.renderCurrentState()
         }
-        runner.onCheckStarted = { [weak self] in
-            guard let self = self else { return }
-            self.updateChecking = true
-            self.renderCurrentState()
-        }
+        runner.onCheckStarted = { [weak self] in self?.renderCurrentState() }
         runner.onManualRefused = { [weak self] decision in
             guard let self = self, let line = updateRefusalMessage(decision, now: Date()) else { return }
             self.lastFeedback = ActionFeedback(message: line)
@@ -211,8 +206,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    /// The minimal standard menu bar the app shows while it has a Dock icon: App (Hide, Quit), Edit
-    /// (Cut, Copy, Paste, Select All) and Window (Minimize, Close).
+    /// The minimal standard menu bar the app shows while it has a Dock icon: App (About, Check for
+    /// Updates..., Hide, Quit, from `buildAppMenuItems`), Edit (Cut, Copy, Paste, Select All) and
+    /// Window (Minimize, Close).
     private func installMainMenuIfNeeded() {
         guard !mainMenuInstalled else { return }
         mainMenuInstalled = true
@@ -234,12 +230,30 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             return host
         }
 
-        main.addItem(submenu(name, [
-            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
-            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", modifiers: [.command, .option]),
-            .separator(),
-            item("Quit \(name)", #selector(quitApp(_:)), "q", target: self),
-        ]))
+        func appItem(_ model: AppMenuItem) -> NSMenuItem {
+            guard let command = model.command else { return .separator() }
+            let action: Selector
+            var target: AnyObject? = nil
+            switch command {
+            case .about: action = #selector(NSApplication.orderFrontStandardAboutPanel(_:))
+            case .checkForUpdates:
+                action = #selector(checkForUpdatesFromMenu(_:))
+                target = self
+            case .hide: action = #selector(NSApplication.hide(_:))
+            case .hideOthers: action = #selector(NSApplication.hideOtherApplications(_:))
+            case .quit:
+                action = #selector(quitApp(_:))
+                target = self
+            }
+            var modifiers: NSEvent.ModifierFlags = []
+            if model.modifiers.contains(.command) { modifiers.insert(.command) }
+            if model.modifiers.contains(.option) { modifiers.insert(.option) }
+            let i = item(model.title, action, model.keyEquivalent, target: target, modifiers: modifiers)
+            i.tag = model.tag
+            return i
+        }
+
+        main.addItem(submenu(name, buildAppMenuItems(appName: name).map(appItem)))
         main.addItem(submenu("Edit", [
             item("Cut", #selector(NSText.cut(_:)), "x"),
             item("Copy", #selector(NSText.copy(_:)), "c"),
@@ -303,7 +317,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func updateSectionInput() -> UpdateSectionInput {
         UpdateSectionInput(
-            runningVersion: runningAppVersion, model: updateModel, checking: updateChecking,
+            runningVersion: runningAppVersion, model: updateModel, checking: updateRunner?.isChecking ?? false,
             savingToggle: updateSavingToggle, now: Date())
     }
 
@@ -317,6 +331,22 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func showUpdates() {
         companion.select(.settings)
         presentCompanion()
+    }
+
+    /// "Check for Updates..." in the Browxai menu and in the status item menu: show the Settings
+    /// pane, where the Updates section reports the result, and run the same manual check as its
+    /// button, with the same once-a-minute limit and refusal lines. With no window open this
+    /// enters Dock mode and installs the main menu.
+    @objc private func checkForUpdatesFromMenu(_ sender: Any?) {
+        showUpdates()
+        checkForUpdates()
+    }
+
+    /// The main menu is built once, so "Check for Updates..." is enabled here, at the moment the
+    /// menu opens or its key equivalent is looked up, from the same phase the Settings button reads.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let command = appMenuCommand(tag: menuItem.tag) else { return true }
+        return appMenuItemEnabled(command, phase: updateDisplayPhase(updateSectionInput()))
     }
 
     private func setUpdateAutoCheck(_ on: Bool) {
@@ -708,7 +738,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let rows = buildStatusMenuRows(
             snapshot,
             pendingAction: pendingAction,
-            feedback: lastFeedback
+            feedback: lastFeedback,
+            updatePhase: updateDisplayPhase(updateSectionInput())
         )
         renderRows(rows)
     }
@@ -803,8 +834,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 )
                 item.target = self
                 item.toolTip = lastDaemonSocketPath
+            case .checkForUpdates:
+                item = NSMenuItem(
+                    title: row.title, action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
+                item.target = self
             case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation, .capabilitySetting,
-                .checkForUpdates, .showUpdates, .setUpdateAutoCheck:
+                .showUpdates, .setUpdateAutoCheck:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

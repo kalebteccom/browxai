@@ -5,8 +5,9 @@
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
 // the update check models (status-update-check.swift, against test/fixtures/app-updates/)
-// the update check itself with a fake transport (status-update-fetch-check.swift)
-// and the Settings pane's Updates section (status-update-section-check.swift).
+// the update check itself with a fake transport (status-update-fetch-check.swift),
+// the Settings pane's Updates section (status-update-section-check.swift)
+// and the Browxai application menu with its update command (status-app-menu-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -32,6 +33,7 @@
 //     macos/launcher/status-update-session-io.swift macos/launcher/status-update-coordinator.swift \
 //     macos/launcher/status-update-check.swift macos/launcher/status-update-fetch-check.swift \
 //     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
+//     macos/launcher/status-app-menu-model.swift macos/launcher/status-app-menu-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1500,6 +1502,8 @@ enum StatusModelCheck {
         checkUpdateFetch()
         // The Updates section, the Overview hint, the popover line and the toggle write (status-update-section-check.swift)
         checkUpdateSection()
+        // The Browxai menu, the status item row and the checks in flight (status-app-menu-check.swift)
+        checkAppMenu()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
