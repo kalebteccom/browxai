@@ -37,14 +37,19 @@ struct OnboardingSetup: Equatable {
     /// Background service running, helper answering, Accessibility and Screen Recording allowed.
     let requiredReady: Bool
     let summary: String
+    /// The last action's line, so a Start that fails shows why on this page too.
+    var feedback: String? = nil
+    var feedbackActionTitle: String? = nil
+    var feedbackAction: MenuRow.Action = .none
 }
 
 func buildOnboardingSetup(
     _ snapshot: StatusSnapshot,
-    pendingAction: PendingAction? = nil
+    pendingAction: PendingAction? = nil,
+    feedback: ActionFeedback? = nil
 ) -> OnboardingSetup {
     let busy = pendingAction != nil
-    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction)
+    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: feedback)
     var rows = popover.rows
 
     // The service row has no button in the popover (the header switch does that job).
@@ -77,7 +82,9 @@ func buildOnboardingSetup(
             summary = "Start the background service first."
         }
     }
-    return OnboardingSetup(rows: rows, requiredReady: ready, summary: summary)
+    return OnboardingSetup(
+        rows: rows, requiredReady: ready, summary: summary, feedback: popover.feedback,
+        feedbackActionTitle: popover.feedbackActionTitle, feedbackAction: popover.feedbackAction)
 }
 
 /// Label for the primary button on a step.

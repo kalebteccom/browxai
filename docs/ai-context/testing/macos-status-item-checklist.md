@@ -60,9 +60,31 @@ stays open. The timer stops itself once all are closed.
      with no args in a Terminal prints usage to stderr and exits `2`.
 2. **Daemon actions (`Start`, `Stop`, `Restart`)**
    - When stopped (`Daemon: Stopped`): `Start Daemon` is shown (not `Stop` or
-     `Restart`). Clicking it runs `/bin/launchctl kickstart gui/<uid>/<label>`,
-     disables blocking rows with `Starting Daemon...`, and updates the status
-     row to `Daemon: Running (PID <pid>)` plus `Status: Daemon started`.
+     `Restart`). Clicking it reads the login agent's `SMAppService` status first
+     (`status-start-agent-model.swift`). With the agent `Enabled` it runs
+     `/bin/launchctl kickstart gui/<uid>/<label>`, disables blocking rows with
+     `Starting Daemon...`, and updates the status row to
+     `Daemon: Running (PID <pid>)` plus `Status: Browxai service started`.
+   - **Fresh install, agent not registered.** On a clean user account with a
+     fresh signed install, quit any copy, run `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`
+     (expect "could not find service"), launch the app and click `Start` in the
+     welcome's Set up step (repeat once with the popover switch and once with
+     `Start Daemon` in the right-click menu, unregistering in between with the
+     `Start at login` switch and `Stop`). Expected: the line
+     `Starting the Browxai service` appears while it runs, then
+     `Browxai service started. Start at login is now on.`; the service row reads
+     running; `Start at login` reads on; `launchctl print` shows the agent
+     running; the same line shows under the checklist in the welcome.
+   - **Approval denied.** Turn Browxai off in System Settings, General, Login
+     Items & Extensions (or deny the prompt macOS shows on register), stop the
+     service, then click `Start`. Expected: `macOS needs your approval: open Login Items`
+     with an `Open Login Items` button in the popover, the welcome and the
+     Overview; the button opens Login Items; no kickstart runs. Allow Browxai
+     there and click `Start` again: the service starts.
+   - **Unsigned build.** On an ad hoc build `Start` reports
+     `macOS found no Browxai service to register in this copy of the app.`
+     (or `macOS did not register the Browxai service.`), never a launchctl
+     message or a path.
    - When running (`Daemon: Running (PID <pid>)`): `Stop Daemon` and
      `Restart Daemon` are shown.
    - Clicking `Stop Daemon` runs `/bin/launchctl kill SIGTERM gui/<uid>/<label>`
@@ -76,6 +98,11 @@ stays open. The timer stops itself once all are closed.
    - On macOS 13+:
      - `Not Registered` shows `Enable Login Item` (`SMAppService.agent.register()`).
      - `Enabled` shows `Disable Login Item` (`SMAppService.agent.unregister()`).
+       `Start` on an unregistered agent makes the same register call, so the
+       item reads `Enabled` afterwards. Turning it off after that makes the
+       unchanged unregister call: record whether the running daemon keeps
+       running (`launchctl print`) and compare with a build from before this
+       change; the two must match.
      - `Requires Approval (System Settings)` shows `Open Login Items Settings`
        (`SMAppService.openSystemSettingsLoginItems()`) and `Disable Login Item`.
    - On macOS 12: hides the toggle and displays a read-only hint to run
@@ -787,6 +814,11 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
   (`.launcherStatus`) to signed `browxai-desktop-helper`.
 - Live confirmation that `launchctl kill SIGTERM` keeps the `SMAppService`
   login item registered and stopped without a `KeepAlive` restart loop.
+- Step 2's fresh-install `Start`: that `SMAppService.register()` on a clean
+  account loads and starts the agent, that the following `kickstart` and the
+  status probe see it, the approval-denied path, and what unregister does to a
+  running daemon. The plan and every branch pass the local self-check with
+  fake seams only.
 - macOS 12 runtime fallback behavior (compiled at `-target arm64-apple-macos12.0`
   and `-target x86_64-apple-macos12.0` only).
 - All of step 11: the `--managed` helper staying up, the daemon's on-demand

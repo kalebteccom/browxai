@@ -145,6 +145,13 @@ final class StatusPopoverViewController: NSViewController {
                 feedback, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
             label.preferredMaxLayoutWidth = inner
             root.addArrangedSubview(label)
+            if let title = model.feedbackActionTitle {
+                let button = ActionButton(title: title, target: self, action: #selector(rowButtonClicked(_:)))
+                button.rowAction = model.feedbackAction
+                button.bezelStyle = .rounded
+                button.controlSize = .small
+                root.addArrangedSubview(button)
+            }
         }
         root.addArrangedSubview(makeSeparator(width: inner))
         if let hint = model.updateHint {

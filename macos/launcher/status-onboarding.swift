@@ -207,6 +207,17 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(
                 makeComponentRow(row, width: width, target: self, action: #selector(rowClicked(_:))))
         }
+        if let feedback = setup.feedback {
+            let label = makeLabel(feedback, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 3)
+            label.preferredMaxLayoutWidth = width
+            stack.addArrangedSubview(fixedWidth(label, width))
+            if let title = setup.feedbackActionTitle {
+                let button = ActionButton(title: title, target: self, action: #selector(rowClicked(_:)))
+                button.rowAction = setup.feedbackAction
+                button.bezelStyle = .rounded
+                stack.addArrangedSubview(button)
+            }
+        }
     }
 
     private func fillDone(_ stack: NSStackView, width: CGFloat) {

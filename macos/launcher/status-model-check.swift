@@ -9,7 +9,8 @@
 // time, element path resolution and the checked state of a toggle
 // (human-idle-model.swift, ax-path-model.swift and ax-toggle-model.swift, in
 // status-desktop-input-check.swift), the stale helper restart at
-// app start (status-helper-freshness-check.swift), the capability
+// app start (status-helper-freshness-check.swift), Start on the background service with
+// fake SMAppService and launchctl seams (status-start-agent-check.swift), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
 // what a capability switch writes and reports, with a fake daemon (status-capability-toggle-check.swift),
@@ -47,6 +48,7 @@
 //     macos/desktop-helper/human-idle-model.swift macos/desktop-helper/ax-path-model.swift \
 //     macos/desktop-helper/ax-toggle-model.swift macos/launcher/status-desktop-input-check.swift \
 //     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \
+//     macos/launcher/status-start-agent-model.swift macos/launcher/status-start-agent-check.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
 //     macos/launcher/status-capability-write-model.swift macos/launcher/status-capability-write-io.swift \
@@ -1545,6 +1547,8 @@ enum StatusModelCheck {
         checkDesktopInputModels()
         // A helper left from an older build at app start (status-helper-freshness-check.swift)
         checkHelperFreshness()
+        // Start registers the login agent when nothing has (status-start-agent-check.swift)
+        checkStartAgent()
         // The launcher handoff of the settings file (status-daemon-env-check.swift)
         checkDaemonEnvHandoff()
         // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
