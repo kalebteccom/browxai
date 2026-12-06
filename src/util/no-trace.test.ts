@@ -103,6 +103,11 @@ describe("no-trace contract — static source guard", () => {
     // install` and writes the verified helper binary into a user-level 0700 directory
     // (~/.browxai-helpers or BROWX_DESKTOP_HELPER_DIR) that is explicitly refused when
     // it overlaps the workspace (RFC 0016 D20).
+    // setup/command-link-write.ts runs only in the first-run setup flows and makes or
+    // replaces the `browxai` command link in a directory already on the user's PATH. It
+    // never runs in the server, it removes only a temp link it created itself, and the
+    // directory is one the user owns (the chain from the root is checked first), so the
+    // path is the user's own, not a workspace artifact.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
@@ -110,6 +115,7 @@ describe("no-trace contract — static source guard", () => {
       "cli/shell-out.ts",
       "cli/runtime-agent.ts",
       "engine/adapters/desktop/helper-installer.ts",
+      "setup/command-link-write.ts",
     ]);
     const files = tsFilesUnder(SRC);
     const offenders: Array<{ file: string; line: string }> = [];
