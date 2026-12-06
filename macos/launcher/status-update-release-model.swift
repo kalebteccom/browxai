@@ -12,7 +12,7 @@ import Foundation
 
 let maxReleaseResponseBytes = 1_048_576
 let maxReleaseAssets = 100
-/// F3's proposed zip cap, until spike U13 measures the real size.
+/// F3's zip cap, 400 MiB. The measured 0.27.0 arm64 zip is 64,313,102 bytes.
 let maxUpdateZipBytes = 400 * 1_048_576
 /// F3: the `.sha256` file holds one `shasum` line.
 let maxUpdateChecksumBytes = 256
@@ -22,7 +22,8 @@ struct ReleaseAsset: Equatable {
     var size: Int
     var downloadURL: String
     var createdAt: Date
-    /// `sha256:<hex>` when the API gives one (unverified that it does, spike U1).
+    /// The API `digest`. GitHub sends `sha256:<64 lower-case hex>` on every asset;
+    /// nil when the field is missing or null, which the chosen zip may not be.
     var digest: String?
 }
 
@@ -183,6 +184,9 @@ struct UpdateOffer: Equatable {
     var label: UpdateArchLabel
     var zip: ReleaseAsset
     var checksum: ReleaseAsset
+    /// The zip's API digest without `sha256:`. F4 compares the download and the
+    /// `.sha256` file with it.
+    var zipSHA256: String
     var htmlURL: String
     var body: String
 }
@@ -191,12 +195,6 @@ enum UpdateDecision: Equatable {
     case offer(UpdateOffer)
     /// No update. `code` is stable and names the rule, never a value from the answer.
     case none(code: String)
-}
-
-private func isSHA256Digest(_ s: String) -> Bool {
-    let hex = Array(s.utf8.dropFirst(7))
-    return s.hasPrefix("sha256:") && hex.count == 64
-        && hex.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
 }
 
 /// Whether `release` is an update for this copy, and which assets to fetch.
@@ -228,8 +226,11 @@ func evaluateRelease(_ release: GitHubRelease, context: UpdateCheckContext) -> U
     guard release.htmlURL == pinnedReleasePageURLString(tag: release.tagName) else { return .none(code: "release-url") }
     if zip.size == 0 || zip.size > maxUpdateZipBytes { return .none(code: "asset-size") }
     if checksum.size == 0 || checksum.size > maxUpdateChecksumBytes { return .none(code: "checksum-size") }
-    if let d = zip.digest, !isSHA256Digest(d) { return .none(code: "bad-digest") }
-    if let d = checksum.digest, !isSHA256Digest(d) { return .none(code: "bad-checksum-digest") }
+    // The zip's digest is required, since GitHub sends one on every asset. The
+    // checksum file's own digest is not used; it is checked for form when present.
+    guard let zipDigest = zip.digest else { return .none(code: "no-digest") }
+    guard let zipSHA256 = updateAssetSHA256Hex(zipDigest) else { return .none(code: "bad-digest") }
+    if let d = checksum.digest, updateAssetSHA256Hex(d) == nil { return .none(code: "bad-checksum-digest") }
     // The later of the two uploads starts the window, so a replaced or late
     // checksum file waits the full 24 hours too.
     if !releaseDelayElapsed(createdAt: max(zip.createdAt, checksum.createdAt), now: context.now, manual: context.manual) {
@@ -240,7 +241,7 @@ func evaluateRelease(_ release: GitHubRelease, context: UpdateCheckContext) -> U
     }
     return .offer(UpdateOffer(
         version: version.text, tag: release.tagName, label: label, zip: zip, checksum: checksum,
-        htmlURL: release.htmlURL, body: release.body
+        zipSHA256: zipSHA256, htmlURL: release.htmlURL, body: release.body
     ))
 }
 

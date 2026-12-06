@@ -1,0 +1,151 @@
+{
+  "comment": "F4: the body of the `.sha256` asset, as `shasum -a 256 <zip name>` writes it in release-app.sh: 64 lower-case hex digits, two spaces, the zip asset's name, one LF. The name is verified against the zip asset's name. `text` is the body. An accepted case gives the hex, a refused one the error.",
+  "maxBytes": 256,
+  "realBodyBytes": 97,
+  "cases": [
+    {
+      "name": "the line shasum writes",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n",
+      "hex": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73"
+    },
+    {
+      "name": "upper-case hex",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8ECA19E7F7ACD1F9DFCA43BD9B38DFEE3EFCC465EE9DC5AF2CA7EA9330A23B73  browxai-0.27.0-macos-arm64.zip\n",
+      "error": "bad-hex"
+    },
+    {
+      "name": "a hex digit that is not hex",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "geca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n",
+      "error": "bad-hex"
+    },
+    {
+      "name": "the name of another label",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-x64.zip\n",
+      "error": "wrong-name"
+    },
+    {
+      "name": "the name of another version",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.26.3-macos-arm64.zip\n",
+      "error": "wrong-name"
+    },
+    {
+      "name": "a name with a directory",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  out/browxai-0.27.0-macos-arm64.zip\n",
+      "error": "wrong-name"
+    },
+    {
+      "name": "no trailing newline",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip",
+      "error": "format"
+    },
+    {
+      "name": "CRLF",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\r\n",
+      "error": "format"
+    },
+    {
+      "name": "two lines",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "a blank line after",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n\n",
+      "error": "format"
+    },
+    {
+      "name": "an extra field",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip extra\n",
+      "error": "format"
+    },
+    {
+      "name": "a tab between the fields",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73\tbrowxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "one space between the fields",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73 browxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "the binary-mode marker",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73 *browxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "a hex digit short",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "a hex digit long",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b730  browxai-0.27.0-macos-arm64.zip\n",
+      "error": "format"
+    },
+    {
+      "name": "hex only",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73\n",
+      "error": "format"
+    },
+    {
+      "name": "no name",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  \n",
+      "error": "format"
+    },
+    {
+      "name": "a non-ASCII name",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zíp\n",
+      "error": "format"
+    },
+    {
+      "name": "a NUL in the name",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  browxai-0.27.0-macos-arm64.zip\u0000\n",
+      "error": "format"
+    },
+    {
+      "name": "empty",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "",
+      "error": "format"
+    },
+    {
+      "name": "a newline only",
+      "assetName": "browxai-0.27.0-macos-arm64.zip",
+      "text": "\n",
+      "error": "format"
+    },
+    {
+      "name": "at the cap",
+      "assetName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "hex": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73"
+    },
+    {
+      "name": "one byte over the cap",
+      "assetName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "8eca19e7f7acd1f9dfca43bd9b38dfee3efcc465ee9dc5af2ca7ea9330a23b73  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "error": "too-large"
+    }
+  ]
+}

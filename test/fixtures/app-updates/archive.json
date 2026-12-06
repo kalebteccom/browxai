@@ -1,0 +1,89 @@
+{
+  "comment": "F3 and F5 caps for a downloaded update, set from the measured 0.27.0 arm64 zip (64,313,102 bytes; 211,172 KB extracted; 12,981 zip entries, 6,490 of them `._`; 6,491 items on disk). The extracted cap is enforced by watching the staging directory while ditto runs. Free space before a download is the zip cap plus the extracted cap.",
+  "maxZipBytes": 419430400,
+  "maxChecksumBytes": 256,
+  "maxExtractedBytes": 1288490188,
+  "maxEntries": 50000,
+  "minFreeSpaceBytes": 1707920588,
+  "measured": {
+    "zipBytes": 64313102,
+    "extractedKB": 211172,
+    "zipEntries": 12981,
+    "appleDoubleEntries": 6490,
+    "largestFileBytes": 146510256
+  },
+  "freeSpace": [
+    {
+      "availableBytes": 0,
+      "sufficient": false
+    },
+    {
+      "availableBytes": 838860800,
+      "sufficient": false
+    },
+    {
+      "availableBytes": 1707920587,
+      "sufficient": false
+    },
+    {
+      "availableBytes": 1707920588,
+      "sufficient": true
+    },
+    {
+      "availableBytes": 536870912000,
+      "sufficient": true
+    },
+    {
+      "availableBytes": -1,
+      "sufficient": false
+    }
+  ],
+  "extracted": [
+    {
+      "stagedBytes": 0,
+      "withinCap": true
+    },
+    {
+      "stagedBytes": 216240128,
+      "withinCap": true
+    },
+    {
+      "stagedBytes": 1288490188,
+      "withinCap": true
+    },
+    {
+      "stagedBytes": 1288490189,
+      "withinCap": false
+    },
+    {
+      "stagedBytes": 68987912192,
+      "withinCap": false
+    },
+    {
+      "stagedBytes": -1,
+      "withinCap": false
+    }
+  ],
+  "entries": [
+    {
+      "count": 0,
+      "allowed": true
+    },
+    {
+      "count": 12981,
+      "allowed": true
+    },
+    {
+      "count": 50000,
+      "allowed": true
+    },
+    {
+      "count": 50001,
+      "allowed": false
+    },
+    {
+      "count": -1,
+      "allowed": false
+    }
+  ]
+}

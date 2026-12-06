@@ -4,7 +4,8 @@
 // macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
-// the update check models (status-update-check.swift, against test/fixtures/app-updates/)
+// the update check models (status-update-check.swift, against test/fixtures/app-updates/),
+// the download verification rules (status-update-verify-check.swift),
 // the update check itself with a fake transport (status-update-fetch-check.swift),
 // the Settings pane's Updates section (status-update-section-check.swift),
 // the release notes it shows (status-update-notes-check.swift)
@@ -28,6 +29,7 @@
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
+//     macos/launcher/status-update-verify-model.swift macos/launcher/status-update-verify-check.swift \
 //     macos/launcher/status-update-schedule-model.swift macos/launcher/status-update-state-model.swift \
 //     macos/launcher/status-update-machine-model.swift macos/launcher/status-update-fetch-model.swift \
 //     macos/launcher/status-update-scheduler-model.swift macos/launcher/status-update-state-io.swift \

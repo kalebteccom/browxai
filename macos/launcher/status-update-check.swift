@@ -39,6 +39,7 @@ extension StatusModelCheck {
         checkUpdateURLsGolden()
         checkUpdateReleasesGolden()
         checkSignedIdentityGolden()
+        checkUpdateVerifyModels()
         checkUpdateScheduleGolden()
         checkUpdateStateGolden()
         checkUpdateStateEffective()
@@ -193,6 +194,7 @@ extension StatusModelCheck {
                 check(offer.version == want["version"] && offer.label.rawValue == want["label"], "releases: \(name) version and label")
                 check(offer.zip.name == want["zip"] && offer.checksum.name == want["checksum"], "releases: \(name) assets")
                 check(offer.tag == "v" + offer.version, "releases: \(name) tag")
+                check(want["sha256"] != nil && offer.zipSHA256 == want["sha256"], "releases: \(name) zip digest hex")
                 check(offer.htmlURL == pinnedReleasePageURLString(tag: offer.tag), "releases: \(name) release page is pinned")
             } else {
                 check(decision == .none(code: expect["none"] as? String ?? "?"), "releases: \(name) refused as \(expect["none"] ?? "?"), got \(decision)")
