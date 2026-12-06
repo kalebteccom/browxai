@@ -1,0 +1,66 @@
+{
+  "comment": "The handshake proofs: HMAC-SHA-256 keyed by the token over `browxai-operator/1`, the role and both nonces. `handshakeProof` in src/helper/operator-protocol.ts and `operatorHandshakeProof` in Swift must both give these. `matches` holds `proofMatches` answers. The token is a test value.",
+  "token": "6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f6e",
+  "helloNonce": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "daemonNonce": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "proofs": {
+    "daemon": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+    "browxai": "e39278bfe1374b276482cb86f8a131eedaeb61356b992b1acc1407051dd4730b"
+  },
+  "matches": [
+    {
+      "name": "the same proof",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "matches": true
+    },
+    {
+      "name": "the other role's proof",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "e39278bfe1374b276482cb86f8a131eedaeb61356b992b1acc1407051dd4730b",
+      "matches": false
+    },
+    {
+      "name": "upper case",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "6C01D50203C6B25670A3463B7C641ED92C89912A05E5CD3E7B3F2F9483142E84",
+      "matches": false
+    },
+    {
+      "name": "one digit short",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e8",
+      "matches": false
+    },
+    {
+      "name": "one digit long",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e840",
+      "matches": false
+    },
+    {
+      "name": "not hex",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+      "matches": false
+    },
+    {
+      "name": "a number",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": 1,
+      "matches": false
+    },
+    {
+      "name": "absent",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": null,
+      "matches": false
+    },
+    {
+      "name": "last digit off",
+      "expected": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e84",
+      "presented": "6c01d50203c6b25670a3463b7c641ed92c89912a05e5cd3e7b3f2f9483142e80",
+      "matches": false
+    }
+  ]
+}

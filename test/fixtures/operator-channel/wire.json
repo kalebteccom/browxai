@@ -1,0 +1,413 @@
+{
+  "comment": "Request frames browxai does not build today, and what the Swift side does with each: read it, refuse it at once with the decision shown, or ignore it when there is no id to answer. A refusal is chosen from the frame's own `answers`, so it is one browxai accepts. The TypeScript test checks each frame is an object with `v` 1.",
+  "cases": [
+    {
+      "name": "an approval",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "approval"
+      }
+    },
+    {
+      "name": "an unknown kind that takes deny",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "form",
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "unknown-kind"
+      }
+    },
+    {
+      "name": "an unknown kind that takes abort",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "form",
+        "answers": ["done", "abort"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "unknown-kind"
+      }
+    },
+    {
+      "name": "an unknown kind with no answers",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "form"
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "unknown-kind"
+      }
+    },
+    {
+      "name": "an unknown human kind",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "form",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "unknown-human-kind"
+      }
+    },
+    {
+      "name": "a choose with no choices",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "no-choices"
+      }
+    },
+    {
+      "name": "no id",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "ignore"
+      }
+    },
+    {
+      "name": "an id with a space",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "ignore"
+      }
+    },
+    {
+      "name": "an id over 128 characters",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "ignore"
+      }
+    },
+    {
+      "name": "no expiry",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-timeout"
+      }
+    },
+    {
+      "name": "an expiry before creation",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 500,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-timeout"
+      }
+    },
+    {
+      "name": "an approval answered with done",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["done", "abort"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "bad-answers"
+      }
+    },
+    {
+      "name": "an approval with an unknown answer",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny", "maybe"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-answers"
+      }
+    },
+    {
+      "name": "a global grant scope offered",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "grantScopes": ["global"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-grant-scopes"
+      }
+    },
+    {
+      "name": "a summary over 1000 characters",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-approval"
+      }
+    },
+    {
+      "name": "a session that is not text",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": 7,
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-session"
+      }
+    },
+    {
+      "name": "33 choices",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"],
+        "choices": [
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c",
+          "c"
+        ]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "bad-choices"
+      }
+    },
+    {
+      "name": "a person-only scope offering grants",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "grantScopes": ["session", "workspace"]
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "approval",
+        "grantAllowed": false
+      }
+    }
+  ]
+}

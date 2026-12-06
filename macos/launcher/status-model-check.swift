@@ -9,8 +9,10 @@
 // the download verification rules (status-update-verify-check.swift),
 // the update check itself with a fake transport (status-update-fetch-check.swift),
 // the Settings pane's Updates section (status-update-section-check.swift),
-// the release notes it shows (status-update-notes-check.swift)
-// and the Browxai application menu with its update command (status-app-menu-check.swift).
+// the release notes it shows (status-update-notes-check.swift),
+// the Browxai application menu with its update command (status-app-menu-check.swift)
+// and the app's side of the operator channel: the wire rules against
+// test/fixtures/operator-channel/ (status-operator-protocol-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -41,6 +43,8 @@
 //     macos/launcher/status-update-notes-model.swift macos/launcher/status-update-notes-check.swift \
 //     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
 //     macos/launcher/status-app-menu-model.swift macos/launcher/status-app-menu-check.swift \
+//     macos/launcher/status-operator-protocol-model.swift \
+//     macos/launcher/status-operator-protocol-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1515,6 +1519,8 @@ enum StatusModelCheck {
         checkUpdateReleaseNotes()
         // The Browxai menu, the status item row and the checks in flight (status-app-menu-check.swift)
         checkAppMenu()
+        // The operator channel's wire rules and golden files (status-operator-protocol-check.swift)
+        checkOperatorProtocol()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
