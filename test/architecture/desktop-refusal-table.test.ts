@@ -150,6 +150,21 @@ describe("RFC 0016 section 4: the desktop refusal table", () => {
   }
 });
 
+describe("helper refusals that are not tool refusals", () => {
+  it("names the window read error and the busy refusal in the code table", () => {
+    expect(DESKTOP_EXTRA_CODES.axError).toBe("desktop-ax-error");
+    expect(DESKTOP_EXTRA_CODES.helperBusy).toBe("desktop-helper-busy");
+  });
+
+  it.each(Object.entries(DESKTOP_ACTION_FALLBACK_CODES))(
+    "[%s] never falls back to the pointer or keys after a window read error",
+    (_platform, codes) => {
+      expect([...codes]).not.toContain("desktop-ax-error");
+      expect([...codes]).not.toContain("desktop-helper-busy");
+    },
+  );
+});
+
 describe("RFC 0021 section 3.5: which action errors fall back to the pointer or keys", () => {
   it("names both action codes in the refusal code table", () => {
     expect(DESKTOP_EXTRA_CODES.actionUnsupported).toBe("desktop-action-unsupported");

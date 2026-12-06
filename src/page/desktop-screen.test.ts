@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { SessionWindowLock } from "../engine/adapters/desktop/desktop-lease.js";
 import type { DesktopWindow } from "../engine/index.js";
-import { lockedTargetWindow } from "./desktop-screen.js";
+import { lockedTargetWindow, pickTargetWindow } from "./desktop-screen.js";
 
 function win(windowId: string, focused: boolean): DesktopWindow {
   return {
@@ -17,6 +17,14 @@ function win(windowId: string, focused: boolean): DesktopWindow {
     minimized: false,
   };
 }
+
+describe("pickTargetWindow", () => {
+  it("an empty window list says the read succeeded and points at desktop-ax-error", () => {
+    expect(() => pickTargetWindow([], "company.thebrowser.Browser")).toThrow(
+      /^desktop-window-not-found: the helper read the window list of "company\.thebrowser\.Browser" and it is empty: .*desktop-ax-error/,
+    );
+  });
+});
 
 describe("lockedTargetWindow", () => {
   it("grants the first pick and keeps it when the focus moves to another window", () => {
