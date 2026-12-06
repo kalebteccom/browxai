@@ -815,9 +815,28 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     });
     expect(reg.ok, JSON.stringify(reg)).toBe(true);
 
-    const rowsRes = await posixHandlers.console_read({ session: SESSION, limit: 10 });
-    const rawText = (rowsRes.content[0] as { text: string }).text;
-    const rows = JSON.parse(rawText) as Array<{ ts: number; type: string; text: string }>;
+    // The log tail is a child process that streams on its own clock, so one read
+    // right after register_secret can run before it has emitted both rows.
+    const readRows = async (): Promise<{
+      rawText: string;
+      rows: Array<{ ts: number; type: string; text: string }>;
+    }> => {
+      const rowsRes = await posixHandlers.console_read({ session: SESSION, limit: 10 });
+      const rawText = (rowsRes.content[0] as { text: string }).text;
+      return {
+        rawText,
+        rows: JSON.parse(rawText) as Array<{ ts: number; type: string; text: string }>,
+      };
+    };
+    let seen = await readRows();
+    await waitFor(
+      async () => {
+        seen = await readRows();
+        return Array.isArray(seen.rows) && seen.rows.length >= 2;
+      },
+      { timeoutMs: 10_000, intervalMs: 50, what: "two simulator log rows from the tail" },
+    ).catch(() => undefined);
+    const { rawText, rows } = seen;
     expect(Array.isArray(rows), rawText).toBe(true);
     expect(rows).toHaveLength(2);
     expect(rows.map((r) => r.type)).toEqual(["log", "error"]);
