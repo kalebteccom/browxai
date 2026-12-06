@@ -11,17 +11,14 @@
 // budget a `browxai call` gives the call that is waiting on it, so an
 // unanswered prompt refuses with its reason before the caller gives up.
 
-import {
-  operatorAskFailure,
-  type OperatorChannel,
-  type OperatorPrompt,
-} from "../helper/operator-channel.js";
+import type { OperatorChannel, OperatorPrompt } from "../helper/operator-channel.js";
 import type { ConfirmHook } from "../util/capabilities.js";
 import { log } from "../util/logging.js";
 import { confirmNativeDesktopApp, type ConfirmDecision } from "./confirm.js";
+import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
 
 /** How long an open waits for the operator's answer. */
-export const DESKTOP_OPEN_WAIT_MS = 90_000;
+export const DESKTOP_OPEN_WAIT_MS = DESKTOP_PERSON_WAIT_MS;
 
 const HOOK: ConfirmHook = "native_desktop_app";
 const TOOL = "open_session";
@@ -59,31 +56,6 @@ function refused(reason: string): ConfirmDecision {
   return { ok: false, reason: `${HOOK}: ${reason}`, asked: true };
 }
 
-/** Why an ask that did not come back with an answer ended, in the operator's
- *  terms. The channel's errors name no path and no token. */
-function failureReason(
-  err: unknown,
-  ask: DesktopOpenAsk,
-  operator: OperatorChannel,
-  waitMs: number,
-): string {
-  const app = `"${ask.identity}"`;
-  const seconds = Math.round(waitMs / 1000);
-  switch (operatorAskFailure(err)) {
-    case "closed":
-      return `the operator channel is closed, so nobody could approve ${TOOL} on ${app} and the session did not open.`;
-    case "timeout":
-      if (operator.connected?.() === false) {
-        return `the operator channel's connection dropped and was not back when the ${seconds} second wait ended, so nobody approved ${TOOL} on ${app} and the session did not open. Ask the operator to check the daemon on the channel, then call again.`;
-      }
-      return `nobody answered the prompt for ${TOOL} on ${app} within ${seconds} seconds, so the session did not open. Ask the operator to watch for the prompt, then call again.`;
-    case "full":
-      return `too many requests are waiting on the operator channel, so ${TOOL} on ${app} was not asked and the session did not open. Call again once the operator has answered the others.`;
-    default:
-      return `the prompt for ${TOOL} on ${app} failed (${err instanceof Error ? err.message : String(err)}), so the session did not open.`;
-  }
-}
-
 /** Decide a desktop-app session open that the app policy sends to a person. */
 export async function confirmDesktopOpen(
   ask: DesktopOpenAsk,
@@ -118,6 +90,14 @@ export async function confirmDesktopOpen(
       `the operator denied ${TOOL} on "${ask.identity}" (${ask.why}), so the session did not open.`,
     );
   } catch (err) {
-    return refused(failureReason(err, ask, operator, waitMs));
+    return refused(
+      personWaitFailureReason(err, {
+        tool: TOOL,
+        appId: ask.identity,
+        waitMs,
+        ...(operator.connected ? { connected: operator.connected() } : {}),
+        outcome: "the session did not open",
+      }),
+    );
   }
 }

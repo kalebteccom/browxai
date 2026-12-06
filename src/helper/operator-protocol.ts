@@ -155,7 +155,9 @@ export function operatorAskFailure(err: unknown): "closed" | "full" | "timeout" 
   const message = err instanceof Error ? err.message : String(err);
   if (message === OPERATOR_CLOSED) return "closed";
   if (message === OPERATOR_FULL) return "full";
-  if (/^awaitHuman timed out after \d+ms \(no operator answer\)$/.test(message)) return "timeout";
+  // The bridge's own DevTools wait ends the same way, without the suffix.
+  if (/^awaitHuman timed out after \d+ms( \(no operator answer\))?$/.test(message))
+    return "timeout";
   return "other";
 }
 
