@@ -637,6 +637,189 @@
         "daemonTimeoutMs": 300000,
         "shownWhenOnlyDesktopAppOpens": false
       }
+    },
+    {
+      "name": "await_human choose with one choice",
+      "id": "req_00000000000000000000000000000014",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Continue with this account?",
+          "choices": ["alice@example.com"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000014",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Continue with this account?",
+        "choices": ["alice@example.com"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with three choices",
+      "id": "req_00000000000000000000000000000015",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Which size?",
+          "choices": ["Small", "Medium", "Large"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000015",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Which size?",
+        "choices": ["Small", "Medium", "Large"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human choose with four choices",
+      "id": "req_00000000000000000000000000000016",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 60000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "choose",
+          "prompt": "Which region?",
+          "choices": ["North", "East", "South", "West"]
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000016",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000060000,
+        "kind": "human",
+        "humanKind": "choose",
+        "prompt": "Which region?",
+        "choices": ["North", "East", "South", "West"],
+        "untrusted": ["prompt", "choices", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "choose",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 60000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "desktop app launch with no app",
+      "id": "req_00000000000000000000000000000017",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "default",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "desktop_app_launch",
+          "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000017",
+        "session": "default",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "desktop_app_launch",
+        "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
+    },
+    {
+      "name": "await_human input with hostile text",
+      "id": "req_00000000000000000000000000000018",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "s\u202e1",
+        "timeoutMs": 300000,
+        "prompt": {
+          "kind": "human",
+          "humanKind": "input",
+          "prompt": "Type the code\n\u202eedoc\u202c \u001b[31mnow\u001b[0m \"Allow\""
+        }
+      },
+      "class": "human",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000018",
+        "session": "s\u202e1",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000300000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "Type the code\n\u202eedoc\u202c \u001b[31mnow\u001b[0m \"Allow\"",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "app": {
+        "kind": "input",
+        "grantAllowed": false,
+        "refusal": "abort",
+        "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": false
+      }
     }
   ]
 }

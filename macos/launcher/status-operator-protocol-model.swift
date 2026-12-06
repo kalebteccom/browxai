@@ -257,6 +257,10 @@ struct OperatorRequest: Equatable {
     /// Approval only: the app's high-reach category from browxai's own table
     /// (`terminal`, `browser`, ...). Empty when the app is not on it.
     var category: String = ""
+    /// Input only: the frame asks for the typed text to be hidden. browxai does
+    /// not send this flag yet, so every input shows a plain field until it does.
+    /// The typed text is handled as a secret either way.
+    var secret: Bool = false
 
     var promptClass: OperatorPromptClass {
         kind == .approval ? (grantScopes.isEmpty ? .page : .hook) : .human
@@ -290,13 +294,16 @@ enum OperatorRequestParse: Equatable {
 }
 
 private let maxIdChars = 128
-private let maxNameChars = 128
-/// `MAX_APP_CHARS` in operator-frames.ts: a Windows `path:` identity can be long.
-private let maxAppChars = 512
-private let maxSummaryChars = 1_000
-private let maxPromptChars = 2_000
-private let maxChoices = 32
-private let maxChoiceChars = 100
+/// The field caps in operator-frames.ts, in UTF-16 units. A frame over any of
+/// them is refused. The prompt alerts cut what they show to these or less.
+let operatorMaxNameChars = 128
+/// `MAX_APP_CHARS`: a Windows `path:` identity can be long.
+let operatorMaxAppChars = 512
+let operatorMaxSummaryChars = 1_000
+let operatorMaxPromptChars = 2_000
+/// `MAX_CHOICES`: browxai sends at most this many and counts the rest in `omittedChoices`.
+let operatorMaxChoices = 32
+let operatorMaxChoiceChars = 100
 
 private func boundedString(_ value: Any?, max: Int, allowEmpty: Bool = false) -> String? {
     guard let s = value as? String else { return nil }
@@ -317,7 +324,7 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
         .refuse(id: id, decision: operatorRefusalDecision(answers: answerTexts, kind: kindText), code: code)
     }
     guard kindText == "approval" || kindText == "human" else { return refuse("unknown-kind") }
-    guard let session = boundedString(f["session"], max: maxNameChars, allowEmpty: true) else { return refuse("bad-session") }
+    guard let session = boundedString(f["session"], max: operatorMaxNameChars, allowEmpty: true) else { return refuse("bad-session") }
     guard let created = operatorNumber(f["createdAt"]), let expires = operatorNumber(f["expiresAt"]),
         created.isFinite, expires.isFinite, expires > created, expires - created < 9.0e15
     else { return refuse("bad-timeout") }
@@ -330,20 +337,20 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
     switch kindText {
     case "approval":
         guard answers == [.approve, .deny] else { return refuse("bad-answers") }
-        guard let scope = boundedString(f["scope"], max: maxNameChars),
-            let tool = boundedString(f["tool"], max: maxNameChars),
-            let summary = boundedString(f["summary"], max: maxSummaryChars, allowEmpty: true)
+        guard let scope = boundedString(f["scope"], max: operatorMaxNameChars),
+            let tool = boundedString(f["tool"], max: operatorMaxNameChars),
+            let summary = boundedString(f["summary"], max: operatorMaxSummaryChars, allowEmpty: true)
         else { return refuse("bad-approval") }
         // `app` and `category` are optional. A frame that carries either in
         // another shape is refused, so nothing half-read reaches a prompt.
         var app = ""
         if let raw = f["app"] {
-            guard let text = boundedString(raw, max: maxAppChars) else { return refuse("bad-app") }
+            guard let text = boundedString(raw, max: operatorMaxAppChars) else { return refuse("bad-app") }
             app = text
         }
         var category = ""
         if let raw = f["category"] {
-            guard let text = boundedString(raw, max: maxNameChars) else { return refuse("bad-category") }
+            guard let text = boundedString(raw, max: operatorMaxNameChars) else { return refuse("bad-category") }
             category = text
         }
         var grantScopes: [String] = []
@@ -362,11 +369,11 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
         guard let humanText = f["humanKind"] as? String, let kind = OperatorPromptKind(rawValue: humanText),
             kind != .approval
         else { return refuse("unknown-human-kind") }
-        guard let prompt = boundedString(f["prompt"], max: maxPromptChars, allowEmpty: true) else { return refuse("bad-prompt") }
+        guard let prompt = boundedString(f["prompt"], max: operatorMaxPromptChars, allowEmpty: true) else { return refuse("bad-prompt") }
         var choices: [String] = []
         if let raw = f["choices"] {
-            guard let list = raw as? [String], list.count <= maxChoices,
-                list.allSatisfy({ operatorJSLength($0) <= maxChoiceChars })
+            guard let list = raw as? [String], list.count <= operatorMaxChoices,
+                list.allSatisfy({ operatorJSLength($0) <= operatorMaxChoiceChars })
             else { return refuse("bad-choices") }
             choices = list
         }
@@ -374,7 +381,8 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
         return .request(OperatorRequest(
             id: id, session: session, kind: kind, scope: "", tool: "", summary: "",
             prompt: prompt, choices: choices, answers: answers, grantScopes: [],
-            truncated: truncated, omittedChoices: max(0, omitted), daemonTimeoutMs: timeout))
+            truncated: truncated, omittedChoices: max(0, omitted), daemonTimeoutMs: timeout,
+            secret: kind == .input && operatorBool(f["secret"]) == true))
     default:
         return refuse("unknown-kind")
     }

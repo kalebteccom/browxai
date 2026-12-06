@@ -1,8 +1,10 @@
 // Pure model for the approval alert the menu-bar app shows when a desktop
-// session asks to open an app (the `native_desktop_app` hold, tool
-// `open_session`). No AppKit and no LocalAuthentication: the presenter and the
-// authenticator are seams (status-approval-coordinator.swift), so the self-check
-// drives every path with fakes.
+// session asks to open a named macOS app (the `native_desktop_app` hold, tool
+// `open_session`). Every other prompt's text is in status-prompt-model.swift,
+// and the flow that shows them all is status-prompt-flow-model.swift. No
+// AppKit and no LocalAuthentication: the presenter and the authenticator are
+// seams (status-prompt-coordinator.swift), so the self-check drives every path
+// with fakes.
 //
 // What the alert says:
 // - The title names the app by the name its installed bundle gives, looked up
@@ -36,9 +38,20 @@ let approvalAllowButton = "Allow"
 /// Untrusted text as one short line: the release notes sanitizer, then line
 /// breaks and tabs become spaces, runs of spaces collapse, double quotes become
 /// single ones (the line quotes the text), and the result is cut to `max`
-/// characters with "..." at the end.
+/// characters with "..." at the end. A combining mark at the start, or after a
+/// space or a quote, is dropped, so it cannot fuse with the label or the quote
+/// the line puts around the text.
 func approvalOneLine(_ raw: String, max: Int) -> String {
-    let clean = sanitizeReleaseNotes(String(raw.unicodeScalars.prefix(4 * max + 64))).text
+    let sanitized = sanitizeReleaseNotes(String(raw.unicodeScalars.prefix(4 * max + 64))).text
+    var scalars = String.UnicodeScalarView()
+    var previous: Unicode.Scalar?
+    for s in sanitized.unicodeScalars {
+        if approvalIsCombiningMark(s), previous.map({ " \n\t\"'".unicodeScalars.contains($0) }) ?? true { continue }
+        let kept: Unicode.Scalar = s == "\"" ? "'" : s
+        scalars.append(kept)
+        previous = kept
+    }
+    let clean = String(scalars)
     var out = ""
     var lastSpace = false
     for ch in clean {
@@ -48,7 +61,7 @@ func approvalOneLine(_ raw: String, max: Int) -> String {
             continue
         }
         lastSpace = false
-        out.append(ch == "\"" ? "'" : ch)
+        out.append(ch)
     }
     while out.hasSuffix(" ") { out.removeLast() }
     if out.count > max {
@@ -57,6 +70,13 @@ func approvalOneLine(_ raw: String, max: Int) -> String {
         out += "..."
     }
     return out
+}
+
+private func approvalIsCombiningMark(_ s: Unicode.Scalar) -> Bool {
+    switch s.properties.generalCategory {
+    case .nonspacingMark, .enclosingMark, .spacingMark: return true
+    default: return false
+    }
 }
 
 /// Plain words for each category in browxai's high-reach table

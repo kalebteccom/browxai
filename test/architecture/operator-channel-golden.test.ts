@@ -6,8 +6,9 @@
 // This file holds those files to the TypeScript side: the limits to the
 // exported constants, the proofs to `handshakeProof` and `proofMatches`, every
 // request frame to `requestFrame` and `classOf`, every answer case to
-// `checkAnswer`, and each refusal the app sends to an answer `checkAnswer`
-// accepts. macos/launcher/status-operator-protocol-check.swift (local, not in CI)
+// `checkAnswer`, each refusal the app sends to an answer `checkAnswer`
+// accepts, and every answer the app's prompt alerts send (prompts.json) to an
+// answer `checkAnswer` accepts, with no grant. macos/launcher/status-operator-protocol-check.swift (local, not in CI)
 // holds the Swift rules to the same files, so neither side drifts without a
 // failure.
 
@@ -60,6 +61,7 @@ interface Limits {
   maxGrantTtlSeconds: number;
   minTokenLength: number;
   maxInputChars: number;
+  maxChoices: number;
   maxPending: number;
   classLimit: Record<string, number>;
   sessionLimit: Record<string, number>;
@@ -89,6 +91,14 @@ interface AnswerCase {
   expect: Frame;
 }
 
+interface PromptCase {
+  request: string;
+  buttons: string[];
+  accessory: string;
+  ownerAuthentication: boolean;
+  outcomes: Array<{ name: string; press: number | string; answer: Frame }>;
+}
+
 interface WireCase {
   name: string;
   frame: Frame;
@@ -99,6 +109,7 @@ const limits = golden<Limits>("limits.json");
 const requests = golden<{ cases: RequestCase[] }>("requests.json").cases;
 const answers = golden<{ cases: AnswerCase[] }>("answers.json").cases;
 const wire = golden<{ cases: WireCase[] }>("wire.json").cases;
+const prompts = golden<{ cases: PromptCase[] }>("prompts.json").cases;
 
 describe("operator channel golden files", () => {
   it("limits match the TypeScript constants", () => {
@@ -116,6 +127,23 @@ describe("operator channel golden files", () => {
     const at = "y".repeat(limits.maxInputChars);
     expect(checkAnswer(rules, { decision: "done", value: at }).ok).toBe(true);
     expect(checkAnswer(rules, { decision: "done", value: `${at}y` }).ok).toBe(false);
+  });
+
+  it("a choice list is cut to maxChoices, and the rest are counted", () => {
+    const choices = Array.from({ length: limits.maxChoices + 18 }, (_, i) => `c${i}`);
+    const { frame, rules } = requestFrame(
+      "req_x",
+      {
+        session: "s",
+        timeoutMs: 1_000,
+        mask: (v) => v,
+        prompt: { kind: "human", humanKind: "choose", prompt: "p", choices },
+      },
+      0,
+    );
+    expect(frame.choices).toHaveLength(limits.maxChoices);
+    expect(frame.omittedChoices).toBe(18);
+    expect(rules.choiceCount).toBe(limits.maxChoices);
   });
 
   it("handshake proofs match handshakeProof and proofMatches", () => {
@@ -184,6 +212,47 @@ describe("operator channel golden files", () => {
     expect(answers.length).toBeGreaterThan(30);
     for (const c of answers) {
       expect(checkAnswer(c.rules, expand(c.frame) as Frame), c.name).toEqual(expand(c.expect));
+    }
+  });
+
+  it("every answer the app's prompts send is one browxai accepts, with no grant", () => {
+    const byName = new Map(requests.map((c) => [c.name, c]));
+    for (const c of requests) {
+      expect(
+        prompts.some((p) => p.request === c.name),
+        c.name,
+      ).toBe(true);
+    }
+    for (const p of prompts) {
+      const c = byName.get(p.request);
+      expect(c, p.request).toBeDefined();
+      if (!c) continue;
+      const { rules } = requestFrame(
+        c.id,
+        {
+          session: c.ask.session,
+          timeoutMs: c.ask.timeoutMs,
+          mask: (v) => v,
+          prompt: c.ask.prompt,
+        },
+        c.createdAt,
+      );
+      if (c.frame.kind === "approval") expect(p.buttons, p.request).toEqual(["Deny", "Allow"]);
+      // Owner authentication: the person-only scopes, and a desktop app open
+      // only when browxai names a high-reach category.
+      expect(p.ownerAuthentication, p.request).toBe(
+        limits.personOnlyScopes.includes(String(c.frame.scope)) &&
+          (c.frame.scope !== "native_desktop_app" || c.frame.category !== undefined),
+      );
+      expect(p.outcomes.length, p.request).toBeGreaterThan(1);
+      for (const o of p.outcomes) {
+        const answer = expand(o.answer) as Frame;
+        const name = `${p.request}: ${o.name}`;
+        expect(answer.grant, name).toBeUndefined();
+        const got = checkAnswer(rules, answer);
+        expect(got.ok, name).toBe(true);
+        if (got.ok) expect(got.grant, name).toBeUndefined();
+      }
     }
   });
 
