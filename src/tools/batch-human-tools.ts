@@ -3,6 +3,18 @@ import { log } from "../util/logging.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
+import {
+  DEFAULT_HUMAN_SECRET_NAME,
+  awaitHumanPrecheck,
+  secretAnswer,
+} from "./await-human-secret.js";
+
+/** The answer in a human signal. For typed kinds the page sends
+ *  `{ kind, value }`; for acknowledge it sends anything or null. */
+function signalValue(kind: string, data: unknown): unknown {
+  if (kind === "acknowledge" || !data || typeof data !== "object") return data;
+  return "value" in (data as Record<string, unknown>) ? (data as { value: unknown }).value : data;
+}
 
 /** Build the DevTools-prompt body for an `await_human` call. Extracting the
  *  four-way kind dispatch into a pure helper keeps the handler under the
@@ -50,7 +62,7 @@ export function registerBatchHumanTools(
     {
       capability: "human",
       description:
-        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout; an operator abort returns an `error` starting `operator-aborted`. Returns `{ kind, value, timedOut }`. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
+        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout; an operator abort returns an `error` starting `operator-aborted`. Returns `{ kind, value, timedOut }`. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
       inputSchema: {
         kind: z
           .enum(["acknowledge", "confirm", "choose", "input"])
@@ -76,12 +88,30 @@ export function registerBatchHumanTools(
           .describe(
             "Human response window in ms (default 300000, max 3600000). An unanswered prompt is denied at the timeout; there is no unbounded wait.",
           ),
+        secret: z
+          .boolean()
+          .default(false)
+          .describe(
+            'For `kind:"input"` only: the answer is a secret. The app on the operator channel shows a masked field, and the answer comes back as a `<NAME>` alias registered in the session\'s secrets, never as text. Needs the `secrets` capability (off by default).',
+          ),
+        secretName: z
+          .string()
+          .regex(/^[A-Z][A-Z0-9_]*$/)
+          .max(64)
+          .optional()
+          .describe(
+            "With `secret:true`: the alias the answer is registered under (default `HUMAN_SECRET`). Uppercase letters, digits and underscores. Registering a name again replaces its value.",
+          ),
         ...SESSION_ARG,
       },
     },
-    async ({ kind, prompt, choices, timeoutMs, session }) => {
-      const g = gateCheck("await_human");
-      if (g) return g;
+    async ({ kind, prompt, choices, timeoutMs, secret, secretName, session }) => {
+      const refused = awaitHumanPrecheck(
+        gateCheck,
+        (error) => jsonResult({ kind, value: null, timedOut: false, error }),
+        { kind, secret, secretName },
+      );
+      if (refused) return refused;
       const e = await entryFor(session);
       // kill the only infinite path. 0/unset → 5min human-paced default,
       // hard-capped at 1h. await_human is human-paced — NOT under the 5s
@@ -103,16 +133,12 @@ export function registerBatchHumanTools(
           humanKind: kind,
           prompt,
           ...(kind === "choose" && choices ? { choices } : {}),
+          ...(secret ? { secret: true } : {}),
         });
-        // For typed kinds the page sends `{ kind, value }`; for acknowledge it sends any/null.
-        let value: unknown = sig.data;
-        if (
-          kind !== "acknowledge" &&
-          sig.data &&
-          typeof sig.data === "object" &&
-          "value" in (sig.data as Record<string, unknown>)
-        ) {
-          value = (sig.data as { value: unknown }).value;
+        const value = signalValue(kind, sig.data);
+        if (secret) {
+          const hidden = secretAnswer(e.secrets, secretName ?? DEFAULT_HUMAN_SECRET_NAME, value);
+          return jsonResult({ kind, ...hidden, timedOut: false });
         }
         return jsonResult({ kind, value, timedOut: false });
       } catch (e) {

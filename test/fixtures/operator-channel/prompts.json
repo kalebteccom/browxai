@@ -229,7 +229,9 @@
             "decision": "deny"
           }
         }
-      ]
+      ],
+      "authenticationReason": "let an agent open an app on a connected phone",
+      "informativeIncludes": ["App on the phone: com.apple.Preferences"]
     },
     {
       "request": "secret fill, person only",
@@ -290,7 +292,8 @@
             "decision": "deny"
           }
         }
-      ]
+      ],
+      "authenticationReason": "let an agent type a stored secret into an app"
     },
     {
       "request": "page permission",
@@ -881,6 +884,58 @@
           "name": "Cancel",
           "press": 1,
           "text": "4711",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "abort"
+          }
+        }
+      ],
+      "informativeExcludes": ["hidden as you type"]
+    },
+    {
+      "request": "await_human secret input",
+      "buttons": ["OK", "Cancel"],
+      "accessory": "secret-text",
+      "ownerAuthentication": false,
+      "informativeIncludes": ["The text is hidden as you type."],
+      "outcomes": [
+        {
+          "name": "OK with text",
+          "press": 0,
+          "text": "831 442",
+          "answer": {
+            "decision": "done",
+            "value": "831 442"
+          }
+        },
+        {
+          "name": "OK over the cap",
+          "press": 0,
+          "text": {
+            "$repeat": "y",
+            "times": 10001
+          },
+          "answer": {
+            "decision": "abort"
+          }
+        },
+        {
+          "name": "Cancel",
+          "press": 1,
+          "text": "831 442",
           "answer": {
             "decision": "abort"
           }

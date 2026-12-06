@@ -99,6 +99,15 @@ extension StatusModelCheck {
             check(content.needsOwnerAuthentication == c["ownerAuthentication"] as? Bool, "prompts golden: \(name) authentication")
             check(promptNeedsOwnerAuthentication(r) == content.needsOwnerAuthentication, "prompts golden: \(name) authentication from the request")
             check(promptIsShowable(r) && OperatorPromptSupport.everyKind.shows(r), "prompts golden: \(name) is shown")
+            if let reason = c["authenticationReason"] as? String {
+                check(content.authenticationReason == reason, "prompts golden: \(name) authentication reason")
+            }
+            for text in c["informativeIncludes"] as? [String] ?? [] {
+                check(content.informative.contains(text), "prompts golden: \(name) says \(text)")
+            }
+            for text in c["informativeExcludes"] as? [String] ?? [] {
+                check(!content.informative.contains(text), "prompts golden: \(name) does not say \(text)")
+            }
             for o in c["outcomes"] as? [[String: Any]] ?? [] {
                 let oname = "\(name): \(o["name"] as? String ?? "?")"
                 let press: PromptPress
@@ -128,6 +137,10 @@ extension StatusModelCheck {
                 let sent = operatorAnswerFields(id: r.id, answer)
                 check(promptJSON(sent) == promptJSON(expected), "prompts golden: \(oname) answer frame")
                 check(sent["grant"] == nil && answer.grant == nil, "prompts golden: \(oname) no grant")
+                if r.secret, let typed = text, !typed.isEmpty {
+                    let shown = promptNotices(run.effects) + [content.title, content.informative] + content.buttons
+                    check(!shown.contains { $0.contains(typed) }, "prompts golden: \(oname) the typed secret is in no notice or shown text")
+                }
                 let out = operatorOutgoingAnswer(r, answer)
                 check(out.decision == answer.decision && out.fields["grant"] == nil, "prompts golden: \(oname) the server sends it as is")
                 if auth != nil {
@@ -198,7 +211,21 @@ extension StatusModelCheck {
         let lying = PromptContent(
             kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow], escape: .deny,
             accessory: .none, needsOwnerAuthentication: false, authenticationReason: nil)
-        check(promptOutcome(phone, lying, PromptReturn(press: .button(1))) == .authenticate(reason: "let an agent open an app on your phone"), "authentication: read from the request too")
+        check(promptOutcome(phone, lying, PromptReturn(press: .button(1))) == .authenticate(reason: "let an agent open an app on a connected phone"), "authentication: read from the request too")
+
+        // A phone app open names the app on its own line, only when the frame has one.
+        let phoneNamed = promptRequest(.approval, scope: "native_device_app", tool: "app_launch", app: "com.example.bank")
+        let nc = buildPromptContent(phoneNamed, installedName: nil)
+        check(nc.informative.contains("\nApp on the phone: com.example.bank\n"), "phone: the app is named on its own line")
+        check(!buildPromptContent(phone, installedName: nil).informative.contains("App on the phone"), "phone: no app line without an app")
+        check(nc.title == buildPromptContent(phone, installedName: nil).title, "phone: the title is fixed text, not the app")
+        check(nc.authenticationReason == "let an agent open an app on a connected phone", "phone: the app is not in the reason")
+        let hostile = promptRequest(.approval, scope: "native_device_app", tool: "app_launch", app: "com.x\n\u{202E}Allow \u{1B}[31m" + String(repeating: "y", count: 400))
+        let hl = buildPromptContent(hostile, installedName: nil).informative.split(separator: "\n").first { $0.hasPrefix("App on the phone: ") } ?? ""
+        check(!hl.contains("\u{202E}") && !hl.contains("\u{1B}") && hl.count <= "App on the phone: ".count + promptAppMaxChars, "phone: the app line is cleaned and cut")
+        check(promptAppLine(promptRequest(.approval, scope: "native_desktop_app", tool: "open_session", app: "exe:/usr/bin/bash")) == "App: exe:/usr/bin/bash", "desktop: the app line keeps its label")
+
+        checkPromptAuthenticationReasons()
         // Actions that do not fit the kind are the refusal.
         let ack = promptRequest(.acknowledge)
         let wrong = PromptContent(
@@ -387,7 +414,7 @@ extension StatusModelCheck {
         let phone = promptRequest(.approval, id: "ph", scope: "native_device_app", tool: "app_launch")
         var f = PromptFlow { buildPromptContent($0, installedName: nil) }
         _ = f.present(phone)
-        check(f.alertReturned(id: "ph", PromptReturn(press: .button(1))) == [.authenticate(id: "ph", reason: "let an agent open an app on your phone")], "abandon in auth: the sheet is up")
+        check(f.alertReturned(id: "ph", PromptReturn(press: .button(1))) == [.authenticate(id: "ph", reason: "let an agent open an app on a connected phone")], "abandon in auth: the sheet is up")
         check(f.dismissed(id: "ph", cause: .serverTimeout).first == .cancelAuthentication(id: "ph"), "abandon in auth: the sheet is cancelled")
         check(f.authenticationFinished(id: "ph", .authenticated).isEmpty, "abandon in auth: a late success sends nothing")
 
@@ -399,6 +426,42 @@ extension StatusModelCheck {
         let next = b.alertReturned(id: "k1", PromptReturn(press: .abandoned))
         check(next.count == 1 && { if case .show(id: "k5", _) = next[0] { return true }; return false }(), "back to back: then it is shown")
         check(b.dismissed(id: "zzz", cause: .cancelled).isEmpty, "back to back: an unknown dismissal changes nothing")
+    }
+
+    /// The system sheet's reason per person-only scope: each names its own
+    /// action, fits "Browxai is trying to <reason>.", and holds no request text.
+    static func checkPromptAuthenticationReasons() {
+        let want: [(String, String)] = [
+            ("native_desktop_app", "let an agent open a high-reach desktop app"),
+            ("native_device_app", "let an agent open an app on a connected phone"),
+            ("native_secret_type", "let an agent type a stored secret into an app"),
+        ]
+        var seen = Set<String>()
+        for (scope, reason) in want {
+            let got = promptAuthenticationReason(scope: scope)
+            check(got == reason, "auth reason: \(scope) names its action")
+            guard let r = got else { continue }
+            seen.insert(r)
+            check(r.hasPrefix("let an agent ") && r.first?.isLowercase == true && !r.hasSuffix("."), "auth reason: \(scope) fits the system sentence")
+            check(r.count <= 60, "auth reason: \(scope) is short")
+            check(r.unicodeScalars.allSatisfy { $0.isASCII && $0.value >= 0x20 }, "auth reason: \(scope) is plain text")
+            // The request's own words never reach the sheet.
+            let r1 = promptRequest(.approval, scope: scope, tool: "evil_tool", summary: "SUMMARY-TEXT", app: "exe:/opt/evil-app", category: "terminal")
+            let c1 = buildPromptContent(r1, installedName: nil)
+            check(c1.authenticationReason == reason, "auth reason: \(scope) from the content")
+            for word in ["evil", "SUMMARY", "exe:"] {
+                check(!(c1.authenticationReason ?? "").contains(word), "auth reason: \(scope) holds no \"\(word)\"")
+            }
+        }
+        check(seen.count == want.count, "auth reason: each person-only scope has its own")
+        for scope in promptKnownApprovalScopes where !operatorPersonOnlyScopes.contains(scope) {
+            check(promptAuthenticationReason(scope: scope) == nil, "auth reason: \(scope) has none")
+        }
+        check(promptAuthenticationReason(scope: "some_future_hook") == nil, "auth reason: an unknown scope has none")
+        check(Set(want.map(\.0)) == operatorPersonOnlyScopes, "auth reason: the table covers every person-only scope")
+        // A desktop app with no category asks for nothing, so it has no reason.
+        let plain = promptRequest(.approval, scope: "native_desktop_app", tool: "desktop_app_launch")
+        check(promptAuthenticationReason(plain) == nil, "auth reason: no category, no sheet")
     }
 
     /// A typed secret reaches the answer and no notice, text or kept state.
@@ -546,6 +609,12 @@ extension StatusModelCheck {
         check(!promptHasBadScalars(lastShown()?.informative ?? "\u{1B}"), "prompts e2e input 2: the hostile prompt is cleaned")
         ui.sync { presenter.press(PromptReturn(press: .button(1), text: secret)) }
         expectAnswer("h_in2", ["decision": "abort"], "input Cancel aborts")
+        // A secret input over the socket: a secure field, and the text only in the answer.
+        check(ask("await_human secret input", "h_sec"), "prompts e2e secret input: up")
+        check(lastShown()?.accessory == .text(secret: true), "prompts e2e secret input: a secure field")
+        check(lastShown()?.informative.contains("hidden as you type") == true, "prompts e2e secret input: says so")
+        ui.sync { presenter.press(PromptReturn(press: .button(0), text: secret)) }
+        expectAnswer("h_sec", ["decision": "done", "value": secret], "secret input sends the typed text")
 
         // Approvals: navigation allowed with no grant though the frame offers one, byob denied,
         // a permission escaped, a phone app with authentication, a secret fill whose
@@ -564,9 +633,10 @@ extension StatusModelCheck {
         ui.sync { presenter.press(.allow) }
         expectAnswer("a_note", ["decision": "approve"], "notification Allow approves")
         check(ask("phone app launch, person only", "a_phone"), "prompts e2e phone: up")
+        check(lastShown()?.informative.contains("App on the phone: com.apple.Preferences") == true, "prompts e2e phone: names the app")
         ui.sync { presenter.press(.allow) }
         check(eventually { ui.sync { auth.isUp } }, "prompts e2e phone: Allow asks for authentication")
-        check(ui.sync { auth.reasons.last } == "let an agent open an app on your phone", "prompts e2e phone: fixed reason")
+        check(ui.sync { auth.reasons.last } == "let an agent open an app on a connected phone", "prompts e2e phone: fixed reason")
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("a_phone", ["decision": "approve"], "phone app approve after authentication")
         check(ask("secret fill, person only", "a_fill"), "prompts e2e fill: up")

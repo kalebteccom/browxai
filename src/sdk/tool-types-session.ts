@@ -17,10 +17,17 @@ export interface AwaitHumanArgs extends SessionArg {
   prompt: string;
   choices?: ReadonlyArray<string>;
   timeoutMs?: number;
+  /** `input` only: a masked field, and the answer comes back as a `<NAME>`
+   *  alias. Needs the `secrets` capability. */
+  secret?: boolean;
+  /** The alias a secret answer is registered under (default `HUMAN_SECRET`). */
+  secretName?: string;
 }
 export interface AwaitHumanResultData {
   kind: string;
   value: unknown;
+  /** Set when a secret answer was registered under this alias. */
+  secretName?: string;
   timedOut: boolean;
   error?: string;
 }

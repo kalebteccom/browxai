@@ -455,6 +455,117 @@
         "decision": "deny",
         "code": "bad-category"
       }
+    },
+    {
+      "name": "a secret that is not a boolean",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"],
+        "secret": "yes"
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "abort",
+        "code": "bad-secret"
+      }
+    },
+    {
+      "name": "a secret input",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"],
+        "secret": true
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "input",
+        "secret": true
+      }
+    },
+    {
+      "name": "an input from an older browxai, no secret field",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "human",
+        "humanKind": "input",
+        "prompt": "p",
+        "untrusted": ["prompt", "session"],
+        "answers": ["done", "abort"]
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "input",
+        "secret": false
+      }
+    },
+    {
+      "name": "a phone app approval from an older browxai, no app field",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "phone",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_device_app",
+        "tool": "app_launch",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "approval",
+        "grantAllowed": false,
+        "app": ""
+      }
+    },
+    {
+      "name": "a phone app approval with an app that is not a string",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "phone",
+        "createdAt": 1000,
+        "expiresAt": 301000,
+        "kind": "approval",
+        "scope": "native_device_app",
+        "tool": "app_launch",
+        "summary": "s",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"],
+        "app": ["com.x"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-app"
+      }
     }
   ]
 }

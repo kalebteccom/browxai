@@ -109,8 +109,10 @@ extension StatusModelCheck {
             check(r.refusal.rawValue == app["refusal"] as? String, "operator requests: \(name) refusal")
             check(r.daemonTimeoutMs == UInt64(app["daemonTimeoutMs"] as? Int ?? -1), "operator requests: \(name) timeout")
             check(r.truncated == (frame["truncated"] as? Bool ?? false), "operator requests: \(name) truncated flag")
+            check(r.secret == (frame["secret"] as? Bool ?? false), "operator requests: \(name) secret flag")
             if r.kind == .approval {
                 check(r.summary == frame["summary"] as? String, "operator requests: \(name) summary")
+                check(r.app == (frame["app"] as? String ?? ""), "operator requests: \(name) app")
             } else {
                 check(r.prompt == frame["prompt"] as? String, "operator requests: \(name) prompt")
                 check(r.choices == (frame["choices"] as? [String] ?? []), "operator requests: \(name) choices")
@@ -162,6 +164,8 @@ extension StatusModelCheck {
                 }
                 check(r.kind.rawValue == expect["kind"] as? String, "operator wire: \(name) kind")
                 if let grant = expect["grantAllowed"] as? Bool { check(r.grantAllowed == grant, "operator wire: \(name) grant") }
+                if let secret = expect["secret"] as? Bool { check(r.secret == secret, "operator wire: \(name) secret") }
+                if let app = expect["app"] as? String { check(r.app == app, "operator wire: \(name) app") }
             case "refuse":
                 let decision = OperatorDecision(rawValue: expect["decision"] as? String ?? "") ?? .approve
                 check(

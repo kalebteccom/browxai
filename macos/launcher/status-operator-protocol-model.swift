@@ -251,15 +251,17 @@ struct OperatorRequest: Equatable {
     let omittedChoices: Int
     /// `expiresAt - createdAt`: how long browxai waits.
     let daemonTimeoutMs: UInt64
-    /// Approval only: the app a desktop-app prompt is about, from the operator's
-    /// own allowlist (not agent text). Empty when the frame has none.
+    /// Approval only: the app the prompt is about. For `native_desktop_app` the
+    /// operator's own allowlist form; for `native_device_app` the bundle id or
+    /// package name browxai resolved and checked for that shape. Empty when the
+    /// frame has none, as from a browxai older than the field.
     var app: String = ""
     /// Approval only: the app's high-reach category from browxai's own table
     /// (`terminal`, `browser`, ...). Empty when the app is not on it.
     var category: String = ""
-    /// Input only: the frame asks for the typed text to be hidden. browxai does
-    /// not send this flag yet, so every input shows a plain field until it does.
-    /// The typed text is handled as a secret either way.
+    /// Input only: the frame asks for the typed text to be hidden, so the alert
+    /// shows a secure field. A frame without the field, as from a browxai older
+    /// than it, is false. The typed text is handled as a secret either way.
     var secret: Bool = false
 
     var promptClass: OperatorPromptClass {
@@ -378,11 +380,18 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
             choices = list
         }
         if kind == .choose && choices.isEmpty { return refuse("no-choices") }
+        // `secret` is optional. One in another shape is refused: read as false it
+        // would put a secret in a plain field.
+        var secret = false
+        if let raw = f["secret"] {
+            guard let flag = operatorBool(raw) else { return refuse("bad-secret") }
+            secret = flag
+        }
         return .request(OperatorRequest(
             id: id, session: session, kind: kind, scope: "", tool: "", summary: "",
             prompt: prompt, choices: choices, answers: answers, grantScopes: [],
             truncated: truncated, omittedChoices: max(0, omitted), daemonTimeoutMs: timeout,
-            secret: kind == .input && operatorBool(f["secret"]) == true))
+            secret: kind == .input && secret))
     default:
         return refuse("unknown-kind")
     }

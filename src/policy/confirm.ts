@@ -23,6 +23,7 @@ import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
 import { desktopAppPrompt } from "./desktop-app-prompt.js";
+import { deviceAppPrompt } from "./device-app-prompt.js";
 
 export interface ConfirmContext {
   hooks: ReadonlySet<ConfirmHook>;
@@ -296,6 +297,9 @@ const DEVICE_HOLD: PersonOnlyHold = {
   fix: (appId) =>
     `Ask the operator to list "${appId}" in the device app allowlist (BROWX_IOS_DEVICE_APPS or ` +
     "BROWX_ANDROID_DEVICE_APPS) if the agent should reach it.",
+  // The same summary as the generic approval, plus the app id in its own `app`
+  // field, so the app answering it can name the app on the phone.
+  prompt: (toolName, appId, why) => deviceAppPrompt(toolName, appId, why),
 };
 
 const DESKTOP_HOLD: PersonOnlyHold = {

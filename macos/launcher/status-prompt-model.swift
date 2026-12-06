@@ -141,15 +141,25 @@ func promptNeedsOwnerAuthentication(_ request: OperatorRequest) -> Bool {
     }
 }
 
-/// The sheet's reason for a scope that is not a named macOS app open. Fixed
-/// text, so nothing the agent wrote reaches the system sheet.
+/// The sheet's reason for each person-only scope, naming its action. macOS
+/// prints it as "Browxai is trying to <reason>.", so each is a short lowercase
+/// verb phrase with no full stop. Fixed text: no app id, summary or other
+/// agent text reaches the system sheet. Nil for a scope with no owner
+/// authentication. A named macOS app open has its own reason that names the
+/// installed app (status-approval-model.swift).
+func promptAuthenticationReason(scope: String) -> String? {
+    switch scope {
+    case "native_desktop_app": return "let an agent open a high-reach desktop app"
+    case "native_device_app": return "let an agent open an app on a connected phone"
+    case "native_secret_type": return "let an agent type a stored secret into an app"
+    default: return nil
+    }
+}
+
+/// The sheet's reason for a request whose Allow needs the owner.
 func promptAuthenticationReason(_ request: OperatorRequest) -> String? {
     guard promptNeedsOwnerAuthentication(request) else { return nil }
-    switch request.scope {
-    case "native_device_app": return "let an agent open an app on your phone"
-    case "native_secret_type": return "let an agent type a stored secret into an app"
-    default: return "let an agent open a high-reach desktop app"
-    }
+    return promptAuthenticationReason(scope: request.scope)
 }
 
 /// `Label: "text"` for untrusted text, or `Label: (none)` when nothing is left.
@@ -173,6 +183,14 @@ func promptContent(fromApproval a: ApprovalAlertContent) -> PromptContent {
         authenticationReason: a.authenticationReason)
 }
 
+/// The line naming the app, or nil when the frame names none. A phone app open
+/// says the app is on the phone; any other scope with an app says `App:`.
+func promptAppLine(_ request: OperatorRequest) -> String? {
+    guard !request.app.isEmpty else { return nil }
+    let label = request.scope == "native_device_app" ? "App on the phone" : "App"
+    return "\(label): \(approvalOneLine(request.app, max: promptAppMaxChars))"
+}
+
 func buildApprovalPrompt(_ request: OperatorRequest) -> PromptContent {
     let words = promptScopeWords(request.scope)
     let needsAuth = promptNeedsOwnerAuthentication(request)
@@ -181,7 +199,7 @@ func buildApprovalPrompt(_ request: OperatorRequest) -> PromptContent {
         lines.append("Check: \(approvalOneLine(request.scope, max: promptToolMaxChars))")
     }
     lines.append("Tool: \(approvalOneLine(request.tool, max: promptToolMaxChars))")
-    if !request.app.isEmpty { lines.append("App: \(approvalOneLine(request.app, max: promptAppMaxChars))") }
+    if let line = promptAppLine(request) { lines.append(line) }
     if !request.category.isEmpty { lines.append("Category: \(approvalCategoryWords(request.category).what)") }
     lines.append(promptQuoted("Request, unverified", request.summary, max: promptSummaryMaxChars))
     lines.append(promptSessionLine(request))

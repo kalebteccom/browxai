@@ -21,15 +21,26 @@ export type OperatorPrompt =
       summary: string;
       /** Set when an approve may carry a grant: the confirm scope it would extend. */
       grantable?: ConfirmHook;
-      /** The app a desktop-app prompt is about, in the OS's allowlist form. It
-       *  comes from the operator's own allowlist, never from the agent or a
-       *  page, so the frame carries it as its own field, not as untrusted. */
+      /** The app the prompt is about. For `native_desktop_app` it is the OS's
+       *  allowlist form, from the operator's own allowlist. For
+       *  `native_device_app` it is the bundle id or package name the engine
+       *  resolved, kept only when it has that shape (`deviceAppLabel`), so no
+       *  free text reaches it. Either way the frame carries it as its own
+       *  field, not as untrusted. */
       app?: string;
       /** The app's built-in high-reach category (`terminal`, `browser`, ...),
        *  from browxai's own table. Trusted like `app`. */
       category?: string;
     }
-  | { kind: "human"; humanKind: HumanKind; prompt: string; choices?: string[] };
+  | {
+      kind: "human";
+      humanKind: HumanKind;
+      prompt: string;
+      choices?: string[];
+      /** `input` only: the answer is a secret, so the app shows a masked field.
+       *  The frame carries `secret: true` only when set; absent means false. */
+      secret?: boolean;
+    };
 
 export interface OperatorAsk {
   session: string;
@@ -121,6 +132,7 @@ export function requestFrame(
     humanKind: p.humanKind,
     prompt: clean(p.prompt, MAX_PROMPT_CHARS),
     ...(choices ? { choices } : {}),
+    ...(p.humanKind === "input" && p.secret === true ? { secret: true } : {}),
     untrusted: choices ? ["prompt", "choices", "session"] : ["prompt", "session"],
     answers,
   };
