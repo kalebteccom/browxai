@@ -44,7 +44,24 @@ function masked(text: string): string {
   }
 }
 
+const RANK: Readonly<Record<LogLevel, number>> = { info: 0, warn: 1, error: 2 };
+
+let threshold: LogLevel = "info";
+
+/** Drop entries below `level` for the rest of the process. The default is `info`,
+ *  so every entry is written. An interactive command on a terminal raises it to
+ *  `warn` so its own step lines are not buried; the MCP server never changes it. */
+export function setLogThreshold(level: LogLevel): void {
+  threshold = level;
+}
+
+/** The level below which entries are dropped. */
+export function logThreshold(): LogLevel {
+  return threshold;
+}
+
 function emit(level: LogLevel, msg: string, fields?: Record<string, unknown>): void {
+  if (RANK[level] < RANK[threshold]) return;
   const ts = new Date().toISOString();
   const tail = fields && Object.keys(fields).length ? " " + JSON.stringify(fields) : "";
   // Message and fields are masked as one text, and the timestamp and level

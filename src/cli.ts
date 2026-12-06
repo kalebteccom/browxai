@@ -18,6 +18,7 @@ import "./cli/register-commands.js";
 import { commandFor, registeredCommands, usageFor } from "./cli/command-registry.js";
 import { helpTarget, wantsHelp } from "./cli/help.js";
 import { firstStartLine } from "./cli/runtime-notes.js";
+import { lockStdoutForMcp } from "./cli/ui/stdio-guard.js";
 import { log } from "./util/logging.js";
 import { redactUrlForLog } from "./util/url-sanitizer.js";
 import { resolveConfig } from "./util/config.js";
@@ -182,7 +183,9 @@ async function main(): Promise<void> {
       process.exit(2);
   }
 
-  // Default: MCP server.
+  // Default: MCP server. stdout is the MCP wire from here on, so the CLI output
+  // layer goes silent before anything else runs.
+  lockStdoutForMcp();
   const workspace = resolveWorkspace();
   const config = resolveConfig();
   const attachCdp = process.env.BROWX_ATTACH_CDP?.trim() || undefined;
