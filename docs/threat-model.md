@@ -546,6 +546,14 @@ here:
   words follow the request's tool: `desktop_app_launch` reads as a launch
   ("Launch Arc?", "launch this app on this Mac"), and `open_session` or any
   other value reads as a session open. The tool text itself is never shown.
+- **A phone app open names the app.** A `native_device_app` frame carries the
+  app's bundle id or package name in its own `app` field, and the alert shows
+  it on an `App on the phone:` line. browxai sends the field only when the id
+  is letters, digits, `.`, `_` and `-` and at most 255 characters, so no free
+  text reaches it; the app cleans and cuts it like any other line. A frame
+  without it, as from an older browxai, shows no such line. The field names the
+  app and nothing else: the approval still covers that one launch or install,
+  with no grant.
 - **Deny first on every approval.** Deny is the default button and Escape;
   Allow is second. There is no remember option, and an Allow covers that one
   request.
@@ -554,7 +562,10 @@ here:
   open or a `desktop_app_launch`) ask
   for Touch ID, a paired Apple Watch or the login password through the same gate
   as the Capabilities pane. A cancelled, failed or unavailable authentication is
-  a deny. The hook and page prompts (`navigate_off_allowlist`, `byob_action`,
+  a deny. The system sheet's reason names the action, in fixed text per scope:
+  "open a high-reach desktop app", "open an app on a connected phone", "type a
+  stored secret into an app", and for a named macOS app the installed app's
+  name. No summary, app id or session text reaches the sheet. The hook and page prompts (`navigate_off_allowlist`, `byob_action`,
   `permission`, `notification`, and a desktop app with no category) are a plain
   one-shot Allow or Deny.
 - **The `await_human` kinds.** `acknowledge` has OK and Abort; `confirm` has No
@@ -569,9 +580,15 @@ here:
 - **Typed input is a secret.** What a person types into an `input` prompt goes
   into that one answer frame and nowhere else: no notice, log line or error
   holds it, and the field is cleared as soon as the text is copied. Text over
-  10,000 UTF-16 units aborts the question. The field shows dots when the frame
-  asks for a secret; browxai does not send that flag yet, so the field is plain
-  for now.
+  10,000 UTF-16 units aborts the question. An `await_human` input with
+  `secret: true` sends `secret: true` on its frame, and the app shows a secure
+  field (`NSSecureTextField`) that draws dots and says the text is hidden. A
+  frame without the field, as from an older browxai, gets a plain field, and a
+  `secret` that is not a boolean is refused at once. On the browxai side the
+  secret answer needs the `secrets` capability: it is registered in the
+  session's secrets registry and the agent gets only its `<NAME>` alias, so no
+  tool result, log line, snapshot or diagnostics record holds the typed text.
+  The answer frame itself carries the text to browxai on the socket.
 - **An abandoned prompt sends nothing.** When browxai withdraws the request, its
   wait or the app's own timer runs out, the daemon disconnects, or the app quits,
   the alert (with any menu or text field on it) or the authentication sheet
@@ -1114,6 +1131,8 @@ the same gate refusal and hint.
 - `secrets`, default **off**. Tools: `register_secret`.
 
   Per-session sensitive-data registry + egress masking. Once registered, `fill` / `press` materialise `<NAME>` into the real value at Playwright dispatch; every other egress sink (network, console, ws, snapshot, find, text_search, network_body) substitutes the real value back to `<NAME>` before returning, and the tool registration wrapper then masks every text item of every tool result once more, so page-data readers such as `extract`, `shadow_trees`, `cookies_get`, `idb_get` and `caches_get` return `<NAME>` as well. The error text of a tool that throws and the results and errors of plugin tools go through the same pass. A JSON number whose digits contain a registered value is replaced as a whole by the string `"<NAME>"`. Sinks that mask a structured value before it is serialised (the replay capture, diagnostics arguments, verify results) mask object keys like strings, and replace a number with `"<NAME>"` only when its decimal digits contain a registered value of at least 6 characters made only of digits. A shorter all-digit value, or one with a leading zero, is not found inside a number on those paths; the final pass over the result text still applies to tool results. A response body, WebSocket or SSE frame, console message, worker message, page-text field, `requestDevice` filter list or diagnostics argument over its cap is masked before it is cut, so a value that crosses the cut leaves no head. Sinks that cut at capture (frames, console and page-error messages, service-worker messages) mask with the registry as it stands at capture, so a value registered later that crosses the cut of an earlier entry is not masked there. Page text read with a cap (snapshot and `find` names, action evidence, `point_probe`, `shortcut`, `shadow_trees`) is read the longest registered form past the cap; worker messages are read a fixed 4,096 characters past it, because the page script that keeps them is installed before any secret exists, so a registered value longer than that which crosses the cut leaves its head. When a page read hit its bound, the last characters that could hold the head of a value crossing the bound are dropped, so such a field can come back shorter than its cap. The replay capture masks each part of a request's `postDataEntries` on its own, so a value split across two parts (a `Blob` or `File` boundary in a `FormData` body) is not masked in the parts; the request's `postData` is masked whole. **The load-bearing invariant: the agent NEVER receives the real value in any tool result.** A secret registered with a `scope` is materialised only into a frame whose origin matches a scope entry exactly (scheme, host and port; a bare host means https, with no subdomain or wildcard rules). The frame checked is the one that owns the target element, or the focused frame for a targetless `press`; the main frame stands in only when no frame is involved. The value is filled through the checked element, and that frame's URL is read again right before typing, so a frame that navigates or is swapped between the check and the fill gets nothing. Required for safely automating auth flows when transcripts are shareable (adoption reports, GitHub issues, eval datasets). Loud one-time warning at server boot + at first `register_secret` call. See `docs/tool-reference.md` for the per-sink masking matrix and limitations. A value of 6 characters or more is also masked in its percent-encoded forms (`encodeURIComponent` and the `+`-for-space form encoding) and as its own base64 / base64url encoding; a shorter value only as typed. Such a value that holds a character JSON or HTML escaping rewrites is masked in those renderings too (`\"`, `\/`, `\uXXXX`, named and numeric HTML entities), at most 24 forms per value, so it is masked inside a string that itself holds JSON or markup; a value escaped in a mixed or unlisted way is not. The server's stderr log, which the macOS app writes to its log file, has registered values of every open session replaced with `<NAME>` before an entry is written, and the navigate, confirm-hook and attach-endpoint log lines print a URL without userinfo, query values or fragment. A value encoded as part of a larger string is masked only where its own encoding appears unchanged: base64 of `user:password` in an `Authorization: Basic` header comes through as encoded, unless the text before the value is a multiple of 3 bytes long (`alice:`), which puts the value's base64 on the same boundary and masks that tail. A value at any other offset inside a longer base64 run comes through as encoded. Notably, `screenshot` is a partial sink (warning when page text reveals a registered value; pixel-level region-blur deferred), base64 response bodies in `network_body` are masked only where the value's own base64 appears, and the `live-view` frames are pixels that masking does not touch at all. On native sessions (`ios-app`, `android-app`), alias substitution is not supported: `fill` and `press` refuse `<NAME>` aliases before touching the device (`native-secret-unsupported` for registered secrets, or the standard unregistered-alias message), nothing is substituted, egress masking still covers tool output and logs, and pixels remain unmasked as before. The off-by-default `native-secrets` capability adds the blind-secret gates for native `fill`; in this release a fill that passes them still refuses (see `native-secrets`).
+
+  `await_human` with `kind: "input"` and `secret: true` also needs `secrets`: the person's answer is registered under `secretName` (default `HUMAN_SECRET`, no origin scope) and the agent gets only the `<NAME>` alias, so the typed text reaches no tool result, log line, snapshot or diagnostics record. Without `secrets` the call refuses before anyone is asked. On the operator channel the app shows a masked field for it; on the DevTools path the operator types the answer in the console, where it is visible.
 
 - `credentials`, default **off**. Tools: `get_totp`, `get_credential`.
 
