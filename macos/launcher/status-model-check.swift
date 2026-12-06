@@ -14,7 +14,8 @@
 // and the app's side of the operator channel: the wire rules against
 // test/fixtures/operator-channel/ (status-operator-protocol-check.swift), the state
 // machine (status-operator-server-check.swift) and the socket, the files and the peer
-// checks against a fake daemon on a real socket (status-operator-io-check.swift).
+// checks against a fake daemon on a real socket (status-operator-io-check.swift),
+// and the channel's handoff in `run` (status-operator-handoff-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
 // Run on macOS:
@@ -49,6 +50,8 @@
 //     macos/launcher/status-operator-access-model.swift macos/launcher/status-operator-io.swift \
 //     macos/launcher/status-operator-protocol-check.swift macos/launcher/status-operator-server-check.swift \
 //     macos/launcher/status-operator-io-check.swift \
+//     macos/launcher/status-operator-handoff-model.swift macos/launcher/status-operator-handoff-io.swift \
+//     macos/launcher/status-operator-handoff-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1529,6 +1532,8 @@ enum StatusModelCheck {
         checkOperatorServerMachine()
         // The operator channel on a real socket with a fake daemon (status-operator-io-check.swift)
         checkOperatorIO()
+        // What `run` hands the daemon from the app's token and socket (status-operator-handoff-check.swift)
+        checkOperatorHandoff()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

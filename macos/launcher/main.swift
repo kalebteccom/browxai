@@ -61,6 +61,7 @@ let usageText = """
           --socket, then BROWX_SOCKET, then ~/Library/Application Support/Browxai/run/browxai.sock.
           The capabilities and desktop apps in ~/Library/Application Support/Browxai/daemon-settings.json
           replace the inherited ones. A file that cannot be used starts the default set.
+          While the signed Browxai app runs, the daemon also gets the app's operator channel.
       cli ARGS...
           Run the bundled browxai CLI with ARGS. This is what the browxai command on PATH does.
       helper ARGS...
@@ -305,10 +306,20 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
     let settings = daemonSettingsHandoff(readDaemonSettings(home: NSHomeDirectory()))
     if let line = daemonSettingsHandoffLogLine(settings) { note(line) }
 
+    // The operator channel the menu-bar app hosts (status-operator-handoff-model.swift).
+    // The token and the socket go on node's environment here and nowhere else: not
+    // the agent plist, not launchctl setenv, not a command line.
+    let paths = OperatorPaths.forHome(NSHomeDirectory())
+    let facts = readOperatorHandoffFacts(paths)
+    let operatorHandoff = operatorHandoffDecision(
+        token: facts.token, socket: facts.socket, appTeam: readOwnTeamID(), paths: paths)
+    note(operatorHandoffLogLine(operatorHandoff))
+
     let serveCommand = [layout.node, layout.cli, "serve", "--socket", socket.path] + forwarded
     execReplacing(
         layout.node, arguments: serveCommand,
-        environment: agentEnvironment(socket: socket.path, settings: settings))
+        environment: applyOperatorHandoff(
+            operatorHandoff, to: agentEnvironment(socket: socket.path, settings: settings)))
 }
 
 func runCLI(_ layout: Layout, arguments: [String]) -> Never {
