@@ -5,8 +5,8 @@
 // - A config file is read only if it is a regular file (or a symlink whose realpath is a regular
 //   file inside the home directory), owned by the current user, and at most `maxConfigBytes`.
 // - A client tool is used only if its realpath is a regular executable owned by the current user
-//   or root, not group or world writable, and no directory above it is world writable or owned by
-//   someone else. A directory writable by the `admin` group is accepted, because Homebrew installs
+//   or root, not group or world writable, and its directory chain passes `directoryChainVerdict`.
+//   The tool's own directory may also be writable by the `admin` group, because Homebrew installs
 //   that way and any admin user could replace the tool anyway.
 
 import Darwin
@@ -42,19 +42,71 @@ func readMcpConfigFile(path: String, home: String, maxBytes: Int = maxMcpConfigB
     return data
 }
 
-/// True when `path` and every directory above it pass the ownership and writability rules.
-func directoryChainIsTrusted(startingAt path: String) -> Bool {
+/// One directory of a chain, as `stat` reports it.
+struct ChainDirectory: Equatable {
+    let isDirectory: Bool
+    let uid: uid_t
+    let gid: gid_t
+    let mode: mode_t
+}
+
+/// What the first directory of a chain, the one that holds the file, may be.
+enum ChainLeafRule: Equatable {
+    /// Writable by nobody but its owner, sticky or not. Every file the app reads or
+    /// writes as its own (settings, the setup record, client configs) sits in one.
+    case privateDirectory
+    /// Also group-writable by `admin`, the way Homebrew installs its `bin`. Only for
+    /// finding a client's command line tool.
+    case adminGroupWritable
+}
+
+/// The chain rule, on `stat` results from the directory up to the root (`chain[0]`
+/// is the directory itself). The same rule as `directoryChainIsTrusted` in
+/// src/setup/setup-record-file.ts:
+/// - every directory is a directory owned by `uid` or root;
+/// - the directory itself is writable by nobody else (`leaf` widens this for a tool's `bin`);
+/// - an ancestor writable by others is trusted only when it is sticky (`/tmp`) and the
+///   directory below it on the path is owned by `uid` or root, since a sticky directory
+///   lets no other writer rename or remove an entry it does not own; or when only its
+///   group can write and the group is `admin`, as macOS keeps some system folders.
+func directoryChainVerdict(_ chain: [ChainDirectory], uid: uid_t, leaf: ChainLeafRule = .privateDirectory) -> Bool {
+    guard !chain.isEmpty else { return false }
+    let ownedByMeOrRoot = { (owner: uid_t) in owner == uid || owner == 0 }
+    let otherWrite = mode_t(S_IWGRP | S_IWOTH)
+    for (index, dir) in chain.enumerated() {
+        guard dir.isDirectory, ownedByMeOrRoot(dir.uid) else { return false }
+        guard (dir.mode & otherWrite) != 0 else { continue }
+        let adminOnly = (dir.mode & mode_t(S_IWOTH)) == 0 && dir.gid == adminGroupID
+        if index == 0 {
+            if leaf == .adminGroupWritable && adminOnly { continue }
+            return false
+        }
+        let stickyOK = (dir.mode & mode_t(S_ISVTX)) != 0 && ownedByMeOrRoot(chain[index - 1].uid)
+        if !stickyOK && !adminOnly { return false }
+    }
+    return true
+}
+
+/// `stat` of `path` and every directory above it, `path` first. Nil when one cannot be read.
+func statDirectoryChain(startingAt path: String) -> [ChainDirectory]? {
+    var chain: [ChainDirectory] = []
     var current = path
     while true {
         var st = stat()
-        guard stat(current, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
-        if st.st_uid != getuid() && st.st_uid != 0 { return false }
-        if (st.st_mode & S_IWOTH) != 0 && (st.st_mode & S_ISVTX) == 0 { return false }
-        if (st.st_mode & S_IWGRP) != 0 && st.st_gid != adminGroupID { return false }
-        if current == "/" { return true }
+        guard stat(current, &st) == 0 else { return nil }
+        chain.append(ChainDirectory(
+            isDirectory: (st.st_mode & S_IFMT) == S_IFDIR, uid: st.st_uid, gid: st.st_gid, mode: st.st_mode))
+        if current == "/" { return chain }
         let parent = (current as NSString).deletingLastPathComponent
         current = parent.isEmpty ? "/" : parent
     }
+}
+
+/// True when `path` (a resolved directory) and every directory above it pass
+/// `directoryChainVerdict`.
+func directoryChainIsTrusted(startingAt path: String, leaf: ChainLeafRule = .privateDirectory) -> Bool {
+    guard let chain = statDirectoryChain(startingAt: path) else { return false }
+    return directoryChainVerdict(chain, uid: getuid(), leaf: leaf)
 }
 
 /// A validated client tool: the realpath of the program to run, and the real directory it was
@@ -74,12 +126,12 @@ func validateClientBinary(at candidate: String) -> ClientTool? {
     guard st.st_uid == getuid() || st.st_uid == 0 else { return nil }
     guard (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { return nil }
     guard access(real, X_OK) == 0 else { return nil }
-    guard directoryChainIsTrusted(startingAt: (real as NSString).deletingLastPathComponent) else {
+    guard directoryChainIsTrusted(startingAt: (real as NSString).deletingLastPathComponent, leaf: .adminGroupWritable) else {
         return nil
     }
     let candidateDirectory = (candidate as NSString).deletingLastPathComponent
     guard let realDirectory = resolveRealPath(candidateDirectory),
-        directoryChainIsTrusted(startingAt: realDirectory)
+        directoryChainIsTrusted(startingAt: realDirectory, leaf: .adminGroupWritable)
     else { return nil }
     return ClientTool(path: real, directory: realDirectory)
 }
