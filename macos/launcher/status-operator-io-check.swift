@@ -410,7 +410,7 @@ extension StatusModelCheck {
                     d.send(["type": "resolved", "id": id, "outcome": "aborted", "by": "browxai"])
                     check(log.wait { $0 == .dismiss(id: id, cause: .cancelled) }, "server: \(kind.rawValue) abandoned is dismissed")
                 default:
-                    clock.advance(60_000)
+                    clock.advance(60_000 + operatorPromptDeadlineGraceMs)
                     server.tick()
                     let f = d.frame()
                     check(f?["id"] as? String == id && f?["decision"] as? String == refusal, "server: \(kind.rawValue) timed out is refused")

@@ -594,9 +594,9 @@ extension StatusModelCheck {
 
         // The frame's own deadline, with the pop-up up: the app refuses and takes it down.
         check(ask("await_human choose with four choices", "h_late"), "prompts e2e deadline: up")
-        clock.advance(60_000)
+        clock.advance(60_000 + operatorPromptDeadlineGraceMs)
         host.tick()
-        expectAnswer("h_late", ["decision": "abort"], "the app's timer aborts a choose at its deadline")
+        expectAnswer("h_late", ["decision": "abort"], "the app's timer aborts a choose at its deadline plus the grace")
         check(eventually { ui.sync { presenter.aborts } == aborts + 2 }, "prompts e2e deadline: the pop-up alert comes down")
 
         // A 90 second desktop open still works after all of that.
