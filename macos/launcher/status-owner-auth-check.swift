@@ -101,7 +101,10 @@ extension StatusModelCheck {
             check(false, "auth sheet: self-approval turn on prepared")
             return
         }
-        check(on.write == .settingsFile(DaemonSettings(capabilities: ["read", "navigation", "action", "human", "self-approval"], desktopApps: nil, desktopApp: nil), expected: Data(fileSettings.utf8)), "auth sheet: writes the ceiling plus self-approval with the bytes it showed")
+        check(on.write == .turnOn(
+            "self-approval", savedList: .keep(workspace: paneHome + "/.browxai", shown: .absent),
+            settings: DaemonSettings(capabilities: ["read", "navigation", "action", "human", "self-approval"], desktopApps: nil, desktopApp: nil),
+            expected: Data(fileSettings.utf8)), "auth sheet: writes the ceiling plus self-approval with the bytes it showed")
         check(on.warns && on.confirmation.title == "Turn on self-approval?" && on.confirmation.confirmLabel == "Turn on and restart", "auth sheet: title, label and warning style")
         check(on.confirmation.paragraphs.first == capabilityWarningText["self-approval"] && on.confirmation.paragraphs.contains(capabilityTierCopy(.humanGate) ?? "?"), "auth sheet: warning text and tier copy")
         check(on.confirmation.paragraphs.last == "After you confirm, macOS asks for Touch ID, your Apple Watch or your login password. Browxai saves nothing unless that succeeds.", "auth sheet: names the authentication step last")

@@ -13,6 +13,11 @@ import Foundation
 
 private let openMenuRefreshIntervalSec: TimeInterval = 3.0
 
+/// Carries a capability change's report from the probe queue to the main thread.
+private final class CapabilityReportBox {
+    var report: CapabilityChangeReport?
+}
+
 final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate,
     NSMenuItemValidation
 {
@@ -44,6 +49,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var capabilityFiles: CapabilityPaneFiles?
     private var capabilityDaemon: DaemonState?
     private var isReadingCapabilities = false
+    /// How the last confirmed capability change ended, shown at the top of the pane.
+    private var lastCapabilityReport: CapabilityChangeReport?
     /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
     private let ownerAuthenticator: OwnerAuthenticator = LocalOwnerAuthenticator()
     private var companionPane: CompanionPane = .overview
@@ -460,7 +467,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 snapshot, pendingAction: pendingAction,
                 macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                 updates: updateSectionInput()),
-            capabilities: capabilityFiles.map { buildCapabilityPane($0, busy: pendingAction != nil) })
+            capabilities: capabilityFiles.map {
+                buildCapabilityPane($0, busy: pendingAction != nil, report: lastCapabilityReport)
+            })
     }
 
     // MARK: - Capabilities pane
@@ -492,6 +501,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func handleCapabilityAction(_ action: CapabilityPaneAction) {
         switch action {
         case .reload:
+            lastCapabilityReport = nil
             refreshCapabilities()
         case .toggle(let name, let on):
             confirmAndRunCapabilityChange(.toggle(name, on: on))
@@ -563,16 +573,29 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
+    /// The writes in their fixed order, the restart, and for a switch the live
+    /// re-probe its line depends on (runConfirmedCapabilityChange).
     private func runCapabilityWrite(_ prepared: PreparedCapabilityChange, label: String?) {
+        lastCapabilityReport = nil
+        let box = CapabilityReportBox()
+        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        let node = layout.node
+        let cli = layout.cli
+        let environment = ProcessInfo.processInfo.environment
         runAsyncAction(.capabilityWrite, then: { [weak self] in
+            self?.lastCapabilityReport = box.report
             self?.refreshCapabilities(afterRestart: prepared.restartsDaemon)
         }) {
-            let result = performCapabilityPaneWrite(prepared.write)
-            var restartLine: String?
-            if capabilityWriteNeedsRestart(result, prepared: prepared), let label = label {
-                restartLine = performDaemonRestart(label: label)
-            }
-            return capabilityWriteMessage(result, write: prepared.write, restartLine: restartLine)
+            let report = runConfirmedCapabilityChange(
+                prepared,
+                restart: { label.map { performDaemonRestart(label: $0) } ?? "Restart refused (unexpected agent label)" },
+                probeLive: {
+                    let daemon = label.map { probeDaemonStatus(label: $0) } ?? .unknown("unexpected agent label")
+                    return probeLiveCapabilitiesAfterRestart(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
+                },
+                reread: { live in readCapabilityPaneFiles(environment: environment, live: live) })
+            box.report = report
+            return report.line
         }
     }
 
