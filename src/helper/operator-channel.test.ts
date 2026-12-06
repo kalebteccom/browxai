@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { chmodSync } from "node:fs";
 import {
   openOperatorChannel,
+  operatorChannelWanted,
   operatorCombinationWarnings,
   type OperatorAsk,
   type OperatorChannel,
@@ -156,6 +157,65 @@ describe("openOperatorChannel — the gate", () => {
     expect(message).not.toContain(env.token + "\n");
     expect(message).not.toContain(daemon.token);
     expect(daemon.connections).toBe(0);
+  });
+});
+
+describe("openOperatorChannel: the start-time ceiling decides", () => {
+  const WITH_CHANNEL = ["read", "navigation", "action", "human", "operator-channel"];
+  const WITHOUT_CHANNEL = ["read", "navigation", "action", "human"];
+  const handedOver = (): NodeJS.ProcessEnv => ({
+    BROWX_OPERATOR_SOCKET: daemon.socketPath,
+    BROWX_OPERATOR_TOKEN: daemon.token,
+  });
+
+  it("opens when the environment names it and a saved list leaves it out", async () => {
+    channel = openOperatorChannel(OFF, handedOver(), { ceiling: WITH_CHANNEL });
+    expect(channel).not.toBeNull();
+    await until(() => daemon.authenticated === 1);
+    await until(() => channel?.connected?.() === true);
+    expect(logged.join("")).toContain("a saved list does not narrow a start-time safety channel");
+    daemon.drop();
+    await until(() => channel?.connected?.() === false);
+  });
+
+  it("stays closed when a saved list names it and the environment does not", async () => {
+    // ON stands for a saved list that names it. The store drops a name the
+    // ceiling lacks, and the channel holds the same rule on its own.
+    expect(openOperatorChannel(ON, handedOver(), { ceiling: WITHOUT_CHANNEL })).toBeNull();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(daemon.connections).toBe(0);
+    expect(logged.join("")).toContain("operator-channel capability is off");
+  });
+
+  it("stays closed and starts when a saved list leaves it out and no variable is set", () => {
+    for (const env of [{}, { BROWX_OPERATOR_SOCKET: daemon.socketPath }]) {
+      expect(openOperatorChannel(OFF, { ...env }, { ceiling: WITH_CHANNEL })).toBeNull();
+    }
+    expect(daemon.connections).toBe(0);
+  });
+
+  it("still refuses to start when the environment and the saved set name it with no variables", () => {
+    expect(() => openOperatorChannel(ON, {}, { ceiling: WITH_CHANNEL })).toThrow(
+      /BROWX_OPERATOR_SOCKET and BROWX_OPERATOR_TOKEN must both be set/,
+    );
+  });
+
+  it("decides the same as before with no ceiling and no variables", () => {
+    expect(openOperatorChannel(OFF, {})).toBeNull();
+    expect(() => openOperatorChannel(ON, {})).toThrow(/must both be set/);
+  });
+
+  it.each<[string, boolean, boolean, readonly string[] | undefined, boolean]>([
+    ["saved on, ceiling on", true, true, WITH_CHANNEL, true],
+    ["saved off, ceiling on, handed over", false, true, WITH_CHANNEL, true],
+    ["saved off, ceiling on, nothing handed over", false, false, WITH_CHANNEL, false],
+    ["saved on, ceiling off", true, true, WITHOUT_CHANNEL, false],
+    ["saved off, ceiling off", false, true, WITHOUT_CHANNEL, false],
+    ["saved on, no ceiling", true, false, undefined, true],
+    ["saved off, no ceiling", false, true, undefined, false],
+  ])("operatorChannelWanted: %s", (_label, saved, handed, ceiling, expected) => {
+    const caps = saved ? ON : OFF;
+    expect(operatorChannelWanted(caps, handed, ceiling ? { ceiling } : undefined)).toBe(expected);
   });
 });
 

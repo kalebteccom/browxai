@@ -21,6 +21,13 @@ export type OperatorPrompt =
       summary: string;
       /** Set when an approve may carry a grant: the confirm scope it would extend. */
       grantable?: ConfirmHook;
+      /** The app a desktop-app prompt is about, in the OS's allowlist form. It
+       *  comes from the operator's own allowlist, never from the agent or a
+       *  page, so the frame carries it as its own field, not as untrusted. */
+      app?: string;
+      /** The app's built-in high-reach category (`terminal`, `browser`, ...),
+       *  from browxai's own table. Trusted like `app`. */
+      category?: string;
     }
   | { kind: "human"; humanKind: HumanKind; prompt: string; choices?: string[] };
 
@@ -52,6 +59,8 @@ const MAX_PROMPT_CHARS = 2_000;
 const MAX_CHOICES = 32;
 const MAX_CHOICE_CHARS = 100;
 const MAX_NAME_CHARS = 128;
+/** A Windows `path:` identity can be a long path. */
+const MAX_APP_CHARS = 512;
 
 function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -92,6 +101,8 @@ export function requestFrame(
       scope: shorten(p.scope, MAX_NAME_CHARS),
       tool: shorten(p.tool, MAX_NAME_CHARS),
       summary: clean(p.summary, MAX_SUMMARY_CHARS),
+      ...(p.app ? { app: shorten(ask.mask(p.app), MAX_APP_CHARS) } : {}),
+      ...(p.category ? { category: shorten(p.category, MAX_NAME_CHARS) } : {}),
       untrusted: ["summary", "session"],
       answers,
       ...(p.grantable ? { grantScopes: ["session", "workspace"] } : {}),

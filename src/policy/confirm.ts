@@ -21,6 +21,7 @@ import type { BrowxBridge } from "../helper/bridge.js";
 import type { OperatorGrant, OperatorPrompt } from "../helper/operator-channel.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
+import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
 
 export interface ConfirmContext {
   hooks: ReadonlySet<ConfirmHook>;
@@ -272,6 +273,9 @@ interface PersonOnlyHold {
   summaryWhere: string;
   /** What the operator can do instead of answering. */
   fix: (appId: string) => string;
+  /** A wait shorter than the generic 5 minutes, with its own refusal wording.
+   *  Absent keeps the generic wait and wording. */
+  waitMs?: number;
 }
 
 const DEVICE_HOLD: PersonOnlyHold = {
@@ -292,6 +296,9 @@ const DESKTOP_HOLD: PersonOnlyHold = {
   fix: (appId) =>
     `Ask the operator to list "${appId}" in BROWX_DESKTOP_APPS if the agent should reach it. ` +
     "An app on the built-in high-reach list still asks a person at every session open.",
+  // The same bound the session open has, so a launch that nobody answers
+  // refuses inside the 120 seconds a `browxai call` waits.
+  waitMs: DESKTOP_PERSON_WAIT_MS,
 };
 
 /**
@@ -324,12 +331,36 @@ async function confirmPersonOnly(
       asked: false,
     };
   }
-  return askHuman(ctx, hold.label, `confirm ${toolName} ${where}: ${appId} (${why})`, {
-    kind: "approval",
-    scope: hook,
-    tool: toolName,
-    summary: `${toolName} "${appId}" ${hold.summaryWhere} (${why})`,
-  });
+  const { waitMs } = hold;
+  const bridge = ctx.bridge;
+  const bounded: AskBound | undefined =
+    waitMs === undefined
+      ? undefined
+      : {
+          waitMs,
+          failure: (err) => {
+            const connected = bridge.operatorConnected();
+            return `${hook}: ${personWaitFailureReason(err, {
+              tool: toolName,
+              appId,
+              waitMs,
+              ...(connected !== undefined ? { connected } : {}),
+              outcome: `${toolName} did not run`,
+            })}`;
+          },
+        };
+  return askHuman(
+    ctx,
+    hold.label,
+    `confirm ${toolName} ${where}: ${appId} (${why})`,
+    {
+      kind: "approval",
+      scope: hook,
+      tool: toolName,
+      summary: `${toolName} "${appId}" ${hold.summaryWhere} (${why})`,
+    },
+    bounded,
+  );
 }
 
 /**
@@ -417,6 +448,16 @@ function applyGrant(ctx: ConfirmContext, scope: ConfirmHook, grant: OperatorGran
   else if (ctx.sessionId !== undefined) ctx.approvals.grant(scope, grant.ttlSeconds, ctx.sessionId);
 }
 
+/** The generic wait for a confirm hook's answer. */
+export const CONFIRM_WAIT_MS = 5 * 60_000;
+
+/** A scope's own wait, and the refusal it gives when that wait ends with no
+ *  answer. Only `native_desktop_app` has one. */
+interface AskBound {
+  waitMs: number;
+  failure: (err: unknown) => string;
+}
+
 /** Block on the human channel for a yes/no. Fails closed when the session has
  *  no bridge or no human channel (an engine without CDP and no operator
  *  channel): nothing the page can reach may stand in for the human. */
@@ -426,6 +467,7 @@ async function askHuman(
   /** The line written to the log. Callers redact any URL in it first. */
   prompt: string,
   operator: OperatorPrompt,
+  bound?: AskBound,
 ): Promise<ConfirmDecision> {
   if (!ctx.bridge || !ctx.bridge.humanChannelAvailable()) {
     return {
@@ -437,7 +479,8 @@ async function askHuman(
   const ticket = ctx.bridge.newTicket();
   log.info(`${prompt} → ${ctx.bridge.answerHint(`__browx.confirm(true, "${ticket}")`)}`);
   try {
-    const sig = await ctx.bridge.awaitSignal("respond", 5 * 60_000, ticket, operator);
+    const waitMs = bound?.waitMs ?? CONFIRM_WAIT_MS;
+    const sig = await ctx.bridge.awaitSignal("respond", waitMs, ticket, operator);
     const value =
       sig.data && typeof sig.data === "object" && "value" in (sig.data as Record<string, unknown>)
         ? (sig.data as { value: unknown }).value
@@ -448,6 +491,7 @@ async function askHuman(
     }
     return { ok: true, reason: "human-approved", asked: true };
   } catch (e) {
+    if (bound) return { ok: false, reason: bound.failure(e), asked: true };
     return {
       ok: false,
       reason: `confirm prompt timed out or failed (${e instanceof Error ? e.message : String(e)}), so the action did not run. Ask the operator to answer the prompt, then call again.`,

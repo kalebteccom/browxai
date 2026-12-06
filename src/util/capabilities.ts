@@ -526,6 +526,31 @@ export function capabilityMissing(capability: Capability, caps: CapabilityConfig
   return !caps.enabled.has(capability);
 }
 
+/** Capabilities the start-time environment decides alone. A saved
+ *  `capabilities` list neither turns one on nor narrows it away. Only the
+ *  operator channel: a launcher-hosted safety channel, not an agent power. */
+export const START_TIME_CAPABILITIES: readonly Capability[] = ["operator-channel"];
+
+/** The start-time capabilities that are on in `caps`. */
+export function startTimeCapabilitiesOn(caps: CapabilityConfig): Capability[] {
+  return START_TIME_CAPABILITIES.filter((c) => caps.enabled.has(c));
+}
+
+/** `caps` with `capability` on. For a capability the start-time environment
+ *  decides alone (`START_TIME_CAPABILITIES`), once the server has acted on that
+ *  decision. */
+export function withStartTimeCapability(
+  caps: CapabilityConfig,
+  capability: Capability,
+): CapabilityConfig {
+  if (caps.enabled.has(capability)) return caps;
+  return {
+    ...caps,
+    enabled: new Set([...caps.enabled, capability]),
+    disabledTools: caps.disabledTools.filter((d) => d.capability !== capability),
+  };
+}
+
 /** Returns true iff the tool is enabled given the active capability set. */
 export function isToolEnabled(tool: string, caps: CapabilityConfig): boolean {
   const cap = toolCapabilityMap().get(tool);

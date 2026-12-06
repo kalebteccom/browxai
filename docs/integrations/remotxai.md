@@ -388,7 +388,33 @@ browxai to daemon:
 
 `scope` is a confirm hook name for `kind: "approval"` requests that can carry a
 grant (`grantScopes` is present), and `permission` or `notification` for the
-page prompts, which cannot.
+page prompts, which cannot. The person-only hooks (`native_device_app`,
+`native_desktop_app`, `native_secret_type`) are approvals with no
+`grantScopes`. A `native_desktop_app` request also carries `app`, the app's
+identity in the OS's allowlist form, and `category`, its high-reach category
+when it has one. browxai reads both from the operator's allowlist and its own
+table, so they are not in `untrusted`. At a desktop-app session open the
+request has `tool: "open_session"`, no session exists yet, and it expires 90
+seconds after it is made:
+
+```jsonc
+{
+  "v": 1,
+  "type": "request",
+  "id": "req_9d2e71…",
+  "session": "arc",
+  "kind": "approval",
+  "scope": "native_desktop_app",
+  "tool": "open_session",
+  "summary": "open_session \"company.thebrowser.Browser\" on this desktop (on the built-in high-reach list (browser), so every session open asks a person)",
+  "app": "company.thebrowser.Browser",
+  "category": "browser",
+  "untrusted": ["summary", "session"],
+  "answers": ["approve", "deny"],
+  "createdAt": 1790000000000,
+  "expiresAt": 1790000090000,
+}
+```
 
 daemon to browxai:
 
