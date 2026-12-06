@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { BANNER_ART } from "./banner.js";
+import { ES } from "../../i18n/catalog-es.js";
+import { BANNER_ART, TAGLINE } from "./banner.js";
+import type { UiEvent } from "./events.js";
 import { createOutput, logThresholdFor, parseOutputFlags, type OutputStream } from "./output.js";
 import { resetStdoutLockForTests } from "./stdio-guard.js";
 import type { Env } from "./terminal.js";
@@ -30,6 +32,23 @@ describe("parseOutputFlags", () => {
 
   it("is off with neither flag", () => {
     expect(parseOutputFlags(["x"])).toEqual({ json: false, verbose: false, rest: ["x"] });
+  });
+
+  it("takes --lang with its value, in both spellings", () => {
+    expect(parseOutputFlags(["--lang", "es", "x"])).toEqual({
+      json: false,
+      verbose: false,
+      lang: "es",
+      rest: ["x"],
+    });
+    expect(parseOutputFlags(["--lang=es_MX", "--json"]).lang).toBe("es_MX");
+  });
+
+  it("sets no language for a bare --lang or one followed by a flag", () => {
+    expect(parseOutputFlags(["--lang"])).toEqual({ json: false, verbose: false, rest: [] });
+    const flags = parseOutputFlags(["--lang", "--json"]);
+    expect(flags.lang).toBeUndefined();
+    expect(flags.json).toBe(true);
   });
 
   it("leaves everything after -- alone", () => {
@@ -154,5 +173,78 @@ describe("createOutput", () => {
     ui.emit({ kind: "ok", text: "a fairly long line that has to wrap at thirty" });
     expect(chunks).toHaveLength(1);
     expect(chunks[0]!.split("\n").length).toBeGreaterThan(2);
+  });
+});
+
+describe("createOutput: language", () => {
+  const EVENTS: UiEvent[] = [
+    { kind: "step", index: 3, total: 6, title: "Browser" },
+    { kind: "ok", text: "done" },
+    { kind: "warn", text: "Chrome isn't installed", next: "install Chrome, then press Enter" },
+    { kind: "fail", text: "none" },
+  ];
+
+  /** Everything the layer prints for the banner and EVENTS, per renderer. */
+  function bytes(lang: "en" | "es" | undefined, tty: boolean, env: Env): string {
+    const out = stream(tty, 80);
+    const ui = createOutput({ stdout: out, env, ...(lang ? { lang } : {}) });
+    ui.banner("1.2.3");
+    for (const e of EVENTS) ui.emit(e);
+    return out.text();
+  }
+
+  const ENVS: Record<string, readonly [boolean, Env]> = {
+    "tty, colour": [true, UTF8],
+    "tty, word marks": [true, { LANG: "C", TERM: "xterm", NO_COLOR: "1" }],
+    plain: [false, {}],
+  };
+
+  it.each(Object.keys(ENVS))("English output is byte for byte the S2 output (%s)", (name) => {
+    const [tty, env] = ENVS[name]!;
+    expect(bytes("en", tty, env)).toBe(bytes(undefined, tty, env));
+  });
+
+  it("English keeps the S2 words and tagline exactly", () => {
+    expect(TAGLINE).toBe("Drives web pages and native apps for AI agents.");
+    expect(bytes("en", false, {})).toBe(
+      [
+        "[3/6] Browser",
+        "      ok done",
+        "      warn Chrome isn't installed; next: install Chrome, then press Enter",
+        "      fail none",
+        "",
+      ].join("\n"),
+    );
+    const wordMarks = bytes("en", true, { LANG: "C", TERM: "xterm", NO_COLOR: "1" });
+    expect(wordMarks).toContain(`browxai 1.2.3\n${TAGLINE}\n`);
+    expect(wordMarks).toContain("      warn Chrome isn't installed\n        next: install Chrome");
+  });
+
+  it("Spanish swaps only the layer's own words and the tagline", () => {
+    expect(bytes("es", false, {})).toBe(
+      [
+        "[3/6] Browser",
+        "      ok done",
+        "      aviso Chrome isn't installed; luego: install Chrome, then press Enter",
+        "      error none",
+        "",
+      ].join("\n"),
+    );
+    const tty = bytes("es", true, { LANG: "C", TERM: "xterm", NO_COLOR: "1" });
+    expect(tty).toContain(`browxai 1.2.3\n${ES["ui.banner.tagline"]}\n`);
+    expect(tty).toContain("      aviso Chrome isn't installed\n        luego: install Chrome");
+  });
+
+  it("keeps JSON free of words in every language", () => {
+    const en = stream(false);
+    const es = stream(false);
+    createOutput({ stdout: en, env: {}, json: true, lang: "en" }).emit(EVENTS[2]!);
+    createOutput({ stdout: es, env: {}, json: true, lang: "es" }).emit(EVENTS[2]!);
+    expect(es.text()).toBe(en.text());
+  });
+
+  it("reports the language it speaks", () => {
+    expect(createOutput({ stdout: stream(false), env: {} }).lang).toBe("en");
+    expect(createOutput({ stdout: stream(false), env: {}, lang: "es" }).lang).toBe("es");
   });
 });

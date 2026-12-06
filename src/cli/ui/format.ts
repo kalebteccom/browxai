@@ -10,6 +10,7 @@
 import type { UiEvent } from "./events.js";
 import { paint, statusMark, tildify, wrap } from "./style.js";
 import type { OutputMode } from "./terminal.js";
+import { EN_UI_WORDS, type UiWords } from "./words.js";
 
 /** Everything a formatter needs, decided once per process. */
 export interface Style {
@@ -19,6 +20,8 @@ export interface Style {
   readonly width: number;
   readonly verbose: boolean;
   readonly home?: string;
+  /** The status words and the `next:` label. English when absent. */
+  readonly words?: UiWords;
 }
 
 /** Lines under a step start under its title: the width of `[2/6] `. */
@@ -48,15 +51,15 @@ function formatJson(event: UiEvent): string[] {
   return [JSON.stringify({ event: kind, ...fields })];
 }
 
-function formatPlain(event: UiEvent): string[] {
+function formatPlain(event: UiEvent, words: UiWords): string[] {
   switch (event.kind) {
     case "step":
       return [`[${event.index}/${event.total}] ${event.title}`];
     case "ok":
     case "warn":
     case "fail": {
-      const next = event.next !== undefined ? `; next: ${event.next}` : "";
-      return [`${BODY}${event.kind} ${event.text}${next}`];
+      const next = event.next !== undefined ? `; ${words.next} ${event.next}` : "";
+      return [`${BODY}${words[event.kind]} ${event.text}${next}`];
     }
     case "note":
       return [`${BODY}${event.text}`];
@@ -65,7 +68,7 @@ function formatPlain(event: UiEvent): string[] {
   }
 }
 
-function formatTty(event: UiEvent, style: Style): string[] {
+function formatTty(event: UiEvent, style: Style, words: UiWords): string[] {
   const { colour, width } = style;
   switch (event.kind) {
     case "step": {
@@ -76,11 +79,12 @@ function formatTty(event: UiEvent, style: Style): string[] {
     case "ok":
     case "warn":
     case "fail": {
-      const mark = statusMark(event.kind, style.glyphs, colour);
-      const markWidth = (style.glyphs ? 1 : event.kind.length) + 1;
+      const word = words[event.kind];
+      const mark = statusMark(event.kind, style.glyphs, colour, word);
+      const markWidth = (style.glyphs ? 1 : word.length) + 1;
       const lines = wrap(event.text, width, { first: BODY, hang: HANG }, `${mark} `, markWidth);
       if (event.next === undefined) return lines;
-      const next = wrap(event.next, width, { first: HANG, hang: HANG + "  " }, "next: ");
+      const next = wrap(event.next, width, { first: HANG, hang: HANG + "  " }, `${words.next} `);
       return [...lines, ...next.map((l) => paint(l, "dim", colour))];
     }
     case "note":
@@ -98,6 +102,7 @@ export function formatEvent(event: UiEvent, style: Style): string[] {
   if (event.kind === "detail" && !style.verbose) return [];
   const shown = homeless(event, style.home);
   if (style.mode === "json") return formatJson(shown);
-  if (style.mode === "plain") return formatPlain(shown);
-  return formatTty(shown, style);
+  const words = style.words ?? EN_UI_WORDS;
+  if (style.mode === "plain") return formatPlain(shown, words);
+  return formatTty(shown, style, words);
 }

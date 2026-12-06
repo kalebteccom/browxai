@@ -3,6 +3,8 @@
 // Nothing here touches `process` itself: the stream and the environment are
 // passed in, so a test drives every path with a string buffer and a fixture env.
 
+import { DEFAULT_LANG, type Lang } from "../../i18n/locale.js";
+import { createTranslator } from "../../i18n/translate.js";
 import type { LogLevel } from "../../util/logging.js";
 import { renderBanner } from "./banner.js";
 import type { UiEvent } from "./events.js";
@@ -17,6 +19,7 @@ import {
   type Env,
   type OutputMode,
 } from "./terminal.js";
+import { uiWords } from "./words.js";
 
 /** The part of a writable stream the layer uses. `process.stdout` fits. */
 export interface OutputStream {
@@ -30,10 +33,14 @@ export interface OutputOptions {
   readonly env: Env;
   readonly json?: boolean;
   readonly verbose?: boolean;
+  /** The language of the layer's own words and the banner tagline. English when
+   *  absent. `resolveCliLang` picks it. */
+  readonly lang?: Lang;
 }
 
 export interface Output {
   readonly mode: OutputMode;
+  readonly lang: Lang;
   readonly colour: boolean;
   readonly verbose: boolean;
   /** Print one event in the process's renderer. */
@@ -46,23 +53,39 @@ export interface Output {
 export interface OutputFlags {
   readonly json: boolean;
   readonly verbose: boolean;
+  /** The `--lang` value as given, undefined when the flag is absent or has no
+   *  value. Any value is accepted here; `resolveLang` maps it. */
+  readonly lang?: string;
   readonly rest: string[];
 }
 
-/** Take `--json` and `--verbose` out of `argv`. Anything after `--` is left as is. */
+/**
+ * Take `--json`, `--verbose` and `--lang <code>` (or `--lang=<code>`) out of
+ * `argv`. A `--lang` with no value, or followed by another flag, sets nothing.
+ * Anything after `--` is left as is.
+ */
 export function parseOutputFlags(argv: readonly string[]): OutputFlags {
   const rest: string[] = [];
   let json = false;
   let verbose = false;
+  let lang: string | undefined;
   let passthrough = false;
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (arg === "--") passthrough = true;
     if (passthrough) rest.push(arg);
     else if (arg === "--json") json = true;
     else if (arg === "--verbose") verbose = true;
-    else rest.push(arg);
+    else if (arg.startsWith("--lang=")) lang = arg.slice("--lang=".length);
+    else if (arg === "--lang") {
+      const value = argv[i + 1];
+      if (value !== undefined && !value.startsWith("-")) {
+        lang = value;
+        i++;
+      }
+    } else rest.push(arg);
   }
-  return { json, verbose, rest };
+  return { json, verbose, lang, rest };
 }
 
 /**
@@ -87,6 +110,7 @@ export function createOutput(opts: OutputOptions): Output {
     columns: opts.stdout.columns,
   };
   const mode = decideMode(opts.json === true, facts);
+  const lang = opts.lang ?? DEFAULT_LANG;
   const style: Style = {
     mode,
     colour: decideColor(mode, opts.env),
@@ -94,6 +118,7 @@ export function createOutput(opts: OutputOptions): Output {
     width: outputWidth(facts),
     verbose: opts.verbose === true,
     home: homeFrom(opts.env),
+    words: uiWords(lang),
   };
   const write = (lines: readonly string[]): void => {
     if (lines.length === 0 || stdoutLockedForMcp()) return;
@@ -101,11 +126,14 @@ export function createOutput(opts: OutputOptions): Output {
   };
   return {
     mode,
+    lang,
     colour: style.colour,
     verbose: style.verbose,
     emit: (event) => write(formatEvent(event, style)),
     banner: (version) => {
-      if (mode === "tty") write(renderBanner(version, style.width, style.colour));
+      if (mode !== "tty") return;
+      const tagline = createTranslator(lang).t("ui.banner.tagline");
+      write(renderBanner(version, style.width, style.colour, tagline));
     },
   };
 }
