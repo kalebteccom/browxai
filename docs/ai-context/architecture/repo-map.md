@@ -26,6 +26,15 @@ The shell route is a client of a `serve --socket` daemon. It adds no capability 
 
 `macos-app.ts` holds the one test for "browxai runs from the Browxai app" and the app's paths (launcher, `browxai` wrapper, daemon socket). `doctor-macos-app.ts`, `doctor-macos-daemon.ts` (the reachability detail of the `macos-app` row), `init.ts` (the bridge entry) and `bridge-start.ts` all decide with it. The launcher itself is `macos/launcher/main.swift`, built only by `scripts/macos/build-app.sh`.
 
+The menu-bar app can own the operator channel's socket (`src/helper/operator-channel.ts` is the node side, which dials it). The app process and the node process are siblings under launchd: the login agent runs `browxai-launcher run`, which execs node, and the menu-bar UI is a second launcher process. So the app authenticates its peer without a parent. Four files hold the app side, none with UI or launcher wiring yet:
+
+- `status-operator-protocol-model.swift`: the wire rules, the same limits as `operator-protocol.ts` and `operator-frames.ts`, the HMAC proofs (the app takes the protocol's `daemon` role), request parsing with an immediate refusal for anything the app does not show, and `operatorCheckAnswer`, a copy of `checkAnswer` that every outgoing answer passes.
+- `status-operator-server-model.swift`: a pure state machine. One connection, the handshake, one prompt on screen at a time in arrival order, the per-class and per-session limits, each prompt's timeout from the frame capped at one hour, and a refusal for every request that gets no answer. Time is an input, so tests run timeouts without waiting.
+- `status-operator-access-model.swift`: the peer decision (P1 to P5: same user, a peer pid, the pid's executable is the running app's bundled node, the app has a team, the node's code signature satisfies the Developer ID requirement for `com.kalebtec.browxai.node`), the paths under `~/Library/Application Support/Browxai/operator/`, the token format and the rotation rule (T1 to T5). The HMAC proof stays the primary check.
+- `status-operator-io.swift`: the 0700 directory, the 0600 token file, the 0600 socket with stale-socket cleanup, the real peer inspector (getpeereid, `LOCAL_PEERPID`, `proc_pidpath`, `SecCodeCopyGuestWithAttributes`), and `OperatorServer`, which accepts on its own queue. The clock and the peer inspector are seams.
+
+`test/fixtures/operator-channel/` holds the golden files both sides read: `test/architecture/operator-channel-golden.test.ts` in CI and `status-operator-protocol-check.swift` locally. `status-operator-server-check.swift` and `status-operator-io-check.swift` drive the machine and a real socket with a fake daemon, part of `status-model-check.swift`.
+
 ### `src/page/`
 
 Per-tool handlers. One file per tool. Files of note:
