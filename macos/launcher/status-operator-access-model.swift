@@ -6,12 +6,16 @@
 // first, on every accepted connection, as defense in depth:
 //
 //   P1  the peer's user id (getpeereid) is the app's user.
-//   P2  the kernel gave a peer pid (LOCAL_PEERPID).
-//   P3  that pid's executable (proc_pidpath), resolved, is the running app's
-//       own `Contents/Resources/node/bin/node`, resolved.
+//   P2  the kernel gave the peer's audit token (LOCAL_PEERTOKEN) and its pid.
+//       Only a macOS that does not know that option falls back to
+//       LOCAL_PEERPID (`operatorPeerLookup`).
+//   P3  that process's executable (proc_pidpath_audittoken, or proc_pidpath on
+//       the fallback), resolved, is the running app's own
+//       `Contents/Resources/node/bin/node`, resolved.
 //   P4  the running app is signed with a team id. An ad hoc or unsigned app has
 //       no team to hold the peer to, so it refuses every peer.
-//   P5  the process at that pid satisfies the Developer ID requirement for
+//   P5  the process named by that audit token (or pid) satisfies the
+//       Developer ID requirement for
 //       `com.kalebtec.browxai.node` with the running app's team.
 //
 // Token and socket rules:
@@ -95,6 +99,26 @@ func operatorEventCallsForRestart(_ event: OperatorServerEvent) -> Bool {
 
 // MARK: - Peer facts (P1 to P5)
 
+/// Where P2, P3 and P5 read the peer from.
+enum OperatorPeerLookup: Equatable {
+    /// LOCAL_PEERTOKEN: the pid, the executable path and the code signature all
+    /// come from the peer's audit token, which names one process for its whole
+    /// life, so a pid reused between the checks fails them.
+    case auditToken
+    /// This macOS does not know LOCAL_PEERTOKEN: LOCAL_PEERPID, which a pid
+    /// reused between the checks can race.
+    case pidFallback
+    /// The call failed for another reason. The peer is refused.
+    case unavailable
+}
+
+/// The lookup for one peer, from the errno of getsockopt(LOCAL_PEERTOKEN), nil
+/// when it succeeded. Only "unknown option" falls back to the pid.
+func operatorPeerLookup(peerTokenErrno: Int32?) -> OperatorPeerLookup {
+    guard let e = peerTokenErrno else { return .auditToken }
+    return e == ENOPROTOOPT || e == EOPNOTSUPP ? .pidFallback : .unavailable
+}
+
 enum OperatorPeerSignature: Equatable {
     case satisfied
     case notSatisfied
@@ -110,6 +134,9 @@ struct OperatorPeerFacts: Equatable {
     /// Resolved with realpath.
     let executablePath: String?
     let signature: OperatorPeerSignature
+    /// How the pid, path and signature were read. The verdict does not depend
+    /// on it; the log and the self-check do.
+    var lookup: OperatorPeerLookup = .auditToken
 }
 
 /// What the peer must be.

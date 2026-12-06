@@ -90,7 +90,9 @@
           "kind": "approval",
           "scope": "native_desktop_app",
           "tool": "open_session",
-          "summary": "open_session \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)"
+          "summary": "open_session \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+          "app": "com.apple.Terminal",
+          "category": "terminal"
         }
       },
       "class": "page",
@@ -105,6 +107,8 @@
         "scope": "native_desktop_app",
         "tool": "open_session",
         "summary": "open_session \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)",
+        "app": "com.apple.Terminal",
+        "category": "terminal",
         "untrusted": ["summary", "session"],
         "answers": ["approve", "deny"]
       },
@@ -113,6 +117,45 @@
         "grantAllowed": false,
         "refusal": "deny",
         "daemonTimeoutMs": 300000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
+    },
+    {
+      "name": "desktop app open, an app off the list",
+      "id": "req_0000000000000000000000000000000d",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "notes",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "open_session",
+          "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+          "app": "com.example.Notes"
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_0000000000000000000000000000000d",
+        "session": "notes",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+        "app": "com.example.Notes",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
         "shownWhenOnlyDesktopAppOpens": true
       }
     },

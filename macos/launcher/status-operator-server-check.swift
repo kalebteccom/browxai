@@ -73,6 +73,8 @@ extension StatusModelCheck {
             f["untrusted"] = ["summary", "session"]
             f["answers"] = ["approve", "deny"]
             if grant { f["grantScopes"] = ["session", "workspace"] }
+            // browxai always names the app on a desktop app open.
+            if scope == "native_desktop_app" { f["app"] = "com.apple.Terminal" }
         } else {
             f["kind"] = "human"
             f["humanKind"] = kind.rawValue

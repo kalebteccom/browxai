@@ -24,13 +24,18 @@ struct OperatorPromptSupport: Equatable {
     let kinds: Set<OperatorPromptKind>
     /// Approval scopes the app shows. Nil shows every scope.
     let approvalScopes: Set<String>?
+    /// An approval must name a macOS app by a well-formed bundle id, since the
+    /// prompt is titled with that app.
+    var requiresBundleApp = false
 
     static let everyKind = OperatorPromptSupport(kinds: Set(OperatorPromptKind.allCases), approvalScopes: nil)
-    /// Only the person-only desktop app hold.
-    static let desktopAppOpens = OperatorPromptSupport(kinds: [.approval], approvalScopes: ["native_desktop_app"])
+    /// Only the person-only desktop app hold, on a named macOS app.
+    static let desktopAppOpens = OperatorPromptSupport(
+        kinds: [.approval], approvalScopes: ["native_desktop_app"], requiresBundleApp: true)
 
     func shows(_ request: OperatorRequest) -> Bool {
         guard kinds.contains(request.kind) else { return false }
+        if request.kind == .approval && requiresBundleApp && !isValidBundleId(request.app) { return false }
         if request.kind == .approval, let scopes = approvalScopes { return scopes.contains(request.scope) }
         return true
     }

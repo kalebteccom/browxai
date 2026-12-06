@@ -251,6 +251,12 @@ struct OperatorRequest: Equatable {
     let omittedChoices: Int
     /// `expiresAt - createdAt`: how long browxai waits.
     let daemonTimeoutMs: UInt64
+    /// Approval only: the app a desktop-app prompt is about, from the operator's
+    /// own allowlist (not agent text). Empty when the frame has none.
+    var app: String = ""
+    /// Approval only: the app's high-reach category from browxai's own table
+    /// (`terminal`, `browser`, ...). Empty when the app is not on it.
+    var category: String = ""
 
     var promptClass: OperatorPromptClass {
         kind == .approval ? (grantScopes.isEmpty ? .page : .hook) : .human
@@ -285,6 +291,8 @@ enum OperatorRequestParse: Equatable {
 
 private let maxIdChars = 128
 private let maxNameChars = 128
+/// `MAX_APP_CHARS` in operator-frames.ts: a Windows `path:` identity can be long.
+private let maxAppChars = 512
 private let maxSummaryChars = 1_000
 private let maxPromptChars = 2_000
 private let maxChoices = 32
@@ -326,6 +334,18 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
             let tool = boundedString(f["tool"], max: maxNameChars),
             let summary = boundedString(f["summary"], max: maxSummaryChars, allowEmpty: true)
         else { return refuse("bad-approval") }
+        // `app` and `category` are optional. A frame that carries either in
+        // another shape is refused, so nothing half-read reaches a prompt.
+        var app = ""
+        if let raw = f["app"] {
+            guard let text = boundedString(raw, max: maxAppChars) else { return refuse("bad-app") }
+            app = text
+        }
+        var category = ""
+        if let raw = f["category"] {
+            guard let text = boundedString(raw, max: maxNameChars) else { return refuse("bad-category") }
+            category = text
+        }
         var grantScopes: [String] = []
         if let raw = f["grantScopes"] {
             guard let list = raw as? [String], list.allSatisfy({ $0 == "session" || $0 == "workspace" }) else {
@@ -336,7 +356,7 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
         return .request(OperatorRequest(
             id: id, session: session, kind: .approval, scope: scope, tool: tool, summary: summary,
             prompt: "", choices: [], answers: answers, grantScopes: grantScopes,
-            truncated: truncated, omittedChoices: 0, daemonTimeoutMs: timeout))
+            truncated: truncated, omittedChoices: 0, daemonTimeoutMs: timeout, app: app, category: category))
     case "human":
         guard answers == [.done, .abort] else { return refuse("bad-answers") }
         guard let humanText = f["humanKind"] as? String, let kind = OperatorPromptKind(rawValue: humanText),

@@ -209,8 +209,10 @@ protocol OperatorPeerInspector {
     func facts(fd: Int32) -> OperatorPeerFacts
 }
 
-/// The real calls: getpeereid, LOCAL_PEERPID, proc_pidpath and the code
-/// signature of the process at that pid.
+/// The real calls: getpeereid, then the peer's audit token (LOCAL_PEERTOKEN)
+/// with proc_pidpath_audittoken and the code signature of the process that
+/// token names. On a macOS without that option, LOCAL_PEERPID with
+/// proc_pidpath and the code signature at the pid (`operatorPeerLookup`).
 struct OperatorSystemPeerInspector: OperatorPeerInspector {
     let expectation: OperatorPeerExpectation
 
@@ -218,23 +220,57 @@ struct OperatorSystemPeerInspector: OperatorPeerInspector {
         var euid: uid_t = 0
         var egid: gid_t = 0
         let uid: UInt32? = getpeereid(fd, &euid, &egid) == 0 ? euid : nil
-        var pid: pid_t = 0
-        var len = socklen_t(MemoryLayout<pid_t>.size)
-        let gotPid = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0 && pid > 0
-        guard gotPid else { return OperatorPeerFacts(uid: uid, pid: nil, executablePath: nil, signature: .unchecked) }
+        var token = audit_token_t()
+        var tokenLen = socklen_t(MemoryLayout<audit_token_t>.size)
+        let rc = getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLen)
+        let tokenErrno: Int32? = rc == 0 ? (tokenLen == socklen_t(MemoryLayout<audit_token_t>.size) ? nil : EIO) : errno
+        let lookup = operatorPeerLookup(peerTokenErrno: tokenErrno)
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let n = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        let pid: pid_t
+        let n: Int32
+        switch lookup {
+        case .unavailable:
+            return OperatorPeerFacts(uid: uid, pid: nil, executablePath: nil, signature: .unchecked, lookup: lookup)
+        case .auditToken:
+            pid = audit_token_to_pid(token)
+            guard pid > 0 else {
+                return OperatorPeerFacts(uid: uid, pid: nil, executablePath: nil, signature: .unchecked, lookup: lookup)
+            }
+            // Fails when the token's process has exited, even if its pid was reused.
+            n = proc_pidpath_audittoken(&token, &buffer, UInt32(buffer.count))
+        case .pidFallback:
+            var peerPid: pid_t = 0
+            var len = socklen_t(MemoryLayout<pid_t>.size)
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peerPid, &len) == 0, peerPid > 0 else {
+                return OperatorPeerFacts(uid: uid, pid: nil, executablePath: nil, signature: .unchecked, lookup: lookup)
+            }
+            pid = peerPid
+            n = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        }
         let path = n > 0 ? resolveRealPath(String(cString: buffer)) : nil
         var signature = OperatorPeerSignature.unchecked
         if let path = path, path == expectation.nodePath, let team = expectation.appTeam, isAppleTeamID(team) {
-            signature = Self.processSatisfies(pid: pid, requirement: operatorDaemonRequirement(team: team)) ? .satisfied : .notSatisfied
+            let requirement = operatorDaemonRequirement(team: team)
+            let ok = lookup == .auditToken
+                ? Self.processSatisfies(auditToken: token, requirement: requirement)
+                : Self.processSatisfies(pid: pid, requirement: requirement)
+            signature = ok ? .satisfied : .notSatisfied
         }
-        return OperatorPeerFacts(uid: uid, pid: pid, executablePath: path, signature: signature)
+        return OperatorPeerFacts(uid: uid, pid: pid, executablePath: path, signature: signature, lookup: lookup)
     }
 
     static func processSatisfies(pid: pid_t, requirement text: String) -> Bool {
+        guestSatisfies([kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary, requirement: text)
+    }
+
+    static func processSatisfies(auditToken: audit_token_t, requirement text: String) -> Bool {
+        var token = auditToken
+        let data = Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)
+        return guestSatisfies([kSecGuestAttributeAudit as String: data as CFData] as CFDictionary, requirement: text)
+    }
+
+    private static func guestSatisfies(_ attributes: CFDictionary, requirement text: String) -> Bool {
         var code: SecCode?
-        let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
         guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code = code else { return false }
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,

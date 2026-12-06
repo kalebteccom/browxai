@@ -186,6 +186,7 @@ extension StatusModelCheck {
         texts += checkOperatorFiles(root: root, token: token)
         texts += checkOperatorServer(root: root, token: token)
         checkOperatorRealInspector()
+        checkOperatorPeerLookup()
         for t in texts {
             check(!t.contains(token), "token: absent from \(t.prefix(40))")
             check(!t.contains(root), "path: absent from \(t.prefix(40))")
@@ -578,5 +579,35 @@ extension StatusModelCheck {
         check(!OperatorSystemPeerInspector.processSatisfies(pid: getpid(), requirement: "this is not a requirement"), "real peer: a requirement that does not parse never passes")
         let notSocket = unsigned.facts(fd: -1)
         check(notSocket.uid == nil && notSocket.pid == nil, "real peer: a bad descriptor gives no facts")
+        check(notSocket.lookup == .unavailable, "real peer: a bad descriptor is no lookup, not the pid fallback")
+
+        // The audit token seam. This macOS knows LOCAL_PEERTOKEN, so the real
+        // inspector reads pid, path and signature from the token.
+        check(facts.lookup == .auditToken, "real peer: the audit token is used")
+        var token = audit_token_t()
+        var len = socklen_t(MemoryLayout<audit_token_t>.size)
+        check(getsockopt(pair[0], SOL_LOCAL, LOCAL_PEERTOKEN, &token, &len) == 0 && audit_token_to_pid(token) == getpid(), "real peer: the token names this process")
+        check(!OperatorSystemPeerInspector.processSatisfies(auditToken: token, requirement: operatorDaemonRequirement(team: "ABCDE12345")), "real peer: by token, this process does not satisfy the node requirement")
+        check(OperatorSystemPeerInspector.processSatisfies(auditToken: token, requirement: "anchor apple") == OperatorSystemPeerInspector.processSatisfies(pid: getpid(), requirement: "anchor apple"), "real peer: the token and the pid name the same code")
+        check(!OperatorSystemPeerInspector.processSatisfies(auditToken: audit_token_t(), requirement: "anchor apple"), "real peer: an empty token never passes")
+        var stale = token
+        stale.val.5 = 0
+        check(!OperatorSystemPeerInspector.processSatisfies(auditToken: stale, requirement: "anchor apple"), "real peer: a token with no pid never passes")
+    }
+
+    /// Which lookup each getsockopt(LOCAL_PEERTOKEN) result leads to.
+    static func checkOperatorPeerLookup() {
+        check(operatorPeerLookup(peerTokenErrno: nil) == .auditToken, "lookup: the token when the call succeeds")
+        check(operatorPeerLookup(peerTokenErrno: ENOPROTOOPT) == .pidFallback, "lookup: an unknown option falls back to the pid")
+        check(operatorPeerLookup(peerTokenErrno: EOPNOTSUPP) == .pidFallback, "lookup: an unsupported option falls back to the pid")
+        for (e, name) in [(EBADF, "EBADF"), (ENOTSOCK, "ENOTSOCK"), (EINVAL, "EINVAL"), (ENOTCONN, "ENOTCONN"), (EIO, "a short token")] {
+            check(operatorPeerLookup(peerTokenErrno: e) == .unavailable, "lookup: \(name) refuses the peer")
+        }
+        let node = "/Applications/Browxai.app/Contents/Resources/node/bin/node"
+        let expected = OperatorPeerExpectation(uid: 501, nodePath: node, appTeam: "ABCDE12345")
+        let viaPid = OperatorPeerFacts(uid: 501, pid: 42, executablePath: node, signature: .satisfied, lookup: .pidFallback)
+        check(operatorPeerVerdict(viaPid, expected: expected) == .accept(pid: 42), "lookup: the pid fallback holds to the same checks")
+        let none = OperatorPeerFacts(uid: 501, pid: nil, executablePath: nil, signature: .unchecked, lookup: .unavailable)
+        check(operatorPeerVerdict(none, expected: expected) == .refuse(.pidUnreadable), "lookup: no lookup is refused")
     }
 }

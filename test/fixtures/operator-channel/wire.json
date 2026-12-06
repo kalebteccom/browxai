@@ -408,6 +408,53 @@
         "kind": "approval",
         "grantAllowed": false
       }
+    },
+    {
+      "name": "an app that is not a string",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 91000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "app": ["com.apple.Terminal"],
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-app"
+      }
+    },
+    {
+      "name": "a category that is not a string",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 91000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "app": "com.apple.Terminal",
+        "category": 7,
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-category"
+      }
     }
   ]
 }
