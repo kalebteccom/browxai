@@ -87,7 +87,7 @@ describe("desktop_app_launch", () => {
     await expect(launchDesktopApp(handle, "exe:/usr/bin/notes", decline)).rejects.toThrow(
       /^desktop-app-needs-person: human-declined/,
     );
-    expect(decline).toHaveBeenCalledWith("exe:/usr/bin/notes", "not on BROWX_DESKTOP_APPS");
+    expect(decline).toHaveBeenCalledWith("exe:/usr/bin/notes", "not on BROWX_DESKTOP_APPS", {});
     expect(helper.methods()).not.toContain("launch");
     await launchDesktopApp(handle, "exe:/usr/bin/notes", approve);
     expect(helper.methods()).toContain("launch");
