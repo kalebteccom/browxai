@@ -1,0 +1,524 @@
+{
+  "version": 1,
+  "appFixActions": [
+    "download-app",
+    "move-to-applications",
+    "install-command-line-tool",
+    "show-command-installs",
+    "service-turn-on",
+    "open-login-items",
+    "service-start",
+    "service-restart",
+    "helper-start",
+    "helper-restart",
+    "request-accessibility",
+    "request-screen-recording",
+    "app-restart",
+    "show-other-copy",
+    "open-touch-id-settings",
+    "connect-client",
+    "repair-client-entry",
+    "use-service-entry",
+    "review-consent",
+    "open-advanced",
+    "repair-saved-list",
+    "open-chrome-download",
+    "open-storage",
+    "open-desktop-apps",
+    "open-credentials"
+  ],
+  "cliFixActions": [
+    "open-download-page",
+    "command-link",
+    "service-register",
+    "open-login-items",
+    "service-start",
+    "service-restart",
+    "helper-start",
+    "helper-restart",
+    "open-accessibility-settings",
+    "open-screen-recording-settings",
+    "client-repair",
+    "client-use-bridge"
+  ],
+  "findings": [
+    {
+      "code": "install.node-too-old",
+      "area": "install",
+      "severity": "blocking",
+      "detect": "node-below-22",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.install-node" } },
+      "text": {
+        "title": "doctor.install.node-too-old.title",
+        "body": "doctor.install.node-too-old.body"
+      },
+      "details": ["nodeVersion"]
+    },
+    {
+      "code": "install.incomplete",
+      "area": "install",
+      "severity": "blocking",
+      "detect": "cli-build-missing",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": "download-app", "cli": { "instruction": "doctor.fix.reinstall" } },
+      "text": {
+        "title": "doctor.install.incomplete.title",
+        "body": "doctor.install.incomplete.body"
+      },
+      "details": ["path"]
+    },
+    {
+      "code": "install.app-signature-invalid",
+      "area": "install",
+      "severity": "blocking",
+      "detect": "app-signature-invalid",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "download-app", "cli": { "action": "open-download-page" } },
+      "text": {
+        "title": "doctor.install.app-signature-invalid.title",
+        "body": "doctor.install.app-signature-invalid.body"
+      },
+      "details": ["codesignResult"]
+    },
+    {
+      "code": "install.app-not-in-applications",
+      "area": "install",
+      "severity": "attention",
+      "detect": "app-outside-applications",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": {
+        "app": "move-to-applications",
+        "cli": { "instruction": "doctor.fix.move-to-applications" }
+      },
+      "text": {
+        "title": "doctor.install.app-not-in-applications.title",
+        "body": "doctor.install.app-not-in-applications.body"
+      },
+      "details": ["appPath"]
+    },
+    {
+      "code": "command.not-on-path",
+      "area": "command",
+      "severity": "attention",
+      "detect": "command-not-on-path",
+      "step": "command",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": "install-command-line-tool", "cli": { "action": "command-link" } },
+      "text": {
+        "title": "doctor.command.not-on-path.title",
+        "body": "doctor.command.not-on-path.body"
+      },
+      "details": ["pathEntries"]
+    },
+    {
+      "code": "command.shadowed",
+      "area": "command",
+      "severity": "attention",
+      "detect": "command-shadowed",
+      "step": "command",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "show-command-installs",
+        "cli": { "instruction": "doctor.fix.command-shadowed" }
+      },
+      "text": {
+        "title": "doctor.command.shadowed.title",
+        "body": "doctor.command.shadowed.body"
+      },
+      "details": ["winningPath"]
+    },
+    {
+      "code": "service.not-registered",
+      "area": "service",
+      "severity": "blocking",
+      "detect": "service-not-registered",
+      "step": "service",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "service-turn-on", "cli": { "action": "service-register" } },
+      "text": {
+        "title": "doctor.service.not-registered.title",
+        "body": "doctor.service.not-registered.body"
+      },
+      "details": ["loginItemStatus"]
+    },
+    {
+      "code": "service.needs-approval",
+      "area": "service",
+      "severity": "blocking",
+      "detect": "service-needs-approval",
+      "step": "service",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "open-login-items", "cli": { "action": "open-login-items" } },
+      "text": {
+        "title": "doctor.service.needs-approval.title",
+        "body": "doctor.service.needs-approval.body"
+      },
+      "details": ["loginItemStatus"]
+    },
+    {
+      "code": "service.not-running",
+      "area": "service",
+      "severity": "blocking",
+      "detect": "service-not-running",
+      "step": "service",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "service-start", "cli": { "action": "service-start" } },
+      "text": {
+        "title": "doctor.service.not-running.title",
+        "body": "doctor.service.not-running.body"
+      },
+      "details": ["launchState"]
+    },
+    {
+      "code": "service.not-answering",
+      "area": "service",
+      "severity": "blocking",
+      "detect": "service-not-answering",
+      "step": "service",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "service-restart", "cli": { "action": "service-restart" } },
+      "text": {
+        "title": "doctor.service.not-answering.title",
+        "body": "doctor.service.not-answering.body"
+      },
+      "details": ["socketPath", "errno"]
+    },
+    {
+      "code": "helper.not-running",
+      "area": "helper",
+      "severity": "attention",
+      "detect": "helper-not-running",
+      "step": "permissions",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "helper-start", "cli": { "action": "helper-start" } },
+      "text": {
+        "title": "doctor.helper.not-running.title",
+        "body": "doctor.helper.not-running.body"
+      },
+      "details": ["socketPath", "errno"]
+    },
+    {
+      "code": "permission.accessibility-missing",
+      "area": "permission",
+      "severity": "blocking",
+      "detect": "accessibility-missing",
+      "step": "permissions",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": {
+        "app": "request-accessibility",
+        "cli": { "action": "open-accessibility-settings" }
+      },
+      "text": {
+        "title": "doctor.permission.accessibility-missing.title",
+        "body": "doctor.permission.accessibility-missing.body"
+      },
+      "details": []
+    },
+    {
+      "code": "permission.screen-recording-missing",
+      "area": "permission",
+      "severity": "blocking",
+      "detect": "screen-recording-missing",
+      "step": "permissions",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": {
+        "app": "request-screen-recording",
+        "cli": { "action": "open-screen-recording-settings" }
+      },
+      "text": {
+        "title": "doctor.permission.screen-recording-missing.title",
+        "body": "doctor.permission.screen-recording-missing.body"
+      },
+      "details": []
+    },
+    {
+      "code": "permission.screen-recording-relaunch",
+      "area": "permission",
+      "severity": "attention",
+      "detect": "screen-recording-needs-relaunch",
+      "step": "permissions",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "helper-restart", "cli": { "action": "helper-restart" } },
+      "text": {
+        "title": "doctor.permission.screen-recording-relaunch.title",
+        "body": "doctor.permission.screen-recording-relaunch.body"
+      },
+      "details": []
+    },
+    {
+      "code": "approvals.channel-failed",
+      "area": "approvals",
+      "severity": "attention",
+      "detect": "approvals-channel-failed",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "app-restart", "cli": null },
+      "text": {
+        "title": "doctor.approvals.channel-failed.title",
+        "body": "doctor.approvals.channel-failed.body"
+      },
+      "details": ["reason"]
+    },
+    {
+      "code": "approvals.another-copy",
+      "area": "approvals",
+      "severity": "attention",
+      "detect": "approvals-another-instance",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "show-other-copy", "cli": null },
+      "text": {
+        "title": "doctor.approvals.another-copy.title",
+        "body": "doctor.approvals.another-copy.body"
+      },
+      "details": []
+    },
+    {
+      "code": "approvals.unsigned-build",
+      "area": "approvals",
+      "severity": "info",
+      "detect": "approvals-unsigned",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "download-app", "cli": null },
+      "text": {
+        "title": "doctor.approvals.unsigned-build.title",
+        "body": "doctor.approvals.unsigned-build.body"
+      },
+      "details": []
+    },
+    {
+      "code": "approvals.token-unreadable",
+      "area": "approvals",
+      "severity": "attention",
+      "detect": "approvals-token-invalid",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "app-restart", "cli": null },
+      "text": {
+        "title": "doctor.approvals.token-unreadable.title",
+        "body": "doctor.approvals.token-unreadable.body"
+      },
+      "details": ["present", "mode"]
+    },
+    {
+      "code": "owner-auth.unavailable",
+      "area": "owner-auth",
+      "severity": "attention",
+      "detect": "owner-auth-unavailable",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "open-touch-id-settings", "cli": null },
+      "text": {
+        "title": "doctor.owner-auth.unavailable.title",
+        "body": "doctor.owner-auth.unavailable.body"
+      },
+      "details": ["reason"]
+    },
+    {
+      "code": "client.none-connected",
+      "area": "client",
+      "severity": "info",
+      "detect": "clients-none",
+      "step": "clients",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": "connect-client", "cli": { "command": ["setup"] } },
+      "text": {
+        "title": "doctor.client.none-connected.title",
+        "body": "doctor.client.none-connected.body"
+      },
+      "details": []
+    },
+    {
+      "code": "client.entry-stale",
+      "area": "client",
+      "severity": "blocking",
+      "detect": "client-entry-stale",
+      "step": "clients",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": "repair-client-entry", "cli": { "action": "client-repair" } },
+      "text": {
+        "title": "doctor.client.entry-stale.title",
+        "body": "doctor.client.entry-stale.body"
+      },
+      "details": ["client", "configPath"]
+    },
+    {
+      "code": "client.entry-own-server",
+      "area": "client",
+      "severity": "info",
+      "detect": "client-entry-own-server",
+      "step": "clients",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos"],
+      "fix": { "app": "use-service-entry", "cli": { "action": "client-use-bridge" } },
+      "text": {
+        "title": "doctor.client.entry-own-server.title",
+        "body": "doctor.client.entry-own-server.body"
+      },
+      "details": ["client", "configPath"]
+    },
+    {
+      "code": "consent.pending",
+      "area": "consent",
+      "severity": "info",
+      "detect": "consent-missing-or-old",
+      "step": "consent",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": { "app": "review-consent", "cli": { "command": ["setup"] } },
+      "text": {
+        "title": "doctor.consent.pending.title",
+        "body": "doctor.consent.pending.body"
+      },
+      "details": ["recordedVersion", "currentVersion"]
+    },
+    {
+      "code": "settings.file-invalid",
+      "area": "settings",
+      "severity": "blocking",
+      "detect": "settings-failed-closed",
+      "step": null,
+      "surfaces": ["app"],
+      "platforms": ["macos"],
+      "fix": { "app": "open-advanced", "cli": { "instruction": "doctor.fix.open-app-advanced" } },
+      "text": {
+        "title": "doctor.settings.file-invalid.title",
+        "body": "doctor.settings.file-invalid.body"
+      },
+      "details": ["failCode"]
+    },
+    {
+      "code": "settings.saved-list-narrows",
+      "area": "settings",
+      "severity": "attention",
+      "detect": "saved-list-narrows",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "repair-saved-list",
+        "cli": { "instruction": "doctor.fix.reset-saved-list" }
+      },
+      "text": {
+        "title": "doctor.settings.saved-list-narrows.title",
+        "body": "doctor.settings.saved-list-narrows.body"
+      },
+      "details": ["scope", "missing"]
+    },
+    {
+      "code": "browser.unavailable",
+      "area": "browser",
+      "severity": "blocking",
+      "detect": "browser-unavailable",
+      "step": "browser",
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "open-chrome-download",
+        "cli": { "instruction": "doctor.fix.install-chrome" }
+      },
+      "text": {
+        "title": "doctor.browser.unavailable.title",
+        "body": "doctor.browser.unavailable.body"
+      },
+      "details": []
+    },
+    {
+      "code": "workspace.not-writable",
+      "area": "workspace",
+      "severity": "blocking",
+      "detect": "workspace-not-writable",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "open-storage",
+        "cli": { "instruction": "doctor.fix.workspace-writable" }
+      },
+      "text": {
+        "title": "doctor.workspace.not-writable.title",
+        "body": "doctor.workspace.not-writable.body"
+      },
+      "details": ["path", "errno"]
+    },
+    {
+      "code": "desktop.no-apps-listed",
+      "area": "desktop",
+      "severity": "info",
+      "detect": "desktop-no-apps",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "open-desktop-apps",
+        "cli": { "instruction": "doctor.fix.add-desktop-app" }
+      },
+      "text": {
+        "title": "doctor.desktop.no-apps-listed.title",
+        "body": "doctor.desktop.no-apps-listed.body"
+      },
+      "details": []
+    },
+    {
+      "code": "desktop.linux-atspi-off",
+      "area": "desktop",
+      "severity": "attention",
+      "detect": "atspi-unreachable",
+      "step": "permissions",
+      "surfaces": ["cli"],
+      "platforms": ["linux"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.enable-atspi" } },
+      "text": {
+        "title": "doctor.desktop.linux-atspi-off.title",
+        "body": "doctor.desktop.linux-atspi-off.body"
+      },
+      "details": []
+    },
+    {
+      "code": "credentials.provider-missing",
+      "area": "credentials",
+      "severity": "attention",
+      "detect": "credentials-provider-missing",
+      "step": null,
+      "surfaces": ["app", "cli"],
+      "platforms": ["macos", "linux", "windows"],
+      "fix": {
+        "app": "open-credentials",
+        "cli": { "instruction": "doctor.fix.install-credentials-provider" }
+      },
+      "text": {
+        "title": "doctor.credentials.provider-missing.title",
+        "body": "doctor.credentials.provider-missing.body"
+      },
+      "details": ["provider"]
+    }
+  ],
+  "retired": []
+}
