@@ -838,10 +838,21 @@ describePosix("ios-app keystone (POSIX stand-in xcrun + faked WDA): crops and se
     ).catch(() => undefined);
     const { rawText, rows } = seen;
     expect(Array.isArray(rows), rawText).toBe(true);
-    expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.type)).toEqual(["log", "error"]);
+    // The stand-in stream prints its two lines and exits, and a later read restarts
+    // the tail, so a polled read can hold the pair more than once. The first pair is
+    // the one the first stream wrote, and every row must be one of the two lines.
+    expect(rows.length, rawText).toBeGreaterThanOrEqual(2);
+    expect(rows.slice(0, 2).map((r) => r.type)).toEqual(["log", "error"]);
     expect(rows[0]!.text).toBe("Sync https://api.example.com/item/:id?…");
     expect(rows[1]!.text).toBe("Auth failed with <IOS_KEY>");
+    const allowed = new Set([
+      "Sync https://api.example.com/item/:id?…",
+      "Auth failed with <IOS_KEY>",
+    ]);
+    expect(
+      rows.every((r) => allowed.has(r.text)),
+      rawText,
+    ).toBe(true);
     expect(rawText).not.toContain(IOS_SECRET);
 
     const spawnLog = readFileSync(spawnLogPath, "utf8");
