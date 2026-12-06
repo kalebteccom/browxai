@@ -160,7 +160,7 @@ describe("openOperatorChannel — the gate", () => {
   });
 });
 
-describe("openOperatorChannel — the start-time ceiling decides", () => {
+describe("openOperatorChannel: the start-time ceiling decides", () => {
   const WITH_CHANNEL = ["read", "navigation", "action", "human", "operator-channel"];
   const WITHOUT_CHANNEL = ["read", "navigation", "action", "human"];
   const handedOver = (): NodeJS.ProcessEnv => ({
