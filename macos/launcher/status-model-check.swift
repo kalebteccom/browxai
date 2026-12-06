@@ -6,7 +6,8 @@
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
 // the update check models (status-update-check.swift, against test/fixtures/app-updates/)
 // the update check itself with a fake transport (status-update-fetch-check.swift),
-// the Settings pane's Updates section (status-update-section-check.swift)
+// the Settings pane's Updates section (status-update-section-check.swift),
+// the release notes it shows (status-update-notes-check.swift)
 // and the Browxai application menu with its update command (status-app-menu-check.swift).
 // Not compiled into Browxai.app and not run in CI.
 //
@@ -32,6 +33,7 @@
 //     macos/launcher/status-update-scheduler-model.swift macos/launcher/status-update-state-io.swift \
 //     macos/launcher/status-update-session-io.swift macos/launcher/status-update-coordinator.swift \
 //     macos/launcher/status-update-check.swift macos/launcher/status-update-fetch-check.swift \
+//     macos/launcher/status-update-notes-model.swift macos/launcher/status-update-notes-check.swift \
 //     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
 //     macos/launcher/status-app-menu-model.swift macos/launcher/status-app-menu-check.swift \
 //     macos/launcher/status-model-check.swift \
@@ -1502,6 +1504,8 @@ enum StatusModelCheck {
         checkUpdateFetch()
         // The Updates section, the Overview hint, the popover line and the toggle write (status-update-section-check.swift)
         checkUpdateSection()
+        // The release notes in the Updates section and View on GitHub (status-update-notes-check.swift)
+        checkUpdateReleaseNotes()
         // The Browxai menu, the status item row and the checks in flight (status-app-menu-check.swift)
         checkAppMenu()
 

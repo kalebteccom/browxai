@@ -200,8 +200,8 @@ func updateAvailableHint(_ model: UpdateModel?) -> String? {
     updateAvailableVersion(model).map { "Update available: \($0)" }
 }
 
-/// The page "Release notes" opens. Nil opens the list of every release
-/// (`releaseNotesURLString`). A tag opens that release's pinned page, and only a
+/// The page "View on GitHub" and "All release notes" open. Nil opens the list of
+/// every release (`releaseNotesURLString`). A tag opens that release's pinned page, and only a
 /// tag the `latest` channel accepts (`vX.Y.Z`): anything else falls back to the
 /// list, so no string from an answer ever becomes a URL.
 func releaseNotesURL(tag: String?) -> String {
@@ -228,8 +228,9 @@ struct UpdateSection: Equatable {
     let availableVersion: String?
     /// One short line under the version.
     let availableDetail: String?
-    /// "Release notes" for the offered version's pinned page.
-    let releaseNotes: CompanionButton?
+    /// The offered release's notes as plain text, and "View on GitHub" for its
+    /// pinned page (status-update-notes-model.swift).
+    let releaseNotes: UpdateReleaseNotes?
     /// Always nil here: installing arrives with the download and install work.
     let installAction: CompanionButton?
     /// The state file problem, in full, when the file cannot be used.
@@ -241,15 +242,8 @@ struct UpdateSection: Equatable {
 func buildUpdateSection(_ input: UpdateSectionInput) -> UpdateSection {
     let phase = updateDisplayPhase(input)
     let model = input.model
-    let offer = currentUpdateOffer(model)
     let version = phase.version
-
-    var notes: CompanionButton? = nil
-    if let offer = offer, offer.htmlURL == pinnedReleasePageURLString(tag: offer.tag),
-        latestChannelTagVersion(offer.tag) != nil
-    {
-        notes = CompanionButton(title: "Release notes", action: .openReleaseNotes(tag: offer.tag), enabled: true)
-    }
+    let notes = buildUpdateReleaseNotes(currentUpdateOffer(model))
 
     let problem = model?.stateProblem
     let autoOn = model?.autoCheck ?? false
