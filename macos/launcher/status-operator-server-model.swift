@@ -20,6 +20,8 @@ let operatorHandshakeTimeoutMs: UInt64 = 5_000
 let operatorPromptHardMaxMs: UInt64 = 60 * 60 * 1_000
 
 /// Which requests the app can put on screen. Anything else is refused at once.
+/// The app shows `.everyKind`; a narrower set models a kind the app cannot
+/// show, in the self-check.
 struct OperatorPromptSupport: Equatable {
     let kinds: Set<OperatorPromptKind>
     /// Approval scopes the app shows. Nil shows every scope.

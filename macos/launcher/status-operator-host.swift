@@ -1,6 +1,6 @@
 // The menu-bar app hosting the operator channel: the instance lock, a fresh
 // token per app start, the server (status-operator-io.swift) on its own queue,
-// prompts handed to the approval alert, and the daemon restart that hands a
+// prompts handed to the prompt alerts, and the daemon restart that hands a
 // running daemon the new token. The rules are in status-operator-host-model.swift.
 //
 // Threads: `start`, `answer` and `stop` run on the main thread. The server reads
@@ -64,6 +64,7 @@ final class OperatorHost {
     private let inspector: OperatorPeerInspector
     private let daemon: OperatorDaemonControl
     private let clock: OperatorClock
+    private let support: OperatorPromptSupport
     private let deliver: (@escaping () -> Void) -> Void
     private let restartQueue = DispatchQueue(label: "com.kalebtec.browxai.operator-restart", qos: .utility)
     private let stopLock = NSLock()
@@ -84,6 +85,7 @@ final class OperatorHost {
     init(
         paths: OperatorPaths, expectation: OperatorPeerExpectation, inspector: OperatorPeerInspector,
         daemon: OperatorDaemonControl, clock: OperatorClock = OperatorMonotonicClock(),
+        support: OperatorPromptSupport = .everyKind,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
     ) {
         self.paths = paths
@@ -91,6 +93,7 @@ final class OperatorHost {
         self.inspector = inspector
         self.daemon = daemon
         self.clock = clock
+        self.support = support
         self.deliver = deliver
     }
 
@@ -109,7 +112,7 @@ final class OperatorHost {
         guard let token = generateOperatorToken() else { return fail(OperatorIOError.randomFailed.code) }
         if case .failure(let e) = writeOperatorToken(token, paths: paths) { return fail(e.code) }
         let server = OperatorServer(
-            paths: paths, token: token, support: .desktopAppOpens, expectation: expectation, inspector: inspector,
+            paths: paths, token: token, support: support, expectation: expectation, inspector: inspector,
             clock: clock, notify: { [weak self] notice in self?.handle(notice) })
         if case .failure(let e) = server.start() {
             removeOperatorFiles(paths)
@@ -121,9 +124,10 @@ final class OperatorHost {
         return started
     }
 
-    /// The person's answer to the prompt on screen.
+    /// The person's answer to the prompt on screen. Never with a grant: an
+    /// Allow from this app covers one request.
     func answer(id: String, _ answer: OperatorUIAnswer) {
-        server?.answer(id: id, answer)
+        server?.answer(id: id, OperatorUIAnswer(decision: answer.decision, value: answer.value))
     }
 
     /// Refuse what is open, remove the socket and the token, release the lock.

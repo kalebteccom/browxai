@@ -28,7 +28,7 @@ enum OperatorHostState: Equatable {
     case off(OperatorHostOff)
     /// Listening, and no daemon has finished the handshake.
     case waiting
-    /// A daemon finished the handshake: a high-reach open can be approved.
+    /// A daemon finished the handshake: the app answers every prompt it sends.
     case ready
 }
 
