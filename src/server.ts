@@ -26,7 +26,7 @@ import type { PluginRecord } from "./plugin/types.js";
 import { resolveOriginPolicy, describePolicy } from "./policy/origin.js";
 import { resolveNavigateExtraSchemes } from "./policy/navigation-scheme.js";
 import { ApprovalStore } from "./policy/confirm.js";
-import { openOperatorChannel } from "./helper/operator-channel.js";
+import { openServerOperatorChannel } from "./helper/operator-channel.js";
 import { log } from "./util/logging.js";
 import { PACKAGE_VERSION } from "./util/version.js";
 import type { ToolRegistration, ToolResponse } from "./tools/host.js";
@@ -140,11 +140,11 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // approvals are session-independent policy state — server-level.
   const approvals = new ApprovalStore();
   //  policy: capabilities, confirm-required hooks, origin allow/blocklist.
-  const caps = { ...resolveCapabilities(cfgEnv), sources: configStore.capabilitySources() };
+  const savedCaps = { ...resolveCapabilities(cfgEnv), sources: configStore.capabilitySources() };
+  // The daemon's answer channel, decided by the start-time ceiling. Reads and
+  // removes its two environment variables, and throws on an unsafe socket.
+  const { operator, caps } = openServerOperatorChannel(savedCaps, configStore.capabilityCeiling());
   const listing = createToolListing(toolListMode, caps, toolProfile);
-  // The daemon's answer channel. Reads and removes its two environment
-  // variables, and throws on a socket the daemon did not make safely.
-  const operator = openOperatorChannel(caps);
   const confirmHooks = resolveConfirmHooks(cfgEnv);
   const originPolicy = resolveOriginPolicy(cfgEnv);
   // From the process environment, never the config store: no saved layer adds a scheme.

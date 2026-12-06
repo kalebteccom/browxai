@@ -141,6 +141,13 @@ export interface EngineEntry {
    *  so `open_session({recordVideo})`, `stop_video`, and `get_video` refuse with
    *  a precise code without launching a session or branching on engine literals. */
   readonly videoUnsupported?: EngineVideoUnsupported;
+  /** Set to `false` by an engine whose session never opens a browser profile
+   *  directory: the desktop-app and native device engines drive an app or a
+   *  device, and `opts.profileDir` means nothing to them. The session factory
+   *  then runs none of the profile guards for it and records no profile, so a
+   *  session on it never collides with a browser session on the default
+   *  profile. Absent means the engine uses one. */
+  readonly usesBrowserProfile?: false;
   /** Launch + return the lifecycle session for one of the session modes. Subsumes
    *  the per-engine launch/attach branching the three session factories carried;
    *  the factories keep only their MODE concern (the launch mode is threaded
@@ -267,6 +274,15 @@ export function engineIsAttachOnly(kind: EngineKind): boolean {
  *  tests. */
 export function engineRequiresCapability(kind: EngineKind): Capability | undefined {
   return REGISTRY.get(kind)?.requiresCapability;
+}
+
+/** Whether a persistent session on this engine opens a browser profile
+ *  directory, read from the engine's own `EngineEntry.usesBrowserProfile`. The
+ *  session factory consults it before the profile guards, so the fact stays in
+ *  the engine layer and no engine literal reaches the factory. True for an
+ *  unregistered engine, which the factory's own lookup refuses anyway. */
+export function engineUsesBrowserProfile(kind: EngineKind): boolean {
+  return REGISTRY.get(kind)?.usesBrowserProfile !== false;
 }
 
 /** Static video-unsupported refusal declared by an engine at registration, or

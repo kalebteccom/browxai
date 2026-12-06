@@ -140,6 +140,27 @@ export function proofMatches(expectedHex: string, presented: unknown): boolean {
   return timingSafeEqual(a, b);
 }
 
+// ---------- requests the channel ended ----------
+
+/** The messages an `ask` rejects with when the channel, not the operator,
+ *  ended the request. None names the socket path or the token. */
+export const OPERATOR_CLOSED = "operator-channel: the channel is closed";
+export const OPERATOR_FULL = "operator-channel: too many requests are waiting";
+export const operatorTimedOut = (ms: number): string =>
+  `awaitHuman timed out after ${ms}ms (no operator answer)`;
+
+/** Which of those ended a rejected `ask`, or `other`, so a caller can say why
+ *  without reading free text. */
+export function operatorAskFailure(err: unknown): "closed" | "full" | "timeout" | "other" {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message === OPERATOR_CLOSED) return "closed";
+  if (message === OPERATOR_FULL) return "full";
+  // The bridge's own DevTools wait ends the same way, without the suffix.
+  if (/^awaitHuman timed out after \d+ms( \(no operator answer\))?$/.test(message))
+    return "timeout";
+  return "other";
+}
+
 // ---------- answers ----------
 
 /** What the daemon may say about one request, as the request's own shape
