@@ -579,7 +579,7 @@ extension StatusModelCheck {
         check(!OperatorSystemPeerInspector.processSatisfies(pid: getpid(), requirement: "this is not a requirement"), "real peer: a requirement that does not parse never passes")
         let notSocket = unsigned.facts(fd: -1)
         check(notSocket.uid == nil && notSocket.pid == nil, "real peer: a bad descriptor gives no facts")
-        check(notSocket.lookup == .unavailable, "real peer: a bad descriptor is no lookup, not the pid fallback")
+        check(notSocket.lookup == .unavailable, "real peer: a bad descriptor has no lookup")
 
         // The audit token seam. This macOS knows LOCAL_PEERTOKEN, so the real
         // inspector reads pid, path and signature from the token.
