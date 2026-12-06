@@ -30,6 +30,7 @@ import {
   type NativePoint,
 } from "../engine/index.js";
 import type * as actions from "./actions-types.js";
+import { desktopElementPathOf } from "./desktop-hierarchy.js";
 import {
   DESKTOP_ACTION_MAX_AGE_MS,
   type DesktopScreen,
@@ -321,11 +322,9 @@ export async function resolveDesktopElement(
       hint: "Re-run `snapshot` and retry.",
     };
   }
-  const elementPath: DesktopElementPath = {
-    pid: raw.pid,
-    windowId: raw.windowId,
-    indexPath: view.indexPaths.get(only.ref) ?? [],
-    ...(raw.identifier ? { identifier: raw.identifier } : {}),
-  };
+  const elementPath: DesktopElementPath = desktopElementPathOf(
+    raw,
+    view.indexPaths.get(only.ref) ?? [],
+  );
   return { match: only, raw, elementPath, window: view.window, view };
 }

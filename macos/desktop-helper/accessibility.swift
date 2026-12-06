@@ -454,10 +454,11 @@ private let humanInputEventTypes: [CGEventType] = [
     .tabletPointer, .tabletProximity,
 ]
 
-func readHumanIdleMs() -> Int {
-    // .hidSystemState counts hardware HID events. The helper posts its own
-    // events from a .privateState source at the session tap or to a pid, so
-    // they do not reset this age (RFC 0016 G8).
+/// The age of the newest mouse or keyboard event on the HID system state, in
+/// milliseconds. The helper's own posted events can reset it as well, so input
+/// asks `readHumanIdleMs()` (input.swift), which tells them apart (RFC 0016 G8,
+/// human-idle-model.swift).
+func readHidIdleMs() -> Int {
     var smallest = Double.infinity
     for type in humanInputEventTypes {
         let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
@@ -517,11 +518,53 @@ private let nodeBaseAttributes: [String] = [
     kAXChildrenAttribute as String,
 ]
 
+/// One element with the attributes the tree walk reads for it.
+struct AxReadNode {
+    let element: AXUIElement
+    let attrs: AxAttributeRead
+}
+
+func axReadNode(_ element: AXUIElement) -> AxReadNode {
+    AXUIElementSetMessagingTimeout(element, axMessagingTimeoutSeconds)
+    return AxReadNode(element: element, attrs: axCopyMultiple(element, attributes: nodeBaseAttributes))
+}
+
+/// The raw role (`AXUnknown` when there is none) and the label (title, else
+/// description) a node shows in a snapshot. The resolver compares the same two.
+func axRoleAndLabel(_ attrs: AxAttributeRead) -> (role: String, label: String?) {
+    let role = axString(attrs[kAXRoleAttribute as String]) ?? "AXUnknown"
+    let label = axString(attrs[kAXTitleAttribute as String]) ?? axString(attrs[kAXDescriptionAttribute as String])
+    return (role, label)
+}
+
+/// The children a snapshot lists under `parent`, in order: its AXChildren, each
+/// read once, without the ones `axChildListed` leaves out. The tree walk and the
+/// element path resolver (input.swift) both enumerate children here, so an index
+/// in a snapshot path counts the same children at act time (ax-path-model.swift).
+/// `proceed` runs before each child is read; false stops (the walk's budget).
+func axForEachListedChild(
+    of parent: AxReadNode,
+    includeHidden: Bool,
+    proceed: () -> Bool = { true },
+    _ body: (AxReadNode) -> Void
+) {
+    guard let raw = parent.attrs[kAXChildrenAttribute as String] as? [AXUIElement] else { return }
+    for child in raw {
+        if !proceed() { return }
+        let node = axReadNode(child)
+        let sz = axSize(node.attrs[kAXSizeAttribute as String])
+        if !axChildListed(width: Double(sz.width), height: Double(sz.height), includeHidden: includeHidden) { continue }
+        body(node)
+    }
+}
+
 private final class WalkState {
     let budget: TreeBudget
     let startedAt: CFAbsoluteTime
     var visitedNodes: Int = 0
     var truncated: WireTruncation? = nil
+    /// Toggles whose value gave no checked state, for the log.
+    var togglesWithoutState: Int = 0
 
     init(budget: TreeBudget) {
         self.budget = budget
@@ -551,25 +594,23 @@ private final class WalkState {
     }
 }
 
+/// Walk one node the caller already read. A child comes from
+/// `axForEachListedChild`, which has left out the hidden ones.
 private func walkElement(
-    _ element: AXUIElement,
+    _ node: AxReadNode,
     pid: Int32,
     windowId: String,
     depth: Int,
     state: WalkState
 ) -> WireNode? {
     if state.checkStop(depth: depth) { return nil }
-    AXUIElementSetMessagingTimeout(element, axMessagingTimeoutSeconds)
-    let attrs = axCopyMultiple(element, attributes: nodeBaseAttributes)
-    let role = axString(attrs[kAXRoleAttribute as String]) ?? "AXUnknown"
+    let element = node.element
+    let attrs = node.attrs
+    let (role, label) = axRoleAndLabel(attrs)
     let subrole = axString(attrs[kAXSubroleAttribute as String])
     let pos = axPoint(attrs[kAXPositionAttribute as String])
     let sz = axSize(attrs[kAXSizeAttribute as String])
     let visible = sz.width > 0 && sz.height > 0
-
-    if !state.budget.includeHidden && !visible && depth > 0 {
-        return nil
-    }
 
     state.visitedNodes += 1
     let identifier = axString(attrs[kAXIdentifierAttribute as String])
@@ -594,18 +635,22 @@ private func walkElement(
         axStringifiableValue(axCopyMultiple(element, attributes: [kAXValueAttribute as String])[kAXValueAttribute as String])
     }
 
-    let label = title ?? description
+    // A check box, radio button, switch or toggle shows its state from that
+    // same value, whatever its shape (ax-toggle-model.swift).
+    let checked = secure ? nil : axToggleState(role: role, subrole: subrole, value: value)
+    if checked == nil && !secure && axIsToggle(role: role, subrole: subrole) { state.togglesWithoutState += 1 }
     let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
     let focused = axBool(attrs[kAXFocusedAttribute as String])
     let selected = axBool(attrs[kAXSelectedAttribute as String])
 
     var children: [WireNode] = []
-    if let rawChildren = attrs[kAXChildrenAttribute as String] as? [AXUIElement] {
-        for child in rawChildren {
-            if state.checkStop(depth: depth + 1) { break }
-            if let childNode = walkElement(child, pid: pid, windowId: windowId, depth: depth + 1, state: state) {
-                children.append(childNode)
-            }
+    axForEachListedChild(
+        of: node,
+        includeHidden: state.budget.includeHidden,
+        proceed: { !state.checkStop(depth: depth + 1) }
+    ) { child in
+        if let childNode = walkElement(child, pid: pid, windowId: windowId, depth: depth + 1, state: state) {
+            children.append(childNode)
         }
     }
 
@@ -622,11 +667,20 @@ private func walkElement(
         visible: visible,
         focused: focused,
         selected: selected,
+        checked: checked,
         rect: WireRect(x: pos.x, y: pos.y, width: sz.width, height: sz.height),
         windowId: windowId,
         pid: pid,
         children: children
     )
+}
+
+/// A count on stderr when toggles gave no checked state, so a live run shows
+/// whether an app's values are missing or in a shape the rule does not read.
+private func logToggleGaps(_ state: WalkState) {
+    if let line = axToggleGapDiagnostic(count: state.togglesWithoutState) {
+        FileHandle.standardError.write(Data(("browxai-desktop-helper: " + line + "\n").utf8))
+    }
 }
 
 func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTree {
@@ -643,7 +697,13 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
         var windowNodes: [WireNode] = []
         for entry in wins {
             if state.checkStop(depth: 1) { break }
-            if let node = walkElement(entry.element, pid: pid, windowId: entry.window.windowId, depth: 1, state: state) {
+            // A window is listed by the same rule as a child.
+            let read = axReadNode(entry.element)
+            let sz = axSize(read.attrs[kAXSizeAttribute as String])
+            if !axChildListed(width: Double(sz.width), height: Double(sz.height), includeHidden: budget.includeHidden) {
+                continue
+            }
+            if let node = walkElement(read, pid: pid, windowId: entry.window.windowId, depth: 1, state: state) {
                 windowNodes.append(node)
             }
         }
@@ -660,11 +720,13 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             visible: true,
             focused: nil,
             selected: nil,
+            checked: nil,
             rect: WireRect(x: 0, y: 0, width: 0, height: 0),
             windowId: windowId,
             pid: pid,
             children: windowNodes
         )
+        logToggleGaps(state)
         return WireTree(root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
     }
 
@@ -674,12 +736,13 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             message: "window '\(windowId)' was not found for pid \(pid)"
         )
     }
-    guard let root = walkElement(target.element, pid: pid, windowId: target.window.windowId, depth: 0, state: state) else {
+    guard let root = walkElement(axReadNode(target.element), pid: pid, windowId: target.window.windowId, depth: 0, state: state) else {
         throw HelperError(
             code: "desktop-window-not-found",
             message: "could not walk window '\(windowId)' for pid \(pid)"
         )
     }
+    logToggleGaps(state)
     return WireTree(root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
 }
 
@@ -701,7 +764,9 @@ func findElements(query: TreeQuery) throws -> [WireMatch] {
                         pid: node.pid,
                         windowId: node.windowId,
                         indexPath: path,
-                        identifier: node.identifier
+                        identifier: node.identifier,
+                        role: node.role,
+                        label: node.label
                     ),
                     node: node
                 )
@@ -714,7 +779,7 @@ func findElements(query: TreeQuery) throws -> [WireMatch] {
 
     for entry in targets {
         let state = WalkState(budget: budget)
-        if let root = walkElement(entry.element, pid: query.pid, windowId: entry.window.windowId, depth: 0, state: state) {
+        if let root = walkElement(axReadNode(entry.element), pid: query.pid, windowId: entry.window.windowId, depth: 0, state: state) {
             visit(root, path: [])
         }
     }

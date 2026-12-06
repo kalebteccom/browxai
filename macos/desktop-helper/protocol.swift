@@ -87,6 +87,9 @@ struct WireNode: Encodable {
     let visible: Bool
     let focused: Bool?
     let selected: Bool?
+    /// `true`, `false` or `mixed` for a check box, radio button, switch or
+    /// toggle whose value says so (ax-toggle-model.swift); absent otherwise.
+    let checked: String?
     let rect: WireRect
     let windowId: String
     let pid: Int32
@@ -111,6 +114,12 @@ struct WireElementPath: Encodable {
     let windowId: String
     let indexPath: [Int]
     let identifier: String?
+    /// The raw role and the label the snapshot saw at the end of the path. With
+    /// a role, the resolver checks the node at the index against them, and finds
+    /// the one matching child of the same parent when the index moved
+    /// (ax-path-model.swift).
+    let role: String?
+    let label: String?
 }
 
 struct WireMatch: Encodable {
@@ -340,7 +349,9 @@ func parseElementPath(_ dict: [String: Any]) throws -> WireElementPath {
         pid: pid,
         windowId: windowId,
         indexPath: indexPath,
-        identifier: optionalString(raw, "identifier")
+        identifier: optionalString(raw, "identifier"),
+        role: optionalString(raw, "role"),
+        label: optionalString(raw, "label")
     )
 }
 

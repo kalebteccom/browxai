@@ -81,7 +81,8 @@ func axTreeJournalRemoving(_ entries: [AxTreeJournalEntry], _ key: AxTreeKey) ->
 /// The read of the flag before the helper touches it.
 enum AxTreeFlagRead: Equatable {
     case value(Bool)
-    /// `kAXErrorAttributeUnsupported`: the app has no such attribute.
+    /// `kAXErrorAttributeUnsupported` on the read. An app can refuse the read
+    /// and still take the write, so this says nothing about the write.
     case unsupported
     /// Any other error, no value, or a value that is not a boolean.
     case unreadable
@@ -98,28 +99,55 @@ enum AxTreeEnableStep: Equatable {
     case join
     /// The flag is on and browxai did not set it: record nothing, change nothing.
     case alreadyOn
-    case unsupported
     /// Record this prior value, then set the flag.
     case record(AxTreePrior)
 }
 
+/// Only a read of `true` stops the enable. A read that fails, unsupported
+/// included, records `unknown` and goes on to the write, which decides
+/// whether the app has the switch.
 func axTreeEnableStep(existing: AxTreeJournalEntry?, read: AxTreeFlagRead) -> AxTreeEnableStep {
     if existing != nil { return .join }
     switch read {
     case .value(true): return .alreadyOn
     case .value(false): return .record(.off)
-    case .unsupported: return .unsupported
-    case .unreadable: return .record(.unknown)
+    case .unsupported, .unreadable: return .record(.unknown)
     }
 }
 
-/// The wire answer for a step that set or joined, or found nothing to do.
-func axTreeEnableAnswer(_ step: AxTreeEnableStep) -> String {
-    switch step {
-    case .join, .record: return "set"
-    case .alreadyOn: return "already-on"
-    case .unsupported: return "unsupported"
+/// What the write of the flag came to.
+enum AxTreeSetOutcome: Equatable {
+    case set
+    /// The write was refused with `kAXErrorAttributeUnsupported` on a first
+    /// enable: the app has no switch. The entry is dropped and the session opens
+    /// with a warning.
+    case unsupported
+    /// Any other error, or an unsupported write on a join: the entry stays for
+    /// the restore and the open fails.
+    case failed
+}
+
+func axTreeSetOutcome(step: AxTreeEnableStep, setError: Int32) -> AxTreeSetOutcome {
+    if setError == axErrorSuccessRaw { return .set }
+    if setError == axErrorAttributeUnsupportedRaw && step != .join { return .unsupported }
+    return .failed
+}
+
+/// The wire answer: `set`, `already-on` or `unsupported`.
+func axTreeEnableAnswer(_ step: AxTreeEnableStep, outcome: AxTreeSetOutcome?) -> String {
+    if step == .alreadyOn { return "already-on" }
+    return outcome == .unsupported ? "unsupported" : "set"
+}
+
+/// The log line for one enable: the pid and the AXError name and code of the
+/// read and of the write, never a value or anything else read from the app.
+/// A nil error is a call the helper did not make.
+func axTreeEnableDiagnostic(pid: Int32, readError: Int32?, setError: Int32?, answer: String) -> String {
+    func describe(_ raw: Int32?) -> String {
+        guard let raw = raw else { return "not made" }
+        return "\(axErrorName(raw)) (\(raw))"
     }
+    return "pid \(pid): enable read \(describe(readError)), write \(describe(setError)), answer \(answer)"
 }
 
 enum AxTreeRestoreStep: Equatable {

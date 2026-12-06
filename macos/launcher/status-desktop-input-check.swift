@@ -1,0 +1,310 @@
+// Local self-check for three pure parts of the desktop helper, part of
+// status-model-check.swift. Not compiled into Browxai.app or the helper and not
+// run in CI: the human-first idle time with the helper's own events left out
+// (macos/desktop-helper/human-idle-model.swift), resolving an element path in a
+// fake tree (ax-path-model.swift), and the checked state of a toggle
+// (ax-toggle-model.swift).
+
+import Foundation
+
+/// A fake accessibility tree: each node has a role, a label and listed children.
+final class FakeAxNode {
+    let role: String
+    let label: String?
+    var children: [FakeAxNode]
+    init(_ role: String, _ label: String? = nil, _ children: [FakeAxNode] = []) {
+        self.role = role
+        self.label = label
+        self.children = children
+    }
+}
+
+struct FakeAxTree: AxPathTree {
+    func listedChildren(of node: FakeAxNode) -> [FakeAxNode] { node.children }
+    func role(of node: FakeAxNode) -> String { node.role }
+    func label(of node: FakeAxNode) -> String? { node.label }
+}
+
+extension StatusModelCheck {
+    static func checkDesktopInputModels() {
+        checkHumanIdleLedger()
+        checkElementPathResolution()
+        checkToggleState()
+    }
+
+    // MARK: - Human first
+
+    static func checkHumanIdleLedger() {
+        check(syntheticEventToleranceMs == 100, "human idle: the default tolerance is 100 ms")
+
+        // No posts yet: the HID age is the person's.
+        var fresh = HumanIdleLedger()
+        check(fresh.read(nowMs: 10_000, observedIdleMs: 30) == HumanIdleReading(idleMs: 30, newestWasSynthetic: false),
+              "human idle: with no posts a recent event is the person's")
+        check(fresh.read(nowMs: 10_000, observedIdleMs: 5_000).idleMs == 5_000, "human idle: with no posts the age is passed through")
+
+        // A post, then an immediate post: a click then a key chord.
+        var ledger = HumanIdleLedger()
+        _ = ledger.read(nowMs: 100_000, observedIdleMs: 60_000)  // person last active at 40,000
+        ledger.recordPost(atMs: 100_010)
+        let afterClick = ledger.read(nowMs: 100_200, observedIdleMs: 185)  // HID event at 100,015
+        check(afterClick.newestWasSynthetic, "human idle: the helper's click is its own")
+        check(afterClick.idleMs == 60_200, "human idle: the person's idle time runs on from their last event")
+        ledger.recordPost(atMs: 100_210)
+        let afterChord = ledger.read(nowMs: 100_215, observedIdleMs: 3)
+        check(afterChord.newestWasSynthetic && afterChord.idleMs == 60_215, "human idle: post then immediate post never trips itself")
+
+        // A key chord posted to a pid that does not reset the HID age: the
+        // newest event is still the earlier click, which a recorded post explains.
+        var toPid = HumanIdleLedger()
+        _ = toPid.read(nowMs: 0, observedIdleMs: 9_000)
+        toPid.recordPost(atMs: 50)
+        toPid.recordPost(atMs: 400)
+        let older = toPid.read(nowMs: 450, observedIdleMs: 395)  // event at 55
+        check(older.newestWasSynthetic && older.idleMs >= 1_500, "human idle: an earlier recorded post explains an older HID event")
+
+        // A person's event between two posts pauses.
+        var between = HumanIdleLedger()
+        _ = between.read(nowMs: 1_000, observedIdleMs: 20_000)
+        between.recordPost(atMs: 1_000)
+        let human = between.read(nowMs: 1_600, observedIdleMs: 200)  // event at 1,400, 400 ms after the post
+        check(!human.newestWasSynthetic && human.idleMs == 200, "human idle: an event between two posts is the person's")
+        between.recordPost(atMs: 1_700)
+        let afterNext = between.read(nowMs: 1_750, observedIdleMs: 48)  // the second post
+        check(afterNext.newestWasSynthetic && afterNext.idleMs == 350,
+              "human idle: the person's event stays remembered once the helper posts again")
+        check(afterNext.idleMs < 1_500, "human idle: so the next input still pauses")
+
+        // A person's event just before a post: the check before the post sees it.
+        var before = HumanIdleLedger()
+        _ = before.read(nowMs: 5_000, observedIdleMs: 30_000)
+        let prePost = before.read(nowMs: 5_300, observedIdleMs: 250)  // event at 5,050
+        check(!prePost.newestWasSynthetic && prePost.idleMs == 250, "human idle: an event before a post is the person's")
+        before.recordPost(atMs: 5_400)
+        let postRead = before.read(nowMs: 5_420, observedIdleMs: 15)
+        check(postRead.newestWasSynthetic && postRead.idleMs == 370,
+              "human idle: after the post the person's earlier event still counts")
+        // More than the tolerance before a post is the person's even when no check ran.
+        var early = HumanIdleLedger()
+        _ = early.read(nowMs: 0, observedIdleMs: 50_000)
+        early.recordPost(atMs: 2_000)
+        let early150 = early.read(nowMs: 2_050, observedIdleMs: 200)  // event at 1,850
+        check(!early150.newestWasSynthetic && early150.idleMs == 200, "human idle: 150 ms before a post is outside the tolerance")
+
+        // The tolerance edges.
+        var edge = HumanIdleLedger()
+        _ = edge.read(nowMs: 0, observedIdleMs: 50_000)
+        edge.recordPost(atMs: 1_000)
+        check(edge.isSynthetic(eventMs: 1_100, nowMs: 1_200), "human idle: exactly the tolerance after a post is the helper's")
+        check(!edge.isSynthetic(eventMs: 1_101, nowMs: 1_200), "human idle: just past the tolerance is the person's")
+        check(edge.isSynthetic(eventMs: 900, nowMs: 1_200), "human idle: exactly the tolerance before a post is the helper's")
+        check(!edge.isSynthetic(eventMs: 899, nowMs: 1_200), "human idle: just before the tolerance is the person's")
+        var zero = HumanIdleLedger(toleranceMs: 0)
+        _ = zero.read(nowMs: 0, observedIdleMs: 50_000)
+        zero.recordPost(atMs: 1_000)
+        check(zero.isSynthetic(eventMs: 1_000, nowMs: 1_000) && !zero.isSynthetic(eventMs: 1_001, nowMs: 1_001),
+              "human idle: a zero tolerance matches only the post's own time")
+
+        // Clock edge cases.
+        var clock = HumanIdleLedger()
+        check(clock.read(nowMs: 1_000, observedIdleMs: -1).idleMs == 0, "human idle: a negative HID age fails closed")
+        check(clock.read(nowMs: .nan, observedIdleMs: 9_000).idleMs == 0, "human idle: an unreadable clock fails closed")
+        clock.recordPost(atMs: 5_000)  // a post later than now: the clock went back
+        let back = clock.read(nowMs: 2_000, observedIdleMs: 10)
+        check(!back.newestWasSynthetic && back.idleMs == 10, "human idle: a post in the future explains nothing")
+        var noHuman = HumanIdleLedger()
+        noHuman.recordPost(atMs: 1_000)
+        let unknownHuman = noHuman.read(nowMs: 1_020, observedIdleMs: 15)
+        check(unknownHuman.newestWasSynthetic && unknownHuman.idleMs == 15,
+              "human idle: a helper event with no earlier reading of the person answers the raw age")
+        var future = HumanIdleLedger()
+        _ = future.read(nowMs: 3_000, observedIdleMs: 0)  // person at 3,000
+        future.recordPost(atMs: 1_000)
+        let rewound = future.read(nowMs: 1_050, observedIdleMs: 40)  // clock went back; event at 1,010
+        check(rewound.idleMs == 40, "human idle: a remembered event later than now gives the raw age")
+        var ledgerNaN = HumanIdleLedger()
+        ledgerNaN.recordPost(atMs: .infinity)
+        check(ledgerNaN.postsMs.isEmpty, "human idle: a post at a time that is not finite is not recorded")
+
+        // The refusal's numbers.
+        check(
+            humanIdleDiagnostic(reading: HumanIdleReading(idleMs: 200, newestWasSynthetic: false), hidIdleMs: 200)
+                == "Newest mouse or keyboard event: 200 ms ago, not one of the helper's own events (tolerance 100 ms).",
+            "human idle: the refusal says the newest event was the person's")
+        check(
+            humanIdleDiagnostic(reading: HumanIdleReading(idleMs: 350, newestWasSynthetic: true), hidIdleMs: 48)
+                .contains("48 ms ago, one of the helper's own events"),
+            "human idle: the refusal says the newest event was the helper's")
+
+        // Memory is bounded and keeps the newest posts.
+        var bounded = HumanIdleLedger(memory: 4)
+        for t in 0..<10 { bounded.recordPost(atMs: Double(t * 1_000)) }
+        check(bounded.postsMs == [6_000, 7_000, 8_000, 9_000], "human idle: memory keeps the newest posts")
+        _ = bounded.read(nowMs: 9_000, observedIdleMs: 60_000)
+        let evicted = bounded.read(nowMs: 9_500, observedIdleMs: 8_500)  // event at 1,000, forgotten
+        check(!evicted.newestWasSynthetic, "human idle: an event only a forgotten post explains reads as the person's")
+    }
+
+    // MARK: - Element paths
+
+    static func checkElementPathResolution() {
+        check(axChildListed(width: 10, height: 5, includeHidden: false), "path: a child with an area is listed")
+        check(!axChildListed(width: 0, height: 5, includeHidden: false), "path: a child with no width is left out")
+        check(!axChildListed(width: 10, height: 0, includeHidden: false), "path: a child with no height is left out")
+        check(axChildListed(width: 0, height: 0, includeHidden: true), "path: hidden children are listed when asked for")
+
+        let tree = FakeAxTree()
+        func web() -> (root: FakeAxNode, area: FakeAxNode, link: FakeAxNode) {
+            let link = FakeAxNode("AXLink", "Docs")
+            let area = FakeAxNode("AXWebArea", nil, [
+                FakeAxNode("AXHeading", "Title"), FakeAxNode("AXLink", "Home"), link, FakeAxNode("AXButton", "Go"),
+            ])
+            let root = FakeAxNode("AXWindow", "w", [FakeAxNode("AXToolbar"), FakeAxNode("AXGroup", nil, [area])])
+            return (root, area, link)
+        }
+        let want = AxPathExpectation(role: "AXLink", label: "Docs")
+        func found(_ r: AxPathResolution<FakeAxNode>) -> (FakeAxNode, Bool)? {
+            if case .found(let node, let again) = r { return (node, again) }
+            return nil
+        }
+        func stale(_ r: AxPathResolution<FakeAxNode>) -> AxPathStale? {
+            if case .stale(let why) = r { return why }
+            return nil
+        }
+
+        // The index still matches.
+        var w = web()
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && !again, "path: the index finds the link")
+        } else { check(false, "path: the index finds the link") }
+
+        // Reordered siblings.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && again, "path: reordered siblings re-resolve by role and label")
+        } else { check(false, "path: reordered siblings re-resolve by role and label") }
+
+        // A lazily added sibling ahead of the link.
+        w = web()
+        w.area.children.insert(FakeAxNode("AXStaticText", "new"), at: 0)
+        if let (node, again) = found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(node === w.link && again, "path: a lazily added sibling re-resolves")
+        } else { check(false, "path: a lazily added sibling re-resolves") }
+
+        // The link moved past the end of the recorded index.
+        w = web()
+        w.area.children = [w.link]
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want))?.0 === w.link,
+              "path: an index past the end still re-resolves the one match")
+
+        // Ambiguous: two links named Docs.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        w.area.children.append(FakeAxNode("AXLink", "Docs"))
+        if let why = stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) {
+            check(why == AxPathStale(step: 3, steps: 3, index: 2, listed: 5, candidates: 2), "path: an ambiguous match is stale")
+            check(why.detail == "step 3 of 3: index 2, 5 children listed, 2 matching the snapshot's role and label",
+                  "path: the stale detail is numbers only")
+        } else { check(false, "path: an ambiguous match is stale") }
+
+        // Gone: no match.
+        w = web()
+        w.area.children.remove(at: 2)
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want))?.candidates == 0,
+              "path: a link that is gone is stale")
+
+        // Same role, other label at the index: not the element.
+        w = web()
+        w.area.children[2] = FakeAxNode("AXLink", "Other")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: want)) != nil,
+              "path: a node with the role but another label is never taken")
+        // Label must match exactly, nil included.
+        let unnamed = AxPathExpectation(role: "AXButton", label: nil)
+        w = web()
+        w.area.children.append(FakeAxNode("AXButton"))
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 0], expect: unnamed))?.0.label == nil,
+              "path: an unnamed node matches an unnamed expectation only")
+
+        // An earlier step out of range is stale, with the step named.
+        w = web()
+        let early = stale(axResolvePath(tree, root: w.root, indexPath: [5, 0, 2], expect: want))
+        check(early == AxPathStale(step: 1, steps: 3, index: 5, listed: 2, candidates: nil), "path: an earlier step out of range is stale")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [-1], expect: nil)) != nil, "path: a negative index is stale")
+
+        // Without an expectation (an older daemon) only the index counts.
+        w = web()
+        w.area.children.swapAt(1, 2)
+        check(found(axResolvePath(tree, root: w.root, indexPath: [1, 0, 2], expect: nil))?.0.label == "Home",
+              "path: without a role the index alone decides")
+        check(stale(axResolvePath(tree, root: w.root, indexPath: [1, 0, 9], expect: nil))?.candidates == nil,
+              "path: without a role an index past the end is stale")
+
+        // The empty path is the window.
+        w = web()
+        check(found(axResolvePath(tree, root: w.root, indexPath: [], expect: want))?.0 === w.root, "path: an empty path is the window")
+
+        // Hidden children: the walk and the resolver count the same list. A
+        // fake tree that lists like the walk (no zero-area child) finds the
+        // link at the index the snapshot recorded; counting every child would not.
+        struct Sized { let role: String; let label: String?; let width: Double; var children: [Sized] }
+        struct SizedTree: AxPathTree {
+            func listedChildren(of node: Sized) -> [Sized] {
+                node.children.filter { axChildListed(width: $0.width, height: 10, includeHidden: false) }
+            }
+            func role(of node: Sized) -> String { node.role }
+            func label(of node: Sized) -> String? { node.label }
+        }
+        let sizedRoot = Sized(role: "AXWebArea", label: nil, width: 100, children: [
+            Sized(role: "AXGroup", label: nil, width: 0, children: []),
+            Sized(role: "AXGroup", label: nil, width: 0, children: []),
+            Sized(role: "AXLink", label: "Docs", width: 40, children: []),
+        ])
+        let listedIndex = SizedTree().listedChildren(of: sizedRoot).firstIndex { $0.label == "Docs" } ?? -1
+        check(listedIndex == 0, "path: the snapshot records the link at listed index 0")
+        if case .found(let node, let again) = axResolvePath(SizedTree(), root: sizedRoot, indexPath: [listedIndex], expect: want) {
+            check(node.label == "Docs" && !again, "path: the resolver finds it at that index with no re-resolution")
+        } else { check(false, "path: the resolver finds it at that index with no re-resolution") }
+    }
+
+    // MARK: - Checked state
+
+    static func checkToggleState() {
+        let cases: [(role: String, subrole: String?, value: String?, want: String?, name: String)] = [
+            ("AXCheckBox", nil, "1", "true", "a native check box on"),
+            ("AXCheckBox", nil, "0", "false", "a native check box off"),
+            ("AXCheckBox", nil, "2", "mixed", "a native check box mixed"),
+            ("AXCheckBox", nil, "true", "true", "a boolean value on"),
+            ("AXCheckBox", nil, "false", "false", "a boolean value off"),
+            ("AXCheckBox", nil, " TRUE ", "true", "a string value, any case and spacing"),
+            ("AXCheckBox", nil, "mixed", "mixed", "a mixed string"),
+            ("AXCheckBox", nil, "on", "true", "on"),
+            ("AXCheckBox", nil, "off", "false", "off"),
+            ("AXCheckBox", nil, nil, nil, "no value"),
+            ("AXCheckBox", nil, "", nil, "an empty value"),
+            ("AXCheckBox", nil, "7", nil, "a number that is no state"),
+            ("AXCheckBox", nil, "<secure>", nil, "a secure value"),
+            ("AXRadioButton", nil, "1", "true", "a radio button"),
+            ("AXRadioButton", nil, "0", "false", "a radio button off"),
+            ("AXCheckBox", "AXSwitch", "1", "true", "a switch"),
+            ("AXCheckBox", "AXToggle", "0", "false", "a toggle button"),
+            ("AXButton", "AXToggle", "1", "true", "a toggle subrole on another role"),
+            ("AXSwitch", nil, "1", "true", "the switch role"),
+            ("AXButton", nil, "1", nil, "a button"),
+            ("AXTextField", nil, "true", nil, "a text field that says true"),
+            ("AXSlider", nil, "1", nil, "a slider"),
+        ]
+        for c in cases {
+            check(axToggleState(role: c.role, subrole: c.subrole, value: c.value) == c.want, "toggle: \(c.name)")
+        }
+        check(axIsToggle(role: "AXCheckBox", subrole: nil) && axIsToggle(role: "AXButton", subrole: "AXSwitch"), "toggle: toggle roles")
+        check(!axIsToggle(role: "AXButton", subrole: nil) && !axIsToggle(role: "AXTextField", subrole: "AXSecureTextField"),
+              "toggle: other roles are not toggles")
+        check(axToggleGapDiagnostic(count: 0) == nil, "toggle: no gap, no log line")
+        check(
+            axToggleGapDiagnostic(count: 1) == "tree walk: 1 check box, radio button, switch or toggle element gave no value the checked state rule reads",
+            "toggle: one gap is counted")
+        check(axToggleGapDiagnostic(count: 3)?.hasPrefix("tree walk: 3 ") == true && axToggleGapDiagnostic(count: 3)?.contains("elements") == true,
+              "toggle: the log line is a count only")
+    }
+}

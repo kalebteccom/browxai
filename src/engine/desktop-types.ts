@@ -76,6 +76,9 @@ export interface DesktopNode {
   visible: boolean;
   focused?: boolean;
   selected?: boolean;
+  /** A check box, radio button, switch or toggle's state, from its value. The
+   *  macOS helper sends it; a node without it shows no checked state. */
+  checked?: "true" | "false" | "mixed";
   /** Frame in screen coordinates. */
   rect: NativeRect;
   /** The top-level window the node belongs to. A string, because an HWND is
@@ -165,6 +168,11 @@ export interface DesktopElementPath {
   windowId: string;
   indexPath: number[];
   identifier?: string;
+  /** The raw role and label the snapshot saw at the end of the path. The macOS
+   *  helper checks the node at the index against them and, when the index
+   *  moved, takes the one child of the same parent that matches both. */
+  role?: string;
+  label?: string;
 }
 
 /** A tree query. Every set field must match. */

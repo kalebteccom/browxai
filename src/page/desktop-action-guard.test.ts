@@ -320,6 +320,21 @@ describe("assertNotSecureField and resolveDesktopElement", () => {
       windowId: "w1",
       identifier: "save-btn",
       indexPath: [0, 0],
+      role: "AXButton",
+      label: "Save",
+    });
+
+    // A role and name selector with no identifier: the path carries the raw
+    // role and label, so the helper can check the node and re-find it when
+    // its index moved.
+    const byName = await resolveDesktopElement(screen, refs, {
+      selector: 'role=button[name="Save"]',
+    });
+    if ("kind" in byName) throw new Error("expected resolved element");
+    expect(byName.elementPath).toMatchObject({
+      indexPath: [0, 0],
+      role: "AXButton",
+      label: "Save",
     });
 
     const missing = await resolveDesktopElement(screen, refs, {

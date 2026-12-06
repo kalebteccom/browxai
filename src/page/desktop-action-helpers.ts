@@ -28,6 +28,7 @@ import {
   windowCoordsToScreen,
   type ResolvedDesktopElement,
 } from "./desktop-action-guard.js";
+import { desktopElementPathOf } from "./desktop-hierarchy.js";
 import { DESKTOP_ACTION_MAX_AGE_MS, type DesktopScreen } from "./desktop-screen.js";
 import type { Point } from "./gesture-types.js";
 import { emptyStructure } from "./native-structure.js";
@@ -189,12 +190,7 @@ export async function runDesktopMenuPick(
       error: `option "${option}" disappeared before selection.`,
     });
   }
-  const optPath = {
-    pid: rawOpt.pid,
-    windowId: rawOpt.windowId,
-    indexPath: opened.indexPaths.get(hit.ref) ?? [],
-    ...(rawOpt.identifier ? { identifier: rawOpt.identifier } : {}),
-  };
+  const optPath = desktopElementPathOf(rawOpt, opened.indexPaths.get(hit.ref) ?? []);
   try {
     await deps.handle.driver.act(optPath, "press");
   } catch (err) {

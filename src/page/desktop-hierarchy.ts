@@ -11,6 +11,7 @@
 import {
   desktopRoleFor,
   shownValue,
+  type DesktopElementPath,
   type DesktopNode,
   type DesktopPlatform,
   type DesktopTree,
@@ -88,6 +89,32 @@ function segmentFor(
   return `${role}[${sameRole.indexOf(node) + 1}]`;
 }
 
+/** Roles whose `checked` state a snapshot row shows. A macOS radio button
+ *  inside a tab group maps to `tab` and keeps `selected` only. */
+const CHECKABLE_ROLES = new Set(["checkbox", "radio", "switch"]);
+
+/** The node's checked state as a snapshot row shows it (`checked=true`,
+ *  `checked=false`, `checked=mixed`), from the helper's `checked` field. */
+export function checkedStateOf(role: string, node: DesktopNode): boolean | "mixed" | undefined {
+  if (!CHECKABLE_ROLES.has(role) || node.checked === undefined) return undefined;
+  if (node.checked === "mixed") return "mixed";
+  return node.checked === "true";
+}
+
+/** The element path an act sends for a snapshot node: the index path, the
+ *  identifier when there is one, and the raw role and label, so the macOS helper
+ *  can check the node it finds and re-find it when its index moved. */
+export function desktopElementPathOf(raw: DesktopNode, indexPath: number[]): DesktopElementPath {
+  return {
+    pid: raw.pid,
+    windowId: raw.windowId,
+    indexPath,
+    ...(raw.identifier ? { identifier: raw.identifier } : {}),
+    role: raw.role,
+    ...(raw.label ? { label: raw.label } : {}),
+  };
+}
+
 function decorateDesktopNode(
   out: A11yNode,
   platform: DesktopPlatform,
@@ -101,8 +128,12 @@ function decorateDesktopNode(
     out.testIdAttr = recipe.testIdAttr;
   }
   const value = shownValue(platform, node);
+  const checked = secure ? undefined : checkedStateOf(out.role, node);
+  if (checked !== undefined) out.checked = checked;
   if (secure) {
     out.value = "<secure>";
+  } else if (checked !== undefined) {
+    // The state replaces the raw value ("1", "0", "2") it was read from.
   } else if (value !== undefined && value !== "") {
     out.value = value;
     if (value !== recipe.name) out.text = value;
