@@ -54,11 +54,12 @@ func axTreeProcessFacts(pid: Int32) -> AxTreeProcessFacts? {
     return AxTreeProcessFacts(startTime: Int64(tv.tv_sec) * 1_000_000 + Int64(tv.tv_usec), bundleId: bundleId)
 }
 
-private func readFlag(_ app: AXUIElement) -> AxTreeFlagRead {
+/// The flag's read and the raw AXError of the read, for the log.
+private func readFlag(_ app: AXUIElement) -> (read: AxTreeFlagRead, error: Int32) {
     var raw: CFTypeRef?
     let err = AXUIElementCopyAttributeValue(app, axManualAccessibilityAttribute as CFString, &raw)
     let value = (raw as? NSNumber)?.boolValue
-    return axTreeFlagRead(readError: err.rawValue, value: value)
+    return (axTreeFlagRead(readError: err.rawValue, value: value), err.rawValue)
 }
 
 private func writeFlag(_ app: AXUIElement, _ value: Bool) -> AXError {
@@ -124,10 +125,13 @@ func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable
     try requireNotStopped()
     let key = AxTreeKey(pid: pid, startTime: facts.startTime, attribute: axManualAccessibilityAttribute)
     let existing = axTreeEntries.first(where: { $0.key == key })
-    let step = axTreeEnableStep(existing: existing, read: existing == nil ? readFlag(app) : .unreadable)
+    let flag = existing == nil ? readFlag(app) : nil
+    let step = axTreeEnableStep(existing: existing, read: flag?.read ?? .unreadable)
     switch step {
-    case .alreadyOn, .unsupported:
-        return WireAxTreeEnable(state: axTreeEnableAnswer(step))
+    case .alreadyOn:
+        let answer = axTreeEnableAnswer(step, outcome: nil)
+        axTreeLog(axTreeEnableDiagnostic(pid: pid, readError: flag?.error, setError: nil, answer: answer))
+        return WireAxTreeEnable(state: answer)
     case .join:
         break
     case .record(let prior):
@@ -147,19 +151,24 @@ func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable
     }
     axTreeOwners.add(key, connection: connection)
     let err = writeFlag(app, true)
-    guard err == .success else {
-        if err.rawValue == axErrorAttributeUnsupportedRaw && step != .join {
-            axTreeOwners.drop(key)
-            axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
-            if let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
-            return WireAxTreeEnable(state: "unsupported")
-        }
+    let outcome = axTreeSetOutcome(step: step, setError: err.rawValue)
+    let answer = axTreeEnableAnswer(step, outcome: outcome)
+    axTreeLog(axTreeEnableDiagnostic(
+        pid: pid, readError: flag?.error, setError: err.rawValue, answer: outcome == .failed ? "failed" : answer))
+    switch outcome {
+    case .set:
+        return WireAxTreeEnable(state: answer)
+    case .unsupported:
+        axTreeOwners.drop(key)
+        axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
+        if let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
+        return WireAxTreeEnable(state: answer)
+    case .failed:
         throw HelperError(
             code: desktopActionFailedCode,
             message: "setting \(axManualAccessibilityAttribute) failed (\(axErrorName(err.rawValue))); the prior value stays recorded for the restore."
         )
     }
-    return WireAxTreeEnable(state: axTreeEnableAnswer(step))
 }
 
 /// `axTreeRestore { pid }` from connection `connection`. Lets go of what that

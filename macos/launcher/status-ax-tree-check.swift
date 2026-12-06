@@ -169,15 +169,87 @@ extension StatusModelCheck {
         // What an enable does.
         check(axTreeEnableStep(existing: nil, read: .value(true)) == .alreadyOn, "ax-tree: already on records nothing")
         check(axTreeEnableStep(existing: nil, read: .value(false)) == .record(.off), "ax-tree: off records false")
-        check(axTreeEnableStep(existing: nil, read: .unsupported) == .unsupported, "ax-tree: unsupported records nothing")
+        // An unsupported read goes on to the write: an app can refuse the read
+        // and still take the write.
+        check(
+            axTreeEnableStep(existing: nil, read: .unsupported) == .record(.unknown),
+            "ax-tree: an unsupported read records unknown and writes")
         check(axTreeEnableStep(existing: nil, read: .unreadable) == .record(.unknown), "ax-tree: unreadable records unknown")
         for read: AxTreeFlagRead in [.value(true), .value(false), .unsupported, .unreadable] {
             check(axTreeEnableStep(existing: off, read: read) == .join, "ax-tree: a second enable joins the first (\(read))")
         }
-        check(axTreeEnableAnswer(.record(.off)) == "set" && axTreeEnableAnswer(.record(.unknown)) == "set", "ax-tree: a recorded enable answers set")
-        check(axTreeEnableAnswer(.join) == "set", "ax-tree: a joined enable answers set, so its close restores")
-        check(axTreeEnableAnswer(.alreadyOn) == "already-on", "ax-tree: already-on")
-        check(axTreeEnableAnswer(.unsupported) == "unsupported", "ax-tree: unsupported")
+        check(
+            axTreeEnableAnswer(.record(.off), outcome: .set) == "set" && axTreeEnableAnswer(.record(.unknown), outcome: .set) == "set",
+            "ax-tree: a recorded enable answers set")
+        check(axTreeEnableAnswer(.join, outcome: .set) == "set", "ax-tree: a joined enable answers set, so its close restores")
+        check(axTreeEnableAnswer(.alreadyOn, outcome: nil) == "already-on", "ax-tree: already-on")
+        check(axTreeEnableAnswer(.record(.unknown), outcome: .unsupported) == "unsupported", "ax-tree: an unsupported write answers unsupported")
+
+        // The write decides unsupported, and only on a first enable.
+        check(axTreeSetOutcome(step: .record(.unknown), setError: 0) == .set, "ax-tree: a write that succeeds is set")
+        check(
+            axTreeSetOutcome(step: .record(.off), setError: axErrorAttributeUnsupportedRaw) == .unsupported,
+            "ax-tree: an unsupported write on a first enable is unsupported")
+        check(
+            axTreeSetOutcome(step: .join, setError: axErrorAttributeUnsupportedRaw) == .failed,
+            "ax-tree: an unsupported write on a join fails and keeps the entry")
+        for raw: Int32 in [-25200, -25201, -25202, -25204, -25211, -25212] {
+            check(axTreeSetOutcome(step: .record(.unknown), setError: raw) == .failed, "ax-tree: write AXError \(raw) fails")
+        }
+
+        // Every read and write AXError together: only a refused write warns.
+        let readCases: [(error: Int32, value: Bool?, name: String)] = [
+            (0, true, "read true"), (0, false, "read false"), (0, nil, "read no boolean"),
+            (axErrorAttributeUnsupportedRaw, nil, "read unsupported"), (-25204, nil, "read cannot complete"),
+            (-25212, nil, "read no value"), (-25211, nil, "read API disabled"), (-25200, nil, "read failure"),
+            (-25202, nil, "read invalid element"),
+        ]
+        let writeCases: [(error: Int32, name: String)] = [
+            (0, "write ok"), (axErrorAttributeUnsupportedRaw, "write unsupported"), (-25204, "write cannot complete"),
+            (-25200, "write failure"), (-25211, "write API disabled"), (-25201, "write illegal argument"),
+        ]
+        for r in readCases {
+            for w in writeCases {
+                let label = "ax-tree: \(r.name), \(w.name)"
+                let step = axTreeEnableStep(existing: nil, read: axTreeFlagRead(readError: r.error, value: r.value))
+                if r.error == 0 && r.value == true {
+                    check(step == .alreadyOn, "\(label): already on, nothing written")
+                    check(axTreeEnableAnswer(step, outcome: nil) == "already-on", "\(label): answers already-on")
+                    continue
+                }
+                let prior: AxTreePrior = (r.error == 0 && r.value == false) ? .off : .unknown
+                check(step == .record(prior), "\(label): records \(prior.rawValue)")
+                let outcome = axTreeSetOutcome(step: step, setError: w.error)
+                let expected: AxTreeSetOutcome =
+                    w.error == 0 ? .set : (w.error == axErrorAttributeUnsupportedRaw ? .unsupported : .failed)
+                check(outcome == expected, "\(label): the write decides")
+                if outcome != .failed {
+                    let answer = axTreeEnableAnswer(step, outcome: outcome)
+                    check(
+                        answer == (w.error == 0 ? "set" : "unsupported"),
+                        "\(label): the warning comes only from a refused write")
+                }
+            }
+        }
+        // A read refused as unsupported with a write that works.
+        let arc = axTreeEnableStep(existing: nil, read: axTreeFlagRead(readError: axErrorAttributeUnsupportedRaw, value: nil))
+        check(
+            axTreeEnableAnswer(arc, outcome: axTreeSetOutcome(step: arc, setError: 0)) == "set",
+            "ax-tree: an unsupported read with a working write answers set and warns nothing")
+
+        // The log line: AXError names and codes only.
+        check(
+            axTreeEnableDiagnostic(pid: 42, readError: axErrorAttributeUnsupportedRaw, setError: 0, answer: "set")
+                == "pid 42: enable read kAXErrorAttributeUnsupported (-25205), write kAXErrorSuccess (0), answer set",
+            "ax-tree: the log names both AXErrors")
+        check(
+            axTreeEnableDiagnostic(pid: 7, readError: nil, setError: -25204, answer: "failed")
+                == "pid 7: enable read not made, write kAXErrorCannotComplete (-25204), answer failed",
+            "ax-tree: a join logs no read")
+        check(
+            axTreeEnableDiagnostic(pid: 7, readError: 0, setError: nil, answer: "already-on")
+                == "pid 7: enable read kAXErrorSuccess (0), write not made, answer already-on",
+            "ax-tree: already-on logs no write")
 
         // What a restore writes.
         check(axTreeRestoreStep(.off) == .write(false), "ax-tree: restore writes false back")
