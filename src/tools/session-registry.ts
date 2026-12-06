@@ -376,6 +376,9 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           // fallback id, so a second session on one device was allowed through
           // and both sessions' dumps would have started failing.
           sessionId: id,
+          // An engine that asks a person before its session exists (a desktop
+          // app open) asks here. The session's bridge below wraps the same channel.
+          operator: operator ?? null,
         });
       }
       // Initialise HAR recorder state. If `recordHar` was wired at context

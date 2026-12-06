@@ -54,12 +54,16 @@ import {
   handshakeProof,
   proofMatches,
   takeOperatorEnv,
+  OPERATOR_CLOSED,
+  OPERATOR_FULL,
+  operatorTimedOut,
   type AnswerRules,
   type OperatorDecision,
   type OperatorGrant,
 } from "./operator-protocol.js";
 
 export type { OperatorDecision, OperatorGrant, HumanKind } from "./operator-protocol.js";
+export { operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
 export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
 
@@ -151,7 +155,7 @@ class OperatorLink implements OperatorChannel {
 
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
     if (this.#state === "closed") {
-      return Promise.reject(new Error("operator-channel: the channel is closed"));
+      return Promise.reject(new Error(OPERATOR_CLOSED));
     }
     const id = `req_${randomBytes(16).toString("hex")}`;
     const { frame, rules } = requestFrame(id, req, Date.now());
@@ -163,7 +167,7 @@ class OperatorLink implements OperatorChannel {
     const same = key === null ? undefined : this.#pageAsks.get(key);
     if (same) return this.#join(same, signal);
     if (!this.#hasRoom(cls, String(frame.session))) {
-      return Promise.reject(new Error("operator-channel: too many requests are waiting"));
+      return Promise.reject(new Error(OPERATOR_FULL));
     }
     const answer = this.#enqueue(id, cls, frame, rules, req, signal);
     if (key !== null) {
@@ -232,12 +236,7 @@ class OperatorLink implements OperatorChannel {
       };
       const onAbort = (): void => finish("aborted", "browxai", new Error("bridge detached"));
       const timer = setTimeout(
-        () =>
-          finish(
-            "timeout",
-            "timeout",
-            new Error(`awaitHuman timed out after ${req.timeoutMs}ms (no operator answer)`),
-          ),
+        () => finish("timeout", "timeout", new Error(operatorTimedOut(req.timeoutMs))),
         req.timeoutMs,
       );
       this.#pending.set(id, {
@@ -263,7 +262,7 @@ class OperatorLink implements OperatorChannel {
     this.#sock?.destroy();
     this.#sock = null;
     for (const p of [...this.#pending.values()]) {
-      p.settle({ error: new Error("operator-channel: the channel is closed") });
+      p.settle({ error: new Error(OPERATOR_CLOSED) });
     }
   }
 

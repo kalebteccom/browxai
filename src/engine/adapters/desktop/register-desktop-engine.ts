@@ -27,8 +27,15 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
     },
     // A desktop app, never a browser profile directory.
     usesBrowserProfile: false,
+    // The open prompt runs before the session and its bridge exist, so it asks
+    // on the server's operator channel, threaded in through `opts`.
     makeAdapter: async (opts) =>
-      buildDesktopSession(await launchDesktopSession(kind, opts, { connect: connectorFor(kind) })),
+      buildDesktopSession(
+        await launchDesktopSession(kind, opts, {
+          connect: connectorFor(kind),
+          operator: opts.operator ?? null,
+        }),
+      ),
     makeSubstrates: (deps) => desktopSubstrateBundle(kind, deps),
     // Nothing to wire: every Playwright post-creation step needs a `Page` or a
     // `BrowserContext`, and a desktop session has neither.
