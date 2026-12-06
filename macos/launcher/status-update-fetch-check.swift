@@ -112,6 +112,7 @@ extension StatusModelCheck {
         func asset(_ name: String, _ size: Int) -> [String: Any] {
             [
                 "name": name, "size": size, "created_at": uploaded,
+                "digest": "sha256:" + String(repeating: "0123456789abcdef", count: 4),
                 "browser_download_url": pinnedAssetURLString(tag: "v" + version, assetName: name),
             ]
         }

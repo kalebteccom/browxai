@@ -1,5 +1,5 @@
 {
-  "comment": "F9 on the values S6 reads from the signed Info.plist and the main executable of a staged bundle.",
+  "comment": "F9 on the values S6 reads from the signed Info.plist and the main executable of a staged bundle, and F7 on the designated requirement texts `SecRequirementCopyString` gives for the running and the staged copy. `designatedRequirements` holds the texts of the signed 0.27.0 app and its desktop helper.",
   "bundleIdentifier": "com.kalebtec.browxai",
   "cases": [
     {
@@ -225,6 +225,158 @@
       "highWater": null,
       "held": [],
       "refusal": "prerelease"
+    }
+  ],
+  "designatedRequirements": {
+    "team": "FPXHC732KA",
+    "helperBundleIdentifier": "com.kalebtec.browxai.desktop-helper",
+    "app": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+    "helper": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA"
+  },
+  "requirementCases": [
+    {
+      "name": "the app, unchanged team",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": null
+    },
+    {
+      "name": "the helper, unchanged team",
+      "identifier": "com.kalebtec.browxai.desktop-helper",
+      "running": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": null
+    },
+    {
+      "name": "an ad hoc re-signed app",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "an app from another team",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "the helper's requirement on the app",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "a helper from another team",
+      "identifier": "com.kalebtec.browxai.desktop-helper",
+      "running": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "an equivalent requirement in another form",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "anchor apple generic and identifier \"com.kalebtec.browxai\" and certificate leaf[subject.OU] = \"FPXHC732KA\"",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "a trailing space",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA ",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "no staged requirement",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "",
+      "refusal": "requirement-mismatch"
+    },
+    {
+      "name": "an ad hoc running copy",
+      "identifier": "com.kalebtec.browxai",
+      "running": "cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+      "staged": "cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "a running copy in the explicit form",
+      "identifier": "com.kalebtec.browxai",
+      "running": "anchor apple generic and identifier \"com.kalebtec.browxai\" and certificate leaf[subject.OU] = \"FPXHC732KA\"",
+      "staged": "anchor apple generic and identifier \"com.kalebtec.browxai\" and certificate leaf[subject.OU] = \"FPXHC732KA\"",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "a running team in quotes",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"FPXHC732KA\"",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"FPXHC732KA\"",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "a running team in lower case",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = fpxhc732ka",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = fpxhc732ka",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "a running team one character short",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = PXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = PXHC732KA",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "the running helper's requirement read as the app's",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "a running copy without the Developer ID markers",
+      "identifier": "com.kalebtec.browxai",
+      "running": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate leaf[subject.OU] = FPXHC732KA",
+      "staged": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": "running-requirement"
+    }
+  ],
+  "requirementPairs": [
+    {
+      "name": "one team for the app and the helper",
+      "app": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "helper": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": null
+    },
+    {
+      "name": "a helper from another team",
+      "app": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "helper": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345",
+      "refusal": "team-mismatch"
+    },
+    {
+      "name": "an ad hoc helper",
+      "app": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "helper": "cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "an ad hoc app",
+      "app": "cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+      "helper": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": "running-requirement"
+    },
+    {
+      "name": "the two swapped",
+      "app": "identifier \"com.kalebtec.browxai.desktop-helper\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "helper": "identifier \"com.kalebtec.browxai\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = FPXHC732KA",
+      "refusal": "running-requirement"
     }
   ]
 }
