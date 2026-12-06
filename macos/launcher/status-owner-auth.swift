@@ -24,10 +24,17 @@ final class LocalOwnerAuthenticator: OwnerAuthenticator {
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
             let result = success ? OwnerAuthenticationResult.authenticated : ownerAuthenticationResult(error)
             DispatchQueue.main.async { [weak self] in
-                self?.context = nil
+                // A later request may have its own context by now.
+                if self?.context === context { self?.context = nil }
                 completion(result)
             }
         }
+    }
+
+    /// The approval alert's prompt was abandoned while the sheet was up.
+    func cancel() {
+        context?.invalidate()
+        context = nil
     }
 }
 
