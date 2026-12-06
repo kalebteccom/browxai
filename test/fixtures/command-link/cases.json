@@ -1,0 +1,341 @@
+{
+  "about": "Golden cases for the PATH link rule, RFC 0024 section 9. Each case lists PATH entries in order. An entry is entryDefaults with its own fields laid over it; context is contextDefaults with the case's own fields laid over it. mode is an octal string. expected.entries holds one verdict per entry: eligible, or the reason it is not. The TS rule (src/setup/command-link.ts) and the app's Swift port both run this file.",
+  "contextDefaults": {
+    "home": "/Users/ana",
+    "caskManaged": false
+  },
+  "entryDefaults": {
+    "exists": true,
+    "isDirectory": true,
+    "owner": "user",
+    "mode": "0755",
+    "writable": true,
+    "ancestorWritableByOther": false,
+    "homebrewBin": false,
+    "command": { "kind": "none" }
+  },
+  "cases": [
+    {
+      "id": "L1",
+      "setup": "~/.local/bin on PATH, eligible, empty",
+      "entries": [{ "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }],
+      "expected": {
+        "result": "link",
+        "reason": "link-home-directory",
+        "dir": "/Users/ana/.local/bin",
+        "entries": ["eligible"]
+      }
+    },
+    {
+      "id": "L2",
+      "setup": "/opt/homebrew/bin first and eligible, ~/.local/bin later and eligible",
+      "entries": [
+        { "entry": "/opt/homebrew/bin", "resolved": "/opt/homebrew/bin", "homebrewBin": true },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "link",
+        "reason": "link-home-directory",
+        "dir": "/Users/ana/.local/bin",
+        "entries": ["eligible", "eligible"]
+      }
+    },
+    {
+      "id": "L3",
+      "setup": "Only /opt/homebrew/bin eligible",
+      "entries": [
+        { "entry": "/opt/homebrew/bin", "resolved": "/opt/homebrew/bin", "homebrewBin": true },
+        { "entry": "/usr/bin", "resolved": "/usr/bin", "owner": "root", "writable": false }
+      ],
+      "expected": {
+        "result": "link",
+        "reason": "link-homebrew-directory",
+        "dir": "/opt/homebrew/bin",
+        "entries": ["eligible", "not-writable"]
+      }
+    },
+    {
+      "id": "L4",
+      "setup": "/opt/homebrew/bin/browxai links to this app's wrapper",
+      "entries": [
+        {
+          "entry": "/opt/homebrew/bin",
+          "resolved": "/opt/homebrew/bin",
+          "homebrewBin": true,
+          "command": {
+            "kind": "link",
+            "target": "/Applications/Browxai.app/Contents/Resources/bin/browxai",
+            "targetExists": true,
+            "targetKind": "this"
+          }
+        }
+      ],
+      "expected": {
+        "result": "alreadyLinked",
+        "reason": "already-linked",
+        "dir": "/opt/homebrew/bin",
+        "entries": ["eligible"]
+      }
+    },
+    {
+      "id": "L5",
+      "setup": "No browxai on PATH, the cask manages the link",
+      "context": { "caskManaged": true },
+      "entries": [
+        { "entry": "/opt/homebrew/bin", "resolved": "/opt/homebrew/bin", "homebrewBin": true },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "caskManaged",
+        "reason": "cask-managed",
+        "entries": ["eligible", "eligible"]
+      }
+    },
+    {
+      "id": "L6",
+      "setup": "First browxai links to an older Browxai.app path that no longer exists",
+      "entries": [
+        {
+          "entry": "/opt/homebrew/bin",
+          "resolved": "/opt/homebrew/bin",
+          "homebrewBin": true,
+          "command": {
+            "kind": "link",
+            "target": "/Users/ana/Downloads/Browxai.app/Contents/Resources/bin/browxai",
+            "targetExists": false,
+            "targetKind": "browxai"
+          }
+        }
+      ],
+      "expected": {
+        "result": "replace",
+        "reason": "replace-browxai",
+        "dir": "/opt/homebrew/bin",
+        "oldTarget": "/Users/ana/Downloads/Browxai.app/Contents/Resources/bin/browxai",
+        "entries": ["eligible"]
+      }
+    },
+    {
+      "id": "L7",
+      "setup": "First browxai is the runtime launcher",
+      "entries": [
+        {
+          "entry": "/Users/ana/.local/bin",
+          "resolved": "/Users/ana/.local/bin",
+          "command": {
+            "kind": "link",
+            "target": "/Users/ana/.browxai-runtime/bin/browxai",
+            "targetExists": true,
+            "targetKind": "browxai"
+          }
+        }
+      ],
+      "expected": {
+        "result": "replace",
+        "reason": "replace-browxai",
+        "dir": "/Users/ana/.local/bin",
+        "oldTarget": "/Users/ana/.browxai-runtime/bin/browxai",
+        "entries": ["eligible"]
+      }
+    },
+    {
+      "id": "L8",
+      "setup": "First browxai is a regular file (a person's own script)",
+      "entries": [
+        { "entry": "/Users/ana/bin", "resolved": "/Users/ana/bin", "command": { "kind": "file" } },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "shadowed",
+        "reason": "shadowed-by-file",
+        "dir": "/Users/ana/bin",
+        "entries": ["eligible", "eligible"]
+      }
+    },
+    {
+      "id": "L9",
+      "setup": "First browxai links to /usr/local/lib/other-tool/bin/x",
+      "entries": [
+        {
+          "entry": "/usr/local/bin",
+          "resolved": "/usr/local/bin",
+          "command": {
+            "kind": "link",
+            "target": "/usr/local/lib/other-tool/bin/x",
+            "targetExists": true,
+            "targetKind": "foreign"
+          }
+        },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "shadowed",
+        "reason": "shadowed-by-foreign-link",
+        "dir": "/usr/local/bin",
+        "entries": ["eligible", "eligible"]
+      }
+    },
+    {
+      "id": "L10",
+      "setup": "Candidate directory is world-writable (0777)",
+      "entries": [
+        { "entry": "/Users/ana/shared/bin", "resolved": "/Users/ana/shared/bin", "mode": "0777" }
+      ],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["world-writable"]
+      }
+    },
+    {
+      "id": "L11",
+      "setup": "Candidate directory is group-writable (0775)",
+      "entries": [
+        { "entry": "/Users/ana/team/bin", "resolved": "/Users/ana/team/bin", "mode": "0775" }
+      ],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["group-writable"]
+      }
+    },
+    {
+      "id": "L12",
+      "setup": "~/bin is a symlink to /tmp/x",
+      "entries": [{ "entry": "/Users/ana/bin", "resolved": "/private/tmp/x" }],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["temp-directory"]
+      }
+    },
+    {
+      "id": "L13",
+      "setup": "~/bin is a symlink to ~/tools/bin, user-owned, 0755",
+      "entries": [{ "entry": "/Users/ana/bin", "resolved": "/Users/ana/tools/bin" }],
+      "expected": {
+        "result": "link",
+        "reason": "link-home-directory",
+        "dir": "/Users/ana/tools/bin",
+        "entries": ["eligible"]
+      }
+    },
+    {
+      "id": "L14",
+      "setup": "PATH holds . and an empty entry",
+      "entries": [
+        { "entry": ".", "resolved": "/Users/ana/project", "command": { "kind": "file" } },
+        { "entry": "", "resolved": "/Users/ana/project" },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "link",
+        "reason": "link-home-directory",
+        "dir": "/Users/ana/.local/bin",
+        "entries": ["relative-entry", "empty-entry", "eligible"]
+      }
+    },
+    {
+      "id": "L15",
+      "setup": "Directory owned by another user",
+      "entries": [{ "entry": "/Users/bo/bin", "resolved": "/Users/bo/bin", "owner": "other" }],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["other-owner"]
+      }
+    },
+    {
+      "id": "L16",
+      "setup": "/usr/local/bin owned by root, not writable by the user",
+      "entries": [
+        {
+          "entry": "/usr/local/bin",
+          "resolved": "/usr/local/bin",
+          "owner": "root",
+          "writable": false
+        }
+      ],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["not-writable"]
+      }
+    },
+    {
+      "id": "L17",
+      "setup": "No eligible directory",
+      "entries": [
+        { "entry": "/usr/bin", "resolved": "/usr/bin", "owner": "root", "writable": false },
+        { "entry": "/bin", "resolved": "/bin", "owner": "root", "writable": false },
+        {
+          "entry": "/Users/ana/.local/bin",
+          "exists": false,
+          "isDirectory": false,
+          "resolved": "/Users/ana/.local/bin"
+        }
+      ],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["not-writable", "not-writable", "missing"]
+      }
+    },
+    {
+      "id": "L18",
+      "setup": "A recognised browxai in a root-owned, non-writable directory first on PATH",
+      "entries": [
+        {
+          "entry": "/usr/local/bin",
+          "resolved": "/usr/local/bin",
+          "owner": "root",
+          "writable": false,
+          "command": {
+            "kind": "link",
+            "target": "/usr/local/lib/node_modules/browxai/dist/cli.js",
+            "targetExists": true,
+            "targetKind": "browxai"
+          }
+        },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "shadowed",
+        "reason": "shadowed-in-unsafe-directory",
+        "dir": "/usr/local/bin",
+        "entries": ["not-writable", "eligible"]
+      }
+    },
+    {
+      "id": "L19",
+      "setup": "PATH entry inside the workspace",
+      "context": { "workspace": "/Users/ana/work" },
+      "entries": [
+        { "entry": "/Users/ana/work/bin", "resolved": "/Users/ana/work/bin" },
+        { "entry": "/Users/ana/.local/bin", "resolved": "/Users/ana/.local/bin" }
+      ],
+      "expected": {
+        "result": "link",
+        "reason": "link-home-directory",
+        "dir": "/Users/ana/.local/bin",
+        "entries": ["workspace", "eligible"]
+      }
+    },
+    {
+      "id": "L20",
+      "setup": "~/.local/bin eligible, an ancestor of it writable by another user",
+      "entries": [
+        {
+          "entry": "/Users/ana/.local/bin",
+          "resolved": "/Users/ana/.local/bin",
+          "ancestorWritableByOther": true
+        }
+      ],
+      "expected": {
+        "result": "noSafeDirectory",
+        "reason": "no-safe-directory",
+        "entries": ["ancestor-writable"]
+      }
+    }
+  ]
+}

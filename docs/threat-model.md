@@ -885,6 +885,37 @@ signatures` for good, and makes at most 6 registry contacts and 2 applies a day.
 - **The signed macOS app** never runs runtime code: every `runtime` command exits 2
   inside it.
 
+### The `browxai` command link on `PATH`
+
+browxai can put its command on your `PATH` as a symbolic link in a directory that
+is already there. Other programs run whatever that directory holds, so one rule
+decides where the link goes and one writer makes it. `runtime install --link`
+keeps its fixed `~/.local/bin` link until it moves onto this rule.
+
+- **Defends against:** a link in a directory another user can change, a symbolic
+  link that leads into such a directory, a link that replaces your own script or
+  another tool's link, and a write that needs administrator rights.
+- **Where it may go.** An absolute `PATH` entry for an existing directory, owned by
+  you or root, not writable by group or others, writable by you with no
+  escalation, and outside temporary directories, the app bundle and the
+  workspace. No ancestor may be changeable by another user. A sticky ancestor such
+  as `/tmp` counts as safe only when its child on the path is owned by you or
+  root. A `PATH` entry that is a symbolic link is judged by the directory it
+  resolves to. `.` and empty entries are never used.
+- **What it never replaces.** The first `browxai` on `PATH` decides. A regular file,
+  or a link to anything that is not a browxai install, leaves everything as it
+  is, since a link later on `PATH` would never run. A link to an older browxai
+  install is replaced only after you confirm, and only when it still points where
+  it did when you were asked.
+- **How it writes.** Each component from `/` down is checked to be a real directory
+  with no symbolic link. The directory is then opened with `O_NOFOLLOW` and its
+  descriptor checked against that walk, before and after the write. A new link is
+  created in place and fails if a file appeared meanwhile. A replace makes the new
+  link under a temporary name and renames it over the old one. No step uses
+  `sudo`.
+- **No safe directory:** no existing `PATH` directory is written. The fallback is
+  `~/.local/bin`, with the one `export` line that adds it to `PATH`.
+
 ## What browxai explicitly does NOT defend against
 
 | Concern                                                                                  | Why we don't defend                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | What to do instead                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |

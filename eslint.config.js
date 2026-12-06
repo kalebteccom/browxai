@@ -830,6 +830,7 @@ export default tseslint.config(
       "src/replay/**/*.ts",
       "src/tools/**/*.ts",
       "src/transport/**/*.ts",
+      "src/setup/**/*.ts",
     ],
     ignores: ["**/*.test.ts"],
     rules: {
