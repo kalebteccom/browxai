@@ -1,8 +1,9 @@
-// Local self-check for pure parts of the desktop helper, part of
+// Local self-check for three pure parts of the desktop helper, part of
 // status-model-check.swift. Not compiled into Browxai.app or the helper and not
 // run in CI: the human-first idle time with the helper's own events left out
-// (macos/desktop-helper/human-idle-model.swift), and resolving an element path
-// in a fake tree (ax-path-model.swift).
+// (macos/desktop-helper/human-idle-model.swift), resolving an element path in a
+// fake tree (ax-path-model.swift), and the checked state of a toggle
+// (ax-toggle-model.swift).
 
 import Foundation
 
@@ -28,6 +29,7 @@ extension StatusModelCheck {
     static func checkDesktopInputModels() {
         checkHumanIdleLedger()
         checkElementPathResolution()
+        checkToggleState()
     }
 
     // MARK: - Human first
@@ -263,5 +265,46 @@ extension StatusModelCheck {
         if case .found(let node, let again) = axResolvePath(SizedTree(), root: sizedRoot, indexPath: [listedIndex], expect: want) {
             check(node.label == "Docs" && !again, "path: the resolver finds it at that index with no re-resolution")
         } else { check(false, "path: the resolver finds it at that index with no re-resolution") }
+    }
+
+    // MARK: - Checked state
+
+    static func checkToggleState() {
+        let cases: [(role: String, subrole: String?, value: String?, want: String?, name: String)] = [
+            ("AXCheckBox", nil, "1", "true", "a native check box on"),
+            ("AXCheckBox", nil, "0", "false", "a native check box off"),
+            ("AXCheckBox", nil, "2", "mixed", "a native check box mixed"),
+            ("AXCheckBox", nil, "true", "true", "a boolean value on"),
+            ("AXCheckBox", nil, "false", "false", "a boolean value off"),
+            ("AXCheckBox", nil, " TRUE ", "true", "a string value, any case and spacing"),
+            ("AXCheckBox", nil, "mixed", "mixed", "a mixed string"),
+            ("AXCheckBox", nil, "on", "true", "on"),
+            ("AXCheckBox", nil, "off", "false", "off"),
+            ("AXCheckBox", nil, nil, nil, "no value"),
+            ("AXCheckBox", nil, "", nil, "an empty value"),
+            ("AXCheckBox", nil, "7", nil, "a number that is no state"),
+            ("AXCheckBox", nil, "<secure>", nil, "a secure value"),
+            ("AXRadioButton", nil, "1", "true", "a radio button"),
+            ("AXRadioButton", nil, "0", "false", "a radio button off"),
+            ("AXCheckBox", "AXSwitch", "1", "true", "a switch"),
+            ("AXCheckBox", "AXToggle", "0", "false", "a toggle button"),
+            ("AXButton", "AXToggle", "1", "true", "a toggle subrole on another role"),
+            ("AXSwitch", nil, "1", "true", "the switch role"),
+            ("AXButton", nil, "1", nil, "a button"),
+            ("AXTextField", nil, "true", nil, "a text field that says true"),
+            ("AXSlider", nil, "1", nil, "a slider"),
+        ]
+        for c in cases {
+            check(axToggleState(role: c.role, subrole: c.subrole, value: c.value) == c.want, "toggle: \(c.name)")
+        }
+        check(axIsToggle(role: "AXCheckBox", subrole: nil) && axIsToggle(role: "AXButton", subrole: "AXSwitch"), "toggle: toggle roles")
+        check(!axIsToggle(role: "AXButton", subrole: nil) && !axIsToggle(role: "AXTextField", subrole: "AXSecureTextField"),
+              "toggle: other roles are not toggles")
+        check(axToggleGapDiagnostic(count: 0) == nil, "toggle: no gap, no log line")
+        check(
+            axToggleGapDiagnostic(count: 1) == "tree walk: 1 check box, radio button, switch or toggle element gave no value the checked state rule reads",
+            "toggle: one gap is counted")
+        check(axToggleGapDiagnostic(count: 3)?.hasPrefix("tree walk: 3 ") == true && axToggleGapDiagnostic(count: 3)?.contains("elements") == true,
+              "toggle: the log line is a count only")
     }
 }

@@ -76,6 +76,9 @@ export interface DesktopNode {
   visible: boolean;
   focused?: boolean;
   selected?: boolean;
+  /** A check box, radio button, switch or toggle's state, from its value. The
+   *  macOS helper sends it; a node without it shows no checked state. */
+  checked?: "true" | "false" | "mixed";
   /** Frame in screen coordinates. */
   rect: NativeRect;
   /** The top-level window the node belongs to. A string, because an HWND is

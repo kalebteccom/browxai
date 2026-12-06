@@ -141,6 +141,50 @@ describe("desktop element paths", () => {
   });
 });
 
+describe("desktop checked state", () => {
+  it("shows the helper's checked state on check boxes and radios and drops the raw value", () => {
+    const tree = node({
+      role: "AXWindow",
+      children: [
+        node({ role: "AXCheckBox", label: "On", value: "1", checked: "true" }),
+        node({ role: "AXCheckBox", label: "Off", value: "0", checked: "false" }),
+        node({ role: "AXCheckBox", label: "Some", value: "2", checked: "mixed" }),
+        node({ role: "AXRadioButton", label: "Pick", value: "1", checked: "true" }),
+        node({ role: "AXCheckBox", label: "Old helper", value: "1" }),
+        node({
+          role: "AXTabGroup",
+          children: [
+            node({ role: "AXRadioButton", label: "Tab", checked: "true", selected: true }),
+          ],
+        }),
+      ],
+    });
+    const { root } = composeDesktopTree("macos", tree, new RefRegistry());
+    const byName = new Map([...walk(root)].map((x) => [x.node.name, x.node]));
+    expect(byName.get("On")).toMatchObject({ role: "checkbox", checked: true });
+    expect(byName.get("On")?.value).toBeUndefined();
+    expect(byName.get("Off")).toMatchObject({ checked: false });
+    expect(byName.get("Some")).toMatchObject({ checked: "mixed" });
+    expect(byName.get("Pick")).toMatchObject({ role: "radio", checked: true });
+    // A helper without the field shows the raw value as before.
+    expect(byName.get("Old helper")?.checked).toBeUndefined();
+    expect(byName.get("Old helper")?.value).toBe("1");
+    // A radio button inside a tab group is a tab: selected, never checked.
+    expect(byName.get("Tab")).toMatchObject({ role: "tab", selected: true });
+    expect(byName.get("Tab")?.checked).toBeUndefined();
+  });
+
+  it("never shows a checked state on a secure node", () => {
+    const tree = node({
+      role: "AXWindow",
+      children: [node({ role: "AXCheckBox", label: "Odd", secure: true, checked: "true" })],
+    });
+    const { root } = composeDesktopTree("macos", tree, new RefRegistry());
+    const odd = [...walk(root)].find((x) => x.node.name === "Odd")?.node;
+    expect(odd?.checked).toBeUndefined();
+  });
+});
+
 describe("composeDesktopTree from hand-written macOS golden", () => {
   it("maps roles, contextual tab role, identifiers, and masks secure field values", () => {
     expect(GOLDEN._note).toContain("NOT recorded");

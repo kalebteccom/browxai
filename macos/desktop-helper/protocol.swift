@@ -87,6 +87,9 @@ struct WireNode: Encodable {
     let visible: Bool
     let focused: Bool?
     let selected: Bool?
+    /// `true`, `false` or `mixed` for a check box, radio button, switch or
+    /// toggle whose value says so (ax-toggle-model.swift); absent otherwise.
+    let checked: String?
     let rect: WireRect
     let windowId: String
     let pid: Int32

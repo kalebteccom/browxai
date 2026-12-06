@@ -563,6 +563,8 @@ private final class WalkState {
     let startedAt: CFAbsoluteTime
     var visitedNodes: Int = 0
     var truncated: WireTruncation? = nil
+    /// Toggles whose value gave no checked state, for the log.
+    var togglesWithoutState: Int = 0
 
     init(budget: TreeBudget) {
         self.budget = budget
@@ -633,6 +635,10 @@ private func walkElement(
         axStringifiableValue(axCopyMultiple(element, attributes: [kAXValueAttribute as String])[kAXValueAttribute as String])
     }
 
+    // A check box, radio button, switch or toggle shows its state from that
+    // same value, whatever its shape (ax-toggle-model.swift).
+    let checked = secure ? nil : axToggleState(role: role, subrole: subrole, value: value)
+    if checked == nil && !secure && axIsToggle(role: role, subrole: subrole) { state.togglesWithoutState += 1 }
     let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
     let focused = axBool(attrs[kAXFocusedAttribute as String])
     let selected = axBool(attrs[kAXSelectedAttribute as String])
@@ -661,11 +667,20 @@ private func walkElement(
         visible: visible,
         focused: focused,
         selected: selected,
+        checked: checked,
         rect: WireRect(x: pos.x, y: pos.y, width: sz.width, height: sz.height),
         windowId: windowId,
         pid: pid,
         children: children
     )
+}
+
+/// A count on stderr when toggles gave no checked state, so a live run shows
+/// whether an app's values are missing or in a shape the rule does not read.
+private func logToggleGaps(_ state: WalkState) {
+    if let line = axToggleGapDiagnostic(count: state.togglesWithoutState) {
+        FileHandle.standardError.write(Data(("browxai-desktop-helper: " + line + "\n").utf8))
+    }
 }
 
 func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTree {
@@ -705,11 +720,13 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             visible: true,
             focused: nil,
             selected: nil,
+            checked: nil,
             rect: WireRect(x: 0, y: 0, width: 0, height: 0),
             windowId: windowId,
             pid: pid,
             children: windowNodes
         )
+        logToggleGaps(state)
         return WireTree(root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
     }
 
@@ -725,6 +742,7 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             message: "could not walk window '\(windowId)' for pid \(pid)"
         )
     }
+    logToggleGaps(state)
     return WireTree(root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
 }
 
