@@ -1,0 +1,219 @@
+// The Chromium web accessibility tree for one session (RFC 0021 section 4):
+// `axTreeEnable` and `axTreeRestore`, and every restore the helper does on its
+// own. The journal rules and the file live in ax-tree-journal.swift.
+//
+// Who restores, and when:
+//   - `axTreeRestore` from the connection that enabled it (session close, or an
+//     open that failed after the enable);
+//   - the connection ending (the daemon closed it or died): every flag it set;
+//   - the operator Stop timer, SIGTERM and SIGINT, and the standalone idle
+//     exit: every flag, within half a second, then the helper exits;
+//   - the next start, from the journal, after a crash or kill -9.
+// A flag is restored only when the last connection that enabled it lets go,
+// only to a value the helper read, and only on the same process (pid, start
+// time and bundle id). An entry whose prior value is unknown is dropped and
+// the flag stays on until the app quits. VoiceOver's own flag,
+// AXEnhancedUserInterface, is never read or written.
+//
+// The state is shared by the serial queue (requests, connection ends) and the
+// signal queue (Stop, SIGTERM), so one lock guards it. An enable holds it from
+// its Stop check to its write, so a Stop restore that runs after the latch
+// always sees the entry.
+
+import AppKit
+import ApplicationServices
+import Darwin
+import Foundation
+
+private let axTreeLock = NSLock()
+private var axTreeJournalFile: String? = nil
+private var axTreeEntries: [AxTreeJournalEntry] = []
+private var axTreeOwners = AxTreeOwners()
+
+/// Per-call Accessibility timeout for restores on the way out.
+private let axTreeExitCallTimeoutSeconds: Float = 0.25
+/// How long the exit paths spend restoring before the helper leaves anyway.
+let axTreeExitBudgetSeconds: TimeInterval = 0.5
+
+private let axTreeJournalFailedCode = "desktop-ax-tree-journal-failed"
+
+private func axTreeLog(_ message: String) {
+    FileHandle.standardError.write(Data(("browxai-desktop-helper: ax-tree: " + message + "\n").utf8))
+}
+
+/// The kernel's start time for `pid` and its bundle id, or nil when either is missing.
+func axTreeProcessFacts(pid: Int32) -> AxTreeProcessFacts? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    let tv = info.kp_proc.p_starttime
+    guard tv.tv_sec > 0,
+        let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, !bundleId.isEmpty
+    else { return nil }
+    return AxTreeProcessFacts(startTime: Int64(tv.tv_sec) * 1_000_000 + Int64(tv.tv_usec), bundleId: bundleId)
+}
+
+private func readFlag(_ app: AXUIElement) -> AxTreeFlagRead {
+    var raw: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(app, axManualAccessibilityAttribute as CFString, &raw)
+    let value = (raw as? NSNumber)?.boolValue
+    return axTreeFlagRead(readError: err.rawValue, value: value)
+}
+
+private func writeFlag(_ app: AXUIElement, _ value: Bool) -> AXError {
+    return AXUIElementSetAttributeValue(
+        app, axManualAccessibilityAttribute as CFString, value ? kCFBooleanTrue : kCFBooleanFalse)
+}
+
+/// Write the in-memory entries. Called with the lock held.
+private func persistLocked() -> String? {
+    guard let path = axTreeJournalFile else { return "the journal path is not set" }
+    return writeAxTreeJournal(axTreeEntries, at: path)
+}
+
+/// Put one entry's prior value back. True when the entry is done with (restored,
+/// unknown, or its process gone); false keeps it for the next start.
+private func restoreEntryLocked(_ entry: AxTreeJournalEntry, callTimeout: Float?) -> Bool {
+    let facts = axTreeProcessFacts(pid: entry.pid)
+    switch axTreeReplayStep(entry, facts: facts, denied: (try? requireTargetNotDenied(pid: entry.pid)) == nil) {
+    case .dropGone, .dropDenied:
+        return true
+    case .dropUnknown:
+        axTreeLog("pid \(entry.pid) (\(entry.bundleId)): prior value unknown, left on until the app quits")
+        return true
+    case .restore(let value):
+        let app = appElement(for: entry.pid)
+        if let timeout = callTimeout { AXUIElementSetMessagingTimeout(app, timeout) }
+        let err = writeFlag(app, value)
+        if err == .success || err == .invalidUIElement { return true }
+        axTreeLog("pid \(entry.pid) (\(entry.bundleId)): restore failed (\(axErrorName(err.rawValue))), kept for the next start")
+        return false
+    }
+}
+
+/// Restore `keys` whose last owner just let go, then save the journal.
+private func restoreKeysLocked(_ keys: [AxTreeKey], callTimeout: Float?, deadline: Date? = nil) {
+    var changed = false
+    for key in keys {
+        if let deadline = deadline, Date() >= deadline { break }
+        guard let entry = axTreeEntries.first(where: { $0.key == key }) else { continue }
+        axTreeOwners.drop(key)
+        if restoreEntryLocked(entry, callTimeout: callTimeout) {
+            axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
+            changed = true
+        }
+    }
+    if changed, let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
+}
+
+/// `axTreeEnable { pid }` from connection `connection`.
+func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireTargetNotDenied(pid: pid)
+    guard let facts = axTreeProcessFacts(pid: pid) else {
+        throw HelperError(
+            code: "desktop-app-not-running",
+            message: "pid \(pid) is not a running application with a bundle id; its web accessibility tree was not changed."
+        )
+    }
+    let app = appElement(for: pid)
+    axTreeLock.lock()
+    defer { axTreeLock.unlock() }
+    try requireNotStopped()
+    let key = AxTreeKey(pid: pid, startTime: facts.startTime, attribute: axManualAccessibilityAttribute)
+    let existing = axTreeEntries.first(where: { $0.key == key })
+    let step = axTreeEnableStep(existing: existing, read: existing == nil ? readFlag(app) : .unreadable)
+    switch step {
+    case .alreadyOn, .unsupported:
+        return WireAxTreeEnable(state: axTreeEnableAnswer(step))
+    case .join:
+        break
+    case .record(let prior):
+        let entry = AxTreeJournalEntry(
+            pid: pid, startTime: facts.startTime, bundleId: facts.bundleId,
+            attribute: axManualAccessibilityAttribute, prior: prior)
+        let before = axTreeEntries
+        axTreeEntries = axTreeJournalAdding(axTreeEntries, entry).entries
+        // Write-ahead: nothing is set unless the journal holds the prior value.
+        if let problem = persistLocked() {
+            axTreeEntries = before
+            throw HelperError(
+                code: axTreeJournalFailedCode,
+                message: "could not record the prior value (\(problem)); the web accessibility tree was not changed."
+            )
+        }
+    }
+    axTreeOwners.add(key, connection: connection)
+    let err = writeFlag(app, true)
+    guard err == .success else {
+        if err.rawValue == axErrorAttributeUnsupportedRaw && step != .join {
+            axTreeOwners.drop(key)
+            axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
+            if let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
+            return WireAxTreeEnable(state: "unsupported")
+        }
+        throw HelperError(
+            code: desktopActionFailedCode,
+            message: "setting \(axManualAccessibilityAttribute) failed (\(axErrorName(err.rawValue))); the prior value stays recorded for the restore."
+        )
+    }
+    return WireAxTreeEnable(state: axTreeEnableAnswer(step))
+}
+
+/// `axTreeRestore { pid }` from connection `connection`. Lets go of what that
+/// connection enabled on `pid`; nothing recorded is a no-op.
+func performAxTreeRestore(pid: Int32, connection: Int) throws {
+    try requireNotStopped()
+    try requireTrusted()
+    try requireTargetNotDenied(pid: pid)
+    axTreeLock.lock()
+    defer { axTreeLock.unlock() }
+    let mine = axTreeOwners.keys(ownedBy: connection).filter { $0.pid == pid }
+    let released = mine.filter { axTreeOwners.remove($0, connection: connection) }
+    restoreKeysLocked(released, callTimeout: nil)
+}
+
+/// The connection ended: restore what only it held. Runs on the serial queue.
+func restoreAxTreeFlags(ownedBy connection: Int) {
+    axTreeLock.lock()
+    defer { axTreeLock.unlock() }
+    let mine = axTreeOwners.keys(ownedBy: connection)
+    let released = mine.filter { axTreeOwners.remove($0, connection: connection) }
+    restoreKeysLocked(released, callTimeout: nil)
+}
+
+/// Stop, SIGTERM, SIGINT and the idle exit: restore everything, bounded by
+/// `axTreeExitBudgetSeconds`. What is left stays in the journal for the next start.
+func restoreAllAxTreeFlags() {
+    let deadline = Date(timeIntervalSinceNow: axTreeExitBudgetSeconds)
+    guard axTreeLock.lock(before: deadline) else {
+        axTreeLog("busy at exit; the journal covers the next start")
+        return
+    }
+    defer { axTreeLock.unlock() }
+    restoreKeysLocked(axTreeEntries.map { $0.key }, callTimeout: axTreeExitCallTimeoutSeconds, deadline: deadline)
+}
+
+/// At start, before any client: adopt the journal at `path` and restore what a
+/// previous helper left on.
+func replayAxTreeJournal(at path: String) {
+    axTreeLock.lock()
+    defer { axTreeLock.unlock() }
+    axTreeJournalFile = path
+    switch readAxTreeJournal(at: path) {
+    case .missing:
+        return
+    case .unreadable(let why):
+        axTreeLog("journal not replayed: \(why)")
+        return
+    case .entries(let entries):
+        axTreeEntries = entries
+        guard AXIsProcessTrusted() else {
+            axTreeLog("no Accessibility permission; \(entries.count) journal entries kept for the next start")
+            return
+        }
+        restoreKeysLocked(entries.map { $0.key }, callTimeout: nil)
+    }
+}

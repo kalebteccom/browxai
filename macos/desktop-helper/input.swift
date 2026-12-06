@@ -68,7 +68,7 @@ private func configuredHumanPauseMs() -> Int {
     return parsed
 }
 
-private func requireNotStopped() throws {
+func requireNotStopped() throws {
     if isOperatorStopped() {
         throw HelperError(
             code: "desktop-stopped-by-operator",
@@ -98,7 +98,7 @@ private func requireNotDeniedSystemBundle(_ bundleId: String, verb: String) thro
     }
 }
 
-private func requireTargetNotDenied(pid: Int32) throws {
+func requireTargetNotDenied(pid: Int32) throws {
     // The helper's own pid is refused without a lookup, so a missing bundle id
     // can never let input through to it.
     if pid == getpid() {
@@ -231,9 +231,27 @@ private func requirePointInTarget(target: WireInputTarget, at point: CGPoint) th
     }
 }
 
+/// The tree walk's rule (axLooksSecure), read from the element itself.
 private func isSecureElement(_ element: AXUIElement) -> Bool {
-    let attrs = axCopyMultiple(element, attributes: [kAXSubroleAttribute as String])
-    return axString(attrs[kAXSubroleAttribute as String]) == "AXSecureTextField"
+    let attrs = axCopyMultiple(
+        element,
+        attributes: [
+            kAXRoleAttribute as String, kAXSubroleAttribute as String, kAXRoleDescriptionAttribute as String,
+            kAXIdentifierAttribute as String, axDomIdentifierAttribute, kAXPlaceholderValueAttribute as String,
+            kAXTitleAttribute as String, kAXDescriptionAttribute as String,
+        ]
+    )
+    return axLooksSecure(
+        AxSecureMarkers(
+            role: axString(attrs[kAXRoleAttribute as String]),
+            subrole: axString(attrs[kAXSubroleAttribute as String]),
+            roleDescription: axString(attrs[kAXRoleDescriptionAttribute as String]),
+            identifier: axString(attrs[kAXIdentifierAttribute as String]),
+            domIdentifier: axString(attrs[axDomIdentifierAttribute]),
+            placeholder: axString(attrs[kAXPlaceholderValueAttribute as String]),
+            title: axString(attrs[kAXTitleAttribute as String]),
+            description: axString(attrs[kAXDescriptionAttribute as String])
+        ))
 }
 
 private func requireNotSecureInput(pid: Int32) throws {

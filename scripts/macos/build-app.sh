@@ -122,7 +122,7 @@ ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
 for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-helper-freshness-model.swift launcher/status-helper-freshness-io.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-capability-model.swift launcher/status-capability-rows.swift launcher/status-capability-io.swift launcher/status-capability-write-model.swift launcher/status-capability-write-io.swift launcher/status-capability-pane-model.swift launcher/status-capability-pane-io.swift launcher/status-capability-toggle-model.swift launcher/status-capability-toggle-io.swift launcher/status-capability-pane.swift launcher/status-daemon-env-model.swift launcher/status-owner-auth-model.swift launcher/status-owner-auth.swift launcher/status-update-version-model.swift launcher/status-update-release-model.swift launcher/status-update-verify-model.swift launcher/status-update-schedule-model.swift launcher/status-update-state-model.swift launcher/status-update-machine-model.swift launcher/status-update-fetch-model.swift launcher/status-update-scheduler-model.swift launcher/status-update-state-io.swift launcher/status-update-session-io.swift launcher/status-update-coordinator.swift launcher/status-update-runner.swift launcher/status-update-notes-model.swift launcher/status-update-section-model.swift launcher/status-update-section.swift launcher/status-app-menu-model.swift launcher/status-operator-protocol-model.swift launcher/status-operator-server-model.swift launcher/status-operator-access-model.swift launcher/status-operator-io.swift launcher/status-operator-handoff-model.swift launcher/status-operator-handoff-io.swift launcher/status-operator-host-model.swift launcher/status-operator-host.swift launcher/status-approval-model.swift launcher/status-prompt-model.swift launcher/status-prompt-flow-model.swift launcher/status-prompt-coordinator.swift launcher/status-prompt-alert.swift launcher/status-bar.swift launcher/main.swift \
   Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
-  desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/ax-action-model.swift desktop-helper/ax-read-model.swift desktop-helper/input.swift desktop-helper/lifecycle.swift desktop-helper/serve-model.swift desktop-helper/main.swift; do
+  desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/ax-action-model.swift desktop-helper/ax-read-model.swift desktop-helper/ax-secure-model.swift desktop-helper/input.swift desktop-helper/lifecycle.swift desktop-helper/serve-model.swift desktop-helper/ax-tree-journal.swift desktop-helper/ax-tree.swift desktop-helper/main.swift; do
   [ -f "$MACOS_DIR/$f" ] || die "missing $MACOS_DIR/$f"
 done
 
@@ -405,9 +405,12 @@ DESKTOP_HELPER_SOURCES=(
   "$MACOS_DIR/desktop-helper/capture.swift"
   "$MACOS_DIR/desktop-helper/ax-action-model.swift"
   "$MACOS_DIR/desktop-helper/ax-read-model.swift"
+  "$MACOS_DIR/desktop-helper/ax-secure-model.swift"
   "$MACOS_DIR/desktop-helper/input.swift"
   "$MACOS_DIR/desktop-helper/lifecycle.swift"
   "$MACOS_DIR/desktop-helper/serve-model.swift"
+  "$MACOS_DIR/desktop-helper/ax-tree-journal.swift"
+  "$MACOS_DIR/desktop-helper/ax-tree.swift"
   "$MACOS_DIR/desktop-helper/main.swift"
 )
 DESKTOP_HELPER_INPUTS=()

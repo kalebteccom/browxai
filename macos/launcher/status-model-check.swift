@@ -3,7 +3,9 @@
 // macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
 // macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the window list
 // read and serving several clients (macos/desktop-helper/ax-read-model.swift and
-// serve-model.swift, in status-desktop-helper-check.swift), the stale helper restart at
+// serve-model.swift, in status-desktop-helper-check.swift), the web accessibility tree
+// journal and the password field rule (macos/desktop-helper/ax-tree-journal.swift and
+// ax-secure-model.swift, in status-ax-tree-check.swift), the stale helper restart at
 // app start (status-helper-freshness-check.swift), the capability
 // settings model (status-capability-check.swift, against test/fixtures/app-settings/),
 // the owner authentication gate with a fake authenticator (status-owner-auth-check.swift),
@@ -37,6 +39,8 @@
 //     macos/desktop-helper/lifecycle.swift macos/desktop-helper/ax-action-model.swift \
 //     macos/desktop-helper/ax-read-model.swift macos/desktop-helper/serve-model.swift \
 //     macos/launcher/status-desktop-helper-check.swift \
+//     macos/desktop-helper/ax-secure-model.swift macos/desktop-helper/ax-tree-journal.swift \
+//     macos/launcher/status-ax-tree-check.swift \
 //     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \
 //     macos/launcher/status-capability-io.swift macos/launcher/status-capability-check.swift \
@@ -1530,6 +1534,8 @@ enum StatusModelCheck {
         // The window list read and serving several clients (status-desktop-helper-check.swift)
         checkDesktopHelperReads()
         checkDesktopHelperServe()
+        // The web accessibility tree journal and password fields (status-ax-tree-check.swift)
+        checkAxTree()
         // A helper left from an older build at app start (status-helper-freshness-check.swift)
         checkHelperFreshness()
         // The launcher handoff of the settings file (status-daemon-env-check.swift)

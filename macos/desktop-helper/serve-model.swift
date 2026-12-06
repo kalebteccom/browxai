@@ -117,22 +117,29 @@ struct DesktopHelperReply {
     let closeAfter: Bool
 }
 
+/// The connection a request came in on: its peer role, and its id in the
+/// client table, which the web tree restore keys on (ax-tree.swift).
+struct DesktopHelperCaller: Equatable {
+    let role: PeerRole
+    let connection: Int
+}
+
 /// Puts each request on the serial queue and hands its reply back to the
 /// connection that sent it. The request body (`execute`) only ever runs on the
 /// queue.
 final class DesktopHelperRequestRouter {
     private let work: DesktopHelperSerialWork
-    private let execute: (Data, PeerRole) -> DesktopHelperReply
+    private let execute: (Data, DesktopHelperCaller) -> DesktopHelperReply
 
-    init(work: DesktopHelperSerialWork, execute: @escaping (Data, PeerRole) -> DesktopHelperReply) {
+    init(work: DesktopHelperSerialWork, execute: @escaping (Data, DesktopHelperCaller) -> DesktopHelperReply) {
         self.work = work
         self.execute = execute
     }
 
-    func submit(line: Data, role: PeerRole, reply: @escaping (DesktopHelperReply) -> Void) {
+    func submit(line: Data, caller: DesktopHelperCaller, reply: @escaping (DesktopHelperReply) -> Void) {
         let execute = self.execute
         work.submit {
-            reply(execute(line, role))
+            reply(execute(line, caller))
         }
     }
 }

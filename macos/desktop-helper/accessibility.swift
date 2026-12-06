@@ -1,7 +1,9 @@
 // macOS Accessibility (AXUIElement) and NSWorkspace reads (RFC 0016 section 5.1).
 //
 // Security invariant (RFC 0016 section 9, D17):
-//   Never read kAXValueAttribute on a node whose subrole is AXSecureTextField.
+//   Never read kAXValueAttribute on a node axLooksSecure marks (the
+//   AXSecureTextField subrole, or a text field whose role description,
+//   identifiers, placeholder or label say "password"; ax-secure-model.swift).
 //   Emit secure: true and value: "<secure>" without asking AX for the value.
 
 import AppKit
@@ -501,7 +503,9 @@ func hitTestPoint(x: Double, y: Double) throws -> WireHit {
 private let nodeBaseAttributes: [String] = [
     kAXRoleAttribute as String,
     kAXSubroleAttribute as String,
+    kAXRoleDescriptionAttribute as String,
     kAXIdentifierAttribute as String,
+    axDomIdentifierAttribute,
     kAXTitleAttribute as String,
     kAXDescriptionAttribute as String,
     kAXPlaceholderValueAttribute as String,
@@ -568,21 +572,29 @@ private func walkElement(
     }
 
     state.visitedNodes += 1
-    let secure = (subrole == "AXSecureTextField")
-    let value: String?
-    if secure {
-        // Security invariant: never query kAXValueAttribute on a secure text field.
-        value = "<secure>"
-    } else {
-        let valAttrs = axCopyMultiple(element, attributes: [kAXValueAttribute as String])
-        value = axStringifiableValue(valAttrs[kAXValueAttribute as String])
-    }
-
-    let label =
-        axString(attrs[kAXTitleAttribute as String])
-        ?? axString(attrs[kAXDescriptionAttribute as String])
     let identifier = axString(attrs[kAXIdentifierAttribute as String])
     let placeholder = axString(attrs[kAXPlaceholderValueAttribute as String])
+    let title = axString(attrs[kAXTitleAttribute as String])
+    let description = axString(attrs[kAXDescriptionAttribute as String])
+    let secure = axLooksSecure(
+        AxSecureMarkers(
+            role: role,
+            subrole: subrole,
+            roleDescription: axString(attrs[kAXRoleDescriptionAttribute as String]),
+            identifier: identifier,
+            domIdentifier: axString(attrs[axDomIdentifierAttribute]),
+            placeholder: placeholder,
+            title: title,
+            description: description
+        ))
+    // Security invariant: kAXValueAttribute is read only inside this closure,
+    // and axNodeValue never calls it for a secure element. The self-check
+    // holds this file to that one read.
+    let value = axNodeValue(secure: secure) {
+        axStringifiableValue(axCopyMultiple(element, attributes: [kAXValueAttribute as String])[kAXValueAttribute as String])
+    }
+
+    let label = title ?? description
     let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
     let focused = axBool(attrs[kAXFocusedAttribute as String])
     let selected = axBool(attrs[kAXSelectedAttribute as String])

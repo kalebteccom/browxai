@@ -4,7 +4,8 @@
 // Compiled with plain swiftc (no Package.swift, no Xcode project) at macOS 14.0 target:
 //   swiftc -O -target arm64-apple-macos14.0 \
 //     protocol.swift peer-auth.swift accessibility.swift capture.swift ax-action-model.swift \
-//     ax-read-model.swift input.swift lifecycle.swift serve-model.swift main.swift \
+//     ax-read-model.swift ax-secure-model.swift input.swift lifecycle.swift serve-model.swift \
+//     ax-tree-journal.swift ax-tree.swift main.swift \
 //     -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
@@ -13,7 +14,9 @@
 // Default socket: ~/Library/Application Support/Browxai/run/desktop-helper.sock
 // With `--managed` (Browxai.app, launchd, the browxai daemon) it stays up and exits
 // cleanly when the operator Stop marker appears; see lifecycle.swift. Run by hand
-// without it, it exits cleanly after 5 minutes of idle time.
+// without it, it exits cleanly after 5 minutes of idle time. Every way out, and
+// every connection that ends, restores the web accessibility tree flags it set;
+// a start replays the journal a killed helper left (ax-tree.swift).
 
 import ApplicationServices
 import CoreGraphics
@@ -33,6 +36,7 @@ private let activityLock = NSLock()
 private var managedStopMarker: String? = nil
 private let mutatingMethods: Set<String> = [
     "launch", "quit", "focusWindow", "act", "setValue", "pointer", "keys", "text", "scroll",
+    "axTreeEnable", "axTreeRestore",
 ]
 
 private func touchActivity() {
@@ -177,8 +181,8 @@ private func writeAll(fd: Int32, data: Data) -> Bool {
     }
 }
 
-private func dispatchRequest(id: Int, method: String, params: [String: Any], role: PeerRole) -> Data {
-    guard peerMayCall(role: role, method: method) else {
+private func dispatchRequest(id: Int, method: String, params: [String: Any], caller: DesktopHelperCaller) -> Data {
+    guard peerMayCall(role: caller.role, method: method) else {
         return encodeErr(
             id: id,
             code: "desktop-helper-peer-method-forbidden",
@@ -205,7 +209,8 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], rol
                     accessibility: AXIsProcessTrusted(),
                     screenRecording: CGPreflightScreenCaptureAccess()
                 ),
-                stopped: isOperatorStopped()
+                stopped: isOperatorStopped(),
+                features: [desktopFeatureAxTree]
             )
             return encodeOk(id: id, result: payload)
 
@@ -331,6 +336,15 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], rol
             try performScroll(target: target, x: x, y: y, dx: dx, dy: dy)
             return encodeOkNull(id: id)
 
+        case "axTreeEnable":
+            let pid = Int32(try requireInt(params, "pid"))
+            return encodeOk(id: id, result: try performAxTreeEnable(pid: pid, connection: caller.connection))
+
+        case "axTreeRestore":
+            let pid = Int32(try requireInt(params, "pid"))
+            try performAxTreeRestore(pid: pid, connection: caller.connection)
+            return encodeOkNull(id: id)
+
         case "close":
             return encodeOkNull(id: id)
 
@@ -359,7 +373,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], rol
     }
 }
 
-private func handleLine(_ lineData: Data, role: PeerRole) -> DesktopHelperReply {
+private func handleLine(_ lineData: Data, caller: DesktopHelperCaller) -> DesktopHelperReply {
     guard let obj = try? JSONSerialization.jsonObject(with: lineData, options: []),
         let dict = obj as? [String: Any],
         (dict["jsonrpc"] as? String) == "2.0",
@@ -379,7 +393,7 @@ private func handleLine(_ lineData: Data, role: PeerRole) -> DesktopHelperReply 
     }
     let id = idNum.intValue
     let params = (dict["params"] as? [String: Any]) ?? [:]
-    let resp = dispatchRequest(id: id, method: method, params: params, role: role)
+    let resp = dispatchRequest(id: id, method: method, params: params, caller: caller)
     return DesktopHelperReply(response: resp, closeAfter: method == "close")
 }
 
@@ -413,10 +427,10 @@ private let clientTable = DesktopHelperClientTable()
 
 /// Run one request on the serial queue and wait for its reply. Called on the
 /// connection's own thread.
-private func performOnSerialWork(_ line: Data, role: PeerRole) -> DesktopHelperReply {
+private func performOnSerialWork(_ line: Data, caller: DesktopHelperCaller) -> DesktopHelperReply {
     let done = DispatchSemaphore(value: 0)
     var reply: DesktopHelperReply? = nil
-    requestRouter.submit(line: line, role: role) { result in
+    requestRouter.submit(line: line, caller: caller) { result in
         reply = result
         done.signal()
     }
@@ -429,12 +443,16 @@ private func performOnSerialWork(_ line: Data, role: PeerRole) -> DesktopHelperR
 private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUnsignedPeer: Bool) {
     defer {
         close(fd)
+        // Whatever this connection turned on and did not restore goes back now,
+        // after any request of it still on the queue.
+        serialWork.submit { restoreAxTreeFlags(ownedBy: connectionId) }
         clientTable.release(connectionId)
         touchActivity()
     }
     guard let role = authorizePeer(fd: fd, teamID: teamID, allowUnsignedPeer: allowUnsignedPeer) else {
         return
     }
+    let caller = DesktopHelperCaller(role: role, connection: connectionId)
     var framer = WireLineFramer(maxBytes: maxWireLineBytes)
     var readBuf = [UInt8](repeating: 0, count: 8192)
     while !shouldStop {
@@ -458,7 +476,7 @@ private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUns
             return
         case .lines(let lines):
             for line in lines {
-                let reply = performOnSerialWork(line, role: role)
+                let reply = performOnSerialWork(line, caller: caller)
                 if !writeAll(fd: fd, data: reply.response) { return }
                 if reply.closeAfter { return }
             }
@@ -542,6 +560,8 @@ signal(SIGINT, SIG_IGN)
 for src in [termSrc, intSrc] {
     src.setEventHandler {
         shouldStop = true
+        triggerOperatorStop()
+        restoreAllAxTreeFlags()
         cleanupSocket()
         exit(0)
     }
@@ -561,6 +581,7 @@ if managed {
         triggerOperatorStop()
         stderrLog("operator Stop (\(stopMarker)), exiting")
         shouldStop = true
+        restoreAllAxTreeFlags()
         cleanupSocket()
         exit(0)
     }
@@ -572,12 +593,16 @@ listenFd = openListeningSocket(at: chosenSocket)
 guard listenFd >= 0 else {
     exit(1)
 }
+// The socket's directory now exists and is private: put back any web tree
+// flag a killed helper left on, before the first client.
+replayAxTreeJournal(at: axTreeJournalPath(socketPath: chosenSocket))
 
 touchActivity()
 
 /// Leave through the serial queue, after the request that is running.
 private func exitAfterRunningWork() {
     serialWork.submit {
+        restoreAllAxTreeFlags()
         cleanupSocket()
         exit(0)
     }

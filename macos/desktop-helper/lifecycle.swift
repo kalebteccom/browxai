@@ -68,10 +68,11 @@ func desktopHelperStopMarkerPresent(at path: String) -> Bool {
     return errno != ENOENT
 }
 
-/// Open the marker's directory without following a final symlink and check it is
-/// a directory owned by this user and not writable by group or others. Returns
+/// Open the socket's directory (where the Stop marker and the web tree journal
+/// live) without following a final symlink and check it is a directory owned by
+/// this user and not writable by group or others. Returns
 /// the descriptor, or why not. With `missingIsOk`, ENOENT gives (-1, nil).
-private func openStopMarkerDirectory(_ directory: String, missingIsOk: Bool) -> (Int32, String?) {
+func openPrivateHelperDirectory(_ directory: String, missingIsOk: Bool) -> (Int32, String?) {
     let dirFd = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard dirFd >= 0 else {
         if missingIsOk && errno == ENOENT { return (-1, nil) }
@@ -109,7 +110,7 @@ func writeDesktopHelperStopMarker(at path: String) -> String? {
             return "could not create \(directory)"
         }
     }
-    let (dirFd, dirProblem) = openStopMarkerDirectory(directory, missingIsOk: false)
+    let (dirFd, dirProblem) = openPrivateHelperDirectory(directory, missingIsOk: false)
     if let dirProblem = dirProblem { return dirProblem }
     defer { close(dirFd) }
     let fd = openat(dirFd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
@@ -134,7 +135,7 @@ func writeDesktopHelperStopMarker(at path: String) -> String? {
 func clearDesktopHelperStopMarker(at path: String) -> String? {
     let directory = (path as NSString).deletingLastPathComponent
     let name = (path as NSString).lastPathComponent
-    let (dirFd, dirProblem) = openStopMarkerDirectory(directory, missingIsOk: true)
+    let (dirFd, dirProblem) = openPrivateHelperDirectory(directory, missingIsOk: true)
     if let dirProblem = dirProblem { return dirProblem }
     if dirFd < 0 { return nil }
     defer { close(dirFd) }
