@@ -105,16 +105,11 @@ func probeLiveCapabilitiesAfterRestart(
     }
 }
 
-/// Run the write a confirmed change prepared.
+/// Run the writes a confirmed change prepared, as one result: the first
+/// refusal, else written when a file changed. `performCapabilityWriteSteps`
+/// (status-capability-toggle-io.swift) keeps each step's own result.
 func performCapabilityPaneWrite(
     _ write: CapabilityPaneWrite, home: String = NSHomeDirectory(), now: Date = Date()
 ) -> SettingsWriteResult {
-    switch write {
-    case .settingsFile(let settings, let expected):
-        return writeDaemonSettings(settings, expected: expected, home: home, now: now)
-    case .removeSavedList(let workspace, let ceiling, let configReadonly, let expected):
-        return repairSavedCapabilities(
-            workspace: workspace, ceiling: ceiling, mode: .removeList, configReadonly: configReadonly,
-            expected: expected, home: home, now: now)
-    }
+    performCapabilityWriteSteps(write, home: home, now: now).combined
 }

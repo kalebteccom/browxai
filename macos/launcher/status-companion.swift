@@ -703,6 +703,14 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             "Choose what agents connected to Browxai can do and which desktop apps they can reach. Every change asks you first and keeps a backup of the file it edits.",
             size: 13, color: .secondaryLabelColor, width: width, lines: 3), width))
 
+        if let result = pane.result {
+            stack.addArrangedSubview(groupedCard([
+                capabilityRow(
+                    state: result.state, title: "Last change", detail: result.line,
+                    trailing: result.button.map { [smallButton($0)] } ?? [], width: rowWidth),
+            ], width: width))
+        }
+
         var sourceRows: [NSView] = []
         for source in pane.sources {
             let label = makeLabel(source.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)

@@ -26,6 +26,7 @@
 //     macos/launcher/status-capability-write-check.swift \
 //     macos/launcher/status-capability-pane-model.swift macos/launcher/status-capability-pane-io.swift \
 //     macos/launcher/status-capability-pane-check.swift \
+//     macos/launcher/status-capability-toggle-model.swift macos/launcher/status-capability-toggle-io.swift \
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \

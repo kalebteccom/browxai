@@ -56,6 +56,7 @@ extension StatusModelCheck {
 
     static func settingsWrite(_ p: PreparedCapabilityChange?) -> DaemonSettings? {
         if case .settingsFile(let s, _)? = p?.write { return s }
+        if case .turnOn(_, _, let s?, _)? = p?.write { return s }
         return nil
     }
 
@@ -107,9 +108,11 @@ extension StatusModelCheck {
         check(pane.groups[4].rows.allSatisfy { $0.detail == "Off. Only the environment can turn it on." && $0.state == .off }, "pane: env-only rows say so")
 
         let nd = rows.first { $0.name == "native-desktop" }
-        check(nd?.state == .warning && nd?.toggle?.isOn == true, "pane: native-desktop requested and narrowed")
+        // The switch shows the effective state: off, next to the orange reason, and
+        // flipping it turns the capability on in both files.
+        check(nd?.state == .warning && nd?.toggle?.isOn == false && nd?.toggle?.enabled == true, "pane: native-desktop requested and narrowed shows its switch off")
         check(nd?.detail == "Off: your saved config (~/.browxai/config.json, user.capabilities) leaves it out.", "pane: narrowing reason names the file and key")
-        check(nd?.toggle?.action == .capabilitySetting(.toggle("native-desktop", on: false)), "pane: the switch asks for the opposite")
+        check(nd?.toggle?.action == .capabilitySetting(.toggle("native-desktop", on: true)), "pane: the switch of a shadowed capability turns it on")
         check(rows.first { $0.name == "eval" }?.toggle == CapabilityPaneToggle(isOn: false, action: .capabilitySetting(.toggle("eval", on: true)), enabled: true), "pane: eval off, switch on asks to turn it on")
         check(rows.first { $0.name == "read" }?.state == .ok && rows.first { $0.name == "read" }?.detail == "On.", "pane: read on")
 
@@ -218,7 +221,8 @@ extension StatusModelCheck {
         let project = buildCapabilityPane(paneFiles(config: #"{"user":{"capabilities":["read"]},"project":{"capabilities":["read","navigation"]}}"#), busy: false, home: paneHome)
         check(project.saved.state == .warning && project.saved.detail.contains("project.capabilities in the same file wins over the user list. It leaves out action and human. Browxai does not edit the project list."), "pane: project list wins")
         check(project.sources[1].value == "~/.browxai/config.json, project.capabilities", "pane: project source")
-        check(allRows(project).first { $0.name == "action" }?.detail == "On now. Off after the daemon restarts.", "pane: live set still holds what the project list drops")
+        check(allRows(project).first { $0.name == "action" }?.detail == "On now. Off after the daemon restarts. Browxai cannot turn it on here: project.capabilities in ~/.browxai/config.json leaves it out, and Browxai does not edit the project list.", "pane: live set still holds what the project list drops, and the switch says why it cannot turn it on")
+        check(allRows(project).first { $0.name == "action" }?.toggle.map { !$0.isOn && !$0.enabled } == true, "pane: a project-shadowed switch shows off and is disabled")
         let projectStopped = buildCapabilityPane(paneFiles(config: #"{"project":{"capabilities":["read"]}}"#, live: .stopped), busy: false, home: paneHome)
         check(allRows(projectStopped).first { $0.name == "action" }?.detail.contains("project.capabilities") == true, "pane: project narrowing reason")
         let projectOnly = buildCapabilityPane(paneFiles(config: #"{"project":{"capabilities":["read"]}}"#), busy: false, home: paneHome)
@@ -254,7 +258,11 @@ extension StatusModelCheck {
         }
         check(nd.warns, "pane: high reach warns")
         check(nd.restartsDaemon, "pane: a running daemon restarts after the change")
-        check(nd.write == .settingsFile(DaemonSettings(capabilities: ["read", "navigation", "action", "human", "native-desktop"], desktopApps: nil, desktopApp: nil), expected: nil), "pane: writes defaults plus native-desktop, no file yet")
+        check(nd.write == .turnOn(
+            "native-desktop", savedList: .keep(workspace: paneHome + "/.browxai", shown: .absent),
+            settings: DaemonSettings(capabilities: ["read", "navigation", "action", "human", "native-desktop"], desktopApps: nil, desktopApp: nil),
+            expected: nil), "pane: writes defaults plus native-desktop, no file yet, and keeps an absent config.json absent")
+        check(nd.target == CapabilitySwitchTarget(name: "native-desktop", on: true, configLabel: "~/.browxai/config.json"), "pane: the switch target rides with the change")
         check(nd.confirmation.title == "Turn on native-desktop?" && nd.confirmation.confirmLabel == "Turn on and restart" && nd.confirmation.cancelLabel == "Cancel", "pane: sheet title and labels name the restart")
         check(nd.confirmation.paragraphs.count == 3, "pane: three paragraphs")
         check(nd.confirmation.paragraphs[0] == capabilityWarningText["native-desktop"] && nd.confirmation.paragraphs[1] == capabilityTierCopy(.highReach), "pane: warning and tier copy")
@@ -281,7 +289,10 @@ extension StatusModelCheck {
         check(refusal(prepareCapabilityChange(.toggle("read", on: true), files: paneFiles(settings: existing), home: paneHome)) == "read is already on in the ceiling. Nothing was changed.", "pane: already on")
         check(refusal(prepareCapabilityChange(.toggle("eval", on: false), files: paneFiles(settings: existing), home: paneHome)) == "eval is already off in the ceiling. Nothing was changed.", "pane: already off")
         let keep = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(settings: existing), home: paneHome))
-        check(keep?.write == .settingsFile(DaemonSettings(capabilities: ["read", "eval"], desktopApps: ["com.example.A"], desktopApp: nil), expected: Data(existing.utf8)), "pane: keeps the app list and carries the bytes it showed")
+        check(keep?.write == .turnOn(
+            "eval", savedList: .keep(workspace: paneHome + "/.browxai", shown: .absent),
+            settings: DaemonSettings(capabilities: ["read", "eval"], desktopApps: ["com.example.A"], desktopApp: nil),
+            expected: Data(existing.utf8)), "pane: keeps the app list and carries the bytes it showed")
 
         // From the inherited environment: env-only and unknown names drop, and an
         // inherited human-gate name is not copied in by another switch. The sheet says so.
@@ -294,11 +305,12 @@ extension StatusModelCheck {
         let envOne = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(inherited: ["read", "self-approval"]), home: paneHome))
         check(envOne?.confirmation.paragraphs.contains("The settings file takes self-approval only from its own switch, which asks you to authenticate, so it stays off.") == true, "pane: sheet names one human-gate capability that stays off")
 
-        // A saved list that leaves the name out is named on the sheet.
+        // A saved user list that leaves the name out gets the name added, and the
+        // sheet says so. A project list that does is refused before any write.
         let narrowed = prepared(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome))
-        check(narrowed?.confirmation.paragraphs.contains("Your saved list (~/.browxai/config.json, user.capabilities) leaves out native-desktop, so it stays off until you remove that list.") == true, "pane: sheet names the saved narrowing")
-        let projectNarrowed = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(config: #"{"user":{"capabilities":["read"]},"project":{"capabilities":["read"]}}"#), home: paneHome))
-        check(projectNarrowed?.confirmation.paragraphs.contains { $0.hasPrefix("Your saved project list") } == true && projectNarrowed?.confirmation.paragraphs.contains { $0.hasPrefix("Your saved list (") } == false, "pane: project narrowing named instead")
+        check(narrowed?.confirmation.paragraphs.contains("Browxai also adds native-desktop to your saved list in ~/.browxai/config.json, with a backup. Nothing else in that file changes.") == true, "pane: sheet names the saved list step")
+        check(narrowed?.confirmation.paragraphs.contains { $0.contains("stays off until") } == false, "pane: sheet no longer says the saved list keeps it off")
+        check(refusal(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(config: #"{"user":{"capabilities":["read"]},"project":{"capabilities":["read"]}}"#), home: paneHome)) == "eval stays off. Browxai cannot turn it on here: project.capabilities in ~/.browxai/config.json leaves it out, and Browxai does not edit the project list. Nothing was changed.", "pane: project narrowing refused before any write")
 
         // The saved list repair is the removeList mode.
         let repairFiles = paneFiles(

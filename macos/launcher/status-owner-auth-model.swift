@@ -67,6 +67,14 @@ func capabilityWriteTurnsOnHumanGate(_ write: CapabilityPaneWrite) -> [String] {
         return humanGateCapabilitiesTurnedOn(settings, expected: expected)
     case .removeSavedList(_, let ceiling, _, let expected):
         return humanGateCapabilitiesReleased(ceiling: ceiling, saved: expected)
+    case .turnOn(let name, let savedList, let settings, let expected):
+        // Either step can turn a human-gate capability on: the settings file
+        // adds it to the ceiling, the saved list stops leaving it out.
+        var names = settings.map { humanGateCapabilitiesTurnedOn($0, expected: expected) } ?? []
+        if savedList.writes, capabilityTier(name)?.turningOnNeedsOwnerAuthentication == true, !names.contains(name) {
+            names.append(name)
+        }
+        return names
     }
 }
 

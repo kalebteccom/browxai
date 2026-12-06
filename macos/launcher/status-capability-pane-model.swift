@@ -2,9 +2,11 @@
 // sections 5 and 7). No AppKit and no file access. The pane reads what the S1
 // readers and the daemon returned, offers only capabilities whose tier is
 // `offeredInPane`, and turns each click into one prepared change: the S2
-// confirmation sheet plus a write that carries the bytes the pane showed, so the
-// writer refuses a stale view. A write that turns a human-gate capability on also
-// needs owner authentication after the sheet (status-owner-auth-model.swift).
+// confirmation sheet plus the writes, each carrying the bytes the pane showed, so
+// the writer refuses a stale view. A switch that turns a capability on also adds
+// it to a saved user list that leaves it out (status-capability-toggle-model.swift).
+// A write that turns a human-gate capability on also needs owner authentication
+// after the sheet (status-owner-auth-model.swift).
 // status-capability-pane-io.swift does the reads, the daemon probe and the writes.
 
 import Foundation
@@ -81,7 +83,7 @@ func daemonSettingsBlockedReason(_ files: CapabilityPaneFiles) -> String? {
     }
 }
 
-private func savedLists(_ files: CapabilityPaneFiles) -> SavedCapabilityLists {
+func savedLists(_ files: CapabilityPaneFiles) -> SavedCapabilityLists {
     if let read = files.config, case .parsed(let lists) = savedConfigState(read) { return lists }
     return SavedCapabilityLists()
 }
@@ -92,7 +94,7 @@ func daemonSettingsUnusable(_ files: CapabilityPaneFiles) -> Bool {
     return false
 }
 
-private func rowInputs(_ files: CapabilityPaneFiles, busy: Bool, configLabel: String) -> CapabilityRowInputs {
+func capabilityRowInputs(_ files: CapabilityPaneFiles, busy: Bool, configLabel: String) -> CapabilityRowInputs {
     CapabilityRowInputs(
         settingsFile: validSettings(files)?.capabilities, inherited: files.inheritedCapabilities,
         settingsFileUnusable: daemonSettingsUnusable(files),
@@ -106,7 +108,7 @@ func capabilityChangeRestartsDaemon(_ files: CapabilityPaneFiles) -> Bool {
     launcherAppliesDaemonSettings && files.live != .stopped
 }
 
-private func paneConfigLabel(_ files: CapabilityPaneFiles, home: String) -> String {
+func paneConfigLabel(_ files: CapabilityPaneFiles, home: String) -> String {
     files.workspace.map { configDisplayPath(workspace: $0, home: home) } ?? "config.json"
 }
 
@@ -175,6 +177,8 @@ struct DesktopAppsPane: Equatable {
 }
 
 struct CapabilityPane: Equatable {
+    /// The last change's line, with its repair control. Nil before any change.
+    var result: CapabilityPaneResult? = nil
     let sources: [CapabilityPaneSource]
     /// Warnings shown above the switches.
     let notices: [String]
@@ -194,10 +198,12 @@ private func rowState(_ reason: CapabilityReason) -> PopoverRowState {
     }
 }
 
-func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String = NSHomeDirectory()) -> CapabilityPane {
+func buildCapabilityPane(
+    _ files: CapabilityPaneFiles, busy: Bool, report: CapabilityChangeReport? = nil, home: String = NSHomeDirectory()
+) -> CapabilityPane {
     let configLabel = paneConfigLabel(files, home: home)
     let blocked = daemonSettingsBlockedReason(files)
-    let inputs = rowInputs(files, busy: busy || blocked != nil, configLabel: configLabel)
+    let inputs = capabilityRowInputs(files, busy: busy || blocked != nil, configLabel: configLabel)
     let rows = buildCapabilityRows(inputs)
     let (ceilingNames, ceilingSource) = capabilityCeiling(inputs)
     let settings = validSettings(files)
@@ -253,7 +259,9 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
         notices.append("Your saved config (\(configLabel)) cannot be read, and the Browxai daemon will not start until it is fixed.")
     }
 
-    // Capability groups.
+    // Capability groups. A switch shows the effective state, what the daemon
+    // runs after its next start: in the ceiling and kept by the saved list. One
+    // the saved list keeps off shows off, and turning it on runs both steps.
     func paneRow(_ row: CapabilityRow) -> CapabilityPaneRow {
         guard row.tier.offeredInPane else {
             return CapabilityPaneRow(
@@ -263,11 +271,14 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
                     : "Off. Only the environment can turn it on.",
                 toggle: nil)
         }
+        let isOn = row.expected
+        let block = isOn ? nil : capabilityTurnOnBlock(row.name, files: files)
         return CapabilityPaneRow(
-            name: row.name, state: rowState(row.reason), detail: row.reasonText,
+            name: row.name, state: rowState(row.reason),
+            detail: row.reasonText + (block.map { " " + $0.sentence(configLabel: configLabel) } ?? ""),
             toggle: CapabilityPaneToggle(
-                isOn: row.requested, action: .capabilitySetting(.toggle(row.name, on: !row.requested)),
-                enabled: row.toggleEnabled))
+                isOn: isOn, action: .capabilitySetting(.toggle(row.name, on: !isOn)),
+                enabled: row.toggleEnabled && block == nil))
     }
     func group(_ title: String, _ blurb: String, _ tiers: [CapabilityTier]) -> CapabilityPaneGroup {
         CapabilityPaneGroup(title: title, blurb: blurb, rows: rows.filter { tiers.contains($0.tier) }.map(paneRow))
@@ -341,6 +352,7 @@ func buildCapabilityPane(_ files: CapabilityPaneFiles, busy: Bool, home: String 
         "Code running as you on this Mac, such as an agent with a shell, can edit these files too.",
     ]
     return CapabilityPane(
+        result: capabilityPaneResult(report, rows: groups.flatMap { $0.rows }),
         sources: sources, notices: notices, groups: groups, saved: saved, desktop: desktop, footer: footer,
         reload: CompanionButton(title: "Reload", action: .capabilitySetting(.reload), enabled: !busy))
 }
@@ -413,11 +425,15 @@ enum CapabilityChangeRequest: Equatable {
     case makeDefaultDesktopApp(String)
 }
 
-/// The one write a confirmed change makes. `expected` is what the pane read and
+/// The writes a confirmed change makes. `expected` is what the pane read and
 /// showed, so the writer refuses when the file changed since.
 enum CapabilityPaneWrite: Equatable {
     case settingsFile(DaemonSettings, expected: Data?)
     case removeSavedList(workspace: String, ceiling: [String], configReadonly: Bool, expected: Data)
+    /// A switch turning `name` on: step (i) `savedList`, then step (ii) the
+    /// settings file. `settings` is nil when the ceiling already holds the name,
+    /// so step (ii) has nothing to write.
+    case turnOn(String, savedList: SavedListStep, settings: DaemonSettings?, expected: Data?)
 }
 
 struct PreparedCapabilityChange: Equatable {
@@ -427,6 +443,8 @@ struct PreparedCapabilityChange: Equatable {
     let warns: Bool
     /// After a successful write the app restarts the daemon, and the sheet says so.
     var restartsDaemon: Bool = false
+    /// Set for a capability switch: the result line checks the live set against it.
+    var target: CapabilitySwitchTarget? = nil
 }
 
 struct CapabilityPaneRefusal: Error, Equatable {
@@ -479,7 +497,7 @@ func prepareCapabilityChange(
 ) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
     if busy { return refuse("Another change is still running. Nothing was changed.") }
     let configLabel = paneConfigLabel(files, home: home)
-    let inputs = rowInputs(files, busy: false, configLabel: configLabel)
+    let inputs = capabilityRowInputs(files, busy: false, configLabel: configLabel)
     let (ceilingNames, _) = capabilityCeiling(inputs)
     let restarts = capabilityChangeRestartsDaemon(files)
     let andRestart = restarts ? " and restart" : ""
@@ -497,7 +515,27 @@ func prepareCapabilityChange(
         case .success(let pair): (settings, expected) = pair
         }
         let ceiling = Set(ceilingNames)
-        if on == ceiling.contains(name) {
+        let target = CapabilitySwitchTarget(name: name, on: on, configLabel: configLabel)
+        // Turning on: refuse before either write when the saved list keeps the
+        // name off and the pane cannot change that list.
+        let shadow: SavedListShadow = on ? savedListShadow(name, files: files) : .clear
+        if case .blocked(let block) = shadow {
+            return refuse("\(name) stays off. " + block.sentence(configLabel: configLabel) + " Nothing was changed.")
+        }
+        var savedStep = SavedListStep.keep(workspace: files.workspace, shown: files.config)
+        if case .userListOmits(let workspace, let data) = shadow {
+            // The writer plans again from the bytes on disk. This refuses early,
+            // in its own words, a file it would refuse then.
+            if case .failure(let refusal) = planCapabilityRepair(
+                saved: data, ceiling: [name], mode: .addMissing, configReadonly: files.configReadonly)
+            {
+                return refuse("\(name) stays off. Browxai could not add it to user.capabilities in \(configLabel): " + refusal.message)
+            }
+            savedStep = .addName(workspace: workspace, configReadonly: files.configReadonly, expected: data)
+        }
+        // Step (ii) writes only when the ceiling does not match the switch yet.
+        let settingsChanges = on != ceiling.contains(name)
+        if !settingsChanges && !savedStep.writes {
             return refuse("\(name) is already \(on ? "on" : "off") in the ceiling. Nothing was changed.")
         }
         // A human-gate capability reaches the file only through its own switch,
@@ -510,40 +548,62 @@ func prepareCapabilityChange(
         }
         var next = ceiling.filter(keeps)
         if on { next.insert(name) } else { next.remove(name) }
-        if next.isEmpty { return refuse(DaemonSettingsError.emptyCapabilities.message + " Nothing was changed.") }
+        if settingsChanges && next.isEmpty {
+            return refuse(DaemonSettingsError.emptyCapabilities.message + " Nothing was changed.")
+        }
         var updated = settings
         updated.capabilities = tableOrdered(next)
-        guard var sheet = capabilityConfirmation(
+        guard let base = capabilityConfirmation(
             on ? .turnOn(name) : .turnOff(name), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: restarts)
         else { return refuse("\(name) is set in the environment only. Nothing was changed.") }
-        var extra: [String] = []
-        let dropped = tableOrdered(ceiling.filter { capabilityTier($0)?.offeredInPane != true })
-            + ceiling.filter { capabilityTier($0) == nil }.sorted()
-        let gateDropped = tableOrdered(ceiling.filter {
-            $0 != name && capabilityTier($0)?.offeredInPane == true && !keeps($0)
-        })
-        if settings.capabilities == nil, files.inheritedCapabilities != nil {
-            extra.append("The settings file replaces BROWX_CAPABILITIES from the launch environment.")
+        var paragraphs = base.paragraphs
+        if settingsChanges {
+            let dropped = tableOrdered(ceiling.filter { capabilityTier($0)?.offeredInPane != true })
+                + ceiling.filter { capabilityTier($0) == nil }.sorted()
+            let gateDropped = tableOrdered(ceiling.filter {
+                $0 != name && capabilityTier($0)?.offeredInPane == true && !keeps($0)
+            })
+            if settings.capabilities == nil, files.inheritedCapabilities != nil {
+                paragraphs.append("The settings file replaces BROWX_CAPABILITIES from the launch environment.")
+            }
+            if !dropped.isEmpty {
+                paragraphs.append("The settings file holds only capabilities this window offers, so \(spokenList(dropped)) \(dropped.count == 1 ? "stays" : "stay") off.")
+            }
+            if !gateDropped.isEmpty {
+                let one = gateDropped.count == 1
+                paragraphs.append("The settings file takes \(spokenList(gateDropped)) only from \(one ? "its own switch, which asks" : "their own switches, which ask") you to authenticate, so \(one ? "it stays" : "they stay") off.")
+            }
+            if savedStep.writes {
+                paragraphs.append(savedListStepParagraph(name, configLabel: configLabel, alsoSettings: true))
+            }
+        } else {
+            // Only the saved list changes, so its paragraph replaces the settings file's.
+            paragraphs.removeLast()
+            paragraphs.append(savedListStepParagraph(name, configLabel: configLabel, alsoSettings: false))
+            paragraphs.append(restarts
+                ? "Browxai restarts the Browxai daemon so it applies the change now. " + openSessionsSentence(nil)
+                : "The Browxai daemon applies it the next time it starts. Open sessions stay open until then.")
         }
-        if !dropped.isEmpty {
-            extra.append("The settings file holds only capabilities this window offers, so \(spokenList(dropped)) \(dropped.count == 1 ? "stays" : "stay") off.")
+        let sheet = CapabilityConfirmation(
+            title: base.title, paragraphs: paragraphs, confirmLabel: base.confirmLabel, cancelLabel: base.cancelLabel)
+        let warns = on && (tier == .highReach || tier == .humanGate)
+        guard on else {
+            // Turning off is step (ii) alone. A saved list that still names it is harmless.
+            return settingsChange(updated, expected: expected, confirmation: sheet, warns: warns, restarts: restarts)
+                .map { change in
+                    var change = change
+                    change.target = target
+                    return change
+                }
         }
-        if !gateDropped.isEmpty {
-            let one = gateDropped.count == 1
-            extra.append("The settings file takes \(spokenList(gateDropped)) only from \(one ? "its own switch, which asks" : "their own switches, which ask") you to authenticate, so \(one ? "it stays" : "they stay") off.")
+        if settingsChanges, case .failure(let error) = encodeDaemonSettings(updated) {
+            return refuse(error.message + " Nothing was changed.")
         }
-        if on, let user = savedLists(files).user, !user.contains(name), savedLists(files).project == nil {
-            extra.append("Your saved list (\(configLabel), user.capabilities) leaves out \(name), so it stays off until you remove that list.")
-        }
-        if on, let project = savedLists(files).project, !project.contains(name) {
-            extra.append("Your saved project list (\(configLabel), project.capabilities) leaves out \(name), so it stays off until that list changes.")
-        }
-        sheet = CapabilityConfirmation(
-            title: sheet.title, paragraphs: sheet.paragraphs + extra,
-            confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
-        return settingsChange(
-            updated, expected: expected, confirmation: sheet,
-            warns: on && (tier == .highReach || tier == .humanGate), restarts: restarts)
+        let write = CapabilityPaneWrite.turnOn(
+            name, savedList: savedStep, settings: settingsChanges ? updated : nil, expected: expected)
+        return .success(PreparedCapabilityChange(
+            confirmation: withOwnerAuthenticationNote(sheet, write: write), write: write, warns: warns,
+            restartsDaemon: restarts, target: target))
 
     case .removeSavedList:
         guard let workspace = files.workspace, let read = files.config else {
@@ -699,7 +759,7 @@ func capabilityWriteMessage(
         let saved: String
         let later: String
         switch write {
-        case .settingsFile:
+        case .settingsFile, .turnOn:
             saved = "Saved."
             later = "The Browxai daemon applies it the next time it starts."
         case .removeSavedList:
