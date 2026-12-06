@@ -108,6 +108,10 @@ describe("no-trace contract — static source guard", () => {
     // never runs in the server, it removes only a temp link it created itself, and the
     // directory is one the user owns (the chain from the root is checked first), so the
     // path is the user's own, not a workspace artifact.
+    // setup/setup-record-file.ts runs only in the first-run setup flows. It writes the
+    // person's own setup record into the per-user setup directory (mode 0700, file 0600),
+    // never the workspace: the workspace refuses tool paths at or under that directory
+    // (util/workspace.ts), and the daemon never imports this module (architecture test).
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
@@ -116,6 +120,7 @@ describe("no-trace contract — static source guard", () => {
       "cli/runtime-agent.ts",
       "engine/adapters/desktop/helper-installer.ts",
       "setup/command-link-write.ts",
+      "setup/setup-record-file.ts",
     ]);
     const files = tsFilesUnder(SRC);
     const offenders: Array<{ file: string; line: string }> = [];
