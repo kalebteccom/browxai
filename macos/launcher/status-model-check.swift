@@ -29,7 +29,8 @@
 // the desktop app approval alert, end to end with a fake daemon
 // (status-approval-check.swift), and every other prompt kind and scope, against
 // test/fixtures/operator-channel/prompts.json and end to end with a fake daemon
-// (status-prompt-check.swift).
+// (status-prompt-check.swift), and the generated doctor findings table against
+// src/doctor/findings.json and test/fixtures/doctor/ (status-doctor-findings-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -80,6 +81,7 @@
 //     macos/launcher/status-approval-model.swift macos/launcher/status-prompt-model.swift \
 //     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
 //     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
+//     macos/launcher/status-doctor-findings.generated.swift macos/launcher/status-doctor-findings-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1579,6 +1581,8 @@ enum StatusModelCheck {
         checkApprovals()
         // Every prompt kind and scope, against prompts.json and end to end (status-prompt-check.swift)
         checkPrompts()
+        // The generated doctor findings table against its JSON source and goldens (status-doctor-findings-check.swift)
+        checkDoctorFindings()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
