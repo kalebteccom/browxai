@@ -803,7 +803,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             snapshot,
             pendingAction: pendingAction,
             feedback: lastFeedback,
-            updatePhase: updateDisplayPhase(updateSectionInput())
+            updatePhase: updateDisplayPhase(updateSectionInput()),
+            approvals: approvalsState
         )
         renderRows(rows)
     }

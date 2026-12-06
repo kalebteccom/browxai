@@ -50,6 +50,7 @@ extension StatusModelCheck {
     static func checkOperatorHost() {
         checkOperatorHostModel()
         checkOperatorRestartRules()
+        checkApprovalsRows()
         guard let root = operatorTempRoot() else {
             check(false, "host: no per-user temp directory")
             return
@@ -77,6 +78,39 @@ extension StatusModelCheck {
         for (state, title) in titles {
             check(approvalsRowTitle(state) == title, "approvals row: \(title)")
             check(!title.contains("socket-failed") && title.count <= 60, "approvals row: short and names no code")
+        }
+    }
+
+    /// The status menu row and the Capabilities pane's operator-channel row.
+    static func checkApprovalsRows() {
+        let snapshot = StatusSnapshot(
+            daemon: .running(pid: 7), loginItem: .enabled, helper: .notRunning, appVersion: "1.0.0", nodeVersion: nil,
+            teamID: "ABCDE12345", daemonSocketPath: "/Users/someone/Library/Application Support/Browxai/run/browxai.sock")
+        let without = buildStatusMenuRows(snapshot, homeDirectory: "/Users/someone")
+        check(!without.contains { $0.title.hasPrefix("Approvals:") }, "approvals menu: no row before the host reports")
+        for state in [OperatorHostState.ready, .waiting, .off(.unsigned)] {
+            let rows = buildStatusMenuRows(snapshot, homeDirectory: "/Users/someone", approvals: state)
+            let at = rows.firstIndex { $0.title.hasPrefix("Approvals:") }
+            check(rows.count == without.count + 1 && at != nil, "approvals menu: one row for \(state)")
+            if let at = at {
+                check(rows[at].title == approvalsRowTitle(state) && !rows[at].enabled && rows[at].action == .none, "approvals menu: \(state) is a plain line")
+                check(rows[at - 1].action == .daemonRestart && !rows[at].separatorBefore, "approvals menu: \(state) sits under the daemon rows")
+            }
+        }
+        check(buildStatusMenuRows(snapshot, homeDirectory: "/Users/someone", approvals: .off(.unsigned)).contains { $0.title == "Approvals: Not connected (unsigned build)" }, "approvals menu: an unsigned build says not connected")
+
+        func channelRow(_ live: LiveCapabilities) -> CapabilityPaneRow? {
+            let inputs = CapabilityRowInputs(settingsFile: nil, inherited: nil, saved: SavedCapabilityLists(), live: live)
+            return buildCapabilityRows(inputs).first { $0.name == operatorChannelCapability }.map(appHostedChannelRow)
+        }
+        let on = channelRow(.known(Set(defaultCapabilityNames + [operatorChannelCapability])))
+        check(on?.state == .ok && on?.toggle == nil && on?.detail.hasPrefix("On: the Browxai app hands the daemon this channel") == true, "pane: operator-channel on in the live set says on")
+        let off = channelRow(.known(Set(defaultCapabilityNames)))
+        check(off?.state == .off && off?.detail.hasPrefix("Off for the running daemon.") == true, "pane: operator-channel off in the live set says off")
+        let stopped = channelRow(.stopped)
+        check(stopped?.state == .unknown && stopped?.toggle == nil, "pane: operator-channel with no daemon is unknown")
+        for row in [on, off, stopped].compactMap({ $0 }) {
+            check(!row.detail.contains("Only the environment"), "pane: operator-channel does not claim only the environment turns it on")
         }
     }
 
