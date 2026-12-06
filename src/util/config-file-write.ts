@@ -19,6 +19,10 @@
 //
 // Nothing here changes what a running server enforces. The caller decides what
 // its in-memory copy holds; this module only writes the file.
+//
+// The checked read, the temp file and the directory sync are exported for the
+// CLI's setup record writer (src/setup/), which follows the same rules with its
+// own size cap.
 
 import {
   closeSync,
@@ -45,12 +49,18 @@ export const CONFIG_TEMP_INFIX = ".browxai-tmp-";
 /** How many times an edit is re-applied when the file changes under it. */
 const MAX_ATTEMPTS = 3;
 
+/** Why a checked read refused a file, for a caller that treats the cases apart.
+ *  `not-written` covers every refusal that is not about the file read. */
+export type FileRefusal =
+  "symlink" | "not-regular" | "other-owner" | "too-large" | "unreadable" | "not-written";
+
 /** A write that left the file as it was. `reason` says why, for the caller's refusal. */
 export class ConfigWriteError extends Error {
   readonly code = "config-not-written";
   constructor(
     readonly path: string,
     readonly reason: string,
+    readonly refusal: FileRefusal = "not-written",
   ) {
     super(`config: ${path} was not written: ${reason}. The file was left as it is.`);
     this.name = "ConfigWriteError";
@@ -69,30 +79,43 @@ function ownedByOther(uid: number): boolean {
   return me !== undefined && uid !== me;
 }
 
-/** The file's bytes, or null when there is no file. Throws `ConfigWriteError`
- *  for a symlink, anything but a regular file, another owner, or a file over the cap. */
-export function readConfigBytes(path: string): Buffer | null {
+/** A file read through the descriptor that was checked: its bytes and mode bits. */
+export interface CheckedFile {
+  readonly bytes: Buffer;
+  readonly mode: number;
+}
+
+/** The file's bytes and mode, or null when there is no file. Throws
+ *  `ConfigWriteError` for a symlink, anything but a regular file, another owner,
+ *  or a file over `maxBytes`. The owner and size checks run on the descriptor
+ *  the bytes are read through (O_NOFOLLOW, fstat). */
+export function readCheckedFile(path: string, maxBytes: number): CheckedFile | null {
   let st;
   try {
     st = lstatSync(path);
   } catch (e) {
     if (errnoCode(e) === "ENOENT") return null;
-    throw new ConfigWriteError(path, `it could not be checked (${errnoCode(e) ?? String(e)})`);
+    const why = `it could not be checked (${errnoCode(e) ?? String(e)})`;
+    throw new ConfigWriteError(path, why, "unreadable");
   }
-  if (st.isSymbolicLink()) throw new ConfigWriteError(path, "it is a symbolic link");
-  if (!st.isFile()) throw new ConfigWriteError(path, "it is not a regular file");
+  if (st.isSymbolicLink()) throw new ConfigWriteError(path, "it is a symbolic link", "symlink");
+  if (!st.isFile()) throw new ConfigWriteError(path, "it is not a regular file", "not-regular");
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | NOFOLLOW);
   } catch (e) {
-    throw new ConfigWriteError(path, `it could not be opened (${errnoCode(e) ?? String(e)})`);
+    const why = `it could not be opened (${errnoCode(e) ?? String(e)})`;
+    throw new ConfigWriteError(path, why, errnoCode(e) === "ELOOP" ? "symlink" : "unreadable");
   }
+  const tooLarge = () =>
+    new ConfigWriteError(path, `it is larger than ${maxBytes} bytes`, "too-large");
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile()) throw new ConfigWriteError(path, "it is not a regular file");
-    if (ownedByOther(opened.uid)) throw new ConfigWriteError(path, "another user owns it");
-    if (opened.size > MAX_CONFIG_FILE_BYTES)
-      throw new ConfigWriteError(path, `it is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+    if (!opened.isFile())
+      throw new ConfigWriteError(path, "it is not a regular file", "not-regular");
+    if (ownedByOther(opened.uid))
+      throw new ConfigWriteError(path, "another user owns it", "other-owner");
+    if (opened.size > maxBytes) throw tooLarge();
     const chunks: Buffer[] = [];
     let total = 0;
     // cap: stops at end of file or one read past the size cap.
@@ -101,14 +124,19 @@ export function readConfigBytes(path: string): Buffer | null {
       const n = readSync(fd, chunk, 0, chunk.length, null);
       if (n === 0) break;
       total += n;
-      if (total > MAX_CONFIG_FILE_BYTES)
-        throw new ConfigWriteError(path, `it is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+      if (total > maxBytes) throw tooLarge();
       chunks.push(chunk.subarray(0, n));
     }
-    return Buffer.concat(chunks, total);
+    return { bytes: Buffer.concat(chunks, total), mode: opened.mode & 0o7777 };
   } finally {
     closeSync(fd);
   }
+}
+
+/** The file's bytes, or null when there is no file. Throws `ConfigWriteError`
+ *  for a symlink, anything but a regular file, another owner, or a file over the cap. */
+export function readConfigBytes(path: string): Buffer | null {
+  return readCheckedFile(path, MAX_CONFIG_FILE_BYTES)?.bytes ?? null;
 }
 
 /** Parse the bytes read for a write. A file that does not parse, or that `check`
@@ -140,7 +168,7 @@ function parseForWrite(
 }
 
 /** Write `data` to a new 0600 temp file next to `path` and sync it. Returns its path. */
-function writeTemp(path: string, data: Buffer): string {
+export function writeTemp(path: string, data: Buffer): string {
   const tmp = join(
     dirname(path),
     `.${basename(path)}${CONFIG_TEMP_INFIX}${randomBytes(4).toString("hex")}`,
@@ -166,7 +194,7 @@ function writeTemp(path: string, data: Buffer): string {
 
 /** Flush the directory entry after a rename. Some platforms cannot open a
  *  directory for this; the rename itself already happened. */
-function syncDirectory(dir: string): void {
+export function syncDirectory(dir: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(dir, fsConstants.O_RDONLY);
@@ -178,7 +206,7 @@ function syncDirectory(dir: string): void {
   }
 }
 
-function sameBytes(a: Buffer | null, b: Buffer | null): boolean {
+export function sameBytes(a: Buffer | null, b: Buffer | null): boolean {
   if (a === null || b === null) return a === b;
   return a.equals(b);
 }
