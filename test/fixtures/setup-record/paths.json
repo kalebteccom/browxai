@@ -1,0 +1,78 @@
+{
+  "file": "setup-record.json",
+  "cases": [
+    {
+      "name": "macOS",
+      "platform": "darwin",
+      "env": {},
+      "home": "/Users/someone",
+      "expected": "/Users/someone/Library/Application Support/Browxai"
+    },
+    {
+      "name": "macOS ignores XDG",
+      "platform": "darwin",
+      "env": {
+        "XDG_CONFIG_HOME": "/x"
+      },
+      "home": "/Users/someone",
+      "expected": "/Users/someone/Library/Application Support/Browxai"
+    },
+    {
+      "name": "Linux default",
+      "platform": "linux",
+      "env": {},
+      "home": "/home/someone",
+      "expected": "/home/someone/.config/browxai"
+    },
+    {
+      "name": "Linux XDG_CONFIG_HOME",
+      "platform": "linux",
+      "env": {
+        "XDG_CONFIG_HOME": "/srv/conf"
+      },
+      "home": "/home/someone",
+      "expected": "/srv/conf/browxai"
+    },
+    {
+      "name": "Linux relative XDG_CONFIG_HOME is ignored",
+      "platform": "linux",
+      "env": {
+        "XDG_CONFIG_HOME": "conf"
+      },
+      "home": "/home/someone",
+      "expected": "/home/someone/.config/browxai"
+    },
+    {
+      "name": "Linux empty XDG_CONFIG_HOME is ignored",
+      "platform": "linux",
+      "env": {
+        "XDG_CONFIG_HOME": " "
+      },
+      "home": "/home/someone",
+      "expected": "/home/someone/.config/browxai"
+    },
+    {
+      "name": "FreeBSD follows XDG",
+      "platform": "freebsd",
+      "env": {},
+      "home": "/home/someone",
+      "expected": "/home/someone/.config/browxai"
+    },
+    {
+      "name": "Windows APPDATA",
+      "platform": "win32",
+      "env": {
+        "APPDATA": "C:\\Users\\someone\\AppData\\Roaming"
+      },
+      "home": "C:\\Users\\someone",
+      "expected": "C:\\Users\\someone\\AppData\\Roaming\\browxai"
+    },
+    {
+      "name": "Windows without APPDATA",
+      "platform": "win32",
+      "env": {},
+      "home": "C:\\Users\\someone",
+      "expected": "C:\\Users\\someone\\AppData\\Roaming\\browxai"
+    }
+  ]
+}

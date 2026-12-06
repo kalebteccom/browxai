@@ -1,0 +1,38 @@
+{
+  "cases": [
+    {
+      "name": "no flag",
+      "flagSet": false,
+      "requiredStepsDone": true,
+      "record": null,
+      "expected": "none"
+    },
+    {
+      "name": "flag set and every required step done",
+      "flagSet": true,
+      "requiredStepsDone": true,
+      "record": null,
+      "expected": "write-completed"
+    },
+    {
+      "name": "flag set and a required step open",
+      "flagSet": true,
+      "requiredStepsDone": false,
+      "record": null,
+      "expected": "finish-row"
+    },
+    {
+      "name": "flag set after a completion was recorded",
+      "flagSet": true,
+      "requiredStepsDone": true,
+      "record": {
+        "version": 1,
+        "completedOnce": {
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "expected": "none"
+    }
+  ]
+}

@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "maxBytes": 65536,
+  "cases": [
+    {
+      "name": "the RFC example",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"},\"language\":{\"value\":\"es\",\"by\":\"app\",\"at\":\"2026-12-06T10:05:40Z\"},\"consent\":{\"defaultsVersion\":1,\"desktopApps\":false,\"by\":\"app\",\"at\":\"2026-12-06T10:06:02Z\"},\"skipped\":{\"clients\":{\"by\":\"cli\",\"at\":\"2026-12-06T10:03:00Z\"}},\"completedOnce\":{\"by\":\"app\",\"at\":\"2026-12-06T10:07:30Z\"},\"drafts\":{\"app\":{\"step\":\"clients\",\"selectedClients\":[\"claude-desktop\"]},\"cli\":{\"step\":\"browser\"}}}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2026-12-06T10:02:11Z"
+        },
+        "language": {
+          "value": "es",
+          "by": "app",
+          "at": "2026-12-06T10:05:40Z"
+        },
+        "consent": {
+          "defaultsVersion": 1,
+          "desktopApps": false,
+          "by": "app",
+          "at": "2026-12-06T10:06:02Z"
+        },
+        "skipped": {
+          "clients": {
+            "by": "cli",
+            "at": "2026-12-06T10:03:00Z"
+          }
+        },
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T10:07:30Z"
+        },
+        "drafts": {
+          "app": {
+            "step": "clients",
+            "selectedClients": ["claude-desktop"]
+          },
+          "cli": {
+            "step": "browser"
+          }
+        }
+      }
+    },
+    {
+      "name": "version only",
+      "text": "{\"version\":1}",
+      "outcome": "ok",
+      "record": {
+        "version": 1
+      }
+    },
+    {
+      "name": "legacy completion",
+      "text": "{\"version\":1,\"completedOnce\":{\"by\":\"app-legacy\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "completedOnce": {
+          "by": "app-legacy",
+          "at": "2026-12-06T10:02:11Z"
+        }
+      }
+    },
+    {
+      "name": "server and English",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"server\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"},\"language\":{\"value\":\"en\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "deviceKind": {
+          "value": "server",
+          "by": "cli",
+          "at": "2026-12-06T10:02:11Z"
+        },
+        "language": {
+          "value": "en",
+          "by": "cli",
+          "at": "2026-12-06T10:02:11Z"
+        }
+      }
+    },
+    {
+      "name": "a draft with every choice",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"selectedClients\":[\"claude-code\",\"cursor\"],\"deviceKind\":\"server\",\"desktopApps\":true}}}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "cli": {
+            "step": "clients",
+            "selectedClients": ["claude-code", "cursor"],
+            "deviceKind": "server",
+            "desktopApps": true
+          }
+        }
+      }
+    },
+    {
+      "name": "fields in another order",
+      "text": "{\"drafts\":{\"cli\":{\"step\":\"device\"}},\"version\":1}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "cli": {
+            "step": "device"
+          }
+        }
+      }
+    },
+    {
+      "name": "a leap day",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2028-02-29T23:59:59Z\"}}",
+      "outcome": "ok",
+      "record": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2028-02-29T23:59:59Z"
+        }
+      }
+    },
+    {
+      "name": "no version",
+      "text": "{\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "version as text",
+      "text": "{\"version\":\"1\"}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "version zero",
+      "text": "{\"version\":0}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "version not whole",
+      "text": "{\"version\":1.5}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "negative version",
+      "text": "{\"version\":-1}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a newer version",
+      "text": "{\"version\":2}",
+      "outcome": "unsupported-version"
+    },
+    {
+      "name": "a newer version with fields this build does not know",
+      "text": "{\"version\":3,\"theme\":\"dark\"}",
+      "outcome": "unsupported-version"
+    },
+    {
+      "name": "an unknown top-level field",
+      "text": "{\"version\":1,\"token\":\"x\"}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a path at the top level",
+      "text": "{\"version\":1,\"workspace\":\"/home/someone/.browxai\"}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an unknown field inside a stamped field",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\",\"path\":\"/usr/local/bin\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an unknown device kind",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"laptop\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an unknown language",
+      "text": "{\"version\":1,\"language\":{\"value\":\"fr\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an unknown writer",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"web\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a missing writer",
+      "text": "{\"version\":1,\"completedOnce\":{\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a time with fractions",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11.000Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a time with an offset",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11+01:00\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a date that does not exist",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-02-30T10:00:00Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an hour that does not exist",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":\"2026-12-06T24:00:00Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a time as a number",
+      "text": "{\"version\":1,\"deviceKind\":{\"value\":\"personal\",\"by\":\"cli\",\"at\":1765015331}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "consent for version zero",
+      "text": "{\"version\":1,\"consent\":{\"defaultsVersion\":0,\"desktopApps\":false,\"by\":\"app\",\"at\":\"2026-12-06T10:06:02Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "consent with no desktop apps answer",
+      "text": "{\"version\":1,\"consent\":{\"defaultsVersion\":1,\"by\":\"app\",\"at\":\"2026-12-06T10:02:11Z\"}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "consent with a list of apps",
+      "text": "{\"version\":1,\"consent\":{\"defaultsVersion\":1,\"desktopApps\":false,\"by\":\"app\",\"at\":\"2026-12-06T10:06:02Z\",\"apps\":[\"com.example.mail\"]}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "an unknown skipped step",
+      "text": "{\"version\":1,\"skipped\":{\"payments\":{\"by\":\"cli\",\"at\":\"2026-12-06T10:02:11Z\"}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a skipped step with no stamp",
+      "text": "{\"version\":1,\"skipped\":{\"clients\":true}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft for an unknown surface",
+      "text": "{\"version\":1,\"drafts\":{\"web\":{\"step\":\"clients\"}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft with no step",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft at an unknown step",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"payments\"}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft holding a path as a client",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"selectedClients\":[\"/usr/local/bin/x\"]}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft holding a display name as a client",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"selectedClients\":[\"Claude Desktop\"]}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft repeating a client",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"selectedClients\":[\"cursor\",\"cursor\"]}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft with too many clients",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"selectedClients\":[\"client-0\",\"client-1\",\"client-2\",\"client-3\",\"client-4\",\"client-5\",\"client-6\",\"client-7\",\"client-8\",\"client-9\",\"client-10\",\"client-11\",\"client-12\",\"client-13\",\"client-14\",\"client-15\",\"client-16\"]}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft with an origin",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"origin\":\"https://example.com\"}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a draft with a non-boolean switch",
+      "text": "{\"version\":1,\"drafts\":{\"cli\":{\"step\":\"clients\",\"desktopApps\":\"yes\"}}}",
+      "outcome": "invalid"
+    },
+    {
+      "name": "a list at the top level",
+      "text": "[{\"version\":1}]",
+      "outcome": "invalid"
+    },
+    {
+      "name": "null",
+      "text": "null",
+      "outcome": "invalid"
+    },
+    {
+      "name": "not JSON",
+      "text": "{\"version\": 1,",
+      "outcome": "malformed"
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "outcome": "malformed"
+    },
+    {
+      "name": "a byte order mark before the JSON",
+      "bom": true,
+      "text": "{\"version\": 1}",
+      "outcome": "malformed"
+    }
+  ]
+}

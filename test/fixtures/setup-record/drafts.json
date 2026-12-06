@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "name": "no record, no draft",
+      "record": null,
+      "surface": "cli",
+      "defaultsVersion": 1,
+      "expected": null
+    },
+    {
+      "name": "the other surface's draft is not this one's",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "app": {
+            "step": "clients"
+          }
+        }
+      },
+      "surface": "cli",
+      "defaultsVersion": 1,
+      "expected": null
+    },
+    {
+      "name": "unapplied choices come back",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "cli": {
+            "step": "consent",
+            "selectedClients": ["codex"],
+            "deviceKind": "server",
+            "desktopApps": true
+          }
+        }
+      },
+      "surface": "cli",
+      "defaultsVersion": 1,
+      "expected": {
+        "step": "consent",
+        "selectedClients": ["codex"],
+        "deviceKind": "server",
+        "desktopApps": true
+      }
+    },
+    {
+      "name": "a recorded answer drops the draft's choice for it",
+      "record": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "consent": {
+          "defaultsVersion": 1,
+          "desktopApps": false,
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "drafts": {
+          "cli": {
+            "step": "consent",
+            "deviceKind": "server",
+            "desktopApps": true
+          }
+        }
+      },
+      "surface": "cli",
+      "defaultsVersion": 1,
+      "expected": {
+        "step": "consent"
+      }
+    },
+    {
+      "name": "a stale consent leaves the draft's switch",
+      "record": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 1,
+          "desktopApps": false,
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "drafts": {
+          "app": {
+            "step": "consent",
+            "desktopApps": true
+          }
+        }
+      },
+      "surface": "app",
+      "defaultsVersion": 2,
+      "expected": {
+        "step": "consent",
+        "desktopApps": true
+      }
+    }
+  ]
+}
