@@ -1,0 +1,379 @@
+{
+  "cases": [
+    {
+      "name": "a first write creates the record",
+      "current": null,
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T10:00:00Z",
+        "deviceKind": "server"
+      },
+      "expected": {
+        "version": 1,
+        "deviceKind": {
+          "value": "server",
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "answers from two surfaces to two fields both stay",
+      "current": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      },
+      "update": {
+        "by": "app",
+        "at": "2026-12-06T10:00:00Z",
+        "language": "es"
+      },
+      "expected": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "language": {
+          "value": "es",
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "a newer answer to the same field wins",
+      "current": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T11:00:00Z",
+        "deviceKind": "server"
+      },
+      "expected": {
+        "version": 1,
+        "deviceKind": {
+          "value": "server",
+          "by": "cli",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "an older answer to the same field loses",
+      "current": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T10:00:00Z",
+        "deviceKind": "server"
+      },
+      "expected": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "on the same second the write being made wins",
+      "current": {
+        "version": 1,
+        "language": {
+          "value": "en",
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T10:00:00Z",
+        "language": "es"
+      },
+      "expected": {
+        "version": 1,
+        "language": {
+          "value": "es",
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "clearing the language follows the system again",
+      "current": {
+        "version": 1,
+        "language": {
+          "value": "es",
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T11:00:00Z",
+        "language": null
+      },
+      "expected": {
+        "version": 1
+      }
+    },
+    {
+      "name": "an older clear loses to a newer language",
+      "current": {
+        "version": 1,
+        "language": {
+          "value": "es",
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T10:00:00Z",
+        "language": null
+      },
+      "expected": {
+        "version": 1,
+        "language": {
+          "value": "es",
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "consent is replaced whole by a newer answer",
+      "current": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 1,
+          "desktopApps": true,
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T11:00:00Z",
+        "consent": {
+          "defaultsVersion": 2,
+          "desktopApps": false
+        }
+      },
+      "expected": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 2,
+          "desktopApps": false,
+          "by": "cli",
+          "at": "2026-12-06T11:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "a skip adds its step and keeps the others",
+      "current": {
+        "version": 1,
+        "skipped": {
+          "clients": {
+            "by": "app",
+            "at": "2026-12-06T10:00:00Z"
+          }
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T11:00:00Z",
+        "skip": ["command"]
+      },
+      "expected": {
+        "version": 1,
+        "skipped": {
+          "clients": {
+            "by": "app",
+            "at": "2026-12-06T10:00:00Z"
+          },
+          "command": {
+            "by": "cli",
+            "at": "2026-12-06T11:00:00Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "the first completion stays",
+      "current": {
+        "version": 1,
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T11:00:00Z",
+        "completedOnce": true
+      },
+      "expected": {
+        "version": 1,
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "a completion is stamped with its writer",
+      "current": {
+        "version": 1
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T12:00:00Z",
+        "completedOnce": true
+      },
+      "expected": {
+        "version": 1,
+        "completedOnce": {
+          "by": "cli",
+          "at": "2026-12-06T12:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "the legacy migration stamps app-legacy",
+      "current": null,
+      "update": {
+        "by": "app-legacy",
+        "at": "2026-12-06T10:00:00Z",
+        "completedOnce": true
+      },
+      "expected": {
+        "version": 1,
+        "completedOnce": {
+          "by": "app-legacy",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "a CLI draft leaves the app's draft alone",
+      "current": {
+        "version": 1,
+        "drafts": {
+          "app": {
+            "step": "clients",
+            "selectedClients": ["claude-desktop"]
+          }
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T10:00:00Z",
+        "draft": {
+          "step": "browser"
+        }
+      },
+      "expected": {
+        "version": 1,
+        "drafts": {
+          "app": {
+            "step": "clients",
+            "selectedClients": ["claude-desktop"]
+          },
+          "cli": {
+            "step": "browser"
+          }
+        }
+      }
+    },
+    {
+      "name": "removing a draft removes the writer's own only",
+      "current": {
+        "version": 1,
+        "drafts": {
+          "app": {
+            "step": "clients"
+          },
+          "cli": {
+            "step": "browser"
+          }
+        }
+      },
+      "update": {
+        "by": "app",
+        "at": "2026-12-06T10:00:00Z",
+        "draft": null
+      },
+      "expected": {
+        "version": 1,
+        "drafts": {
+          "cli": {
+            "step": "browser"
+          }
+        }
+      }
+    },
+    {
+      "name": "a write that sets nothing keeps everything",
+      "current": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        },
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "drafts": {
+          "app": {
+            "step": "done"
+          }
+        }
+      },
+      "update": {
+        "by": "cli",
+        "at": "2026-12-06T12:00:00Z"
+      },
+      "expected": {
+        "version": 1,
+        "deviceKind": {
+          "value": "personal",
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        },
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T11:00:00Z"
+        },
+        "drafts": {
+          "app": {
+            "step": "done"
+          }
+        }
+      }
+    }
+  ]
+}

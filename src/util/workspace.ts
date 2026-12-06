@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { log } from "./logging.js";
+import { setupDirectory } from "./setup-dir.js";
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
@@ -306,6 +307,10 @@ function protectedHit(
     if (isAbsolute(expanded) && under(realish(resolve(expanded)).toLowerCase()))
       return "under BROWX_DEFAULT_PROFILE";
   }
+  // The setup record's directory is outside every workspace by design; this
+  // covers a workspace set to it, to a parent of it, or to the home directory.
+  const setupDir = setupDirectory({ platform: process.platform, env, home: homedir() });
+  if (under(realish(resolve(setupDir)).toLowerCase())) return "in the browxai setup folder";
   return null;
 }
 

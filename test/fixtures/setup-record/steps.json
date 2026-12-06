@@ -1,0 +1,191 @@
+{
+  "cases": [
+    {
+      "name": "welcome is always done",
+      "step": "welcome",
+      "record": null,
+      "defaultsVersion": 1,
+      "expected": {
+        "done": true,
+        "skipped": false
+      }
+    },
+    {
+      "name": "facts finish a step the record knows nothing about",
+      "step": "service",
+      "record": null,
+      "defaultsVersion": 1,
+      "factsDone": true,
+      "expected": {
+        "done": true,
+        "skipped": false
+      }
+    },
+    {
+      "name": "facts keep a step pending after the first completion",
+      "step": "service",
+      "record": {
+        "version": 1,
+        "completedOnce": {
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "defaultsVersion": 1,
+      "factsDone": false,
+      "expected": {
+        "done": false,
+        "skipped": false
+      }
+    },
+    {
+      "name": "a skipped step whose facts turn true is done",
+      "step": "clients",
+      "record": {
+        "version": 1,
+        "skipped": {
+          "clients": {
+            "by": "cli",
+            "at": "2026-12-06T10:00:00Z"
+          }
+        }
+      },
+      "defaultsVersion": 1,
+      "factsDone": true,
+      "expected": {
+        "done": true,
+        "skipped": false
+      }
+    },
+    {
+      "name": "a skipped step whose facts stay false is skipped",
+      "step": "clients",
+      "record": {
+        "version": 1,
+        "skipped": {
+          "clients": {
+            "by": "cli",
+            "at": "2026-12-06T10:00:00Z"
+          }
+        }
+      },
+      "defaultsVersion": 1,
+      "factsDone": false,
+      "expected": {
+        "done": false,
+        "skipped": true
+      }
+    },
+    {
+      "name": "a draft does not finish a fact-backed step",
+      "step": "clients",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "app": {
+            "step": "clients",
+            "selectedClients": ["cursor"]
+          }
+        }
+      },
+      "defaultsVersion": 1,
+      "factsDone": false,
+      "expected": {
+        "done": false,
+        "skipped": false
+      }
+    },
+    {
+      "name": "the device answer is done with its source",
+      "step": "device",
+      "record": {
+        "version": 1,
+        "deviceKind": {
+          "value": "server",
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "defaultsVersion": 1,
+      "expected": {
+        "done": true,
+        "skipped": false,
+        "doneBy": "cli"
+      }
+    },
+    {
+      "name": "a device choice in a draft is not an answer",
+      "step": "device",
+      "record": {
+        "version": 1,
+        "drafts": {
+          "cli": {
+            "step": "device",
+            "deviceKind": "server"
+          }
+        }
+      },
+      "defaultsVersion": 1,
+      "expected": {
+        "done": false,
+        "skipped": false
+      }
+    },
+    {
+      "name": "consent for the running default set is done",
+      "step": "consent",
+      "record": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 2,
+          "desktopApps": false,
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "defaultsVersion": 2,
+      "expected": {
+        "done": true,
+        "skipped": false,
+        "doneBy": "app"
+      }
+    },
+    {
+      "name": "consent for an older default set counts as missing",
+      "step": "consent",
+      "record": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 1,
+          "desktopApps": false,
+          "by": "app",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "defaultsVersion": 2,
+      "expected": {
+        "done": false,
+        "skipped": false
+      }
+    },
+    {
+      "name": "consent for a newer default set is done",
+      "step": "consent",
+      "record": {
+        "version": 1,
+        "consent": {
+          "defaultsVersion": 3,
+          "desktopApps": false,
+          "by": "cli",
+          "at": "2026-12-06T10:00:00Z"
+        }
+      },
+      "defaultsVersion": 2,
+      "expected": {
+        "done": true,
+        "skipped": false,
+        "doneBy": "cli"
+      }
+    }
+  ]
+}
