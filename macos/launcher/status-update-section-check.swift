@@ -173,7 +173,8 @@ extension StatusModelCheck {
         check(currentUpdateOffer(model) == offer, "offer: the current offer is the report's")
         check(section.availableVersion == "0.27.0", "offer: the version is shown")
         check(section.availableDetail == "This version cannot install updates. The release page has the download.", "offer: the short line")
-        check(section.releaseNotes == CompanionButton(title: "Release notes", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true), "offer: Release notes opens the pinned page")
+        check(section.releaseNotes?.viewOnGitHub == CompanionButton(title: "View on GitHub", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true), "offer: View on GitHub opens the pinned page")
+        check(section.releaseNotes?.text == "Notes." && section.releaseNotes?.note == nil, "offer: the notes are shown as text")
         check(section.installAction == nil, "offer: no install action in this version")
         check(releaseNotesURL(tag: "v0.27.0") == "https://github.com/kalebteccom/browxai/releases/tag/v0.27.0", "offer: the tag's pinned page")
         check(releaseNotesURL(tag: offer.tag) == offer.htmlURL, "offer: the page is the offer's html_url")
@@ -186,13 +187,13 @@ extension StatusModelCheck {
         var forged = offer
         forged.htmlURL = "https://example.invalid/releases/tag/v0.27.0"
         let forgedSection = buildUpdateSection(sectionInput(sectionModel(phase, report: sectionReport(.answered(.offer(forged), notModified: false), phase: phase))))
-        check(forgedSection.availableVersion == "0.27.0" && forgedSection.releaseNotes == nil, "offer: a forged html_url gets no link")
+        check(forgedSection.availableVersion == "0.27.0" && forgedSection.releaseNotes?.viewOnGitHub == nil, "offer: a forged html_url gets no link")
         // A tag the latest channel refuses never becomes a link.
         var odd = offer
         odd.tag = "v0.27.0-next.1"
         odd.htmlURL = pinnedReleasePageURLString(tag: odd.tag)
         let oddSection = buildUpdateSection(sectionInput(sectionModel(phase, report: sectionReport(.answered(.offer(odd), notModified: false), phase: phase))))
-        check(oddSection.releaseNotes == nil, "offer: a prerelease tag gets no link")
+        check(oddSection.releaseNotes?.viewOnGitHub == nil, "offer: a prerelease tag gets no link")
         // A report about another version than the phase: no offer, no link.
         let stale = sectionModel(.available(version: "0.28.0"), report: report)
         check(currentUpdateOffer(stale) == nil, "offer: a report for another version is not current")

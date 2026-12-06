@@ -8,8 +8,9 @@ companion window and single-instance behavior (step 8), the MCP Clients and
 Settings panes (step 9), the first-run welcome (step 10), the desktop helper
 staying up, coming back and staying stopped (step 11), the Capabilities pane
 (step 12), the launcher handoff, restart and bridge entries (step 13), the
-desktop window focus human-first check and Accessibility fallbacks (step 14) and
-the update check's Updates section (step 15).
+desktop window focus human-first check and Accessibility fallbacks (step 14),
+the update check's Updates section (step 15), its menu commands (step 16) and
+the release notes it shows (step 17).
 All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
@@ -491,9 +492,9 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       HH:MM."
     - Offer (lower-version build). Expected: "Browxai 0.27.0 is available.", a
       row naming the version with "This version cannot install updates. The
-      release page has the download." and a Release notes button that opens
+      release page has the download." and a View on GitHub button that opens
       `https://github.com/kalebteccom/browxai/releases/tag/v<version>` in the
-      browser. There is no install button. The Overview Version row reads
+      browser. There is no install button. Step 17 covers the notes under it. The Overview Version row reads
       "<version> (Node <node>). Update available: <new version>" with a Details
       button that opens Settings. The popover shows "Update available: <new
       version>" above its footer; clicking it opens Settings. Copy
@@ -564,6 +565,41 @@ true` in `STATE`.
       Cmd+Option+H hides other apps, and Cmd+Q quits the status bar app without
       stopping the daemon.
 
+17. **Release notes in the Updates section**
+    Needs a `Browxai.app` built from this branch with a lower version in
+    `package.json` (for example `0.0.1`), so a check offers the latest release.
+    The adversarial bullets need a local proxy (mitmproxy or similar, its CA
+    trusted for the test) that rewrites the `body` of
+    `https://api.github.com/repos/kalebteccom/browxai/releases/latest`.
+    - Offer. Open Settings and press Check for Updates.... Expected: under the
+      "Browxai <version>" row, a bordered box about 180 pt tall shows the
+      release's notes as raw text: `##` headings and `-` bullets appear as
+      typed, nothing is bold, no image or HTML renders. The row's button reads
+      View on GitHub; there is no Release notes button in the section.
+    - Read only. Click in the box and type. Expected: nothing changes. Select a
+      line and press Cmd+C. Expected: the text is on the clipboard.
+    - Links. Click a URL inside the notes, and hover it. Expected: nothing
+      opens, the pointer stays a text cursor and no link tooltip shows.
+      Right-click the URL without selecting it. Expected: no Open Link item.
+    - Scroll and refresh. Scroll halfway, select a word, and wait 10 seconds
+      (the window refreshes every 3). Expected: the scroll position and the
+      selection stay.
+    - View on GitHub. Expected: the browser opens
+      `https://github.com/kalebteccom/browxai/releases/tag/v<version>`.
+      All release notes under MORE opens
+      `https://github.com/kalebteccom/browxai/releases`.
+    - Adversarial body (proxy). Serve a body with `\u001b[31mred\u001b[0m`, a
+      right-to-left override (`\u202e`) inside a word, a NUL, CRLF line ends,
+      one line of 5,000 `x` and then 2,000 short lines. Expected: "red" in the
+      normal color with no `[31m`, the word in its typed order, no visible
+      control glyphs, the long line ending in `...`, at most 1,000 lines, and
+      "Browxai shortened these notes. View on GitHub has all of them." under
+      the box.
+    - Empty body (proxy, `"body": null` or `""`). Expected: no box, and the
+      line "This release has no notes." with View on GitHub still there.
+    - Light and Dark appearance, the 640 pt minimum window width, and VoiceOver
+      reading the box as "Release notes for Browxai <version>".
+
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
@@ -586,3 +622,8 @@ true` in `STATE`.
   through the app. The status line, button, toggle and hint models and the
   toggle write against a temp home pass the local self-check; the views and
   the runner have only been type-checked.
+- All of step 17: the release notes box on screen, its scrolling, selection
+  and copy, that a URL inside it opens nothing, that its scroll position
+  survives a refresh, and View on GitHub opening the browser. The
+  sanitizing, the caps, the empty and shortened notes and the button rule
+  pass the local self-check; the view has only been type-checked.

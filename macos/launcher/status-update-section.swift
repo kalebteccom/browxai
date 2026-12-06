@@ -74,9 +74,63 @@ private func updateToggleRow(
     return updateRow([texts, updateSpacer(), control], width: width)
 }
 
+private let releaseNotesViewHeight: CGFloat = 180
+
+/// The window re-renders its pane every few seconds while it is open. The notes
+/// view is kept while its text and width are the same, so its scroll position
+/// and selection survive a render.
+private var releaseNotesViewCache: (text: String, width: CGFloat, view: NSScrollView)?
+
+/// A scrolling, selectable, non-editable plain-text view of `text`. The text is
+/// set as a plain string: no rich text, no link or data detection, no images,
+/// and a left-to-right paragraph direction, so nothing in the notes becomes a
+/// link, an attachment or reordered text.
+private func releaseNotesTextView(_ text: String, accessibilityLabel: String, width: CGFloat) -> NSScrollView {
+    if let cached = releaseNotesViewCache, cached.text == text, cached.width == width {
+        cached.view.removeFromSuperview()
+        cached.view.setAccessibilityLabel(accessibilityLabel)
+        return cached.view
+    }
+    let scroll = NSTextView.scrollableTextView()
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = false
+    scroll.autohidesScrollers = true
+    scroll.borderType = .bezelBorder
+    scroll.drawsBackground = false
+    if let view = scroll.documentView as? NSTextView {
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsImageEditing = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.isAutomaticDataDetectionEnabled = false
+        view.displaysLinkToolTips = false
+        view.usesFontPanel = false
+        view.usesRuler = false
+        view.allowsUndo = false
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 4, height: 6)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.baseWritingDirection = .leftToRight
+        paragraph.alignment = .left
+        view.defaultParagraphStyle = paragraph
+        view.font = .systemFont(ofSize: 12)
+        view.textColor = .labelColor
+        view.string = text
+        view.setAccessibilityLabel(accessibilityLabel)
+    }
+    scroll.setAccessibilityLabel(accessibilityLabel)
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
+    scroll.heightAnchor.constraint(equalToConstant: releaseNotesViewHeight).isActive = true
+    releaseNotesViewCache = (text, width, scroll)
+    return scroll
+}
+
 /// The section's rows, top to bottom: the status line with "Check for
 /// Updates...", the state file problem when there is one, the offered version
-/// with "Release notes" when there is one, then the two toggles.
+/// with "View on GitHub" and its notes when there is one, then the two toggles.
 func makeUpdateSectionRows(
     _ section: UpdateSection, width: CGFloat, target: AnyObject, buttonAction: Selector, switchAction: Selector
 ) -> [NSView] {
@@ -102,13 +156,22 @@ func makeUpdateSectionRows(
         stack.alignment = .leading
         stack.spacing = 1
         var views: [NSView] = [stack, updateSpacer()]
-        if let notes = section.releaseNotes {
-            views.append(updateButton(notes, target: target, action: buttonAction, small: true))
+        if let github = section.releaseNotes?.viewOnGitHub {
+            views.append(updateButton(github, target: target, action: buttonAction, small: true))
         }
         if let install = section.installAction {
             views.append(updateButton(install, target: target, action: buttonAction, small: true))
         }
         rows.append(updateRow(views, width: width))
+
+        if let notes = section.releaseNotes {
+            if let text = notes.text {
+                rows.append(releaseNotesTextView(text, accessibilityLabel: notes.accessibilityLabel, width: width))
+            }
+            if let note = notes.note {
+                rows.append(updateFixedWidth(updateWrapped(note, size: 11, color: .secondaryLabelColor, width: width), width))
+            }
+        }
     }
 
     rows.append(updateToggleRow(section.autoCheck, width: width, target: target, switchAction: switchAction))

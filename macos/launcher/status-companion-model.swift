@@ -455,7 +455,7 @@ func buildCompanionSettings(
         loginRow: popover.rows.first { $0.title == "Start at login" },
         buttons: [
             CompanionButton(title: "Show welcome", action: .showOnboarding, enabled: true),
-            // "All release notes": the Updates section has its own "Release notes" for one version.
+            // "All release notes": the Updates section shows one version's notes and "View on GitHub".
             CompanionButton(title: "All release notes", action: .openReleaseNotes(tag: nil), enabled: true),
             CompanionButton(title: "Copy diagnostics", action: .copyText(diagnostics), enabled: true),
             CompanionButton(title: "Quit Browxai", action: .quit, enabled: true),
