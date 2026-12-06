@@ -238,6 +238,23 @@ describe("protected workspace paths", () => {
       assertWritableWorkspacePath(root, join(root, "my-profile", "Cookies"), "t", env),
     ).toThrow(/BROWX_DEFAULT_PROFILE/);
   });
+
+  // The folder comes from XDG_CONFIG_HOME on Linux only; macOS and Windows
+  // derive it from the real home, which a unit test leaves alone.
+  it.runIf(process.platform === "linux")(
+    "refuses the setup record folder for reads and writes when a workspace holds it",
+    () => {
+      const root = join(tmp, "xdg");
+      mkdirSync(join(root, "browxai"), { recursive: true });
+      const env = { XDG_CONFIG_HOME: root };
+      const inside = join(root, "browxai", "record.json");
+      expect(() => assertWritableWorkspacePath(root, inside, "t", env)).toThrow(/setup folder/);
+      expect(() => assertReadableWorkspacePath(root, inside, "t", env)).toThrow(/setup folder/);
+      expect(() =>
+        assertWritableWorkspacePath(root, join(root, "browxai-other", "a.png"), "t", env),
+      ).not.toThrow();
+    },
+  );
 });
 
 describe("read-protected workspace paths", () => {
