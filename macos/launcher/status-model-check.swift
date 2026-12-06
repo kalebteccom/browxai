@@ -30,10 +30,10 @@
 // (status-approval-check.swift), and every other prompt kind and scope, against
 // test/fixtures/operator-channel/prompts.json and end to end with a fake daemon
 // (status-prompt-check.swift), and the generated doctor findings table against
-// src/doctor/findings.json and test/fixtures/doctor/ (status-doctor-findings-check.swift)
-// and the shared setup record's reader, merge and writer against test/fixtures/setup-record/,
+// src/doctor/findings.json and test/fixtures/doctor/ (status-doctor-findings-check.swift),
+// the shared setup record's reader, merge and writer against test/fixtures/setup-record/,
 // a fake file system and a temp directory, with the directory chain rule
-// (status-setup-record-check.swift).
+// (status-setup-record-check.swift), and the first-run state (status-first-run-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -87,6 +87,7 @@
 //     macos/launcher/status-doctor-findings.generated.swift macos/launcher/status-doctor-findings-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
+//     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1590,6 +1591,8 @@ enum StatusModelCheck {
         checkDoctorFindings()
         // The setup record: goldens, the JSON reader, the writer and the chain rule (status-setup-record-check.swift)
         checkSetupRecordSide()
+        // The first-run state from facts and the record (status-first-run-check.swift)
+        checkFirstRun()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
