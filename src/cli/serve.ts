@@ -22,6 +22,7 @@ import { isHeadlessEnv } from "../util/config-store.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
 import { createClientServer } from "./serve-client.js";
+import { serveExit } from "./serve-exit.js";
 import {
   drainSetting,
   startDrain,
@@ -240,26 +241,21 @@ async function startServe(opts: ServeOptions): Promise<number> {
   if (notes) process.stderr.write(notes);
   // The drain's first check runs 5 minutes after the start, so `shutdown` is set by then.
   const started: { shutdown?: () => Promise<void> } = {};
+  const exit = serveExit({
+    shutdown: () => started.shutdown?.() ?? Promise.resolve(),
+    exit: (code) => process.exit(code),
+  });
   const { shutdown } = await startServeForTests({
     ...opts,
-    drain: {
-      env: process.env,
-      onDrain: (code) => {
-        void (started.shutdown?.() ?? Promise.resolve()).finally(() => process.exit(code));
-      },
-    },
+    drain: { env: process.env, onDrain: exit.drain },
   });
   started.shutdown = shutdown;
   log.info("serve listening", { socket: opts.socketPath });
 
-  // Keep the process alive until a signal.
-  const onSignal = async (sig: string): Promise<void> => {
-    log.info(`serve shutdown (${sig})`);
-    await shutdown();
-    process.exit(0);
-  };
-  process.on("SIGINT", () => void onSignal("SIGINT"));
-  process.on("SIGTERM", () => void onSignal("SIGTERM"));
+  // Keep the process alive until a signal. A signal always ends in exit 0
+  // within 10 seconds (serve-exit.ts).
+  process.on("SIGINT", () => exit.signal("SIGINT"));
+  process.on("SIGTERM", () => exit.signal("SIGTERM"));
 
   // Block indefinitely.
   await new Promise<void>(() => {

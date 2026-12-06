@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { DRAIN_EXIT_CODE } from "./serve-drain.js";
+import { SIGNAL_EXIT_BOUND_MS, serveExit, type ExitClock } from "./serve-exit.js";
+
+/** A clock the test moves by hand: `advance` runs each timer that comes due. */
+function fakeClock() {
+  let now = 0;
+  const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+  const clock: ExitClock = {
+    now: () => now,
+    after: (ms, fn) => {
+      const t = { at: now + ms, fn, live: true };
+      timers.push(t);
+      return () => {
+        t.live = false;
+      };
+    },
+  };
+  const advance = (ms: number): void => {
+    now += ms;
+    for (const t of timers) {
+      if (t.live && t.at <= now) {
+        t.live = false;
+        t.fn();
+      }
+    }
+  };
+  return { clock, advance, pending: () => timers.filter((t) => t.live).length };
+}
+
+/** Let the shutdown promise chain settle. */
+const settle = () => new Promise<void>((r) => setImmediate(r));
+
+function harness(shutdown: () => Promise<void>) {
+  const { clock, advance, pending } = fakeClock();
+  const exits: number[] = [];
+  const lines: Array<{ level: string; msg: string; fields?: Record<string, unknown> }> = [];
+  const rec = (level: string) => (msg: string, fields?: Record<string, unknown>) =>
+    lines.push({ level, msg, fields });
+  let calls = 0;
+  const exit = serveExit({
+    shutdown: () => {
+      calls++;
+      return shutdown();
+    },
+    exit: (code) => exits.push(code),
+    clock,
+    log: { info: rec("info"), warn: rec("warn"), error: rec("error") },
+  });
+  return { exit, exits, lines, advance, pending, calls: () => calls };
+}
+
+const hang = () => new Promise<void>(() => undefined);
+
+describe("serveExit", () => {
+  it("exits 0 once when shutdown resolves after a signal", async () => {
+    const h = harness(() => Promise.resolve());
+    h.exit.signal("SIGTERM");
+    await settle();
+    expect(h.exits).toEqual([0]);
+    expect(h.pending()).toBe(0);
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    expect(h.exits).toEqual([0]);
+  });
+
+  it("exits 0 at the 10 second bound when shutdown hangs", async () => {
+    const h = harness(hang);
+    h.exit.signal("SIGTERM");
+    await settle();
+    h.advance(SIGNAL_EXIT_BOUND_MS - 1);
+    expect(h.exits).toEqual([]);
+    h.advance(1);
+    expect(h.exits).toEqual([0]);
+    expect(h.lines.some((l) => l.level === "warn")).toBe(true);
+  });
+
+  it("logs a rejected shutdown and still exits 0", async () => {
+    const h = harness(() => Promise.reject(new Error("session close failed")));
+    h.exit.signal("SIGINT");
+    await settle();
+    expect(h.exits).toEqual([0]);
+    const err = h.lines.find((l) => l.level === "error");
+    expect(err?.fields?.error).toBe("session close failed");
+    expect(h.pending()).toBe(0);
+  });
+
+  it("exits 0 when shutdown throws before it returns a promise", async () => {
+    const h = harness(() => {
+      throw new Error("sync throw");
+    });
+    h.exit.signal("SIGTERM");
+    await settle();
+    expect(h.exits).toEqual([0]);
+  });
+
+  it("exits 0 at once on a second signal and never again", async () => {
+    const h = harness(hang);
+    h.exit.signal("SIGTERM");
+    await settle();
+    h.exit.signal("SIGINT");
+    expect(h.exits).toEqual([0]);
+    expect(h.calls()).toBe(1);
+    expect(h.pending()).toBe(0);
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([0]);
+  });
+
+  it("keeps the idle drain exit code and arms no bound", async () => {
+    const h = harness(() => Promise.resolve());
+    h.exit.drain(DRAIN_EXIT_CODE);
+    expect(h.pending()).toBe(0);
+    await settle();
+    expect(h.exits).toEqual([75]);
+    h.exit.signal("SIGTERM");
+    await settle();
+    expect(h.exits).toEqual([75]);
+  });
+
+  it("exits 75 from the drain when shutdown rejects", async () => {
+    const h = harness(() => Promise.reject(new Error("x")));
+    h.exit.drain(DRAIN_EXIT_CODE);
+    await settle();
+    expect(h.exits).toEqual([75]);
+  });
+
+  it("exits 0 once when a signal arrives during a drain stop", async () => {
+    const h = harness(hang);
+    h.exit.drain(DRAIN_EXIT_CODE);
+    await settle();
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([0]);
+    expect(h.calls()).toBe(1);
+  });
+
+  it("does not exit twice when shutdown settles after the bound", async () => {
+    let resolve!: () => void;
+    const h = harness(() => new Promise<void>((r) => (resolve = r)));
+    h.exit.signal("SIGTERM");
+    await settle();
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    resolve();
+    await settle();
+    expect(h.exits).toEqual([0]);
+  });
+});
