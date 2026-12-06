@@ -145,13 +145,27 @@ function openChecked(dir: string, walked: Stats, me: number): number {
     if (code === "ENOENT") throw new Refused("missing");
     throw e;
   }
-  const st = fstatSync(fd);
-  if (!sameDir(st, walked)) {
+  try {
+    const st = fstatSync(fd);
+    if (!sameDir(st, walked)) throw new Refused("directory-changed");
+    checkTargetDir(st, me);
+    return fd;
+  } catch (e) {
     closeSync(fd);
-    throw new Refused("directory-changed");
+    throw e;
   }
-  checkTargetDir(st, me);
-  return fd;
+}
+
+/** The directory as the path names it now. A directory that vanished or turned
+ *  into a file during the write is a changed directory, not an unhandled error. */
+function statAfterWrite(dir: string): Stats {
+  try {
+    return lstatSync(dir);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") throw new Refused("directory-changed");
+    throw e;
+  }
 }
 
 /** With group and other write already refused, only the owner's bit can let the
@@ -249,7 +263,7 @@ export function writeCommandLink(req: CommandLinkWrite): CommandLinkWriteResult 
     if (!writableByUser(walked, me)) throw new Refused("not-writable");
     const outcome = apply(req, path);
     // The write went by path, so the path must still name the checked directory.
-    if (!sameDir(fstatSync(fd), lstatSync(req.dir))) throw new Refused("directory-changed");
+    if (!sameDir(fstatSync(fd), statAfterWrite(req.dir))) throw new Refused("directory-changed");
     return { ok: true, outcome, path };
   } catch (e) {
     if (e instanceof Refused) return { ok: false, refusal: e.refusal, path };
