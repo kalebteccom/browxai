@@ -491,10 +491,13 @@ It does not reach the agent's own harness permission prompts either, which stay
 the harness's business.
 
 **The Browxai.app hosts the channel for the daemon it starts.** The menu-bar app
-listens on the socket, and its login agent's daemon dials it. The app shows only
-the desktop-app session open (`native_desktop_app` on `open_session`), so a
-person at the Mac can approve a `macos-app` session on a high-reach app such as a
-browser. The rules that matter here:
+listens on the socket, and its login agent's daemon dials it. While it does, the
+app is that daemon's only answer path: DevTools answers count for none of its
+sessions. So the app answers every prompt a person can be asked: each confirm
+hook (`navigate_off_allowlist`, `byob_action`, `native_device_app`,
+`native_desktop_app`, `native_secret_type`), the page `permission` and
+`notification` prompts, and all four `await_human` kinds. The rules that matter
+here:
 
 - **The app owns the socket and the token.** At each launch, after the
   single-instance check and under a lock file, the app writes a fresh 128-bit
@@ -526,28 +529,53 @@ browser. The rules that matter here:
   the app writes no token and opens no socket, `run` adds no channel, and the
   status menu says `Approvals: Not connected (unsigned build)`. There is no
   variable that turns this off, so a development build cannot use the channel.
-- **The alert says what the open reaches.** It is app-modal, and the app
-  activates itself first so the alert never opens behind the app that asked. The
-  title names the app by the name its installed bundle gives for the trusted
-  bundle id. The text says what the high-reach category reaches in plain words,
-  shows the bundle id and the action, and puts the agent's session name on a line
-  marked unverified, with control, bidi and other format characters removed and
-  cut to 64 characters. Deny is the default button and Escape. There is no
-  remember option, and an approval opens that one session.
-- **Allow on a high-reach app needs the owner.** The app asks for Touch ID, a
-  paired Apple Watch or the login password through the same gate as the
-  Capabilities pane. A cancelled, failed or unavailable authentication is a
-  deny. An app that is not on the high-reach list (one off the desktop apps
-  list) is allowed by the button alone.
+- **Every prompt is a native alert, one at a time.** It is app-modal, and the
+  app activates itself first so the alert never opens behind the app that asked.
+  Prompts wait in arrival order and each is bounded by its own frame's deadline
+  (and an hour at most). The title is fixed text for the kind or scope, never
+  text the agent or a page wrote. The trusted facts browxai sends (tool, app,
+  category) are on their own lines. The untrusted text (summary, `await_human`
+  prompt, choices, session name) is cleaned of control, bidi and other format
+  characters and ANSI escapes, made one line, cut (summary 500 characters,
+  prompt 1,000, a choice 100 in a list or menu and 40 on a button, session 64,
+  all under browxai's own caps), quoted, and marked unverified.
+- **A desktop app open says what it reaches.** For `native_desktop_app` on a
+  named macOS app, the title names the app by the name its installed bundle
+  gives for the trusted bundle id, and the text says what the high-reach
+  category reaches in plain words, with the bundle id and the action.
+- **Deny first on every approval.** Deny is the default button and Escape;
+  Allow is second. There is no remember option, and an Allow covers that one
+  request.
+- **Allow on a person-only scope needs the owner.** `native_device_app`,
+  `native_secret_type`, and `native_desktop_app` with a high-reach category ask
+  for Touch ID, a paired Apple Watch or the login password through the same gate
+  as the Capabilities pane. A cancelled, failed or unavailable authentication is
+  a deny. The hook and page prompts (`navigate_off_allowlist`, `byob_action`,
+  `permission`, `notification`, and a desktop app with no category) are a plain
+  one-shot Allow or Deny.
+- **The `await_human` kinds.** `acknowledge` has OK and Abort; `confirm` has No
+  (the default) and Yes; `choose` shows up to three choices as numbered buttons
+  after Cancel, and four to 32 in a numbered pop-up menu with Cancel (the
+  default) and Choose; `input` has a text field with OK and Cancel. Escape aborts
+  each of them. Numbering keeps two choices that clean to the same text apart. A
+  frame over 32 choices, or a `choose` with none, is refused at once.
+- **No grants from the app.** No answer the app sends carries `grant`, even on
+  a hook whose frame offers one, so an approval never extends past the request
+  on screen.
+- **Typed input is a secret.** What a person types into an `input` prompt goes
+  into that one answer frame and nowhere else: no notice, log line or error
+  holds it, and the field is cleared as soon as the text is copied. Text over
+  10,000 UTF-16 units aborts the question. The field shows dots when the frame
+  asks for a secret; browxai does not send that flag yet, so the field is plain
+  for now.
 - **An abandoned prompt sends nothing.** When browxai withdraws the request, its
-  90 second wait or the app's own timer runs out, the daemon disconnects, or the
-  app quits, the alert or the authentication sheet comes down and no answer for
-  it is sent, except the deny the app's timer and quitting send. The status menu
-  records one line.
-- **Every other prompt is refused at once.** While the app hosts the channel the
-  channel is the daemon's only answer path, and the app shows nothing but the
-  desktop open, so `await_human`, the browser confirm hooks and the page
-  prompts of that daemon are refused when they are asked.
+  wait or the app's own timer runs out, the daemon disconnects, or the app quits,
+  the alert (with any menu or text field on it) or the authentication sheet
+  comes down and no answer for it is sent, except the refusal the app's timer
+  and quitting send. The status menu records one line.
+- **A kind the app cannot show is refused at once.** The server still refuses a
+  request outside its support set with the request's own refusal. The shipped
+  app supports every kind.
 - **A token mismatch restarts the daemon.** browxai closes the channel for good
   when the app's proof fails, so a daemon started with an older token never
   connects again. The app restarts it, through the same launchctl path and

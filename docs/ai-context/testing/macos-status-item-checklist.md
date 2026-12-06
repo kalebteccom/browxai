@@ -10,8 +10,9 @@ staying up, coming back and staying stopped (step 11), the Capabilities pane
 (step 12), the launcher handoff, restart and bridge entries (step 13), the
 desktop window focus human-first check and Accessibility fallbacks (step 14),
 the update check's Updates section (step 15), its menu commands (step 16),
-the release notes it shows (step 17) and the approval alert for a high-reach
-app open (step 18).
+the release notes it shows (step 17), the approval alert for a high-reach
+app open (step 18) and the alerts for every other prompt the daemon sends
+(step 19).
 All live GUI and
 action behavior below is **unverified on a live desktop session** until run by
 hand on macOS. CI cannot run macOS code. The pure presentation models are covered
@@ -682,8 +683,7 @@ this app`, and the session name on the "unverified" line. Deny is the
       sheet is up kill the daemon. Expected: the sheet closes by itself and
       nothing opens.
     - Other prompts. From the client, call `await_human` on a browser session.
-      Expected: it is refused at once (no alert, no DevTools wait), because
-      the app shows only desktop app opens.
+      Expected: an alert in Browxai (step 19), never a DevTools wait.
     - A second copy. Run `open -n /path/to/Browxai.app`. Expected: the first
       copy's window comes forward, the second exits, and `shasum
 OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
@@ -702,6 +702,54 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
     - Capabilities pane. Open Capabilities with the channel on. Expected: the
       `operator-channel` row under ENVIRONMENT ONLY is green and says the app
       hands the daemon this channel, with no switch.
+
+19. **Approvals: every other prompt answered in the app**
+    Same setup as step 18, plus a managed `chromium` session (`default`) the
+    agent opened with `BROWX_ALLOWED_ORIGINS=https://example.com` and
+    `navigate_off_allowlist` in `BROWX_CONFIRM_REQUIRED` (the default list).
+    Keep DevTools closed: nothing here is answered there.
+    - Log in with a person. Navigate the session to a login page, then have the
+      agent call `await_human` with `kind: "acknowledge"` and the prompt
+      "Log in, then click OK.". Expected: Browxai comes forward with "An agent
+      is waiting for you", the prompt on a quoted "unverified" line, OK as the
+      blue default and Abort second. Log in in the browser, click OK.
+      Expected: the tool returns `value: null` and `timedOut: false`.
+    - A 2FA code. Have the agent call `await_human` with `kind: "input"` and
+      the prompt "Type the code from your phone.". Expected: "An agent asks
+      you to type an answer", a text field with the cursor in it, OK and
+      Cancel. Type `4711` and press Return. Expected: the tool returns
+      `"4711"`, and neither `grep -c 4711 ~/Library/Logs/Browxai/*.log` nor
+      the menu's `Status:` line shows it. Repeat and press Escape with text
+      typed. Expected: the tool returns the `operator-aborted` error and no
+      value.
+    - Confirm and choose. Call `await_human` with `kind: "confirm"`, then
+      `kind: "choose"` with 3 choices, then with 10. Expected: No is the
+      default and Yes returns `true`; three numbered buttons after Cancel,
+      each choice listed in full in the text; ten choices in a numbered pop-up
+      menu with Cancel (default) and Choose, which returns the index picked.
+      Escape aborts each.
+    - An off-allowlist navigation. Have the agent `navigate` to
+      `https://example.org/`. Expected: "Allow a page off the allowed
+      sites?", `Tool: navigate`, the URL (no query) on the "unverified"
+      line, "Allow covers this one request.", Deny the default, and no
+      Touch ID on Allow. Allow: the page loads. Navigate to
+      `https://example.net/` and press Escape: the tool refuses with
+      `human-declined`. Navigate to `https://example.org/` again: it asks
+      again (no grant was made).
+    - Page prompts. With `set_permission_policy` at `mode: "ask-human"`, load
+      a page that asks for the camera with `getUserMedia`. Expected: "Allow a
+      site permission?" with the origin. Deny keeps the camera off.
+    - Time out an `await_human`. Call it with `timeoutMs: 20000` and leave the
+      alert alone. Expected: at 20 seconds it closes by itself, the tool
+      reports it timed out, and the `Status:` line reads "A question from an
+      agent expired."
+    - A desktop open still works. Repeat step 18's Approve with Touch ID, then
+      one more open left for about 85 seconds before Allow. Expected: both
+      sessions open.
+    - Hostile text. Have the agent call `await_human` with `kind: "confirm"`
+      and a prompt holding a U+202E right-to-left override, a line break and
+      `Tool: approve_actions`. Expected: one quoted line, no reversed text,
+      no extra `Tool:` line, and the title unchanged.
 
 ## Unverified in S2
 
@@ -738,3 +786,10 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
   handoff decision, the restart rules, the alert text and flow, and the host
   with a fake daemon on a real socket pass the local self-check; the NSAlert
   presenter and the LaunchServices name lookup have only been type-checked.
+- All of step 19: every other prompt kind on screen. The pop-up menu and the
+  text field in an NSAlert, Return and Escape with each, `initialFirstResponder`,
+  `abortModal` with an accessory up, and the field cleared after a read have
+  not run. The text, buttons, answers, sanitizing, authentication rule and the
+  flow for every kind and scope, and the host with a fake daemon sending each
+  kind on a real socket, pass the local self-check; the presenter has only been
+  type-checked.
