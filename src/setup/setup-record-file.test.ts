@@ -16,6 +16,7 @@ import { join } from "node:path";
 import {
   SETUP_RECORD_BACKUPS_KEPT,
   SetupRecordWriteError,
+  decodeSetupRecord,
   directoryChainIsTrusted,
   readSetupRecord,
   setupBackupName,
@@ -270,6 +271,34 @@ describe("writeSetupRecord", () => {
     chmodSync(open, 0o700);
   });
 
+  it.runIf(posix).each([
+    ["sticky and world-writable", 0o1777],
+    ["group-writable", 0o770],
+  ])("refuses a record folder that is %s, on read and on write", (_name, mode) => {
+    plant(JSON.stringify({ version: 1 }));
+    chmodSync(dir, mode);
+    expect(readSetupRecord(file)).toMatchObject({
+      state: "ignored",
+      reason: "untrusted-directory",
+    });
+    expect(refusal(() => writeSetupRecord(file, { by: "cli", at: AT })).reason).toBe(
+      "untrusted-directory",
+    );
+    expect(readFileSync(file, "utf8")).toBe(JSON.stringify({ version: 1 }));
+    chmodSync(dir, 0o700);
+  });
+
+  it.runIf(posix)("writes into a private folder below a sticky one", () => {
+    const sticky = join(tmp, "shared");
+    mkdirSync(sticky, { mode: 0o700 });
+    chmodSync(sticky, 0o1777);
+    dir = join(sticky, "browxai");
+    file = join(dir, "setup-record.json");
+    writeSetupRecord(file, { by: "cli", at: AT, deviceKind: "server" });
+    expect(readSetupRecord(file).state).toBe("ok");
+    chmodSync(sticky, 0o700);
+  });
+
   it("refuses an update that would put a path in the record", () => {
     const e = refusal(() =>
       writeSetupRecord(file, {
@@ -306,6 +335,24 @@ describe("writeSetupRecord", () => {
       "setup-record.json.browxai-bak-20261206-120000",
       "setup-record.json.browxai-bak-20261206-120000-1",
     ]);
+  });
+});
+
+describe("decodeSetupRecord", () => {
+  const bytes = Buffer.from(JSON.stringify({ version: 1 }));
+
+  it("reads a record with the 0o666 mode Node reports on Windows", () => {
+    expect(decodeSetupRecord({ bytes, mode: 0o666 }, "win32")).toEqual({
+      state: "ok",
+      record: { version: 1 },
+    });
+  });
+
+  it("refuses the same mode on a POSIX platform", () => {
+    expect(decodeSetupRecord({ bytes, mode: 0o666 }, "linux")).toMatchObject({
+      state: "ignored",
+      reason: "permissions",
+    });
   });
 });
 
@@ -347,6 +394,17 @@ describe("directoryChainIsTrusted", () => {
       expect(directoryChainIsTrusted(inner)).toBe(true);
       chmodSync(open, 0o700);
       expect(directoryChainIsTrusted(inner)).toBe(true);
+    },
+  );
+
+  it.runIf(posix).each([0o1777, 0o1770, 0o770, 0o720, 0o702])(
+    "refuses the folder itself with mode %o, sticky or not",
+    (mode) => {
+      const leaf = join(tmp, "leaf");
+      mkdirSync(leaf);
+      chmodSync(leaf, mode);
+      expect(directoryChainIsTrusted(leaf)).toBe(false);
+      chmodSync(leaf, 0o700);
     },
   );
 

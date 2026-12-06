@@ -2,9 +2,11 @@
 // 2.4). Browxai.app writes the same file through its Swift safe writer; both
 // follow the RFC 0020 rules:
 //
-// - the directory chain is trusted (each directory owned by this user or root,
-//   none writable by others unless sticky), and the record's own directory is a
-//   real directory owned by this user, created 0700 when missing;
+// - the directory chain is trusted (each directory owned by this user or root;
+//   an ancestor writable by others only when sticky with an entry on the path
+//   owned by this user or root, or group `admin` on macOS), and the record's own
+//   directory is a real directory owned by this user, writable by nobody else,
+//   created 0700 when missing;
 // - the file is a regular file owned by this user, not a symlink, at most 64 KB,
 //   read through the descriptor that was checked;
 // - a write re-reads the record, changes only the fields it sets, puts the new
@@ -28,6 +30,7 @@ import {
   rmSync,
   statSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, parse } from "node:path";
@@ -85,6 +88,8 @@ const MAX_ATTEMPTS = 3;
 const NOFOLLOW = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
 /** The group id macOS gives `admin`, which owns group-writable system folders. */
 const DARWIN_ADMIN_GID = 80;
+/** The sticky bit. `fs.constants` does not export it. */
+const S_ISVTX = 0o1000;
 
 /** The record's path for this user, or for `host` in a test. */
 export function setupRecordPath(
@@ -95,8 +100,10 @@ export function setupRecordPath(
 
 const myUid = (): number | undefined => process.getuid?.();
 
-/** Every directory from `dir` up to the root is owned by this user or root and
- *  not writable by others, unless sticky (`/tmp`) or, on macOS, group `admin`. */
+/** Every directory from `dir` up to the root is owned by this user or root.
+ *  `dir` itself is writable by nobody else. An ancestor may be writable by
+ *  others only when it is sticky (`/tmp`) and the next directory down is owned
+ *  by this user or root, or, on macOS, group-writable by `admin`. */
 export function directoryChainIsTrusted(dir: string): boolean {
   const me = myUid();
   if (me === undefined) return true; // no user ids on this platform
@@ -106,28 +113,32 @@ export function directoryChainIsTrusted(dir: string): boolean {
   } catch {
     return false;
   }
+  const ownedByMeOrRoot = (uid: number) => uid === me || uid === 0;
+  // The leaf holds the record: nobody else may write in it, sticky or not.
+  let child: Stats | undefined;
   // cap: one step per path segment; `dirname` reaches the root and stops.
   for (;;) {
-    let st;
+    let st: Stats;
     try {
       st = statSync(current);
     } catch {
       return false;
     }
-    if (!st.isDirectory()) return false;
-    if (st.uid !== me && st.uid !== 0) return false;
-    // A sticky directory (`/tmp`) lets no other writer rename or remove an
-    // entry it does not own, so it is trusted for writes by group and others.
-    const sticky = (st.mode & 0o1000) !== 0;
-    if (st.mode & 0o002 && !sticky) return false;
-    if (
-      st.mode & 0o020 &&
-      !sticky &&
-      !(process.platform === "darwin" && st.gid === DARWIN_ADMIN_GID)
-    )
-      return false;
+    if (!st.isDirectory() || !ownedByMeOrRoot(st.uid)) return false;
+    if ((st.mode & 0o022) !== 0) {
+      if (child === undefined) return false;
+      // An ancestor: a sticky directory (`/tmp`) lets no other writer rename or
+      // remove an entry it does not own, so it is trusted when the entry on the
+      // path is owned by this user or root. macOS keeps some system folders
+      // group-writable by `admin`.
+      const stickyOk = (st.mode & S_ISVTX) !== 0 && ownedByMeOrRoot(child.uid);
+      const adminOk =
+        (st.mode & 0o002) === 0 && process.platform === "darwin" && st.gid === DARWIN_ADMIN_GID;
+      if (!stickyOk && !adminOk) return false;
+    }
     const parent = dirname(current);
     if (parent === current || current === parse(current).root) return true;
+    child = st;
     current = parent;
   }
 }
@@ -146,7 +157,8 @@ function directoryProblem(dir: string): string | undefined {
   if (!st.isDirectory()) return "the folder is not a directory";
   const me = myUid();
   if (me !== undefined && st.uid !== me) return "another user owns the folder";
-  if (!directoryChainIsTrusted(dir)) return "a folder above it can be changed by another user";
+  if (!directoryChainIsTrusted(dir))
+    return "the folder or one above it can be changed by another user";
   return undefined;
 }
 
@@ -166,9 +178,13 @@ function readFile(
   }
 }
 
-/** Parse checked bytes into a record, or say why it is not used. */
-function decode(file: CheckedFile): SetupRecordRead {
-  if ((file.mode & 0o077) !== 0)
+/** Parse checked bytes into a record, or say why it is not used. The mode check
+ *  is POSIX only: Node reports 0o666 for every writable file on Windows. */
+export function decodeSetupRecord(
+  file: CheckedFile,
+  platform: NodeJS.Platform = process.platform,
+): SetupRecordRead {
+  if (platform !== "win32" && (file.mode & 0o077) !== 0)
     return {
       state: "ignored",
       reason: "permissions",
@@ -190,7 +206,7 @@ function decode(file: CheckedFile): SetupRecordRead {
 export function readSetupRecord(path: string): SetupRecordRead {
   const read = readFile(path);
   if ("reason" in read) return { state: "ignored", reason: read.reason, detail: read.detail };
-  return read.file === null ? { state: "absent" } : decode(read.file);
+  return read.file === null ? { state: "absent" } : decodeSetupRecord(read.file);
 }
 
 /** Create the record's directory at 0700 when it is missing, then check it. */
@@ -265,7 +281,7 @@ function backUp(path: string, bytes: Buffer, now: Date): void {
  *  replaced. Throws for a file that must stay as it is. */
 function baseFor(file: CheckedFile | null): SetupRecord | null {
   if (file === null) return null;
-  const decoded = decode(file);
+  const decoded = decodeSetupRecord(file);
   if (decoded.state === "ok") return decoded.record;
   if (decoded.state === "ignored" && decoded.reason === "unsupported-version")
     throw new SetupRecordWriteError("unsupported-version", decoded.detail);
