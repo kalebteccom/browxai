@@ -9,6 +9,7 @@
 import type { NativePoint } from "../../native-types.js";
 import type {
   DesktopApp,
+  DesktopAxTreeState,
   DesktopCapture,
   DesktopDriver,
   DesktopElementAction,
@@ -243,6 +244,14 @@ export class DesktopHelperClient implements DesktopDriver {
 
   async humanIdleMs(): Promise<number> {
     return (await this.call("humanIdleMs", {})).ms;
+  }
+
+  async axTreeEnable(pid: number): Promise<DesktopAxTreeState> {
+    return (await this.call("axTreeEnable", { pid })).state;
+  }
+
+  async axTreeRestore(pid: number): Promise<void> {
+    await this.call("axTreeRestore", { pid });
   }
 
   /** Tell the helper this session is done, then drop the connection. A helper

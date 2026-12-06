@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  axTreeAppsFrom,
   desktopAppsFrom,
   desktopTargetFrom,
   humanIdleMsFrom,
@@ -34,6 +35,53 @@ describe("BROWX_DESKTOP_APPS (G1)", () => {
   it("drops bundle-id duplicates that differ only in case on macOS", () => {
     const apps = desktopAppsFrom({ BROWX_DESKTOP_APPS: "com.a.b,COM.A.B" }, "macos");
     expect(apps).toHaveLength(1);
+  });
+});
+
+describe("BROWX_DESKTOP_AX_TREE_APPS (RFC 0021 section 4.1)", () => {
+  const apps = desktopAppsFrom(
+    { BROWX_DESKTOP_APPS: "company.thebrowser.Browser,com.google.Chrome" },
+    "macos",
+  );
+  const tree = (raw: string | undefined) =>
+    axTreeAppsFrom({ BROWX_DESKTOP_AX_TREE_APPS: raw }, "macos", apps).map((id) =>
+      formatIdentity(id),
+    );
+
+  it("unset and empty give no apps", () => {
+    expect(axTreeAppsFrom({}, "macos", apps)).toEqual([]);
+    expect(tree(" , ")).toEqual([]);
+  });
+
+  it("parses like BROWX_DESKTOP_APPS: trims, drops duplicates, bundle ids without case", () => {
+    expect(
+      tree(" company.thebrowser.Browser , COMPANY.THEBROWSER.BROWSER,com.google.Chrome"),
+    ).toEqual(["company.thebrowser.Browser", "com.google.Chrome"]);
+  });
+
+  it("an entry that does not parse refuses with desktop-app-list-invalid", () => {
+    expect(() => tree("company.thebrowser.Browser,not a bundle id")).toThrow(
+      /^desktop-app-list-invalid: /,
+    );
+  });
+
+  it("an entry off BROWX_DESKTOP_APPS refuses with desktop-setting-invalid", () => {
+    expect(() => tree("com.microsoft.edgemac")).toThrow(
+      /^desktop-setting-invalid: BROWX_DESKTOP_AX_TREE_APPS names "com.microsoft.edgemac", which is not on BROWX_DESKTOP_APPS/,
+    );
+    expect(() =>
+      axTreeAppsFrom({ BROWX_DESKTOP_AX_TREE_APPS: "com.google.Chrome" }, "macos", []),
+    ).toThrow(/^desktop-setting-invalid: /);
+  });
+
+  it("reads the other platforms in their own form", () => {
+    const linux = desktopAppsFrom({ BROWX_DESKTOP_APPS: "exe:/usr/bin/a" }, "linux");
+    expect(
+      axTreeAppsFrom({ BROWX_DESKTOP_AX_TREE_APPS: "exe:/usr/bin/a" }, "linux", linux),
+    ).toHaveLength(1);
+    expect(() =>
+      axTreeAppsFrom({ BROWX_DESKTOP_AX_TREE_APPS: "/usr/bin/a" }, "linux", linux),
+    ).toThrow(/^desktop-app-list-invalid: /);
   });
 });
 
@@ -101,6 +149,7 @@ describe("no config-store key (section 2.2)", () => {
       BROWX_DESKTOP_APP: "exe:/usr/bin/a",
       BROWX_DESKTOP_MAX_INPUTS: "1",
       BROWX_DESKTOP_HUMAN_IDLE_MS: "0",
+      BROWX_DESKTOP_AX_TREE_APPS: "exe:/usr/bin/a",
     });
     expect(JSON.stringify(layer).toLowerCase()).not.toContain("desktop");
     expect(Object.keys(BUILTIN_DEFAULTS).some((k) => k.toLowerCase().includes("desktop"))).toBe(

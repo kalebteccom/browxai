@@ -1,0 +1,306 @@
+// Local self-check for the web accessibility tree journal
+// (macos/desktop-helper/ax-tree-journal.swift) and the password field rule
+// (macos/desktop-helper/ax-secure-model.swift), part of status-model-check.swift.
+// Not compiled into Browxai.app or the helper and not run in CI. The journal
+// file checks write only inside a fresh 0700 temp directory.
+
+import Darwin
+import Foundation
+
+extension StatusModelCheck {
+    static func checkAxTree() {
+        checkAxSecureRule()
+        checkAxSecureSources()
+        checkAxTreeRules()
+        checkAxTreeJournalFile()
+    }
+
+    // MARK: - Password fields
+
+    static func checkAxSecureRule() {
+        check(axLooksSecure(AxSecureMarkers(role: "AXTextField", subrole: "AXSecureTextField")), "secure: the secure subrole")
+        check(axLooksSecure(AxSecureMarkers(subrole: "AXSecureTextField")), "secure: the subrole alone, whatever the role")
+        check(
+            axLooksSecure(AxSecureMarkers(role: "AXTextField", roleDescription: "secure text field")),
+            "secure: a secure text field role description")
+        check(
+            axLooksSecure(AxSecureMarkers(role: "AXGroup", roleDescription: "Password")),
+            "secure: a role description that says password, whatever the role")
+        // A Chromium password input with the web tree on and no secure subrole
+        // (spike X1 failing): any marker on a text field is enough.
+        let chromium = AxSecureMarkers(role: "AXTextField", subrole: nil, roleDescription: "text field")
+        var withDom = chromium
+        withDom.domIdentifier = "login-password"
+        check(axLooksSecure(withDom), "secure: a Chromium text field whose DOM id says password")
+        var withId = chromium
+        withId.identifier = "userPasswd"
+        check(axLooksSecure(withId), "secure: an identifier with passwd")
+        var withPlaceholder = chromium
+        withPlaceholder.placeholder = "Enter PASSCODE"
+        check(axLooksSecure(withPlaceholder), "secure: a placeholder with passcode, any case")
+        var withTitle = chromium
+        withTitle.title = "Password"
+        check(axLooksSecure(withTitle), "secure: a label that says password")
+        var withDescription = chromium
+        withDescription.description = "pwd"
+        check(axLooksSecure(withDescription), "secure: a description with pwd")
+        for role in ["AXTextArea", "AXComboBox"] {
+            var other = withTitle
+            other.role = role
+            check(axLooksSecure(other), "secure: the marker rule covers \(role)")
+        }
+        check(!axLooksSecure(chromium), "secure: a plain text field is not secure")
+        check(
+            !axLooksSecure(AxSecureMarkers(role: "AXButton", title: "Forgot password?")),
+            "secure: a button that names a password stays readable")
+        check(
+            !axLooksSecure(AxSecureMarkers(role: "AXStaticText", description: "password rules")),
+            "secure: static text that names a password stays readable")
+        check(!axLooksSecure(AxSecureMarkers()), "secure: no attributes is not secure")
+        check(!axLooksSecure(AxSecureMarkers(role: "AXTextField", title: "")), "secure: an empty label is no marker")
+
+        // The walker's one value read: never for a secure element.
+        for secure in [true, false] {
+            var asked = false
+            let shown = axNodeValue(secure: secure) {
+                asked = true
+                return "hunter2"
+            }
+            if secure {
+                check(!asked && shown == "<secure>", "secure: a secure element's value is never read and shows <secure>")
+            } else {
+                check(asked && shown == "hunter2", "secure: any other element's value is read")
+            }
+        }
+    }
+
+    /// The sources keep the rule in place: the walker reads a value in exactly
+    /// one place, through axNodeValue, with the shared secure rule; `setValue`
+    /// refuses a secure element before it writes; keys and text check the
+    /// focused element first. The check runs from the repository root.
+    static func checkAxSecureSources() {
+        func codeLines(_ path: String) -> [String]? {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+            return text.components(separatedBy: "\n").filter {
+                !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+            }
+        }
+        guard let walker = codeLines("macos/desktop-helper/accessibility.swift"),
+            let input = codeLines("macos/desktop-helper/input.swift")
+        else {
+            check(false, "secure sources: run the self-check from the repository root")
+            return
+        }
+        let valueLines = walker.indices.filter { walker[$0].contains("kAXValueAttribute") }
+        check(valueLines.count == 1, "secure sources: the walker names kAXValueAttribute once")
+        if let only = valueLines.first, only > 0 {
+            check(
+                walker[only - 1].contains("axNodeValue(secure: secure)"),
+                "secure sources: the walker reads a value only inside axNodeValue")
+        }
+        check(
+            walker.contains { $0.contains("let secure = axLooksSecure(") },
+            "secure sources: the walker decides secure with axLooksSecure")
+        check(
+            input.contains { $0.contains("return axLooksSecure(") },
+            "secure sources: isSecureElement uses the same rule")
+        check(
+            !input.contains { $0.contains("kAXValueAttribute") && $0.contains("Copy") },
+            "secure sources: input.swift never reads a value")
+        let joined = input.joined(separator: "\n")
+        func order(_ first: String, _ second: String, in body: String) -> Bool {
+            guard let a = body.range(of: first), let b = body.range(of: second) else { return false }
+            return a.lowerBound < b.lowerBound
+        }
+        func body(of function: String) -> String {
+            guard let start = joined.range(of: "func \(function)(") else { return "" }
+            let rest = joined[start.lowerBound...]
+            let end = rest.range(of: "\n}\n")?.upperBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+        check(
+            order("if isSecureElement(el)", "AXUIElementSetAttributeValue(el, kAXValueAttribute", in: body(of: "performSetValue")),
+            "secure sources: setValue refuses a secure element before it writes")
+        check(
+            body(of: "performSetValue").contains("code: \"desktop-secure-field\""),
+            "secure sources: the setValue refusal is desktop-secure-field")
+        check(body(of: "performKeys").contains("try requireNotSecureInput("), "secure sources: keys check the focused element first")
+        check(body(of: "performText").contains("try requireNotSecureInput("), "secure sources: text checks the focused element first")
+        check(
+            body(of: "requireNotSecureInput").contains("isSecureElement(focusedEl)"),
+            "secure sources: the focused element check uses the shared rule")
+    }
+
+    // MARK: - Journal rules
+
+    static func checkAxTreeRules() {
+        let attr = axManualAccessibilityAttribute
+        check(attr == "AXManualAccessibility", "ax-tree: the attribute is AXManualAccessibility")
+        check(!attr.contains("Enhanced"), "ax-tree: VoiceOver's AXEnhancedUserInterface is never the attribute")
+        check(
+            axTreeJournalPath(socketPath: "/tmp/x/run/desktop-helper.sock") == "/tmp/x/run/ax-tree.journal",
+            "ax-tree: the journal sits next to the socket")
+
+        let off = AxTreeJournalEntry(pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .off)
+        let unknown = AxTreeJournalEntry(pid: 11, startTime: 222, bundleId: "com.google.Chrome", attribute: attr, prior: .unknown)
+
+        // No overwrite: the first prior value wins.
+        let first = axTreeJournalAdding([], off)
+        check(first.added && first.entries == [off], "ax-tree: the first entry is added")
+        let second = axTreeJournalAdding(first.entries, AxTreeJournalEntry(
+            pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .on))
+        check(!second.added && second.entries == [off], "ax-tree: a second entry with the same key never overwrites")
+        let reused = axTreeJournalAdding(first.entries, AxTreeJournalEntry(
+            pid: 10, startTime: 999, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .on))
+        check(reused.added && reused.entries.count == 2, "ax-tree: the same pid with another start time is another key")
+        let both = axTreeJournalAdding(first.entries, unknown).entries
+        check(axTreeJournalRemoving(both, off.key) == [unknown], "ax-tree: removing drops only that key")
+        check(axTreeJournalRemoving(both, AxTreeKey(pid: 10, startTime: 112, attribute: attr)) == both, "ax-tree: removing needs the exact key")
+
+        // The read before the set.
+        check(axTreeFlagRead(readError: 0, value: true) == .value(true), "ax-tree: a true read")
+        check(axTreeFlagRead(readError: 0, value: false) == .value(false), "ax-tree: a false read")
+        check(axTreeFlagRead(readError: 0, value: nil) == .unreadable, "ax-tree: a value that is not a boolean is unreadable")
+        check(axTreeFlagRead(readError: axErrorAttributeUnsupportedRaw, value: nil) == .unsupported, "ax-tree: attribute unsupported")
+        for raw: Int32 in [-25204, -25212, -25211, -25200, -25201] {
+            check(axTreeFlagRead(readError: raw, value: true) == .unreadable, "ax-tree: AXError \(raw) is unreadable")
+        }
+
+        // What an enable does.
+        check(axTreeEnableStep(existing: nil, read: .value(true)) == .alreadyOn, "ax-tree: already on records nothing")
+        check(axTreeEnableStep(existing: nil, read: .value(false)) == .record(.off), "ax-tree: off records false")
+        check(axTreeEnableStep(existing: nil, read: .unsupported) == .unsupported, "ax-tree: unsupported records nothing")
+        check(axTreeEnableStep(existing: nil, read: .unreadable) == .record(.unknown), "ax-tree: unreadable records unknown")
+        for read: AxTreeFlagRead in [.value(true), .value(false), .unsupported, .unreadable] {
+            check(axTreeEnableStep(existing: off, read: read) == .join, "ax-tree: a second enable joins the first (\(read))")
+        }
+        check(axTreeEnableAnswer(.record(.off)) == "set" && axTreeEnableAnswer(.record(.unknown)) == "set", "ax-tree: a recorded enable answers set")
+        check(axTreeEnableAnswer(.join) == "set", "ax-tree: a joined enable answers set, so its close restores")
+        check(axTreeEnableAnswer(.alreadyOn) == "already-on", "ax-tree: already-on")
+        check(axTreeEnableAnswer(.unsupported) == "unsupported", "ax-tree: unsupported")
+
+        // What a restore writes.
+        check(axTreeRestoreStep(.off) == .write(false), "ax-tree: restore writes false back")
+        check(axTreeRestoreStep(.on) == .write(true), "ax-tree: restore writes true back")
+        check(axTreeRestoreStep(.unknown) == .skipUnknown, "ax-tree: an unknown prior value is never written")
+
+        // Replay keys: pid, start time and bundle id together.
+        let live = AxTreeProcessFacts(startTime: 111, bundleId: "company.thebrowser.Browser")
+        check(axTreeReplayStep(off, facts: live, denied: false) == .restore(false), "ax-tree: replay restores the same process")
+        check(axTreeReplayStep(off, facts: nil, denied: false) == .dropGone, "ax-tree: replay drops a pid that is gone")
+        check(
+            axTreeReplayStep(off, facts: AxTreeProcessFacts(startTime: 112, bundleId: live.bundleId), denied: false) == .dropGone,
+            "ax-tree: replay drops a reused pid (start time differs)")
+        check(
+            axTreeReplayStep(off, facts: AxTreeProcessFacts(startTime: 111, bundleId: "com.other.app"), denied: false) == .dropGone,
+            "ax-tree: replay drops a pid that names another app")
+        check(axTreeReplayStep(off, facts: live, denied: true) == .dropDenied, "ax-tree: replay never touches a protected pid")
+        check(
+            axTreeReplayStep(unknown, facts: AxTreeProcessFacts(startTime: 222, bundleId: "com.google.Chrome"), denied: false) == .dropUnknown,
+            "ax-tree: replay skips an unknown prior value")
+
+        // Owners: the last connection to let go restores.
+        var owners = AxTreeOwners()
+        owners.add(off.key, connection: 1)
+        owners.add(off.key, connection: 2)
+        owners.add(unknown.key, connection: 2)
+        check(owners.keys(ownedBy: 1) == [off.key], "ax-tree: owners list what one connection holds")
+        check(Set(owners.keys(ownedBy: 2)) == Set([off.key, unknown.key]), "ax-tree: a connection can hold several")
+        check(!owners.remove(off.key, connection: 1), "ax-tree: the first of two owners leaving restores nothing")
+        check(owners.remove(off.key, connection: 2), "ax-tree: the last owner leaving restores")
+        check(owners.remove(off.key, connection: 2), "ax-tree: a key nobody holds counts as released")
+        owners.drop(unknown.key)
+        check(owners.keys(ownedBy: 2).isEmpty, "ax-tree: drop forgets every owner")
+
+        // Encoding.
+        guard let body = encodeAxTreeJournal([off, unknown]), let text = String(data: body, encoding: .utf8) else {
+            check(false, "ax-tree: the journal encodes")
+            return
+        }
+        check(text.contains("\"prior\":\"false\"") && text.contains("\"prior\":\"unknown\""), "ax-tree: prior values are the strings false and unknown")
+        check(text.contains("\"version\":1"), "ax-tree: the journal carries its version")
+        check(decodeAxTreeJournal(body) == [off, unknown], "ax-tree: the journal round-trips")
+        check(decodeAxTreeJournal(Data("{\"version\":2,\"entries\":[]}".utf8)) == nil, "ax-tree: another version does not decode")
+        check(decodeAxTreeJournal(Data("not json".utf8)) == nil, "ax-tree: garbage does not decode")
+        check(
+            decodeAxTreeJournal(Data("{\"version\":1,\"entries\":[{\"pid\":1,\"startTime\":1,\"bundleId\":\"a\",\"attribute\":\"b\",\"prior\":\"maybe\"}]}".utf8)) == nil,
+            "ax-tree: a prior value other than true, false or unknown does not decode")
+    }
+
+    // MARK: - Journal file
+
+    static func checkAxTreeJournalFile() {
+        var template = Array((NSTemporaryDirectory() + "browxai-ax-tree-check.XXXXXX").utf8CString)
+        guard let made = mkdtemp(&template) else {
+            check(false, "ax-tree file: a temp directory")
+            return
+        }
+        let dir = String(cString: made)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        _ = chmod(dir, 0o700)
+        let path = axTreeJournalPath(socketPath: dir + "/desktop-helper.sock")
+        let entry = AxTreeJournalEntry(pid: 42, startTime: 1, bundleId: "com.example.web", attribute: axManualAccessibilityAttribute, prior: .off)
+        let other = AxTreeJournalEntry(pid: 43, startTime: 2, bundleId: "com.example.web", attribute: axManualAccessibilityAttribute, prior: .unknown)
+
+        check(readAxTreeJournal(at: path) == .missing, "ax-tree file: no journal reads as missing")
+        check(writeAxTreeJournal([entry], at: path) == nil, "ax-tree file: the first write succeeds")
+        var st = stat()
+        check(lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG, "ax-tree file: the journal is a regular file")
+        check((st.st_mode & 0o777) == 0o600, "ax-tree file: the journal is 0600")
+        check(readAxTreeJournal(at: path) == .entries([entry]), "ax-tree file: the journal reads back")
+        let inode = st.st_ino
+        check(writeAxTreeJournal([entry, other], at: path) == nil, "ax-tree file: a second write succeeds")
+        check(lstat(path, &st) == 0 && st.st_ino != inode, "ax-tree file: a write replaces the file by rename")
+        check(readAxTreeJournal(at: path) == .entries([entry, other]), "ax-tree file: the replacement reads back")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+        check(names == [axTreeJournalName], "ax-tree file: no temp file is left behind")
+
+        check(writeAxTreeJournal([], at: path) == nil, "ax-tree file: an empty journal writes")
+        check(readAxTreeJournal(at: path) == .missing, "ax-tree file: an empty journal is removed")
+        check(writeAxTreeJournal([], at: path) == nil, "ax-tree file: removing a missing journal is fine")
+
+        // Not this user's private file: unreadable, and a write replaces the
+        // name, never what it points at.
+        check(writeAxTreeJournal([entry], at: path) == nil, "ax-tree file: rewrite")
+        _ = chmod(path, 0o644)
+        if case .unreadable = readAxTreeJournal(at: path) {
+            check(true, "ax-tree file: a journal readable by others is refused")
+        } else {
+            check(false, "ax-tree file: a journal readable by others is refused")
+        }
+        unlink(path)
+        let target = dir + "/elsewhere"
+        FileManager.default.createFile(atPath: target, contents: Data("keep".utf8), attributes: [.posixPermissions: 0o600])
+        _ = symlink(target, path)
+        if case .unreadable = readAxTreeJournal(at: path) {
+            check(true, "ax-tree file: a symlinked journal is never followed on read")
+        } else {
+            check(false, "ax-tree file: a symlinked journal is never followed on read")
+        }
+        check(writeAxTreeJournal([entry], at: path) == nil, "ax-tree file: a write over a symlink succeeds")
+        check(lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG, "ax-tree file: the symlink is replaced by a file")
+        check((try? String(contentsOfFile: target, encoding: .utf8)) == "keep", "ax-tree file: the symlink target is untouched")
+        unlink(target)
+
+        FileManager.default.createFile(atPath: path, contents: Data("{".utf8), attributes: [.posixPermissions: 0o600])
+        _ = chmod(path, 0o600)
+        if case .unreadable = readAxTreeJournal(at: path) {
+            check(true, "ax-tree file: a corrupt journal is unreadable")
+        } else {
+            check(false, "ax-tree file: a corrupt journal is unreadable")
+        }
+
+        // A directory others can write to refuses both ways.
+        _ = chmod(dir, 0o777)
+        check(writeAxTreeJournal([entry], at: path) != nil, "ax-tree file: a shared directory refuses the write")
+        if case .unreadable = readAxTreeJournal(at: path) {
+            check(true, "ax-tree file: a shared directory refuses the read")
+        } else {
+            check(false, "ax-tree file: a shared directory refuses the read")
+        }
+        _ = chmod(dir, 0o700)
+        let missingDir = dir + "/absent/ax-tree.journal"
+        check(readAxTreeJournal(at: missingDir) == .missing, "ax-tree file: a missing directory reads as missing")
+        check(writeAxTreeJournal([entry], at: missingDir) != nil, "ax-tree file: a missing directory refuses the write")
+    }
+}

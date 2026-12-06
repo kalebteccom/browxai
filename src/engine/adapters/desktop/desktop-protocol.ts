@@ -14,6 +14,7 @@
 import type { NativePoint } from "../../native-types.js";
 import type {
   DesktopApp,
+  DesktopAxTreeState,
   DesktopElementAction,
   DesktopElementPath,
   DesktopForeground,
@@ -69,6 +70,8 @@ export interface DesktopMethods {
     result: { pngBase64: string; width: number; height: number };
   };
   humanIdleMs: { params: Record<string, never>; result: { ms: number } };
+  axTreeEnable: { params: { pid: number }; result: { state: DesktopAxTreeState } };
+  axTreeRestore: { params: { pid: number }; result: null };
   close: { params: Record<string, never>; result: null };
 }
 
@@ -95,8 +98,15 @@ export const DESKTOP_METHODS: readonly DesktopMethod[] = [
   "hitTest",
   "captureWindow",
   "humanIdleMs",
+  "axTreeEnable",
+  "axTreeRestore",
   "close",
 ];
+
+/** The `hello.features` entry of a helper that serves `axTreeEnable` and
+ *  `axTreeRestore` (RFC 0021 section 3.7). Without it neither is called, so an
+ *  older helper never sees a method it does not know. */
+export const DESKTOP_FEATURE_AX_TREE = "ax-tree";
 
 export interface RpcRequest<M extends DesktopMethod = DesktopMethod> {
   jsonrpc: "2.0";

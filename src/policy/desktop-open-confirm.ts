@@ -37,6 +37,38 @@ export interface DesktopOpenContext {
   waitMs?: number;
 }
 
+/** What an approved open lets the session do beyond reaching the app (RFC 0021
+ *  section 4.1). Each one that applies is named in the prompt, so a person never
+ *  approves a session whose reach the text leaves out. */
+export interface DesktopOpenSettings {
+  /** The app is on BROWX_DESKTOP_AX_TREE_APPS. */
+  axTree: boolean;
+  /** Background Accessibility input is on. No release turns it on yet, so
+   *  every caller passes false until its setting exists. */
+  backgroundAx: boolean;
+}
+
+/** The prompt sentence for an app on BROWX_DESKTOP_AX_TREE_APPS. */
+export const AX_TREE_OPEN_WHY =
+  "the session turns on the app's web accessibility tree until it closes; browser origin " +
+  "rules and the byob_action hold do not apply, so the session can act on any site this " +
+  "window shows";
+
+/** The prompt sentence for background Accessibility input. */
+export const BACKGROUND_AX_OPEN_WHY =
+  "background Accessibility input is on, so actions can run without bringing the window " +
+  "to the front";
+
+/** The `why` an open asks with: the app policy's reason, then a sentence for
+ *  each setting that applies. */
+export function desktopOpenWhy(why: string, settings: DesktopOpenSettings): string {
+  return [
+    why,
+    ...(settings.axTree ? [AX_TREE_OPEN_WHY] : []),
+    ...(settings.backgroundAx ? [BACKGROUND_AX_OPEN_WHY] : []),
+  ].join("; ");
+}
+
 /** The approval the operator sees, from the builder `desktop_app_launch` uses
  *  too. The session id is listed as untrusted on the wire. */
 export function desktopOpenPrompt(ask: DesktopOpenAsk): OperatorPrompt {

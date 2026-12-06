@@ -175,28 +175,28 @@ extension StatusModelCheck {
         // reply goes back to the connection that asked.
         let fake = FakeSerialWork()
         var executed: [String] = []
-        let router = DesktopHelperRequestRouter(work: fake) { line, role in
+        let router = DesktopHelperRequestRouter(work: fake) { line, caller in
             let text = String(decoding: line, as: UTF8.self)
-            executed.append(text + (role == .full ? "" : "@launcher"))
+            executed.append(text + (caller.role == .full ? "" : "@launcher") + "#\(caller.connection)")
             return DesktopHelperReply(response: Data(("re:" + text).utf8), closeAfter: text == "close")
         }
         var repliesA: [String] = []
         var repliesB: [String] = []
         var closesA: [Bool] = []
-        router.submit(line: Data("a1".utf8), role: .full) {
+        router.submit(line: Data("a1".utf8), caller: DesktopHelperCaller(role: .full, connection: 1)) {
             repliesA.append(String(decoding: $0.response, as: UTF8.self))
             closesA.append($0.closeAfter)
         }
-        router.submit(line: Data("b1".utf8), role: .launcherStatus) { repliesB.append(String(decoding: $0.response, as: UTF8.self)) }
+        router.submit(line: Data("b1".utf8), caller: DesktopHelperCaller(role: .launcherStatus, connection: 2)) { repliesB.append(String(decoding: $0.response, as: UTF8.self)) }
         check(executed.isEmpty && fake.jobs.count == 2, "serve: requests wait for the serial queue")
         fake.runNext()
-        check(executed == ["a1"] && repliesA == ["re:a1"] && repliesB.isEmpty, "serve: the first request runs and answers its own connection")
-        router.submit(line: Data("close".utf8), role: .full) {
+        check(executed == ["a1#1"] && repliesA == ["re:a1"] && repliesB.isEmpty, "serve: the first request runs and answers its own connection")
+        router.submit(line: Data("close".utf8), caller: DesktopHelperCaller(role: .full, connection: 1)) {
             repliesA.append(String(decoding: $0.response, as: UTF8.self))
             closesA.append($0.closeAfter)
         }
         fake.runAll()
-        check(executed == ["a1", "b1@launcher", "close"], "serve: arrival order across connections, each with its own role")
+        check(executed == ["a1#1", "b1@launcher#2", "close#1"], "serve: arrival order across connections, each with its own role and connection id")
         check(repliesA == ["re:a1", "re:close"] && repliesB == ["re:b1"], "serve: each reply goes to its own connection")
         check(closesA == [false, true], "serve: close ends only the connection that sent it")
 
@@ -206,7 +206,7 @@ extension StatusModelCheck {
         let idleClient = idleTable.admit()
         let busyClient = idleTable.admit()
         var answered = false
-        router.submit(line: Data("permissions".utf8), role: .full) { _ in answered = true }
+        router.submit(line: Data("permissions".utf8), caller: DesktopHelperCaller(role: .full, connection: 3)) { _ in answered = true }
         fake.runNext()
         check(idleClient != nil && busyClient != nil && answered && fake.jobs.isEmpty, "serve: a second client is answered while the first sits idle")
 
@@ -236,7 +236,7 @@ extension StatusModelCheck {
                 var got: [String] = []
                 for n in 0..<25 {
                     let done = DispatchSemaphore(value: 0)
-                    realRouter.submit(line: Data("\(client)-\(n)".utf8), role: .full) { reply in
+                    realRouter.submit(line: Data("\(client)-\(n)".utf8), caller: DesktopHelperCaller(role: .full, connection: client + 1)) { reply in
                         got.append(String(decoding: reply.response, as: UTF8.self))
                         done.signal()
                     }

@@ -111,6 +111,10 @@ export const DESKTOP_EXTRA_CODES = {
    *  element that went away). On macOS it never falls back to the pointer or
    *  keys; the Windows helper still reports a missing UIA pattern this way. */
   actionFailed: "desktop-action-failed",
+  /** The macOS helper could not write the web accessibility tree journal, so
+   *  it changed nothing: a flag is only ever set once its prior value is on
+   *  disk (RFC 0021 section 4.3). */
+  axTreeJournalFailed: "desktop-ax-tree-journal-failed",
 } as const;
 
 export class DesktopError extends Error {

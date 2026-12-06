@@ -45,6 +45,16 @@ struct WireHello: Encodable {
     let osVersion: String
     let permissions: WirePermissions
     let stopped: Bool
+    /// Optional methods this helper serves (RFC 0021 section 3.7).
+    let features: [String]
+}
+
+/// The `hello.features` entry for `axTreeEnable` and `axTreeRestore`.
+let desktopFeatureAxTree = "ax-tree"
+
+struct WireAxTreeEnable: Encodable {
+    /// `set`, `already-on` or `unsupported`.
+    let state: String
 }
 
 struct WireApp: Encodable {
