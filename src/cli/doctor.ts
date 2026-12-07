@@ -47,6 +47,11 @@ import {
 } from "../engine/index.js";
 import { docsUrl } from "../util/docs-links.js";
 import { formatDoctor } from "./doctor-summary.js";
+import { appWrapperOf, runningAppBundle } from "./macos-app.js";
+import { runtimeLauncherFor } from "./runtime-layout.js";
+import { commandOnPath, realExecutable, realPaths, SHORT_COMMAND } from "./short-command.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 import { isBundledChannel } from "../session/chromium-launch-posture.js";
 
 export interface Check {
@@ -71,12 +76,29 @@ export const DOCTOR_USAGE =
   "  --verbose   print every check, including the opt-in engines (on macOS, also where browxai runs from)\n" +
   "  --json      print every check as one JSON document: { version, ok, checks }. Same exit code\n";
 
-export async function runDoctor(args: readonly string[] = []): Promise<number> {
+/** Seams a test or the command registration can set. */
+export interface DoctorDeps {
+  /** The language of the catalog lines. English by default; the command
+   *  registration passes the one the process resolved. */
+  lang?: Lang;
+  /** Whether the first `browxai` on PATH is one of `own`. */
+  onPath?: (own: readonly string[]) => boolean;
+}
+
+export async function runDoctor(
+  args: readonly string[] = [],
+  deps: DoctorDeps = {},
+): Promise<number> {
   const opts = parseDoctorArgs(args);
   if (!opts) {
     process.stderr.write(DOCTOR_USAGE);
     return 2;
   }
+  const lang = deps.lang ?? DEFAULT_LANG;
+  const { t } = createTranslator(lang);
+  /** A path, shown only under `--verbose`. */
+  const where = (path: string): string =>
+    opts.verbose ? ` ${t("detail.location", { path })}` : "";
   const checks: Check[] = [];
 
   // 0. Node version. package.json `engines` is >=22; npm only warns on a
@@ -108,15 +130,15 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
     checks.push({
       name: "build",
       ok: false,
-      detail: `dist/cli.js missing at ${distCli}`,
-      fix: "reinstall browxai (`npm install -g browxai`), or run `pnpm build` in a source checkout",
+      detail: `${t("doctor.install.incomplete.body")}${where(distCli)}`,
+      fix: t("doctor.fix.reinstall"),
     });
   }
 
   // 1b. macOS only: does browxai run from the signed Browxai app, and what does its
   // signature say, and does the app's daemon answer on its socket? No row elsewhere.
   // Informational: it warns, it never fails doctor.
-  const macosApp = await macosAppCheck();
+  const macosApp = await macosAppCheck({ verbose: opts.verbose, lang });
   if (macosApp) checks.push(macosApp);
 
   // 1c. Whether browxai runs from a runtime directory that updates it, and what
@@ -133,7 +155,7 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
       checks.push({
         name: "workspace",
         ok: false,
-        detail: `${ws.root} couldn't create subdir`,
+        detail: `${t("doctor.workspace.not-writable.body")}${where(ws.root)}`,
         fix: "check permissions; set BROWX_WORKSPACE to a writable dir",
       });
     }
@@ -366,7 +388,12 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
   }
 
   // Print + exit.
-  const { text, allOk } = formatDoctor(checks, { verbose: opts.verbose, version: PACKAGE_VERSION });
+  const { text, allOk } = formatDoctor(checks, {
+    verbose: opts.verbose,
+    version: PACKAGE_VERSION,
+    command: entryCommand(distCli, deps.onPath),
+    lang,
+  });
   // `--json` is what `browxai runtime` compares between two versions, row by row.
   process.stdout.write(
     opts.json
@@ -374,6 +401,27 @@ export async function runDoctor(args: readonly string[] = []): Promise<number> {
       : text,
   );
   return allOk ? 0 : 1;
+}
+
+/**
+ * The command a client entry should name, for the closing suggestion: `browxai`
+ * when the first one on PATH is this install (`browxai bridge` from the app),
+ * else `npx -y browxai`.
+ */
+function entryCommand(distCli: string, onPath?: (own: readonly string[]) => boolean): string {
+  const app = runningAppBundle();
+  const launcher = runtimeLauncherFor(distCli, process.env);
+  const own = realPaths([distCli, launcher, app === undefined ? undefined : appWrapperOf(app)]);
+  const found =
+    onPath?.(own) ??
+    commandOnPath({
+      pathValue: process.env.PATH,
+      platform: process.platform,
+      own,
+      lookup: realExecutable,
+    });
+  if (!found) return "npx -y browxai";
+  return app === undefined ? SHORT_COMMAND : `${SHORT_COMMAND} bridge`;
 }
 
 interface DoctorOpts {

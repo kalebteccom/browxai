@@ -11,6 +11,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { parseEnvelope } from "../sdk/envelope.js";
 import type { BrowxaiContentItem } from "../sdk/types.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 
 export interface SmokeResult {
   ok: boolean;
@@ -25,6 +27,10 @@ export interface SmokeOptions {
   timeoutMs?: number;
   /** Browser channel for the session; unset launches the installed Google Chrome. */
   channel?: string;
+  /** The language of the missing-install line. English when absent. */
+  lang?: Lang;
+  /** `--verbose`: name the missing `cli.js` by its path. */
+  verbose?: boolean;
 }
 
 /** The channel the smoke session opens with: the caller's `BROWX_CHANNEL` when
@@ -52,9 +58,11 @@ const NEXT = "Run `browxai doctor` to see what is missing, or skip this check wi
 
 export async function runSmoke(opts: SmokeOptions): Promise<SmokeResult> {
   if (!existsSync(opts.distCli)) {
+    const { t } = createTranslator(opts.lang ?? DEFAULT_LANG);
+    const where = opts.verbose ? ` ${t("detail.install", { path: opts.distCli })}` : "";
     return {
       ok: false,
-      message: `✗ ${opts.distCli} does not exist. Reinstall browxai, or run \`pnpm build\` in a source checkout. ${NEXT}`,
+      message: `✗ ${t("doctor.install.incomplete.body")} ${t("doctor.fix.reinstall")}${where} ${NEXT}`,
     };
   }
   const timeout = opts.timeoutMs ?? 60_000;

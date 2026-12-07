@@ -256,12 +256,14 @@ describe("install --link", () => {
     const r = await run(["install", "--link"], { registry }, { PATH: `${bin}:/usr/bin` });
     expect(r.code).toBe(0);
     expect(r.err).toBe("");
-    expect(r.out).toContain(`✓ created ${bin}\n`);
-    expect(r.out).toContain(`✓ linked ${bin}/browxai to ${rt.paths.shim}\n`);
-    expect(r.out).not.toContain("is not on PATH");
+    expect(r.out).toContain("✓ created ~/.local/bin\n");
+    expect(r.out).toContain("✓ linked ~/.local/bin/browxai to this runtime's launcher\n");
+    expect(r.out).not.toContain("isn't on your PATH");
     expect(readlinkSync(join(bin, "browxai"))).toBe(rt.paths.shim);
     const again = await run(["install", "--link"], { registry }, { PATH: bin });
-    expect(again.out).toContain(`✓ ${bin}/browxai already links to ${rt.paths.shim}\n`);
+    expect(again.out).toContain("✓ ~/.local/bin/browxai already runs this runtime's launcher\n");
+    const verbose = await run(["install", "--link", "--verbose"], { registry }, { PATH: bin });
+    expect(verbose.out).toContain(`Launcher: ${rt.paths.shim.replace(rt.home, "~")}`);
   });
 
   it("never replaces a file that isn't its link", async () => {
@@ -272,7 +274,7 @@ describe("install --link", () => {
     const r = await run(["install", "--link"], { registry }, { PATH: bin });
     expect(r.code).toBe(0);
     expect(r.err).toContain(
-      `warning: ${bin}/browxai exists and is not a link, so it was left alone and no link was made.`,
+      "warning: ~/.local/bin/browxai exists and isn't this runtime's link, so it was left alone and no link was made.",
     );
     expect(readFileSync(join(bin, "browxai"), "utf8")).toBe("#!/bin/sh\necho mine\n");
   });
@@ -283,8 +285,9 @@ describe("install --link", () => {
     mkdirSync(bin, { recursive: true });
     const other = join(rt.home, "other", "browxai");
     symlinkSync(other, join(bin, "browxai"));
-    const r = await run(["install", "--link"], { registry }, { PATH: bin });
-    expect(r.err).toContain(`exists and is a link to ${other}, so it was left alone`);
+    const r = await run(["install", "--link", "--verbose"], { registry }, { PATH: bin });
+    expect(r.err).toContain("so it was left alone");
+    expect(r.err).toContain(`(a link to ${other.replace(rt.home, "~")})`);
     expect(readlinkSync(join(bin, "browxai"))).toBe(other);
   });
 
@@ -296,11 +299,14 @@ describe("install --link", () => {
     writeFileSync(join(early, "browxai"), "#!/bin/sh\n");
     chmodSync(join(early, "browxai"), 0o755);
     const r = await run(["install", "--link"], { registry }, { PATH: `${early}:${bin}` });
-    expect(r.err).toContain(`warning: ${early}/browxai comes earlier on PATH, so a shell runs it.`);
+    expect(r.err).toContain(
+      "warning: another browxai comes earlier on your PATH, so a shell runs it.",
+    );
+    expect(r.err).not.toContain(early);
     rt.cleanup();
     rt = tempRuntime({ create: false });
     const off = await run(["install", "--link"], { registry }, { PATH: "/usr/bin" });
-    expect(off.out).toContain(`${join(rt.home, ".local", "bin")} is not on PATH.`);
+    expect(off.out).toContain("~/.local/bin isn't on your PATH.");
   });
 
   it("makes no link without --link", async () => {

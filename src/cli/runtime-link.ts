@@ -16,10 +16,17 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import type { RuntimePaths } from "./runtime-layout.js";
+import { tildify } from "./ui/style.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 
 export interface LinkContext {
   home: string;
   env: NodeJS.ProcessEnv;
+  /** `install --verbose`: name the launcher and any other file by full path. */
+  verbose?: boolean;
+  /** The language of the step lines. English when absent. */
+  lang?: Lang;
 }
 
 interface LinkIo {
@@ -69,30 +76,31 @@ function isOurs(target: string, paths: RuntimePaths): boolean {
 export function linkLauncher(paths: RuntimePaths, ctx: LinkContext, io: LinkIo): boolean {
   const dir = linkDir(ctx.home);
   const link = linkPath(ctx.home);
+  // Paths under home read `~`. The launcher's own path is internal, so it shows
+  // only with `--verbose`.
+  const { t } = createTranslator(ctx.lang ?? DEFAULT_LANG);
+  const shown = (path: string): string => tildify(path, ctx.home);
+  const launcher = ctx.verbose ? ` ${t("detail.launcher", { path: shown(paths.shim) })}` : "";
   const found = inspect(link);
   if (found.kind === "link" && isOurs(found.target, paths)) {
-    io.out(`✓ ${link} already links to ${paths.shim}\n`);
+    io.out(`✓ ${t("runtime.link.already", { link: shown(link) })}${launcher}\n`);
   } else if (found.kind === "none") {
     try {
       if (inspect(dir).kind === "none") {
         mkdirSync(dir, { recursive: true, mode: 0o755 });
-        io.out(`✓ created ${dir}\n`);
+        io.out(`✓ ${t("runtime.link.created", { dir: shown(dir) })}\n`);
       }
       symlinkSync(paths.shim, link);
     } catch (e) {
-      io.err(
-        `warning: no link was made at ${link} (${(e as NodeJS.ErrnoException).code ?? "error"}). ` +
-          `Call ${paths.shim} by its full path.\n`,
-      );
+      const code = (e as NodeJS.ErrnoException).code ?? "error";
+      io.err(`warning: ${t("runtime.link.failed", { link: shown(link), code })}${launcher}\n`);
       return false;
     }
-    io.out(`✓ linked ${link} to ${paths.shim}\n`);
+    io.out(`✓ ${t("runtime.link.linked", { link: shown(link) })}${launcher}\n`);
   } else {
-    const what = found.kind === "link" ? `a link to ${found.target}` : "not a link";
-    io.err(
-      `warning: ${link} exists and is ${what}, so it was left alone and no link was made. ` +
-        `Remove it and run install --link again, or call ${paths.shim} by its full path.\n`,
-    );
+    const what = found.kind === "link" ? `a link to ${shown(found.target)}` : "not a link";
+    const why = ctx.verbose ? ` (${what})` : "";
+    io.err(`warning: ${t("runtime.link.exists", { link: shown(link) })}${why}${launcher}\n`);
     return false;
   }
   pathNotes(paths, ctx, dir, io);
@@ -101,17 +109,16 @@ export function linkLauncher(paths: RuntimePaths, ctx: LinkContext, io: LinkIo):
 
 /** Say when the link directory is not on PATH, or another browxai comes first. */
 function pathNotes(paths: RuntimePaths, ctx: LinkContext, dir: string, io: LinkIo): void {
+  const { t } = createTranslator(ctx.lang ?? DEFAULT_LANG);
   const entries = (ctx.env.PATH ?? "").split(delimiter).filter(Boolean);
   const at = entries.findIndex((e) => real(e) === real(dir));
-  if (at < 0) io.out(`  ${dir} is not on PATH. Add it to PATH to run browxai by name.\n`);
+  if (at < 0) io.out(`  ${t("runtime.link.not-on-path", { dir: tildify(dir, ctx.home) })}\n`);
   const before = at < 0 ? entries : entries.slice(0, at);
   for (const entry of before) {
     const candidate = join(entry, "browxai");
     if (!executable(candidate) || real(candidate) === real(paths.shim)) continue;
-    io.err(
-      `warning: ${candidate} comes earlier on PATH, so a shell runs it. ` +
-        "Client entries name the launcher by its full path and are not affected.\n",
-    );
+    const which = ctx.verbose ? ` ${t("detail.location", { path: candidate })}` : "";
+    io.err(`warning: ${t("runtime.link.shadowed")}${which}\n`);
     return;
   }
 }

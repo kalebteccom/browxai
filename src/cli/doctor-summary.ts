@@ -2,8 +2,11 @@
 // a tick or a cross, failures first, each with its next step. `--verbose` prints
 // every row, including the opt-in engine rows.
 
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator, type Translator } from "../i18n/translate.js";
 import { docsUrl } from "../util/docs-links.js";
 import type { Check } from "./doctor.js";
+import { SHORT_COMMAND } from "./short-command.js";
 
 /** Row names grouped into the areas the summary shows, in display order. */
 const AREAS: ReadonlyArray<readonly [label: string, rows: readonly string[]]> = [
@@ -69,15 +72,50 @@ export interface DoctorOutput {
   allOk: boolean;
 }
 
-export function formatDoctor(
-  checks: readonly Check[],
-  opts: { verbose: boolean; version: string },
-): DoctorOutput {
+export interface DoctorFormatOptions {
+  verbose: boolean;
+  version: string;
+  /** How a client entry names this install: `browxai` when it is on PATH,
+   *  `browxai bridge` from the app, else `npx -y browxai` (the default). */
+  command?: string;
+  /** The language of the catalog lines. English when absent. */
+  lang?: Lang;
+}
+
+/** The command a person runs `init` with: the short one when it is on PATH. */
+function initCommand(command: string): string {
+  return command.startsWith(SHORT_COMMAND)
+    ? `${SHORT_COMMAND} init <dir>`
+    : "npx browxai init <dir>";
+}
+
+export function formatDoctor(checks: readonly Check[], opts: DoctorFormatOptions): DoctorOutput {
   const allOk = checks.every((c) => c.ok);
+  const i18n = createTranslator(opts.lang ?? DEFAULT_LANG);
+  const command = opts.command ?? "npx -y browxai";
   return {
-    text: opts.verbose ? verbose(checks, opts.version, allOk) : brief(checks, opts.version, allOk),
+    text: opts.verbose
+      ? verbose(checks, opts.version, allOk)
+      : brief(checks, { version: opts.version, allOk, command, i18n }),
     allOk,
   };
+}
+
+/** An absolute POSIX path of two segments or more, or a Windows drive path. A
+ *  slash right after a word, a dot, `~`, `:`, `<` or another slash is part of a
+ *  relative path, a URL or a placeholder, and is left alone. */
+const ABSOLUTE_PATH = /(?<![\w.~:/<>-])\/[^\s/'"`()]+(?:\/[^\s'"`()]*)+|\b[A-Za-z]:\\[^\s'"`()]+/g;
+
+/**
+ * `text` with every absolute path replaced by `word`. The summary prints rows a
+ * person reads first, so internal paths stay for `--verbose` (RFC 0024 rule E4).
+ * Punctuation that ends a sentence stays after the replacement.
+ */
+export function hidePaths(text: string, word: string): string {
+  return text.replace(ABSOLUTE_PATH, (path) => {
+    const tail = /[.,;:]+$/.exec(path)?.[0] ?? "";
+    return word + tail;
+  });
 }
 
 function verbose(checks: readonly Check[], version: string, allOk: boolean): string {
@@ -96,7 +134,17 @@ function verbose(checks: readonly Check[], version: string, allOk: boolean): str
   return out;
 }
 
-function brief(checks: readonly Check[], version: string, allOk: boolean): string {
+interface BriefContext {
+  version: string;
+  allOk: boolean;
+  command: string;
+  i18n: Translator;
+}
+
+function brief(checks: readonly Check[], ctx: BriefContext): string {
+  const { version, allOk, i18n } = ctx;
+  const hidden = i18n.t("doctor.path-hidden");
+  const one = (detail: string): string => hidePaths(oneLine(detail), hidden);
   const areas = summarize(checks)
     .map((a, i) => ({ a, i }))
     .sort((x, y) => RANK[x.a.state] - RANK[y.a.state] || x.i - y.i)
@@ -112,7 +160,7 @@ function brief(checks: readonly Check[], version: string, allOk: boolean): strin
     out += `${one(a.shown[0]!.detail)}\n`;
     for (const [n, row] of a.shown.entries()) {
       if (n > 0) out += `    ${row.name}: ${one(row.detail)}\n`;
-      if (row.fix) out += `    next: ${row.fix}\n`;
+      if (row.fix) out += `    next: ${hidePaths(row.fix, hidden)}\n`;
     }
   }
   const failed = areas.filter((a) => a.state === "fail").length;
@@ -122,8 +170,8 @@ function brief(checks: readonly Check[], version: string, allOk: boolean): strin
       ? "Nothing failed, but read the ⚠ above."
       : "All good.";
     out +=
-      `${lead} To add browxai to Claude Code: claude mcp add browxai -- npx -y browxai\n` +
-      `For another client, run \`npx browxai init <dir>\` or see ${docsUrl.gettingStartedConnect}. Every row: \`browxai doctor --verbose\`.\n`;
+      `${lead} ${i18n.t("doctor.summary.connect", { command: ctx.command })}\n` +
+      `${i18n.t("doctor.summary.other-client", { init: initCommand(ctx.command), url: docsUrl.gettingStartedConnect })}\n`;
   } else {
     out +=
       `${failed} ${failed === 1 ? "area needs" : "areas need"} a fix. Fix ${failed === 1 ? "it" : "them"}, then run \`browxai doctor\` again.\n` +
@@ -133,6 +181,6 @@ function brief(checks: readonly Check[], version: string, allOk: boolean): strin
 }
 
 /** A row detail on one line. */
-function one(detail: string): string {
+function oneLine(detail: string): string {
   return detail.replace(/\s+/g, " ").trim();
 }

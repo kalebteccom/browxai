@@ -12,6 +12,9 @@
 //   setup.*      the setup wizard
 //   prompt.*     answer hints shared by every prompt
 //   errors.*     first-run error texts
+//   init.*       `browxai init` lines
+//   runtime.*    `browxai runtime install` lines
+//   detail.*     labelled paths, printed only with --verbose
 //   installer.*  the Linux installer's lines, kept in step with this catalog
 //
 // Keys no code reads yet are listed in src/i18n/catalog-pending.json with the
@@ -200,6 +203,39 @@ export const EN = {
   "setup.done.next": "Try next:",
 
   "errors.not-running": "Browxai isn't running yet. Open Browxai to finish setting it up.",
+
+  "doctor.path-hidden": "(path shown with --verbose)",
+  "doctor.macos-app.no-daemon":
+    "The Browxai service doesn't answer, so an AI tool set up with browxai bridge has no server. Open Browxai and start the service, or run browxai doctor --verbose to see how to check it.",
+  "doctor.summary.connect": "To add browxai to Claude Code: claude mcp add browxai -- {command}",
+  "doctor.summary.other-client":
+    "For another client, run {init} or see {url}. Every row: browxai doctor --verbose.",
+  "init.entries.short":
+    "browxai on your PATH is this install, so the entries run it by name. Claude Desktop and Cursor don't see your PATH, so their entries name it by its full path.",
+  "init.entries.launcher":
+    "browxai runs from a runtime, so the entries name its launcher. They start the version current names and follow browxai runtime update with no edit.",
+  "init.entries.npx-cache":
+    "The snippet points inside the npx cache, which npm can delete. Run npm install -g browxai, then run browxai init again so the entry stays put.",
+  "runtime.install.start": "setting up the runtime",
+  "runtime.install.no-npm":
+    "This Node has no npm next to it. Install Node with npm, then run this again.",
+  "runtime.install.entries":
+    "Client entries name the runtime's launcher, so they follow updates with no edit.",
+  "runtime.link.already": "{link} already runs this runtime's launcher",
+  "runtime.link.created": "created {dir}",
+  "runtime.link.linked": "linked {link} to this runtime's launcher",
+  "runtime.link.failed":
+    "no link was made at {link} ({code}). Run browxai runtime install --verbose to see the launcher's full path.",
+  "runtime.link.exists":
+    "{link} exists and isn't this runtime's link, so it was left alone and no link was made. Remove it and run install --link again.",
+  "runtime.link.not-on-path": "{dir} isn't on your PATH. Add it to run browxai by name.",
+  "runtime.link.shadowed":
+    "another browxai comes earlier on your PATH, so a shell runs it. Client entries name the launcher by its full path and are not affected.",
+  "detail.install": "This install: {path}",
+  "detail.launcher": "Launcher: {path}",
+  "detail.node": "Node: {path}",
+  "detail.runtime": "Runtime folder: {path}",
+  "detail.location": "Location: {path}",
 
   "installer.unsupported":
     "Browxai installs on Linux for x64 and arm64. This machine is something else.",
