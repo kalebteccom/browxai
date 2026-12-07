@@ -7,7 +7,7 @@
 // Also prints node counts and walk times for three-app snapshot budget
 // measurement (RFC 0016 section 3.3, D15). Set BROWX_KEYSTONE_MACOS_APPS to a
 // comma-separated list of bundle IDs (defaults to the local AppKit fixture
-// com.kalebtec.browxai.fixture-macos plus Calculator/TextEdit if running).
+// com.kalebtec.fixture-macos plus Calculator/TextEdit if running).
 
 import { describe, expect, it } from "vitest";
 import {
@@ -44,7 +44,7 @@ describeGate("macos-app desktop helper (manual Mac keystone)", () => {
           const apps = await driver.apps();
           const wanted = (
             process.env.BROWX_KEYSTONE_MACOS_APPS ??
-            "com.kalebtec.browxai.fixture-macos,com.apple.TextEdit,com.apple.calculator"
+            "com.kalebtec.fixture-macos,com.apple.TextEdit,com.apple.calculator"
           )
             .split(",")
             .map((s) => s.trim())
