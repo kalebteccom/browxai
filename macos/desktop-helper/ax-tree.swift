@@ -9,13 +9,17 @@
 //     each attribute (session close, or an open that failed after the enable);
 //   - the connection ending (the daemon closed it or died): every flag it set;
 //   - the operator Stop timer, SIGTERM and SIGINT, and the standalone idle
-//     exit: every flag, within half a second, then the helper exits;
+//     exit: every flag, within the scaled exit budget (1.0 s base, capped at
+//     1.5 s), then the helper exits;
 //   - the next start, from the journal, after a crash or kill -9.
 // A flag is restored only when the last connection that enabled it lets go,
 // only to a value the helper read, and only on the same process (pid, start
 // time and bundle id). An entry whose prior value is unknown is dropped and
 // the flag stays on until the app quits. `AXEnhancedUserInterface` is touched
-// only when the daemon calls `axEnhancedEnable` for an opted-in app.
+// only when the daemon calls `axEnhancedEnable` for an opted-in app, and
+// VoiceOver's running state is checked before every write so running VoiceOver
+// never loses screen-reader mode. Entries for attributes this helper does not
+// manage are preserved untouched in the journal.
 //
 // The state is shared by the serial queue (requests, connection ends) and the
 // signal queue (Stop, SIGTERM), so one lock guards it. An enable holds it from
@@ -31,11 +35,9 @@ private let axTreeLock = NSLock()
 private var axTreeJournalFile: String? = nil
 private var axTreeEntries: [AxTreeJournalEntry] = []
 private var axTreeOwners = AxTreeOwners()
-
-/// Per-call Accessibility timeout for restores on the way out.
-private let axTreeExitCallTimeoutSeconds: Float = 0.25
-/// How long the exit paths spend restoring before the helper leaves anyway.
-let axTreeExitBudgetSeconds: TimeInterval = 0.5
+/// Injectable seam for checking whether VoiceOver is running right before any
+/// `AXEnhancedUserInterface` write.
+var axTreeVoiceOverEnabled: () -> Bool = isVoiceOverEnabled
 
 private let axTreeJournalFailedCode = "desktop-ax-tree-journal-failed"
 
@@ -75,36 +77,67 @@ private func persistLocked() -> String? {
     return writeAxTreeJournal(axTreeEntries, at: path)
 }
 
-/// Put one entry's prior value back. True when the entry is done with (restored,
-/// unknown, or its process gone); false keeps it for the next start.
-private func restoreEntryLocked(_ entry: AxTreeJournalEntry, callTimeout: Float?) -> Bool {
+/// Put one entry's prior value back. True when the entry should be removed from
+/// the journal (restored, unknown, VoiceOver running, or its process gone);
+/// false keeps it untouched in memory and on disk.
+private func restoreEntryLocked(
+    _ entry: AxTreeJournalEntry,
+    callTimeout: Float?,
+    voiceOverEnabled: () -> Bool
+) -> Bool {
+    guard axTreeSupportedAttributes.contains(entry.attribute) else { return false }
     let facts = axTreeProcessFacts(pid: entry.pid)
-    switch axTreeReplayStep(entry, facts: facts, denied: (try? requireTargetNotDenied(pid: entry.pid)) == nil) {
+    let voiceOverOn = entry.attribute == axEnhancedUserInterfaceAttribute ? voiceOverEnabled() : false
+    let step = axTreeReplayStep(
+        entry,
+        facts: facts,
+        denied: (try? requireTargetNotDenied(pid: entry.pid)) == nil,
+        voiceOverOn: voiceOverOn
+    )
+    switch step {
+    case .keepUnsupported:
+        return false
     case .dropGone, .dropDenied:
         return true
     case .dropUnknown:
         axTreeLog("pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): prior value unknown, left on until the app quits")
         return true
+    case .dropVoiceOver:
+        axTreeLog("pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): VoiceOver is running, skipping restore and dropping journal entry")
+        return true
     case .restore(let value):
+        // Re-check VoiceOver right before writing AXEnhancedUserInterface.
+        if entry.attribute == axEnhancedUserInterfaceAttribute && voiceOverEnabled() {
+            axTreeLog("pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): VoiceOver is running, skipping restore and dropping journal entry")
+            return true
+        }
         let app = appElement(for: entry.pid)
         if let timeout = callTimeout { AXUIElementSetMessagingTimeout(app, timeout) }
         let err = writeFlag(app, attribute: entry.attribute, value)
-        if err == .success || err == .invalidUIElement { return true }
-        axTreeLog(
-            "pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): restore failed (\(axErrorName(err.rawValue)) (\(err.rawValue))), kept for the next start"
-        )
-        return false
+        let succeeded = (err == .success || err == .invalidUIElement)
+        if !succeeded {
+            axTreeLog(
+                "pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): restore failed (\(axErrorName(err.rawValue)) (\(err.rawValue))), kept for the next start"
+            )
+        }
+        return axTreeShouldRemoveEntry(after: step, writeSucceeded: succeeded)
     }
 }
 
 /// Restore `keys` whose last owner just let go, then save the journal.
-private func restoreKeysLocked(_ keys: [AxTreeKey], callTimeout: Float?, deadline: Date? = nil) {
+private func restoreKeysLocked(
+    _ keys: [AxTreeKey],
+    callTimeout: Float?,
+    deadline: Date? = nil,
+    voiceOverEnabled: () -> Bool = axTreeVoiceOverEnabled
+) {
     var changed = false
     for key in keys {
         if let deadline = deadline, Date() >= deadline { break }
         guard let entry = axTreeEntries.first(where: { $0.key == key }) else { continue }
+        guard axTreeSupportedAttributes.contains(entry.attribute) else { continue }
         axTreeOwners.drop(key)
-        if restoreEntryLocked(entry, callTimeout: callTimeout) {
+        if restoreEntryLocked(entry, callTimeout: callTimeout, voiceOverEnabled: voiceOverEnabled) {
             axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
             changed = true
         }
@@ -112,7 +145,12 @@ private func restoreKeysLocked(_ keys: [AxTreeKey], callTimeout: Float?, deadlin
     if changed, let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
 }
 
-private func performAxAttributeEnable(pid: Int32, attribute: String, connection: Int) throws -> WireAxTreeEnable {
+private func performAxAttributeEnable(
+    pid: Int32,
+    attribute: String,
+    connection: Int,
+    voiceOverEnabled: () -> Bool = axTreeVoiceOverEnabled
+) throws -> WireAxTreeEnable {
     try requireNotStopped()
     try requireTrusted()
     try requireTargetNotDenied(pid: pid)
@@ -129,12 +167,27 @@ private func performAxAttributeEnable(pid: Int32, attribute: String, connection:
     let key = AxTreeKey(pid: pid, startTime: facts.startTime, attribute: attribute)
     let existing = axTreeEntries.first(where: { $0.key == key })
     let flag = existing == nil ? readFlag(app, attribute: attribute) : nil
-    let step = axTreeEnableStep(existing: existing, read: flag?.read ?? .unreadable)
+    let voiceOverOn = attribute == axEnhancedUserInterfaceAttribute ? voiceOverEnabled() : false
+    let step = axTreeEnableStep(
+        existing: existing,
+        read: flag?.read ?? .unreadable,
+        attribute: attribute,
+        voiceOverOn: voiceOverOn
+    )
     switch step {
     case .alreadyOn:
         let answer = axTreeEnableAnswer(step, outcome: nil)
         axTreeLog(axTreeEnableDiagnostic(
             pid: pid, attribute: attribute, readError: flag?.error, setError: nil, answer: answer))
+        return WireAxTreeEnable(state: answer)
+    case .skipVoiceOver:
+        let answer = axTreeEnableAnswer(step, outcome: nil)
+        axTreeLog(
+            "pid \(pid) (\(attribute)): VoiceOver is running, skipping enable ("
+                + axTreeEnableDiagnostic(
+                    pid: pid, attribute: attribute, readError: flag?.error, setError: nil, answer: answer)
+                + ")"
+        )
         return WireAxTreeEnable(state: answer)
     case .join:
         break
@@ -152,6 +205,15 @@ private func performAxAttributeEnable(pid: Int32, attribute: String, connection:
                 message: "could not record the prior value for \(attribute) (\(problem)); the flag was not changed."
             )
         }
+    }
+    // Re-check VoiceOver immediately before writing AXEnhancedUserInterface.
+    if attribute == axEnhancedUserInterfaceAttribute && voiceOverEnabled() {
+        if case .record = step {
+            axTreeEntries = axTreeJournalRemoving(axTreeEntries, key)
+            if let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
+        }
+        axTreeLog("pid \(pid) (\(attribute)): VoiceOver started before write, skipping enable")
+        return WireAxTreeEnable(state: "already-on")
     }
     axTreeOwners.add(key, connection: connection)
     let err = writeFlag(app, attribute: attribute, true)
@@ -221,21 +283,19 @@ func restoreAxTreeFlags(ownedBy connection: Int) {
     restoreKeysLocked(axTreeRestoreOrder(axTreeEntries, releasing: released), callTimeout: nil)
 }
 
-/// Stop, SIGTERM, SIGINT and the idle exit: restore everything in reverse
-/// journal order, bounded by `axTreeExitBudgetSeconds`. What is left stays in
-/// the journal for the next start.
+/// Stop, SIGTERM, SIGINT and the idle exit: restore everything supported in
+/// reverse journal order, bounded by `axTreeExitBudget` (1.0 s base, scaled up
+/// to 1.5 s). What is left stays in the journal for the next start.
 func restoreAllAxTreeFlags() {
-    let deadline = Date(timeIntervalSinceNow: axTreeExitBudgetSeconds)
-    guard axTreeLock.lock(before: deadline) else {
+    let start = Date()
+    guard axTreeLock.lock(before: start.addingTimeInterval(axTreeExitBudgetSeconds)) else {
         axTreeLog("busy at exit; the journal covers the next start")
         return
     }
     defer { axTreeLock.unlock() }
-    restoreKeysLocked(
-        axTreeRestoreOrder(axTreeEntries, releasing: Set(axTreeEntries.map { $0.key })),
-        callTimeout: axTreeExitCallTimeoutSeconds,
-        deadline: deadline
-    )
+    let keys = axTreeRestoreOrder(axTreeEntries, releasing: Set(axTreeEntries.map { $0.key }))
+    let deadline = start.addingTimeInterval(axTreeExitBudget(supportedEntryCount: keys.count))
+    restoreKeysLocked(keys, callTimeout: axTreeExitCallTimeoutSeconds, deadline: deadline)
 }
 
 /// At start, before any client: adopt the journal at `path` and restore what a

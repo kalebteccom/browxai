@@ -247,7 +247,13 @@ export async function launchDesktopSession(
     }
     const openWarnings = [...tree.warnings, ...enhanced.warnings];
     for (const warning of openWarnings) log.warn(`session.desktop: ${warning}`);
-    log.info("session.desktop: attached", { engine: kind, app: identity, pid: app.pid });
+    log.info("session.desktop: attached", {
+      engine: kind,
+      app: identity,
+      pid: app.pid,
+      ...(axTree ? { axTree: true } : {}),
+      ...(axEnhanced ? { axEnhanced: true, prompted: verdict.kind === "confirm" } : {}),
+    });
     const target = { identity, pid: app.pid, name: app.name, launched: false };
     return {
       engine: kind,

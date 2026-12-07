@@ -9,10 +9,21 @@
 // flag on puts it back at its next start. Each entry is keyed by (pid, process
 // start time, attribute) and is never overwritten: a second enable joins the
 // first and keeps its prior value, and the two attributes are tracked
-// independently in the same journal format. A prior value the helper could not
-// read is `unknown`, and an unknown entry is never restored, because writing
-// `false` could switch off VoiceOver or another assistive tool that turned the
-// flag on (T12).
+// independently. A prior value the helper could not read is `unknown`, and an
+// unknown entry is never restored, because writing `false` could switch off
+// VoiceOver or another assistive tool that turned the flag on (T12). For
+// `AXEnhancedUserInterface`, VoiceOver's running state is checked before every
+// write: if VoiceOver is on, an enable is skipped and a restore drops the entry
+// without writing `false`.
+//
+// Journal format versions:
+//   - version 1: legacy format carrying only `AXManualAccessibility` entries.
+//   - version 2: written whenever any entry names `AXEnhancedUserInterface` or
+//     any other non-manual attribute, so an older v1-only helper refuses to
+//     decode it instead of replaying an enhanced entry onto
+//     `AXManualAccessibility`.
+// Both v1 and v2 are decoded per entry; entries whose attribute this helper
+// does not manage are preserved untouched in memory and on disk.
 //
 // The file is `ax-tree.journal` in the socket's 0700 directory, next to the
 // Stop marker. Every write goes to a 0600 temp file opened O_CREAT, O_EXCL and
@@ -33,9 +44,51 @@ let axTreeSupportedAttributes: Set<String> = [
     axEnhancedUserInterfaceAttribute,
 ]
 let axTreeJournalName = "ax-tree.journal"
-let axTreeJournalVersion = 1
+let axTreeJournalVersionV1 = 1
+let axTreeJournalVersion = 2
 /// The journal holds a handful of entries; anything larger is not ours.
 let axTreeJournalMaxBytes = 1 << 20
+/// Per-call Accessibility timeout for restores on the way out.
+let axTreeExitCallTimeoutSeconds: Float = 0.25
+/// Base exit budget for restoring flags on Stop, SIGTERM, SIGINT and idle exit.
+let axTreeExitBudgetSeconds: TimeInterval = 1.0
+/// Upper cap when scaling the exit restore budget with supported entry count.
+let axTreeExitBudgetCapSeconds: TimeInterval = 1.5
+
+/// Read VoiceOver's on/off state from CoreFoundation preferences. Uses
+/// CFPreferencesCopyAppValue to stay safe on the signal dispatch queue (AppKit
+/// NSWorkspace.shared.isVoiceOverEnabled main-thread safety is not guaranteed
+/// there). Verify on macOS that toggling VoiceOver updates this preference key.
+func isVoiceOverEnabled() -> Bool {
+    guard let raw = CFPreferencesCopyAppValue(
+        "voiceOverOnOffKey" as CFString,
+        "com.apple.universalaccess" as CFString
+    ) else {
+        return false
+    }
+    if let flag = raw as? Bool { return flag }
+    if let number = raw as? NSNumber { return number.boolValue }
+    return false
+}
+
+/// Exit restore budget on Stop, SIGTERM, SIGINT and idle exit. One hung app
+/// holding both AXManualAccessibility and AXEnhancedUserInterface can consume
+/// two 0.25 s timeouts (0.5 s), so the base budget is 1.0 s and scales with
+/// supported entry count up to 1.5 s to avoid starving other apps.
+func axTreeExitBudget(supportedEntryCount: Int) -> TimeInterval {
+    let scaled = Double(max(0, supportedEntryCount)) * Double(axTreeExitCallTimeoutSeconds)
+    return min(axTreeExitBudgetCapSeconds, max(axTreeExitBudgetSeconds, scaled))
+}
+
+/// Write version 1 when every entry is AXManualAccessibility, and version 2
+/// whenever any entry names AXEnhancedUserInterface or another attribute so an
+/// older v1-only helper never misapplies a non-manual entry onto
+/// AXManualAccessibility.
+func axTreeJournalVersionFor(_ entries: [AxTreeJournalEntry]) -> Int {
+    return entries.allSatisfy { $0.attribute == axManualAccessibilityAttribute }
+        ? axTreeJournalVersionV1
+        : axTreeJournalVersion
+}
 
 /// The journal sits in the socket's own 0700 directory.
 func axTreeJournalPath(socketPath: String) -> String {
@@ -108,14 +161,27 @@ enum AxTreeEnableStep: Equatable {
     case join
     /// The flag is on and browxai did not set it: record nothing, change nothing.
     case alreadyOn
+    /// VoiceOver is running: skip AXEnhancedUserInterface without recording or writing.
+    case skipVoiceOver
     /// Record this prior value, then set the flag.
     case record(AxTreePrior)
 }
 
-/// Only a read of `true` stops the enable. A read that fails, unsupported
-/// included, records `unknown` and goes on to the write, which decides
-/// whether the app has the switch.
-func axTreeEnableStep(existing: AxTreeJournalEntry?, read: AxTreeFlagRead) -> AxTreeEnableStep {
+/// Only a read of `true` stops a normal enable. For `AXEnhancedUserInterface`,
+/// running VoiceOver also stops the enable so browxai never touches or records
+/// a false prior for a screen-reader flag VoiceOver owns. A read that fails,
+/// unsupported included, records `unknown` and goes on to the write, which
+/// decides whether the app has the switch.
+func axTreeEnableStep(
+    existing: AxTreeJournalEntry?,
+    read: AxTreeFlagRead,
+    attribute: String = axManualAccessibilityAttribute,
+    voiceOverOn: Bool = false
+) -> AxTreeEnableStep {
+    if attribute == axEnhancedUserInterfaceAttribute && voiceOverOn {
+        if existing == nil && read == .value(true) { return .alreadyOn }
+        return .skipVoiceOver
+    }
     if existing != nil { return .join }
     switch read {
     case .value(true): return .alreadyOn
@@ -144,7 +210,7 @@ func axTreeSetOutcome(step: AxTreeEnableStep, setError: Int32) -> AxTreeSetOutco
 
 /// The wire answer: `set`, `already-on` or `unsupported`.
 func axTreeEnableAnswer(_ step: AxTreeEnableStep, outcome: AxTreeSetOutcome?) -> String {
-    if step == .alreadyOn { return "already-on" }
+    if step == .alreadyOn || step == .skipVoiceOver { return "already-on" }
     return outcome == .unsupported ? "unsupported" : "set"
 }
 
@@ -182,20 +248,34 @@ enum AxTreeReplayStep: Equatable {
     case restore(Bool)
     /// The prior value was never read: the flag stays until the app quits.
     case dropUnknown
+    /// VoiceOver is currently running: drop AXEnhancedUserInterface without
+    /// writing false so screen-reader mode is not turned off under VoiceOver.
+    case dropVoiceOver
     /// The pid is gone, or now names another process.
     case dropGone
     /// A protected process: never touched.
     case dropDenied
+    /// An entry whose attribute this helper does not manage: keep untouched in
+    /// the journal, never write and never drop.
+    case keepUnsupported
 }
 
-/// What the next helper start does with one journal entry. `facts` is nil when
-/// the pid is not running.
-func axTreeReplayStep(_ entry: AxTreeJournalEntry, facts: AxTreeProcessFacts?, denied: Bool) -> AxTreeReplayStep {
-    guard axTreeSupportedAttributes.contains(entry.attribute) else { return .dropDenied }
+/// What a restore or startup replay does with one journal entry. `facts` is nil
+/// when the pid is not running.
+func axTreeReplayStep(
+    _ entry: AxTreeJournalEntry,
+    facts: AxTreeProcessFacts?,
+    denied: Bool,
+    voiceOverOn: Bool = false
+) -> AxTreeReplayStep {
+    guard axTreeSupportedAttributes.contains(entry.attribute) else { return .keepUnsupported }
     guard let facts = facts, facts.startTime == entry.startTime, facts.bundleId == entry.bundleId else {
         return .dropGone
     }
     if denied { return .dropDenied }
+    if entry.attribute == axEnhancedUserInterfaceAttribute && voiceOverOn {
+        return .dropVoiceOver
+    }
     switch axTreeRestoreStep(entry.prior) {
     case .write(let value): return .restore(value)
     case .skipUnknown: return .dropUnknown
@@ -204,9 +284,25 @@ func axTreeReplayStep(_ entry: AxTreeJournalEntry, facts: AxTreeProcessFacts?, d
 
 /// Keys to restore, in reverse journal order so an attribute enabled later
 /// (such as AXEnhancedUserInterface) restores before one enabled earlier
-/// (AXManualAccessibility).
+/// (AXManualAccessibility). Entries with unsupported attributes are never
+/// selected for restore and stay untouched in the journal.
 func axTreeRestoreOrder(_ entries: [AxTreeJournalEntry], releasing keys: Set<AxTreeKey>) -> [AxTreeKey] {
-    return entries.reversed().map { $0.key }.filter { keys.contains($0) }
+    return entries.reversed().map { $0.key }.filter {
+        keys.contains($0) && axTreeSupportedAttributes.contains($0.attribute)
+    }
+}
+
+/// Whether `step` removes `entry` from the journal after handling it.
+/// `writeSucceeded` is used only when `step` is `.restore`.
+func axTreeShouldRemoveEntry(after step: AxTreeReplayStep, writeSucceeded: Bool = false) -> Bool {
+    switch step {
+    case .dropGone, .dropDenied, .dropUnknown, .dropVoiceOver:
+        return true
+    case .keepUnsupported:
+        return false
+    case .restore:
+        return writeSucceeded
+    }
 }
 
 /// Which connections turned the flag on for each entry. The flag is restored
@@ -256,17 +352,34 @@ private struct AxTreeJournalFile: Codable {
 func encodeAxTreeJournal(_ entries: [AxTreeJournalEntry]) -> Data? {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    return try? encoder.encode(AxTreeJournalFile(version: axTreeJournalVersion, entries: entries))
+    let version = axTreeJournalVersionFor(entries)
+    return try? encoder.encode(AxTreeJournalFile(version: version, entries: entries))
 }
 
-/// Nil for a body that is not this version's journal or names an attribute
-/// this helper does not manage.
+/// Decode a v1 or v2 journal per entry. Unknown attribute names are preserved
+/// untouched as entries so a journal written by a newer helper still replays
+/// supported attributes and keeps unknown ones intact. Returns nil for
+/// malformed JSON, an unknown version, or an entry with an invalid schema.
 func decodeAxTreeJournal(_ data: Data) -> [AxTreeJournalEntry]? {
-    guard let file = try? JSONDecoder().decode(AxTreeJournalFile.self, from: data),
-        file.version == axTreeJournalVersion,
-        file.entries.allSatisfy({ axTreeSupportedAttributes.contains($0.attribute) })
+    guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+        let dict = raw as? [String: Any],
+        let versionNum = dict["version"] as? NSNumber,
+        CFGetTypeID(versionNum) != CFBooleanGetTypeID(),
+        let rawEntries = dict["entries"] as? [Any]
     else { return nil }
-    return file.entries
+    let version = versionNum.intValue
+    guard version == axTreeJournalVersionV1 || version == axTreeJournalVersion else { return nil }
+    let decoder = JSONDecoder()
+    var entries: [AxTreeJournalEntry] = []
+    entries.reserveCapacity(rawEntries.count)
+    for item in rawEntries {
+        guard JSONSerialization.isValidJSONObject(item),
+            let itemData = try? JSONSerialization.data(withJSONObject: item, options: []),
+            let entry = try? decoder.decode(AxTreeJournalEntry.self, from: itemData)
+        else { return nil }
+        entries.append(entry)
+    }
+    return entries
 }
 
 // MARK: - File IO

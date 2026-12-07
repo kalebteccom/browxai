@@ -58,9 +58,9 @@ export const AX_TREE_OPEN_WHY =
 
 /** The prompt sentence for an app on BROWX_DESKTOP_AX_ENHANCED_APPS. */
 export const AX_ENHANCED_OPEN_WHY =
-  "the session also turns on screen-reader accessibility mode (AXEnhancedUserInterface) " +
-  "until it closes, which exposes full accessibility state and can change how the app " +
-  "animates or lays out windows";
+  "the session also turns on the app's screen-reader mode until it closes. Other apps with " +
+  "accessibility access can read more of what the app shows, and its windows may animate or " +
+  "move differently.";
 
 /** The prompt sentence for background Accessibility input. */
 export const BACKGROUND_AX_OPEN_WHY =

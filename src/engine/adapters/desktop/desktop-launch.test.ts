@@ -3,6 +3,7 @@
 // and nothing reaches the helper until policy has said yes.
 
 import { describe, expect, it, vi } from "vitest";
+import { log } from "../../../util/logging.js";
 import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
@@ -335,7 +336,9 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
   const MAIL = "com.example.mail";
   const TREE_SENTENCE = "turns on the app's web accessibility tree until it closes";
   const ENHANCED_SENTENCE =
-    "turns on screen-reader accessibility mode (AXEnhancedUserInterface) until it closes";
+    "the session also turns on the app's screen-reader mode until it closes. Other apps with " +
+    "accessibility access can read more of what the app shows, and its windows may animate or " +
+    "move differently.";
 
   /** A macOS helper that serves `ax-tree` and `ax-enhanced`, with Arc and Mail running. */
   function macDesktop(over: Partial<FakeDesktop> = {}): FakeDesktop {
@@ -688,5 +691,36 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
     expect(why).toContain(TREE_SENTENCE);
     expect(why).toContain(ENHANCED_SENTENCE);
     await handle.close();
+  });
+
+  it("a silent non-high-reach open with enhanced mode logs axEnhanced and prompted false", async () => {
+    const env = {
+      BROWX_DESKTOP_APPS: MAIL,
+      BROWX_DESKTOP_AX_TREE_APPS: MAIL,
+      BROWX_DESKTOP_AX_ENHANCED_APPS: MAIL,
+    };
+    const { connect, helper } = connector(macDesktop());
+    const confirm = approve();
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      const handle = await launchDesktopSession(
+        "macos-app",
+        {},
+        macDeps(env, { connect, confirm }),
+      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(helper.methods()).toEqual(["hello", "apps", "axTreeEnable", "axEnhancedEnable"]);
+      expect(infoSpy).toHaveBeenCalledWith("session.desktop: attached", {
+        engine: "macos-app",
+        app: MAIL,
+        pid: 301,
+        axTree: true,
+        axEnhanced: true,
+        prompted: false,
+      });
+      await handle.close();
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 });

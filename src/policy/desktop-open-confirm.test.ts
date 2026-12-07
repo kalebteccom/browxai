@@ -100,9 +100,9 @@ describe("the settings an open names (RFC 0021 section 4.1 and Q5)", () => {
     "rules and the byob_action hold do not apply, so the session can act on any site this " +
     "window shows";
   const ENHANCED =
-    "the session also turns on screen-reader accessibility mode (AXEnhancedUserInterface) " +
-    "until it closes, which exposes full accessibility state and can change how the app " +
-    "animates or lays out windows";
+    "the session also turns on the app's screen-reader mode until it closes. Other apps with " +
+    "accessibility access can read more of what the app shows, and its windows may animate or " +
+    "move differently.";
   const BACKGROUND =
     "background Accessibility input is on, so actions can run without bringing the window " +
     "to the front";
