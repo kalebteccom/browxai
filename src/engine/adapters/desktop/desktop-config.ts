@@ -13,6 +13,12 @@
 //   BROWX_DESKTOP_AX_TREE_APPS    listed apps whose web accessibility tree a
 //                                 session turns on until it closes (RFC 0021
 //                                 section 4.1), comma-separated identities
+//   BROWX_DESKTOP_AX_ENHANCED_APPS
+//                                 listed apps (subset of BROWX_DESKTOP_APPS and
+//                                 BROWX_DESKTOP_AX_TREE_APPS) where a session
+//                                 also turns on screen-reader accessibility mode
+//                                 (AXEnhancedUserInterface, RFC 0021 Q5) until
+//                                 it closes, comma-separated identities
 
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -23,6 +29,7 @@ export const APP_ENV = "BROWX_DESKTOP_APP";
 export const QUIT_ON_CLOSE_ENV = "BROWX_DESKTOP_QUIT_ON_CLOSE";
 export const HUMAN_IDLE_ENV = "BROWX_DESKTOP_HUMAN_IDLE_MS";
 export const AX_TREE_APPS_ENV = "BROWX_DESKTOP_AX_TREE_APPS";
+export const AX_ENHANCED_APPS_ENV = "BROWX_DESKTOP_AX_ENHANCED_APPS";
 
 /** RFC 0016 D12. */
 export const DEFAULT_HUMAN_IDLE_MS = 1_500;
@@ -61,6 +68,43 @@ export function axTreeAppsFrom(
         DESKTOP_EXTRA_CODES.settingInvalid,
         `${AX_TREE_APPS_ENV} names "${part.trim()}", which is not on ${APPS_ENV}. List the app ` +
           `on ${APPS_ENV} first, exactly.`,
+      );
+    }
+    if (!onDesktopList(out, id)) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_AX_ENHANCED_APPS, parsed like BROWX_DESKTOP_APPS. Every entry
+ *  must be on both BROWX_DESKTOP_APPS and BROWX_DESKTOP_AX_TREE_APPS:
+ *  AXEnhancedUserInterface signals full screen-reader mode and can affect app
+ *  animations and window layout, so it is only allowed as an explicit
+ *  escalation on an app already opted into the web accessibility tree. An entry
+ *  that does not parse throws `desktop-app-list-invalid`, and an entry missing
+ *  from either list throws `desktop-setting-invalid`. Unset or empty gives `[]`. */
+export function axEnhancedAppsFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  apps: readonly DesktopIdentity[],
+  axTreeApps: readonly DesktopIdentity[],
+): DesktopIdentity[] {
+  const out: DesktopIdentity[] = [];
+  for (const part of (env[AX_ENHANCED_APPS_ENV] ?? "").split(",")) {
+    if (part.trim() === "") continue;
+    const id = parseIdentity(platform, part);
+    if (!onDesktopList(apps, id)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${AX_ENHANCED_APPS_ENV} names "${part.trim()}", which is not on ${APPS_ENV}. List the ` +
+          `app on ${APPS_ENV} and ${AX_TREE_APPS_ENV} first, exactly.`,
+      );
+    }
+    if (!onDesktopList(axTreeApps, id)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${AX_ENHANCED_APPS_ENV} names "${part.trim()}", which is not on ${AX_TREE_APPS_ENV}. ` +
+          `List the app on ${AX_TREE_APPS_ENV} first, so screen-reader accessibility mode only ` +
+          "adds to an app whose web accessibility tree is already enabled.",
       );
     }
     if (!onDesktopList(out, id)) out.push(id);

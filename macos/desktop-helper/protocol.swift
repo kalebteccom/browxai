@@ -51,9 +51,11 @@ struct WireHello: Encodable {
 
 /// The `hello.features` entry for `axTreeEnable` and `axTreeRestore`.
 let desktopFeatureAxTree = "ax-tree"
+/// The `hello.features` entry for `axEnhancedEnable` and `axEnhancedRestore`.
+let desktopFeatureAxEnhanced = "ax-enhanced"
 
 struct WireAxTreeEnable: Encodable {
-    /// `set`, `already-on` or `unsupported`.
+    /// `set`, `already-on`, `unsupported` or `voiceover-skipped`.
     let state: String
 }
 
@@ -112,11 +114,38 @@ struct WireToggleRead: Encodable, Equatable {
     let valueType: String
 }
 
+/// One attribute a sampled toggle was read for: the name, the Core Foundation
+/// type of what came back and, only for a boolean or a finite number, the
+/// value. A string, an array, an element or a URL never has a value here.
+struct WireToggleScalar: Encodable, Equatable {
+    let attribute: String
+    let type: String
+    let value: AxToggleScalarValue?
+
+    private enum CodingKeys: String, CodingKey { case attribute, type, value }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(attribute, forKey: .attribute)
+        try container.encode(type, forKey: .type)
+        switch value {
+        case .bool(let flag)?: try container.encode(flag, forKey: .value)
+        case .number(let number)?: try container.encode(number, forKey: .value)
+        case nil: break
+        }
+    }
+}
+
 /// A toggle without a state, by role, with the reads it got. No title, no value.
+/// For a sampled toggle the walk adds whether it has a role description (never
+/// the text), its sorted attribute names and its number or boolean attributes.
 struct WireToggleGap: Encodable {
     let role: String
     let subrole: String?
     let reads: [WireToggleRead]
+    var hasRoleDescription: Bool? = nil
+    var attributes: [String]? = nil
+    var scalars: [WireToggleScalar]? = nil
 }
 
 /// How many toggles gave no checked state in one walk, and the reads of the

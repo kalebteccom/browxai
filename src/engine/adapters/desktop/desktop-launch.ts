@@ -16,8 +16,11 @@
 //   8. Instance: exactly one running instance of the target, by identity.
 //   9. Lease: one session per pid (G12).
 //  10. Web accessibility tree: for an app on BROWX_DESKTOP_AX_TREE_APPS, the
-//      helper turns it on (RFC 0021 section 4). Close restores it before the
-//      lease is released, and an open that fails after the call restores too.
+//      helper turns on AXManualAccessibility, and when also on
+//      BROWX_DESKTOP_AX_ENHANCED_APPS it turns on AXEnhancedUserInterface
+//      (RFC 0021 section 4 and Q5). Close restores both in reverse order before
+//      the lease is released, and an open that fails after either call restores
+//      too.
 //
 // This build ships no helper, so step 7 refuses with `<kind>-helper-missing` on
 // every OS. Tests inject a connector that reaches the fake helper and drive
@@ -38,9 +41,15 @@ import {
   type DesktopPlatform,
   type DesktopSessionHandle,
 } from "../../desktop-types.js";
-import { AX_TREE_UNTOUCHED, enableAxTree, type AxTreeOpen } from "./desktop-ax-tree.js";
+import {
+  AX_TREE_UNTOUCHED,
+  enableAxEnhanced,
+  enableAxTree,
+  type AxTreeOpen,
+} from "./desktop-ax-tree.js";
 import { treeCeilingFrom } from "./desktop-budget.js";
 import {
+  axEnhancedAppsFrom,
   axTreeAppsFrom,
   desktopAppsFrom,
   desktopTargetFrom,
@@ -175,8 +184,10 @@ export async function launchDesktopSession(
   const quitOnClose = quitOnCloseFrom(env);
   if (apps.length === 0) throw notAllowlistedError(platform);
   const axTreeApps = axTreeAppsFrom(env, platform, apps);
+  const axEnhancedApps = axEnhancedAppsFrom(env, platform, apps, axTreeApps);
   const wanted = desktopTargetFrom(env, platform, apps);
   const axTree = onDesktopList(axTreeApps, wanted);
+  const axEnhanced = onDesktopList(axEnhancedApps, wanted);
   const guard = new SessionDesktopGuard(platform, apps, limits, deps.now);
   const identity = formatIdentity(wanted);
   const verdict = guard.verdict("open", identity);
@@ -185,7 +196,7 @@ export async function launchDesktopSession(
     // The category is the app policy's, the same fact `desktop_app_launch` asks with.
     const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
     // No release reads a background input setting yet, so it is never named.
-    const why = desktopOpenWhy(verdict.why, { axTree, backgroundAx: false });
+    const why = desktopOpenWhy(verdict.why, { axTree, axEnhanced, backgroundAx: false });
     const answer = await ask(identity, why, {
       sessionId: opts.sessionId ?? "default",
       ...(verdict.category ? { category: verdict.category } : {}),
@@ -224,14 +235,25 @@ export async function launchDesktopSession(
       identity,
     );
     let tree: AxTreeOpen = AX_TREE_UNTOUCHED;
+    let enhanced: AxTreeOpen = AX_TREE_UNTOUCHED;
     try {
       if (axTree) tree = await enableAxTree(driver, hello, app.pid, identity);
+      if (axEnhanced) enhanced = await enableAxEnhanced(driver, hello, app.pid, identity);
     } catch (err) {
+      await enhanced.restore();
+      await tree.restore();
       release();
       throw err;
     }
-    for (const warning of tree.warnings) log.warn(`session.desktop: ${warning}`);
-    log.info("session.desktop: attached", { engine: kind, app: identity, pid: app.pid });
+    const openWarnings = [...tree.warnings, ...enhanced.warnings];
+    for (const warning of openWarnings) log.warn(`session.desktop: ${warning}`);
+    log.info("session.desktop: attached", {
+      engine: kind,
+      app: identity,
+      pid: app.pid,
+      ...(axTree ? { axTree: true } : {}),
+      ...(axEnhanced ? { axEnhanced: true, prompted: verdict.kind === "confirm" } : {}),
+    });
     const target = { identity, pid: app.pid, name: app.name, launched: false };
     return {
       engine: kind,
@@ -240,8 +262,9 @@ export async function launchDesktopSession(
       driver,
       guard,
       windowLock: new SessionWindowLock(),
-      openWarnings: tree.warnings,
+      openWarnings,
       close: async () => {
+        await enhanced.restore();
         await tree.restore();
         release();
         if (target.launched && quitOnClose) {

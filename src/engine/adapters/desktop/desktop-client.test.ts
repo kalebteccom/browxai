@@ -71,6 +71,8 @@ describe("framing", () => {
       "humanIdleMs",
       "axTreeEnable",
       "axTreeRestore",
+      "axEnhancedEnable",
+      "axEnhancedRestore",
       "close",
     ]);
   });
@@ -146,6 +148,8 @@ describe("DesktopHelperClient against the fake helper", () => {
     await c.focusWindow("w1");
     expect(await c.axTreeEnable(100)).toBe("set");
     await c.axTreeRestore(100);
+    expect(await c.axEnhancedEnable(100)).toBe("set");
+    await c.axEnhancedRestore(100);
     expect(helper.methods()).toEqual([
       "apps",
       "windows",
@@ -164,10 +168,16 @@ describe("DesktopHelperClient against the fake helper", () => {
       "focusWindow",
       "axTreeEnable",
       "axTreeRestore",
+      "axEnhancedEnable",
+      "axEnhancedRestore",
     ]);
     expect(helper.calls.find((x) => x.method === "act")?.params).toEqual({ path, action: "press" });
     expect(helper.calls.find((x) => x.method === "axTreeEnable")?.params).toEqual({ pid: 100 });
     expect(helper.calls.find((x) => x.method === "axTreeRestore")?.params).toEqual({ pid: 100 });
+    expect(helper.calls.find((x) => x.method === "axEnhancedEnable")?.params).toEqual({ pid: 100 });
+    expect(helper.calls.find((x) => x.method === "axEnhancedRestore")?.params).toEqual({
+      pid: 100,
+    });
   });
 
   it("a helper refusal comes back as a DesktopError with the helper's code and data", async () => {

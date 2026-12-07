@@ -27,6 +27,7 @@ import {
 } from "../../src/engine/index.js";
 import { DESKTOP_EXTRA_CODES } from "../../src/engine/adapters/desktop/desktop-errors.js";
 import {
+  DESKTOP_FEATURE_AX_ENHANCED,
   DESKTOP_FEATURE_AX_TREE,
   DESKTOP_METHODS,
 } from "../../src/engine/adapters/desktop/desktop-protocol.js";
@@ -169,11 +170,14 @@ describe("helper refusals that are not tool refusals", () => {
   );
 });
 
-describe("RFC 0021 section 4: the web accessibility tree methods", () => {
-  it("are on the wire, gated by the helper's ax-tree feature", () => {
+describe("RFC 0021 section 4 and Q5: the web accessibility tree and enhanced methods", () => {
+  it("are on the wire, gated by the helper's ax-tree and ax-enhanced features", () => {
     expect(DESKTOP_METHODS).toContain("axTreeEnable");
     expect(DESKTOP_METHODS).toContain("axTreeRestore");
+    expect(DESKTOP_METHODS).toContain("axEnhancedEnable");
+    expect(DESKTOP_METHODS).toContain("axEnhancedRestore");
     expect(DESKTOP_FEATURE_AX_TREE).toBe("ax-tree");
+    expect(DESKTOP_FEATURE_AX_ENHANCED).toBe("ax-enhanced");
   });
 
   it("name the journal refusal in the code table", () => {
