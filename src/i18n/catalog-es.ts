@@ -5,6 +5,7 @@
 // own Spanish wording.
 
 import type { MessageKey } from "./catalog-en.js";
+import { DESKTOP_ES } from "./catalog-desktop-es.js";
 
 export const ES: Readonly<Record<MessageKey, string>> = {
   "ui.banner.tagline": "Controla webs y apps nativas para agentes de IA.",
@@ -247,4 +248,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.provenance-unchecked":
     "No se comprobó la procedencia: no hay ningún verificador instalado. Solo coincidió el SHA-256.",
   "installer.path-line": "Añade esta línea al perfil de tu shell: {line}",
+
+  ...DESKTOP_ES,
 };

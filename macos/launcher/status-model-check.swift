@@ -90,6 +90,7 @@
 //     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
 //     macos/launcher/status-doctor-findings.generated.swift macos/launcher/status-doctor-findings-check.swift \
 //     macos/launcher/status-settings-registry.generated.swift macos/launcher/status-settings-registry-check.swift \
+//     macos/launcher/status-strings-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
@@ -1597,6 +1598,8 @@ enum StatusModelCheck {
         checkDoctorFindings()
         // The generated settings registry table against its JSON source and goldens (status-settings-registry-check.swift)
         checkSettingsRegistry()
+        // The generated macOS .strings catalogs (status-strings-check.swift)
+        checkAppStrings()
         // The setup record: goldens, the JSON reader, the writer and the chain rule (status-setup-record-check.swift)
         checkSetupRecordSide()
         // The first-run state from facts and the record (status-first-run-check.swift)
