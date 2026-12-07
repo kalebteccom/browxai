@@ -1,12 +1,12 @@
 {
   "version": 1,
   "counts": {
-    "total": 112,
+    "total": 113,
     "settable": 80,
     "hardLine": 12,
-    "notApp": 8,
+    "notApp": 9,
     "notASetting": 12,
-    "envVars": 108,
+    "envVars": 109,
     "configKeys": 17
   },
   "topLevelFileKeys": ["capabilities", "desktopApps", "desktopApp", "axTreeApps"],
