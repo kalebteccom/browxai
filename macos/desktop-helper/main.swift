@@ -37,7 +37,7 @@ private let activityLock = NSLock()
 private var managedStopMarker: String? = nil
 private let mutatingMethods: Set<String> = [
     "launch", "quit", "focusWindow", "act", "setValue", "pointer", "keys", "text", "scroll",
-    "axTreeEnable", "axTreeRestore",
+    "axTreeEnable", "axTreeRestore", "axEnhancedEnable", "axEnhancedRestore",
 ]
 
 private func touchActivity() {
@@ -211,7 +211,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], cal
                     screenRecording: CGPreflightScreenCaptureAccess()
                 ),
                 stopped: isOperatorStopped(),
-                features: [desktopFeatureAxTree]
+                features: [desktopFeatureAxTree, desktopFeatureAxEnhanced]
             )
             return encodeOk(id: id, result: payload)
 
@@ -344,6 +344,15 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], cal
         case "axTreeRestore":
             let pid = Int32(try requireInt(params, "pid"))
             try performAxTreeRestore(pid: pid, connection: caller.connection)
+            return encodeOkNull(id: id)
+
+        case "axEnhancedEnable":
+            let pid = Int32(try requireInt(params, "pid"))
+            return encodeOk(id: id, result: try performAxEnhancedEnable(pid: pid, connection: caller.connection))
+
+        case "axEnhancedRestore":
+            let pid = Int32(try requireInt(params, "pid"))
+            try performAxEnhancedRestore(pid: pid, connection: caller.connection)
             return encodeOkNull(id: id)
 
         case "close":

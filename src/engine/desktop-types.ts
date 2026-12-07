@@ -132,15 +132,17 @@ export interface DesktopHello {
    *  helper restarts (RFC 0016 G13). */
   stopped: boolean;
   /** Optional methods this helper serves (RFC 0021 section 3.7), such as
-   *  `"ax-tree"`. A helper that sends no list serves none of them. */
+   *  `"ax-tree"` and `"ax-enhanced"`. A helper that sends no list serves none of them. */
   features?: string[];
 }
 
-/** What `axTreeEnable` did to an app's web accessibility flag (RFC 0021
- *  section 4.1). `set`: the helper recorded the prior value and turned it on.
- *  `already-on`: it was on, and nothing was recorded or changed. `unsupported`:
- *  the app does not have the attribute. */
-export type DesktopAxTreeState = "set" | "already-on" | "unsupported";
+/** What `axTreeEnable` or `axEnhancedEnable` did to an app's accessibility flag
+ *  (RFC 0021 section 4.1 and Q5). `set`: the helper recorded the prior value and
+ *  turned it on. `already-on`: it was on, and nothing was recorded or changed.
+ *  `unsupported`: the app does not have the attribute. `voiceover-skipped`:
+ *  screen-reader mode was not changed because VoiceOver is running or its status
+ *  could not be checked. */
+export type DesktopAxTreeState = "set" | "already-on" | "unsupported" | "voiceover-skipped";
 
 /** The walk limits for one `tree` call (RFC 0016 section 3.3, D15). */
 export interface DesktopTreeBudget {
@@ -168,11 +170,28 @@ export interface DesktopTree {
  *  value's Core Foundation type. Never a title or a value. */
 export interface DesktopToggleGaps {
   count: number;
-  samples: Array<{
-    role: string;
-    subrole?: string;
-    reads: Array<{ attribute: string; call: string; error: string; valueType: string }>;
-  }>;
+  samples: DesktopToggleGapSample[];
+}
+
+/** One sampled toggle without a state. `hasRoleDescription`, `attributes` and
+ *  `scalars` come from a helper that lists the element's attribute names
+ *  (sorted, at most 64) and reads up to 32 that can hold a number or a boolean.
+ *  A scalar's `value` is there only for a boolean or a number. */
+export interface DesktopToggleGapSample {
+  role: string;
+  subrole?: string;
+  reads: Array<{ attribute: string; call: string; error: string; valueType: string }>;
+  hasRoleDescription?: boolean;
+  attributes?: string[];
+  scalars?: DesktopToggleScalar[];
+}
+
+/** One attribute read for a sampled toggle: the name, the Core Foundation type
+ *  of what came back and, for a boolean or a number only, the value. */
+export interface DesktopToggleScalar {
+  attribute: string;
+  type: string;
+  value?: boolean | number;
 }
 
 /** Where an element sits: the process, the window and the child-index path from
@@ -293,6 +312,12 @@ export interface DesktopDriver {
   axTreeEnable(pid: number): Promise<DesktopAxTreeState>;
   /** Put back the value `axTreeEnable` found. A no-op when nothing is recorded. */
   axTreeRestore(pid: number): Promise<void>;
+  /** Turn on screen-reader accessibility mode (`AXEnhancedUserInterface` on
+   *  macOS) for the length of this connection. Only on a helper that lists the
+   *  `ax-enhanced` feature. */
+  axEnhancedEnable(pid: number): Promise<DesktopAxTreeState>;
+  /** Put back the value `axEnhancedEnable` found. A no-op when nothing is recorded. */
+  axEnhancedRestore(pid: number): Promise<void>;
   close(): Promise<void>;
 }
 

@@ -1470,14 +1470,15 @@ enum StatusModelCheck {
         check(lstat(truncMarker, &truncStat) == 0 && (truncStat.st_mode & 0o777) == 0o600, "lifecycle: Stop resets the marker to 0600")
         try? FileManager.default.removeItem(at: lifeRoot)
 
-        if let plist = try? String(contentsOfFile: "macos/desktop-helper/agent.plist.in", encoding: .utf8) {
+        let agentPlistPath = axTreeRepoRoot.appendingPathComponent("macos/desktop-helper/agent.plist.in").path
+        if let plist = try? String(contentsOfFile: agentPlistPath, encoding: .utf8) {
             check(plist.contains("<string>\(desktopHelperManagedFlag)</string>"), "agent plist: passes --managed")
             check(
                 plist.contains("<key>SuccessfulExit</key>\n    <false/>"),
                 "agent plist: KeepAlive restarts only on a non-clean exit")
             check(plist.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"), "agent plist: 10 s throttle")
         } else {
-            check(false, "agent plist: run from the repository root so macos/desktop-helper/agent.plist.in is readable")
+            check(false, "agent plist: could not read \(agentPlistPath)")
         }
 
         // Dock presence and single instance (status-model.swift)

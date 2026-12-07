@@ -109,19 +109,10 @@ describe("desktop check box row, helper JSON to snapshot text", () => {
 });
 
 describe("toggle gaps from the helper", () => {
-  it("writes the gap count and the reads to the daemon log once per count, never a title", async () => {
+  /** The daemon log lines about toggles without a state, after two reads of
+   *  one window whose tree carries `toggleGaps`. */
+  async function gapLogLines(toggleGaps: DesktopToggleGaps): Promise<string[]> {
     const root = JSON.parse(HELPER_JSON) as DesktopNode;
-    const toggleGaps: DesktopToggleGaps = {
-      count: 1,
-      samples: [
-        {
-          role: "AXCheckBox",
-          reads: [
-            { attribute: "AXValue", call: "multiple", error: "kAXErrorNoValue", valueType: "none" },
-          ],
-        },
-      ],
-    };
     const window: DesktopWindow = {
       windowId: "4201",
       pid: 5100,
@@ -152,10 +143,81 @@ describe("toggle gaps from the helper", () => {
     } finally {
       spy.mockRestore();
     }
-    const lines = writes.filter((w) => w.includes("without a checked state"));
+    return writes.filter((w) => w.includes("without a checked state"));
+  }
+
+  it("writes the gap count and the reads to the daemon log once per count, never a title", async () => {
+    const lines = await gapLogLines({
+      count: 1,
+      samples: [
+        {
+          role: "AXCheckBox",
+          reads: [
+            { attribute: "AXValue", call: "multiple", error: "kAXErrorNoValue", valueType: "none" },
+          ],
+        },
+      ],
+    });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('"count":1');
     expect(lines[0]).toContain("kAXErrorNoValue");
+    expect(lines[0]).not.toContain("Alpha Checked");
+  });
+
+  it("adds the role description flag, the attribute names and the scalar attributes", async () => {
+    const lines = await gapLogLines({
+      count: 3,
+      samples: [
+        {
+          role: "AXCheckBox",
+          reads: [
+            {
+              attribute: "AXValue",
+              call: "multiple",
+              error: "kAXErrorSuccess",
+              valueType: "CFString",
+            },
+          ],
+          hasRoleDescription: true,
+          attributes: ["AXARIAChecked", "AXEnabled", "AXRole", "AXValue"],
+          scalars: [
+            { attribute: "AXARIAChecked", type: "CFNumber", value: 1 },
+            { attribute: "AXEnabled", type: "CFBoolean", value: true },
+            { attribute: "AXRole", type: "CFString" },
+            // A helper that sent a string anyway: the daemon drops the value.
+            {
+              attribute: "AXChecked",
+              type: "CFString",
+              value: "Alpha Checked" as unknown as boolean,
+            },
+          ],
+        },
+      ],
+    });
+    expect(lines).toHaveLength(1);
+    const entry = JSON.parse(lines[0]!.slice(lines[0]!.indexOf("{"))) as Record<string, unknown>;
+    expect(entry.count).toBe(3);
+    expect(entry.samples).toEqual([
+      {
+        role: "AXCheckBox",
+        reads: [
+          {
+            attribute: "AXValue",
+            call: "multiple",
+            error: "kAXErrorSuccess",
+            valueType: "CFString",
+          },
+        ],
+        hasRoleDescription: true,
+        attributes: ["AXARIAChecked", "AXEnabled", "AXRole", "AXValue"],
+        scalars: [
+          { attribute: "AXARIAChecked", type: "CFNumber", value: 1 },
+          { attribute: "AXEnabled", type: "CFBoolean", value: true },
+          { attribute: "AXRole", type: "CFString" },
+          { attribute: "AXChecked", type: "CFString" },
+        ],
+      },
+    ]);
     expect(lines[0]).not.toContain("Alpha Checked");
   });
 });

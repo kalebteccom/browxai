@@ -81,6 +81,8 @@ export interface FakeDesktop {
   focusMoves?: boolean;
   /** What `axTreeEnable` answers. Default `set`. */
   axTree?: DesktopAxTreeState;
+  /** What `axEnhancedEnable` answers. Default `set`. */
+  axEnhanced?: DesktopAxTreeState;
 }
 
 /** A plain node with defaults, for building fixture trees. */
@@ -242,6 +244,8 @@ export class FakeDesktopHelper {
         return { ms: d.idleMs };
       case "axTreeEnable":
         return { state: d.axTree ?? "set" };
+      case "axEnhancedEnable":
+        return { state: d.axEnhanced ?? "set" };
       default:
         return null;
     }

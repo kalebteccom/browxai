@@ -621,6 +621,11 @@ private final class WalkState {
     var togglesWithoutState: Int = 0
     /// The reads of the first `axToggleGapSampleLimit` of them.
     var toggleGapSamples: [WireToggleGap] = []
+    /// The elements of those samples, for `probeToggleGapSamples`. Never sent
+    /// or logged.
+    var toggleGapElements: [AXUIElement] = []
+    /// Whether `probeToggleGapSamples` ran for this walk.
+    var toggleGapsProbed = false
 
     var toggleGaps: WireToggleGaps? {
         togglesWithoutState > 0 ? WireToggleGaps(count: togglesWithoutState, samples: toggleGapSamples) : nil
@@ -703,7 +708,10 @@ private func walkElement(
     if checked == nil && !secure && toggle != nil {
         state.togglesWithoutState += 1
         if state.toggleGapSamples.count < axToggleGapSampleLimit {
-            state.toggleGapSamples.append(WireToggleGap(role: role, subrole: subrole, reads: valueReads))
+            state.toggleGapSamples.append(WireToggleGap(
+                role: role, subrole: subrole, reads: valueReads,
+                hasRoleDescription: axString(attrs[kAXRoleDescriptionAttribute as String]) != nil))
+            state.toggleGapElements.append(element)
         }
     }
     let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
@@ -740,6 +748,53 @@ private func walkElement(
         pid: pid,
         children: children
     )
+}
+
+/// The attribute names of one sampled toggle and the reads of the ones that
+/// can hold a number or a boolean (ax-toggle-model.swift). The names come from
+/// AXUIElementCopyAttributeNames; each read goes through `axToggleScalarAttributes`,
+/// which leaves out the value, its description and every text attribute, and
+/// keeps only a boolean or a number. `stop` is set when a read runs into the
+/// messaging timeout, and then no further read is made.
+private func axProbeToggleGapSample(
+    _ element: AXUIElement, stop: inout Bool
+) -> (attributes: [String], scalars: [WireToggleScalar])? {
+    if stop { return nil }
+    var namesRaw: CFArray?
+    let namesError = AXUIElementCopyAttributeNames(element, &namesRaw)
+    guard namesError == .success, let raw = namesRaw as? [String] else {
+        if namesError == .cannotComplete { stop = true }
+        return nil
+    }
+    let names = axToggleAttributeNames(raw)
+    var scalars: [WireToggleScalar] = []
+    for name in axToggleScalarAttributes(names) {
+        if stop { break }
+        let started = CFAbsoluteTimeGetCurrent()
+        var scalarRaw: CFTypeRef?
+        let scalarError = AXUIElementCopyAttributeValue(element, name as CFString, &scalarRaw)
+        scalars.append(axToggleScalar(attribute: name, raw: scalarError == .success ? scalarRaw : nil))
+        stop = !axContinueSingleRetries(
+            lastError: scalarError.rawValue,
+            elapsedSeconds: CFAbsoluteTimeGetCurrent() - started,
+            timeoutSeconds: Double(axMessagingTimeoutSeconds))
+    }
+    return (names, scalars)
+}
+
+/// Adds the attribute names and scalar reads to the sampled toggles: once per
+/// walk, only when a toggle gave no state, and at most
+/// `axToggleGapSampleLimit` elements. A secure element is never sampled.
+private func probeToggleGapSamples(_ state: WalkState) {
+    guard !state.toggleGapsProbed, state.togglesWithoutState > 0 else { return }
+    state.toggleGapsProbed = true
+    var stop = false
+    for (index, element) in state.toggleGapElements.enumerated() where index < state.toggleGapSamples.count {
+        guard let probe = axProbeToggleGapSample(element, stop: &stop) else { continue }
+        state.toggleGapSamples[index].attributes = probe.attributes
+        state.toggleGapSamples[index].scalars = probe.scalars
+    }
+    state.toggleGapElements = []
 }
 
 /// A count on stderr when toggles gave no checked state, so a live run shows
@@ -797,6 +852,7 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             pid: pid,
             children: windowNodes
         )
+        probeToggleGapSamples(state)
         logToggleGaps(state)
         return WireTree(
             root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated,
@@ -815,6 +871,7 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             message: "could not walk window '\(windowId)' for pid \(pid)"
         )
     }
+    probeToggleGapSamples(state)
     logToggleGaps(state)
     return WireTree(
         root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated,
