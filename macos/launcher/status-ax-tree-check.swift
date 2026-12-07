@@ -98,6 +98,26 @@ extension StatusModelCheck {
                 walker[only - 1].contains("axNodeValue(secure: secure)"),
                 "secure sources: the walker reads a value only inside axNodeValue")
         }
+        // A toggle's second AXValue read and its AXValueDescription read live in
+        // axReadNodeValue, which takes the attribute from that one line. It is
+        // defined once and called only there, and only it names the description.
+        let readerLines = walker.indices.filter { walker[$0].contains("axReadNodeValue(") }
+        check(
+            readerLines.count == 2 && readerLines.contains { walker[$0].contains("private func axReadNodeValue(") }
+                && readerLines.contains { valueLines.contains($0) },
+            "secure sources: axReadNodeValue is called only on the kAXValueAttribute line")
+        let walkerText = walker.joined(separator: "\n")
+        let descriptionLines = walker.filter { $0.contains("kAXValueDescriptionAttribute") }
+        if let start = walkerText.range(of: "private func axReadNodeValue("),
+            let end = walkerText[start.upperBound...].range(of: "\n}\n")
+        {
+            let reader = walkerText[start.lowerBound..<end.upperBound]
+            check(
+                descriptionLines.count == 1 && reader.contains("kAXValueDescriptionAttribute"),
+                "secure sources: AXValueDescription is read only inside axReadNodeValue")
+        } else {
+            check(false, "secure sources: axReadNodeValue is in the walker")
+        }
         check(
             walker.contains { $0.contains("let secure = axLooksSecure(") },
             "secure sources: the walker decides secure with axLooksSecure")

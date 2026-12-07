@@ -6,8 +6,9 @@
 // serve-model.swift, in status-desktop-helper-check.swift), the web accessibility tree
 // journal and the password field rule (macos/desktop-helper/ax-tree-journal.swift and
 // ax-secure-model.swift, in status-ax-tree-check.swift), the human-first idle
-// time, element path resolution and the checked state of a toggle
-// (human-idle-model.swift, ax-path-model.swift and ax-toggle-model.swift, in
+// time, element path resolution and the checked state of a toggle with the
+// tree result's JSON (human-idle-model.swift, ax-path-model.swift,
+// ax-toggle-model.swift and protocol.swift, in
 // status-desktop-input-check.swift), the stale helper restart at
 // app start (status-helper-freshness-check.swift), Start on the background service with
 // fake SMAppService and launchctl seams (status-start-agent-check.swift), the capability
@@ -50,7 +51,8 @@
 //     macos/desktop-helper/ax-secure-model.swift macos/desktop-helper/ax-tree-journal.swift \
 //     macos/launcher/status-ax-tree-check.swift \
 //     macos/desktop-helper/human-idle-model.swift macos/desktop-helper/ax-path-model.swift \
-//     macos/desktop-helper/ax-toggle-model.swift macos/launcher/status-desktop-input-check.swift \
+//     macos/desktop-helper/ax-toggle-model.swift macos/desktop-helper/protocol.swift \
+//     macos/launcher/status-desktop-input-check.swift \
 //     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \
 //     macos/launcher/status-start-agent-model.swift macos/launcher/status-start-agent-check.swift \
 //     macos/launcher/status-capability-model.swift macos/launcher/status-capability-rows.swift \

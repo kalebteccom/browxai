@@ -204,6 +204,60 @@ private func axStringifiableValue(_ raw: AnyObject?) -> String? {
     return nil
 }
 
+/// The value the tree walk shows for one element. Called only from the closure
+/// the walk passes to `axNodeValue`, which names the attribute, so a secure
+/// element is never read here (the self-check holds the walker to that one
+/// call site). `toggle` is the element's raw role and subrole when it is a
+/// check box, radio button, switch or toggle, and nil otherwise.
+///
+/// A toggle whose first read gives no checked state reads the same attribute
+/// once more on its own, then AXValueDescription, and takes the first read the
+/// toggle rule accepts (ax-toggle-model.swift). `reads` gets each read's
+/// AXError name and value type, never the value, for the gap log.
+private func axReadNodeValue(
+    _ element: AXUIElement,
+    attribute: String,
+    toggle: (role: String, subrole: String?)?,
+    reads: inout [WireToggleRead]
+) -> String? {
+    let first = axCopyMultiple(element, attributes: [attribute])
+    let firstRaw = first[attribute]
+    let firstValue = axStringifiableValue(firstRaw)
+    guard let toggle = toggle else { return firstValue }
+    let firstError = first.error(for: attribute)
+    reads.append(WireToggleRead(
+        attribute: attribute, call: first.retriedSingly ? "single" : "multiple",
+        error: axErrorName(firstError.rawValue), valueType: axCFTypeName(firstRaw)))
+    func state(_ value: String?) -> String? {
+        axToggleState(role: toggle.role, subrole: toggle.subrole, value: value)
+    }
+    guard axToggleShouldReread(
+        stateFromFirstRead: state(firstValue),
+        firstReadError: firstError.rawValue,
+        firstReadWasSingle: first.retriedSingly
+    ) else { return firstValue }
+
+    var singleRaw: CFTypeRef?
+    let singleError = AXUIElementCopyAttributeValue(element, attribute as CFString, &singleRaw)
+    let single = singleError == .success ? singleRaw : nil
+    reads.append(WireToggleRead(
+        attribute: attribute, call: "single",
+        error: axErrorName(singleError.rawValue), valueType: axCFTypeName(single)))
+    let singleValue = axStringifiableValue(single)
+    if state(singleValue) != nil { return singleValue }
+
+    let descriptionAttribute = kAXValueDescriptionAttribute as String
+    var descriptionRaw: CFTypeRef?
+    let descriptionError = AXUIElementCopyAttributeValue(element, descriptionAttribute as CFString, &descriptionRaw)
+    let description = descriptionError == .success ? descriptionRaw : nil
+    reads.append(WireToggleRead(
+        attribute: descriptionAttribute, call: "single",
+        error: axErrorName(descriptionError.rawValue), valueType: axCFTypeName(description)))
+    let descriptionValue = axString(description)
+    if state(descriptionValue) != nil { return descriptionValue }
+    return firstValue ?? singleValue
+}
+
 func requireTrusted() throws {
     guard AXIsProcessTrusted() else {
         throw HelperError(
@@ -565,6 +619,12 @@ private final class WalkState {
     var truncated: WireTruncation? = nil
     /// Toggles whose value gave no checked state, for the log.
     var togglesWithoutState: Int = 0
+    /// The reads of the first `axToggleGapSampleLimit` of them.
+    var toggleGapSamples: [WireToggleGap] = []
+
+    var toggleGaps: WireToggleGaps? {
+        togglesWithoutState > 0 ? WireToggleGaps(count: togglesWithoutState, samples: toggleGapSamples) : nil
+    }
 
     init(budget: TreeBudget) {
         self.budget = budget
@@ -630,15 +690,22 @@ private func walkElement(
         ))
     // Security invariant: kAXValueAttribute is read only inside this closure,
     // and axNodeValue never calls it for a secure element. The self-check
-    // holds this file to that one read.
+    // holds this file to that one read site, a toggle's second read included.
+    let toggle = axIsToggle(role: role, subrole: subrole) ? (role: role, subrole: subrole) : nil
+    var valueReads: [WireToggleRead] = []
     let value = axNodeValue(secure: secure) {
-        axStringifiableValue(axCopyMultiple(element, attributes: [kAXValueAttribute as String])[kAXValueAttribute as String])
+        axReadNodeValue(element, attribute: kAXValueAttribute as String, toggle: toggle, reads: &valueReads)
     }
 
     // A check box, radio button, switch or toggle shows its state from that
     // same value, whatever its shape (ax-toggle-model.swift).
     let checked = secure ? nil : axToggleState(role: role, subrole: subrole, value: value)
-    if checked == nil && !secure && axIsToggle(role: role, subrole: subrole) { state.togglesWithoutState += 1 }
+    if checked == nil && !secure && toggle != nil {
+        state.togglesWithoutState += 1
+        if state.toggleGapSamples.count < axToggleGapSampleLimit {
+            state.toggleGapSamples.append(WireToggleGap(role: role, subrole: subrole, reads: valueReads))
+        }
+    }
     let enabled = axBool(attrs[kAXEnabledAttribute as String]) ?? true
     let focused = axBool(attrs[kAXFocusedAttribute as String])
     let selected = axBool(attrs[kAXSelectedAttribute as String])
@@ -676,10 +743,14 @@ private func walkElement(
 }
 
 /// A count on stderr when toggles gave no checked state, so a live run shows
-/// whether an app's values are missing or in a shape the rule does not read.
+/// whether an app's values are missing or in a shape the rule does not read,
+/// then one line per sampled toggle with its reads. A helper started through
+/// LaunchServices has no stderr anyone keeps, so the tree result carries the
+/// same facts (`toggleGaps`) and the daemon writes them to its log.
 private func logToggleGaps(_ state: WalkState) {
-    if let line = axToggleGapDiagnostic(count: state.togglesWithoutState) {
-        FileHandle.standardError.write(Data(("browxai-desktop-helper: " + line + "\n").utf8))
+    guard let line = axToggleGapDiagnostic(count: state.togglesWithoutState) else { return }
+    for entry in [line] + state.toggleGapSamples.map(axToggleGapSampleDiagnostic) {
+        FileHandle.standardError.write(Data(("browxai-desktop-helper: " + entry + "\n").utf8))
     }
 }
 
@@ -727,7 +798,9 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
             children: windowNodes
         )
         logToggleGaps(state)
-        return WireTree(root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
+        return WireTree(
+            root: appRoot, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated,
+            toggleGaps: state.toggleGaps)
     }
 
     guard let target = wins.first(where: { $0.window.windowId == windowId }) else {
@@ -743,7 +816,9 @@ func readTree(pid: Int32, windowId: String, budget: TreeBudget) throws -> WireTr
         )
     }
     logToggleGaps(state)
-    return WireTree(root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated)
+    return WireTree(
+        root: root, nodes: state.visitedNodes, ms: state.elapsedMs(), truncated: state.truncated,
+        toggleGaps: state.toggleGaps)
 }
 
 func findElements(query: TreeQuery) throws -> [WireMatch] {

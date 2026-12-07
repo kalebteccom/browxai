@@ -3,7 +3,8 @@
 // run in CI: the human-first idle time with the helper's own events left out
 // (macos/desktop-helper/human-idle-model.swift), resolving an element path in a
 // fake tree (ax-path-model.swift), and the checked state of a toggle
-// (ax-toggle-model.swift).
+// (ax-toggle-model.swift), with the tree result's JSON from the helper's own
+// encoder (protocol.swift).
 
 import Foundation
 
@@ -306,5 +307,96 @@ extension StatusModelCheck {
             "toggle: one gap is counted")
         check(axToggleGapDiagnostic(count: 3)?.hasPrefix("tree walk: 3 ") == true && axToggleGapDiagnostic(count: 3)?.contains("elements") == true,
               "toggle: the log line is a count only")
+        checkToggleDescriptionsAndRereads()
+        checkToggleWire()
+    }
+
+    static func checkToggleDescriptionsAndRereads() {
+        let words: [(String, String?)] = [
+            ("checked", "true"), ("Unchecked", "false"), ("not checked", "false"),
+            ("partially checked", "mixed"), ("indeterminate", "mixed"), ("coché", nil),
+        ]
+        for (word, want) in words {
+            check(axToggleState(role: "AXCheckBox", subrole: nil, value: word) == want, "toggle: value description \(word)")
+        }
+        check(axToggleState(role: "AXButton", subrole: nil, value: "checked") == nil, "toggle: a description on a button is no state")
+
+        check(axToggleShouldReread(stateFromFirstRead: nil, firstReadError: 0, firstReadWasSingle: false),
+              "toggle reread: a value with no state is read again")
+        check(axToggleShouldReread(stateFromFirstRead: nil, firstReadError: -25212, firstReadWasSingle: false),
+              "toggle reread: no value is read again")
+        check(!axToggleShouldReread(stateFromFirstRead: "true", firstReadError: 0, firstReadWasSingle: false),
+              "toggle reread: a state is not read again")
+        check(!axToggleShouldReread(stateFromFirstRead: nil, firstReadError: -25212, firstReadWasSingle: true),
+              "toggle reread: a first read already made singly is not repeated")
+        check(!axToggleShouldReread(stateFromFirstRead: nil, firstReadError: -25204, firstReadWasSingle: false),
+              "toggle reread: a timed out read is not repeated")
+
+        check(axCFTypeName(nil) == "none", "toggle type: nothing came back")
+        check(axCFTypeName(NSNumber(value: 1)) == "CFNumber", "toggle type: a number")
+        check(axCFTypeName(kCFBooleanTrue) == "CFBoolean", "toggle type: a boolean")
+        check(axCFTypeName("x" as NSString) == "CFString", "toggle type: a string")
+        check(axCFTypeName(NSAttributedString(string: "x")) == "CFAttributedString", "toggle type: an attributed string")
+
+        let gap = WireToggleGap(role: "AXCheckBox", subrole: nil, reads: [
+            WireToggleRead(attribute: "AXValue", call: "multiple", error: "kAXErrorNoValue", valueType: "none"),
+            WireToggleRead(attribute: "AXValueDescription", call: "single", error: "kAXErrorSuccess", valueType: "CFString"),
+        ])
+        check(
+            axToggleGapSampleDiagnostic(gap)
+                == "tree walk: AXCheckBox without a state: AXValue multiple kAXErrorNoValue none; AXValueDescription single kAXErrorSuccess CFString",
+            "toggle gap: one line per sampled toggle, error names and types only")
+        check(
+            axToggleGapSampleDiagnostic(WireToggleGap(role: "AXButton", subrole: "AXToggle", reads: [])).hasPrefix("tree walk: AXButton/AXToggle "),
+            "toggle gap: the subrole follows the role")
+    }
+
+    /// The tree result as the helper sends it, through `encodeOk` and its
+    /// JSONEncoder: `checked` is a key when set and absent when nil, and the
+    /// toggle gaps carry no value.
+    static func checkToggleWire() {
+        func wireNode(_ role: String, checked: String?, children: [WireNode] = []) -> WireNode {
+            WireNode(
+                type: role, role: role, subrole: nil, identifier: nil, label: "Box", value: nil,
+                placeholder: nil, secure: false, enabled: true, visible: true, focused: nil,
+                selected: nil, checked: checked, rect: WireRect(x: 0, y: 0, width: 10, height: 10),
+                windowId: "1", pid: 1, children: children)
+        }
+        let root = wireNode("AXWindow", checked: nil, children: [
+            wireNode("AXCheckBox", checked: "true"),
+            wireNode("AXCheckBox", checked: "false"),
+            wireNode("AXCheckBox", checked: "mixed"),
+            wireNode("AXCheckBox", checked: nil),
+        ])
+        let gaps = WireToggleGaps(count: 1, samples: [
+            WireToggleGap(role: "AXCheckBox", subrole: nil, reads: [
+                WireToggleRead(attribute: "AXValue", call: "multiple", error: "kAXErrorNoValue", valueType: "none"),
+            ]),
+        ])
+        func decoded(_ tree: WireTree) -> [String: Any]? {
+            let line = encodeOk(id: 7, result: tree)
+            let envelope = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+            return envelope?["result"] as? [String: Any]
+        }
+        guard let result = decoded(WireTree(root: root, nodes: 5, ms: 1, truncated: nil, toggleGaps: gaps)),
+            let wireRoot = result["root"] as? [String: Any],
+            let kids = wireRoot["children"] as? [[String: Any]], kids.count == 4
+        else {
+            check(false, "toggle wire: the tree result decodes")
+            return
+        }
+        check(kids[0]["checked"] as? String == "true", "toggle wire: checked true is a JSON key")
+        check(kids[1]["checked"] as? String == "false", "toggle wire: checked false is a JSON key")
+        check(kids[2]["checked"] as? String == "mixed", "toggle wire: checked mixed is a JSON key")
+        check(kids[3]["checked"] == nil && wireRoot["checked"] == nil, "toggle wire: no state, no key")
+        let wireGaps = result["toggleGaps"] as? [String: Any]
+        check(wireGaps?["count"] as? Int == 1, "toggle wire: the gap count")
+        let sample = (wireGaps?["samples"] as? [[String: Any]])?.first
+        check(sample?["role"] as? String == "AXCheckBox" && sample?["subrole"] == nil, "toggle wire: a sample names the role")
+        check(Set(sample?.keys.map { $0 } ?? []) == ["role", "reads"], "toggle wire: a sample has no label or value")
+        let read = (sample?["reads"] as? [[String: Any]])?.first
+        check(Set(read?.keys.map { $0 } ?? []) == ["attribute", "call", "error", "valueType"], "toggle wire: a read has no value")
+        let clean = decoded(WireTree(root: root, nodes: 5, ms: 1, truncated: nil, toggleGaps: nil))
+        check(clean != nil && clean?["toggleGaps"] == nil, "toggle wire: no gaps, no key")
     }
 }
