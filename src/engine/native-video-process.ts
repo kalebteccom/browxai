@@ -19,6 +19,26 @@ const DEFAULT_SIGTERM_GRACE_MS = 500;
 export interface NativeVideoProcessOptions {
   sigintGraceMs?: number;
   sigtermGraceMs?: number;
+  platform?: NodeJS.Platform;
+  spawn?: typeof spawn;
+}
+
+/** Build `adb [-s serial] shell pkill -INT screenrecord` argv when `command` +
+ *  `args` is an Android `screenrecord` invocation, or undefined otherwise. */
+export function androidScreenrecordStopArgs(
+  command: string,
+  args: readonly string[],
+): string[] | undefined {
+  const base = command.replace(/^.*[/\\]/, "").toLowerCase();
+  if (base !== "adb" && base !== "adb.exe") return undefined;
+  const shellIdx = args.indexOf("shell");
+  if (shellIdx < 0 || !args.slice(shellIdx + 1).includes("screenrecord")) return undefined;
+  const prefix: string[] = [];
+  const sIdx = args.indexOf("-s");
+  if (sIdx >= 0 && sIdx < shellIdx - 1 && args[sIdx + 1]) {
+    prefix.push("-s", args[sIdx + 1]!);
+  }
+  return [...prefix, "shell", "pkill", "-INT", "screenrecord"];
 }
 
 export function spawnNativeVideoProcess(
@@ -28,9 +48,12 @@ export function spawnNativeVideoProcess(
 ): NativeVideoProcess {
   const sigintGraceMs = opts.sigintGraceMs ?? DEFAULT_SIGINT_GRACE_MS;
   const sigtermGraceMs = opts.sigtermGraceMs ?? DEFAULT_SIGTERM_GRACE_MS;
+  const platform = opts.platform ?? process.platform;
+  const spawnFn = opts.spawn ?? spawn;
 
-  const child: ChildProcess = spawn(command, [...args], {
+  const child: ChildProcess = spawnFn(command, [...args], {
     stdio: ["ignore", "ignore", "pipe"],
+    ...(platform === "win32" ? { windowsHide: true } : {}),
   });
 
   let stderrText = "";
@@ -99,7 +122,25 @@ export function spawnNativeVideoProcess(
         stopPromise = exitedPromise;
         return stopPromise;
       }
-      tryKill("SIGINT");
+      const remoteStop =
+        platform === "win32" ? androidScreenrecordStopArgs(command, args) : undefined;
+      if (remoteStop) {
+        // On Windows, `child.kill("SIGINT")` terminates local `adb.exe` via
+        // TerminateProcess without delivering SIGINT to on-device screenrecord.
+        // Send an explicit remote SIGINT first so the MP4 moov atom flushes.
+        try {
+          const pkill = spawnFn(command, remoteStop, {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          pkill.on("error", () => undefined);
+          pkill.unref();
+        } catch {
+          /* best effort */
+        }
+      } else {
+        tryKill("SIGINT");
+      }
       termTimer = setTimeout(() => {
         termTimer = null;
         if (exited) return;

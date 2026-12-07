@@ -12,6 +12,19 @@ describe("chromeCandidates / findInstalledChrome", () => {
     expect(findInstalledChrome((p) => p === second, "linux")).toBe(second);
     expect(findInstalledChrome(() => false, "linux")).toBeUndefined();
   });
+
+  it("resolves ProgramFiles and LocalAppData case-insensitively on win32", () => {
+    const candidates = chromeCandidates("win32", {
+      LocalAppData: "C:\\Users\\demo\\AppData\\Local",
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    });
+    expect(candidates).toEqual([
+      "C:\\Users\\demo\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    ]);
+  });
 });
 
 describe("buildStartArgs", () => {

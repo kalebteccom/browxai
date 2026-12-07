@@ -40,7 +40,7 @@ vi.mock("./chrome-process.js", async (orig) => ({
   },
 }));
 
-import { runChrome, unknownChromeArg } from "./chrome.js";
+import { runChrome, terminateChromeProcess, unknownChromeArg } from "./chrome.js";
 
 let root: string;
 let saved: string | undefined;
@@ -366,5 +366,57 @@ describe("unknownChromeArg", () => {
 
   it("does not judge a subcommand it does not know", () => {
     expect(unknownChromeArg("nope", ["--x"])).toBeUndefined();
+  });
+});
+
+describe("terminateChromeProcess (win32)", () => {
+  it("uses graceful taskkill first and skips force kill when Chrome exits promptly", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    const kill = vi.fn();
+    let checks = 0;
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        taskkillCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => ++checks < 2,
+      kill,
+      sleep: () => Promise.resolve(),
+    });
+    expect(taskkillCalls).toEqual([[4242, false]]);
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("escalates to forced taskkill only when the PID still reads as our Chrome", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        taskkillCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => true,
+      sleep: () => Promise.resolve(),
+    });
+    expect(taskkillCalls).toEqual([
+      [4242, false],
+      [4242, true],
+    ]);
+
+    const reusedCalls: Array<[number, boolean]> = [];
+    const stderr = vi.fn();
+    await terminateChromeProcess(4242, () => false, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        reusedCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => true,
+      sleep: () => Promise.resolve(),
+      stderr,
+    });
+    expect(reusedCalls).toEqual([[4242, false]]);
+    expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
   });
 });

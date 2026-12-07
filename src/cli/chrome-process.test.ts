@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { hasUserDataDir, looksLikeChrome, processCommandLine } from "./chrome-process.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  hasUserDataDir,
+  looksLikeChrome,
+  processCommandLine,
+  taskkillPid,
+} from "./chrome-process.js";
 
 describe("looksLikeChrome", () => {
   it.each([
@@ -55,8 +60,37 @@ describe("looksLikeChrome with a profile directory", () => {
     expect(looksLikeChrome("/opt/google/chrome/chrome", "linux", "/w/profile")).toBe(false);
   });
 
-  it("does not check the flag on Windows, where only the image name is reported", () => {
+  it("does not check the flag on Windows for bare tasklist image name, but verifies --user-data-dir on full CIM command lines", () => {
     expect(looksLikeChrome("chrome.exe", "win32", "C:\\w\\profile")).toBe(true);
+    const full =
+      '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="C:\\Users\\First Last\\.browxai\\profile"';
+    expect(looksLikeChrome(full, "win32", "C:\\Users\\First Last\\.browxai\\profile")).toBe(true);
+    expect(looksLikeChrome(full, "win32", "c:\\users\\first last\\.browxai\\profile")).toBe(true);
+    expect(looksLikeChrome(full, "win32", "C:\\Users\\Personal\\Chrome")).toBe(false);
+    expect(
+      looksLikeChrome(
+        'C:\\Windows\\System32\\notepad.exe "C:\\Program Files\\chrome.exe" --user-data-dir=C:\\w\\profile',
+        "win32",
+        "C:\\w\\profile",
+      ),
+    ).toBe(false);
+  });
+
+  it("matches quoted and unquoted Windows --user-data-dir flags case-insensitively", () => {
+    expect(
+      hasUserDataDir(
+        'chrome.exe "--user-data-dir=C:\\Users\\First Last\\profile" --no-first-run',
+        "c:\\users\\first last\\profile",
+        "win32",
+      ),
+    ).toBe(true);
+    expect(
+      hasUserDataDir(
+        'chrome.exe --user-data-dir="C:\\Users\\First Last\\profile-other"',
+        "C:\\Users\\First Last\\profile",
+        "win32",
+      ),
+    ).toBe(false);
   });
 });
 
@@ -69,5 +103,68 @@ describe("processCommandLine", () => {
     expect(processCommandLine(0)).toBeUndefined();
     expect(processCommandLine(-1)).toBeUndefined();
     expect(processCommandLine(Number.NaN)).toBeUndefined();
+  });
+
+  it("queries Win32_Process via absolute System32 powershell.exe on win32 and falls back to absolute tasklist.exe", () => {
+    const calls: Array<{ file: string; args: readonly string[]; windowsHide?: boolean }> = [];
+    const cimLine =
+      '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir=C:\\w\\profile';
+    const got = processCommandLine(4242, "win32", {
+      env: { SystemRoot: "D:\\Windows" },
+      execFileSync: (file, args, opts) => {
+        calls.push({ file, args, windowsHide: opts.windowsHide });
+        return `${cimLine}\r\n`;
+      },
+    });
+    expect(got).toBe(cimLine);
+    expect(calls).toEqual([
+      {
+        file: "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        args: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          '(Get-CimInstance Win32_Process -Filter "ProcessId=4242").CommandLine',
+        ],
+        windowsHide: true,
+      },
+    ]);
+
+    const fallbackCalls: string[] = [];
+    const fallback = processCommandLine(4242, "win32", {
+      env: { SystemRoot: "C:\\Windows" },
+      execFileSync: (file) => {
+        fallbackCalls.push(file);
+        if (file.endsWith("powershell.exe")) throw new Error("CIM unavailable");
+        return '"chrome.exe","4242","Console","1","123,456 K"\r\n';
+      },
+    });
+    expect(fallback).toBe("chrome.exe");
+    expect(fallbackCalls).toEqual([
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "C:\\Windows\\System32\\tasklist.exe",
+    ]);
+  });
+});
+
+describe("taskkillPid", () => {
+  it("invokes absolute System32 taskkill.exe with graceful or forced flags and windowsHide", () => {
+    const execFileSync = vi.fn();
+    expect(taskkillPid(4242, false, { env: { SystemRoot: "D:\\Windows" }, execFileSync })).toBe(
+      true,
+    );
+    expect(execFileSync).toHaveBeenCalledWith(
+      "D:\\Windows\\System32\\taskkill.exe",
+      ["/PID", "4242"],
+      { stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
+
+    execFileSync.mockClear();
+    expect(taskkillPid(4242, true, { env: {}, execFileSync })).toBe(true);
+    expect(execFileSync).toHaveBeenCalledWith(
+      "C:\\Windows\\System32\\taskkill.exe",
+      ["/F", "/T", "/PID", "4242"],
+      { stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
   });
 });

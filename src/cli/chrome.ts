@@ -33,7 +33,7 @@ import {
   findInstalledChrome,
   parseHttpUrl,
 } from "./chrome-launch.js";
-import { looksLikeChrome, processCommandLine } from "./chrome-process.js";
+import { looksLikeChrome, processCommandLine, taskkillPid } from "./chrome-process.js";
 import {
   checkPid,
   chromeStatus,
@@ -228,6 +228,65 @@ function loginChrome(opts: string[]): Promise<number> {
   return Promise.resolve(0);
 }
 
+export interface TerminateChromeDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly alive?: (pid: number) => boolean;
+  readonly kill?: (pid: number, signal: NodeJS.Signals) => void;
+  readonly taskkill?: (pid: number, force: boolean) => boolean;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly stderr?: (text: string) => void;
+}
+
+/**
+ * Gracefully stop a verified browxai Chrome process and escalate only if it
+ * outlives the grace window and still reads as that Chrome. On Windows, uses
+ * `taskkill.exe /PID <pid>` (graceful `WM_CLOSE`) before escalating to
+ * `taskkill.exe /F /T /PID <pid>` so Chrome flushes cookies and releases its
+ * profile `lockfile`.
+ */
+export async function terminateChromeProcess(
+  pid: number,
+  isOurChrome: () => boolean,
+  deps: TerminateChromeDeps = {},
+): Promise<void> {
+  const platform = deps.platform ?? process.platform;
+  const alive = deps.alive ?? ((p: number) => systemProbes.alive(p));
+  const kill = deps.kill ?? ((p: number, sig: NodeJS.Signals) => process.kill(p, sig));
+  const taskkill = deps.taskkill ?? ((p: number, force: boolean) => taskkillPid(p, force));
+  const wait = deps.sleep ?? sleep;
+  const writeErr = deps.stderr ?? ((text: string) => void process.stderr.write(text));
+
+  if (platform === "win32") {
+    taskkill(pid, false);
+    // Poll briefly up to 2s so clean Chrome exits return promptly without hard killing.
+    for (let waited = 0; waited < 2000; waited += 100) {
+      if (!alive(pid)) return;
+      await wait(100);
+    }
+    if (alive(pid)) {
+      if (isOurChrome()) {
+        if (!taskkill(pid, true)) kill(pid, "SIGKILL");
+      } else {
+        writeErr(
+          `pid ${pid} no longer reads as that Chrome after graceful close; not forcing termination.\n`,
+        );
+      }
+    }
+    return;
+  }
+
+  kill(pid, "SIGTERM");
+  // Give it a beat. If it is still alive, SIGKILL, after checking again that
+  // the PID still belongs to that Chrome: it may have exited in the meantime
+  // and its number been handed to another process.
+  await wait(800);
+  if (alive(pid)) {
+    if (isOurChrome()) kill(pid, "SIGKILL");
+    else
+      writeErr(`pid ${pid} no longer reads as that Chrome after SIGTERM; not sending SIGKILL.\n`);
+  }
+}
+
 async function stopChrome(): Promise<number> {
   const ws = resolveWorkspace();
   const pidFile = join(ws.root, PID_FILE);
@@ -261,18 +320,7 @@ async function stopChrome(): Promise<number> {
     return 1;
   }
   try {
-    process.kill(pid, "SIGTERM");
-    // Give it a beat. If it is still alive, SIGKILL, after checking again that
-    // the PID still belongs to that Chrome: it may have exited in the meantime
-    // and its number been handed to another process.
-    await sleep(800);
-    if (systemProbes.alive(pid)) {
-      if (isOurChrome()) process.kill(pid, "SIGKILL");
-      else
-        process.stderr.write(
-          `pid ${pid} no longer reads as that Chrome after SIGTERM; not sending SIGKILL.\n`,
-        );
-    }
+    await terminateChromeProcess(pid, isOurChrome);
     clearRecord(ws.root);
     process.stdout.write(`browxai chrome (pid ${pid}) stopped\n`);
     return 0;

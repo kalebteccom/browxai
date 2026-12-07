@@ -9,6 +9,7 @@ import {
   type ProviderCredentialInternal,
   type RunResult,
 } from "./credentials.js";
+import { resolveWin32Argv } from "./credentials-contract.js";
 import { SecretRegistry } from "./secrets.js";
 
 describe("aliasFromAccount", () => {
@@ -372,5 +373,43 @@ describe("vault CLIs get `--` before the account", () => {
       expect(argv.at(-1)).toBe("acct");
       expect(argv.at(-2)).toBe("--");
     }
+  });
+});
+
+describe("resolveWin32Argv (credentials CLI shims)", () => {
+  it("wraps .cmd credential CLIs via validated %SystemRoot%\\System32\\cmd.exe on win32", () => {
+    const existing = new Set(["C:\\npm\\bw.cmd"]);
+    const spec = resolveWin32Argv(["bw", "get", "totp", "--", "acme"], {
+      platform: "win32",
+      env: { Path: "C:\\npm", SystemRoot: "C:\\Windows" },
+      exists: (p) => existing.has(p),
+    });
+    expect(spec).toEqual({
+      command: "C:\\Windows\\System32\\cmd.exe",
+      args: ["/d", "/s", "/c", '"C:\\npm\\bw.cmd get totp -- acme"'],
+      windowsVerbatimArguments: true,
+    });
+  });
+
+  it("prefers native .exe over .cmd on win32 and refuses shell metacharacters", () => {
+    const existing = new Set(["C:\\bin\\op.exe", "C:\\npm\\bw.cmd"]);
+    expect(
+      resolveWin32Argv(["op", "item", "get", "--", "Acme Corp"], {
+        platform: "win32",
+        env: { Path: "C:\\bin" },
+        exists: (p) => existing.has(p),
+      }),
+    ).toEqual({
+      command: "C:\\bin\\op.exe",
+      args: ["item", "get", "--", "Acme Corp"],
+    });
+
+    expect(() =>
+      resolveWin32Argv(["bw", "get", "totp", "--", "acme&calc"], {
+        platform: "win32",
+        env: { Path: "C:\\npm", SystemRoot: "C:\\Windows" },
+        exists: (p) => existing.has(p),
+      }),
+    ).toThrow(/shell metacharacters/);
   });
 });

@@ -5,8 +5,8 @@
 // operations, case-insensitive env lookups, tilde expansion, and path-prefix
 // containment checks with zero behavior change on macOS and Linux.
 
-import { renameSync, rmSync } from "node:fs";
-import { sep } from "node:path";
+import { existsSync, renameSync, rmSync } from "node:fs";
+import { sep, win32 } from "node:path";
 
 /** Errno codes Windows returns transiently when Defender, Search Indexer, or a
  *  sync client holds a brief handle on a target file or directory. */
@@ -173,4 +173,114 @@ export function isSameOrWithinPath(
   if (normCandidate === normRoot) return true;
   const prefix = normRoot.endsWith(effectiveSep) ? normRoot : normRoot + effectiveSep;
   return normCandidate.startsWith(prefix);
+}
+
+/** True when `value` contains an ASCII control character (0x00..0x1f or 0x7f). */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Validated `%SystemRoot%` pattern: drive root + safe path characters only. */
+const SYSTEM_ROOT_RE = /^[A-Za-z]:\\[^"<>|?*]*$/;
+
+/**
+ * Resolve `%SystemRoot%` (case-insensitive on Windows), validating it against
+ * path traversal, control characters, and UNC/invalid paths before falling back
+ * to `C:\Windows`.
+ */
+export function resolveWindowsSystemRoot(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const raw = getEnvValue(env, "SystemRoot", "win32")?.trim();
+  if (raw && SYSTEM_ROOT_RE.test(raw) && !hasControlChar(raw) && !raw.split("\\").includes("..")) {
+    const trimmed = raw.replace(/\\+$/, "");
+    if (trimmed.length >= 2) return trimmed;
+  }
+  return "C:\\Windows";
+}
+
+/**
+ * Resolve a Windows system executable under `%SystemRoot%\System32\...` so
+ * libuv never searches `cwd` before `PATH` (preventing CWD binary hijacking).
+ */
+export function windowsSystemToolPath(
+  relativeSystem32Path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return win32.join(resolveWindowsSystemRoot(env), "System32", relativeSystem32Path);
+}
+
+/** Characters that cmd.exe interprets as command separators, redirections,
+ *  environment expansion, escapes, or quote breakers. Control characters
+ *  (including CR, LF, NUL) are rejected by `hasControlChar`. */
+const CMD_UNSAFE_CHARS = /[&|<>^%!"]/;
+
+/** True when `value` contains no cmd.exe shell metacharacters or control chars. */
+export function isSafeCmdArg(value: string): boolean {
+  return !CMD_UNSAFE_CHARS.test(value) && !hasControlChar(value);
+}
+
+function quoteCmdToken(token: string): string {
+  return /\s/.test(token) || token.length === 0 ? `"${token}"` : token;
+}
+
+export interface Win32SpawnSpec {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Wrap a `.cmd` or `.bat` shim invocation in `%SystemRoot%\System32\cmd.exe /d /s /c`
+ * so Node 22+ does not throw `EINVAL` (CVE-2024-27980), while strictly refusing any
+ * path or argument containing cmd.exe metacharacters (zero shell injection surface).
+ */
+export function buildSafeCmdShimSpawn(
+  shimPath: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Win32SpawnSpec {
+  if (!isSafeCmdArg(shimPath)) {
+    throw new Error(`refusing to run unsafe Windows command shim path: "${shimPath}"`);
+  }
+  for (const arg of args) {
+    if (!isSafeCmdArg(arg)) {
+      throw new Error(
+        `refusing to pass shell metacharacters to Windows command shim: "${arg.slice(0, 64)}"`,
+      );
+    }
+  }
+  const cmdExe = windowsSystemToolPath("cmd.exe", env);
+  const inner = [quoteCmdToken(shimPath), ...args.map(quoteCmdToken)].join(" ");
+  return {
+    command: cmdExe,
+    args: ["/d", "/s", "/c", `"${inner}"`],
+    windowsVerbatimArguments: true,
+  };
+}
+
+/**
+ * Search Windows `PATH` directories (semicolon-delimited) for the first
+ * existing file matching `baseName` with one of `extensions` (in order).
+ */
+export function findOnWin32Path(
+  baseName: string,
+  extensions: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  const pathVal = getEnvValue(env, "PATH", "win32") ?? "";
+  for (const rawDir of pathVal.split(";")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    for (const ext of extensions) {
+      const candidate = win32.join(dir, `${baseName}${ext}`);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }

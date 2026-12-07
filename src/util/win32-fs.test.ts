@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildSafeCmdShimSpawn,
   expandTilde,
+  findOnWin32Path,
   getEnvValue,
   isSameOrWithinPath,
   prependEnvPath,
   renameSyncWithRetry,
+  resolveWindowsSystemRoot,
   rmSyncWithRetry,
+  windowsSystemToolPath,
 } from "./win32-fs.js";
 
 function errno(code: string): NodeJS.ErrnoException {
@@ -147,5 +151,75 @@ describe("isSameOrWithinPath", () => {
   it("stays case-sensitive on linux", () => {
     expect(isSameOrWithinPath("/tmp/WS/a.txt", "/tmp/ws", "linux")).toBe(false);
     expect(isSameOrWithinPath("/tmp/ws/a.txt", "/tmp/ws", "linux")).toBe(true);
+  });
+});
+
+describe("resolveWindowsSystemRoot and windowsSystemToolPath", () => {
+  it("uses validated SystemRoot / SYSTEMROOT and builds absolute System32 paths", () => {
+    expect(resolveWindowsSystemRoot({ SystemRoot: "D:\\Windows\\" })).toBe("D:\\Windows");
+    expect(resolveWindowsSystemRoot({ SYSTEMROOT: "C:\\WINNT" })).toBe("C:\\WINNT");
+    expect(windowsSystemToolPath("clip.exe", { SystemRoot: "D:\\Windows" })).toBe(
+      "D:\\Windows\\System32\\clip.exe",
+    );
+    expect(windowsSystemToolPath("taskkill.exe", {})).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(windowsSystemToolPath("WindowsPowerShell\\v1.0\\powershell.exe", {})).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+  });
+
+  it("falls back to C:\\Windows for invalid, UNC, traversal, or control-char SystemRoot values", () => {
+    for (const bad of [
+      "\\\\attacker\\share",
+      "C:\\Windows\\..\\evil",
+      'C:\\Windows"&calc',
+      "C:\\Win\x00dow",
+      "C:\\Win<bad>",
+      "relative\\Windows",
+    ]) {
+      expect(resolveWindowsSystemRoot({ SystemRoot: bad }), bad).toBe("C:\\Windows");
+    }
+  });
+});
+
+describe("buildSafeCmdShimSpawn and findOnWin32Path", () => {
+  it("wraps safe .cmd shims via validated %SystemRoot%\\System32\\cmd.exe", () => {
+    const spec = buildSafeCmdShimSpawn(
+      "C:\\Program Files\\nodejs\\pnpm.cmd",
+      ["add", "--ignore-scripts", "--", "@browxai/plugin-figma"],
+      { SystemRoot: "D:\\Windows" },
+    );
+    expect(spec).toEqual({
+      command: "D:\\Windows\\System32\\cmd.exe",
+      args: [
+        "/d",
+        "/s",
+        "/c",
+        '""C:\\Program Files\\nodejs\\pnpm.cmd" add --ignore-scripts -- @browxai/plugin-figma"',
+      ],
+      windowsVerbatimArguments: true,
+    });
+  });
+
+  it("refuses cmd.exe shell metacharacters in shim path or arguments", () => {
+    for (const bad of ["foo&calc.exe", "foo|whoami", "foo>out", "%TEMP%", "a\nb", 'a"b', "a^b"]) {
+      expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm.cmd", [bad]), bad).toThrow(
+        /shell metacharacters/,
+      );
+    }
+    expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm&bad.cmd", ["install"])).toThrow(
+      /unsafe Windows command shim path/,
+    );
+  });
+
+  it("searches semicolon-delimited Windows PATH in extension order", () => {
+    const existing = new Set(["C:\\tools\\bw.cmd", "C:\\bin\\pnpm.exe"]);
+    expect(
+      findOnWin32Path("bw", [".exe", ".cmd"], { Path: '"C:\\missing";C:\\tools' }, (p) =>
+        existing.has(p),
+      ),
+    ).toBe("C:\\tools\\bw.cmd");
+    expect(
+      findOnWin32Path("pnpm", [".exe", ".cmd"], { Path: "C:\\bin" }, (p) => existing.has(p)),
+    ).toBe("C:\\bin\\pnpm.exe");
   });
 });

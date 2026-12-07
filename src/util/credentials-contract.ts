@@ -13,6 +13,8 @@
 // diagnostics, no exec-via-shell paths.
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { buildSafeCmdShimSpawn, findOnWin32Path, type Win32SpawnSpec } from "./win32-fs.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -97,13 +99,54 @@ export interface RunResult {
   spawnError?: string;
 }
 
+export interface RunArgvOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly stdin?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly spawn?: typeof spawn;
+  readonly exists?: (path: string) => boolean;
+}
+
+/** Resolve a credential CLI argv for `platform`. On Windows, avoids Node 22+
+ *  `EINVAL` on `.cmd`/`.bat` shims (e.g. npm-installed `bw.cmd`) by wrapping
+ *  via `%SystemRoot%\System32\cmd.exe /d /s /c` only after validating args. */
+export function resolveWin32Argv(
+  argv: readonly string[],
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: Readonly<Record<string, string | undefined>>;
+    exists?: (path: string) => boolean;
+  } = {},
+): Win32SpawnSpec {
+  const command = argv[0]!;
+  const args = argv.slice(1);
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") return { command, args };
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  if (/\.(cmd|bat)$/i.test(command)) {
+    return buildSafeCmdShimSpawn(command, args, env);
+  }
+  if (!command.includes("\\") && !command.includes("/") && !/\.exe$/i.test(command)) {
+    const exe = findOnWin32Path(command, [".exe"], env, exists);
+    if (exe) return { command: exe, args };
+    const shim = findOnWin32Path(command, [".cmd", ".bat"], env, exists);
+    if (shim) return buildSafeCmdShimSpawn(shim, args, env);
+  }
+  return { command, args };
+}
+
 /** Spawn a process with fixed argv (no shell). Returns combined result.
  *  Bounded by a 5s wall-clock — a hung CLI shouldn't block tool dispatch. */
 export async function runArgv(
   argv: readonly string[],
-  opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; stdin?: string } = {},
+  opts: RunArgvOptions = {},
 ): Promise<RunResult> {
   const timeoutMs = opts.timeoutMs ?? 5000;
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const spawnFn = opts.spawn ?? spawn;
   return new Promise<RunResult>((resolve) => {
     let settled = false;
     const finish = (r: RunResult) => {
@@ -112,9 +155,12 @@ export async function runArgv(
       resolve(r);
     };
     try {
-      const cp = spawn(argv[0]!, argv.slice(1), {
-        env: opts.env ?? process.env,
+      const spec = resolveWin32Argv(argv, { platform, env, exists: opts.exists });
+      const cp = spawnFn(spec.command, [...spec.args], {
+        env,
         stdio: ["pipe", "pipe", "pipe"],
+        ...(platform === "win32" ? { windowsHide: true } : {}),
+        ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       let stdout = "";
       let stderr = "";

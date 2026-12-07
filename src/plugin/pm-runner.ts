@@ -11,8 +11,14 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { log } from "../util/logging.js";
+import {
+  buildSafeCmdShimSpawn,
+  findOnWin32Path,
+  getEnvValue,
+  type Win32SpawnSpec,
+} from "../util/win32-fs.js";
 import { type PluginPaths } from "./resolver.js";
 import {
   packageManagerAdapter,
@@ -33,8 +39,90 @@ export type { PackageManager, PmOperation } from "./package-manager.js";
 export const NO_PACKAGE_MANAGER_ERROR =
   "browxai plugin: no package manager found. Managing workspace plugins requires `pnpm` (preferred) or `npm` on PATH — install one (https://pnpm.io/installation or https://nodejs.org) and re-run.";
 
+export interface PmResolveDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly execPath?: string;
+  readonly exists?: (path: string) => boolean;
+}
+
+/**
+ * Resolve how to invoke a package manager (`pnpm` or `npm`) with fixed argv.
+ * On macOS and Linux, spawns `pm` directly. On Windows (Node 22+ CVE-2024-27980),
+ * prefers spawning `node.exe` directly on the JS entrypoint (`npm-cli.js` /
+ * `pnpm.cjs`) or a native `.exe`, falling back to `%SystemRoot%\System32\cmd.exe
+ * /d /s /c` only for `.cmd`/`.bat` shims after rejecting shell metacharacters.
+ * Returns null when no executable or shim is found on Windows.
+ */
+export function resolvePmCommand(
+  pm: string,
+  args: readonly string[],
+  deps: PmResolveDeps = {},
+): Win32SpawnSpec | null {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "win32") return { command: pm, args };
+
+  const env = deps.env ?? process.env;
+  const execPath = deps.execPath ?? process.execPath;
+  const exists = deps.exists ?? existsSync;
+  const nodeDir = win32.dirname(execPath);
+  const npmExecPath = getEnvValue(env, "npm_execpath", "win32");
+
+  const pathVal = getEnvValue(env, "PATH", "win32") ?? "";
+  const pathDirs = pathVal
+    .split(";")
+    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+
+  if (pm === "npm") {
+    const jsCandidates: string[] = [
+      win32.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+    ];
+    if (npmExecPath && /npm-cli\.js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
+    for (const dir of pathDirs) {
+      jsCandidates.push(win32.join(dir, "node_modules", "npm", "bin", "npm-cli.js"));
+    }
+    const js = jsCandidates.find((p) => exists(p));
+    if (js) return { command: execPath, args: [js, ...args] };
+  }
+
+  if (pm === "pnpm") {
+    const exe = findOnWin32Path("pnpm", [".exe"], env, exists);
+    if (exe) return { command: exe, args };
+    const jsCandidates: string[] = [];
+    if (npmExecPath && /pnpm\.[cm]?js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
+    for (const dir of [nodeDir, ...pathDirs]) {
+      jsCandidates.push(
+        win32.join(dir, "node_modules", "pnpm", "bin", "pnpm.cjs"),
+        win32.join(dir, "node_modules", "pnpm", "dist", "pnpm.cjs"),
+        win32.join(dir, "node_modules", "corepack", "dist", "pnpm.js"),
+      );
+    }
+    const js = jsCandidates.find((p) => exists(p));
+    if (js) return { command: execPath, args: [js, ...args] };
+  }
+
+  const exe = findOnWin32Path(pm, [".exe"], env, exists);
+  if (exe) return { command: exe, args };
+
+  const shim = findOnWin32Path(pm, [".cmd", ".bat"], env, exists);
+  if (shim) return buildSafeCmdShimSpawn(shim, args, env);
+  return null;
+}
+
 function canSpawn(cmd: string): boolean {
-  const r = spawnSync(cmd, ["--version"], { stdio: "ignore" });
+  let spec: Win32SpawnSpec | null;
+  try {
+    spec = resolvePmCommand(cmd, ["--version"]);
+  } catch {
+    return false;
+  }
+  if (!spec) return false;
+  const r = spawnSync(spec.command, [...spec.args], {
+    stdio: "ignore",
+    ...(process.platform === "win32" ? { windowsHide: true } : {}),
+    ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
   return !r.error && r.status === 0;
 }
 
@@ -114,13 +202,26 @@ export async function runPm(paths: PluginPaths, op: PmOperation, target?: string
     );
   }
   const args = pmArgs(pm, op, target);
+  let spec: Win32SpawnSpec | null;
+  try {
+    spec = resolvePmCommand(pm, args);
+  } catch (err) {
+    process.stderr.write(`browxai plugin: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+  if (!spec) {
+    process.stderr.write(`${NO_PACKAGE_MANAGER_ERROR}\n`);
+    return 127;
+  }
   return new Promise<number>((resolve) => {
-    const child = spawn(pm, [...args], {
+    const child = spawn(spec.command, [...spec.args], {
       cwd: paths.installDir,
       stdio: "inherit",
       // Lifecycle scripts stay off for every operation. `update` and `remove`
       // get it from the environment, which both managers read.
       env: { ...process.env, npm_config_ignore_scripts: "true" },
+      ...(process.platform === "win32" ? { windowsHide: true } : {}),
+      ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     child.on("exit", (code) => resolve(code ?? 1));
     child.on("error", (err) => {
