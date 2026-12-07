@@ -155,20 +155,22 @@ export function clientInstructions(id: ClientId, entry: ServerEntry, sys: Client
  */
 export type UserConfigNote = "auto" | "skipped" | "none";
 
-/** The whole "clients found" block, ready to print. */
+/** The whole "clients found" block, ready to print. `entry` is one entry for
+ *  every client, or the entry each client gets. */
 export function clientsReport(
   found: readonly ClientId[],
-  entry: ServerEntry,
+  entry: ServerEntry | ((id: ClientId) => ServerEntry),
   sys: ClientSystem,
   note: UserConfigNote = "auto",
 ): string {
+  const entryFor = typeof entry === "function" ? entry : () => entry;
   if (found.length === 0) {
     return (
       "No MCP client found on this machine. The .mcp.json above works with any client that reads one, " +
       "or add this server by hand: command `npx`, args `-y browxai`.\n"
     );
   }
-  const blocks = found.map((id) => clientInstructions(id, entry, sys));
+  const blocks = found.map((id) => clientInstructions(id, entryFor(id), sys));
   const writable = found.filter((id) => userConfigPath(id, sys) !== undefined);
   const tail =
     writable.length === 0 || note === "none"

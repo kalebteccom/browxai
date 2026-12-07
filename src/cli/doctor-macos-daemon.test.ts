@@ -2,6 +2,8 @@
 // row says inside and outside the app.
 
 import { describe, expect, it } from "vitest";
+import { EN } from "../i18n/catalog-en.js";
+import { ES } from "../i18n/catalog-es.js";
 import { SocketGuardError } from "../transport/socket-guard.js";
 import { macosAppCheck, probeDaemon, type DaemonProbe } from "./doctor-macos-daemon.js";
 import { formatDoctor } from "./doctor-summary.js";
@@ -60,6 +62,7 @@ const inApp = (answer: DaemonProbe, over: Parameters<typeof macosAppCheck>[0] = 
     env: {},
     home: HOME,
     probe: p.probe,
+    verbose: true,
     ...over,
   });
   return { check, paths: p.paths };
@@ -179,9 +182,18 @@ describe("macosAppCheck", () => {
   });
 
   it("never fails doctor, and shows the next step in the short summary", async () => {
-    const row = (await inApp({ reachable: false }).check)!;
+    const row = (await inApp({ reachable: false }, { verbose: false }).check)!;
     const { text, allOk } = formatDoctor([row], { verbose: false, version: "0.0.0" });
     expect(allOk).toBe(true);
-    expect(text).toContain("login-item status");
+    expect(text).toContain("The Browxai service doesn't answer");
+  });
+
+  it("names no socket and no launcher path without --verbose", async () => {
+    const row = (await inApp({ reachable: false }, { verbose: false }).check)!;
+    expect(row.fix).toBe(EN["doctor.macos-app.no-daemon"]);
+    expect(row.fix).not.toContain(DEFAULT_SOCKET);
+    expect(row.fix).not.toContain(LAUNCHER);
+    const es = (await inApp({ reachable: false }, { verbose: false, lang: "es" }).check)!;
+    expect(es.fix).toBe(ES["doctor.macos-app.no-daemon"]);
   });
 });

@@ -5,7 +5,17 @@
 import type { AgentPort } from "./runtime-agent.js";
 import { applyVersion, selectVersion, type ApplyDeps } from "./runtime-apply.js";
 import { enginesCheck } from "./runtime-guards.js";
-import { clientInstructions, detectClients, type ClientSystem } from "./init-clients.js";
+import {
+  clientInstructions,
+  detectClients,
+  type ClientId,
+  type ClientSystem,
+  type ServerEntry,
+} from "./init-clients.js";
+import { DESKTOP_CLIENTS } from "./init-entries.js";
+import { commandOnPath, realExecutable, realPaths, SHORT_COMMAND } from "./short-command.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator, type Translator } from "../i18n/translate.js";
 import {
   activeTargets,
   profileTargets,
@@ -60,6 +70,12 @@ export interface FlowDeps {
   agent?: AgentPort;
   now?: () => number;
   random?: Random;
+  /** The language of the install's step lines. English by default; the command
+   *  registration passes the one the process resolved. */
+  lang?: Lang;
+  /** Whether the first `browxai` on PATH is one of `own`. Defaults to a walk of
+   *  this process's PATH. */
+  onPath?: (own: readonly string[]) => boolean;
 }
 
 /** The node for npm and the checks: BROWX_RUNTIME_NODE, then the recorded one,
@@ -258,6 +274,8 @@ export interface InstallWant {
   agent: boolean;
   /** `--link`: the home directory whose ~/.local/bin gets a link to the launcher. */
   linkHome?: string;
+  /** `--verbose`: also print the runtime folder, the launcher and node by path. */
+  verbose?: boolean;
 }
 
 export async function installFlow(
@@ -266,26 +284,34 @@ export async function installFlow(
   deps: FlowDeps,
   io: FlowIo,
 ): Promise<number> {
+  const lang = deps.lang ?? DEFAULT_LANG;
+  const { t } = createTranslator(lang);
+  const verbose = want.verbose === true;
+  const nodeLine = `  ${t("detail.node", { path: deps.execPath })}\n`;
   const npmCli = (deps.findNpm ?? findNpmCli)(deps.execPath);
   if (!npmCli) {
-    io.err(
-      `browxai runtime: no npm-cli.js next to ${deps.execPath}. Install Node with npm, then run this again.\n`,
-    );
+    io.err(`browxai runtime: ${t("runtime.install.no-npm")}\n${verbose ? nodeLine : ""}`);
     return 2;
   }
   createLayout(paths);
   writeFileAtomic(paths.nodePath, deps.execPath + "\n");
   writeShim(paths);
   if (want.channelFlag) writeSettingsFile(paths, { channel: want.channelFlag });
-  io.out(
-    `browxai runtime at ${paths.root}\n  launcher: ${paths.shim}\n  node:     ${deps.execPath}\n`,
-  );
+  io.out(`browxai runtime: ${t("runtime.install.start")}\n`);
+  if (verbose) {
+    io.out(
+      `  ${t("detail.runtime", { path: paths.root })}\n` +
+        `  ${t("detail.launcher", { path: paths.shim })}\n${nodeLine}`,
+    );
+  }
   const code = await updateFlow(paths, { channel: want.channel }, deps, io);
   if (readCurrent(paths) === undefined) return code === 0 ? 1 : code;
   if (want.agent) await installAgent(paths, deps, io);
   else await removeAgent(deps, io);
-  if (want.linkHome !== undefined) linkLauncher(paths, { home: want.linkHome, env: deps.env }, io);
-  io.out(clientEntries(paths, deps.system));
+  if (want.linkHome !== undefined) {
+    linkLauncher(paths, { home: want.linkHome, env: deps.env, verbose, lang }, io);
+  }
+  io.out(clientEntries(paths, deps, { verbose, t }));
   if (!want.writeClientConfig) return code;
   const targets: ClientTarget[] = [
     ...(deps.system ? activeTargets(deps.system) : []),
@@ -327,12 +353,35 @@ async function removeAgent(deps: FlowDeps, io: FlowIo): Promise<void> {
   io.out(`background job: ${r.detail}\n`);
 }
 
-function clientEntries(paths: RuntimePaths, system: ClientSystem | undefined): string {
-  const entry = { command: paths.shim, args: [], env: {} };
+/**
+ * The client entries to add. A terminal client gets `browxai` when the first one
+ * on PATH is this launcher; a desktop client, which never sees the shell's PATH,
+ * always gets the launcher's full path.
+ */
+function clientEntries(
+  paths: RuntimePaths,
+  deps: FlowDeps,
+  view: { verbose: boolean; t: Translator["t"] },
+): string {
+  const system = deps.system;
+  const own = realPaths([paths.shim]);
+  const short =
+    deps.onPath?.(own) ??
+    commandOnPath({
+      pathValue: deps.env.PATH,
+      platform: system?.platform ?? process.platform,
+      own,
+      lookup: realExecutable,
+    });
+  const entryFor = (id: ClientId): ServerEntry =>
+    short && !DESKTOP_CLIENTS.includes(id)
+      ? { command: SHORT_COMMAND, args: [], env: {} }
+      : { command: paths.shim, args: [], env: {} };
   const found = system ? detectClients(system) : [];
-  const blocks = found.map((id) => clientInstructions(id, entry, system!));
+  const blocks = found.map((id) => clientInstructions(id, entryFor(id), system!));
+  const where = view.verbose ? `  ${view.t("detail.launcher", { path: paths.shim })}\n` : "";
   return (
-    `\nClient entries name the launcher ${paths.shim}, so they follow updates with no edit.\n` +
+    `\n${view.t("runtime.install.entries")}\n${where}` +
     "An entry you already have keeps its env: set its command to the launcher and its args to [],\n" +
     'or to the subcommand it runs, such as ["bridge", "--socket", PATH].\n' +
     (blocks.length ? `\n${blocks.join("\n\n")}\n` : "") +

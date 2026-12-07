@@ -28,6 +28,10 @@ import { runSmoke, smokeChannel, type SmokeOptions, type SmokeResult } from "./i
 import { appWrapperOf, runningAppBundle } from "./macos-app.js";
 import { findInstalledChrome } from "./chrome-launch.js";
 import { runtimeLauncherFor } from "./runtime-layout.js";
+import { initEntries, inNpxCache, type InitEntries } from "./init-entries.js";
+import { commandOnPath, realExecutable, realPaths } from "./short-command.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator, type Translator } from "../i18n/translate.js";
 import {
   applyUserConfig,
   lineDiff,
@@ -44,6 +48,8 @@ interface InitOpts {
   /** `--write-user-config <client>`: limit the user-level write to one client. */
   writeUserConfig?: ClientId;
   noSmoke?: boolean;
+  /** `--verbose`: also print where this install, its launcher and node are. */
+  verbose?: boolean;
 }
 
 /** Seams a test can replace. */
@@ -62,13 +68,19 @@ export interface InitDeps {
   sniffAttrs?: (workspace: string) => { attrs: string[]; note: string };
   /** The runtime launcher to name when init runs from a runtime, or undefined. */
   runtimeLauncher?: (distCli: string, env: NodeJS.ProcessEnv) => string | undefined;
+  /** Whether the first `browxai` on PATH is one of `own`. Defaults to a walk of
+   *  the client system's PATH. */
+  onPath?: (own: readonly string[], system: ClientSystem) => boolean;
+  /** The language of the lines that come from the catalog. English by default;
+   *  the command registration passes the one the process resolved. */
+  lang?: Lang;
 }
 
 /** Printed to stdout for `--help` (exit 0, from `cli.ts`) and to stderr when
  *  the arguments are wrong (exit 2). */
 export const INIT_USAGE =
   "usage: browxai init <workspace> [--test-attrs a,b,...] [--no-write]\n" +
-  "                                [--no-write-user-config] [--no-smoke]\n" +
+  "                                [--no-write-user-config] [--no-smoke] [--verbose]\n" +
   "  <workspace>               per-app dir that holds browxai state\n" +
   "                            (for example ~/site-docs/<app>)\n" +
   "  --test-attrs a,b,...      test attributes to try, in order, for\n" +
@@ -90,7 +102,9 @@ export const INIT_USAGE =
   "                            the write to that client, one of:\n" +
   `                            ${CLIENT_IDS.join(", ")}\n` +
   "  --no-smoke                skip the headless first-snapshot check at the end\n" +
-  "                            (also skipped under --no-write)\n";
+  "                            (also skipped under --no-write)\n" +
+  "  --verbose                 also print where this install, its launcher and\n" +
+  "                            node are\n";
 
 export async function runInit(args: string[], deps: InitDeps = {}): Promise<number> {
   const opts = parseArgs(args);
@@ -116,7 +130,22 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
   // Run from a runtime, every entry names its launcher, which follows updates.
   // The path of this version's cli.js would pin the entry to it.
   const launcher = (deps.runtimeLauncher ?? runtimeLauncherFor)(distCli, process.env);
-  const server = launcher ? { command: launcher, args: [] } : { command: "node", args: [distCli] };
+  // Run from the Browxai app, the user-level entries name the bridge, so those
+  // clients share the app's daemon. Only where init runs from decides: an npm
+  // install never looks for an installed app.
+  const app = (deps.appBundle ?? runningAppBundle)();
+  const system = deps.system ?? realSystem();
+  const own = realPaths([distCli, launcher, app === undefined ? undefined : appWrapperOf(app)]);
+  const entries = initEntries({
+    distCli,
+    launcher,
+    app,
+    execPath: process.execPath,
+    onPath: (deps.onPath ?? pathHasOwn)(own, system),
+    env: { BROWX_WORKSPACE: browxDir, BROWX_TEST_ATTRIBUTES: testAttrs },
+  });
+  const server = entries.project;
+  const i18n = createTranslator(deps.lang ?? DEFAULT_LANG);
 
   const mcpJson = {
     mcpServers: {
@@ -167,50 +196,20 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
   process.stdout.write(
     `\n.mcp.json snippet (workspace-scope; pair with \`claude mcp add-json -s user\` for user-scope):\n\n${mcpJsonText}\n\n`,
   );
-  if (launcher) {
-    process.stdout.write(
-      `browxai runs from a runtime, so the entries name its launcher ${launcher}. They start the version \`current\` names, and follow \`browxai runtime update\` with no edit.\n\n`,
-    );
-  } else {
-    process.stdout.write(
-      'Portable alternative to the absolute path above, which breaks when node or the global prefix moves: { "command": "npx", "args": ["-y", "browxai"] }\n\n',
-    );
-  }
-  if (!launcher && /[\\/]_npx[\\/]/.test(distCli)) {
-    process.stdout.write(
-      `⚠  the snippet points at ${distCli}, inside the npx cache, which npm can delete. ` +
-        "Run `npm install -g browxai` and run `browxai init` again so the path stays put.\n\n",
-    );
-  }
+  process.stdout.write(entriesNote(entries.form, distCli, i18n));
+  if (opts.verbose) process.stdout.write(whereLines({ distCli, launcher }, i18n));
   const ws = shellWord(browxDir);
-  // Run from the Browxai app, the user-level entries name the bridge, so those
-  // clients share the app's daemon. Only where init runs from decides: an npm
-  // install never looks for an installed app.
-  const app = (deps.appBundle ?? runningAppBundle)();
   if (app !== undefined) process.stdout.write(WORKSPACE_FILE_NOTE);
-  // The entry a user-level client config gets. Same server as the project file,
-  // minus the attach entry, and never a path inside the npx cache. The command is
-  // the absolute path of this node: a client started from the desktop (Claude
-  // Desktop under launchd) does not get the shell's PATH, so a bare `node` fails.
-  const inNpxCache = /[\\/]_npx[\\/]/.test(distCli);
-  const userEntry: ServerEntry =
-    app !== undefined
-      ? bridgeEntry(app)
-      : {
-          ...(launcher
-            ? server
-            : inNpxCache
-              ? { command: "npx", args: ["-y", "browxai"] }
-              : { command: process.execPath, args: [distCli] }),
-          env: { BROWX_WORKSPACE: browxDir, BROWX_TEST_ATTRIBUTES: testAttrs },
-        };
+  // The entry a user-level client config gets: the project file's server minus
+  // the attach entry, never a path inside the npx cache, and the absolute form
+  // for a client started from the desktop (Claude Desktop under launchd), which
+  // does not get the shell's PATH. See init-entries.ts.
   if (app !== undefined) process.stdout.write(BRIDGE_ENTRY_NOTE);
-  const system = deps.system ?? realSystem();
   const found = detectClients(system);
   const reportMode =
     opts.writeUserConfig || opts.noWrite ? "none" : opts.noWriteUserConfig ? "skipped" : "auto";
-  process.stdout.write(clientsReport(found, userEntry, system, reportMode) + "\n");
-  const userConfigOk = userConfigSweep(opts, userEntry, system, deps);
+  process.stdout.write(clientsReport(found, entries.forClient, system, reportMode) + "\n");
+  const userConfigOk = userConfigSweep(opts, entries, system, deps);
   process.stdout.write(
     `next steps:\n  1) open Claude Code with cwd=${workspace} so this .mcp.json is picked up\n` +
       `  2) use the \`browxai\` MCP server for managed mode. It launches your installed Google Chrome. Without Chrome, add BROWX_CHANNEL=chromium to its env to use the bundled Chromium\n` +
@@ -225,21 +224,46 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
     process.stdout.write("\nchecking that a headless session can take a snapshot...\n");
     const { channel, note } = smokeChannel(process.env, deps.findChrome ?? findInstalledChrome);
     if (note) process.stdout.write(`  ${note}\n`);
-    const smoke = await (deps.smoke ?? runSmoke)({ distCli, ...(channel ? { channel } : {}) });
+    const smoke = await (deps.smoke ?? runSmoke)({
+      distCli,
+      ...(channel ? { channel } : {}),
+      lang: i18n.lang,
+      verbose: opts.verbose === true,
+    });
     process.stdout.write(`  ${smoke.message}\n`);
     smokeOk = smoke.ok;
   }
   return userConfigOk && smokeOk ? 0 : 1;
 }
 
-/**
- * The user-level entry when init runs from the Browxai app: the app's `browxai`
- * wrapper by absolute path, because a client started from the desktop does not get
- * the shell's PATH, and the `bridge` subcommand. The wrapper supplies the socket, and
- * a bridge reads no other setting, so `env` is empty.
- */
-export function bridgeEntry(app: string): ServerEntry {
-  return { command: appWrapperOf(app), args: ["bridge"], env: {} };
+export { bridgeEntry } from "./init-entries.js";
+
+/** The real PATH walk over the client system's PATH. */
+function pathHasOwn(own: readonly string[], system: ClientSystem): boolean {
+  return commandOnPath({
+    pathValue: system.env.PATH,
+    platform: system.platform,
+    own,
+    lookup: realExecutable,
+  });
+}
+
+/** The line under the snippet that says how the entries name browxai. */
+function entriesNote(form: InitEntries["form"], distCli: string, i18n: Translator): string {
+  if (form === "short") return `${i18n.t("init.entries.short")}\n\n`;
+  if (form === "launcher") return `${i18n.t("init.entries.launcher")}\n\n`;
+  const portable =
+    'Portable alternative to the absolute path above, which breaks when node or the global prefix moves: { "command": "npx", "args": ["-y", "browxai"] }\n\n';
+  if (!inNpxCache(distCli)) return portable;
+  return `${portable}⚠  ${i18n.t("init.entries.npx-cache")}\n\n`;
+}
+
+/** `--verbose` only: where this install, its launcher and node are. */
+function whereLines(where: { distCli: string; launcher?: string }, i18n: Translator): string {
+  const lines = [i18n.t("detail.install", { path: where.distCli })];
+  if (where.launcher) lines.push(i18n.t("detail.launcher", { path: where.launcher }));
+  lines.push(i18n.t("detail.node", { path: process.execPath }));
+  return `${lines.join("\n")}\n\n`;
 }
 
 const BRIDGE_ENTRY_NOTE =
@@ -261,19 +285,21 @@ const WORKSPACE_FILE_NOTE =
  */
 function userConfigSweep(
   opts: InitOpts,
-  entry: ServerEntry,
+  entries: InitEntries,
   system: ClientSystem,
   deps: InitDeps,
 ): boolean {
   if (opts.noWriteUserConfig) return true;
   const dryRun = !!opts.noWrite;
   if (opts.writeUserConfig) {
-    return writeUserConfigStep(opts.writeUserConfig, entry, system, dryRun, deps) === "ok";
+    const id = opts.writeUserConfig;
+    return writeUserConfigStep(id, entries.forClient(id), system, dryRun, deps) === "ok";
   }
   let allOk = true;
   for (const id of detectClients(system)) {
     if (userConfigPath(id, system) === undefined) continue;
-    if (writeUserConfigStep(id, entry, system, dryRun, deps) === "failed") allOk = false;
+    const step = writeUserConfigStep(id, entries.forClient(id), system, dryRun, deps);
+    if (step === "failed") allOk = false;
   }
   return allOk;
 }
@@ -341,8 +367,13 @@ function parseArgs(args: string[]): InitOpts | null {
   let writeUserConfig: ClientId | undefined;
   let sawWriteUserConfig = false;
   let noSmoke = false;
+  let verbose = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    if (a === "--verbose") {
+      verbose = true;
+      continue;
+    }
     if (a === "--write-user-config") {
       sawWriteUserConfig = true;
       // A bare flag is the old opt-in with nothing to say: writing is the default.
@@ -384,6 +415,7 @@ function parseArgs(args: string[]): InitOpts | null {
     noWriteUserConfig,
     writeUserConfig,
     noSmoke,
+    verbose,
   };
 }
 
