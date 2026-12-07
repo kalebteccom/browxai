@@ -3,19 +3,38 @@
 // near 80 words a screen. Version, status and repo links live in the footer and
 // the docs.
 import { LICENSE_URL } from "../lib/package-info";
+
+const isEs = Astro.locals.starlightRoute?.lang === "es";
+const copy = isEs
+  ? {
+      licenseLabel: "Licencia",
+      platformsLabel: "Plataformas",
+      platformsValue: "App para macOS; CLI con Node 22+",
+      clientsLabel: "Clientes MCP",
+      clientsHref: "/es/getting-started/#conéctalo-a-un-cliente-mcp",
+      clientsValue: "Cualquiera, por stdio",
+    }
+  : {
+      licenseLabel: "License",
+      platformsLabel: "Platforms",
+      platformsValue: "macOS app; CLI on Node 22+",
+      clientsLabel: "MCP clients",
+      clientsHref: "/getting-started/#wire-it-into-an-mcp-client",
+      clientsValue: "Any, over stdio",
+    };
 ---
 
 <dl class="browx-facts not-content">
   <div>
-    <dt>License</dt>
+    <dt>{copy.licenseLabel}</dt>
     <dd><a href={LICENSE_URL}>MIT</a></dd>
   </div>
   <div>
-    <dt>Node</dt>
-    <dd>22 or newer</dd>
+    <dt>{copy.platformsLabel}</dt>
+    <dd>{copy.platformsValue}</dd>
   </div>
   <div>
-    <dt>MCP clients</dt>
-    <dd><a href="/getting-started/#wire-it-into-an-mcp-client">Any, over stdio</a></dd>
+    <dt>{copy.clientsLabel}</dt>
+    <dd><a href={copy.clientsHref}>{copy.clientsValue}</a></dd>
   </div>
 </dl>

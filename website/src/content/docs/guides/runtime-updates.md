@@ -421,9 +421,11 @@ Exit codes: 0 ok, 1 a failed check or an internal error, 2 usage or a refused co
 
 ## The macOS app
 
-The signed Browxai app updates with `brew upgrade --cask browxai`, and every
-`runtime` command run from it says so and exits 2. A runtime and the app can live on
-the same machine: client entries name absolute paths, so each entry runs the one it
+To install the signed Browxai app, see
+[Personal Mac: download the app](/getting-started/#personal-mac-download-the-app).
+The app updates with `brew upgrade --cask browxai`, and every `runtime` command
+run from it says so and exits 2. A runtime and the app can live on the same
+machine: client entries name absolute paths, so each entry runs the one it
 names.
 
 ## Windows
