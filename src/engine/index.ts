@@ -50,6 +50,7 @@ export type {
   DesktopQuery,
   DesktopSessionHandle,
   DesktopTarget,
+  DesktopToggleGaps,
   DesktopTree,
   DesktopTreeBudget,
   DesktopWindow,

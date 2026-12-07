@@ -19,6 +19,7 @@ import {
   type DesktopWindow,
   type DesktopWindowLock,
 } from "../engine/index.js";
+import { log } from "../util/logging.js";
 import type { A11yNode } from "./a11y-types.js";
 import { composeDesktopTree } from "./desktop-hierarchy.js";
 import type { NativeRefRecipe } from "./native-hierarchy.js";
@@ -97,6 +98,8 @@ export class DesktopScreen {
   private last: DesktopScreenView | undefined;
   private lastPruned: boolean | undefined;
   private inFlight: Promise<DesktopScreenView> | undefined;
+  /** The toggle gap count last logged, so an unchanged count is logged once. */
+  private loggedToggleGaps = 0;
 
   constructor(
     private readonly handle: DesktopSessionHandle,
@@ -155,6 +158,7 @@ export class DesktopScreen {
       window.windowId,
       this.budget(),
     );
+    this.logToggleGaps(tree);
     const composed = composeDesktopTree(this.handle.platform, tree.root, refs, {
       frameId: window.windowId,
       prune,
@@ -170,6 +174,22 @@ export class DesktopScreen {
     };
     this.last = view;
     return view;
+  }
+
+  /** The helper's own stderr is not kept when LaunchServices starts it, so the
+   *  daemon writes the toggles that gave no checked state to its log: the
+   *  count and, for the first few, each read's AXError name and value type.
+   *  The helper sends no title and no value here. */
+  private logToggleGaps(tree: DesktopTree): void {
+    const count = tree.toggleGaps?.count ?? 0;
+    if (count === this.loggedToggleGaps) return;
+    this.loggedToggleGaps = count;
+    if (count === 0) return;
+    log.info("desktop: check boxes or toggles without a checked state", {
+      app: this.handle.target.identity,
+      count,
+      samples: tree.toggleGaps?.samples ?? [],
+    });
   }
 
   /** Capture the target window as PNG along with its window metadata. */

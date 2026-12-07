@@ -158,6 +158,21 @@ export interface DesktopTree {
   nodes: number;
   ms: number;
   truncated?: { reason: "nodes" | "depth" | "time"; nodes: number; ms: number };
+  /** Check boxes, radio buttons, switches and toggles that gave no checked
+   *  state. The macOS helper sends it; the daemon logs it. */
+  toggleGaps?: DesktopToggleGaps;
+}
+
+/** How many toggles of one walk gave no checked state, and for the first few
+ *  each read the helper made: the attribute, the call, the AXError name and the
+ *  value's Core Foundation type. Never a title or a value. */
+export interface DesktopToggleGaps {
+  count: number;
+  samples: Array<{
+    role: string;
+    subrole?: string;
+    reads: Array<{ attribute: string; call: string; error: string; valueType: string }>;
+  }>;
 }
 
 /** Where an element sits: the process, the window and the child-index path from
