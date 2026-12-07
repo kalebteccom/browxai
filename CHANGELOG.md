@@ -8,6 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+## [0.28.1] - 2026-12-07
+
+**Upgrading from 0.28.0.** Default behavior is unchanged. On macOS, you can now opt an app into screen-reader accessibility mode with `BROWX_DESKTOP_AX_ENHANCED_APPS` (for example, Arc) so web check boxes and toggles can report their checked state. Apps not listed are untouched, and browxai never writes the flag while VoiceOver is running or its status cannot be checked.
+
+### Added
+
+- `BROWX_DESKTOP_AX_ENHANCED_APPS` turns on an app's screen-reader accessibility mode (`AXEnhancedUserInterface`) for a `macos-app` session and puts it back when the session ends. It is env-only and off by default. Every entry must also be on `BROWX_DESKTOP_APPS` and `BROWX_DESKTOP_AX_TREE_APPS`. The open prompt names the extra mode in plain words. The helper records the prior value in its journal before it writes, restores it on close, a failed open, a lost connection, Stop, `SIGTERM`, `SIGINT`, idle exit and after a crash, and never writes the flag while VoiceOver is running or when it cannot tell. When VoiceOver blocks the enable, the session shows a warning. On Arc, 0.28.0 showed no checked state on web check boxes because Chromium withholds it in its basic accessibility mode. Whether this mode restores it still needs a run on a Mac.
+
 ### Fixed
 
 - On `macos-app`, the daemon log line `desktop: check boxes or toggles without a checked state` now also lists, for each of the first three toggles it describes, whether the toggle has a role description, its attribute names (sorted, at most 64) and up to 32 of its attributes that can hold a number or a boolean, with each one's type and, for a boolean or a number only, its value. A live Arc run read an empty string as each web check box's value. The next run's log shows the check boxes' other attributes, with no extra permission. The helper never reads the value, its description or any text, title, label, identifier or URL attribute for this, never logs a title, a label or a string, and does it once per snapshot and only for toggles that gave no state. A password field is never sampled.
