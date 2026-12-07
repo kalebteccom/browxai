@@ -56,9 +56,14 @@ export const DESKTOP_EXTRA_CODES = {
   ambiguous: "desktop-app-ambiguous",
   /** An app on the built-in high-reach list that the operator did not list. */
   highReach: "desktop-app-high-reach",
-  /** Browxai's own app or its desktop helper. Refused for every verb, listed or
-   *  not: a session on the companion window could click its own settings. */
+  /** Browxai's own app, its helper or any other id in its family on the
+   *  built-in block list. Refused for every verb, listed or not: a session on
+   *  the companion window could click its own settings. */
   selfApp: "desktop-app-self",
+  /** Any other entry on the built-in block list (System Settings, the OS's
+   *  authentication and consent dialogs). Refused for every verb before any
+   *  prompt or allowlist check, listed or not. */
+  permabanned: "desktop-app-permabanned",
   /** A session open or launch that needs a person, refused because nobody was asked. */
   needsPerson: "desktop-app-needs-person",
   /** A limit or budget variable that is not a whole number. */
@@ -117,21 +122,32 @@ export const DESKTOP_EXTRA_CODES = {
   axTreeJournalFailed: "desktop-ax-tree-journal-failed",
 } as const;
 
+/** Machine-readable facts a refusal carries next to its text. The text may be
+ *  shown to a person and names no identity; the identity rides here. */
+export type DesktopRefusalDetail = Readonly<Record<string, string | boolean>>;
+
 export class DesktopError extends Error {
   readonly code: string;
-  constructor(code: string, detail: string) {
+  readonly detail?: DesktopRefusalDetail;
+  constructor(code: string, detail: string, facts?: DesktopRefusalDetail) {
     super(`${code}: ${detail}`);
     this.name = "DesktopError";
     this.code = code;
+    if (facts) this.detail = facts;
   }
 }
 
 /** Rebuild a refusal from its code and its full message (which already starts
  *  with the code), so the code is not repeated. */
-export function refusalFrom(code: string, message: string): DesktopError {
+export function refusalFrom(
+  code: string,
+  message: string,
+  facts?: DesktopRefusalDetail,
+): DesktopError {
   const prefix = `${code}: `;
   return new DesktopError(
     code,
     message.startsWith(prefix) ? message.slice(prefix.length) : message,
+    facts,
   );
 }

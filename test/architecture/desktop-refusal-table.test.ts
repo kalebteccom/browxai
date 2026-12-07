@@ -169,6 +169,21 @@ describe("helper refusals that are not tool refusals", () => {
   );
 });
 
+describe("RFC 0025 section 2: the built-in block list refusals", () => {
+  it("names both codes in the refusal code table", () => {
+    expect(DESKTOP_EXTRA_CODES.selfApp).toBe("desktop-app-self");
+    expect(DESKTOP_EXTRA_CODES.permabanned).toBe("desktop-app-permabanned");
+  });
+
+  it.each(Object.entries(DESKTOP_ACTION_FALLBACK_CODES))(
+    "[%s] never falls back to the pointer or keys after a block list refusal",
+    (_platform, codes) => {
+      expect([...codes]).not.toContain("desktop-app-self");
+      expect([...codes]).not.toContain("desktop-app-permabanned");
+    },
+  );
+});
+
 describe("RFC 0021 section 4: the web accessibility tree methods", () => {
   it("are on the wire, gated by the helper's ax-tree feature", () => {
     expect(DESKTOP_METHODS).toContain("axTreeEnable");

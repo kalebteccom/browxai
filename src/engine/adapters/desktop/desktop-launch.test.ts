@@ -212,6 +212,72 @@ describe("step 6: Browxai itself", () => {
   );
 });
 
+describe("step 3a: the built-in block list", () => {
+  it("a listed System Settings refuses before any prompt and before the helper", async () => {
+    const { connect } = connector();
+    const confirm = vi.fn(async () => ({ ok: true, reason: "approved", asked: true }));
+    const env = { BROWX_DESKTOP_APPS: "com.apple.systempreferences" };
+    const open = launchDesktopSession(
+      "macos-app",
+      {},
+      deps({ env, hostPlatform: "darwin", connect, confirm }),
+    );
+    await expect(open).rejects.toMatchObject({
+      code: "desktop-app-permabanned",
+      detail: { identity: "com.apple.systempreferences", list: "built-in", listed: true },
+    });
+    await expect(open).rejects.toThrow(/System Settings\. .*BROWX_DESKTOP_APPS doesn't change/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("a blocked default target refuses before the empty allowlist does", async () => {
+    const { connect } = connector();
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        {},
+        deps({
+          env: { BROWX_DESKTOP_APP: "com.apple.SecurityAgent" },
+          hostPlatform: "darwin",
+          connect,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-permabanned", detail: { listed: false } });
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("a blocked default target refuses even when another app is listed", async () => {
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({
+          env: {
+            BROWX_DESKTOP_APPS: "exe:/usr/bin/fixture-app",
+            BROWX_DESKTOP_APP: "exe:/usr/bin/lxpolkit",
+          },
+        }),
+      ),
+    ).rejects.toThrow(/^desktop-app-permabanned: /);
+  });
+
+  it("a listed Linux polkit agent refuses with no prompt", async () => {
+    const confirm = vi.fn(async () => ({ ok: true, reason: "approved", asked: true }));
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        {},
+        deps({
+          env: { BROWX_DESKTOP_APPS: "exe:/usr/libexec/polkit-gnome-authentication-agent-1" },
+          confirm,
+        }),
+      ),
+    ).rejects.toThrow(/^desktop-app-permabanned: /);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
 describe("step 7: the helper", () => {
   it.each(["macos-app", "windows-app", "linux-app"] as const)(
     "%s refuses with <kind>-helper-missing in this build",

@@ -97,3 +97,15 @@ export function identityBasename(id: DesktopIdentity): string {
   const parts = id.value.split(id.form === "path" ? "\\" : "/");
   return (parts[parts.length - 1] ?? "").toLowerCase();
 }
+
+/** The key a built-in list (high-reach, the block list) looks an identity up
+ *  by, lowercased: a macOS bundle id, a Windows `path:` image file name or an
+ *  `aumid:` package family name (before `!`), a Linux `exe:` file name or a
+ *  `desktop:` file id without `.desktop`. File names match wherever the binary
+ *  lives, because the same program is installed in more than one place. */
+export function identityMatchKey(id: DesktopIdentity): string {
+  if (id.form === "bundle") return id.value.toLowerCase();
+  if (id.form === "aumid") return (id.value.split("!")[0] ?? "").toLowerCase();
+  if (id.form === "desktop") return id.value.replace(/\.desktop$/, "").toLowerCase();
+  return identityBasename(id);
+}

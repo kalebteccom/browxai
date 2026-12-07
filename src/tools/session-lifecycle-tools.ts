@@ -2,6 +2,7 @@ import type { SessionEntry } from "../session/registry.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import {
   validateEngine,
+  DesktopError,
   IMPLEMENTED_ENGINES,
   requirePage,
   type EngineKind,
@@ -43,6 +44,11 @@ function lifecycleError(err: unknown): ToolResponse {
       error: err.message,
       ...(err.hint ? { hint: err.hint } : {}),
     });
+  }
+  // A desktop refusal whose text names no identity (the built-in block list)
+  // carries its code and the identity in `detail`.
+  if (err instanceof DesktopError && err.detail) {
+    return lifecycleJson({ ok: false, code: err.code, error: err.message, detail: err.detail });
   }
   const code = err instanceof LaunchChannelRefusal ? { code: err.code } : {};
   return lifecycleJson({

@@ -8,6 +8,8 @@
 //   1. OS: a kind on the wrong OS refuses with `<kind>-os-unsupported`.
 //   2. Mode: a desktop session is always managed. Incognito and attached refuse.
 //   3. Settings: every variable parses, or the session refuses (fail closed).
+//  3a. Block list: a target on the built-in block list refuses with
+//      `desktop-app-permabanned` or `desktop-app-self`, listed or not.
 //   4. Allowlist: empty refuses with `desktop-app-not-allowlisted`.
 //   5. Target: BROWX_DESKTOP_APP, or the only listed app.
 //   6. App policy: allow, ask a person on the operator channel, or refuse
@@ -41,6 +43,7 @@ import {
 import { AX_TREE_UNTOUCHED, enableAxTree, type AxTreeOpen } from "./desktop-ax-tree.js";
 import { treeCeilingFrom } from "./desktop-budget.js";
 import {
+  APP_ENV,
   axTreeAppsFrom,
   desktopAppsFrom,
   desktopTargetFrom,
@@ -51,9 +54,15 @@ import {
 } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
-import { formatIdentity, parseIdentity, sameIdentity } from "./desktop-identity.js";
+import {
+  formatIdentity,
+  parseIdentity,
+  sameIdentity,
+  type DesktopIdentity,
+} from "./desktop-identity.js";
 import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
+import { builtInBan, permabanRefusal } from "./desktop-permaban.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
@@ -157,6 +166,28 @@ function helloCheck(kind: DesktopEngineKind, platform: DesktopPlatform, hello: D
   }
 }
 
+/** Step 3a: the target the session would open on, when it is on the built-in
+ *  block list, refuses with the block list's own code before the allowlist is
+ *  read. The target is BROWX_DESKTOP_APP, else the only listed app. A
+ *  BROWX_DESKTOP_APP that does not parse is left to `desktopTargetFrom`. */
+function blockedTargetCheck(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  apps: readonly DesktopIdentity[],
+): void {
+  const raw = env[APP_ENV]?.trim();
+  let target: DesktopIdentity | undefined = apps.length === 1 ? apps[0] : undefined;
+  if (raw) {
+    try {
+      target = parseIdentity(platform, raw);
+    } catch {
+      return;
+    }
+  }
+  const ban = target ? builtInBan(target) : undefined;
+  if (target && ban) throw permabanRefusal(ban, target, "open", onDesktopList(apps, target));
+}
+
 /** Open a desktop session in the order the header lists. */
 export async function launchDesktopSession(
   kind: DesktopEngineKind,
@@ -173,6 +204,7 @@ export async function launchDesktopSession(
   treeCeilingFrom(env);
   humanIdleMsFrom(env);
   const quitOnClose = quitOnCloseFrom(env);
+  blockedTargetCheck(env, platform, apps);
   if (apps.length === 0) throw notAllowlistedError(platform);
   const axTreeApps = axTreeAppsFrom(env, platform, apps);
   const wanted = desktopTargetFrom(env, platform, apps);
@@ -180,7 +212,7 @@ export async function launchDesktopSession(
   const guard = new SessionDesktopGuard(platform, apps, limits, deps.now);
   const identity = formatIdentity(wanted);
   const verdict = guard.verdict("open", identity);
-  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
+  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   if (verdict.kind === "confirm") {
     // The category is the app policy's, the same fact `desktop_app_launch` asks with.
     const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);

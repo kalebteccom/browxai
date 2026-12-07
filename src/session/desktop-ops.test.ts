@@ -137,6 +137,37 @@ describe("desktop_app_quit", () => {
   });
 });
 
+describe("the built-in block list", () => {
+  const POLKIT = "exe:/usr/bin/lxpolkit";
+
+  beforeEach(async () => {
+    await open({
+      BROWX_DESKTOP_APPS: `exe:/usr/bin/fixture-app,${POLKIT}`,
+      BROWX_DESKTOP_APP: "exe:/usr/bin/fixture-app",
+    });
+  });
+
+  it("refuses to launch or quit a listed blocked app, with no prompt", async () => {
+    await expect(launchDesktopApp(handle, POLKIT, approve)).rejects.toMatchObject({
+      code: "desktop-app-permabanned",
+      detail: { identity: POLKIT, list: "built-in", listed: true },
+    });
+    await expect(quitDesktopApp(handle, POLKIT)).rejects.toMatchObject({
+      code: "desktop-app-permabanned",
+    });
+    expect(approve).not.toHaveBeenCalled();
+    expect(helper.methods()).not.toContain("launch");
+    expect(helper.methods()).not.toContain("quit");
+  });
+
+  it("refuses to launch Browxai's own helper as desktop-app-self", async () => {
+    await expect(
+      launchDesktopApp(handle, "exe:/opt/b/browxai-desktop-helper", approve),
+    ).rejects.toMatchObject({ code: "desktop-app-self" });
+    expect(approve).not.toHaveBeenCalled();
+  });
+});
+
 describe("desktop_window_list and desktop_window_focus", () => {
   it("lists the target app's windows only", async () => {
     const windows = await listDesktopWindows(handle);
