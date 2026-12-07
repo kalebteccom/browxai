@@ -79,9 +79,94 @@ func axCFTypeName(_ raw: AnyObject?) -> String {
     return CFCopyTypeIDDescription(CFGetTypeID(value)) as String
 }
 
-/// The stderr line for one toggle without a state: its role and each read.
+// The same live run read AXValue as an empty CFString and AXValueDescription
+// as no value on every check box, so the state sits somewhere else. For the
+// sampled toggles only, once per walk, the walk also lists the element's
+// attribute names and reads the attributes that can hold a number or a
+// boolean, reporting the value only when it is one. Anything that can carry
+// text (a value, a title, a label, a URL) is left out by name and never read.
+
+/// How many attribute names a sample lists, after sorting.
+let axToggleAttributeNameLimit = 64
+/// How many attributes a sample reads for a number or a boolean.
+let axToggleScalarLimit = 32
+
+/// Attributes the scalar reads never touch: the value the walk reads once
+/// through `axNodeValue`, and the ones that hold text, an identifier or a URL.
+let axToggleScalarExcludedNames: Set<String> = [
+    "AXValue", "AXValueDescription", "AXTitle", "AXDescription", "AXHelp", "AXLabel",
+    "AXPlaceholderValue", "AXSelectedText", "AXDOMIdentifier", "AXIdentifier", "AXURL",
+    "AXFilename", "AXDocument",
+]
+/// Any attribute whose name holds one of these is left out as well.
+let axToggleScalarExcludedFragments = ["Text", "String", "Title", "Description", "URL"]
+
+/// The attribute names a sample lists: sorted, each once, at most
+/// `axToggleAttributeNameLimit`.
+func axToggleAttributeNames(_ names: [String]) -> [String] {
+    return Array(Set(names).sorted().prefix(axToggleAttributeNameLimit))
+}
+
+/// Whether the scalar reads may read `name`.
+func axToggleScalarCandidate(_ name: String) -> Bool {
+    if axToggleScalarExcludedNames.contains(name) { return false }
+    return !axToggleScalarExcludedFragments.contains { name.contains($0) }
+}
+
+/// The attributes a sample reads, from its listed names, at most
+/// `axToggleScalarLimit`, in the listed order.
+func axToggleScalarAttributes(_ listed: [String]) -> [String] {
+    return Array(listed.filter(axToggleScalarCandidate).prefix(axToggleScalarLimit))
+}
+
+/// A boolean or a finite number. Nothing else is ever kept.
+enum AxToggleScalarValue: Equatable {
+    case bool(Bool)
+    case number(Double)
+}
+
+/// The value of one scalar read when it is a CFBoolean or a finite CFNumber;
+/// nil for a string, an array, an element, a URL or anything else.
+func axToggleScalarValue(_ raw: AnyObject?) -> AxToggleScalarValue? {
+    guard let value = raw else { return nil }
+    let type = CFGetTypeID(value)
+    if type == CFBooleanGetTypeID() { return .bool(CFBooleanGetValue((value as! CFBoolean))) }
+    guard type == CFNumberGetTypeID(), let number = value as? NSNumber else { return nil }
+    let double = number.doubleValue
+    return double.isFinite ? .number(double) : nil
+}
+
+/// One scalar read for the wire: the attribute, the type name and the value
+/// only when it is a boolean or a number.
+func axToggleScalar(attribute: String, raw: AnyObject?) -> WireToggleScalar {
+    return WireToggleScalar(attribute: attribute, type: axCFTypeName(raw), value: axToggleScalarValue(raw))
+}
+
+/// A scalar's value as the stderr line prints it: `true`, `false`, a whole
+/// number without a fraction, or the number as Swift prints it.
+func axToggleScalarText(_ value: AxToggleScalarValue) -> String {
+    switch value {
+    case .bool(let flag): return flag ? "true" : "false"
+    case .number(let number):
+        if number == number.rounded(), abs(number) < 1e15 { return String(Int64(number)) }
+        return String(number)
+    }
+}
+
+/// The stderr line for one toggle without a state: its role and each read,
+/// then, when the walk listed them, whether it has a role description, its
+/// attribute names and its number or boolean attributes.
 func axToggleGapSampleDiagnostic(_ gap: WireToggleGap) -> String {
     let reads = gap.reads.map { "\($0.attribute) \($0.call) \($0.error) \($0.valueType)" }.joined(separator: "; ")
     let role = gap.subrole.map { "\(gap.role)/\($0)" } ?? gap.role
-    return "tree walk: \(role) without a state: \(reads)"
+    var line = "tree walk: \(role) without a state: \(reads)"
+    if let has = gap.hasRoleDescription { line += " | role description: \(has ? "yes" : "no")" }
+    if let names = gap.attributes { line += " | attributes: \(names.joined(separator: ","))" }
+    if let scalars = gap.scalars {
+        let items = scalars.map { scalar in
+            [scalar.attribute, scalar.type, scalar.value.map(axToggleScalarText)].compactMap { $0 }.joined(separator: " ")
+        }
+        line += " | scalars: \(items.joined(separator: ", "))"
+    }
+    return line
 }

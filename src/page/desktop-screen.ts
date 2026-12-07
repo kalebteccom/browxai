@@ -14,6 +14,7 @@ import {
   type DesktopNode,
   type DesktopPlatform,
   type DesktopSessionHandle,
+  type DesktopToggleGapSample,
   type DesktopTree,
   type DesktopTreeBudget,
   type DesktopWindow,
@@ -178,8 +179,10 @@ export class DesktopScreen {
 
   /** The helper's own stderr is not kept when LaunchServices starts it, so the
    *  daemon writes the toggles that gave no checked state to its log: the
-   *  count and, for the first few, each read's AXError name and value type.
-   *  The helper sends no title and no value here. */
+   *  count and, for the first few, each read's AXError name and value type,
+   *  then whether the toggle has a role description, its attribute names and
+   *  its number or boolean attributes. The helper sends no title and no string
+   *  value here, and `toggleGapLogSamples` keeps it that way. */
   private logToggleGaps(tree: DesktopTree): void {
     const count = tree.toggleGaps?.count ?? 0;
     if (count === this.loggedToggleGaps) return;
@@ -188,7 +191,7 @@ export class DesktopScreen {
     log.info("desktop: check boxes or toggles without a checked state", {
       app: this.handle.target.identity,
       count,
-      samples: tree.toggleGaps?.samples ?? [],
+      samples: toggleGapLogSamples(tree.toggleGaps?.samples ?? []),
     });
   }
 
@@ -198,4 +201,33 @@ export class DesktopScreen {
     const capture = await this.handle.driver.captureWindow(window.windowId);
     return { capture, window };
   }
+}
+
+/** The toggle gap samples as the daemon logs them: the known fields only, and
+ *  a scalar's value only when it is a boolean or a finite number. */
+export function toggleGapLogSamples(samples: DesktopToggleGapSample[]): DesktopToggleGapSample[] {
+  return samples.map((sample) => {
+    const out: DesktopToggleGapSample = {
+      role: sample.role,
+      ...(sample.subrole !== undefined ? { subrole: sample.subrole } : {}),
+      reads: sample.reads.map(({ attribute, call, error, valueType }) => ({
+        attribute,
+        call,
+        error,
+        valueType,
+      })),
+    };
+    if (typeof sample.hasRoleDescription === "boolean") {
+      out.hasRoleDescription = sample.hasRoleDescription;
+    }
+    if (sample.attributes) out.attributes = sample.attributes.map(String);
+    if (sample.scalars) {
+      out.scalars = sample.scalars.map(({ attribute, type, value }) =>
+        typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+          ? { attribute, type, value }
+          : { attribute, type },
+      );
+    }
+    return out;
+  });
 }

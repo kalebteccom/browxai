@@ -124,6 +124,24 @@ extension StatusModelCheck {
         } else {
             check(false, "secure sources: axReadNodeValue is in the walker")
         }
+        // The sampled toggles' attribute reads take their names only from
+        // axToggleScalarAttributes, which leaves out the value and every text
+        // attribute, and run only for samples, which are never secure.
+        if let start = walkerText.range(of: "private func axProbeToggleGapSample("),
+            let end = walkerText[start.upperBound...].range(of: "\n}\n")
+        {
+            let probe = walkerText[start.lowerBound..<end.upperBound]
+            check(
+                probe.contains("for name in axToggleScalarAttributes(names)")
+                    && probe.components(separatedBy: "AXUIElementCopyAttributeValue(").count == 2
+                    && probe.contains("AXUIElementCopyAttributeValue(element, name as CFString"),
+                "secure sources: the toggle probe reads only the names axToggleScalarAttributes keeps")
+        } else {
+            check(false, "secure sources: the toggle probe is in the walker")
+        }
+        check(
+            walker.contains { $0.contains("if checked == nil && !secure && toggle != nil {") },
+            "secure sources: a secure element is never a toggle sample")
         check(
             walker.contains { $0.contains("let secure = axLooksSecure(") },
             "secure sources: the walker decides secure with axLooksSecure")

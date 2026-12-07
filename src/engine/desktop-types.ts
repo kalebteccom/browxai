@@ -170,11 +170,28 @@ export interface DesktopTree {
  *  value's Core Foundation type. Never a title or a value. */
 export interface DesktopToggleGaps {
   count: number;
-  samples: Array<{
-    role: string;
-    subrole?: string;
-    reads: Array<{ attribute: string; call: string; error: string; valueType: string }>;
-  }>;
+  samples: DesktopToggleGapSample[];
+}
+
+/** One sampled toggle without a state. `hasRoleDescription`, `attributes` and
+ *  `scalars` come from a helper that lists the element's attribute names
+ *  (sorted, at most 64) and reads up to 32 that can hold a number or a boolean.
+ *  A scalar's `value` is there only for a boolean or a number. */
+export interface DesktopToggleGapSample {
+  role: string;
+  subrole?: string;
+  reads: Array<{ attribute: string; call: string; error: string; valueType: string }>;
+  hasRoleDescription?: boolean;
+  attributes?: string[];
+  scalars?: DesktopToggleScalar[];
+}
+
+/** One attribute read for a sampled toggle: the name, the Core Foundation type
+ *  of what came back and, for a boolean or a number only, the value. */
+export interface DesktopToggleScalar {
+  attribute: string;
+  type: string;
+  value?: boolean | number;
 }
 
 /** Where an element sits: the process, the window and the child-index path from

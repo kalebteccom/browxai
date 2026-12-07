@@ -309,6 +309,7 @@ extension StatusModelCheck {
               "toggle: the log line is a count only")
         checkToggleDescriptionsAndRereads()
         checkToggleWire()
+        checkToggleAttributeProbe()
     }
 
     static func checkToggleDescriptionsAndRereads() {
@@ -398,5 +399,101 @@ extension StatusModelCheck {
         check(Set(read?.keys.map { $0 } ?? []) == ["attribute", "call", "error", "valueType"], "toggle wire: a read has no value")
         let clean = decoded(WireTree(root: root, nodes: 5, ms: 1, truncated: nil, toggleGaps: nil))
         check(clean != nil && clean?["toggleGaps"] == nil, "toggle wire: no gaps, no key")
+    }
+
+    /// The attribute names and number or boolean attributes the walk adds to a
+    /// sampled toggle: sorting and the caps, the names the scalar reads leave
+    /// out, and that no string or other non-scalar value reaches the wire or
+    /// the stderr line.
+    static func checkToggleAttributeProbe() {
+        check(axToggleAttributeNames(["AXRole", "AXEnabled", "AXRole", "AXChildren"]) == ["AXChildren", "AXEnabled", "AXRole"],
+              "toggle probe: names are sorted, each once")
+        let many = (0..<100).map { String(format: "AXAttr%03d", 99 - $0) }
+        let listed = axToggleAttributeNames(many)
+        check(listed.count == 64 && listed.first == "AXAttr000" && listed.last == "AXAttr063",
+              "toggle probe: at most 64 names, the first 64 in sorted order")
+        check(axToggleAttributeNames([]).isEmpty, "toggle probe: no names, an empty list")
+
+        for name in ["AXValue", "AXValueDescription", "AXTitle", "AXDescription", "AXHelp", "AXLabel",
+                     "AXPlaceholderValue", "AXSelectedText", "AXDOMIdentifier", "AXIdentifier", "AXURL",
+                     "AXFilename", "AXDocument"] {
+            check(!axToggleScalarCandidate(name), "toggle probe: \(name) is never read")
+        }
+        for name in ["AXVisibleText", "AXStringForRange", "AXTitleUIElement", "AXRoleDescription",
+                     "AXARIALiveDescription", "AXLinkedURL", "AXAccessKeyText"] {
+            check(!axToggleScalarCandidate(name), "toggle probe: \(name) holds a left out fragment")
+        }
+        for name in ["AXEnabled", "AXChecked", "AXARIAChecked", "AXSelected", "AXFocused", "AXMinValue", "AXIntValue"] {
+            check(axToggleScalarCandidate(name), "toggle probe: \(name) is read")
+        }
+        check(axToggleScalarAttributes(["AXEnabled", "AXValue", "AXTitle", "AXChecked"]) == ["AXEnabled", "AXChecked"],
+              "toggle probe: excluded names drop out, order kept")
+        let scalarNames = (0..<50).map { "AXFlag\($0)" }
+        check(axToggleScalarAttributes(scalarNames) == Array(scalarNames.prefix(32)), "toggle probe: at most 32 reads")
+        check(axToggleScalarAttributes(["AXValue"] + scalarNames).count == 32, "toggle probe: excluded names take no slot")
+
+        check(axToggleScalarValue(kCFBooleanTrue) == .bool(true) && axToggleScalarValue(kCFBooleanFalse) == .bool(false),
+              "toggle probe: a boolean keeps its value")
+        check(axToggleScalarValue(NSNumber(value: 2)) == .number(2), "toggle probe: an integer keeps its value")
+        check(axToggleScalarValue(NSNumber(value: 0.5)) == .number(0.5), "toggle probe: a fraction keeps its value")
+        check(axToggleScalarValue(NSNumber(value: Double.nan)) == nil && axToggleScalarValue(NSNumber(value: Double.infinity)) == nil,
+              "toggle probe: a number JSON cannot hold has no value")
+        let nonScalars: [(AnyObject?, String)] = [
+            (nil, "nothing"), ("hunter2" as NSString, "a string"), ("1" as NSString, "a string that reads as a number"),
+            (NSAttributedString(string: "hunter2"), "an attributed string"), (["x"] as NSArray, "an array"),
+            (URL(string: "https://example.com")! as NSURL, "a URL"), (["k": 1] as NSDictionary, "a dictionary"),
+        ]
+        for (raw, name) in nonScalars {
+            check(axToggleScalarValue(raw) == nil, "toggle probe: \(name) has no value")
+            check(axToggleScalar(attribute: "AXChecked", raw: raw).value == nil, "toggle probe: \(name) is a type only")
+        }
+        check(axToggleScalar(attribute: "AXChecked", raw: "x" as NSString) == WireToggleScalar(attribute: "AXChecked", type: "CFString", value: nil),
+              "toggle probe: a string read is the name and CFString")
+        check(axToggleScalar(attribute: "AXEnabled", raw: kCFBooleanTrue) == WireToggleScalar(attribute: "AXEnabled", type: "CFBoolean", value: .bool(true)),
+              "toggle probe: a boolean read is the name, CFBoolean and the value")
+
+        check(axToggleScalarText(.bool(false)) == "false" && axToggleScalarText(.number(1)) == "1"
+              && axToggleScalarText(.number(-3)) == "-3" && axToggleScalarText(.number(0.5)) == "0.5",
+              "toggle probe: scalar text")
+
+        let gap = WireToggleGap(
+            role: "AXCheckBox", subrole: nil,
+            reads: [WireToggleRead(attribute: "AXValue", call: "multiple", error: "kAXErrorSuccess", valueType: "CFString")],
+            hasRoleDescription: true,
+            attributes: ["AXEnabled", "AXRole", "AXValue"],
+            scalars: [
+                axToggleScalar(attribute: "AXEnabled", raw: kCFBooleanTrue),
+                axToggleScalar(attribute: "AXIntValue", raw: NSNumber(value: 1)),
+                axToggleScalar(attribute: "AXRole", raw: "hunter2" as NSString),
+            ])
+        check(
+            axToggleGapSampleDiagnostic(gap)
+                == "tree walk: AXCheckBox without a state: AXValue multiple kAXErrorSuccess CFString | role description: yes"
+                + " | attributes: AXEnabled,AXRole,AXValue | scalars: AXEnabled CFBoolean true, AXIntValue CFNumber 1, AXRole CFString",
+            "toggle probe: the stderr line adds the names and scalars")
+        check(!axToggleGapSampleDiagnostic(gap).contains("hunter2"), "toggle probe: no string value on stderr")
+
+        let line = encodeOk(id: 8, result: WireToggleGaps(count: 1, samples: [gap]))
+        let text = String(decoding: line, as: UTF8.self)
+        check(!text.contains("hunter2"), "toggle probe wire: no string value")
+        let envelope = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+        let sample = ((envelope?["result"] as? [String: Any])?["samples"] as? [[String: Any]])?.first
+        check(Set(sample?.keys.map { $0 } ?? []) == ["role", "reads", "hasRoleDescription", "attributes", "scalars"],
+              "toggle probe wire: the sample keys")
+        check(sample?["hasRoleDescription"] as? Bool == true, "toggle probe wire: role description is a boolean")
+        check(sample?["attributes"] as? [String] == ["AXEnabled", "AXRole", "AXValue"], "toggle probe wire: the names")
+        let scalars = sample?["scalars"] as? [[String: Any]] ?? []
+        check(scalars.count == 3, "toggle probe wire: three scalars")
+        if scalars.count == 3 {
+            check(scalars[0]["value"] as? Bool == true && scalars[0]["type"] as? String == "CFBoolean",
+                  "toggle probe wire: a boolean value")
+            check((scalars[1]["value"] as? NSNumber)?.doubleValue == 1 && scalars[1]["type"] as? String == "CFNumber",
+                  "toggle probe wire: a number value")
+            check(scalars[2]["value"] == nil && Set(scalars[2].keys) == ["attribute", "type"],
+                  "toggle probe wire: a string read has no value key")
+        }
+        for scalar in scalars {
+            check(!(scalar["value"] is String), "toggle probe wire: no value is a string")
+        }
     }
 }
