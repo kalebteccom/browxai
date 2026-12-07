@@ -1,13 +1,17 @@
 // The write-ahead journal for the Chromium web accessibility tree flag
-// (RFC 0021 section 4.3), and the pure rules around it.
+// (`AXManualAccessibility`) and optional screen-reader accessibility mode
+// (`AXEnhancedUserInterface`) (RFC 0021 section 4.3 and Q5), and the pure rules
+// around it.
 //
-// `axTreeEnable` turns on `AXManualAccessibility` on an app for a session. The
-// helper writes what it found to the journal before it sets anything, so a
-// helper killed with the flag on puts it back at its next start. Each entry is
-// keyed by (pid, process start time, attribute) and is never overwritten: a
-// second enable joins the first and keeps its prior value. A prior value the
-// helper could not read is `unknown`, and an unknown entry is never restored,
-// because writing `false` could switch off an assistive tool that turned the
+// `axTreeEnable` turns on `AXManualAccessibility` and `axEnhancedEnable` turns
+// on `AXEnhancedUserInterface` on an app for a session. The helper writes what
+// it found to the journal before it sets anything, so a helper killed with a
+// flag on puts it back at its next start. Each entry is keyed by (pid, process
+// start time, attribute) and is never overwritten: a second enable joins the
+// first and keeps its prior value, and the two attributes are tracked
+// independently in the same journal format. A prior value the helper could not
+// read is `unknown`, and an unknown entry is never restored, because writing
+// `false` could switch off VoiceOver or another assistive tool that turned the
 // flag on (T12).
 //
 // The file is `ax-tree.journal` in the socket's 0700 directory, next to the
@@ -23,6 +27,11 @@ import Darwin
 import Foundation
 
 let axManualAccessibilityAttribute = "AXManualAccessibility"
+let axEnhancedUserInterfaceAttribute = "AXEnhancedUserInterface"
+let axTreeSupportedAttributes: Set<String> = [
+    axManualAccessibilityAttribute,
+    axEnhancedUserInterfaceAttribute,
+]
 let axTreeJournalName = "ax-tree.journal"
 let axTreeJournalVersion = 1
 /// The journal holds a handful of entries; anything larger is not ours.
@@ -139,15 +148,21 @@ func axTreeEnableAnswer(_ step: AxTreeEnableStep, outcome: AxTreeSetOutcome?) ->
     return outcome == .unsupported ? "unsupported" : "set"
 }
 
-/// The log line for one enable: the pid and the AXError name and code of the
-/// read and of the write, never a value or anything else read from the app.
-/// A nil error is a call the helper did not make.
-func axTreeEnableDiagnostic(pid: Int32, readError: Int32?, setError: Int32?, answer: String) -> String {
+/// The log line for one enable: the pid, the attribute, and the AXError name
+/// and code of the read and of the write, never a value or anything else read
+/// from the app. A nil error is a call the helper did not make.
+func axTreeEnableDiagnostic(
+    pid: Int32,
+    attribute: String = axManualAccessibilityAttribute,
+    readError: Int32?,
+    setError: Int32?,
+    answer: String
+) -> String {
     func describe(_ raw: Int32?) -> String {
         guard let raw = raw else { return "not made" }
         return "\(axErrorName(raw)) (\(raw))"
     }
-    return "pid \(pid): enable read \(describe(readError)), write \(describe(setError)), answer \(answer)"
+    return "pid \(pid) (\(attribute)): enable read \(describe(readError)), write \(describe(setError)), answer \(answer)"
 }
 
 enum AxTreeRestoreStep: Equatable {
@@ -176,6 +191,7 @@ enum AxTreeReplayStep: Equatable {
 /// What the next helper start does with one journal entry. `facts` is nil when
 /// the pid is not running.
 func axTreeReplayStep(_ entry: AxTreeJournalEntry, facts: AxTreeProcessFacts?, denied: Bool) -> AxTreeReplayStep {
+    guard axTreeSupportedAttributes.contains(entry.attribute) else { return .dropDenied }
     guard let facts = facts, facts.startTime == entry.startTime, facts.bundleId == entry.bundleId else {
         return .dropGone
     }
@@ -184,6 +200,13 @@ func axTreeReplayStep(_ entry: AxTreeJournalEntry, facts: AxTreeProcessFacts?, d
     case .write(let value): return .restore(value)
     case .skipUnknown: return .dropUnknown
     }
+}
+
+/// Keys to restore, in reverse journal order so an attribute enabled later
+/// (such as AXEnhancedUserInterface) restores before one enabled earlier
+/// (AXManualAccessibility).
+func axTreeRestoreOrder(_ entries: [AxTreeJournalEntry], releasing keys: Set<AxTreeKey>) -> [AxTreeKey] {
+    return entries.reversed().map { $0.key }.filter { keys.contains($0) }
 }
 
 /// Which connections turned the flag on for each entry. The flag is restored
@@ -212,6 +235,12 @@ struct AxTreeOwners: Equatable {
         return byKey.filter { $0.value.contains(connection) }.map { $0.key }
     }
 
+    func keys(ownedBy connection: Int, pid: Int32, attribute: String) -> [AxTreeKey] {
+        return byKey.filter {
+            $0.key.pid == pid && $0.key.attribute == attribute && $0.value.contains(connection)
+        }.map { $0.key }
+    }
+
     mutating func drop(_ key: AxTreeKey) {
         byKey.removeValue(forKey: key)
     }
@@ -230,10 +259,12 @@ func encodeAxTreeJournal(_ entries: [AxTreeJournalEntry]) -> Data? {
     return try? encoder.encode(AxTreeJournalFile(version: axTreeJournalVersion, entries: entries))
 }
 
-/// Nil for a body that is not this version's journal.
+/// Nil for a body that is not this version's journal or names an attribute
+/// this helper does not manage.
 func decodeAxTreeJournal(_ data: Data) -> [AxTreeJournalEntry]? {
     guard let file = try? JSONDecoder().decode(AxTreeJournalFile.self, from: data),
-        file.version == axTreeJournalVersion
+        file.version == axTreeJournalVersion,
+        file.entries.allSatisfy({ axTreeSupportedAttributes.contains($0.attribute) })
     else { return nil }
     return file.entries
 }

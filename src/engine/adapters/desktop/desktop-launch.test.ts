@@ -334,8 +334,10 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
   const ARC = "company.thebrowser.Browser";
   const MAIL = "com.example.mail";
   const TREE_SENTENCE = "turns on the app's web accessibility tree until it closes";
+  const ENHANCED_SENTENCE =
+    "turns on screen-reader accessibility mode (AXEnhancedUserInterface) until it closes";
 
-  /** A macOS helper that serves `ax-tree`, with Arc and Mail running. */
+  /** A macOS helper that serves `ax-tree` and `ax-enhanced`, with Arc and Mail running. */
   function macDesktop(over: Partial<FakeDesktop> = {}): FakeDesktop {
     const desktop = defaultDesktop({
       apps: [
@@ -346,7 +348,7 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
     });
     desktop.hello.platform = "macos";
     desktop.hello.permissions = { accessibility: true, screenRecording: true };
-    desktop.hello.features = ["ax-tree"];
+    desktop.hello.features = ["ax-tree", "ax-enhanced"];
     return desktop;
   }
 
@@ -355,9 +357,10 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
   }
 
   const approve = () => vi.fn(async () => ({ ok: true, reason: "human-approved", asked: true }));
-  const arcEnv = (tree?: string): NodeJS.ProcessEnv => ({
+  const arcEnv = (tree?: string, enhanced?: string): NodeJS.ProcessEnv => ({
     BROWX_DESKTOP_APPS: ARC,
     ...(tree === undefined ? {} : { BROWX_DESKTOP_AX_TREE_APPS: tree }),
+    ...(enhanced === undefined ? {} : { BROWX_DESKTOP_AX_ENHANCED_APPS: enhanced }),
   });
 
   it("turns the tree on after the lease claim, and restores it on close before the lease goes", async () => {
@@ -555,5 +558,135 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
     expect(err?.message).toContain(TREE_SENTENCE);
     expect(err?.message).toContain("no human channel to ask on");
     expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("enables AXEnhancedUserInterface after AXManualAccessibility and restores in reverse order", async () => {
+    const leases = new DesktopLeaseTable();
+    const { connect, helper } = connector(macDesktop());
+    const handle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "arc" },
+      macDeps(arcEnv(ARC, ARC), { connect, confirm: approve(), leases }),
+    );
+    expect(helper.methods()).toEqual(["hello", "apps", "axTreeEnable", "axEnhancedEnable"]);
+    expect(helper.calls[2]?.params).toEqual({ pid: 300 });
+    expect(helper.calls[3]?.params).toEqual({ pid: 300 });
+    expect(handle.openWarnings).toEqual([]);
+    await handle.close();
+    expect(helper.methods()).toEqual([
+      "hello",
+      "apps",
+      "axTreeEnable",
+      "axEnhancedEnable",
+      "axEnhancedRestore",
+      "axTreeRestore",
+      "close",
+    ]);
+    expect(leases.holder(300)).toBeUndefined();
+  });
+
+  it("a failed axEnhancedEnable restores both enhanced and manual tree, releases lease and closes", async () => {
+    const leases = new DesktopLeaseTable();
+    const { connect, helper } = connector(macDesktop());
+    helper.refuse(
+      "axEnhancedEnable",
+      "desktop-action-failed",
+      "setting AXEnhancedUserInterface failed",
+    );
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { sessionId: "arc" },
+        macDeps(arcEnv(ARC, ARC), { connect, confirm: approve(), leases }),
+      ),
+    ).rejects.toThrow(/^desktop-action-failed: /);
+    expect(helper.methods()).toEqual([
+      "hello",
+      "apps",
+      "axTreeEnable",
+      "axEnhancedEnable",
+      "axEnhancedRestore",
+      "axTreeRestore",
+      "close",
+    ]);
+    expect(leases.holder(300)).toBeUndefined();
+  });
+
+  it("an already-on AXEnhancedUserInterface is left alone on close while manual tree restores", async () => {
+    const { connect, helper } = connector(macDesktop({ axEnhanced: "already-on" }));
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC, ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([]);
+    await handle.close();
+    expect(helper.methods()).toEqual([
+      "hello",
+      "apps",
+      "axTreeEnable",
+      "axEnhancedEnable",
+      "axTreeRestore",
+      "close",
+    ]);
+  });
+
+  it("an unsupported AXEnhancedUserInterface warns and skips enhanced restore", async () => {
+    const { connect, helper } = connector(macDesktop({ axEnhanced: "unsupported" }));
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC, ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([
+      expect.stringMatching(
+        /^BROWX_DESKTOP_AX_ENHANCED_APPS lists "company\.thebrowser\.Browser", but the app does not support screen-reader accessibility mode/,
+      ),
+    ]);
+    await handle.close();
+    expect(helper.methods()).not.toContain("axEnhancedRestore");
+    expect(helper.methods()).toContain("axTreeRestore");
+  });
+
+  it("an older helper listing only ax-tree warns on enhanced and never calls axEnhancedEnable", async () => {
+    const desktop = macDesktop();
+    desktop.hello.features = ["ax-tree"];
+    const { connect, helper } = connector(desktop);
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC, ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([
+      expect.stringMatching(
+        /^BROWX_DESKTOP_AX_ENHANCED_APPS lists "company\.thebrowser\.Browser", but this desktop helper cannot turn on screen-reader accessibility mode/,
+      ),
+    ]);
+    await handle.close();
+    expect(helper.methods()).toEqual(["hello", "apps", "axTreeEnable", "axTreeRestore", "close"]);
+  });
+
+  it("BROWX_DESKTOP_AX_ENHANCED_APPS without BROWX_DESKTOP_AX_TREE_APPS refuses before prompt", async () => {
+    const { connect } = connector(macDesktop());
+    const confirm = approve();
+    await expect(
+      launchDesktopSession("macos-app", {}, macDeps(arcEnv(undefined, ARC), { connect, confirm })),
+    ).rejects.toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_AX_ENHANCED_APPS/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("the high-reach prompt names screen-reader accessibility mode when enhanced is set", async () => {
+    const { connect } = connector(macDesktop());
+    const confirm = approve();
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC, ARC), { connect, confirm }),
+    );
+    const why = (confirm.mock.calls[0] as unknown as [string, string])[1];
+    expect(why).toContain(TREE_SENTENCE);
+    expect(why).toContain(ENHANCED_SENTENCE);
+    await handle.close();
   });
 });

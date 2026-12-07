@@ -132,14 +132,14 @@ export interface DesktopHello {
    *  helper restarts (RFC 0016 G13). */
   stopped: boolean;
   /** Optional methods this helper serves (RFC 0021 section 3.7), such as
-   *  `"ax-tree"`. A helper that sends no list serves none of them. */
+   *  `"ax-tree"` and `"ax-enhanced"`. A helper that sends no list serves none of them. */
   features?: string[];
 }
 
-/** What `axTreeEnable` did to an app's web accessibility flag (RFC 0021
- *  section 4.1). `set`: the helper recorded the prior value and turned it on.
- *  `already-on`: it was on, and nothing was recorded or changed. `unsupported`:
- *  the app does not have the attribute. */
+/** What `axTreeEnable` or `axEnhancedEnable` did to an app's accessibility flag
+ *  (RFC 0021 section 4.1 and Q5). `set`: the helper recorded the prior value and
+ *  turned it on. `already-on`: it was on, and nothing was recorded or changed.
+ *  `unsupported`: the app does not have the attribute. */
 export type DesktopAxTreeState = "set" | "already-on" | "unsupported";
 
 /** The walk limits for one `tree` call (RFC 0016 section 3.3, D15). */
@@ -293,6 +293,12 @@ export interface DesktopDriver {
   axTreeEnable(pid: number): Promise<DesktopAxTreeState>;
   /** Put back the value `axTreeEnable` found. A no-op when nothing is recorded. */
   axTreeRestore(pid: number): Promise<void>;
+  /** Turn on screen-reader accessibility mode (`AXEnhancedUserInterface` on
+   *  macOS) for the length of this connection. Only on a helper that lists the
+   *  `ax-enhanced` feature. */
+  axEnhancedEnable(pid: number): Promise<DesktopAxTreeState>;
+  /** Put back the value `axEnhancedEnable` found. A no-op when nothing is recorded. */
+  axEnhancedRestore(pid: number): Promise<void>;
   close(): Promise<void>;
 }
 

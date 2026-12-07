@@ -9,6 +9,7 @@ import { requestFrame } from "../helper/operator-frames.js";
 import type { ConfirmHook } from "../util/capabilities.js";
 import { confirmNativeDesktopApp } from "./confirm.js";
 import {
+  AX_ENHANCED_OPEN_WHY,
   AX_TREE_OPEN_WHY,
   BACKGROUND_AX_OPEN_WHY,
   DESKTOP_OPEN_WAIT_MS,
@@ -93,33 +94,49 @@ describe("the prompt", () => {
   });
 });
 
-describe("the settings an open names (RFC 0021 section 4.1)", () => {
+describe("the settings an open names (RFC 0021 section 4.1 and Q5)", () => {
   const TREE =
     "the session turns on the app's web accessibility tree until it closes; browser origin " +
     "rules and the byob_action hold do not apply, so the session can act on any site this " +
     "window shows";
+  const ENHANCED =
+    "the session also turns on screen-reader accessibility mode (AXEnhancedUserInterface) " +
+    "until it closes, which exposes full accessibility state and can change how the app " +
+    "animates or lays out windows";
   const BACKGROUND =
     "background Accessibility input is on, so actions can run without bringing the window " +
     "to the front";
 
   it.each([
-    [false, false, ASK.why],
-    [true, false, `${ASK.why}; ${TREE}`],
-    [false, true, `${ASK.why}; ${BACKGROUND}`],
-    [true, true, `${ASK.why}; ${TREE}; ${BACKGROUND}`],
-  ])("tree %s, background %s", (axTree, backgroundAx, expected) => {
-    expect(desktopOpenWhy(ASK.why, { axTree, backgroundAx })).toBe(expected);
+    [false, false, false, ASK.why],
+    [true, false, false, `${ASK.why}; ${TREE}`],
+    [true, true, false, `${ASK.why}; ${TREE}; ${ENHANCED}`],
+    [false, false, true, `${ASK.why}; ${BACKGROUND}`],
+    [true, false, true, `${ASK.why}; ${TREE}; ${BACKGROUND}`],
+    [true, true, true, `${ASK.why}; ${TREE}; ${ENHANCED}; ${BACKGROUND}`],
+  ])("tree %s, enhanced %s, background %s", (axTree, axEnhanced, backgroundAx, expected) => {
+    expect(desktopOpenWhy(ASK.why, { axTree, axEnhanced, backgroundAx })).toBe(expected);
     expect(AX_TREE_OPEN_WHY).toBe(TREE);
+    expect(AX_ENHANCED_OPEN_WHY).toBe(ENHANCED);
     expect(BACKGROUND_AX_OPEN_WHY).toBe(BACKGROUND);
   });
 
-  it("the prompt summary and a denial both carry the tree sentence", async () => {
-    const ask = { ...ASK, why: desktopOpenWhy(ASK.why, { axTree: true, backgroundAx: false }) };
-    expect(desktopOpenPrompt(ask)).toMatchObject({ summary: expect.stringContaining(TREE) });
+  it("the prompt summary and a denial both carry the tree and enhanced sentences", async () => {
+    const ask = {
+      ...ASK,
+      why: desktopOpenWhy(ASK.why, { axTree: true, axEnhanced: true, backgroundAx: false }),
+    };
+    expect(desktopOpenPrompt(ask)).toMatchObject({
+      summary: expect.stringContaining(TREE),
+    });
+    expect(desktopOpenPrompt(ask)).toMatchObject({
+      summary: expect.stringContaining(ENHANCED),
+    });
     const op = channel(async () => ({ decision: "deny" }));
     const denied = await confirmDesktopOpen(ask, { hooks: HOOKS, operator: op });
     expect(denied.ok).toBe(false);
     expect(denied.reason).toContain(TREE);
+    expect(denied.reason).toContain(ENHANCED);
   });
 
   it("with no channel the tree open still refuses, and names the tree", async () => {

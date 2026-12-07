@@ -155,21 +155,56 @@ extension StatusModelCheck {
 
     static func checkAxTreeRules() {
         let attr = axManualAccessibilityAttribute
-        check(attr == "AXManualAccessibility", "ax-tree: the attribute is AXManualAccessibility")
-        check(!attr.contains("Enhanced"), "ax-tree: VoiceOver's AXEnhancedUserInterface is never the attribute")
+        let enhanced = axEnhancedUserInterfaceAttribute
+        check(attr == "AXManualAccessibility", "ax-tree: the manual attribute is AXManualAccessibility")
+        check(enhanced == "AXEnhancedUserInterface", "ax-tree: the enhanced attribute is AXEnhancedUserInterface")
+        check(attr != enhanced, "ax-tree: the two accessibility attributes are distinct")
+        check(
+            axTreeSupportedAttributes == Set([attr, enhanced]),
+            "ax-tree: supported journal attributes are AXManualAccessibility and AXEnhancedUserInterface")
+        check(desktopFeatureAxTree == "ax-tree", "ax-tree: wire feature for manual tree")
+        check(desktopFeatureAxEnhanced == "ax-enhanced", "ax-tree: wire feature for enhanced mode")
+        check(
+            peerMayCall(role: .full, method: "axEnhancedEnable")
+                && peerMayCall(role: .full, method: "axEnhancedRestore"),
+            "ax-tree: full peer may call axEnhancedEnable and axEnhancedRestore")
+        check(
+            !peerMayCall(role: .launcherStatus, method: "axEnhancedEnable")
+                && !peerMayCall(role: .launcherStatus, method: "axEnhancedRestore"),
+            "ax-tree: launcher status peer cannot call axEnhancedEnable or axEnhancedRestore")
         check(
             axTreeJournalPath(socketPath: "/tmp/x/run/desktop-helper.sock") == "/tmp/x/run/ax-tree.journal",
             "ax-tree: the journal sits next to the socket")
 
         let off = AxTreeJournalEntry(pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .off)
+        let enhancedOff = AxTreeJournalEntry(pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: enhanced, prior: .off)
         let unknown = AxTreeJournalEntry(pid: 11, startTime: 222, bundleId: "com.google.Chrome", attribute: attr, prior: .unknown)
 
-        // No overwrite: the first prior value wins.
+        // No overwrite: the first prior value wins, and the two attributes coexist independently.
         let first = axTreeJournalAdding([], off)
         check(first.added && first.entries == [off], "ax-tree: the first entry is added")
         let second = axTreeJournalAdding(first.entries, AxTreeJournalEntry(
             pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .on))
         check(!second.added && second.entries == [off], "ax-tree: a second entry with the same key never overwrites")
+        let withEnhanced = axTreeJournalAdding(first.entries, enhancedOff)
+        check(
+            withEnhanced.added && withEnhanced.entries == [off, enhancedOff],
+            "ax-tree: AXEnhancedUserInterface for the same pid and start time is a separate key")
+        let secondEnhanced = axTreeJournalAdding(withEnhanced.entries, AxTreeJournalEntry(
+            pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: enhanced, prior: .unknown))
+        check(
+            !secondEnhanced.added && secondEnhanced.entries == [off, enhancedOff],
+            "ax-tree: a second AXEnhancedUserInterface entry for the same process never overwrites its prior value")
+        check(
+            axTreeJournalRemoving(withEnhanced.entries, enhancedOff.key) == [off],
+            "ax-tree: removing AXEnhancedUserInterface keeps AXManualAccessibility")
+        check(
+            axTreeJournalRemoving(withEnhanced.entries, off.key) == [enhancedOff],
+            "ax-tree: removing AXManualAccessibility keeps AXEnhancedUserInterface")
+        check(
+            axTreeRestoreOrder(withEnhanced.entries, releasing: Set([off.key, enhancedOff.key]))
+                == [enhancedOff.key, off.key],
+            "ax-tree: restore order runs in reverse journal order (enhanced before manual)")
         let reused = axTreeJournalAdding(first.entries, AxTreeJournalEntry(
             pid: 10, startTime: 999, bundleId: "company.thebrowser.Browser", attribute: attr, prior: .on))
         check(reused.added && reused.entries.count == 2, "ax-tree: the same pid with another start time is another key")
@@ -257,18 +292,23 @@ extension StatusModelCheck {
             axTreeEnableAnswer(arc, outcome: axTreeSetOutcome(step: arc, setError: 0)) == "set",
             "ax-tree: an unsupported read with a working write answers set and warns nothing")
 
-        // The log line: AXError names and codes only.
+        // The log line: attribute, AXError names and codes only.
         check(
             axTreeEnableDiagnostic(pid: 42, readError: axErrorAttributeUnsupportedRaw, setError: 0, answer: "set")
-                == "pid 42: enable read kAXErrorAttributeUnsupported (-25205), write kAXErrorSuccess (0), answer set",
-            "ax-tree: the log names both AXErrors")
+                == "pid 42 (AXManualAccessibility): enable read kAXErrorAttributeUnsupported (-25205), write kAXErrorSuccess (0), answer set",
+            "ax-tree: the log names attribute and both AXErrors")
+        check(
+            axTreeEnableDiagnostic(
+                pid: 42, attribute: enhanced, readError: 0, setError: 0, answer: "set")
+                == "pid 42 (AXEnhancedUserInterface): enable read kAXErrorSuccess (0), write kAXErrorSuccess (0), answer set",
+            "ax-tree: the log names AXEnhancedUserInterface when enabled")
         check(
             axTreeEnableDiagnostic(pid: 7, readError: nil, setError: -25204, answer: "failed")
-                == "pid 7: enable read not made, write kAXErrorCannotComplete (-25204), answer failed",
+                == "pid 7 (AXManualAccessibility): enable read not made, write kAXErrorCannotComplete (-25204), answer failed",
             "ax-tree: a join logs no read")
         check(
-            axTreeEnableDiagnostic(pid: 7, readError: 0, setError: nil, answer: "already-on")
-                == "pid 7: enable read kAXErrorSuccess (0), write not made, answer already-on",
+            axTreeEnableDiagnostic(pid: 7, attribute: enhanced, readError: 0, setError: nil, answer: "already-on")
+                == "pid 7 (AXEnhancedUserInterface): enable read kAXErrorSuccess (0), write not made, answer already-on",
             "ax-tree: already-on logs no write")
 
         // What a restore writes.
@@ -276,9 +316,16 @@ extension StatusModelCheck {
         check(axTreeRestoreStep(.on) == .write(true), "ax-tree: restore writes true back")
         check(axTreeRestoreStep(.unknown) == .skipUnknown, "ax-tree: an unknown prior value is never written")
 
-        // Replay keys: pid, start time and bundle id together.
+        // Replay keys: pid, start time, bundle id and supported attribute together.
         let live = AxTreeProcessFacts(startTime: 111, bundleId: "company.thebrowser.Browser")
         check(axTreeReplayStep(off, facts: live, denied: false) == .restore(false), "ax-tree: replay restores the same process")
+        check(
+            axTreeReplayStep(enhancedOff, facts: live, denied: false) == .restore(false),
+            "ax-tree: replay restores AXEnhancedUserInterface for the same process")
+        let bogusAttr = AxTreeJournalEntry(pid: 10, startTime: 111, bundleId: "company.thebrowser.Browser", attribute: "AXFrontmost", prior: .off)
+        check(
+            axTreeReplayStep(bogusAttr, facts: live, denied: false) == .dropDenied,
+            "ax-tree: replay drops any unsupported attribute")
         check(axTreeReplayStep(off, facts: nil, denied: false) == .dropGone, "ax-tree: replay drops a pid that is gone")
         check(
             axTreeReplayStep(off, facts: AxTreeProcessFacts(startTime: 112, bundleId: live.bundleId), denied: false) == .dropGone,
@@ -291,12 +338,21 @@ extension StatusModelCheck {
             axTreeReplayStep(unknown, facts: AxTreeProcessFacts(startTime: 222, bundleId: "com.google.Chrome"), denied: false) == .dropUnknown,
             "ax-tree: replay skips an unknown prior value")
 
-        // Owners: the last connection to let go restores.
+        // Owners: the last connection to let go restores, scoped per attribute.
         var owners = AxTreeOwners()
         owners.add(off.key, connection: 1)
+        owners.add(enhancedOff.key, connection: 1)
         owners.add(off.key, connection: 2)
         owners.add(unknown.key, connection: 2)
-        check(owners.keys(ownedBy: 1) == [off.key], "ax-tree: owners list what one connection holds")
+        check(Set(owners.keys(ownedBy: 1)) == Set([off.key, enhancedOff.key]), "ax-tree: owners list what one connection holds across attributes")
+        check(
+            owners.keys(ownedBy: 1, pid: 10, attribute: attr) == [off.key],
+            "ax-tree: attribute-scoped lookup returns only AXManualAccessibility")
+        check(
+            owners.keys(ownedBy: 1, pid: 10, attribute: enhanced) == [enhancedOff.key],
+            "ax-tree: attribute-scoped lookup returns only AXEnhancedUserInterface")
+        check(owners.remove(enhancedOff.key, connection: 1), "ax-tree: releasing enhanced drops only enhanced")
+        check(owners.keys(ownedBy: 1) == [off.key], "ax-tree: releasing enhanced keeps manual owned")
         check(Set(owners.keys(ownedBy: 2)) == Set([off.key, unknown.key]), "ax-tree: a connection can hold several")
         check(!owners.remove(off.key, connection: 1), "ax-tree: the first of two owners leaving restores nothing")
         check(owners.remove(off.key, connection: 2), "ax-tree: the last owner leaving restores")
@@ -304,19 +360,50 @@ extension StatusModelCheck {
         owners.drop(unknown.key)
         check(owners.keys(ownedBy: 2).isEmpty, "ax-tree: drop forgets every owner")
 
-        // Encoding.
-        guard let body = encodeAxTreeJournal([off, unknown]), let text = String(data: body, encoding: .utf8) else {
+        // Encoding and backward compatibility with existing v1 journal files.
+        guard let body = encodeAxTreeJournal([off, enhancedOff, unknown]), let text = String(data: body, encoding: .utf8) else {
             check(false, "ax-tree: the journal encodes")
             return
         }
         check(text.contains("\"prior\":\"false\"") && text.contains("\"prior\":\"unknown\""), "ax-tree: prior values are the strings false and unknown")
+        check(
+            text.contains("\"attribute\":\"AXManualAccessibility\"")
+                && text.contains("\"attribute\":\"AXEnhancedUserInterface\""),
+            "ax-tree: encoded journal carries both attribute keys")
         check(text.contains("\"version\":1"), "ax-tree: the journal carries its version")
-        check(decodeAxTreeJournal(body) == [off, unknown], "ax-tree: the journal round-trips")
+        check(decodeAxTreeJournal(body) == [off, enhancedOff, unknown], "ax-tree: the journal round-trips both attributes")
+        let legacyBody = Data(
+            "{\"entries\":[{\"attribute\":\"AXManualAccessibility\",\"bundleId\":\"company.thebrowser.Browser\",\"pid\":10,\"prior\":\"false\",\"startTime\":111}],\"version\":1}".utf8
+        )
+        check(decodeAxTreeJournal(legacyBody) == [off], "ax-tree: an existing v1 journal with only AXManualAccessibility still decodes")
+        check(
+            decodeAxTreeJournal(Data("{\"version\":1,\"entries\":[{\"pid\":1,\"startTime\":1,\"bundleId\":\"a\",\"attribute\":\"AXFrontmost\",\"prior\":\"false\"}]}".utf8)) == nil,
+            "ax-tree: an unsupported attribute in the journal does not decode")
         check(decodeAxTreeJournal(Data("{\"version\":2,\"entries\":[]}".utf8)) == nil, "ax-tree: another version does not decode")
         check(decodeAxTreeJournal(Data("not json".utf8)) == nil, "ax-tree: garbage does not decode")
         check(
-            decodeAxTreeJournal(Data("{\"version\":1,\"entries\":[{\"pid\":1,\"startTime\":1,\"bundleId\":\"a\",\"attribute\":\"b\",\"prior\":\"maybe\"}]}".utf8)) == nil,
+            decodeAxTreeJournal(Data("{\"version\":1,\"entries\":[{\"pid\":1,\"startTime\":1,\"bundleId\":\"a\",\"attribute\":\"AXManualAccessibility\",\"prior\":\"maybe\"}]}".utf8)) == nil,
             "ax-tree: a prior value other than true, false or unknown does not decode")
+
+        // Source checks: main.swift and ax-tree.swift wire both RPCs safely.
+        if let mainSrc = try? String(contentsOfFile: "macos/desktop-helper/main.swift", encoding: .utf8),
+            let axTreeSrc = try? String(contentsOfFile: "macos/desktop-helper/ax-tree.swift", encoding: .utf8)
+        {
+            check(
+                mainSrc.contains("\"axEnhancedEnable\"") && mainSrc.contains("\"axEnhancedRestore\""),
+                "ax-tree sources: main.swift dispatches and guards axEnhancedEnable and axEnhancedRestore")
+            check(
+                mainSrc.contains("features: [desktopFeatureAxTree, desktopFeatureAxEnhanced]"),
+                "ax-tree sources: hello advertises both ax-tree and ax-enhanced")
+            check(
+                axTreeSrc.contains("writeFlag(app, attribute: entry.attribute, value)"),
+                "ax-tree sources: restore writes each entry's own attribute")
+            check(
+                axTreeSrc.contains("axTreeOwners.keys(ownedBy: connection, pid: pid, attribute: attribute)"),
+                "ax-tree sources: RPC restore is scoped to its own attribute")
+        } else {
+            check(false, "ax-tree sources: run the self-check from the repository root")
+        }
     }
 
     // MARK: - Journal file
@@ -332,6 +419,7 @@ extension StatusModelCheck {
         _ = chmod(dir, 0o700)
         let path = axTreeJournalPath(socketPath: dir + "/desktop-helper.sock")
         let entry = AxTreeJournalEntry(pid: 42, startTime: 1, bundleId: "com.example.web", attribute: axManualAccessibilityAttribute, prior: .off)
+        let enhancedEntry = AxTreeJournalEntry(pid: 42, startTime: 1, bundleId: "com.example.web", attribute: axEnhancedUserInterfaceAttribute, prior: .off)
         let other = AxTreeJournalEntry(pid: 43, startTime: 2, bundleId: "com.example.web", attribute: axManualAccessibilityAttribute, prior: .unknown)
 
         check(readAxTreeJournal(at: path) == .missing, "ax-tree file: no journal reads as missing")
@@ -341,9 +429,9 @@ extension StatusModelCheck {
         check((st.st_mode & 0o777) == 0o600, "ax-tree file: the journal is 0600")
         check(readAxTreeJournal(at: path) == .entries([entry]), "ax-tree file: the journal reads back")
         let inode = st.st_ino
-        check(writeAxTreeJournal([entry, other], at: path) == nil, "ax-tree file: a second write succeeds")
+        check(writeAxTreeJournal([entry, enhancedEntry, other], at: path) == nil, "ax-tree file: a second write with both attributes succeeds")
         check(lstat(path, &st) == 0 && st.st_ino != inode, "ax-tree file: a write replaces the file by rename")
-        check(readAxTreeJournal(at: path) == .entries([entry, other]), "ax-tree file: the replacement reads back")
+        check(readAxTreeJournal(at: path) == .entries([entry, enhancedEntry, other]), "ax-tree file: the replacement reads back with both attributes")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
         check(names == [axTreeJournalName], "ax-tree file: no temp file is left behind")
 

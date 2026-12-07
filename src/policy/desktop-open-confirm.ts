@@ -38,11 +38,13 @@ export interface DesktopOpenContext {
 }
 
 /** What an approved open lets the session do beyond reaching the app (RFC 0021
- *  section 4.1). Each one that applies is named in the prompt, so a person never
- *  approves a session whose reach the text leaves out. */
+ *  section 4.1 and Q5). Each one that applies is named in the prompt, so a
+ *  person never approves a session whose reach the text leaves out. */
 export interface DesktopOpenSettings {
   /** The app is on BROWX_DESKTOP_AX_TREE_APPS. */
   axTree: boolean;
+  /** The app is on BROWX_DESKTOP_AX_ENHANCED_APPS. */
+  axEnhanced?: boolean;
   /** Background Accessibility input is on. No release turns it on yet, so
    *  every caller passes false until its setting exists. */
   backgroundAx: boolean;
@@ -53,6 +55,12 @@ export const AX_TREE_OPEN_WHY =
   "the session turns on the app's web accessibility tree until it closes; browser origin " +
   "rules and the byob_action hold do not apply, so the session can act on any site this " +
   "window shows";
+
+/** The prompt sentence for an app on BROWX_DESKTOP_AX_ENHANCED_APPS. */
+export const AX_ENHANCED_OPEN_WHY =
+  "the session also turns on screen-reader accessibility mode (AXEnhancedUserInterface) " +
+  "until it closes, which exposes full accessibility state and can change how the app " +
+  "animates or lays out windows";
 
 /** The prompt sentence for background Accessibility input. */
 export const BACKGROUND_AX_OPEN_WHY =
@@ -65,6 +73,7 @@ export function desktopOpenWhy(why: string, settings: DesktopOpenSettings): stri
   return [
     why,
     ...(settings.axTree ? [AX_TREE_OPEN_WHY] : []),
+    ...(settings.axEnhanced ? [AX_ENHANCED_OPEN_WHY] : []),
     ...(settings.backgroundAx ? [BACKGROUND_AX_OPEN_WHY] : []),
   ].join("; ");
 }

@@ -1,10 +1,12 @@
-// The Chromium web accessibility tree for one session (RFC 0021 section 4):
-// `axTreeEnable` and `axTreeRestore`, and every restore the helper does on its
-// own. The journal rules and the file live in ax-tree-journal.swift.
+// The Chromium web accessibility tree (`AXManualAccessibility`) and optional
+// screen-reader accessibility mode (`AXEnhancedUserInterface`) for one session
+// (RFC 0021 section 4 and Q5): `axTreeEnable`, `axTreeRestore`,
+// `axEnhancedEnable`, `axEnhancedRestore`, and every restore the helper does
+// on its own. The journal rules and the file live in ax-tree-journal.swift.
 //
 // Who restores, and when:
-//   - `axTreeRestore` from the connection that enabled it (session close, or an
-//     open that failed after the enable);
+//   - `axTreeRestore` / `axEnhancedRestore` from the connection that enabled
+//     each attribute (session close, or an open that failed after the enable);
 //   - the connection ending (the daemon closed it or died): every flag it set;
 //   - the operator Stop timer, SIGTERM and SIGINT, and the standalone idle
 //     exit: every flag, within half a second, then the helper exits;
@@ -12,8 +14,8 @@
 // A flag is restored only when the last connection that enabled it lets go,
 // only to a value the helper read, and only on the same process (pid, start
 // time and bundle id). An entry whose prior value is unknown is dropped and
-// the flag stays on until the app quits. VoiceOver's own flag,
-// AXEnhancedUserInterface, is never read or written.
+// the flag stays on until the app quits. `AXEnhancedUserInterface` is touched
+// only when the daemon calls `axEnhancedEnable` for an opted-in app.
 //
 // The state is shared by the serial queue (requests, connection ends) and the
 // signal queue (Stop, SIGTERM), so one lock guards it. An enable holds it from
@@ -55,16 +57,16 @@ func axTreeProcessFacts(pid: Int32) -> AxTreeProcessFacts? {
 }
 
 /// The flag's read and the raw AXError of the read, for the log.
-private func readFlag(_ app: AXUIElement) -> (read: AxTreeFlagRead, error: Int32) {
+private func readFlag(_ app: AXUIElement, attribute: String) -> (read: AxTreeFlagRead, error: Int32) {
     var raw: CFTypeRef?
-    let err = AXUIElementCopyAttributeValue(app, axManualAccessibilityAttribute as CFString, &raw)
+    let err = AXUIElementCopyAttributeValue(app, attribute as CFString, &raw)
     let value = (raw as? NSNumber)?.boolValue
     return (axTreeFlagRead(readError: err.rawValue, value: value), err.rawValue)
 }
 
-private func writeFlag(_ app: AXUIElement, _ value: Bool) -> AXError {
+private func writeFlag(_ app: AXUIElement, attribute: String, _ value: Bool) -> AXError {
     return AXUIElementSetAttributeValue(
-        app, axManualAccessibilityAttribute as CFString, value ? kCFBooleanTrue : kCFBooleanFalse)
+        app, attribute as CFString, value ? kCFBooleanTrue : kCFBooleanFalse)
 }
 
 /// Write the in-memory entries. Called with the lock held.
@@ -81,14 +83,16 @@ private func restoreEntryLocked(_ entry: AxTreeJournalEntry, callTimeout: Float?
     case .dropGone, .dropDenied:
         return true
     case .dropUnknown:
-        axTreeLog("pid \(entry.pid) (\(entry.bundleId)): prior value unknown, left on until the app quits")
+        axTreeLog("pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): prior value unknown, left on until the app quits")
         return true
     case .restore(let value):
         let app = appElement(for: entry.pid)
         if let timeout = callTimeout { AXUIElementSetMessagingTimeout(app, timeout) }
-        let err = writeFlag(app, value)
+        let err = writeFlag(app, attribute: entry.attribute, value)
         if err == .success || err == .invalidUIElement { return true }
-        axTreeLog("pid \(entry.pid) (\(entry.bundleId)): restore failed (\(axErrorName(err.rawValue))), kept for the next start")
+        axTreeLog(
+            "pid \(entry.pid) (\(entry.bundleId)) \(entry.attribute): restore failed (\(axErrorName(err.rawValue)) (\(err.rawValue))), kept for the next start"
+        )
         return false
     }
 }
@@ -108,36 +112,36 @@ private func restoreKeysLocked(_ keys: [AxTreeKey], callTimeout: Float?, deadlin
     if changed, let problem = persistLocked() { axTreeLog("could not save the journal: \(problem)") }
 }
 
-/// `axTreeEnable { pid }` from connection `connection`.
-func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable {
+private func performAxAttributeEnable(pid: Int32, attribute: String, connection: Int) throws -> WireAxTreeEnable {
     try requireNotStopped()
     try requireTrusted()
     try requireTargetNotDenied(pid: pid)
     guard let facts = axTreeProcessFacts(pid: pid) else {
         throw HelperError(
             code: "desktop-app-not-running",
-            message: "pid \(pid) is not a running application with a bundle id; its web accessibility tree was not changed."
+            message: "pid \(pid) is not a running application with a bundle id; \(attribute) was not changed."
         )
     }
     let app = appElement(for: pid)
     axTreeLock.lock()
     defer { axTreeLock.unlock() }
     try requireNotStopped()
-    let key = AxTreeKey(pid: pid, startTime: facts.startTime, attribute: axManualAccessibilityAttribute)
+    let key = AxTreeKey(pid: pid, startTime: facts.startTime, attribute: attribute)
     let existing = axTreeEntries.first(where: { $0.key == key })
-    let flag = existing == nil ? readFlag(app) : nil
+    let flag = existing == nil ? readFlag(app, attribute: attribute) : nil
     let step = axTreeEnableStep(existing: existing, read: flag?.read ?? .unreadable)
     switch step {
     case .alreadyOn:
         let answer = axTreeEnableAnswer(step, outcome: nil)
-        axTreeLog(axTreeEnableDiagnostic(pid: pid, readError: flag?.error, setError: nil, answer: answer))
+        axTreeLog(axTreeEnableDiagnostic(
+            pid: pid, attribute: attribute, readError: flag?.error, setError: nil, answer: answer))
         return WireAxTreeEnable(state: answer)
     case .join:
         break
     case .record(let prior):
         let entry = AxTreeJournalEntry(
             pid: pid, startTime: facts.startTime, bundleId: facts.bundleId,
-            attribute: axManualAccessibilityAttribute, prior: prior)
+            attribute: attribute, prior: prior)
         let before = axTreeEntries
         axTreeEntries = axTreeJournalAdding(axTreeEntries, entry).entries
         // Write-ahead: nothing is set unless the journal holds the prior value.
@@ -145,16 +149,17 @@ func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable
             axTreeEntries = before
             throw HelperError(
                 code: axTreeJournalFailedCode,
-                message: "could not record the prior value (\(problem)); the web accessibility tree was not changed."
+                message: "could not record the prior value for \(attribute) (\(problem)); the flag was not changed."
             )
         }
     }
     axTreeOwners.add(key, connection: connection)
-    let err = writeFlag(app, true)
+    let err = writeFlag(app, attribute: attribute, true)
     let outcome = axTreeSetOutcome(step: step, setError: err.rawValue)
     let answer = axTreeEnableAnswer(step, outcome: outcome)
     axTreeLog(axTreeEnableDiagnostic(
-        pid: pid, readError: flag?.error, setError: err.rawValue, answer: outcome == .failed ? "failed" : answer))
+        pid: pid, attribute: attribute, readError: flag?.error, setError: err.rawValue,
+        answer: outcome == .failed ? "failed" : answer))
     switch outcome {
     case .set:
         return WireAxTreeEnable(state: answer)
@@ -166,35 +171,59 @@ func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable
     case .failed:
         throw HelperError(
             code: desktopActionFailedCode,
-            message: "setting \(axManualAccessibilityAttribute) failed (\(axErrorName(err.rawValue))); the prior value stays recorded for the restore."
+            message: "setting \(attribute) failed (\(axErrorName(err.rawValue)) (\(err.rawValue))); the prior value stays recorded for the restore."
         )
     }
 }
 
-/// `axTreeRestore { pid }` from connection `connection`. Lets go of what that
-/// connection enabled on `pid`; nothing recorded is a no-op.
-func performAxTreeRestore(pid: Int32, connection: Int) throws {
+private func performAxAttributeRestore(pid: Int32, attribute: String, connection: Int) throws {
     try requireNotStopped()
     try requireTrusted()
     try requireTargetNotDenied(pid: pid)
     axTreeLock.lock()
     defer { axTreeLock.unlock() }
-    let mine = axTreeOwners.keys(ownedBy: connection).filter { $0.pid == pid }
-    let released = mine.filter { axTreeOwners.remove($0, connection: connection) }
-    restoreKeysLocked(released, callTimeout: nil)
+    let mine = axTreeOwners.keys(ownedBy: connection, pid: pid, attribute: attribute)
+    let released = Set(mine.filter { axTreeOwners.remove($0, connection: connection) })
+    restoreKeysLocked(axTreeRestoreOrder(axTreeEntries, releasing: released), callTimeout: nil)
 }
 
-/// The connection ended: restore what only it held. Runs on the serial queue.
+/// `axTreeEnable { pid }` from connection `connection`.
+func performAxTreeEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable {
+    return try performAxAttributeEnable(pid: pid, attribute: axManualAccessibilityAttribute, connection: connection)
+}
+
+/// `axTreeRestore { pid }` from connection `connection`. Lets go of
+/// `AXManualAccessibility` that `connection` enabled on `pid`; nothing recorded
+/// is a no-op.
+func performAxTreeRestore(pid: Int32, connection: Int) throws {
+    try performAxAttributeRestore(pid: pid, attribute: axManualAccessibilityAttribute, connection: connection)
+}
+
+/// `axEnhancedEnable { pid }` from connection `connection`.
+func performAxEnhancedEnable(pid: Int32, connection: Int) throws -> WireAxTreeEnable {
+    return try performAxAttributeEnable(pid: pid, attribute: axEnhancedUserInterfaceAttribute, connection: connection)
+}
+
+/// `axEnhancedRestore { pid }` from connection `connection`. Lets go of
+/// `AXEnhancedUserInterface` that `connection` enabled on `pid`; nothing
+/// recorded is a no-op.
+func performAxEnhancedRestore(pid: Int32, connection: Int) throws {
+    try performAxAttributeRestore(pid: pid, attribute: axEnhancedUserInterfaceAttribute, connection: connection)
+}
+
+/// The connection ended: restore what only it held, in reverse journal order.
+/// Runs on the serial queue.
 func restoreAxTreeFlags(ownedBy connection: Int) {
     axTreeLock.lock()
     defer { axTreeLock.unlock() }
     let mine = axTreeOwners.keys(ownedBy: connection)
-    let released = mine.filter { axTreeOwners.remove($0, connection: connection) }
-    restoreKeysLocked(released, callTimeout: nil)
+    let released = Set(mine.filter { axTreeOwners.remove($0, connection: connection) })
+    restoreKeysLocked(axTreeRestoreOrder(axTreeEntries, releasing: released), callTimeout: nil)
 }
 
-/// Stop, SIGTERM, SIGINT and the idle exit: restore everything, bounded by
-/// `axTreeExitBudgetSeconds`. What is left stays in the journal for the next start.
+/// Stop, SIGTERM, SIGINT and the idle exit: restore everything in reverse
+/// journal order, bounded by `axTreeExitBudgetSeconds`. What is left stays in
+/// the journal for the next start.
 func restoreAllAxTreeFlags() {
     let deadline = Date(timeIntervalSinceNow: axTreeExitBudgetSeconds)
     guard axTreeLock.lock(before: deadline) else {
@@ -202,11 +231,15 @@ func restoreAllAxTreeFlags() {
         return
     }
     defer { axTreeLock.unlock() }
-    restoreKeysLocked(axTreeEntries.map { $0.key }, callTimeout: axTreeExitCallTimeoutSeconds, deadline: deadline)
+    restoreKeysLocked(
+        axTreeRestoreOrder(axTreeEntries, releasing: Set(axTreeEntries.map { $0.key })),
+        callTimeout: axTreeExitCallTimeoutSeconds,
+        deadline: deadline
+    )
 }
 
 /// At start, before any client: adopt the journal at `path` and restore what a
-/// previous helper left on.
+/// previous helper left on, in reverse journal order.
 func replayAxTreeJournal(at path: String) {
     axTreeLock.lock()
     defer { axTreeLock.unlock() }
@@ -223,6 +256,9 @@ func replayAxTreeJournal(at path: String) {
             axTreeLog("no Accessibility permission; \(entries.count) journal entries kept for the next start")
             return
         }
-        restoreKeysLocked(entries.map { $0.key }, callTimeout: nil)
+        restoreKeysLocked(
+            axTreeRestoreOrder(entries, releasing: Set(entries.map { $0.key })),
+            callTimeout: nil
+        )
     }
 }

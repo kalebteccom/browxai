@@ -254,6 +254,14 @@ export class DesktopHelperClient implements DesktopDriver {
     await this.call("axTreeRestore", { pid });
   }
 
+  async axEnhancedEnable(pid: number): Promise<DesktopAxTreeState> {
+    return (await this.call("axEnhancedEnable", { pid })).state;
+  }
+
+  async axEnhancedRestore(pid: number): Promise<void> {
+    await this.call("axEnhancedRestore", { pid });
+  }
+
   /** Tell the helper this session is done, then drop the connection. A helper
    *  that is already gone is not an error here. */
   async close(): Promise<void> {

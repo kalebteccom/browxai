@@ -51,6 +51,8 @@ struct WireHello: Encodable {
 
 /// The `hello.features` entry for `axTreeEnable` and `axTreeRestore`.
 let desktopFeatureAxTree = "ax-tree"
+/// The `hello.features` entry for `axEnhancedEnable` and `axEnhancedRestore`.
+let desktopFeatureAxEnhanced = "ax-enhanced"
 
 struct WireAxTreeEnable: Encodable {
     /// `set`, `already-on` or `unsupported`.
