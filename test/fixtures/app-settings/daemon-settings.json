@@ -8,7 +8,8 @@
       "accepted": true,
       "capabilities": null,
       "desktopApps": null,
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "capabilities only",
@@ -16,7 +17,8 @@
       "accepted": true,
       "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
       "desktopApps": null,
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "one app needs no default",
@@ -24,7 +26,8 @@
       "accepted": true,
       "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
       "desktopApps": ["company.thebrowser.Browser"],
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "two apps and a default in another case",
@@ -32,7 +35,8 @@
       "accepted": true,
       "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
       "desktopApps": ["com.example.mail", "com.example.notes"],
-      "desktopApp": "COM.EXAMPLE.NOTES"
+      "desktopApp": "COM.EXAMPLE.NOTES",
+      "axTreeApps": null
     },
     {
       "name": "an empty app list",
@@ -40,7 +44,8 @@
       "accepted": true,
       "capabilities": null,
       "desktopApps": [],
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "a listed high-reach app",
@@ -48,7 +53,8 @@
       "accepted": true,
       "capabilities": null,
       "desktopApps": ["com.apple.Terminal"],
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "64 apps",
@@ -121,7 +127,8 @@
         "com.example.app62",
         "com.example.app63"
       ],
-      "desktopApp": "com.example.app63"
+      "desktopApp": "com.example.app63",
+      "axTreeApps": null
     },
     {
       "name": "pretty printed",
@@ -129,7 +136,44 @@
       "accepted": true,
       "capabilities": ["read"],
       "desktopApps": null,
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "one app with web accessibility tree",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"company.thebrowser.Browser\"], \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
+      "accepted": true,
+      "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+      "desktopApps": ["company.thebrowser.Browser"],
+      "desktopApp": null,
+      "axTreeApps": ["company.thebrowser.Browser"]
+    },
+    {
+      "name": "two apps with web accessibility tree in another case",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\", \"com.example.notes\"], \"desktopApp\": \"com.example.mail\", \"axTreeApps\": [\"COM.EXAMPLE.NOTES\"]}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": ["com.example.mail", "com.example.notes"],
+      "desktopApp": "com.example.mail",
+      "axTreeApps": ["COM.EXAMPLE.NOTES"]
+    },
+    {
+      "name": "an empty axTreeApps list",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": []}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": ["com.example.mail"],
+      "desktopApp": null,
+      "axTreeApps": []
+    },
+    {
+      "name": "an empty axTreeApps list with no desktopApps",
+      "text": "{\"version\": 1, \"axTreeApps\": []}",
+      "accepted": true,
+      "capabilities": null,
+      "desktopApps": null,
+      "desktopApp": null,
+      "axTreeApps": []
     },
     {
       "name": "not JSON",
@@ -240,7 +284,8 @@
       "accepted": true,
       "capabilities": ["read", "navigation", "action", "human", "self-approval"],
       "desktopApps": null,
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "human-gate-override",
@@ -248,7 +293,8 @@
       "accepted": true,
       "capabilities": ["read", "navigation", "action", "human", "human-gate-override"],
       "desktopApps": null,
-      "desktopApp": null
+      "desktopApp": null,
+      "axTreeApps": null
     },
     {
       "name": "operator-channel",
@@ -395,6 +441,69 @@
       "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\", \"com.example.notes\"]}",
       "accepted": false,
       "error": "no-default-app"
+    },
+    {
+      "name": "axTreeApps is text",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": \"com.example.mail\"}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "axTreeApps"
+    },
+    {
+      "name": "axTreeApps holds a number",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": [1]}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "axTreeApps"
+    },
+    {
+      "name": "axTreeApps is null",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": null}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "axTreeApps"
+    },
+    {
+      "name": "axTreeApps entry is not a bundle id",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": [\"mail\"]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "mail"
+    },
+    {
+      "name": "axTreeApps lists Browxai itself",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": [\"com.kalebtec.browxai\"]}",
+      "accepted": false,
+      "error": "self-app",
+      "detail": "com.kalebtec.browxai"
+    },
+    {
+      "name": "axTreeApps lists the same app twice in another case",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": [\"com.example.mail\", \"COM.example.MAIL\"]}",
+      "accepted": false,
+      "error": "duplicate-app",
+      "detail": "COM.example.MAIL"
+    },
+    {
+      "name": "axTreeApps entry off the list",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.mail\"], \"axTreeApps\": [\"com.example.notes\"]}",
+      "accepted": false,
+      "error": "ax-tree-app-not-listed",
+      "detail": "com.example.notes"
+    },
+    {
+      "name": "axTreeApps with no desktopApps",
+      "text": "{\"version\": 1, \"axTreeApps\": [\"com.example.mail\"]}",
+      "accepted": false,
+      "error": "ax-tree-app-not-listed",
+      "detail": "com.example.mail"
+    },
+    {
+      "name": "axTreeApps with an empty desktopApps list",
+      "text": "{\"version\": 1, \"desktopApps\": [], \"axTreeApps\": [\"com.example.mail\"]}",
+      "accepted": false,
+      "error": "ax-tree-app-not-listed",
+      "detail": "com.example.mail"
     }
   ]
 }

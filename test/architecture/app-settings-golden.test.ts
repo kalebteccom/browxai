@@ -29,6 +29,7 @@ import {
   isBrowxaiSelf,
 } from "../../src/engine/adapters/desktop/desktop-app-policy.js";
 import {
+  axTreeAppsFrom,
   desktopAppsFrom,
   desktopTargetFrom,
 } from "../../src/engine/adapters/desktop/desktop-config.js";
@@ -204,6 +205,7 @@ interface SettingsCase {
   capabilities?: string[] | null;
   desktopApps?: string[] | null;
   desktopApp?: string | null;
+  axTreeApps?: string[] | null;
   error?: string;
   detail?: string;
 }
@@ -219,14 +221,17 @@ describe("daemon-settings.json", () => {
     expect(settings.cases.length - accepted.length).toBeGreaterThanOrEqual(20);
   });
 
-  // The launcher turns an accepted file into BROWX_CAPABILITIES, BROWX_DESKTOP_APPS
-  // and BROWX_DESKTOP_APP. The daemon's own readers must take each one, so a file
-  // the app accepts never stops the daemon or every desktop session.
+  // The launcher turns an accepted file into BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
+  // BROWX_DESKTOP_APP and BROWX_DESKTOP_AX_TREE_APPS. The daemon's own readers must
+  // take each one, so a file the app accepts never stops the daemon or every desktop
+  // session.
   it.each(accepted.map((c) => [c.name, c] as const))("%s is accepted by the daemon", (_n, c) => {
+    expect("axTreeApps" in c, c.name).toBe(true);
     const env: NodeJS.ProcessEnv = {};
     if (c.capabilities) env.BROWX_CAPABILITIES = c.capabilities.join(",");
     if (c.desktopApps) env.BROWX_DESKTOP_APPS = c.desktopApps.join(",");
     if (c.desktopApp) env.BROWX_DESKTOP_APP = c.desktopApp;
+    if (c.axTreeApps) env.BROWX_DESKTOP_AX_TREE_APPS = c.axTreeApps.join(",");
     const caps = resolveCapabilities(env);
     expect(caps.warnings).toEqual([]);
     if (c.capabilities) expect([...caps.enabled].sort()).toEqual([...c.capabilities].sort());
@@ -235,6 +240,25 @@ describe("daemon-settings.json", () => {
     expect(apps.length).toBeLessThanOrEqual(settings.maxDesktopApps);
     for (const app of apps) expect(isBrowxaiSelf(app)).toBe(false);
     if (apps.length > 0) expect(() => desktopTargetFrom(env, "macos", apps)).not.toThrow();
+    const treeApps = axTreeAppsFrom(env, "macos", apps);
+    expect(treeApps.length).toBe(c.axTreeApps?.length ?? 0);
+    for (const app of treeApps) expect(isBrowxaiSelf(app)).toBe(false);
+  });
+
+  it("refuses each ax-tree-app-not-listed case the same way axTreeAppsFrom does", () => {
+    const offList = settings.cases.filter((c) => c.error === "ax-tree-app-not-listed");
+    expect(offList.length).toBeGreaterThanOrEqual(2);
+    for (const c of offList) {
+      const parsed = JSON.parse(c.text) as { desktopApps?: string[]; axTreeApps: string[] };
+      const env: NodeJS.ProcessEnv = {
+        BROWX_DESKTOP_AX_TREE_APPS: parsed.axTreeApps.join(","),
+      };
+      if (parsed.desktopApps) env.BROWX_DESKTOP_APPS = parsed.desktopApps.join(",");
+      const apps = desktopAppsFrom(env, "macos");
+      expect(() => axTreeAppsFrom(env, "macos", apps), c.name).toThrow(
+        /^desktop-setting-invalid: /,
+      );
+    }
   });
 
   it("refuses the capabilities the pane never offers, and accepts none of them", () => {

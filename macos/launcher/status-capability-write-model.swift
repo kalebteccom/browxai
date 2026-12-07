@@ -33,6 +33,7 @@ func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSett
     if let list = settings.capabilities { members.append("  \"capabilities\": " + jsonStringArray(list)) }
     if let list = settings.desktopApps { members.append("  \"desktopApps\": " + jsonStringArray(list)) }
     if let app = settings.desktopApp { members.append("  \"desktopApp\": " + jsonStringLiteral(app)) }
+    if let list = settings.axTreeApps { members.append("  \"axTreeApps\": " + jsonStringArray(list)) }
     let data = Data(("{\n" + members.joined(separator: ",\n") + "\n}\n").utf8)
     switch parseDaemonSettings(data) {
     case .failure(let error):
