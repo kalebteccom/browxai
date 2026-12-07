@@ -140,6 +140,8 @@ export const EN = {
   "menu.help": "Help",
   "menu.quit": "Quit",
   "menu.choose": "Choose an option. Enter picks {default}.",
+  "menu.setup-unavailable":
+    "Guided setup isn't in this version of browxai yet. Run browxai doctor to check this machine.",
 
   "prompt.yes-no.default-yes": "[Y/n]",
   "prompt.yes-no.default-no": "[y/N]",

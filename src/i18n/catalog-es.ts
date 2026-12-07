@@ -136,6 +136,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "menu.help": "Ayuda",
   "menu.quit": "Salir",
   "menu.choose": "Elige una opción. Enter elige {default}.",
+  "menu.setup-unavailable":
+    "La configuración guiada aún no está en esta versión de browxai. Ejecuta browxai doctor para revisar este equipo.",
 
   "prompt.yes-no.default-yes": "[S/n]",
   "prompt.yes-no.default-no": "[s/N]",
