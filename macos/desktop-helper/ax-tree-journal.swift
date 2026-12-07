@@ -12,18 +12,25 @@
 // independently. A prior value the helper could not read is `unknown`, and an
 // unknown entry is never restored, because writing `false` could switch off
 // VoiceOver or another assistive tool that turned the flag on (T12). For
-// `AXEnhancedUserInterface`, VoiceOver's running state is checked before every
-// write: if VoiceOver is on, an enable is skipped and a restore drops the entry
-// without writing `false`.
+// `AXEnhancedUserInterface`, VoiceOver's running state is checked as a
+// tri-state (`on`, `off`, `unknown`) before every write by combining
+// `CFPreferencesAppSynchronize` + `CFPreferencesCopyAppValue` with a Darwin
+// `proc_listpids`/`proc_pidpath` scan for VoiceOver: on `on` or `unknown`, an
+// enable is skipped and a restore drops the entry without writing `false`.
 //
 // Journal format versions:
 //   - version 1: legacy format carrying only `AXManualAccessibility` entries.
 //   - version 2: written whenever any entry names `AXEnhancedUserInterface` or
 //     any other non-manual attribute, so an older v1-only helper refuses to
 //     decode it instead of replaying an enhanced entry onto
-//     `AXManualAccessibility`.
-// Both v1 and v2 are decoded per entry; entries whose attribute this helper
-// does not manage are preserved untouched in memory and on disk.
+//     `AXManualAccessibility`. Downgrading to the v0.28.0 v1-only helper reads
+//     a v2 journal as unreadable, and that helper's next journal save
+//     overwrites the file, leaving any manual flags recorded in that v2 journal
+//     on until the target app quits.
+// Both v1 and v2 are decoded per entry at the JSON object level; entries whose
+// attribute this helper does not manage retain their raw JSON verbatim while
+// their process is still alive and matching, and are pruned once the process
+// exits or its start time or bundle id no longer matches.
 //
 // The file is `ax-tree.journal` in the socket's 0700 directory, next to the
 // Stop marker. Every write goes to a 0600 temp file opened O_CREAT, O_EXCL and
@@ -55,20 +62,91 @@ let axTreeExitBudgetSeconds: TimeInterval = 1.0
 /// Upper cap when scaling the exit restore budget with supported entry count.
 let axTreeExitBudgetCapSeconds: TimeInterval = 1.5
 
-/// Read VoiceOver's on/off state from CoreFoundation preferences. Uses
-/// CFPreferencesCopyAppValue to stay safe on the signal dispatch queue (AppKit
-/// NSWorkspace.shared.isVoiceOverEnabled main-thread safety is not guaranteed
-/// there). Verify on macOS that toggling VoiceOver updates this preference key.
-func isVoiceOverEnabled() -> Bool {
-    guard let raw = CFPreferencesCopyAppValue(
+/// Tri-state VoiceOver detection result. Both `.on` and `.unknown` block any
+/// write to `AXEnhancedUserInterface` (fail closed).
+enum VoiceOverState: Equatable {
+    case on
+    case off
+    case unknown
+}
+
+let voiceOverExecutableSuffix = "/VoiceOver.app/Contents/MacOS/VoiceOver"
+
+func isVoiceOverExecutablePath(_ path: String) -> Bool {
+    return path.hasSuffix(voiceOverExecutableSuffix)
+}
+
+func parseVoiceOverPreferenceValue(_ raw: Any?) -> VoiceOverState {
+    guard let raw = raw else { return .unknown }
+    if let number = raw as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue ? .on : .off
+        }
+        return number.intValue != 0 ? .on : .off
+    }
+    if let flag = raw as? Bool { return flag ? .on : .off }
+    return .unknown
+}
+
+/// Combine the preference and process VoiceOver signals. Either signal seeing
+/// VoiceOver on wins (`.on`); when the preference read fails (`.unknown`) and
+/// no process check succeeded (`.unknown`), fail closed as `.unknown`.
+func combineVoiceOverSignals(preference: VoiceOverState, process: VoiceOverState) -> VoiceOverState {
+    if preference == .on || process == .on { return .on }
+    if preference == .off || process == .off { return .off }
+    return .unknown
+}
+
+/// Synchronize and read VoiceOver's preference key via CoreFoundation (safe on
+/// the signal dispatch queue without AppKit).
+func readVoiceOverPreferenceState() -> VoiceOverState {
+    _ = CFPreferencesAppSynchronize("com.apple.universalaccess" as CFString)
+    let raw = CFPreferencesCopyAppValue(
         "voiceOverOnOffKey" as CFString,
         "com.apple.universalaccess" as CFString
-    ) else {
-        return false
+    )
+    return parseVoiceOverPreferenceValue(raw)
+}
+
+/// Check running current-user processes via Darwin libproc (no AppKit, no XPC,
+/// safe on the signal dispatch queue). Returns `.on` when VoiceOver is running,
+/// `.off` when the scan succeeds with no VoiceOver process, or `.unknown` when
+/// the process list cannot be read.
+func readVoiceOverProcessState() -> VoiceOverState {
+    let estimatedBytes = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), nil, 0)
+    guard estimatedBytes > 0 else { return .unknown }
+    let capacity = Int(estimatedBytes) / MemoryLayout<pid_t>.stride + 32
+    var pids = [pid_t](repeating: 0, count: capacity)
+    let actualBytes = proc_listpids(
+        UInt32(PROC_UID_ONLY),
+        getuid(),
+        &pids,
+        Int32(capacity * MemoryLayout<pid_t>.stride)
+    )
+    guard actualBytes > 0 else { return .unknown }
+    let count = Int(actualBytes) / MemoryLayout<pid_t>.stride
+    guard count > 0 else { return .unknown }
+    var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    var readAny = false
+    for i in 0..<count {
+        let pid = pids[i]
+        guard pid > 0 else { continue }
+        let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+        if len > 0 {
+            readAny = true
+            if isVoiceOverExecutablePath(String(cString: pathBuf)) { return .on }
+        }
     }
-    if let flag = raw as? Bool { return flag }
-    if let number = raw as? NSNumber { return number.boolValue }
-    return false
+    return readAny ? .off : .unknown
+}
+
+/// Tri-state VoiceOver check combining synchronized preferences and live
+/// process inspection.
+func readVoiceOverState() -> VoiceOverState {
+    return combineVoiceOverSignals(
+        preference: readVoiceOverPreferenceState(),
+        process: readVoiceOverProcessState()
+    )
 }
 
 /// Exit restore budget on Stop, SIGTERM, SIGINT and idle exit. One hung app
@@ -80,12 +158,12 @@ func axTreeExitBudget(supportedEntryCount: Int) -> TimeInterval {
     return min(axTreeExitBudgetCapSeconds, max(axTreeExitBudgetSeconds, scaled))
 }
 
-/// Write version 1 when every entry is AXManualAccessibility, and version 2
-/// whenever any entry names AXEnhancedUserInterface or another attribute so an
-/// older v1-only helper never misapplies a non-manual entry onto
-/// AXManualAccessibility.
+/// Write version 1 when every entry is AXManualAccessibility with no preserved
+/// raw JSON, and version 2 whenever any entry names AXEnhancedUserInterface or
+/// another attribute so an older v1-only helper never misapplies a non-manual
+/// entry onto AXManualAccessibility.
 func axTreeJournalVersionFor(_ entries: [AxTreeJournalEntry]) -> Int {
-    return entries.allSatisfy { $0.attribute == axManualAccessibilityAttribute }
+    return entries.allSatisfy { $0.attribute == axManualAccessibilityAttribute && $0.rawJSON == nil }
         ? axTreeJournalVersionV1
         : axTreeJournalVersion
 }
@@ -108,7 +186,7 @@ struct AxTreeKey: Hashable {
     let attribute: String
 }
 
-struct AxTreeJournalEntry: Codable, Equatable {
+struct AxTreeJournalEntry: Equatable {
     let pid: Int32
     /// The process start time in microseconds since 1970, from the kernel, so a
     /// reused pid never matches.
@@ -116,6 +194,26 @@ struct AxTreeJournalEntry: Codable, Equatable {
     let bundleId: String
     let attribute: String
     let prior: AxTreePrior
+    /// Original canonical JSON bytes for an unsupported-attribute entry written
+    /// by a newer helper, preserved verbatim on re-save without dropping extra
+    /// fields or newer `prior` shapes. Nil for managed entries.
+    let rawJSON: Data?
+
+    init(
+        pid: Int32,
+        startTime: Int64,
+        bundleId: String,
+        attribute: String,
+        prior: AxTreePrior,
+        rawJSON: Data? = nil
+    ) {
+        self.pid = pid
+        self.startTime = startTime
+        self.bundleId = bundleId
+        self.attribute = attribute
+        self.prior = prior
+        self.rawJSON = rawJSON
+    }
 
     var key: AxTreeKey { AxTreeKey(pid: pid, startTime: startTime, attribute: attribute) }
 }
@@ -168,17 +266,17 @@ enum AxTreeEnableStep: Equatable {
 }
 
 /// Only a read of `true` stops a normal enable. For `AXEnhancedUserInterface`,
-/// running VoiceOver also stops the enable so browxai never touches or records
-/// a false prior for a screen-reader flag VoiceOver owns. A read that fails,
-/// unsupported included, records `unknown` and goes on to the write, which
-/// decides whether the app has the switch.
+/// VoiceOver being `.on` or `.unknown` also stops the enable so browxai never
+/// touches or records a false prior while VoiceOver is running or unreadable.
+/// A read that fails, unsupported included, records `unknown` and goes on to
+/// the write, which decides whether the app has the switch.
 func axTreeEnableStep(
     existing: AxTreeJournalEntry?,
     read: AxTreeFlagRead,
     attribute: String = axManualAccessibilityAttribute,
-    voiceOverOn: Bool = false
+    voiceOver: VoiceOverState = .off
 ) -> AxTreeEnableStep {
-    if attribute == axEnhancedUserInterfaceAttribute && voiceOverOn {
+    if attribute == axEnhancedUserInterfaceAttribute && voiceOver != .off {
         if existing == nil && read == .value(true) { return .alreadyOn }
         return .skipVoiceOver
     }
@@ -261,19 +359,21 @@ enum AxTreeReplayStep: Equatable {
 }
 
 /// What a restore or startup replay does with one journal entry. `facts` is nil
-/// when the pid is not running.
+/// when the pid is not running. Liveness and process identity are checked before
+/// `.keepUnsupported`, so dead or mismatched unsupported entries are pruned
+/// cleanly while live ones stay preserved verbatim.
 func axTreeReplayStep(
     _ entry: AxTreeJournalEntry,
     facts: AxTreeProcessFacts?,
     denied: Bool,
-    voiceOverOn: Bool = false
+    voiceOver: VoiceOverState = .off
 ) -> AxTreeReplayStep {
-    guard axTreeSupportedAttributes.contains(entry.attribute) else { return .keepUnsupported }
     guard let facts = facts, facts.startTime == entry.startTime, facts.bundleId == entry.bundleId else {
         return .dropGone
     }
+    guard axTreeSupportedAttributes.contains(entry.attribute) else { return .keepUnsupported }
     if denied { return .dropDenied }
-    if entry.attribute == axEnhancedUserInterfaceAttribute && voiceOverOn {
+    if entry.attribute == axEnhancedUserInterfaceAttribute && voiceOver != .off {
         return .dropVoiceOver
     }
     switch axTreeRestoreStep(entry.prior) {
@@ -344,42 +444,111 @@ struct AxTreeOwners: Equatable {
 
 // MARK: - Encoding
 
-private struct AxTreeJournalFile: Codable {
-    let version: Int
-    let entries: [AxTreeJournalEntry]
+private func exactWholeInt(_ value: Any?) -> Int? {
+    guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+    let d = num.doubleValue
+    guard d.isFinite, d.truncatingRemainder(dividingBy: 1) == 0,
+        d >= Double(Int.min), d <= Double(Int.max)
+    else { return nil }
+    return Int(d)
+}
+
+private func exactWholeInt32(_ value: Any?) -> Int32? {
+    guard let n = exactWholeInt(value), n >= Int(Int32.min), n <= Int(Int32.max) else { return nil }
+    return Int32(n)
+}
+
+private func exactWholeInt64(_ value: Any?) -> Int64? {
+    guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+    let d = num.doubleValue
+    guard d.isFinite, d.truncatingRemainder(dividingBy: 1) == 0 else { return nil }
+    return num.int64Value
 }
 
 func encodeAxTreeJournal(_ entries: [AxTreeJournalEntry]) -> Data? {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let version = axTreeJournalVersionFor(entries)
-    return try? encoder.encode(AxTreeJournalFile(version: version, entries: entries))
+    var rawEntries: [Any] = []
+    rawEntries.reserveCapacity(entries.count)
+    for entry in entries {
+        if let rawJSON = entry.rawJSON,
+            let obj = try? JSONSerialization.jsonObject(with: rawJSON, options: []) as? [String: Any]
+        {
+            rawEntries.append(obj)
+        } else {
+            rawEntries.append([
+                "pid": Int(entry.pid),
+                "startTime": entry.startTime,
+                "bundleId": entry.bundleId,
+                "attribute": entry.attribute,
+                "prior": entry.prior.rawValue,
+            ])
+        }
+    }
+    let payload: [String: Any] = [
+        "version": axTreeJournalVersionFor(entries),
+        "entries": rawEntries,
+    ]
+    return try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 }
 
-/// Decode a v1 or v2 journal per entry. Unknown attribute names are preserved
-/// untouched as entries so a journal written by a newer helper still replays
-/// supported attributes and keeps unknown ones intact. Returns nil for
-/// malformed JSON, an unknown version, or an entry with an invalid schema.
+/// Decode a v1 or v2 journal per entry at the JSON object level.
+/// - Requires `"version"` to be exact whole integer `1` or `2` (rejects
+///   booleans like `true` and non-whole numbers like `2.5`).
+/// - Supported attributes (`AXManualAccessibility`, `AXEnhancedUserInterface`)
+///   decode into typed entries.
+/// - Unsupported attributes retain their original raw JSON object verbatim
+///   (preserving extra fields and any newer `prior` shape).
+/// - A single malformed or unknown-prior entry does not fail the whole file:
+///   valid managed entries and preserved unsupported entries are still returned.
+///   Returns nil only when the container itself is invalid or a non-empty array
+///   contains zero usable entries.
 func decodeAxTreeJournal(_ data: Data) -> [AxTreeJournalEntry]? {
     guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
         let dict = raw as? [String: Any],
-        let versionNum = dict["version"] as? NSNumber,
-        CFGetTypeID(versionNum) != CFBooleanGetTypeID(),
+        let version = exactWholeInt(dict["version"]),
+        version == axTreeJournalVersionV1 || version == axTreeJournalVersion,
         let rawEntries = dict["entries"] as? [Any]
     else { return nil }
-    let version = versionNum.intValue
-    guard version == axTreeJournalVersionV1 || version == axTreeJournalVersion else { return nil }
-    let decoder = JSONDecoder()
+    if rawEntries.isEmpty { return [] }
     var entries: [AxTreeJournalEntry] = []
     entries.reserveCapacity(rawEntries.count)
     for item in rawEntries {
-        guard JSONSerialization.isValidJSONObject(item),
-            let itemData = try? JSONSerialization.data(withJSONObject: item, options: []),
-            let entry = try? decoder.decode(AxTreeJournalEntry.self, from: itemData)
-        else { return nil }
-        entries.append(entry)
+        guard let obj = item as? [String: Any],
+            let pid = exactWholeInt32(obj["pid"]),
+            let startTime = exactWholeInt64(obj["startTime"]),
+            let bundleId = obj["bundleId"] as? String,
+            let attribute = obj["attribute"] as? String, !attribute.isEmpty
+        else { continue }
+        if axTreeSupportedAttributes.contains(attribute) {
+            guard let priorRaw = obj["prior"] as? String,
+                let prior = AxTreePrior(rawValue: priorRaw)
+            else { continue }
+            entries.append(
+                AxTreeJournalEntry(
+                    pid: pid,
+                    startTime: startTime,
+                    bundleId: bundleId,
+                    attribute: attribute,
+                    prior: prior
+                )
+            )
+        } else {
+            guard let rawData = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+                continue
+            }
+            let parsedPrior = (obj["prior"] as? String).flatMap(AxTreePrior.init(rawValue:)) ?? .unknown
+            entries.append(
+                AxTreeJournalEntry(
+                    pid: pid,
+                    startTime: startTime,
+                    bundleId: bundleId,
+                    attribute: attribute,
+                    prior: parsedPrior,
+                    rawJSON: rawData
+                )
+            )
+        }
     }
-    return entries
+    return entries.isEmpty ? nil : entries
 }
 
 // MARK: - File IO
