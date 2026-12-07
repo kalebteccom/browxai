@@ -20,6 +20,8 @@ export type RuntimeArgs =
       noAgent: boolean;
       /** `--link`: symlink the launcher into ~/.local/bin. */
       link: boolean;
+      /** `--verbose`: print the runtime folder, launcher and node by path. */
+      verbose: boolean;
     }
   | {
       verb: "update";
@@ -40,7 +42,7 @@ export type RuntimeArgs =
 export const RUNTIME_USAGE =
   "usage: browxai runtime <install|update|status|notes|config|rollback|gc|uninstall> [flags]\n" +
   "  install [--dir PATH] [--channel latest|next] [--no-agent] [--link] [--write-client-config]\n" +
-  "          [--profile-dir DIR]...\n" +
+  "          [--profile-dir DIR]... [--verbose]\n" +
   "                    create the runtime directory, record this node, write the\n" +
   "                    launcher <runtime>/bin/browxai, install the channel's version\n" +
   "                    as update does, then install the background job that runs\n" +
@@ -51,6 +53,7 @@ export const RUNTIME_USAGE =
   "                    --write-client-config rewrites entries that run an installed\n" +
   "                    browxai or npx browxai in the active config of each client.\n" +
   "                    --profile-dir DIR adds one more config directory, once per DIR.\n" +
+  "                    --verbose also prints the runtime folder, the launcher and node.\n" +
   "  update [--check] [--version V] [--allow-major] [--now] [--auto]\n" +
   "                    install the channel's newest version, or V, into staging, check\n" +
   "                    its npm signatures, run it once (--version, MCP handshake,\n" +
@@ -128,6 +131,7 @@ function parseInstall(rest: readonly string[]): RuntimeArgs | undefined {
     "--profile-dir": "value",
     "--no-agent": "bool",
     "--link": "bool",
+    "--verbose": "bool",
   });
   if (!r) return undefined;
   const channel = str(r.flags, "--channel");
@@ -144,6 +148,7 @@ function parseInstall(rest: readonly string[]): RuntimeArgs | undefined {
     profileDirs: r.profileDirs,
     noAgent: r.flags.has("--no-agent"),
     link: r.flags.has("--link"),
+    verbose: r.flags.has("--verbose"),
   };
 }
 

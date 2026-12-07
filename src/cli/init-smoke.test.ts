@@ -19,11 +19,21 @@ function fakeHost(): SignalHost & { emitter: EventEmitter; exits: number[] } {
 
 describe("runSmoke", () => {
   it("says what to do when the built cli is missing, without starting anything", async () => {
-    const res = await runSmoke({ distCli: join(tmpdir(), "browxai-no-such-dir", "cli.js") });
+    const distCli = join(tmpdir(), "browxai-no-such-dir", "cli.js");
+    const res = await runSmoke({ distCli });
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/^✗ /);
-    expect(res.message).toContain("pnpm build");
+    expect(res.message).toContain("Some browxai files are missing");
+    expect(res.message).toContain("Install browxai again");
     expect(res.message).toContain("--no-smoke");
+    expect(res.message).not.toContain(distCli);
+  });
+
+  it("names the missing cli.js only under --verbose, and speaks Spanish when asked", async () => {
+    const distCli = join(tmpdir(), "browxai-no-such-dir", "cli.js");
+    const res = await runSmoke({ distCli, verbose: true, lang: "es" });
+    expect(res.message).toContain(`Esta instalación: ${distCli}`);
+    expect(res.message).toContain("Faltan archivos de browxai");
   });
 });
 

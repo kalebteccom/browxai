@@ -6,6 +6,8 @@
 // The probe opens a connection and closes it. It sends nothing, does no MCP handshake
 // and gives up after 2 seconds. Like the rest of the row it never fails doctor.
 
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 import { connectOwnSocket, SocketGuardError } from "../transport/socket-guard.js";
 import type { Check } from "./doctor.js";
 import { macosAppFacts, type MacosAppOptions } from "./doctor-macos-app.js";
@@ -56,6 +58,10 @@ export interface MacosAppCheckOptions extends MacosAppOptions {
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
   probe?: (path: string) => Promise<DaemonProbe>;
+  /** `doctor --verbose`: name the socket and the launcher in the next step. */
+  verbose?: boolean;
+  /** The language of the default next step. English when absent. */
+  lang?: Lang;
 }
 
 /**
@@ -71,11 +77,11 @@ export async function macosAppCheck(opts: MacosAppCheckOptions = {}): Promise<Ch
   const found = await (opts.probe ?? probeDaemon)(socket);
   if (found.reachable) return { ...row, detail: `${row.detail}, daemon reachable` };
 
-  const launcher = appLauncherOf(opts.run ?? runCommand, app) ?? "the app's launcher";
-  const why = found.refused === undefined ? "" : ` The socket was not tried: ${found.refused}`;
-  const next =
-    `no daemon answers on ${socket}, so an MCP client set up with \`browxai bridge\` has no server. ` +
-    `Check the login agent with \`"${launcher}" login-item status\`.${why}`;
+  // The socket and the launcher are internal paths, so the default next step is
+  // a plain sentence and `--verbose` names them.
+  const next = opts.verbose
+    ? verboseNext(socket, appLauncherOf(opts.run ?? runCommand, app), found.refused)
+    : createTranslator(opts.lang ?? DEFAULT_LANG).t("doctor.macos-app.no-daemon");
   return {
     name: row.name,
     ok: true,
@@ -83,4 +89,14 @@ export async function macosAppCheck(opts: MacosAppCheckOptions = {}): Promise<Ch
     detail: `${row.detail}, no daemon on the socket`,
     fix: row.fix ? `${row.fix} ${next}` : next,
   };
+}
+
+/** The `--verbose` next step: the socket, the launcher command, and why the
+ *  socket was refused when it was. */
+function verboseNext(socket: string, launcher: string | undefined, refused?: string): string {
+  const why = refused === undefined ? "" : ` The socket was not tried: ${refused}`;
+  return (
+    `no daemon answers on ${socket}, so an MCP client set up with \`browxai bridge\` has no server. ` +
+    `Check the login agent with \`"${launcher ?? "the app's launcher"}" login-item status\`.${why}`
+  );
 }

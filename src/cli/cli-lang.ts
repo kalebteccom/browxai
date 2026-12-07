@@ -40,3 +40,10 @@ export function resolveCliLang(inputs: CliLangInputs): ResolvedLang {
   const record = recordLanguage(inputs.readRecord ?? readOwnRecord);
   return resolveLang({ flag: inputs.flag, record, env: inputs.env });
 }
+
+/** The language this process speaks, from its own flags-free environment and
+ *  this user's setup record. The command registrations pass it to the commands
+ *  whose lines come from the catalog. */
+export function processCliLang(): ResolvedLang["lang"] {
+  return resolveCliLang({ env: process.env }).lang;
+}

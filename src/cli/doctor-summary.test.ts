@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { docsUrl } from "../util/docs-links.js";
 import type { Check } from "./doctor.js";
-import { formatDoctor, summarize } from "./doctor-summary.js";
+import { formatDoctor, hidePaths, summarize } from "./doctor-summary.js";
 
 const OK: Check[] = [
   { name: "node", ok: true, detail: "v22.1.0" },
@@ -242,5 +242,57 @@ describe("doctor summary", () => {
     expect(allOk).toBe(true);
     expect(text).toContain("⚠ b");
     expect(text).toContain("all checks passed.");
+  });
+});
+
+describe("doctor summary: paths and the short command", () => {
+  const HIDDEN = "(path shown with --verbose)";
+
+  it("hides absolute paths and keeps URLs, relative paths and placeholders", () => {
+    expect(hidePaths("dist/cli.js missing at /opt/x/dist/cli.js.", HIDDEN)).toBe(
+      `dist/cli.js missing at ${HIDDEN}.`,
+    );
+    expect(hidePaths('run "/Applications/B.app/Contents/MacOS/l" now', HIDDEN)).toBe(
+      `run "${HIDDEN}" now`,
+    );
+    expect(hidePaths("see C:\\Users\\me\\x.json", HIDDEN)).toBe(`see ${HIDDEN}`);
+    for (const kept of [
+      "see https://browxai.com/guides/x/ for more",
+      "fix <workspace>/plugins.json by hand",
+      "uses ~/.browxai/profile",
+      "and/or plugins/node_modules/",
+    ])
+      expect(hidePaths(kept, HIDDEN)).toBe(kept);
+  });
+
+  it("keeps paths out of the short summary and in --verbose", () => {
+    const row: Check = {
+      name: "plugins",
+      ok: false,
+      detail: "orphan install: x present in /w/plugins/node_modules but not declared",
+      fix: "fix the JSON in /w/plugins.json",
+    };
+    const checks = [...OK.filter((c) => c.name !== "plugins"), row];
+    const brief = formatDoctor(checks, OPTS).text;
+    expect(brief).not.toContain("/w/plugins");
+    expect(brief).toContain(`present in ${HIDDEN} but`);
+    expect(brief).toContain(`next: fix the JSON in ${HIDDEN}`);
+    expect(formatDoctor(checks, { ...OPTS, verbose: true }).text).toContain("/w/plugins.json");
+  });
+
+  it("suggests the short command when browxai on PATH is this install", () => {
+    const { text } = formatDoctor(OK, { ...OPTS, command: "browxai" });
+    expect(text).toContain("claude mcp add browxai -- browxai\n");
+    expect(text).toContain("run browxai init <dir> or see");
+    expect(text).not.toContain("npx");
+    const app = formatDoctor(OK, { ...OPTS, command: "browxai bridge" }).text;
+    expect(app).toContain("claude mcp add browxai -- browxai bridge\n");
+  });
+
+  it("prints its catalog lines in Spanish", () => {
+    const { text } = formatDoctor(OK, { ...OPTS, lang: "es" });
+    expect(text).toContain(
+      "Para añadir browxai a Claude Code: claude mcp add browxai -- npx -y browxai",
+    );
   });
 });

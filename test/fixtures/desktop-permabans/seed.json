@@ -1,0 +1,188 @@
+{
+  "rule": "Each identity reduces to a match key: the macOS bundle id, the Windows path: image file name or aumid: package family name, the Linux exe: file name or desktop: file id without .desktop. Keys compare without case. An entry matches its own key; a family entry also matches any key that starts with the entry plus a dot.",
+  "entries": {
+    "macos": [
+      { "key": "com.kalebtec.browxai", "family": true, "self": true, "name": "Browxai" },
+      {
+        "key": "com.apple.systempreferences",
+        "family": false,
+        "self": false,
+        "name": "System Settings"
+      },
+      { "key": "com.apple.settings", "family": true, "self": false, "name": "System Settings" },
+      { "key": "com.apple.preference", "family": true, "self": false, "name": "System Settings" },
+      { "key": "com.apple.SecurityAgent", "family": false, "self": false },
+      { "key": "com.apple.LocalAuthentication.UIAgent", "family": false, "self": false },
+      { "key": "com.apple.UserNotificationCenter", "family": false, "self": false },
+      { "key": "com.apple.CoreServicesUIAgent", "family": false, "self": false },
+      { "key": "com.apple.loginwindow", "family": false, "self": false }
+    ],
+    "windows": [
+      { "key": "browxai-desktop-helper.exe", "family": false, "self": true, "name": "Browxai" },
+      { "key": "consent.exe", "family": false, "self": false },
+      { "key": "CredentialUIBroker.exe", "family": false, "self": false },
+      { "key": "LogonUI.exe", "family": false, "self": false }
+    ],
+    "linux": [
+      { "key": "browxai-desktop-helper", "family": false, "self": true, "name": "Browxai" },
+      { "key": "polkit-gnome-authentication-agent-1", "family": false, "self": false },
+      { "key": "polkit-kde-authentication-agent-1", "family": false, "self": false },
+      { "key": "lxpolkit", "family": false, "self": false },
+      { "key": "xdg-desktop-portal-gnome", "family": false, "self": false },
+      { "key": "xdg-desktop-portal-kde", "family": false, "self": false }
+    ]
+  },
+  "refuses": [
+    { "platform": "macos", "identity": "com.kalebtec.browxai", "code": "desktop-app-self" },
+    { "platform": "macos", "identity": "COM.KALEBTEC.BROWXAI", "code": "desktop-app-self" },
+    {
+      "platform": "macos",
+      "identity": "com.kalebtec.browxai.desktop-helper",
+      "code": "desktop-app-self"
+    },
+    { "platform": "macos", "identity": "com.kalebtec.browxai.node", "code": "desktop-app-self" },
+    { "platform": "macos", "identity": "com.kalebtec.browxai.updater", "code": "desktop-app-self" },
+    {
+      "platform": "macos",
+      "identity": "com.kalebtec.browxai.fixture-macos",
+      "code": "desktop-app-self"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.systempreferences",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "COM.APPLE.SYSTEMPREFERENCES",
+      "code": "desktop-app-permabanned"
+    },
+    { "platform": "macos", "identity": "com.apple.settings", "code": "desktop-app-permabanned" },
+    {
+      "platform": "macos",
+      "identity": "com.apple.settings.PrivacySecurity.extension",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.Settings.Accessibility",
+      "code": "desktop-app-permabanned"
+    },
+    { "platform": "macos", "identity": "com.apple.preference", "code": "desktop-app-permabanned" },
+    {
+      "platform": "macos",
+      "identity": "com.apple.preference.security",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.SecurityAgent",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.securityagent",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.LocalAuthentication.UIAgent",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.UserNotificationCenter",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "macos",
+      "identity": "com.apple.CoreServicesUIAgent",
+      "code": "desktop-app-permabanned"
+    },
+    { "platform": "macos", "identity": "com.apple.loginwindow", "code": "desktop-app-permabanned" },
+    {
+      "platform": "windows",
+      "identity": "path:C:\\Users\\a\\.browxai-helpers\\bin\\browxai-desktop-helper.exe",
+      "code": "desktop-app-self"
+    },
+    {
+      "platform": "windows",
+      "identity": "path:C:\\Windows\\System32\\consent.exe",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "windows",
+      "identity": "path:C:\\WINDOWS\\SYSTEM32\\CONSENT.EXE",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "windows",
+      "identity": "path:C:\\Windows\\System32\\CredentialUIBroker.exe",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "windows",
+      "identity": "path:C:\\Windows\\System32\\LogonUI.exe",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "linux",
+      "identity": "exe:/home/a/.browxai-helpers/bin/browxai-desktop-helper",
+      "code": "desktop-app-self"
+    },
+    {
+      "platform": "linux",
+      "identity": "exe:/usr/libexec/polkit-gnome-authentication-agent-1",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "linux",
+      "identity": "desktop:polkit-gnome-authentication-agent-1.desktop",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "linux",
+      "identity": "exe:/usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1",
+      "code": "desktop-app-permabanned"
+    },
+    { "platform": "linux", "identity": "exe:/usr/bin/lxpolkit", "code": "desktop-app-permabanned" },
+    {
+      "platform": "linux",
+      "identity": "exe:/usr/libexec/xdg-desktop-portal-gnome",
+      "code": "desktop-app-permabanned"
+    },
+    {
+      "platform": "linux",
+      "identity": "exe:/usr/libexec/xdg-desktop-portal-kde",
+      "code": "desktop-app-permabanned"
+    }
+  ],
+  "nearMisses": [
+    { "platform": "macos", "identity": "com.kalebtec.browxaiother" },
+    { "platform": "macos", "identity": "com.kalebtec.browxaiX" },
+    { "platform": "macos", "identity": "com.kalebtec.browxai-fixture.macos" },
+    { "platform": "macos", "identity": "com.kalebtec.fixture-macos" },
+    { "platform": "macos", "identity": "com.kalebtec.browx" },
+    { "platform": "macos", "identity": "org.kalebtec.browxai" },
+    { "platform": "macos", "identity": "com.apple.settingsfoo" },
+    { "platform": "macos", "identity": "com.apple.preferences" },
+    { "platform": "macos", "identity": "com.apple.preferencepane" },
+    { "platform": "macos", "identity": "com.apple.systempreferences.extension" },
+    { "platform": "macos", "identity": "com.apple.SecurityAgentX" },
+    { "platform": "macos", "identity": "com.apple.SecurityAgent.helper" },
+    { "platform": "macos", "identity": "com.apple.loginwindowx" },
+    { "platform": "macos", "identity": "com.apple.finder" },
+    { "platform": "macos", "identity": "com.apple.ActivityMonitor" },
+    { "platform": "macos", "identity": "com.apple.keychainaccess" },
+    { "platform": "macos", "identity": "com.apple.Terminal" },
+    { "platform": "windows", "identity": "path:C:\\Windows\\System32\\consent.exe.bak" },
+    { "platform": "windows", "identity": "path:C:\\Tools\\notconsent.exe" },
+    { "platform": "windows", "identity": "path:C:\\Windows\\System32\\LogonUI2.exe" },
+    { "platform": "windows", "identity": "path:C:\\Tools\\browxai-desktop-helper2.exe" },
+    { "platform": "windows", "identity": "aumid:Contoso.Consent_8wekyb3d8bbwe!App" },
+    { "platform": "linux", "identity": "exe:/usr/bin/polkit-gnome-authentication-agent-2" },
+    { "platform": "linux", "identity": "exe:/usr/libexec/xdg-desktop-portal" },
+    { "platform": "linux", "identity": "exe:/usr/libexec/xdg-desktop-portal-gtk" },
+    { "platform": "linux", "identity": "exe:/usr/bin/browxai-desktop-helper.sh" }
+  ]
+}

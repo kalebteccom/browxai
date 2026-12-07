@@ -206,6 +206,7 @@ function install(
     profileDirs: parsed.profileDirs,
     agent: !parsed.noAgent,
     ...(parsed.link ? { linkHome: flow.home } : {}),
+    verbose: parsed.verbose,
   };
   return installFlow(paths, want, flow, io);
 }

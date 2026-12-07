@@ -19,6 +19,9 @@ import { commandFor, registeredCommands, usageFor } from "./cli/command-registry
 import { helpTarget, wantsHelp } from "./cli/help.js";
 import { firstStartLine } from "./cli/runtime-notes.js";
 import { lockStdoutForMcp } from "./cli/ui/stdio-guard.js";
+import { decideNoArgMode, STDIO_FLAG } from "./cli/menu-guard.js";
+import { actOnChoice, completedOnceFrom, runMenu } from "./cli/menu.js";
+import { resolveCliLang } from "./cli/cli-lang.js";
 import { log } from "./util/logging.js";
 import { redactUrlForLog } from "./util/url-sanitizer.js";
 import { resolveConfig } from "./util/config.js";
@@ -32,7 +35,9 @@ const USAGE = `browxai drives a browser for an AI agent over MCP (Model Context 
 
 Usage: browxai [subcommand]
 
-  browxai                       start the MCP server on stdio (the default)
+  browxai                       start the MCP server on stdio (the default).
+                                In a terminal, with no arguments and CI unset,
+                                show a short menu instead.
   browxai doctor [--verbose]    check this machine and its setup (run this
                                 first). --verbose prints every check.
   browxai chrome start [opts]   launch a Chrome that browxai can attach to
@@ -109,6 +114,8 @@ Usage: browxai [subcommand]
                                 android-app or electron. Overrides BROWX_ENGINE.
                                 android implies attach mode (real Chrome on
                                 Android over adb, no BROWX_ATTACH_CDP needed).
+  --stdio                       start the MCP server on stdio even in a
+                                terminal, with no menu
   --version, -v                 print the browxai version
   --help, -h, help              print this text. After a subcommand, print that
                                 subcommand's usage (\`browxai chrome --help\`).
@@ -167,7 +174,8 @@ async function main(): Promise<void> {
       process.exit(0);
       break;
     case undefined:
-      break; // fall through to MCP server
+    case STDIO_FLAG:
+      break; // fall through to the menu guard, then the MCP server
     default:
       // `--engine <kind>` / `--engine=<kind>` is a SERVER-mode flag, not a
       // subcommand — when it appears first (`browxai --engine firefox`) it lands
@@ -181,6 +189,34 @@ async function main(): Promise<void> {
         `unknown subcommand "${subcommand}". Valid: ${registeredCommands().join(" | ")} | (no args = start MCP server). Run \`browxai --help\` for details.\n`,
       );
       process.exit(2);
+  }
+
+  // A person at a terminal who typed `browxai` alone gets the menu. Everyone
+  // else, an MCP client on piped stdio first of all, gets the server below, as
+  // before the menu existed. The guard itself writes nothing.
+  const mode = decideNoArgMode({
+    argv,
+    stdinIsTTY: process.stdin.isTTY === true,
+    stdoutIsTTY: process.stdout.isTTY === true,
+    env: process.env,
+  });
+  if (mode === "menu") {
+    const deps = {
+      stdout: process.stdout,
+      env: process.env,
+      lang: resolveCliLang({ env: process.env }).lang,
+    };
+    const choice = await runMenu({
+      ...deps,
+      stdin: process.stdin,
+      version: PACKAGE_VERSION,
+      completedOnce: completedOnceFrom(),
+    });
+    const outcome = await actOnChoice(choice, deps, {
+      doctor: () => commandFor("doctor")!([]),
+      help: () => void process.stdout.write(USAGE),
+    });
+    if ("exit" in outcome) process.exit(outcome.exit);
   }
 
   // Default: MCP server. stdout is the MCP wire from here on, so the CLI output

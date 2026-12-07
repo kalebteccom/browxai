@@ -68,9 +68,35 @@ describe("browxai runtime install", () => {
     expect(statSync(paths.root).mode & 0o777).toBe(0o700);
     expect(readCurrent(paths)).toBe("0.21.0");
     expect(npm.calls.every((c) => c.file === NODE)).toBe(true);
-    expect(r.out).toContain(`launcher: ${paths.shim}`);
+    expect(r.out).toContain("browxai runtime: setting up the runtime\n");
     expect(r.out).toContain("✓ current is 0.21.0.");
-    expect(r.out).toContain(`Client entries name the launcher ${paths.shim}`);
+    expect(r.out).toContain("Client entries name the runtime's launcher");
+    expect(r.out).not.toContain(paths.root);
+    expect(r.out).not.toContain(NODE);
+  });
+
+  it("prints the runtime folder, the launcher and node under --verbose", async () => {
+    rt = tempRuntime({ create: false });
+    const r = await run(["install", "--verbose"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`Runtime folder: ${rt.paths.root}`);
+    expect(r.out).toContain(`Launcher: ${rt.paths.shim}`);
+    expect(r.out).toContain(`Node: ${NODE}`);
+  });
+
+  it("gives a terminal client the short command when browxai on PATH is the launcher", async () => {
+    rt = tempRuntime({ create: false });
+    const system = { platform: "linux" as const, home: rt.home, env: {}, exists: () => false };
+    const r = await run(["install"], {
+      system: {
+        ...system,
+        env: { PATH: "/usr/bin" },
+        exists: (p: string) => p === "/usr/bin/codex",
+      },
+      onPath: (own) => own.length > 0,
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("codex mcp add browxai -- browxai");
   });
 
   it("installs into --dir and writes --channel to runtime.json", async () => {
@@ -102,7 +128,8 @@ describe("browxai runtime install", () => {
     rt = tempRuntime({ create: false });
     const r = await run(["install"], { findNpm: () => undefined });
     expect(r.code).toBe(2);
-    expect(r.err).toContain(`no npm-cli.js next to ${NODE}`);
+    expect(r.err).toContain("This Node has no npm next to it.");
+    expect(r.err).not.toContain(NODE);
     expect(existsSync(rt.paths.root)).toBe(false);
   });
 

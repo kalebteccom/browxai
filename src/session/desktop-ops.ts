@@ -59,7 +59,7 @@ export async function launchDesktopApp(
 ): Promise<DesktopApp> {
   const identity = identityArg(handle, raw);
   const verdict = handle.guard.verdict("launch", identity);
-  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
+  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   if (verdict.kind === "confirm") {
     const answer = await confirm(
       identity,
@@ -78,7 +78,7 @@ export async function launchDesktopApp(
 export async function quitDesktopApp(handle: DesktopSessionHandle, raw: string): Promise<string> {
   const identity = identityArg(handle, raw);
   const verdict = handle.guard.verdict("quit", identity);
-  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error);
+  if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   handle.guard.take("launch");
   await handle.driver.quit(identity);
   log.info("desktop: quit", { engine: handle.engine, app: identity });
