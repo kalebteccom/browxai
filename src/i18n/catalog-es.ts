@@ -256,13 +256,21 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.bad-version": "La versión debe tener el formato 1.2.3.",
   "installer.bad-option": "Opción desconocida: {option}",
   "installer.no-home": "HOME debe ser un directorio absoluto.",
-  "installer.no-downloader": "Hace falta curl o wget para descargar browxai.",
+  "installer.home-not-owned": "HOME debe ser un directorio existente que te pertenezca.",
+  "installer.root": "No ejecutes este instalador como root ni con sudo.",
+  "installer.unsafe-path":
+    "Las rutas de instalación contienen caracteres que el instalador rechaza por seguridad.",
+  "installer.install-dir-unsafe":
+    "El directorio de instalación o uno de sus padres no te pertenece de forma segura. No se instaló nada.",
+  "installer.no-downloader": "Hace falta curl para descargar browxai.",
   "installer.no-sha256-tool":
     "Hace falta sha256sum o shasum para verificar la descarga. No se instaló nada.",
   "installer.download-failed": "No se pudo descargar {name}.",
   "installer.untrusted-host":
     "La descarga redirigió a una dirección no permitida. No se instaló nada.",
   "installer.checksum-ok": "El SHA-256 coincide",
+  "installer.provenance-unauthenticated":
+    "No se comprobó la procedencia: gh no ha iniciado sesión. Solo coincidió el SHA-256.",
   "installer.provenance-failed": "Falló la verificación de procedencia. No se instaló nada.",
   "installer.archive-unsafe": "El archivo contiene una ruta insegura. No se instaló nada.",
   "installer.archive-invalid": "No se pudo descomprimir el archivo descargado. No se instaló nada.",
@@ -276,6 +284,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.link-replaced": "Enlace de browxai actualizado en {dir}",
   "installer.link-hash-hint": "Ejecuta hash -r si esta shell guardó en caché el browxai anterior.",
   "installer.link-shadowed": "Ya existe otro browxai en {dir}. No se sobrescribió nada.",
+  "installer.link-failed-installed":
+    "Se instaló browxai {version} en {dir}, pero no se pudo crear el enlace del comando.",
   "installer.link-none": "No se encontró ningún directorio seguro y escribible en PATH.",
   "installer.profile-offer": "¿Añadir esta línea a {file}?",
   "installer.profile-added": "Línea de PATH añadida a {file}",

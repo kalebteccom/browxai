@@ -260,12 +260,19 @@ export const EN = {
   "installer.bad-version": "Version must look like 1.2.3.",
   "installer.bad-option": "Unknown option: {option}",
   "installer.no-home": "HOME must be an absolute directory.",
-  "installer.no-downloader": "Need curl or wget to download browxai.",
+  "installer.home-not-owned": "HOME must be an existing directory owned by you.",
+  "installer.root": "Do not run this installer as root or with sudo.",
+  "installer.unsafe-path": "Install paths contain characters the installer refuses for safety.",
+  "installer.install-dir-unsafe":
+    "The install directory or a parent directory is not safely owned by you. Nothing was installed.",
+  "installer.no-downloader": "Need curl to download browxai.",
   "installer.no-sha256-tool":
     "Need sha256sum or shasum to verify the download. Nothing was installed.",
   "installer.download-failed": "Could not download {name}.",
   "installer.untrusted-host": "Download redirected to an unlisted address. Nothing was installed.",
   "installer.checksum-ok": "SHA-256 matched",
+  "installer.provenance-unauthenticated":
+    "Provenance not checked: gh is not signed in. Only the SHA-256 matched.",
   "installer.provenance-failed": "Provenance verification failed. Nothing was installed.",
   "installer.archive-unsafe": "The archive holds an unsafe path. Nothing was installed.",
   "installer.archive-invalid":
@@ -280,6 +287,8 @@ export const EN = {
   "installer.link-replaced": "Updated the browxai link in {dir}",
   "installer.link-hash-hint": "Run hash -r if this shell cached the older browxai.",
   "installer.link-shadowed": "Another browxai already exists in {dir}. Nothing was overwritten.",
+  "installer.link-failed-installed":
+    "Installed browxai {version} in {dir}, but could not create the command link.",
   "installer.link-none": "No safe writable directory was found on PATH.",
   "installer.profile-offer": "Append this line to {file}?",
   "installer.profile-added": "Added the PATH line to {file}",

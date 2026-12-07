@@ -4,21 +4,29 @@ set -eu
 # Linux and server installer for browxai (RFC 0024 section 15).
 #
 # Installs a verified browxai release into ${XDG_DATA_HOME:-$HOME/.local/share}/browxai
-# without sudo, then links the short `browxai` command using a POSIX shell port
-# of the command-link rule (src/setup/command-link.ts, verified against every
-# case in test/fixtures/command-link/cases.json).
+# without root/sudo, then links the short `browxai` command using a POSIX shell
+# port of the S5 command-link rule (src/setup/command-link.ts, verified against
+# all 20 golden cases in test/fixtures/command-link/cases.json). Once the CLI
+# exposes a dedicated link subcommand, apply_command_link can delegate to it
+# while the shell port remains for --dry-run and golden parity.
 #
 # This script is for people at a terminal. Agents and CI install via npm.
 
 # ---------------------------------------------------------------------------
-# Release parameters (pinned here; never overridden by environment variables)
+# Release parameters (pinned here; never overridden by environment variables).
+# Release builds populate DEFAULT_SHA256_X64 and DEFAULT_SHA256_ARM64 with the
+# 64-hex SHA-256 digests of the DEFAULT_VERSION Linux artifacts. When non-empty
+# for the current architecture on DEFAULT_VERSION, verification pins directly
+# to the embedded digest; empty placeholders or --version fall back to .sha256.
 # ---------------------------------------------------------------------------
 DEFAULT_VERSION="0.28.0"
+DEFAULT_SHA256_X64=""
+DEFAULT_SHA256_ARM64=""
 RELEASE_ORIGIN="https://github.com/kalebteccom/browxai/releases/download"
 ARTIFACT_PREFIX="browxai"
 ARTIFACT_EXT="tar.gz"
 ATTESTATION_REPO="kalebteccom/browxai"
-ATTESTATION_WORKFLOW="https://github.com/kalebteccom/browxai/.github/workflows/release.yml"
+ATTESTATION_WORKFLOW="kalebteccom/browxai/.github/workflows/release.yml"
 
 # ---------------------------------------------------------------------------
 # Runtime state
@@ -31,6 +39,7 @@ UI_LANG="en"
 UI_MODE="plain"
 UI_COLOUR=0
 UI_GLYPHS=0
+CURRENT_UID=""
 HOME_DIR=""
 DATA_HOME=""
 INSTALL_DIR=""
@@ -42,7 +51,6 @@ INSTALL_BIN=""
 TMP_DIR=""
 STAT_STYLE=""
 ARCH=""
-DOWNLOADER=""
 SHA256_TOOL=""
 
 # Decision outputs from decide_command_link_facts
@@ -52,8 +60,9 @@ LINK_DIR=""
 LINK_OLD_TARGET=""
 LINK_ENTRY_VERDICTS=""
 
-# Unit separator (0x1f) and newline for structured record lines in POSIX sh
+# Unit separator (0x1f), tab, and newline for POSIX sh parsing
 US=$(printf '\037')
+TAB=$(printf '\t')
 NL='
 '
 
@@ -119,11 +128,16 @@ msg_en() {
     "installer.bad-version") printf '%s' "Version must look like 1.2.3." ;;
     "installer.bad-option") printf '%s' "Unknown option: {option}" ;;
     "installer.no-home") printf '%s' "HOME must be an absolute directory." ;;
-    "installer.no-downloader") printf '%s' "Need curl or wget to download browxai." ;;
+    "installer.home-not-owned") printf '%s' "HOME must be an existing directory owned by you." ;;
+    "installer.root") printf '%s' "Do not run this installer as root or with sudo." ;;
+    "installer.unsafe-path") printf '%s' "Install paths contain characters the installer refuses for safety." ;;
+    "installer.install-dir-unsafe") printf '%s' "The install directory or a parent directory is not safely owned by you. Nothing was installed." ;;
+    "installer.no-downloader") printf '%s' "Need curl to download browxai." ;;
     "installer.no-sha256-tool") printf '%s' "Need sha256sum or shasum to verify the download. Nothing was installed." ;;
     "installer.download-failed") printf '%s' "Could not download {name}." ;;
     "installer.untrusted-host") printf '%s' "Download redirected to an unlisted address. Nothing was installed." ;;
     "installer.checksum-ok") printf '%s' "SHA-256 matched" ;;
+    "installer.provenance-unauthenticated") printf '%s' "Provenance not checked: gh is not signed in. Only the SHA-256 matched." ;;
     "installer.provenance-failed") printf '%s' "Provenance verification failed. Nothing was installed." ;;
     "installer.archive-unsafe") printf '%s' "The archive holds an unsafe path. Nothing was installed." ;;
     "installer.archive-invalid") printf '%s' "The downloaded archive could not be unpacked. Nothing was installed." ;;
@@ -136,6 +150,7 @@ msg_en() {
     "installer.link-replaced") printf '%s' "Updated the browxai link in {dir}" ;;
     "installer.link-hash-hint") printf '%s' "Run hash -r if this shell cached the older browxai." ;;
     "installer.link-shadowed") printf '%s' "Another browxai already exists in {dir}. Nothing was overwritten." ;;
+    "installer.link-failed-installed") printf '%s' "Installed browxai {version} in {dir}, but could not create the command link." ;;
     "installer.link-none") printf '%s' "No safe writable directory was found on PATH." ;;
     "installer.profile-offer") printf '%s' "Append this line to {file}?" ;;
     "installer.profile-added") printf '%s' "Added the PATH line to {file}" ;;
@@ -171,11 +186,16 @@ msg_es() {
     "installer.bad-version") printf '%s' "La versión debe tener el formato 1.2.3." ;;
     "installer.bad-option") printf '%s' "Opción desconocida: {option}" ;;
     "installer.no-home") printf '%s' "HOME debe ser un directorio absoluto." ;;
-    "installer.no-downloader") printf '%s' "Hace falta curl o wget para descargar browxai." ;;
+    "installer.home-not-owned") printf '%s' "HOME debe ser un directorio existente que te pertenezca." ;;
+    "installer.root") printf '%s' "No ejecutes este instalador como root ni con sudo." ;;
+    "installer.unsafe-path") printf '%s' "Las rutas de instalación contienen caracteres que el instalador rechaza por seguridad." ;;
+    "installer.install-dir-unsafe") printf '%s' "El directorio de instalación o uno de sus padres no te pertenece de forma segura. No se instaló nada." ;;
+    "installer.no-downloader") printf '%s' "Hace falta curl para descargar browxai." ;;
     "installer.no-sha256-tool") printf '%s' "Hace falta sha256sum o shasum para verificar la descarga. No se instaló nada." ;;
     "installer.download-failed") printf '%s' "No se pudo descargar {name}." ;;
     "installer.untrusted-host") printf '%s' "La descarga redirigió a una dirección no permitida. No se instaló nada." ;;
     "installer.checksum-ok") printf '%s' "El SHA-256 coincide" ;;
+    "installer.provenance-unauthenticated") printf '%s' "No se comprobó la procedencia: gh no ha iniciado sesión. Solo coincidió el SHA-256." ;;
     "installer.provenance-failed") printf '%s' "Falló la verificación de procedencia. No se instaló nada." ;;
     "installer.archive-unsafe") printf '%s' "El archivo contiene una ruta insegura. No se instaló nada." ;;
     "installer.archive-invalid") printf '%s' "No se pudo descomprimir el archivo descargado. No se instaló nada." ;;
@@ -188,6 +208,7 @@ msg_es() {
     "installer.link-replaced") printf '%s' "Enlace de browxai actualizado en {dir}" ;;
     "installer.link-hash-hint") printf '%s' "Ejecuta hash -r si esta shell guardó en caché el browxai anterior." ;;
     "installer.link-shadowed") printf '%s' "Ya existe otro browxai en {dir}. No se sobrescribió nada." ;;
+    "installer.link-failed-installed") printf '%s' "Se instaló browxai {version} en {dir}, pero no se pudo crear el enlace del comando." ;;
     "installer.link-none") printf '%s' "No se encontró ningún directorio seguro y escribible en PATH." ;;
     "installer.profile-offer") printf '%s' "¿Añadir esta línea a {file}?" ;;
     "installer.profile-added") printf '%s' "Línea de PATH añadida a {file}" ;;
@@ -402,6 +423,17 @@ is_valid_version() {
   esac
 }
 
+has_shell_metachars() {
+  case "$1" in
+    *"\""*|*"\$"*|*"\`"*|*"\\"*|*";"*|*"|"*|*"&"*|*"<"*|*">"*|*"$NL"*|*"$TAB"*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 resolve_home() {
   _rh_h="${HOME:-}"
   case "$_rh_h" in
@@ -417,8 +449,25 @@ resolve_home() {
   esac
 }
 
+check_home_ownership() {
+  if [ ! -d "$HOME_DIR" ]; then
+    return 1
+  fi
+  _cho_real=$(cd -P -- "$HOME_DIR" 2>/dev/null && pwd -P || true)
+  if [ -z "$_cho_real" ]; then
+    return 1
+  fi
+  _cho_info=$(lstat_uid_mode "$_cho_real" || true)
+  if [ -z "$_cho_info" ]; then
+    return 1
+  fi
+  _cho_uid="${_cho_info%% *}"
+  [ "$_cho_uid" = "$CURRENT_UID" ]
+}
+
 resolve_data_home() {
   # Ignore empty, relative, root, or parent-traversing XDG_DATA_HOME values.
+  # Shell metacharacters are refused earlier by main() before calling this.
   _rdh_xdg="${XDG_DATA_HOME:-}"
   case "$_rdh_xdg" in
     /*)
@@ -481,6 +530,7 @@ create_tmp_dir() {
   [ -z "$_ctd_base" ] && _ctd_base="/tmp"
   TMP_DIR=$(mktemp -d "${_ctd_base}/browxai-install.XXXXXX")
   trap 'cleanup_tmp' EXIT
+  trap 'cleanup_tmp; exit 129' HUP
   trap 'cleanup_tmp; exit 130' INT
   trap 'cleanup_tmp; exit 143' TERM
 }
@@ -528,16 +578,8 @@ check_effective_url() {
   is_allowed_host "$_ceu_host"
 }
 
-detect_downloader() {
-  if command -v curl >/dev/null 2>&1; then
-    DOWNLOADER="curl"
-    return 0
-  fi
-  if command -v wget >/dev/null 2>&1; then
-    DOWNLOADER="wget"
-    return 0
-  fi
-  return 1
+require_curl() {
+  command -v curl >/dev/null 2>&1
 }
 
 download_file() {
@@ -547,35 +589,14 @@ download_file() {
   _dl_err="${TMP_DIR}/dl.err"
   : >"$_dl_err"
 
-  if [ "$DOWNLOADER" = "curl" ]; then
-    _dl_eff=""
-    if ! _dl_eff=$(
-      curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        --fail --silent --show-error --location \
-        --connect-timeout 15 --max-time 300 \
-        --output "$_dl_dest" --write-out '%{url_effective}' \
-        "$_dl_url" 2>"$_dl_err"
-    ); then
-      rm -f "$_dl_dest"
-      ui_status fail "$(replace_all "$(msg "installer.download-failed")" "{name}" "$_dl_name")"
-      if [ -s "$_dl_err" ]; then
-        ui_detail "$(cat "$_dl_err")"
-      fi
-      return 1
-    fi
-    ui_detail "url: ${_dl_eff}"
-    if ! check_effective_url "$_dl_eff"; then
-      rm -f "$_dl_dest"
-      ui_status fail "$(msg "installer.untrusted-host")"
-      return 1
-    fi
-    return 0
-  fi
-
-  # wget fallback: --https-only blocks http downgrades; inspect Location headers
-  # to confirm the final redirect host is on the fixed allowlist.
-  if ! wget --https-only --secure-protocol=TLSv1_2 --server-response \
-    --timeout=15 --output-document="$_dl_dest" "$_dl_url" 2>"$_dl_err"; then
+  _dl_eff=""
+  if ! _dl_eff=$(
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --fail --silent --show-error --location \
+      --connect-timeout 15 --max-time 300 \
+      --output "$_dl_dest" --write-out '%{url_effective}' \
+      "$_dl_url" 2>"$_dl_err"
+  ); then
     rm -f "$_dl_dest"
     ui_status fail "$(replace_all "$(msg "installer.download-failed")" "{name}" "$_dl_name")"
     if [ -s "$_dl_err" ]; then
@@ -583,29 +604,8 @@ download_file() {
     fi
     return 1
   fi
-  _dl_final="$_dl_url"
-  while IFS= read -r _dl_line; do
-    _dl_lc=$(to_lower "$_dl_line")
-    case "$_dl_lc" in
-      *"location: "*)
-        _dl_loc=$(printf '%s' "$_dl_line" | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r')
-        case "$_dl_loc" in
-          http://*|https://*) _dl_final="$_dl_loc" ;;
-          /*)
-            _dl_base="${_dl_final#https://}"
-            _dl_base="https://${_dl_base%%/*}"
-            _dl_final="${_dl_base}${_dl_loc}"
-            ;;
-        esac
-        if ! check_effective_url "$_dl_final"; then
-          rm -f "$_dl_dest"
-          ui_status fail "$(msg "installer.untrusted-host")"
-          return 1
-        fi
-        ;;
-    esac
-  done <"$_dl_err"
-  if ! check_effective_url "$_dl_final"; then
+  ui_detail "url: ${_dl_eff}"
+  if ! check_effective_url "$_dl_eff"; then
     rm -f "$_dl_dest"
     ui_status fail "$(msg "installer.untrusted-host")"
     return 1
@@ -636,32 +636,66 @@ compute_sha256() {
   fi
 }
 
-parse_expected_sha256() {
-  _pes_raw=$(awk 'NF > 0 { print tolower($1); exit }' "$1" 2>/dev/null || true)
-  case "$_pes_raw" in
+is_valid_sha256_hex() {
+  case "$1" in
     *[!0-9a-f]*) return 1 ;;
   esac
-  if [ "${#_pes_raw}" -ne 64 ]; then
+  [ "${#1}" -eq 64 ]
+}
+
+parse_expected_sha256() {
+  _pes_raw=$(awk 'NF > 0 { print tolower($1); exit }' "$1" 2>/dev/null || true)
+  if ! is_valid_sha256_hex "$_pes_raw"; then
     return 1
   fi
   printf '%s' "$_pes_raw"
 }
 
+# Returns the embedded 64-hex SHA-256 for DEFAULT_VERSION on the active arch,
+# or empty string when falling back to the release .sha256 file. Fails closed
+# (exit 1) if a non-empty embedded constant is malformed.
+embedded_sha256_for_target() {
+  if [ "$VERSION" != "$DEFAULT_VERSION" ]; then
+    return 0
+  fi
+  _es_val=""
+  if [ "$ARCH" = "x64" ]; then
+    _es_val="$DEFAULT_SHA256_X64"
+  elif [ "$ARCH" = "arm64" ]; then
+    _es_val="$DEFAULT_SHA256_ARM64"
+  fi
+  if [ -z "$_es_val" ]; then
+    return 0
+  fi
+  _es_lc=$(to_lower "$_es_val")
+  if ! is_valid_sha256_hex "$_es_lc"; then
+    return 1
+  fi
+  printf '%s' "$_es_lc"
+  return 0
+}
+
 verify_download() {
   _vd_art="$1"
   _vd_sha_file="$2"
+  _vd_embedded="$3"
 
   if ! detect_sha256_tool; then
-    rm -f "$_vd_art" "$_vd_sha_file"
+    rm -f "$_vd_art"
+    [ -n "$_vd_sha_file" ] && rm -f "$_vd_sha_file"
     ui_status fail "$(msg "installer.no-sha256-tool")"
     return 1
   fi
 
   _vd_expected=""
-  if ! _vd_expected=$(parse_expected_sha256 "$_vd_sha_file"); then
-    rm -f "$_vd_art" "$_vd_sha_file"
-    ui_status fail "$(msg "installer.checksum-mismatch")"
-    return 1
+  if [ -n "$_vd_embedded" ]; then
+    _vd_expected="$_vd_embedded"
+  else
+    if ! _vd_expected=$(parse_expected_sha256 "$_vd_sha_file"); then
+      rm -f "$_vd_art" "$_vd_sha_file"
+      ui_status fail "$(msg "installer.checksum-mismatch")"
+      return 1
+    fi
   fi
 
   _vd_actual=$(compute_sha256 "$_vd_art")
@@ -669,13 +703,18 @@ verify_download() {
   ui_detail "sha256 actual:   ${_vd_actual}"
 
   if [ "$_vd_actual" != "$_vd_expected" ]; then
-    rm -f "$_vd_art" "$_vd_sha_file"
+    rm -f "$_vd_art"
+    [ -n "$_vd_sha_file" ] && rm -f "$_vd_sha_file"
     ui_status fail "$(msg "installer.checksum-mismatch")"
     return 1
   fi
   ui_status ok "$(msg "installer.checksum-ok")"
 
   if command -v gh >/dev/null 2>&1; then
+    if ! gh auth status >/dev/null 2>&1; then
+      ui_status warn "$(msg "installer.provenance-unauthenticated")"
+      return 0
+    fi
     _vd_att_log="${TMP_DIR}/att.log"
     if gh attestation verify "$_vd_art" \
       --repo "$ATTESTATION_REPO" \
@@ -686,7 +725,8 @@ verify_download() {
         ui_detail "$(cat "$_vd_att_log")"
       fi
     else
-      rm -f "$_vd_art" "$_vd_sha_file"
+      rm -f "$_vd_art"
+      [ -n "$_vd_sha_file" ] && rm -f "$_vd_sha_file"
       ui_status fail "$(msg "installer.provenance-failed")"
       if [ -s "$_vd_att_log" ]; then
         ui_detail "$(cat "$_vd_att_log")"
@@ -737,30 +777,76 @@ verify_and_extract_archive() {
     fi
   done <"$_vea_list"
 
-  # Also reject symlinks inside the archive pointing to absolute or .. paths.
-  if tar -tvzf "$_vea_art" >"$_vea_vlist" 2>/dev/null; then
-    while IFS= read -r _vea_vline; do
-      case "$_vea_vline" in
-        l*" -> "*)
-          _vea_ltarget="${_vea_vline##* -> }"
-          if is_unsafe_archive_path "$_vea_ltarget"; then
-            ui_status fail "$(msg "installer.archive-unsafe")"
-            ui_detail "rejected archive symlink target: ${_vea_ltarget}"
-            return 1
-          fi
-          ;;
-      esac
-    done <"$_vea_vlist"
-  fi
-
-  mkdir -p "$_vea_stage"
-  if ! tar -xzf "$_vea_art" -C "$_vea_stage" >"${TMP_DIR}/tar.out" 2>"$_vea_err"; then
+  # Fail closed on verbose listing: inspect every entry type and reject
+  # hardlinks, devices, FIFOs, unknown types, and unsafe/ambiguous symlinks.
+  if ! tar -tvzf "$_vea_art" >"$_vea_vlist" 2>"$_vea_err"; then
     ui_status fail "$(msg "installer.archive-invalid")"
     if [ -s "$_vea_err" ]; then
       ui_detail "$(cat "$_vea_err")"
     fi
     return 1
   fi
+
+  while IFS= read -r _vea_vline; do
+    case "$_vea_vline" in
+      -*|d*)
+        ;;
+      l*)
+        # Reject ambiguous symlink lines containing multiple " -> " delimiters
+        # or missing " -> ", and reject absolute or .. symlink targets.
+        case "$_vea_vline" in
+          *" -> "*" -> "*)
+            ui_status fail "$(msg "installer.archive-unsafe")"
+            ui_detail "rejected ambiguous archive symlink"
+            return 1
+            ;;
+          *" -> "*)
+            _vea_ltarget="${_vea_vline#* -> }"
+            if is_unsafe_archive_path "$_vea_ltarget"; then
+              ui_status fail "$(msg "installer.archive-unsafe")"
+              ui_detail "rejected archive symlink target: ${_vea_ltarget}"
+              return 1
+            fi
+            ;;
+          *)
+            ui_status fail "$(msg "installer.archive-unsafe")"
+            ui_detail "rejected malformed archive symlink"
+            return 1
+            ;;
+        esac
+        ;;
+      *)
+        # Reject hardlinks (h), devices (b/c), FIFOs (p), and any other type.
+        ui_status fail "$(msg "installer.archive-unsafe")"
+        ui_detail "rejected archive entry type: ${_vea_vline}"
+        return 1
+        ;;
+    esac
+  done <"$_vea_vlist"
+
+  mkdir -p "$_vea_stage"
+  _vea_tar_ver=$(tar --version 2>/dev/null || true)
+  case "$_vea_tar_ver" in
+    *GNU*|*bsdtar*)
+      if ! tar --no-same-owner --no-same-permissions -xzf "$_vea_art" \
+        -C "$_vea_stage" >"${TMP_DIR}/tar.out" 2>"$_vea_err"; then
+        ui_status fail "$(msg "installer.archive-invalid")"
+        if [ -s "$_vea_err" ]; then
+          ui_detail "$(cat "$_vea_err")"
+        fi
+        return 1
+      fi
+      ;;
+    *)
+      if ! tar -o -xzf "$_vea_art" -C "$_vea_stage" >"${TMP_DIR}/tar.out" 2>"$_vea_err"; then
+        ui_status fail "$(msg "installer.archive-invalid")"
+        if [ -s "$_vea_err" ]; then
+          ui_detail "$(cat "$_vea_err")"
+        fi
+        return 1
+      fi
+      ;;
+  esac
   return 0
 }
 
@@ -1229,7 +1315,7 @@ probe_one_entry() {
 }
 
 probe_and_decide_link() {
-  _pad_me=$(id -u)
+  _pad_me="${CURRENT_UID:-$(id -u)}"
   _pad_home_real=$(cd -P -- "$HOME_DIR" 2>/dev/null && pwd -P || printf '%s' "$HOME_DIR")
   _pad_ws=""
   if [ -n "${BROWX_WORKSPACE:-}" ] && [ -d "${BROWX_WORKSPACE}" ]; then
@@ -1302,6 +1388,60 @@ atomic_replace_link() {
   fi
   rm -f "$_arl_tmp"
   ln -sfn "$_arl_target" "$_arl_dest"
+}
+
+verify_dir_owned_and_safe() {
+  _vdo_dir="$1"
+  if [ ! -d "$_vdo_dir" ]; then
+    return 1
+  fi
+  _vdo_real=$(cd -P -- "$_vdo_dir" 2>/dev/null && pwd -P || true)
+  if [ -z "$_vdo_real" ]; then
+    return 1
+  fi
+  _vdo_info=$(lstat_uid_mode "$_vdo_real" || true)
+  if [ -z "$_vdo_info" ]; then
+    return 1
+  fi
+  _vdo_uid="${_vdo_info%% *}"
+  _vdo_mode=$(octal_mode "${_vdo_info#* }")
+  if [ "$_vdo_uid" != "$CURRENT_UID" ]; then
+    return 1
+  fi
+  if [ $((_vdo_mode & 022)) -ne 0 ]; then
+    return 1
+  fi
+  if is_ancestor_writable_by_other "$_vdo_real" "$CURRENT_UID"; then
+    return 1
+  fi
+  return 0
+}
+
+check_install_tree_safety() {
+  if [ -e "$DATA_HOME" ] || [ -L "$DATA_HOME" ]; then
+    if ! verify_dir_owned_and_safe "$DATA_HOME"; then
+      return 1
+    fi
+  else
+    _cits_anc="$DATA_HOME"
+    while [ ! -e "$_cits_anc" ] && [ ! -L "$_cits_anc" ]; do
+      _cits_next="${_cits_anc%/*}"
+      [ -z "$_cits_next" ] && _cits_next="/"
+      if [ "$_cits_next" = "$_cits_anc" ]; then
+        break
+      fi
+      _cits_anc="$_cits_next"
+    done
+    if ! verify_dir_owned_and_safe "$_cits_anc"; then
+      return 1
+    fi
+  fi
+  if [ -d "$INSTALL_DIR" ]; then
+    if ! verify_dir_owned_and_safe "$INSTALL_DIR"; then
+      return 1
+    fi
+  fi
+  return 0
 }
 
 check_install_paths_safe() {
@@ -1395,7 +1535,7 @@ offer_profile_append() {
 # Re-check directory safety right before writing a link in PATH.
 verify_link_dir_for_write() {
   _vld_dir="$1"
-  _vld_me=$(id -u)
+  _vld_me="${CURRENT_UID:-$(id -u)}"
   if [ ! -d "$_vld_dir" ] || [ -L "$_vld_dir" ]; then
     return 1
   fi
@@ -1420,6 +1560,13 @@ verify_link_dir_for_write() {
   return 0
 }
 
+report_link_failed_after_install() {
+  _rlf_msg=$(replace_all "$(msg "installer.link-failed-installed")" "{version}" "$VERSION")
+  _rlf_msg=$(replace_all "$_rlf_msg" "{dir}" "$INSTALL_DIR")
+  ui_status fail "$_rlf_msg"
+  ui_note "$(replace_all "$(msg "installer.path-line")" "{line}" "$(export_path_line)")"
+}
+
 apply_command_link() {
   probe_and_decide_link
   case "$LINK_RESULT" in
@@ -1429,12 +1576,13 @@ apply_command_link() {
       ;;
     link)
       if ! verify_link_dir_for_write "$LINK_DIR"; then
-        ui_status fail "$(msg "installer.existing-non-browxai")"
+        report_link_failed_after_install
         return 1
       fi
       _acl_dest="${LINK_DIR}/browxai"
       if [ -e "$_acl_dest" ] || [ -L "$_acl_dest" ]; then
         ui_status fail "$(replace_all "$(msg "installer.link-shadowed")" "{dir}" "$LINK_DIR")"
+        report_link_failed_after_install
         return 1
       fi
       ln -s "$INSTALL_BIN" "$_acl_dest"
@@ -1443,17 +1591,19 @@ apply_command_link() {
       ;;
     replace)
       if ! verify_link_dir_for_write "$LINK_DIR"; then
-        ui_status fail "$(msg "installer.existing-non-browxai")"
+        report_link_failed_after_install
         return 1
       fi
       _acl_dest="${LINK_DIR}/browxai"
       if [ ! -L "$_acl_dest" ]; then
         ui_status fail "$(replace_all "$(msg "installer.link-shadowed")" "{dir}" "$LINK_DIR")"
+        report_link_failed_after_install
         return 1
       fi
       _acl_cur=$(resolve_abs_target "$LINK_DIR" "$(readlink "$_acl_dest" 2>/dev/null || true)")
       if ! is_browxai_link_target "$_acl_cur"; then
         ui_status fail "$(replace_all "$(msg "installer.link-shadowed")" "{dir}" "$LINK_DIR")"
+        report_link_failed_after_install
         return 1
       fi
       atomic_replace_link "$INSTALL_BIN" "$_acl_dest"
@@ -1463,6 +1613,7 @@ apply_command_link() {
       ;;
     shadowed)
       ui_status fail "$(replace_all "$(msg "installer.link-shadowed")" "{dir}" "$LINK_DIR")"
+      report_link_failed_after_install
       return 1
       ;;
     *)
@@ -1576,8 +1727,30 @@ main() {
       ;;
   esac
 
+  # Refuse root / sudo (RFC 0024 section 15.2 #4)
+  CURRENT_UID=$(id -u 2>/dev/null || printf '0')
+  if [ "$CURRENT_UID" = "0" ]; then
+    ui_status fail "$(msg "installer.root")"
+    exit 1
+  fi
+
   if ! resolve_home; then
     ui_status fail "$(msg "installer.no-home")"
+    exit 1
+  fi
+
+  if has_shell_metachars "$HOME_DIR"; then
+    ui_status fail "$(msg "installer.unsafe-path")"
+    exit 1
+  fi
+
+  if ! check_home_ownership; then
+    ui_status fail "$(msg "installer.home-not-owned")"
+    exit 1
+  fi
+
+  if [ -n "${XDG_DATA_HOME:-}" ] && has_shell_metachars "${XDG_DATA_HOME}"; then
+    ui_status fail "$(msg "installer.unsafe-path")"
     exit 1
   fi
 
@@ -1588,6 +1761,11 @@ main() {
   CURRENT_LINK="${INSTALL_DIR}/current"
   INSTALL_BIN_DIR="${INSTALL_DIR}/bin"
   INSTALL_BIN="${INSTALL_BIN_DIR}/browxai"
+
+  if ! check_install_tree_safety; then
+    ui_status fail "$(msg "installer.install-dir-unsafe")"
+    exit 1
+  fi
 
   if ! check_install_paths_safe; then
     ui_status fail "$(msg "installer.existing-non-browxai")"
@@ -1658,11 +1836,17 @@ main() {
     exit 0
   fi
 
-  if ! detect_downloader; then
+  if ! require_curl; then
     ui_status fail "$(msg "installer.no-downloader")"
     exit 1
   fi
   ui_status ok "Linux ${ARCH}"
+
+  _m_embedded_sha=""
+  if ! _m_embedded_sha=$(embedded_sha256_for_target); then
+    ui_status fail "$(msg "installer.checksum-mismatch")"
+    exit 1
+  fi
 
   create_tmp_dir
 
@@ -1671,15 +1855,18 @@ main() {
   _m_art_url="${RELEASE_ORIGIN}/v${VERSION}/${_m_art_name}"
   _m_sha_url="${RELEASE_ORIGIN}/v${VERSION}/${_m_sha_name}"
   _m_art_file="${TMP_DIR}/${_m_art_name}"
-  _m_sha_file="${TMP_DIR}/${_m_sha_name}"
+  _m_sha_file=""
 
   ui_step 2 5 "$(replace_all "$(msg "installer.step.download")" "{version}" "$VERSION")"
-  download_file "$_m_sha_url" "$_m_sha_file" "$_m_sha_name"
+  if [ -z "$_m_embedded_sha" ]; then
+    _m_sha_file="${TMP_DIR}/${_m_sha_name}"
+    download_file "$_m_sha_url" "$_m_sha_file" "$_m_sha_name"
+  fi
   download_file "$_m_art_url" "$_m_art_file" "$_m_art_name"
   ui_status ok "$_m_art_name"
 
   ui_step 3 5 "$(msg "installer.step.verify")"
-  verify_download "$_m_art_file" "$_m_sha_file"
+  verify_download "$_m_art_file" "$_m_sha_file" "$_m_embedded_sha"
 
   ui_step 4 5 "$(msg "installer.step.install")"
   _m_stage="${TMP_DIR}/stage"
@@ -1697,16 +1884,24 @@ main() {
   chmod 755 "$INSTALL_DIR" "$VERSIONS_DIR" "$INSTALL_BIN_DIR"
 
   _m_ver_tmp="${VERSIONS_DIR}/.${VERSION}.tmp.$$"
+  _m_ver_old=""
   rm -rf "$_m_ver_tmp"
   cp -R "$_m_payload" "$_m_ver_tmp"
   if [ -f "${_m_ver_tmp}/bin/browxai" ]; then
     chmod 755 "${_m_ver_tmp}/bin/browxai"
   fi
-  if [ -e "$VERSION_DIR" ] && [ "$_m_prev_ver" != "$VERSION" ]; then
-    rm -rf "$VERSION_DIR"
+  # Guard against mv nesting _m_ver_tmp inside an existing VERSION_DIR on a
+  # same-version reinstall (e.g., recovering from a partial install).
+  if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
+    _m_ver_old="${VERSIONS_DIR}/.${VERSION}.old.$$"
+    rm -rf "$_m_ver_old"
+    mv "$VERSION_DIR" "$_m_ver_old"
   fi
   mv "$_m_ver_tmp" "$VERSION_DIR"
   chmod 755 "$VERSION_DIR"
+  if [ -n "$_m_ver_old" ]; then
+    rm -rf "${_m_ver_old:?}"
+  fi
 
   : >"${INSTALL_DIR}/.browxai-managed"
   chmod 644 "${INSTALL_DIR}/.browxai-managed"
