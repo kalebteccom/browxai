@@ -2,6 +2,7 @@
 
 **Date:** 2026-11-30
 **Status:** Proposed, awaiting reviewer sign-off. Design only. No code, build or test is part of this change.
+**Amended by:** [RFC 0025](0025-desktop-app-permissions.md) (2026-12-07, draft): default open-with-prompt, the Permanent Allow and Permaban lists, a built-in non-removable ban list. It would replace the G1 default deny and change D4 to D6 once built.
 **Trigger:** Owner directive, 2026-11-30: browxai's main priority is full computer use. That means desktop apps on macOS, Windows and Linux, phones (iOS and Android) and browsers, so that browxai can control a plain OS app with no CDP, Electron or WebDriver endpoint. Today the README and the roadmap's "Not planned" list say the opposite for desktop apps. This RFC specifies the desktop half and records how it fits the phone and browser halves.
 
 ## What this is for
