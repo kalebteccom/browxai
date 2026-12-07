@@ -38,6 +38,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { renameSyncWithRetry } from "./win32-fs.js";
 
 /** Largest config file a write reads, as the app's writer caps it. */
 export const MAX_CONFIG_FILE_BYTES = 8 * 1024 * 1024;
@@ -211,6 +212,12 @@ export function sameBytes(a: Buffer | null, b: Buffer | null): boolean {
   return a.equals(b);
 }
 
+export interface EditConfigFileOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly rename?: (from: string, to: string) => void;
+  readonly sleepSync?: (ms: number) => void;
+}
+
 /**
  * Re-read `path`, apply `edit` to the parsed file and replace it atomically.
  * `check` is the shape check a file must pass to be edited (it throws on a bad
@@ -220,6 +227,7 @@ export function editConfigFile(
   path: string,
   check: (raw: unknown) => void,
   edit: (file: Record<string, unknown>) => void,
+  opts: EditConfigFileOptions = {},
 ): void {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const before = readConfigBytes(path);
@@ -239,7 +247,11 @@ export function editConfigFile(
       // Another writer may have replaced the file since it was read. Its edit
       // wins the race; this one is applied again on top of it.
       if (!sameBytes(readConfigBytes(path), before)) continue;
-      renameSync(tmp, path);
+      renameSyncWithRetry(tmp, path, {
+        platform: opts.platform,
+        rename: opts.rename ?? renameSync,
+        sleepSync: opts.sleepSync,
+      });
     } catch (e) {
       if (e instanceof ConfigWriteError) throw e;
       throw new ConfigWriteError(path, `it could not be replaced (${errnoCode(e) ?? String(e)})`);

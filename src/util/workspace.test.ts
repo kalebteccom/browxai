@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +19,7 @@ import {
   protectedFileCopy,
   resolveDefaultProfileDir,
   resolveWorkspace,
+  resolveWorkspacePath,
   resolveWorkspaceReadPath,
   resolveWorkspaceWritePath,
 } from "./workspace.js";
@@ -140,8 +141,74 @@ describe("BROWX_DEFAULT_PROFILE", () => {
     const dir = join(tmp, "loose");
     mkdirSync(dir);
     chmodSync(dir, 0o755);
-    expect(resolveDefaultProfileDir({ BROWX_DEFAULT_PROFILE: dir })).toBe(dir);
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir({ BROWX_DEFAULT_PROFILE: dir }, { platform: "linux", warn }),
+    ).toBe(dir);
     expect(statSync(dir).mode & 0o777).toBe(0o755);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("skips openSync/fchmodSync on win32 when creating a missing directory", () => {
+    const dir = join(tmp, "win-new", "profile");
+    const openSync = vi.fn(() => {
+      throw new Error("openSync on directory must not run on win32");
+    });
+    const fchmodSync = vi.fn(() => {
+      throw new Error("fchmodSync on directory must not run on win32");
+    });
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: dir },
+        { platform: "win32", getuid: () => undefined, openSync, fchmodSync },
+      ),
+    ).toBe(dir);
+    expect(statSync(dir).isDirectory()).toBe(true);
+    expect(openSync).not.toHaveBeenCalled();
+    expect(fchmodSync).not.toHaveBeenCalled();
+  });
+
+  it("does not emit false POSIX mode warnings for existing directories on win32", () => {
+    const dir = join(tmp, "win-existing");
+    mkdirSync(dir);
+    chmodSync(dir, 0o777);
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: dir },
+        { platform: "win32", getuid: () => undefined, warn },
+      ),
+    ).toBe(dir);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("expands ~\\sub and ~/sub paths for BROWX_DEFAULT_PROFILE on win32", () => {
+    const fakeHome = join(tmp, "home");
+    mkdirSync(fakeHome);
+    const slashTarget = resolveDefaultProfileDir(
+      { BROWX_DEFAULT_PROFILE: "~/browx-prof-slash" },
+      { platform: "win32", home: fakeHome, getuid: () => undefined },
+    );
+    expect(slashTarget).toBe(join(fakeHome, "browx-prof-slash"));
+    expect(statSync(slashTarget!).isDirectory()).toBe(true);
+
+    const backslashTarget = resolveDefaultProfileDir(
+      { BROWX_DEFAULT_PROFILE: "~\\browx-prof-bs" },
+      { platform: "win32", home: fakeHome, getuid: () => undefined },
+    );
+    expect(backslashTarget).toBe(resolve(`${fakeHome}\\browx-prof-bs`));
+    expect(statSync(backslashTarget!).isDirectory()).toBe(true);
+  });
+
+  it("handles case-insensitive workspace containment on win32", () => {
+    const root = join(tmp, "WinWs");
+    mkdirSync(root);
+    expect(resolveWorkspacePath(root, "sub/file.txt", "t", "win32")).toBe(
+      join(root, "sub", "file.txt"),
+    );
+    expect(() => resolveWorkspacePath(root, "../escape.txt", "t", "win32")).toThrow(
+      /must resolve inside \$BROWX_WORKSPACE/,
+    );
   });
 });
 

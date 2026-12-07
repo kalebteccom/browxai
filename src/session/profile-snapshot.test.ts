@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   chmodSync,
   cpSync,
   lstatSync,
   readdirSync,
   readlinkSync,
+  renameSync,
   statSync,
   symlinkSync,
   mkdtempSync,
@@ -251,5 +252,35 @@ describe("snapshot manifest and tree edge cases", () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("skips chmodSync and retries transient EPERM/EBUSY renames on win32", () => {
+    seedProfile("default", "data.txt", "ORIGINAL");
+    snapshotProfile(ws, undefined, "s-win");
+    writeFileSync(join(ws, "profile", "data.txt"), "MUTATED");
+
+    const chmod = vi.fn();
+    const sleepSync = vi.fn();
+    let renames = 0;
+    let transientSent = false;
+    restoreProfile(ws, undefined, "s-win", undefined, {
+      platform: "win32",
+      chmod,
+      sleepSync,
+      rename: (from, to) => {
+        renames++;
+        if (!transientSent) {
+          transientSent = true;
+          const err = new Error("busy") as NodeJS.ErrnoException;
+          err.code = "EBUSY";
+          throw err;
+        }
+        renameSync(from, to);
+      },
+    });
+    expect(chmod).not.toHaveBeenCalled();
+    expect(renames).toBe(3);
+    expect(sleepSync).toHaveBeenCalledOnce();
+    expect(readFileSync(join(ws, "profile", "data.txt"), "utf8")).toBe("ORIGINAL");
   });
 });

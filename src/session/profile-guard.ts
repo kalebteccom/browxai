@@ -6,7 +6,7 @@
 // a second session asking for the same directory gets a named refusal here instead
 // of Chrome's own lock error (or a silent hand-off to the first browser).
 
-import { existsSync, lstatSync, readlinkSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, relative } from "node:path";
 import { docsUrl } from "../util/docs-links.js";
@@ -80,18 +80,40 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+export interface ProfileLockDeps {
+  readonly openSync?: (path: string, flags: string) => number;
+  readonly closeSync?: (fd: number) => void;
+}
+
+/** Codes Windows returns when Chromium holds an exclusive OS lock on `lockfile`. */
+const WIN32_LOCKED_CODES: ReadonlySet<string> = new Set(["EBUSY", "EPERM", "EACCES"]);
+
 /** The Chrome holding `profileDir` right now, or null. Chrome keeps a
  *  `SingletonLock` symlink (`<host>-<pid>`) in a profile on macOS and Linux and a
  *  `lockfile` on Windows. A symlink naming a dead pid on this host is left over
- *  from a crash and does not count. A lock from another host cannot be checked
+ *  from a crash and does not count. On Windows, a stale leftover `lockfile`
+ *  opens cleanly with `r+`, whereas a live Chromium holds an exclusive lock
+ *  (`EBUSY`/`EPERM`/`EACCES`). A lock from another host cannot be checked
  *  and is left to Chrome to judge, so it does not count either. */
 export function profileLockHolder(
   profileDir: string,
   platform: NodeJS.Platform = process.platform,
   host: string = hostname(),
+  deps: ProfileLockDeps = {},
 ): ProfileLock | null {
   if (platform === "win32") {
-    return existsSync(join(profileDir, "lockfile")) ? {} : null;
+    const lockPath = join(profileDir, "lockfile");
+    const open = deps.openSync ?? ((p: string, f: string) => openSync(p, f));
+    const close = deps.closeSync ?? closeSync;
+    try {
+      const fd = open(lockPath, "r+");
+      close(fd);
+      return null;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code && WIN32_LOCKED_CODES.has(code)) return {};
+      return null;
+    }
   }
   let target: string;
   try {

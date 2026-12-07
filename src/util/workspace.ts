@@ -14,17 +14,26 @@ import {
   readlinkSync,
   realpathSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { log } from "./logging.js";
 import { setupDirectory } from "./setup-dir.js";
+import { expandTilde, isSameOrWithinPath } from "./win32-fs.js";
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
 /** How a message names a file in the workspace without printing an absolute
  *  home path: `~/.browxai/<name>` for the default workspace, else
  *  `$BROWX_WORKSPACE/<name>`. */
-export function workspaceFileLabel(root: string, name: string): string {
-  return resolve(root) === DEFAULT_WORKSPACE ? `~/.browxai/${name}` : `$BROWX_WORKSPACE/${name}`;
+export function workspaceFileLabel(
+  root: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const same =
+    platform === "darwin" || platform === "win32"
+      ? resolve(root).toLowerCase() === DEFAULT_WORKSPACE.toLowerCase()
+      : resolve(root) === DEFAULT_WORKSPACE;
+  return same ? `~/.browxai/${name}` : `$BROWX_WORKSPACE/${name}`;
 }
 
 export interface Workspace {
@@ -39,7 +48,7 @@ export interface Workspace {
 
 export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspace {
   const raw = env.BROWX_WORKSPACE?.trim();
-  const root = raw ? resolve(raw.replace(/^~(?=$|\/)/, homedir())) : DEFAULT_WORKSPACE;
+  const root = raw ? resolve(expandTilde(raw, homedir())) : DEFAULT_WORKSPACE;
   if (!existsSync(root)) mkdirSync(root, { recursive: true });
   const sub = (name: string): string => {
     const p = join(root, name);
@@ -65,26 +74,52 @@ export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspac
  * missing directory with mode 0700. Warns (does not refuse) when an existing
  * directory is readable by group or others. Returns undefined when unset.
  */
-export function resolveDefaultProfileDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export interface DefaultProfileDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly getuid?: () => number | undefined;
+  readonly openSync?: typeof openSync;
+  readonly fchmodSync?: typeof fchmodSync;
+  readonly closeSync?: typeof closeSync;
+  readonly warn?: (message: string) => void;
+}
+
+export function resolveDefaultProfileDir(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: DefaultProfileDeps = {},
+): string | undefined {
   const raw = env.BROWX_DEFAULT_PROFILE?.trim();
   if (!raw) return undefined;
+  const platform = deps.platform ?? process.platform;
+  const home = deps.home ?? homedir();
+  const getuid = deps.getuid ?? (() => process.getuid?.());
+  const open = deps.openSync ?? openSync;
+  const fchmod = deps.fchmodSync ?? fchmodSync;
+  const close = deps.closeSync ?? closeSync;
+  const warn = deps.warn ?? ((message: string) => log.warn(message));
   const fail = (why: string): never => {
     throw new Error(`BROWX_DEFAULT_PROFILE: ${why} (got "${raw}")`);
   };
   if (raw.includes("\0")) fail("contains a NUL byte");
-  const expanded = raw.replace(/^~(?=$|\/)/, homedir());
-  if (!isAbsolute(expanded)) fail("must be an absolute path or start with ~/");
+  const expanded = expandTilde(raw, home);
+  const abs = isAbsolute(expanded) || (platform === "win32" && win32.isAbsolute(expanded));
+  if (!abs) fail("must be an absolute path or start with ~/");
   const dir = resolve(expanded);
   if (dir === parse(dir).root) fail("cannot be the filesystem root; name a subdirectory");
-  if (dir === resolve(homedir())) fail("cannot be the home directory itself; name a subdirectory");
+  if (
+    platform === "win32" ? dir.toLowerCase() === resolve(home).toLowerCase() : dir === resolve(home)
+  )
+    fail("cannot be the home directory itself; name a subdirectory");
   if (existsSync(dir) || isDanglingLink(dir)) {
     const st = lstatSync(dir);
     if (st.isSymbolicLink()) fail("is a symlink; point it at the real directory");
     if (!st.isDirectory()) fail("exists and is not a directory");
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      fail("is owned by another user");
-    if ((st.mode & 0o077) !== 0) {
-      log.warn(
+    const uid = getuid();
+    if (uid !== undefined && st.uid !== uid) fail("is owned by another user");
+    // POSIX mode-bit checks do not apply on Windows: Node synthesizes 0o777
+    // for every writable directory on NTFS.
+    if (platform !== "win32" && (st.mode & 0o077) !== 0) {
+      warn(
         `BROWX_DEFAULT_PROFILE ${dir} is accessible to group or others ` +
           `(mode ${(st.mode & 0o777).toString(8)}); a browser profile holds cookies and saved logins, chmod 700 it`,
       );
@@ -98,16 +133,20 @@ export function resolveDefaultProfileDir(env: NodeJS.ProcessEnv = process.env): 
   const st = lstatSync(dir);
   if (st.isSymbolicLink()) fail("became a symlink while it was being created");
   if (!st.isDirectory()) fail("is not a directory after creation");
-  if (typeof process.getuid === "function" && st.uid !== process.getuid())
-    fail("is owned by another user after creation");
-  const fd = openSync(
-    dir,
-    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0),
-  );
-  try {
-    fchmodSync(fd, 0o700);
-  } finally {
-    closeSync(fd);
+  const uid = getuid();
+  if (uid !== undefined && st.uid !== uid) fail("is owned by another user after creation");
+  // Opening a directory with openSync + fchmodSync fails with EISDIR/EACCES on
+  // Windows; POSIX hosts tighten mode bits through the checked descriptor.
+  if (platform !== "win32") {
+    const fd = open(
+      dir,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0),
+    );
+    try {
+      fchmod(fd, 0o700);
+    } finally {
+      close(fd);
+    }
   }
   return dir;
 }
@@ -149,9 +188,15 @@ export function assertSafeName(kind: string, name: string): void {
 /** Resolve a workspace-rooted path. Rejects any path that escapes the root
  *  (`..` segments, absolute paths pointing outside, etc.). Mirrors the
  *  `upload_file` contract. */
-export function resolveWorkspacePath(workspaceRoot: string, p: string, tool: string): string {
-  const resolved = resolve(workspaceRoot, p);
-  if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + sep)) {
+export function resolveWorkspacePath(
+  workspaceRoot: string,
+  p: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalizedRoot = resolve(workspaceRoot);
+  const resolved = resolve(normalizedRoot, p);
+  if (!isSameOrWithinPath(resolved, normalizedRoot, platform)) {
     throw new Error(
       `${tool}: \`path\` must resolve inside $BROWX_WORKSPACE, got "${p}". ` +
         `Use a path relative to the workspace root.`,
@@ -309,7 +354,7 @@ function protectedHit(
   for (const d of dirs) if (under(join(rootReal, d))) return `under the workspace ${d}/`;
   const dp = env.BROWX_DEFAULT_PROFILE?.trim();
   if (dp) {
-    const expanded = dp.replace(/^~(?=$|\/)/, homedir());
+    const expanded = expandTilde(dp, homedir());
     if (isAbsolute(expanded) && under(realish(resolve(expanded)).toLowerCase()))
       return "under BROWX_DEFAULT_PROFILE";
   }
