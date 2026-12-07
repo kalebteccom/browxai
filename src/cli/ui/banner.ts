@@ -2,6 +2,7 @@
 // command; the plain and json renderers never do. The art is held to six lines
 // and 50 columns, and a terminal narrower than that gets one line instead.
 
+import { EN } from "../../i18n/catalog-en.js";
 import { paint } from "./style.js";
 
 /** The word mark. Five lines, 46 columns at the widest. */
@@ -16,20 +17,26 @@ export const BANNER_ART: readonly string[] = [
 /** The banner never takes more than this many columns. */
 export const BANNER_MAX_WIDTH = 50;
 
-/** One line under the art and the version. */
-export const TAGLINE = "Drives web pages and native apps for AI agents.";
+/** One line under the art and the version, in English. The output layer passes
+ *  the catalog's line for the language in use. */
+export const TAGLINE: string = EN["ui.banner.tagline"];
 
 /**
  * The banner lines for a terminal `columns` wide: the art, then
  * `browxai <version>` and the tagline. Narrower than the banner, it is the
  * version line alone.
  */
-export function renderBanner(version: string, columns: number, colour: boolean): string[] {
+export function renderBanner(
+  version: string,
+  columns: number,
+  colour: boolean,
+  tagline: string = TAGLINE,
+): string[] {
   const versionLine = `browxai ${version}`;
   if (columns < BANNER_MAX_WIDTH) return [paint(versionLine, "bold", colour)];
   return [
     ...BANNER_ART.map((line) => paint(line, "cyan", colour)),
     paint(versionLine, "bold", colour),
-    paint(TAGLINE, "dim", colour),
+    paint(tagline, "dim", colour),
   ];
 }

@@ -22,9 +22,15 @@ type Status = "ok" | "warn" | "fail";
 const GLYPH: Readonly<Record<Status, string>> = { ok: "✓", warn: "⚠", fail: "✗" };
 const STATUS_COLOUR: Readonly<Record<Status, Paint>> = { ok: "green", warn: "yellow", fail: "red" };
 
-/** The status mark: a glyph on a UTF-8 terminal, else the word itself. */
-export function statusMark(status: Status, glyphs: boolean, colour: boolean): string {
-  return paint(glyphs ? GLYPH[status] : status, STATUS_COLOUR[status], colour);
+/** The status mark: a glyph on a UTF-8 terminal, else the word. The word is the
+ *  status name unless the caller passes the catalog's word for it. */
+export function statusMark(
+  status: Status,
+  glyphs: boolean,
+  colour: boolean,
+  word: string = status,
+): string {
+  return paint(glyphs ? GLYPH[status] : word, STATUS_COLOUR[status], colour);
 }
 
 /**

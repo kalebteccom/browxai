@@ -10,9 +10,13 @@
 // review matter; they are too noisy to fail a build on.
 //
 // Run: node scripts/check-copy-rules.mjs   (exit 1 with one line per finding)
+//
+// The two patterns are exported so the CLI catalog lint
+// (test/architecture/i18n-catalog-lint.test.ts) applies the same rules to every
+// en and es string. Importing this module runs no scan.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
@@ -75,12 +79,22 @@ function checkFile(file) {
   }
 }
 
-const files = [...PUBLISHED_DOCS, ...SINGLE_FILES, ...SITE_DIRS.flatMap((dir) => walk(dir))];
-for (const file of files) checkFile(file);
+export { BANNED_WORDS, CONTRAST_CLOSER };
 
-if (findings.length > 0) {
-  console.error(findings.join("\n"));
-  console.error(`\ncheck-copy-rules: ${findings.length} finding(s)`);
-  process.exit(1);
+function main() {
+  const files = [...PUBLISHED_DOCS, ...SINGLE_FILES, ...SITE_DIRS.flatMap((dir) => walk(dir))];
+  for (const file of files) checkFile(file);
+
+  if (findings.length > 0) {
+    console.error(findings.join("\n"));
+    console.error(`\ncheck-copy-rules: ${findings.length} finding(s)`);
+    process.exit(1);
+  }
+  console.log(`check-copy-rules: ${files.length} files clean`);
 }
-console.log(`check-copy-rules: ${files.length} files clean`);
+
+// Run the scan only as a script. Real paths on both sides, since a temp tree
+// under a symlinked directory gives `argv[1]` and `import.meta.url` different
+// spellings of one file.
+const invokedPath = process.argv[1] ? realpathSync(resolve(process.argv[1])) : "";
+if (invokedPath === realpathSync(fileURLToPath(import.meta.url))) main();

@@ -1,0 +1,213 @@
+// The Spanish CLI catalog (RFC 0024 section 6.4): neutral international Spanish,
+// tuteo, no regional words. Same keys and placeholders as catalog-en.ts; the
+// type below refuses a missing or extra key. A native speaker reviews each
+// string before release. macOS pane and permission names follow the system's
+// own Spanish wording.
+
+import type { MessageKey } from "./catalog-en.js";
+
+export const ES: Readonly<Record<MessageKey, string>> = {
+  "ui.banner.tagline": "Controla webs y apps nativas para agentes de IA.",
+  "ui.status.ok": "ok",
+  "ui.status.warn": "aviso",
+  "ui.status.fail": "error",
+  "ui.next": "luego:",
+
+  "doctor.install.node-too-old.title": "La versión de Node es demasiado antigua",
+  "doctor.install.node-too-old.body": "browxai necesita Node 22 o posterior.",
+  "doctor.install.incomplete.title": "La instalación está incompleta",
+  "doctor.install.incomplete.body": "Faltan archivos de browxai, así que no puede iniciarse.",
+  "doctor.install.app-signature-invalid.title": "Browxai no tiene la firma esperada",
+  "doctor.install.app-signature-invalid.body":
+    "Esta copia de Browxai no superó la comprobación de firma. Descárgala de nuevo desde la página oficial.",
+  "doctor.install.app-not-in-applications.title": "Browxai no está en Aplicaciones",
+  "doctor.install.app-not-in-applications.body":
+    "Browxai se está ejecutando desde una carpeta de descargas o temporal. Muévelo a Aplicaciones para que siga funcionando después de reiniciar.",
+  "doctor.command.not-on-path.title": "browxai no está en tu PATH",
+  "doctor.command.not-on-path.body":
+    "Si escribes browxai en una terminal nueva, todavía no encontrará esta instalación.",
+  "doctor.command.shadowed.title": "Otro browxai tiene prioridad",
+  "doctor.command.shadowed.body":
+    "Al escribir browxai se ejecuta otra instalación, así que esta nunca se inicia.",
+  "doctor.service.not-registered.title": "El servicio en segundo plano está desactivado",
+  "doctor.service.not-registered.body":
+    "El servicio en segundo plano de Browxai no está activado, así que tus herramientas de IA no pueden conectarse.",
+  "doctor.service.needs-approval.title": "El servicio en segundo plano necesita tu aprobación",
+  "doctor.service.needs-approval.body": "macOS espera a que permitas Browxai en Ítems de inicio.",
+  "doctor.service.not-running.title": "El servicio en segundo plano no está en marcha",
+  "doctor.service.not-running.body": "El servicio está activado, pero se detuvo.",
+  "doctor.service.not-answering.title": "El servicio en segundo plano no responde",
+  "doctor.service.not-answering.body":
+    "El servicio está en marcha, pero no respondió en 5 segundos.",
+  "doctor.helper.not-running.title": "El asistente de escritorio no está en marcha",
+  "doctor.helper.not-running.body":
+    "Las apps de escritorio están activadas, pero el asistente que las controla no responde.",
+  "doctor.permission.accessibility-missing.title": "Falta el permiso de Accesibilidad",
+  "doctor.permission.accessibility-missing.body":
+    "Browxai Desktop Helper necesita Accesibilidad para usar apps de escritorio por ti.",
+  "doctor.permission.screen-recording-missing.title": "Falta el permiso de Grabación de pantalla",
+  "doctor.permission.screen-recording-missing.body":
+    "Browxai Desktop Helper necesita Grabación de pantalla para ver las apps de escritorio.",
+  "doctor.permission.screen-recording-relaunch.title": "Grabación de pantalla necesita un reinicio",
+  "doctor.permission.screen-recording-relaunch.body":
+    "Permitiste Grabación de pantalla. El asistente lo verá cuando se reinicie.",
+  "doctor.approvals.channel-failed.title": "Las aprobaciones no están disponibles",
+  "doctor.approvals.channel-failed.body":
+    "Browxai no pudo abrir el canal que usa para preguntarte antes de una acción.",
+  "doctor.approvals.another-copy.title": "Hay otra copia de Browxai en marcha",
+  "doctor.approvals.another-copy.body":
+    "Solo una copia puede pedirte aprobaciones. Cierra la otra.",
+  "doctor.approvals.unsigned-build.title": "Esta copia no puede pedir aprobaciones",
+  "doctor.approvals.unsigned-build.body":
+    "Las aprobaciones necesitan la app Browxai firmada, y esta copia no lo está.",
+  "doctor.approvals.token-unreadable.title": "Las aprobaciones no pueden iniciarse",
+  "doctor.approvals.token-unreadable.body":
+    "Falta un archivo del que dependen las aprobaciones o tiene permisos incorrectos. Al reiniciar Browxai se crea de nuevo.",
+  "doctor.owner-auth.unavailable.title":
+    "La verificación con Touch ID y contraseña no está disponible",
+  "doctor.owner-auth.unavailable.body":
+    "Este equipo no puede confirmar que eres tú, así que las respuestas que piden Touch ID o tu contraseña no funcionarán. Configura una contraseña de inicio de sesión.",
+  "doctor.client.none-connected.title": "Aún no hay ninguna herramienta de IA conectada",
+  "doctor.client.none-connected.body": "Conecta una para que pueda usar browxai.",
+  "doctor.client.entry-stale.title": "La entrada de una herramienta de IA está desactualizada",
+  "doctor.client.entry-stale.body":
+    "Una de tus herramientas de IA apunta a un browxai que ya no existe.",
+  "doctor.client.entry-own-server.title": "Una herramienta de IA inicia su propio browxai",
+  "doctor.client.entry-own-server.body":
+    "Cámbiala al servicio de Browxai para que use los ajustes y las aprobaciones de la app.",
+  "doctor.consent.pending.title": "Revisa lo que pueden hacer los agentes",
+  "doctor.consent.pending.body": "Confirma qué acciones pueden realizar los agentes con browxai.",
+  "doctor.settings.file-invalid.title": "No se pudieron leer los ajustes",
+  "doctor.settings.file-invalid.body":
+    "Browxai se inició con valores seguros porque su archivo de ajustes no es válido.",
+  "doctor.settings.saved-list-narrows.title": "Una lista guardada desactiva capacidades",
+  "doctor.settings.saved-list-narrows.body":
+    "Una lista de capacidades guardada es más limitada de lo que permite tu configuración, así que algunas capacidades siguen desactivadas.",
+  "doctor.browser.unavailable.title": "No se encontró ningún navegador",
+  "doctor.browser.unavailable.body":
+    "browxai necesita Chrome o su propio Chromium para abrir páginas.",
+  "doctor.workspace.not-writable.title": "No se puede escribir en el espacio de trabajo",
+  "doctor.workspace.not-writable.body":
+    "browxai no puede guardar archivos en la carpeta de su espacio de trabajo.",
+  "doctor.desktop.no-apps-listed.title": "Aún no hay apps añadidas",
+  "doctor.desktop.no-apps-listed.body": "Añade una para que los agentes puedan usarla.",
+  "doctor.desktop.linux-atspi-off.title": "La accesibilidad del escritorio está desactivada",
+  "doctor.desktop.linux-atspi-off.body":
+    "browxai controla las apps de escritorio de Linux mediante AT-SPI2, y esta sesión no lo ofrece.",
+  "doctor.credentials.provider-missing.title":
+    "No se encontró la herramienta del gestor de contraseñas",
+  "doctor.credentials.provider-missing.body":
+    "Las credenciales están activadas, pero la herramienta de línea de comandos del gestor de contraseñas no está instalada.",
+
+  "doctor.fix.install-node":
+    "Instala Node 22 o posterior desde nodejs.org y vuelve a ejecutar browxai.",
+  "doctor.fix.reinstall": "Vuelve a instalar browxai de la misma forma que la primera vez.",
+  "doctor.fix.move-to-applications":
+    "Cierra Browxai, arrástralo a Aplicaciones y ábrelo desde allí.",
+  "doctor.fix.command-shadowed":
+    "Elimina o cambia el nombre del otro browxai, o mueve la carpeta de esta instalación antes en tu PATH. Ejecuta browxai doctor --verbose para ver cuál se ejecuta.",
+  "doctor.fix.open-app-advanced": "Abre Browxai y ve a Ajustes, Avanzado, para repararlo.",
+  "doctor.fix.reset-saved-list":
+    "Pide a tu herramienta de IA que ejecute reset_config, o elimina la lista de capacidades guardada, y reinicia browxai.",
+  "doctor.fix.install-chrome":
+    "Instala Google Chrome desde google.com/chrome y vuelve a ejecutar browxai doctor.",
+  "doctor.fix.workspace-writable":
+    "Permite escribir en la carpeta del espacio de trabajo o elige otra. Ejecuta browxai doctor --verbose para ver dónde está.",
+  "doctor.fix.add-desktop-app":
+    "Añade la app a la lista de apps de escritorio. La guía de apps de escritorio explica cómo.",
+  "doctor.fix.enable-atspi":
+    "Instala at-spi2-core y dbus-daemon, e inicia el bus de accesibilidad de la sesión.",
+  "doctor.fix.install-credentials-provider":
+    "Instala la herramienta de línea de comandos de {provider} o desactiva las credenciales.",
+
+  "doctor.lead.not-set-up": "browxai aún no está configurado. Ejecuta {command}.",
+  "doctor.first-run.row": "Aún sin configurar",
+  "doctor.all-good": "Todo en orden.",
+  "doctor.attention.one": "{count} cosa necesita tu atención",
+  "doctor.attention.other": "{count} cosas necesitan tu atención",
+  "doctor.fix-run.confirm": "¿Corregirlo ahora?",
+  "doctor.fix-run.done": "Corregido",
+  "doctor.fix-run.failed":
+    "No se pudo corregir. Ejecuta browxai doctor --verbose para ver los detalles.",
+
+  "menu.setup": "Configurar browxai",
+  "menu.check": "Revisar este equipo",
+  "menu.serve": "Iniciar aquí el servidor MCP",
+  "menu.help": "Ayuda",
+  "menu.quit": "Salir",
+  "menu.choose": "Elige una opción. Enter elige {default}.",
+
+  "prompt.yes-no.default-yes": "[S/n]",
+  "prompt.yes-no.default-no": "[s/N]",
+  "prompt.yes-letter": "s",
+  "prompt.no-letter": "n",
+
+  "setup.nav.hint": "Enter acepta la opción por defecto, b vuelve atrás y q sale.",
+  "setup.step.done": "Hecho",
+  "setup.step.skip": "Omitir por ahora",
+  "setup.step.done-in-cli": "Hecho en la línea de comandos el {date}",
+  "setup.step.done-in-app": "Hecho en la app Browxai",
+  "setup.paused": "Configuración en pausa. Ejecuta {command} para continuar.",
+  "setup.resumed": "Retomado en el paso {step}. Los pasos 1 a {last} están hechos.",
+  "setup.no-terminal": "Ejecuta {command} en una terminal o añade --yes.",
+  "setup.welcome.language": "Idioma: español. Cámbialo con --lang en.",
+  "setup.device.title": "Equipo personal o servidor",
+  "setup.device.question": "¿Es tu propio equipo, o un servidor o una máquina virtual?",
+  "setup.device.personal": "Equipo personal",
+  "setup.device.server": "Servidor o máquina virtual",
+  "setup.app-offer.title": "Instala la app para Mac",
+  "setup.app-offer.why":
+    "La app Browxai ejecuta browxai en segundo plano y te pregunta antes de algunas acciones.",
+  "setup.app-offer.open": "Abre Browxai para terminar la configuración.",
+  "setup.app-offer.install-confirm": "¿Instalar Browxai con Homebrew?",
+  "setup.app-offer.download": "Abriendo la página de descarga.",
+  "setup.app-offer.continue-cli": "Seguir en la línea de comandos",
+  "setup.service.title": "Servidor en segundo plano",
+  "setup.service.started": "El servidor en segundo plano está en marcha",
+  "setup.command.title": "Comando en tu PATH",
+  "setup.command.ok": "browxai funciona en esta terminal",
+  "setup.command.paste": "Pega esta línea en esta terminal: {line}",
+  "setup.command.profile-offer": "¿Añadirla también al perfil de tu shell?",
+  "setup.command.replace-confirm": "¿Reemplazar la instalación anterior de browxai por esta?",
+  "setup.command.shadowed": "Otro browxai tiene prioridad en tu PATH. No se cambió nada.",
+  "setup.browser.title": "Navegador",
+  "setup.browser.found": "Chrome está instalado",
+  "setup.browser.missing": "Chrome no está instalado",
+  "setup.browser.missing-next": "instala Chrome y pulsa Enter",
+  "setup.clients.title": "Conecta tus herramientas de IA",
+  "setup.clients.pick":
+    "Escribe los números de las herramientas que quieres conectar, separados por espacios.",
+  "setup.clients.none-found": "Aún no se encontró ninguna herramienta de IA.",
+  "setup.clients.write-confirm": "¿Escribir estas entradas?",
+  "setup.clients.show-changes": "¿Mostrar los cambios?",
+  "setup.clients.connected": "{client} está conectado",
+  "setup.consent.title": "Lo que pueden hacer los agentes",
+  "setup.consent.widen": "Para permitir más, consulta la guía de capacidades.",
+  "setup.consent.confirmations":
+    "Las acciones que necesitan tu confirmación te lo seguirán preguntando aquí.",
+  "setup.permissions.title": "Permisos de escritorio",
+  "setup.permissions.macos-terminal":
+    "Permite tu terminal en Configuración del Sistema, Privacidad y seguridad, para Accesibilidad y Grabación de pantalla.",
+  "setup.permissions.macos-app": "La app Browxai conserva estos permisos entre actualizaciones.",
+  "setup.check.title": "Comprobación",
+  "setup.done.title": "Listo",
+  "setup.done.all-set": "Todo listo.",
+  "setup.done.almost": "Ya casi está. Queda pendiente:",
+  "setup.done.next": "Prueba ahora:",
+
+  "errors.not-running":
+    "Browxai aún no está en marcha. Abre Browxai para terminar de configurarlo.",
+
+  "installer.unsupported":
+    "Browxai se instala en Linux para x64 y arm64. Este equipo es de otro tipo.",
+  "installer.macos":
+    "En macOS, instala la app Browxai o ejecuta brew install --cask kalebteccom/tap/browxai.",
+  "installer.ci":
+    "Este instalador es para personas en una terminal. En CI, instala el paquete de npm.",
+  "installer.already-installed": "browxai {version} ya está instalado.",
+  "installer.checksum-mismatch": "La descarga no coincide con su SHA-256. No se instaló nada.",
+  "installer.provenance-verified": "Procedencia verificada",
+  "installer.provenance-unchecked":
+    "No se comprobó la procedencia: no hay ningún verificador instalado. Solo coincidió el SHA-256.",
+  "installer.path-line": "Añade esta línea al perfil de tu shell: {line}",
+};
