@@ -355,3 +355,44 @@ describe("open_session on macos-app for a listed high-reach app", () => {
     await server.handlers.close_session!({ session });
   });
 });
+
+describe("the built-in block list, end to end", () => {
+  it("open_session and desktop_app_launch refuse a listed blocked app with no prompt", async () => {
+    operator.mode = "approve";
+    const SETTINGS = "com.apple.systempreferences";
+    const before = { apps: process.env.BROWX_DESKTOP_APPS, app: process.env.BROWX_DESKTOP_APP };
+    process.env.BROWX_DESKTOP_APPS = `${ARC},${SETTINGS}`;
+    process.env.BROWX_DESKTOP_APP = SETTINGS;
+    operator.asks.length = 0;
+    const helpersBefore = helpers.length;
+    try {
+      const refused = await open("settings");
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "desktop-app-permabanned",
+        detail: { identity: SETTINGS, list: "built-in", listed: true },
+      });
+      // The text names the app, never its identity.
+      expect(String(refused.error)).toMatch(/System Settings/);
+      expect(String(refused.error)).not.toContain(SETTINGS);
+      expect(operator.asks).toHaveLength(0);
+      expect(helpers.length).toBe(helpersBefore);
+
+      process.env.BROWX_DESKTOP_APP = ARC;
+      const session = "arc-settings";
+      expect((await open(session)).ok).toBe(true);
+      operator.asks.length = 0;
+      const launched = parse(await server.handlers.desktop_app_launch!({ session, id: SETTINGS }));
+      expect(launched).toMatchObject({
+        ok: false,
+        code: "desktop-app-permabanned",
+        detail: { identity: SETTINGS },
+      });
+      expect(operator.asks).toHaveLength(0);
+      await server.handlers.close_session!({ session });
+    } finally {
+      process.env.BROWX_DESKTOP_APPS = before.apps;
+      process.env.BROWX_DESKTOP_APP = before.app;
+    }
+  });
+});

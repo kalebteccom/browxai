@@ -330,7 +330,15 @@ export type DesktopAppVerdict =
   /** Allowed once a person approves it, through the `native_desktop_app` hook.
    *  `category` is the app's built-in high-reach category, absent when it has none. */
   | { kind: "confirm"; identity: string; why: string; category?: string }
-  | { kind: "refuse"; identity: string; code: string; error: string };
+  /** `detail` holds machine-readable facts (the identity, which list refused
+   *  it) for a refusal whose text names no identity. */
+  | {
+      kind: "refuse";
+      identity: string;
+      code: string;
+      error: string;
+      detail?: Readonly<Record<string, string | boolean>>;
+    };
 
 /** The per-session counters (RFC 0016 G11). */
 export type DesktopLimitKind = "input" | "launch" | "focus";

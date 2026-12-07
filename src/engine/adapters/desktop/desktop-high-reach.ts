@@ -20,7 +20,7 @@
 // entries as they meet them.
 
 import type { DesktopPlatform } from "../../desktop-types.js";
-import { identityBasename, type DesktopIdentity } from "./desktop-identity.js";
+import { identityMatchKey, type DesktopIdentity } from "./desktop-identity.js";
 
 export type HighReachCategory =
   | "terminal"
@@ -30,7 +30,8 @@ export type HighReachCategory =
   | "system-settings"
   | "installer"
   | "remote-access"
-  | "security";
+  | "security"
+  | "file-manager";
 
 type Table = Readonly<Record<HighReachCategory, readonly string[]>>;
 
@@ -59,7 +60,8 @@ const MACOS: Table = {
     "com.1password.1password",
     "com.bitwarden.desktop",
   ],
-  "system-settings": ["com.apple.systempreferences", "com.apple.ActivityMonitor"],
+  // System Settings itself is on the built-in block list (desktop-permaban.ts).
+  "system-settings": ["com.apple.ActivityMonitor"],
   installer: ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"],
   "remote-access": [
     "com.apple.ScreenSharing",
@@ -68,6 +70,8 @@ const MACOS: Table = {
     "com.microsoft.rdc.macos",
   ],
   security: ["com.apple.DirectoryUtility", "com.apple.Console"],
+  // Finder opens any file, and opening a `.command` file runs a shell script.
+  "file-manager": ["com.apple.finder"],
 };
 
 /** Windows: image file names for `path:` and package family names for `aumid:`. */
@@ -101,6 +105,7 @@ const WINDOWS: Table = {
     "useraccountcontrolsettings.exe",
     "credwiz.exe",
   ],
+  "file-manager": [],
 };
 
 /** Linux: executable file names for `exe:` and desktop file id stems for `desktop:`. */
@@ -148,7 +153,10 @@ const LINUX: Table = {
   ],
   installer: ["gnome-software", "plasma-discover", "synaptic", "org.gnome.Software"],
   "remote-access": ["remmina", "teamviewer", "anydesk", "org.remmina.Remmina"],
-  security: ["pkexec", "polkit-gnome-authentication-agent-1"],
+  // The polkit authentication agents are on the built-in block list
+  // (desktop-permaban.ts).
+  security: ["pkexec"],
+  "file-manager": [],
 };
 
 const TABLES: Readonly<Record<DesktopPlatform, Table>> = {
@@ -157,17 +165,9 @@ const TABLES: Readonly<Record<DesktopPlatform, Table>> = {
   linux: LINUX,
 };
 
-/** The key an identity is looked up by, lowercased, per the header's rules. */
-function lookupKey(id: DesktopIdentity): string {
-  if (id.form === "bundle") return id.value.toLowerCase();
-  if (id.form === "aumid") return (id.value.split("!")[0] ?? "").toLowerCase();
-  if (id.form === "desktop") return id.value.replace(/\.desktop$/, "").toLowerCase();
-  return identityBasename(id);
-}
-
 /** The high-reach category of an app, or undefined when it is not on the list. */
 export function highReachCategory(id: DesktopIdentity): HighReachCategory | undefined {
-  const key = lookupKey(id);
+  const key = identityMatchKey(id);
   const table = TABLES[id.platform];
   for (const category of Object.keys(table) as HighReachCategory[]) {
     if (table[category].some((entry) => entry.toLowerCase() === key)) return category;

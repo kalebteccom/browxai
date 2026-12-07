@@ -192,7 +192,8 @@ describe("browxai init", () => {
         const written = JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8"))
           .mcpServers.browxai;
         expect(written).toMatchObject({ command: LAUNCHER, args: [] });
-        expect(out).toContain(`the entries name its launcher ${LAUNCHER}`);
+        expect(out).toContain("browxai runs from a runtime, so the entries name its launcher.");
+        expect(out).not.toContain(`Launcher: ${LAUNCHER}`);
         expect(out).not.toContain('{ "command": "npx", "args": ["-y", "browxai"] }');
       } finally {
         rmSync(home, { recursive: true, force: true });
@@ -221,6 +222,81 @@ describe("browxai init", () => {
         rmSync(rt, { recursive: true, force: true });
       }
     });
+  });
+
+  describe("with browxai on PATH as this install", () => {
+    const onPath = () => true;
+
+    it("writes the short command into .mcp.json and the terminal clients' entries", async () => {
+      const home = mkdtempSync(join(tmpdir(), "browxai-home-"));
+      mkdirSync(join(home, ".codex"));
+      mkdirSync(join(home, ".cursor"));
+      const system: ClientSystem = {
+        platform: "darwin",
+        home,
+        env: { PATH: "" },
+        exists: existsSync,
+      };
+      try {
+        const args = [dir, "--test-attrs", "data-testid", "--no-smoke"];
+        expect(await runInit(args, { system, onPath, appBundle: () => undefined })).toBe(0);
+        const servers = JSON.parse(readFileSync(join(dir, ".mcp.json"), "utf8")).mcpServers;
+        for (const entry of Object.values<{ command: string; args: string[] }>(servers)) {
+          expect(entry).toMatchObject({ command: "browxai", args: [] });
+        }
+        const codex = readFileSync(join(home, ".codex", "config.toml"), "utf8");
+        expect(codex).toContain('command = "browxai"');
+        expect(codex).toContain("args = []");
+        // Cursor is opened from the desktop and never sees the shell's PATH.
+        const cursor = JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8"))
+          .mcpServers.browxai;
+        expect(cursor.command).toBe(process.execPath);
+        expect(out).toContain("browxai on your PATH is this install");
+        expect(out).not.toContain("Portable alternative");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it("gives the app's terminal clients `browxai bridge` and Claude Desktop the wrapper", async () => {
+      const home = mkdtempSync(join(tmpdir(), "browxai-home-"));
+      const desktopDir = join(home, "Library", "Application Support", "Claude");
+      mkdirSync(join(home, ".codex"));
+      mkdirSync(desktopDir, { recursive: true });
+      const system: ClientSystem = {
+        platform: "darwin",
+        home,
+        env: { PATH: "" },
+        exists: existsSync,
+      };
+      const APP = "/Applications/Browxai.app";
+      try {
+        const args = [dir, "--test-attrs", "data-testid", "--no-smoke"];
+        expect(await runInit(args, { system, onPath, appBundle: () => APP })).toBe(0);
+        const codex = readFileSync(join(home, ".codex", "config.toml"), "utf8");
+        expect(codex).toContain('command = "browxai"');
+        expect(codex).toContain('args = ["bridge"]');
+        const desktop = JSON.parse(
+          readFileSync(join(desktopDir, "claude_desktop_config.json"), "utf8"),
+        ).mcpServers.browxai;
+        expect(desktop).toEqual({
+          command: `${APP}/Contents/Resources/bin/browxai`,
+          args: ["bridge"],
+          env: {},
+        });
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("prints this install and node only under --verbose", async () => {
+    expect(await runInit([dir, ...ARGS], { appBundle: () => undefined })).toBe(0);
+    expect(out).not.toContain(`Node: ${process.execPath}`);
+    out = "";
+    expect(await runInit([dir, ...ARGS, "--verbose"], { appBundle: () => undefined })).toBe(0);
+    expect(out).toContain(`Node: ${process.execPath}`);
+    expect(out).toMatch(/This install: \S*cli\.js/);
   });
 
   it("writes the stdio entry and prints no daemon line outside the app", async () => {

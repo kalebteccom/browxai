@@ -9,7 +9,7 @@ import type {
   DesktopLimitKind,
   DesktopPlatform,
 } from "../../desktop-types.js";
-import { desktopAppVerdict, isBrowxaiSelf } from "./desktop-app-policy.js";
+import { desktopAppVerdict, isBuiltInBanned } from "./desktop-app-policy.js";
 import { onDesktopList } from "./desktop-config.js";
 import { formatIdentity, parseIdentity, type DesktopIdentity } from "./desktop-identity.js";
 import { DesktopRateLimiter, type DesktopLimits } from "./desktop-limits.js";
@@ -30,12 +30,13 @@ export class SessionDesktopGuard implements DesktopGuard {
     return formatIdentity(parseIdentity(this.platform, raw));
   }
 
-  /** An identity that does not parse is not on the list, and neither is
-   *  Browxai itself, whatever the list says. */
+  /** An identity that does not parse is not on the list, and neither is an app
+   *  on the built-in block list (Browxai itself included), whatever the list
+   *  says. */
   listed(identity: string): boolean {
     try {
       const id = parseIdentity(this.platform, identity);
-      return !isBrowxaiSelf(id) && onDesktopList(this.apps, id);
+      return !isBuiltInBanned(id) && onDesktopList(this.apps, id);
     } catch {
       return false;
     }

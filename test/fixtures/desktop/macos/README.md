@@ -2,7 +2,7 @@
 
 Minimal macOS 14+ AppKit app for manual verification of `macos-app` (`test/keystone/macos-app.keystone.test.ts`).
 
-The keystone test locates the running app by bundle identifier `com.kalebtec.browxai.fixture-macos`. A bare Mach-O binary compiled directly with `swiftc` has no `Info.plist` or bundle identifier, so build it as a `.app` bundle with `scripts/macos/build-fixture-app.sh`.
+The keystone test locates the running app by bundle identifier `com.kalebtec.fixture-macos`. A bare Mach-O binary compiled directly with `swiftc` has no `Info.plist` or bundle identifier, so build it as a `.app` bundle with `scripts/macos/build-fixture-app.sh`.
 
 ## Manual keystone steps (macOS 14+)
 
@@ -12,7 +12,7 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.bro
    scripts/macos/build-fixture-app.sh /tmp/browxai-fixture-out
    ```
 
-   This compiles `main.swift` for `arm64` (override with `BROWXAI_ARCHS="x86_64"` or `BROWXAI_ARCHS="universal"`), writes `Contents/Info.plist` with `CFBundleIdentifier` `com.kalebtec.browxai.fixture-macos`, and ad-hoc signs `/tmp/browxai-fixture-out/BrowxaiFixture.app`.
+   This compiles `main.swift` for `arm64` (override with `BROWXAI_ARCHS="x86_64"` or `BROWXAI_ARCHS="universal"`), writes `Contents/Info.plist` with `CFBundleIdentifier` `com.kalebtec.fixture-macos`, and ad-hoc signs `/tmp/browxai-fixture-out/BrowxaiFixture.app`.
 
 2. Build and start the macOS desktop helper from a terminal on a private socket path (absolute path, user-owned `0700` parent directory, at most 103 bytes):
 
@@ -58,7 +58,7 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.bro
    ```bash
    pnpm install --frozen-lockfile --ignore-scripts
    BROWX_KEYSTONE_DESKTOP_HELPER="$HOME/.browxai-dev/desktop-helper.sock" \
-     BROWX_KEYSTONE_MACOS_APPS=com.kalebtec.browxai.fixture-macos \
+     BROWX_KEYSTONE_MACOS_APPS=com.kalebtec.fixture-macos \
      pnpm test:keystone test/keystone/macos-app.keystone.test.ts
    ```
 

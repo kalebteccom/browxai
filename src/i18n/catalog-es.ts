@@ -136,6 +136,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "menu.help": "Ayuda",
   "menu.quit": "Salir",
   "menu.choose": "Elige una opción. Enter elige {default}.",
+  "menu.setup-unavailable":
+    "La configuración guiada aún no está en esta versión de browxai. Ejecuta browxai doctor para revisar este equipo.",
 
   "prompt.yes-no.default-yes": "[S/n]",
   "prompt.yes-no.default-no": "[s/N]",
@@ -197,6 +199,41 @@ export const ES: Readonly<Record<MessageKey, string>> = {
 
   "errors.not-running":
     "Browxai aún no está en marcha. Abre Browxai para terminar de configurarlo.",
+
+  "doctor.path-hidden": "(la ruta aparece con --verbose)",
+  "doctor.macos-app.no-daemon":
+    "El servicio de Browxai no responde, así que una herramienta de IA configurada con browxai bridge no tiene servidor. Abre Browxai e inicia el servicio, o ejecuta browxai doctor --verbose para ver cómo revisarlo.",
+  "doctor.summary.connect":
+    "Para añadir browxai a Claude Code: claude mcp add browxai -- {command}",
+  "doctor.summary.other-client":
+    "Para otro cliente, ejecuta {init} o consulta {url}. Todas las filas: browxai doctor --verbose.",
+  "init.entries.short":
+    "browxai en tu PATH es esta instalación, así que las entradas lo ejecutan por su nombre. Claude Desktop y Cursor no ven tu PATH, así que sus entradas lo nombran por su ruta completa.",
+  "init.entries.launcher":
+    "browxai se ejecuta desde un runtime, así que las entradas nombran su lanzador. Inician la versión que indica current y siguen browxai runtime update sin editarlas.",
+  "init.entries.npx-cache":
+    "El fragmento apunta dentro de la caché de npx, que npm puede borrar. Ejecuta npm install -g browxai y luego browxai init otra vez para que la entrada no cambie.",
+  "runtime.install.start": "preparando el runtime",
+  "runtime.install.no-npm":
+    "Este Node no tiene npm al lado. Instala Node con npm y vuelve a ejecutar esto.",
+  "runtime.install.entries":
+    "Las entradas de cliente nombran el lanzador del runtime, así que siguen las actualizaciones sin editarlas.",
+  "runtime.link.already": "{link} ya ejecuta el lanzador de este runtime",
+  "runtime.link.created": "carpeta creada: {dir}",
+  "runtime.link.linked": "{link} enlazado al lanzador de este runtime",
+  "runtime.link.failed":
+    "no se creó el enlace en {link} ({code}). Ejecuta browxai runtime install --verbose para ver la ruta completa del lanzador.",
+  "runtime.link.exists":
+    "{link} ya existe y no es el enlace de este runtime, así que se dejó como estaba y no se creó ningún enlace. Bórralo y vuelve a ejecutar install --link.",
+  "runtime.link.not-on-path":
+    "{dir} no está en tu PATH. Añádela para ejecutar browxai por su nombre.",
+  "runtime.link.shadowed":
+    "otro browxai aparece antes en tu PATH, así que la terminal ejecuta ese. Las entradas de cliente nombran el lanzador por su ruta completa y no se ven afectadas.",
+  "detail.install": "Esta instalación: {path}",
+  "detail.launcher": "Lanzador: {path}",
+  "detail.node": "Node: {path}",
+  "detail.runtime": "Carpeta del runtime: {path}",
+  "detail.location": "Ubicación: {path}",
 
   "installer.unsupported":
     "Browxai se instala en Linux para x64 y arm64. Este equipo es de otro tipo.",

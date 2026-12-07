@@ -124,12 +124,13 @@ let desktopHighReachMacos: [(category: String, ids: [String])] = [
     ("password-manager", [
         "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop",
     ]),
-    ("system-settings", ["com.apple.systempreferences", "com.apple.ActivityMonitor"]),
+    ("system-settings", ["com.apple.ActivityMonitor"]),
     ("installer", ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"]),
     ("remote-access", [
         "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer", "com.microsoft.rdc.macos",
     ]),
     ("security", ["com.apple.DirectoryUtility", "com.apple.Console"]),
+    ("file-manager", ["com.apple.finder"]),
 ]
 
 func desktopHighReachCategory(_ bundleId: String) -> String? {
