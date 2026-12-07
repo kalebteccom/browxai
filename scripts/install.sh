@@ -44,11 +44,11 @@ HOME_DIR=""
 DATA_HOME=""
 INSTALL_DIR=""
 VERSIONS_DIR=""
-VERSION_DIR=""
 CURRENT_LINK=""
 INSTALL_BIN_DIR=""
 INSTALL_BIN=""
 TMP_DIR=""
+STAGE_VER_DIR=""
 STAT_STYLE=""
 ARCH=""
 SHA256_TOOL=""
@@ -129,7 +129,7 @@ msg_en() {
     "installer.bad-option") printf '%s' "Unknown option: {option}" ;;
     "installer.no-home") printf '%s' "HOME must be an absolute directory." ;;
     "installer.home-not-owned") printf '%s' "HOME must be an existing directory owned by you." ;;
-    "installer.root") printf '%s' "Do not run this installer as root or with sudo." ;;
+    "installer.root") printf '%s' "Do not run this installer as root. In a container, install with npm instead." ;;
     "installer.unsafe-path") printf '%s' "Install paths contain characters the installer refuses for safety." ;;
     "installer.install-dir-unsafe") printf '%s' "The install directory or a parent directory is not safely owned by you. Nothing was installed." ;;
     "installer.no-downloader") printf '%s' "Need curl to download browxai." ;;
@@ -137,7 +137,11 @@ msg_en() {
     "installer.download-failed") printf '%s' "Could not download {name}." ;;
     "installer.untrusted-host") printf '%s' "Download redirected to an unlisted address. Nothing was installed." ;;
     "installer.checksum-ok") printf '%s' "SHA-256 matched" ;;
-    "installer.provenance-unauthenticated") printf '%s' "Provenance not checked: gh is not signed in. Only the SHA-256 matched." ;;
+    "installer.checksum-unpinned") printf '%s' "No embedded SHA-256 is set in this script. The checksum comes from the same release page and is not independently pinned." ;;
+    "installer.checksum-version-unpinned") printf '%s' "Installing a chosen version: the checksum comes from the same release page and is not independently pinned." ;;
+    "installer.provenance-unauthenticated") printf '%s' "Provenance not checked: could not confirm gh sign-in. Only the SHA-256 matched." ;;
+    "installer.provenance-gh-too-old") printf '%s' "gh is too old to check provenance. Only the SHA-256 matched." ;;
+    "installer.provenance-gh-too-old-stop") printf '%s' "gh is too old to check provenance and no embedded SHA-256 is pinned. Nothing was installed." ;;
     "installer.provenance-failed") printf '%s' "Provenance verification failed. Nothing was installed." ;;
     "installer.archive-unsafe") printf '%s' "The archive holds an unsafe path. Nothing was installed." ;;
     "installer.archive-invalid") printf '%s' "The downloaded archive could not be unpacked. Nothing was installed." ;;
@@ -150,6 +154,7 @@ msg_en() {
     "installer.link-replaced") printf '%s' "Updated the browxai link in {dir}" ;;
     "installer.link-hash-hint") printf '%s' "Run hash -r if this shell cached the older browxai." ;;
     "installer.link-shadowed") printf '%s' "Another browxai already exists in {dir}. Nothing was overwritten." ;;
+    "installer.link-dir-unsafe") printf '%s' "The command link directory is not safely writable. Nothing was installed." ;;
     "installer.link-failed-installed") printf '%s' "Installed browxai {version} in {dir}, but could not create the command link." ;;
     "installer.link-none") printf '%s' "No safe writable directory was found on PATH." ;;
     "installer.profile-offer") printf '%s' "Append this line to {file}?" ;;
@@ -187,7 +192,7 @@ msg_es() {
     "installer.bad-option") printf '%s' "Opción desconocida: {option}" ;;
     "installer.no-home") printf '%s' "HOME debe ser un directorio absoluto." ;;
     "installer.home-not-owned") printf '%s' "HOME debe ser un directorio existente que te pertenezca." ;;
-    "installer.root") printf '%s' "No ejecutes este instalador como root ni con sudo." ;;
+    "installer.root") printf '%s' "No ejecutes este instalador como root. En un contenedor, instala con npm." ;;
     "installer.unsafe-path") printf '%s' "Las rutas de instalación contienen caracteres que el instalador rechaza por seguridad." ;;
     "installer.install-dir-unsafe") printf '%s' "El directorio de instalación o uno de sus padres no te pertenece de forma segura. No se instaló nada." ;;
     "installer.no-downloader") printf '%s' "Hace falta curl para descargar browxai." ;;
@@ -195,7 +200,11 @@ msg_es() {
     "installer.download-failed") printf '%s' "No se pudo descargar {name}." ;;
     "installer.untrusted-host") printf '%s' "La descarga redirigió a una dirección no permitida. No se instaló nada." ;;
     "installer.checksum-ok") printf '%s' "El SHA-256 coincide" ;;
-    "installer.provenance-unauthenticated") printf '%s' "No se comprobó la procedencia: gh no ha iniciado sesión. Solo coincidió el SHA-256." ;;
+    "installer.checksum-unpinned") printf '%s' "Este script no tiene un SHA-256 incrustado. La suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente." ;;
+    "installer.checksum-version-unpinned") printf '%s' "Instalando una versión elegida: la suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente." ;;
+    "installer.provenance-unauthenticated") printf '%s' "No se comprobó la procedencia: no se pudo confirmar el inicio de sesión en gh. Solo coincidió el SHA-256." ;;
+    "installer.provenance-gh-too-old") printf '%s' "gh es demasiado antiguo para comprobar la procedencia. Solo coincidió el SHA-256." ;;
+    "installer.provenance-gh-too-old-stop") printf '%s' "gh es demasiado antiguo para comprobar la procedencia y no hay un SHA-256 incrustado. No se instaló nada." ;;
     "installer.provenance-failed") printf '%s' "Falló la verificación de procedencia. No se instaló nada." ;;
     "installer.archive-unsafe") printf '%s' "El archivo contiene una ruta insegura. No se instaló nada." ;;
     "installer.archive-invalid") printf '%s' "No se pudo descomprimir el archivo descargado. No se instaló nada." ;;
@@ -208,6 +217,7 @@ msg_es() {
     "installer.link-replaced") printf '%s' "Enlace de browxai actualizado en {dir}" ;;
     "installer.link-hash-hint") printf '%s' "Ejecuta hash -r si esta shell guardó en caché el browxai anterior." ;;
     "installer.link-shadowed") printf '%s' "Ya existe otro browxai en {dir}. No se sobrescribió nada." ;;
+    "installer.link-dir-unsafe") printf '%s' "El directorio del enlace del comando no se puede escribir de forma segura. No se instaló nada." ;;
     "installer.link-failed-installed") printf '%s' "Se instaló browxai {version} en {dir}, pero no se pudo crear el enlace del comando." ;;
     "installer.link-none") printf '%s' "No se encontró ningún directorio seguro y escribible en PATH." ;;
     "installer.profile-offer") printf '%s' "¿Añadir esta línea a {file}?" ;;
@@ -425,7 +435,7 @@ is_valid_version() {
 
 has_shell_metachars() {
   case "$1" in
-    *"\""*|*"\$"*|*"\`"*|*"\\"*|*";"*|*"|"*|*"&"*|*"<"*|*">"*|*"$NL"*|*"$TAB"*)
+    *"\""*|*"\$"*|*"\`"*|*"\\"*|*";"*|*"|"*|*"&"*|*"<"*|*">"*|*":"*|*"$NL"*|*"$TAB"*)
       return 0
       ;;
     *)
@@ -521,6 +531,10 @@ cleanup_tmp() {
     rm -rf "$TMP_DIR"
   fi
   TMP_DIR=""
+  if [ -n "${STAGE_VER_DIR:-}" ] && [ -e "$STAGE_VER_DIR" ]; then
+    rm -rf "$STAGE_VER_DIR"
+  fi
+  STAGE_VER_DIR=""
 }
 
 create_tmp_dir() {
@@ -710,9 +724,31 @@ verify_download() {
   fi
   ui_status ok "$(msg "installer.checksum-ok")"
 
+  if [ -z "$_vd_embedded" ]; then
+    if [ "$VERSION" != "$DEFAULT_VERSION" ]; then
+      ui_status warn "$(msg "installer.checksum-version-unpinned")"
+    else
+      ui_status warn "$(msg "installer.checksum-unpinned")"
+    fi
+  fi
+
   if command -v gh >/dev/null 2>&1; then
-    if ! gh auth status >/dev/null 2>&1; then
+    if ! gh attestation verify --help 2>/dev/null | grep -q -- --source-ref; then
+      if [ -n "$_vd_embedded" ]; then
+        ui_status warn "$(msg "installer.provenance-gh-too-old")"
+        return 0
+      fi
+      rm -f "$_vd_art"
+      [ -n "$_vd_sha_file" ] && rm -f "$_vd_sha_file"
+      ui_status fail "$(msg "installer.provenance-gh-too-old-stop")"
+      return 1
+    fi
+    _vd_auth_log="${TMP_DIR}/gh-auth.log"
+    if ! gh auth status --hostname github.com >"$_vd_auth_log" 2>&1; then
       ui_status warn "$(msg "installer.provenance-unauthenticated")"
+      if [ -s "$_vd_auth_log" ]; then
+        ui_detail "$(cat "$_vd_auth_log")"
+      fi
       return 0
     fi
     _vd_att_log="${TMP_DIR}/att.log"
@@ -777,8 +813,10 @@ verify_and_extract_archive() {
     fi
   done <"$_vea_list"
 
-  # Fail closed on verbose listing: inspect every entry type and reject
-  # hardlinks, devices, FIFOs, unknown types, and unsafe/ambiguous symlinks.
+  # Fail closed on verbose listing: require line-count parity with tar -tzf
+  # (blocks raw newline injection in symlink targets), reject " link to "
+  # hardlink displays, hardlinks (h), devices (b/c), FIFOs (p), and unsafe
+  # or ambiguous symlinks.
   if ! tar -tvzf "$_vea_art" >"$_vea_vlist" 2>"$_vea_err"; then
     ui_status fail "$(msg "installer.archive-invalid")"
     if [ -s "$_vea_err" ]; then
@@ -787,8 +825,21 @@ verify_and_extract_archive() {
     return 1
   fi
 
+  _vea_nlist=$(wc -l <"$_vea_list" | tr -d '[:space:]')
+  _vea_nvlist=$(wc -l <"$_vea_vlist" | tr -d '[:space:]')
+  if [ "$_vea_nlist" != "$_vea_nvlist" ]; then
+    ui_status fail "$(msg "installer.archive-unsafe")"
+    ui_detail "tar listing line-count mismatch: ${_vea_nlist} vs ${_vea_nvlist}"
+    return 1
+  fi
+
   while IFS= read -r _vea_vline; do
     case "$_vea_vline" in
+      *" link to "*)
+        ui_status fail "$(msg "installer.archive-unsafe")"
+        ui_detail "rejected archive hardlink entry: ${_vea_vline}"
+        return 1
+        ;;
       -*|d*)
         ;;
       l*)
@@ -1466,13 +1517,37 @@ check_install_paths_safe() {
   return 0
 }
 
-installed_version() {
+installed_version_dir() {
   if [ ! -L "$CURRENT_LINK" ]; then
     return 1
   fi
-  _iv_target=$(readlink "$CURRENT_LINK" 2>/dev/null || true)
-  _iv_base=$(basename "$_iv_target")
-  if is_valid_version "$_iv_base" && [ -d "${VERSIONS_DIR}/${_iv_base}" ]; then
+  _ivd_target=$(readlink "$CURRENT_LINK" 2>/dev/null || true)
+  _ivd_base=$(basename "$_ivd_target")
+  case "$_ivd_base" in
+    ""|.|..|*/*) return 1 ;;
+  esac
+  _ivd_path="${VERSIONS_DIR}/${_ivd_base}"
+  if [ -d "$_ivd_path" ] && [ ! -L "$_ivd_path" ]; then
+    printf '%s' "$_ivd_path"
+    return 0
+  fi
+  return 1
+}
+
+installed_version() {
+  _iv_dir=""
+  if ! _iv_dir=$(installed_version_dir); then
+    return 1
+  fi
+  if [ -f "${_iv_dir}/.version" ]; then
+    _iv_v=$(head -n 1 "${_iv_dir}/.version" 2>/dev/null | tr -d '\r' || true)
+    if is_valid_version "$_iv_v"; then
+      printf '%s' "$_iv_v"
+      return 0
+    fi
+  fi
+  _iv_base=$(basename "$_iv_dir")
+  if is_valid_version "$_iv_base"; then
     printf '%s' "$_iv_base"
     return 0
   fi
@@ -1757,7 +1832,6 @@ main() {
   DATA_HOME=$(resolve_data_home)
   INSTALL_DIR="${DATA_HOME}/browxai"
   VERSIONS_DIR="${INSTALL_DIR}/versions"
-  VERSION_DIR="${VERSIONS_DIR}/${VERSION}"
   CURRENT_LINK="${INSTALL_DIR}/current"
   INSTALL_BIN_DIR="${INSTALL_DIR}/bin"
   INSTALL_BIN="${INSTALL_BIN_DIR}/browxai"
@@ -1773,10 +1847,15 @@ main() {
   fi
 
   _m_prev_ver=""
-  if _m_prev_ver=$(installed_version); then
-    :
+  _m_prev_dir=""
+  if _m_prev_dir=$(installed_version_dir); then
+    if _m_prev_ver=$(installed_version); then
+      :
+    else
+      _m_prev_ver=""
+    fi
   else
-    _m_prev_ver=""
+    _m_prev_dir=""
   fi
 
   # --dry-run: print every planned step with zero downloads and zero writes.
@@ -1822,12 +1901,18 @@ main() {
 
   ui_step 1 5 "$(msg "installer.step.check")"
 
-  # Check command link first so a shadowing regular file or foreign link always
-  # stops before downloading or claiming "already installed".
+  # Check command link first so a shadowing file/foreign link or an unwritable
+  # link directory always stops before downloading or installing anything.
   probe_and_decide_link
   if [ "$LINK_RESULT" = "shadowed" ]; then
     ui_status fail "$(replace_all "$(msg "installer.link-shadowed")" "{dir}" "$LINK_DIR")"
     exit 1
+  fi
+  if [ "$LINK_RESULT" = "link" ] || [ "$LINK_RESULT" = "replace" ]; then
+    if ! verify_link_dir_for_write "$LINK_DIR"; then
+      ui_status fail "$(msg "installer.link-dir-unsafe")"
+      exit 1
+    fi
   fi
 
   # Idempotent re-run of the same version changes nothing.
@@ -1883,34 +1968,38 @@ main() {
   mkdir -p "$VERSIONS_DIR" "$INSTALL_BIN_DIR"
   chmod 755 "$INSTALL_DIR" "$VERSIONS_DIR" "$INSTALL_BIN_DIR"
 
-  _m_ver_tmp="${VERSIONS_DIR}/.${VERSION}.tmp.$$"
-  _m_ver_old=""
-  rm -rf "$_m_ver_tmp"
-  cp -R "$_m_payload" "$_m_ver_tmp"
-  if [ -f "${_m_ver_tmp}/bin/browxai" ]; then
-    chmod 755 "${_m_ver_tmp}/bin/browxai"
+  # Stage into a trap-tracked directory and switch current atomically before
+  # deleting any replaced version directory so current never dangles.
+  STAGE_VER_DIR="${VERSIONS_DIR}/.${VERSION}.tmp.$$"
+  rm -rf "$STAGE_VER_DIR"
+  cp -R "$_m_payload" "$STAGE_VER_DIR"
+  if [ -f "${STAGE_VER_DIR}/bin/browxai" ]; then
+    chmod 755 "${STAGE_VER_DIR}/bin/browxai"
   fi
-  # Guard against mv nesting _m_ver_tmp inside an existing VERSION_DIR on a
-  # same-version reinstall (e.g., recovering from a partial install).
-  if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
-    _m_ver_old="${VERSIONS_DIR}/.${VERSION}.old.$$"
-    rm -rf "$_m_ver_old"
-    mv "$VERSION_DIR" "$_m_ver_old"
+  printf '%s\n' "$VERSION" >"${STAGE_VER_DIR}/.version"
+  chmod 644 "${STAGE_VER_DIR}/.version"
+
+  _m_ver_dir_name="${VERSION}"
+  if [ -e "${VERSIONS_DIR}/${_m_ver_dir_name}" ] || [ -L "${VERSIONS_DIR}/${_m_ver_dir_name}" ]; then
+    _m_ver_dir_name="${VERSION}.$$"
   fi
-  mv "$_m_ver_tmp" "$VERSION_DIR"
-  chmod 755 "$VERSION_DIR"
-  if [ -n "$_m_ver_old" ]; then
-    rm -rf "${_m_ver_old:?}"
-  fi
+  _m_target_ver_dir="${VERSIONS_DIR}/${_m_ver_dir_name}"
+  mv "$STAGE_VER_DIR" "$_m_target_ver_dir"
+  STAGE_VER_DIR="$_m_target_ver_dir"
+  chmod 755 "$_m_target_ver_dir"
 
   : >"${INSTALL_DIR}/.browxai-managed"
   chmod 644 "${INSTALL_DIR}/.browxai-managed"
 
-  atomic_replace_link "versions/${VERSION}" "$CURRENT_LINK"
+  atomic_replace_link "versions/${_m_ver_dir_name}" "$CURRENT_LINK"
+  STAGE_VER_DIR=""
   atomic_replace_link "../current/bin/browxai" "$INSTALL_BIN"
 
+  if [ -n "$_m_prev_dir" ] && [ "$_m_prev_dir" != "$_m_target_ver_dir" ]; then
+    rm -rf "${_m_prev_dir:?}"
+  fi
+
   if [ -n "$_m_prev_ver" ] && [ "$_m_prev_ver" != "$VERSION" ]; then
-    rm -rf "${VERSIONS_DIR:?}/${_m_prev_ver:?}"
     _m_done=$(replace_all "$(msg "installer.upgraded")" "{old}" "$_m_prev_ver")
     _m_done=$(replace_all "$_m_done" "{version}" "$VERSION")
     _m_done=$(replace_all "$_m_done" "{dir}" "$INSTALL_DIR")

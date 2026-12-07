@@ -257,7 +257,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.bad-option": "Opción desconocida: {option}",
   "installer.no-home": "HOME debe ser un directorio absoluto.",
   "installer.home-not-owned": "HOME debe ser un directorio existente que te pertenezca.",
-  "installer.root": "No ejecutes este instalador como root ni con sudo.",
+  "installer.root": "No ejecutes este instalador como root. En un contenedor, instala con npm.",
   "installer.unsafe-path":
     "Las rutas de instalación contienen caracteres que el instalador rechaza por seguridad.",
   "installer.install-dir-unsafe":
@@ -269,8 +269,16 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.untrusted-host":
     "La descarga redirigió a una dirección no permitida. No se instaló nada.",
   "installer.checksum-ok": "El SHA-256 coincide",
+  "installer.checksum-unpinned":
+    "Este script no tiene un SHA-256 incrustado. La suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente.",
+  "installer.checksum-version-unpinned":
+    "Instalando una versión elegida: la suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente.",
   "installer.provenance-unauthenticated":
-    "No se comprobó la procedencia: gh no ha iniciado sesión. Solo coincidió el SHA-256.",
+    "No se comprobó la procedencia: no se pudo confirmar el inicio de sesión en gh. Solo coincidió el SHA-256.",
+  "installer.provenance-gh-too-old":
+    "gh es demasiado antiguo para comprobar la procedencia. Solo coincidió el SHA-256.",
+  "installer.provenance-gh-too-old-stop":
+    "gh es demasiado antiguo para comprobar la procedencia y no hay un SHA-256 incrustado. No se instaló nada.",
   "installer.provenance-failed": "Falló la verificación de procedencia. No se instaló nada.",
   "installer.archive-unsafe": "El archivo contiene una ruta insegura. No se instaló nada.",
   "installer.archive-invalid": "No se pudo descomprimir el archivo descargado. No se instaló nada.",
@@ -284,6 +292,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.link-replaced": "Enlace de browxai actualizado en {dir}",
   "installer.link-hash-hint": "Ejecuta hash -r si esta shell guardó en caché el browxai anterior.",
   "installer.link-shadowed": "Ya existe otro browxai en {dir}. No se sobrescribió nada.",
+  "installer.link-dir-unsafe":
+    "El directorio del enlace del comando no se puede escribir de forma segura. No se instaló nada.",
   "installer.link-failed-installed":
     "Se instaló browxai {version} en {dir}, pero no se pudo crear el enlace del comando.",
   "installer.link-none": "No se encontró ningún directorio seguro y escribible en PATH.",

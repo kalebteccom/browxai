@@ -261,7 +261,7 @@ export const EN = {
   "installer.bad-option": "Unknown option: {option}",
   "installer.no-home": "HOME must be an absolute directory.",
   "installer.home-not-owned": "HOME must be an existing directory owned by you.",
-  "installer.root": "Do not run this installer as root or with sudo.",
+  "installer.root": "Do not run this installer as root. In a container, install with npm instead.",
   "installer.unsafe-path": "Install paths contain characters the installer refuses for safety.",
   "installer.install-dir-unsafe":
     "The install directory or a parent directory is not safely owned by you. Nothing was installed.",
@@ -271,8 +271,15 @@ export const EN = {
   "installer.download-failed": "Could not download {name}.",
   "installer.untrusted-host": "Download redirected to an unlisted address. Nothing was installed.",
   "installer.checksum-ok": "SHA-256 matched",
+  "installer.checksum-unpinned":
+    "No embedded SHA-256 is set in this script. The checksum comes from the same release page and is not independently pinned.",
+  "installer.checksum-version-unpinned":
+    "Installing a chosen version: the checksum comes from the same release page and is not independently pinned.",
   "installer.provenance-unauthenticated":
-    "Provenance not checked: gh is not signed in. Only the SHA-256 matched.",
+    "Provenance not checked: could not confirm gh sign-in. Only the SHA-256 matched.",
+  "installer.provenance-gh-too-old": "gh is too old to check provenance. Only the SHA-256 matched.",
+  "installer.provenance-gh-too-old-stop":
+    "gh is too old to check provenance and no embedded SHA-256 is pinned. Nothing was installed.",
   "installer.provenance-failed": "Provenance verification failed. Nothing was installed.",
   "installer.archive-unsafe": "The archive holds an unsafe path. Nothing was installed.",
   "installer.archive-invalid":
@@ -287,6 +294,8 @@ export const EN = {
   "installer.link-replaced": "Updated the browxai link in {dir}",
   "installer.link-hash-hint": "Run hash -r if this shell cached the older browxai.",
   "installer.link-shadowed": "Another browxai already exists in {dir}. Nothing was overwritten.",
+  "installer.link-dir-unsafe":
+    "The command link directory is not safely writable. Nothing was installed.",
   "installer.link-failed-installed":
     "Installed browxai {version} in {dir}, but could not create the command link.",
   "installer.link-none": "No safe writable directory was found on PATH.",

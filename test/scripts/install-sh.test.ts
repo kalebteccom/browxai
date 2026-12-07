@@ -143,11 +143,11 @@ function createSandbox(opts?: {
   os?: string;
   arch?: string;
   withLocalBin?: boolean;
-  withGh?: "pass" | "fail" | "unauth" | "absent";
+  withGh?: "pass" | "fail" | "unauth" | "old-gh" | "absent";
   withCurl?: boolean;
   stubBinMode?: number;
   stubUid?: number;
-  failTarVerbose?: boolean;
+  tarMode?: "fail-tvzf" | "line-count-mismatch" | "link-to-line";
 }): Sandbox {
   mkdirSync(SANDBOX_PARENT, { recursive: true });
   const root = realpathSync(mkdtempSync(join(SANDBOX_PARENT, "install-sh-")));
@@ -293,14 +293,28 @@ esac
     );
   }
 
-  if (opts?.failTarVerbose) {
+  if (opts?.tarMode) {
+    const mode = opts.tarMode;
     writeFileSync(
       join(stubBin, "tar"),
       `#!/bin/sh
 for a in "$@"; do
   if [ "$a" = "-tvzf" ]; then
-    printf 'simulated tar -tvzf failure\\n' >&2
-    exit 2
+    case '${mode}' in
+      fail-tvzf)
+        printf 'simulated tar -tvzf failure\\n' >&2
+        exit 2
+        ;;
+      line-count-mismatch)
+        printf -- '-rwxr-xr-x 0 root root 10 Jan 1 00:00 browxai-0.28.0/bin/browxai\\n'
+        printf -- '-rwxr-xr-x 0 root root 10 Jan 1 00:00 injected-second-line\\n'
+        exit 0
+        ;;
+      link-to-line)
+        printf -- '-rw-r--r-- 0 root root 0 Jan 1 00:00 browxai-0.28.0/bin/browxai link to /etc/passwd\\n'
+        exit 0
+        ;;
+    esac
   fi
 done
 exec /usr/bin/tar "$@"
@@ -326,6 +340,14 @@ for arg in "$@"; do
   fi
 done
 printf '\\n' >>'${ghArgvLog}'
+if [ "\${1:-}" = "attestation" ] && [ "\${2:-}" = "verify" ] && [ "\${3:-}" = "--help" ]; then
+  if [ '${mode}' = "old-gh" ]; then
+    printf 'Usage: gh attestation verify <file> --repo <owner/repo>\\n'
+  else
+    printf 'Usage: gh attestation verify <file> --repo <owner/repo> --source-ref <ref>\\n'
+  fi
+  exit 0
+fi
 if [ "\${1:-}" = "auth" ] && [ "\${2:-}" = "status" ]; then
   if [ '${mode}' = "unauth" ]; then
     printf 'You are not logged into any GitHub hosts.\\n' >&2
@@ -622,19 +644,21 @@ describe.skipIf(process.platform === "win32")(
       const curlInvocations = readFileSync(sb.curlLog, "utf8");
       expect(curlInvocations).toContain("--proto =https --proto-redir =https --tlsv1.2");
 
-      // Verify EXACT gh invocations: auth status first, then exact attestation verify argv.
+      // Verify EXACT gh invocations: --source-ref help probe, auth status with
+      // --hostname github.com, then exact attestation verify argv.
       const ghCalls = readFileSync(sb.ghArgvLog, "utf8")
         .trimEnd()
         .split("\n")
         .map((line) => line.split(US));
-      expect(ghCalls).toHaveLength(2);
-      expect(ghCalls[0]).toEqual(["auth", "status"]);
-      expect(ghCalls[1]![0]).toBe("attestation");
-      expect(ghCalls[1]![1]).toBe("verify");
-      expect(ghCalls[1]![2]).toMatch(
+      expect(ghCalls).toHaveLength(3);
+      expect(ghCalls[0]).toEqual(["attestation", "verify", "--help"]);
+      expect(ghCalls[1]).toEqual(["auth", "status", "--hostname", "github.com"]);
+      expect(ghCalls[2]![0]).toBe("attestation");
+      expect(ghCalls[2]![1]).toBe("verify");
+      expect(ghCalls[2]![2]).toMatch(
         /browxai-install\.[^/]+\/browxai-0\.28\.0-linux-x64\.tar\.gz$/,
       );
-      expect(ghCalls[1]!.slice(3)).toEqual([
+      expect(ghCalls[2]!.slice(3)).toEqual([
         "--repo",
         "kalebteccom/browxai",
         "--signer-workflow",
@@ -643,27 +667,63 @@ describe.skipIf(process.platform === "win32")(
         "refs/tags/v0.28.0",
       ]);
 
+      // Empty embedded SHA-256 prints the honest unpinned checksum warning.
+      expect(res.stdout).toContain(EN["installer.checksum-unpinned"]);
+
       // Private temp dir must be cleaned up.
       expect(readdirSync(sb.tmp)).toEqual([]);
     });
 
-    it("warns (does not fail) when gh is installed but not signed in", () => {
+    it("warns (does not fail) when gh auth status --hostname github.com fails, and prints stderr under --verbose", () => {
       const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "unauth" });
       stageRelease(sb, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
 
-      const res = runInstaller(sb);
+      const res = runInstaller(sb, ["--verbose"]);
       expect(res.status, res.stderr + res.stdout).toBe(0);
       expect(res.stdout).toContain("SHA-256 matched");
       expect(res.stdout).toContain(EN["installer.provenance-unauthenticated"]);
+      expect(res.stdout).toContain("You are not logged into any GitHub hosts.");
       expect(res.stdout).not.toContain(EN["installer.provenance-failed"]);
 
-      // Only `gh auth status` was called; `attestation verify` was skipped.
       const ghCalls = readFileSync(sb.ghArgvLog, "utf8")
         .trimEnd()
         .split("\n")
         .map((line) => line.split(US));
-      expect(ghCalls).toEqual([["auth", "status"]]);
+      expect(ghCalls).toEqual([
+        ["attestation", "verify", "--help"],
+        ["auth", "status", "--hostname", "github.com"],
+      ]);
       expect(readdirSync(sb.tmp)).toEqual([]);
+    });
+
+    it("handles old gh lacking --source-ref: stops when unpinned, warns and continues when embedded SHA-256 is pinned", () => {
+      const tar28 = makeFixtureTarball("0.28.0");
+      const realSha28 = sha256Hex(tar28);
+      const baseScript = readFileSync(INSTALL_SH, "utf8");
+
+      // Without embedded pin -> stops cleanly and installs nothing.
+      const sbUnpinned = createSandbox({ os: "Linux", arch: "x86_64", withGh: "old-gh" });
+      stageRelease(sbUnpinned, "0.28.0", "x64", tar28);
+      const unpinnedRes = runInstaller(sbUnpinned);
+      expect(unpinnedRes.status).toBe(1);
+      expect(unpinnedRes.stdout).toContain(EN["installer.provenance-gh-too-old-stop"]);
+      expect(existsSync(join(sbUnpinned.home, ".local", "share", "browxai"))).toBe(false);
+      expect(readdirSync(sbUnpinned.tmp)).toEqual([]);
+
+      // With embedded pin -> warns and continues with pinned SHA-256.
+      const sbPinned = createSandbox({ os: "Linux", arch: "x86_64", withGh: "old-gh" });
+      writeFileSync(join(sbPinned.releases, "browxai-0.28.0-linux-x64.tar.gz"), tar28);
+      const pinnedScript = join(sbPinned.root, "install-pinned-oldgh.sh");
+      writeFileSync(
+        pinnedScript,
+        baseScript.replace('DEFAULT_SHA256_X64=""', `DEFAULT_SHA256_X64="${realSha28}"`),
+        { mode: 0o755 },
+      );
+      const pinnedRes = runInstaller(sbPinned, [], {}, pinnedScript);
+      expect(pinnedRes.status, pinnedRes.stdout + pinnedRes.stderr).toBe(0);
+      expect(pinnedRes.stdout).toContain(EN["installer.provenance-gh-too-old"]);
+      expect(pinnedRes.stdout).not.toContain(EN["installer.checksum-unpinned"]);
+      expect(readdirSync(sbPinned.tmp)).toEqual([]);
     });
 
     it("installs on Linux arm64 and warns clearly when no provenance verifier is installed", () => {
@@ -688,11 +748,12 @@ describe.skipIf(process.platform === "win32")(
       expect(readdirSync(sb.tmp)).toEqual([]);
     });
 
-    it("refuses root/sudo (id -u == 0) and unowned $HOME before any download or write", () => {
+    it("refuses root/sudo (id -u == 0, with container npm hint) and unowned $HOME before any download or write", () => {
       const rootSb = createSandbox({ os: "Linux", arch: "x86_64", stubUid: 0 });
       const rootRes = runInstaller(rootSb);
       expect(rootRes.status).toBe(1);
       expect(rootRes.stdout).toContain(EN["installer.root"]);
+      expect(rootRes.stdout).toContain("In a container, install with npm instead.");
       expect(existsSync(rootSb.curlLog)).toBe(false);
 
       const unownedSb = createSandbox({ os: "Linux", arch: "x86_64", stubUid: 99999 });
@@ -740,6 +801,8 @@ describe.skipIf(process.platform === "win32")(
       const matchRes = runInstaller(sbMatch, [], {}, pinnedScript);
       expect(matchRes.status, matchRes.stdout + matchRes.stderr).toBe(0);
       expect(matchRes.stdout).toContain("SHA-256 matched");
+      expect(matchRes.stdout).not.toContain(EN["installer.checksum-unpinned"]);
+      expect(matchRes.stdout).not.toContain(EN["installer.checksum-version-unpinned"]);
       const curlLogMatch = readFileSync(sbMatch.curlLog, "utf8");
       expect(curlLogMatch).toContain("browxai-0.28.0-linux-x64.tar.gz");
       expect(curlLogMatch).not.toContain(".sha256");
@@ -759,11 +822,13 @@ describe.skipIf(process.platform === "win32")(
       expect(existsSync(join(sbBad.home, ".local", "share", "browxai"))).toBe(false);
       expect(readdirSync(sbBad.tmp)).toEqual([]);
 
-      // 3. --version 0.27.0 ignores DEFAULT_VERSION's embedded hash and fetches .sha256.
+      // 3. --version 0.27.0 ignores DEFAULT_VERSION's embedded hash, fetches .sha256,
+      // and prints the explicit chosen-version unpinned warning.
       const sbOther = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
       stageRelease(sbOther, "0.27.0", "x64", tar27);
       const otherRes = runInstaller(sbOther, ["--version", "0.27.0"], {}, pinnedScript);
       expect(otherRes.status, otherRes.stdout + otherRes.stderr).toBe(0);
+      expect(otherRes.stdout).toContain(EN["installer.checksum-version-unpinned"]);
       expect(readFileSync(sbOther.curlLog, "utf8")).toContain(
         "browxai-0.27.0-linux-x64.tar.gz.sha256",
       );
@@ -812,6 +877,7 @@ describe.skipIf(process.platform === "win32")(
         "/tmp/a&id",
         "/tmp/a<b",
         "/tmp/a>b",
+        "/tmp/a:b",
         "/tmp/a\tb",
         "/tmp/a\nb",
       ];
@@ -820,9 +886,11 @@ describe.skipIf(process.platform === "win32")(
         expect(xdgRes.status, `XDG_DATA_HOME=${JSON.stringify(bad)}`).toBe(1);
         expect(xdgRes.stdout).toContain(EN["installer.unsafe-path"]);
       }
-      const homeRes = runInstaller(sb, [], { HOME: "/tmp/bad$(id)" });
-      expect(homeRes.status).toBe(1);
-      expect(homeRes.stdout).toContain(EN["installer.unsafe-path"]);
+      for (const badHome of ["/tmp/bad$(id)", "/tmp/home:extra"]) {
+        const homeRes = runInstaller(sb, [], { HOME: badHome });
+        expect(homeRes.status, `HOME=${JSON.stringify(badHome)}`).toBe(1);
+        expect(homeRes.stdout).toContain(EN["installer.unsafe-path"]);
+      }
       expect(existsSync(sb.curlLog)).toBe(false);
     });
 
@@ -982,18 +1050,43 @@ describe.skipIf(process.platform === "win32")(
         expect(readdirSync(sb.tmp)).toEqual([]);
       }
 
-      // Fail closed when tar -tvzf fails.
+      // Fail closed when tar -tvzf fails, when -tzf/-tvzf line counts differ, or
+      // when bsdtar/busybox emits a " link to " hardlink line.
       const sbTv = createSandbox({
         os: "Linux",
         arch: "x86_64",
         withGh: "absent",
-        failTarVerbose: true,
+        tarMode: "fail-tvzf",
       });
       stageRelease(sbTv, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
       const tvRes = runInstaller(sbTv);
       expect(tvRes.status).toBe(1);
       expect(tvRes.stdout).toContain(EN["installer.archive-invalid"]);
       expect(existsSync(join(sbTv.home, ".local", "share", "browxai"))).toBe(false);
+
+      const sbMismatch = createSandbox({
+        os: "Linux",
+        arch: "x86_64",
+        withGh: "absent",
+        tarMode: "line-count-mismatch",
+      });
+      stageRelease(sbMismatch, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
+      const mmRes = runInstaller(sbMismatch);
+      expect(mmRes.status).toBe(1);
+      expect(mmRes.stdout).toContain(EN["installer.archive-unsafe"]);
+      expect(existsSync(join(sbMismatch.home, ".local", "share", "browxai"))).toBe(false);
+
+      const sbLinkTo = createSandbox({
+        os: "Linux",
+        arch: "x86_64",
+        withGh: "absent",
+        tarMode: "link-to-line",
+      });
+      stageRelease(sbLinkTo, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
+      const ltRes = runInstaller(sbLinkTo);
+      expect(ltRes.status).toBe(1);
+      expect(ltRes.stdout).toContain(EN["installer.archive-unsafe"]);
+      expect(existsSync(join(sbLinkTo.home, ".local", "share", "browxai"))).toBe(false);
     });
 
     it("rejects redirects to http:, unlisted hosts, and userinfo tricks", () => {
@@ -1050,29 +1143,80 @@ describe.skipIf(process.platform === "win32")(
       expect(readFileSync(join(foreignDir, "notes.txt"), "utf8")).toBe("keep me\n");
     });
 
-    it("guards against directory nesting on a same-version reinstall after a partial install", () => {
+    it("checks verify_link_dir_for_write in step 1 before downloading anything", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(sb, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
+      // Stub stat that reports localBin as 0755 during probe_one_entry, then
+      // 0775 on the step-1 verify_link_dir_for_write precheck, proving step 1
+      // refuses BEFORE invoking curl.
+      const countFile = join(sb.root, "stat-count");
+      writeFileSync(countFile, "0\n");
+      writeFileSync(
+        join(sb.stubBin, "stat"),
+        `#!/bin/sh
+real_stat=/usr/bin/stat
+[ ! -x "$real_stat" ] && real_stat=/bin/stat
+last=""
+for a in "$@"; do last="$a"; done
+if [ "$last" = '${sb.localBin}' ]; then
+  n=$(cat '${countFile}')
+  n=$((n + 1))
+  printf '%s\\n' "$n" >'${countFile}'
+  if [ "$n" -ge 2 ]; then
+    uid=$(id -u)
+    printf '%s 775\\n' "$uid"
+    exit 0
+  fi
+fi
+exec "$real_stat" "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const res = runInstaller(sb);
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain(EN["installer.link-dir-unsafe"]);
+      expect(existsSync(sb.curlLog)).toBe(false);
+      expect(existsSync(join(sb.home, ".local", "share", "browxai"))).toBe(false);
+    });
+
+    it("swaps current atomically without nesting on a same-version reinstall and cleans staging clutter", () => {
       const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
       stageRelease(sb, "0.28.0", "x64", makeFixtureTarball("0.28.0"));
 
       // Simulate a partial/broken 0.28.0 install where versions/0.28.0 + current exist
       // but bin/browxai is missing.
       const instDir = join(sb.home, ".local", "share", "browxai");
-      const verDir = join(instDir, "versions", "0.28.0");
-      mkdirSync(verDir, { recursive: true });
+      const oldVerDir = join(instDir, "versions", "0.28.0");
+      mkdirSync(oldVerDir, { recursive: true });
       writeFileSync(join(instDir, ".browxai-managed"), "");
-      writeFileSync(join(verDir, "stale.txt"), "old\n");
+      writeFileSync(join(oldVerDir, "stale.txt"), "old\n");
       symlinkSync("versions/0.28.0", join(instDir, "current"));
 
       const res = runInstaller(sb);
       expect(res.status, res.stdout + res.stderr).toBe(0);
-      expect(existsSync(join(verDir, "bin", "browxai"))).toBe(true);
-      expect(existsSync(join(verDir, "stale.txt"))).toBe(false);
-      // No nested temp or old directories left behind.
-      expect(readdirSync(verDir).filter((n) => n.startsWith(".0.28.0"))).toEqual([]);
-      expect(readdirSync(join(instDir, "versions"))).toEqual(["0.28.0"]);
+
+      // Old dir was removed after switching current atomically to the fresh dir.
+      expect(existsSync(oldVerDir)).toBe(false);
+      const activeDir = realpathSync(join(instDir, "current"));
+      expect(existsSync(join(activeDir, "bin", "browxai"))).toBe(true);
+      expect(readFileSync(join(activeDir, ".version"), "utf8").trim()).toBe("0.28.0");
+      expect(existsSync(join(activeDir, "stale.txt"))).toBe(false);
+
+      // Exactly one live version dir and zero .tmp/.old clutter.
+      const versionEntries = readdirSync(join(instDir, "versions"));
+      expect(versionEntries).toHaveLength(1);
+      expect(versionEntries[0]).toMatch(/^0\.28\.0\.\d+$/);
       expect(
         execFileSync(join(sb.localBin, "browxai"), ["--version"], { encoding: "utf8" }).trim(),
       ).toBe("browxai 0.28.0");
+
+      // Re-running again recognizes 0.28.0 via .version and reports already installed.
+      rmSync(sb.curlLog, { force: true });
+      const rerun = runInstaller(sb);
+      expect(rerun.status).toBe(0);
+      expect(rerun.stdout).toContain("browxai 0.28.0 is already installed.");
+      expect(existsSync(sb.curlLog)).toBe(false);
     });
 
     it("is idempotent on re-run of the same version and upgrades cleanly from a previous version", () => {

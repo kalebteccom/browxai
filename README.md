@@ -86,24 +86,6 @@ cd your-project
 browxai init .                                # one command: writes .mcp.json and your MCP client config, checks a first snapshot
 ```
 
-On Linux (`x64` and `arm64`), people at a terminal can also use `scripts/install.sh` from a release without `sudo`. Download, inspect, check the SHA-256 against the release page, and preview with `sh install.sh --dry-run` first:
-
-```bash
-curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.sh \
-  -w '%{url_effective}\n' https://github.com/kalebteccom/browxai/releases/latest/download/install.sh
-less install.sh
-sha256sum install.sh        # compare with the value on the release page
-sh install.sh --dry-run
-sh install.sh
-```
-
-One-line form for Linux terminals (agents and CI install the npm package with its lockfile; the script refuses when `CI` is set):
-
-```bash
-curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
-  https://github.com/kalebteccom/browxai/releases/latest/download/install.sh | sh
-```
-
 `browxai init` creates `.browxai/` and writes a `.mcp.json` in the directory you give it, (its `browxai` and `browxai-attached` entries set `BROWX_WORKSPACE` to that `.browxai/` folder), and prints the exact command or snippet for each MCP client it finds on the machine: Claude Code, Cursor, Codex and Claude Desktop. It also adds browxai to the user-level config of each of Cursor, Codex and Claude Desktop it finds, such as `~/.cursor/mcp.json`. It prints the change first, merges into a file that exists and keeps the old copy as `<config>.browxai-bak`. Pass `--no-write-user-config` to leave those files alone, or `--no-write` to print everything and write nothing. A file it will not edit (not plain JSON, or one that already has a `browxai` entry) is left as it is and does not fail the run. A read or write error on a config does: init tries every client, then exits 1. (`--write-user-config` from earlier versions still works and does nothing extra.) It ends by opening a headless private session on `about:blank`, taking one snapshot and closing it, then prints `✓ first snapshot in N ms`, or says what to fix and exits 1. On a machine without Google Chrome the check runs on the bundled Chromium and prints a note that sessions with no channel need `BROWX_CHANNEL=chromium`. `--no-smoke` skips that check.
 
 `browxai doctor` checks the machine and prints one line per area, with the next step under anything that fails. `browxai doctor --verbose` prints every check.
