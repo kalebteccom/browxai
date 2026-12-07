@@ -102,11 +102,37 @@ struct WireTruncation: Encodable {
     let ms: Int
 }
 
+/// One read the tree walk made for a toggle that gave no checked state: the
+/// attribute, the call (`multiple` or `single`), the AXError name and the
+/// Core Foundation type of what came back. Never the value.
+struct WireToggleRead: Encodable, Equatable {
+    let attribute: String
+    let call: String
+    let error: String
+    let valueType: String
+}
+
+/// A toggle without a state, by role, with the reads it got. No title, no value.
+struct WireToggleGap: Encodable {
+    let role: String
+    let subrole: String?
+    let reads: [WireToggleRead]
+}
+
+/// How many toggles gave no checked state in one walk, and the reads of the
+/// first `axToggleGapSampleLimit` of them (ax-toggle-model.swift).
+struct WireToggleGaps: Encodable {
+    let count: Int
+    let samples: [WireToggleGap]
+}
+
 struct WireTree: Encodable {
     let root: WireNode
     let nodes: Int
     let ms: Int
     let truncated: WireTruncation?
+    /// Absent when every toggle gave a state.
+    let toggleGaps: WireToggleGaps?
 }
 
 struct WireElementPath: Encodable {
