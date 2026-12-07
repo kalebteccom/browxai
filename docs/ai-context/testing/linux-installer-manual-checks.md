@@ -1,0 +1,14 @@
+# Linux installer manual checks
+
+Manual pass for `scripts/install.sh` on a clean Linux VM (`x64` or `arm64`, default non-root user, `curl` present, no Node, no browxai).
+
+1. Download the script, compare its SHA-256 with the release page, and run `sh install.sh --dry-run`: every step prints, and nothing under `~` changed.
+2. Run `sh install.sh`: the steps print in the CLI step format with no raw `curl` output and no absolute user path, the install lands under `~/.local/share/browxai`, and nothing outside the home and temporary directories changed.
+3. With `gh` absent: the output says provenance was not checked and only the SHA-256 matched. With `gh` installed and signed in: the output reports the attestation verified.
+4. With a safe directory on `PATH` (for example `~/.local/bin`): `browxai --version` runs in the same terminal. Without one: the exact `export` line prints, no shell profile changed (compare `~/.profile`, `~/.bashrc` and `~/.zshrc` timestamps), and the line works once pasted.
+5. Run it again: "already installed", no change. Install the previous release, then run the new script: it upgrades in place and `browxai --version` shows the new version.
+6. Put a regular file named `browxai` at the link path and run it: it stops with a plain sentence, and the file is untouched.
+7. Run with `CI=1`: the one-sentence refusal prints and it exits 1.
+8. Run with `LANG=es_ES.UTF-8`: Spanish throughout. Run with `NO_COLOR=1` and `TERM=dumb`: no color, and word glyphs in the second.
+9. Run `npx -y browxai setup` over SSH and answer Server or VM (once the setup wizard lands): it offers the installer, a no continues the wizard, and `--yes` never runs it.
+10. On a Mac, run `sh scripts/install.sh`: the one-sentence refusal prints and names the Browxai app and the Homebrew cask.

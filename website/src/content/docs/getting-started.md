@@ -29,6 +29,24 @@ npm config set prefix ~/.npm-global
 
 Then add `~/.npm-global/bin` to your `PATH` and run the install again.
 
+On Linux (`x64` and `arm64`), people at a terminal can also install without `sudo` using the release installer script. Download, inspect, verify its SHA-256 against the release page, and preview with `sh install.sh --dry-run` first:
+
+```bash
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.sh \
+  -w '%{url_effective}\n' https://github.com/kalebteccom/browxai/releases/latest/download/install.sh
+less install.sh
+sha256sum install.sh        # compare with the value on the release page
+sh install.sh --dry-run
+sh install.sh
+```
+
+One-line form for Linux terminals (agents and CI install the npm package with its lockfile; the script refuses when `CI` is set):
+
+```bash
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+  https://github.com/kalebteccom/browxai/releases/latest/download/install.sh | sh
+```
+
 `browxai doctor` checks the environment and prints one line per area, with a tick
 or a cross and the next step under anything that fails. It exits 0 when nothing
 failed. `browxai doctor --verbose` prints every check.

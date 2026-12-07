@@ -71,6 +71,10 @@ function codeReferences(): Set<string> {
       refs.add(`${m[1]}.other`);
     }
   }
+  const installerPath = join(ROOT, "scripts/install.sh");
+  for (const m of readCachedFile(installerPath).matchAll(literal)) {
+    refs.add(m[1]!);
+  }
   return refs;
 }
 
