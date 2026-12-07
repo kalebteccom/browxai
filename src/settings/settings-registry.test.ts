@@ -5,12 +5,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   SettingsRegistryError,
+  doesSettingChangeWiden,
+  gateForSettingChange,
   loadSettingsRegistry,
   parseSettingsRegistry,
   validateSettingsRegistry,
   type SettingsRegistry,
 } from "./settings-registry.js";
 import {
+  MAX_SETTING_LIST_ITEMS,
+  MAX_SETTING_STRING_LENGTH,
   SETTING_VALIDATORS,
   serializeSettingForEnv,
   validateSettingValue,
@@ -30,11 +34,11 @@ describe("settings registry loader and validator", () => {
     expect(validateSettingsRegistry(JSON.parse(TEXT))).toEqual([]);
     const loaded = loadSettingsRegistry();
     expect(loaded.version).toBe(1);
-    expect(loaded.entries.length).toBe(113);
+    expect(loaded.entries.length).toBe(109);
     expect(loaded.entries.filter((e) => e.status === "settable")).toHaveLength(80);
     expect(loaded.entries.filter((e) => e.status === "hard-line")).toHaveLength(12);
-    expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(9);
-    expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(12);
+    expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(8);
+    expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(9);
   });
 
   it("every named validator is referenced by at least one settable entry", () => {
@@ -159,6 +163,36 @@ describe("settings registry loader and validator", () => {
       (r) => (r.entries[0]!.widens = { order: ["only"] }),
       /at least two distinct plain strings/,
     ],
+    [
+      "non-boolean emptyWidens",
+      (r) => Object.assign(r.entries[0]!, { emptyWidens: "yes" }),
+      /emptyWidens: must be boolean/,
+    ],
+    [
+      "settable widening entry (BROWX_DESKTOP_AX_ENHANCED_APPS) with gate none and no ownerValues",
+      (r) => {
+        const ax = r.entries.find((e) => e.env === "BROWX_DESKTOP_AX_ENHANCED_APPS")!;
+        ax.gate = "none";
+      },
+      /settable entry that can widen must set a non-none gate or non-empty ownerValues/,
+    ],
+    [
+      "settable entry with emptyWidens true and gate none",
+      (r) => {
+        const headless = r.entries.find((e) => e.id === "browser.headless")!;
+        headless.emptyWidens = true;
+      },
+      /settable entry that can widen must set a non-none gate or non-empty ownerValues/,
+    ],
+    [
+      "secret entry moved off hard-line",
+      (r) => {
+        const key = r.entries.find((e) => e.env === "BROWX_CAPTCHA_API_KEY")!;
+        key.status = "not-app";
+        key.hardLine = null;
+      },
+      /secret entries must have status "hard-line"/,
+    ],
   ];
 
   it.each(refused)("refuses %s", (_name, edit, pattern) => {
@@ -194,6 +228,94 @@ describe("settings registry loader and validator", () => {
     expect(validateSettingValue("positive-int", 0)).toEqual({
       ok: false,
       code: "invalid-positive-int",
+    });
+  });
+
+  it("classifies widening transitions including emptyWidens and reverse widensExceptions", () => {
+    const loaded = loadSettingsRegistry();
+    const byId = (id: string) => loaded.entries.find((e) => e.id === id)!;
+
+    const allowed = byId("sites.allowedOrigins");
+    expect(doesSettingChangeWiden(allowed, ["https://a.example.com"], [])).toBe(true);
+    expect(gateForSettingChange(allowed, ["https://a.example.com"], [])).toBe("sheet");
+    expect(doesSettingChangeWiden(allowed, [], ["https://a.example.com"])).toBe(false);
+    expect(gateForSettingChange(allowed, [], ["https://a.example.com"])).toBe("none");
+
+    const hooks = byId("approvals.confirmRequired");
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist", "byob_action"],
+        ["navigate_off_allowlist"],
+      ),
+    ).toBe(true);
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist"],
+        ["navigate_off_allowlist", "native_device_app"],
+      ),
+    ).toBe(true);
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist", "native_desktop_app"],
+        ["navigate_off_allowlist"],
+      ),
+    ).toBe(false);
+
+    const credOrigins = byId("credentials.origins");
+    expect(
+      doesSettingChangeWiden(
+        credOrigins,
+        { acme: ["https://a.example.com"] },
+        { acme: ["https://a.example.com", "https://b.example.com"] },
+      ),
+    ).toBe(true);
+    expect(
+      gateForSettingChange(
+        credOrigins,
+        { acme: ["https://a.example.com", "https://b.example.com"] },
+        { acme: ["https://a.example.com"] },
+      ),
+    ).toBe("none");
+  });
+
+  it("enforces string length caps, list item caps, and URL userinfo refusals", () => {
+    const exactMax = "a".repeat(MAX_SETTING_STRING_LENGTH);
+    const overMax = "a".repeat(MAX_SETTING_STRING_LENGTH + 1);
+    expect(validateSettingValue("non-empty-string", exactMax)).toEqual({ ok: true });
+    expect(validateSettingValue("non-empty-string", overMax)).toEqual({
+      ok: false,
+      code: "string-too-long",
+    });
+
+    const exactItems = Array.from({ length: MAX_SETTING_LIST_ITEMS }, (_, i) => `k${i}`);
+    const overItems = Array.from({ length: MAX_SETTING_LIST_ITEMS + 1 }, (_, i) => `k${i}`);
+    expect(validateSettingValue("non-empty-string-list", exactItems)).toEqual({ ok: true });
+    expect(validateSettingValue("non-empty-string-list", overItems)).toEqual({
+      ok: false,
+      code: "too-many-items",
+    });
+
+    const overMap: Record<string, string[]> = {};
+    for (let i = 0; i <= MAX_SETTING_LIST_ITEMS; i++) {
+      overMap[`acct${i}`] = ["https://app.example.com"];
+    }
+    expect(validateSettingValue("credential-origins-map", overMap)).toEqual({
+      ok: false,
+      code: "too-many-items",
+    });
+
+    expect(validateSettingValue("loopback-url", "http://user:pass@127.0.0.1:9222")).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    expect(
+      validateSettingValue("non-loopback-http-url", "https://user:pass@phone.local:8100"),
+    ).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
     });
   });
 });

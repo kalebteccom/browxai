@@ -119,6 +119,9 @@ extension StatusModelCheck {
         check(
             spec.widensExceptions == json["widensExceptions"] as? [String],
             "settings registry: \(id) widensExceptions")
+        check(
+            spec.emptyWidens == json["emptyWidens"] as? Bool,
+            "settings registry: \(id) emptyWidens")
         check(spec.gate.rawValue == json["gate"] as? String, "settings registry: \(id) gate")
         check(
             spec.ownerValues == settingOwnerValuesFromJSON(json["ownerValues"]),
@@ -150,12 +153,21 @@ extension StatusModelCheck {
             if let env = spec.env {
                 check(settingSpec(env: env) == spec, "settings registry: lookup by env \(env)")
             }
+            if spec.kind.contains(.secret) {
+                check(spec.status == .hardLine, "settings registry: \(spec.id) secret entry must be hard-line")
+            }
             if spec.kind.contains(.secret) || spec.kind.contains(.secretAdjacent) {
                 check(!spec.exportable, "settings registry: \(spec.id) secret-like is not exportable")
             }
             if spec.status == .settable {
                 check(spec.validator != nil, "settings registry: \(spec.id) has validator")
                 check(spec.pane != nil && spec.control != nil, "settings registry: \(spec.id) has pane and control")
+                let canWiden = spec.widens != .none || spec.emptyWidens || !spec.widensExceptions.isEmpty
+                if canWiden {
+                    check(
+                        spec.gate != .none || !spec.ownerValues.isEmpty,
+                        "settings registry: \(spec.id) widening settable entry must have gate or ownerValues")
+                }
                 if spec.kind.contains(.widening) {
                     check(spec.onInvalid == .failClosed, "settings registry: \(spec.id) widening fails closed")
                 }
@@ -225,6 +237,9 @@ extension StatusModelCheck {
                 spec?.widensExceptions == row["widensExceptions"] as? [String],
                 "settings goldens: \(key) widensExceptions matches")
             check(
+                spec?.emptyWidens == row["emptyWidens"] as? Bool,
+                "settings goldens: \(key) emptyWidens matches")
+            check(
                 spec?.gate.rawValue == row["gate"] as? String,
                 "settings goldens: \(key) gate matches")
             check(
@@ -232,10 +247,98 @@ extension StatusModelCheck {
                 "settings goldens: \(key) ownerValues matches")
         }
 
+        let transitions = golden["gateTransitions"] as? [[String: Any]] ?? []
+        check(!transitions.isEmpty, "settings goldens: gateTransitions is non-empty")
+        for row in transitions {
+            let id = row["id"] as? String ?? "?"
+            let label = row["label"] as? String ?? id
+            guard let spec = settingSpec(id: id) else {
+                check(false, "settings goldens: gate transition spec \(id) exists")
+                continue
+            }
+            let result = evaluateSettingChange(spec, before: row["before"], after: row["after"])
+            check(
+                result.widens == row["widens"] as? Bool,
+                "settings goldens: gate transition widens (\(label))")
+            check(
+                result.gate.rawValue == row["gate"] as? String,
+                "settings goldens: gate transition gate (\(label))")
+        }
+
         let validators = golden["validators"] as? [String: Any] ?? [:]
         let usedValidators = Set(settingSpecs.compactMap(\.validator))
         check(
             Set(validators.keys) == usedValidators,
             "settings goldens: golden validator set equals validators used by registry")
+    }
+
+    static func evaluateSettingChange(
+        _ spec: SettingSpec, before: Any?, after: Any?
+    ) -> (widens: Bool, gate: SettingGate) {
+        func upgrade(_ base: SettingGate, owner: Bool) -> SettingGate {
+            owner ? .owner : base
+        }
+        switch spec.widens {
+        case .none:
+            return (false, .none)
+        case .add, .remove:
+            let prev = before as? [String] ?? []
+            let next = after as? [String] ?? []
+            if spec.emptyWidens {
+                if prev.isEmpty { return (false, .none) }
+                if next.isEmpty { return (true, spec.gate) }
+            }
+            let prevSet = Set(prev)
+            let nextSet = Set(next)
+            let exceptions = Set(spec.widensExceptions)
+            var wideningItems: [String] = []
+            for item in nextSet where !prevSet.contains(item) {
+                let isAdd = spec.widens == .add
+                if (isAdd && !exceptions.contains(item)) || (!isAdd && exceptions.contains(item)) {
+                    wideningItems.append(item)
+                }
+            }
+            for item in prevSet where !nextSet.contains(item) {
+                let isRemove = spec.widens == .remove
+                if (isRemove && !exceptions.contains(item)) || (!isRemove && exceptions.contains(item)) {
+                    wideningItems.append(item)
+                }
+            }
+            if wideningItems.isEmpty { return (false, .none) }
+            let hitsOwner = wideningItems.contains { item in
+                spec.ownerValues.contains(.string(item))
+            }
+            return (true, upgrade(spec.gate, owner: hitsOwner))
+        case .up, .down:
+            guard let b = before as? NSNumber, CFGetTypeID(b) != CFBooleanGetTypeID(),
+                let a = after as? NSNumber, CFGetTypeID(a) != CFBooleanGetTypeID()
+            else { return (false, .none) }
+            let widened = spec.widens == .up ? a.intValue > b.intValue : a.intValue < b.intValue
+            if !widened { return (false, .none) }
+            let hitsOwner = spec.ownerValues.contains(.int(a.intValue))
+            return (true, upgrade(spec.gate, owner: hitsOwner))
+        case .boolTrue, .boolFalse:
+            guard let b = before as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID(),
+                let a = after as? NSNumber, CFGetTypeID(a) == CFBooleanGetTypeID()
+            else { return (false, .none) }
+            let target = spec.widens == .boolTrue
+            let widened = b.boolValue != a.boolValue && a.boolValue == target
+            return (widened, widened ? spec.gate : .none)
+        case .set:
+            if after == nil || after is NSNull { return (false, .none) }
+            let bStr = before as? String
+            let aStr = after as? String
+            let widened = bStr != aStr
+            if !widened { return (false, .none) }
+            let hitsOwner = aStr.map { spec.ownerValues.contains(.string($0)) } ?? false
+            return (true, upgrade(spec.gate, owner: hitsOwner))
+        case .order(let order):
+            guard let b = before as? String, let a = after as? String,
+                let fromIdx = order.firstIndex(of: b), let toIdx = order.firstIndex(of: a),
+                toIdx > fromIdx
+            else { return (false, .none) }
+            let hitsOwner = spec.ownerValues.contains(.string(a))
+            return (true, upgrade(spec.gate, owner: hitsOwner))
+        }
     }
 }

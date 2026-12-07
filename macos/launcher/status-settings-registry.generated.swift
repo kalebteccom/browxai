@@ -112,7 +112,10 @@ struct SettingSpec: Equatable {
     let validator: String?
     let defaultValue: SettingDefault
     let widens: SettingWidens
+    /// Items whose widening direction is the reverse of `widens` (not items that never widen).
     let widensExceptions: [String]
+    /// When true, transitioning a non-empty list to empty widens because empty means unrestricted.
+    let emptyWidens: Bool
     let gate: SettingGate
     let ownerValues: [SettingValueToken]
     let onInvalid: SettingOnInvalid?
@@ -133,7 +136,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "capabilities.enabled", env: "BROWX_CAPABILITIES", configKey: "capabilities", fileKey: .capabilities,
         kind: [.widening], type: .list, validator: "capability-list",
-        defaultValue: .stringList(["read", "navigation", "action", "human"]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList(["read", "navigation", "action", "human"]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [.string("self-approval"), .string("human-gate-override")],
         onInvalid: .failClosed, restart: .daemon,
         pane: .capabilities, control: "switch-list",
@@ -142,7 +145,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "approvals.confirmRequired", env: "BROWX_CONFIRM_REQUIRED", configKey: "confirmRequired", fileKey: nil,
         kind: [.widening], type: .list, validator: "confirm-hook-list",
-        defaultValue: .stringList(["navigate_off_allowlist", "byob_action", "native_device_app", "native_desktop_app"]), widens: .remove, widensExceptions: ["native_device_app", "native_desktop_app"],
+        defaultValue: .stringList(["navigate_off_allowlist", "byob_action", "native_device_app", "native_desktop_app"]), widens: .remove, widensExceptions: ["native_device_app", "native_desktop_app"], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .approvals, control: "switch-list",
@@ -151,7 +154,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "sites.allowedOrigins", env: "BROWX_ALLOWED_ORIGINS", configKey: "allowedOrigins", fileKey: nil,
         kind: [.widening], type: .originList, validator: "origin-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: true,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .sites, control: "origin-list",
@@ -160,7 +163,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "sites.blockedOrigins", env: "BROWX_BLOCKED_ORIGINS", configKey: "blockedOrigins", fileKey: nil,
         kind: [.widening], type: .originList, validator: "origin-list",
-        defaultValue: .stringList([]), widens: .remove, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .remove, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .sites, control: "origin-list",
@@ -169,7 +172,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "sites.extraSchemes", env: "BROWX_NAVIGATE_EXTRA_SCHEMES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .schemeList, validator: "navigate-extra-scheme-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .sites, control: "scheme-list",
@@ -178,7 +181,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "browser.disableWebSecurity", env: "BROWX_DISABLE_WEB_SECURITY", configKey: "disableWebSecurity", fileKey: nil,
         kind: [.widening], type: .bool, validator: "bool-flag",
-        defaultValue: .bool(false), widens: .boolTrue, widensExceptions: [],
+        defaultValue: .bool(false), widens: .boolTrue, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .browser, control: "switch",
@@ -187,7 +190,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "browser.chromiumSandbox", env: "BROWX_CHROMIUM_SANDBOX", configKey: "chromiumSandbox", fileKey: nil,
         kind: [.widening], type: .enum, validator: "chromium-sandbox",
-        defaultValue: .string("auto"), widens: .order(["on", "auto", "off"]), widensExceptions: [],
+        defaultValue: .string("auto"), widens: .order(["on", "auto", "off"]), widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [.string("off")],
         onInvalid: .failClosed, restart: .daemon,
         pane: .browser, control: "picker",
@@ -196,7 +199,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "tools.plugins", env: "BROWX_PLUGINS", configKey: "plugins", fileKey: nil,
         kind: [.widening], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .tools, control: "plugin-list",
@@ -205,7 +208,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "advanced.configReadonly", env: "BROWX_CONFIG_READONLY", configKey: nil, fileKey: nil,
         kind: [.narrowing], type: .bool, validator: "bool-flag",
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .strictest, restart: .daemon,
         pane: .advanced, control: "read-only",
@@ -214,7 +217,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "browser.engine", env: "BROWX_ENGINE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .enum, validator: "engine-kind",
-        defaultValue: .string("chromium"), widens: .none, widensExceptions: [],
+        defaultValue: .string("chromium"), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "picker",
@@ -223,7 +226,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "browser.channel", env: "BROWX_CHANNEL", configKey: "channel", fileKey: nil,
         kind: [.operational], type: .string, validator: "chromium-channel",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "picker",
@@ -232,7 +235,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
     SettingSpec(
         id: "browser.firefoxChannel", env: "BROWX_FIREFOX_CHANNEL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .enum, validator: "firefox-channel",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "picker",
@@ -246,7 +249,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.headless", env: "BROWX_HEADLESS", configKey: "headless", fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-flag",
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "switch",
@@ -255,7 +258,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.automationSwitch", env: "BROWX_AUTOMATION_SWITCH", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-flag",
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "switch",
@@ -264,7 +267,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.testAttributes", env: "BROWX_TEST_ATTRIBUTES", configKey: "testAttributes", fileKey: nil,
         kind: [.operational], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList(["data-testid", "data-test", "data-cy", "data-qa"]), widens: .none, widensExceptions: [],
+        defaultValue: .stringList(["data-testid", "data-test", "data-cy", "data-qa"]), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "ordered-list",
@@ -273,7 +276,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.hideOverlaySelectors", env: "BROWX_HIDE_OVERLAY_SELECTORS", configKey: "hideOverlaySelectors", fileKey: nil,
         kind: [.operational], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList([]), widens: .none, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .browser, control: "selector-list",
@@ -282,7 +285,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.actionTimeoutMs", env: nil, configKey: "actionTimeoutMs", fileKey: nil,
         kind: [.operational], type: .int, validator: "action-timeout-ms",
-        defaultValue: .int(5000), widens: .none, widensExceptions: [],
+        defaultValue: .int(5000), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .session,
         pane: .browser, control: "number",
@@ -291,7 +294,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.defaultDevice", env: nil, configKey: "defaultDevice", fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .session,
         pane: .browser, control: "picker",
@@ -300,7 +303,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "browser.defaultViewport", env: nil, configKey: "defaultViewport", fileKey: nil,
         kind: [.operational], type: .map, validator: "viewport",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .session,
         pane: .browser, control: "viewport",
@@ -309,7 +312,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "tools.extractStrict", env: "BROWX_EXTRACT_STRICT", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-one",
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .tools, control: "switch",
@@ -318,7 +321,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "tools.toolList", env: "BROWX_TOOL_LIST", configKey: "toolList", fileKey: nil,
         kind: [.operational], type: .enum, validator: "tool-list-mode",
-        defaultValue: .string("enabled"), widens: .none, widensExceptions: [],
+        defaultValue: .string("enabled"), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .tools, control: "picker",
@@ -327,7 +330,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "tools.toolProfile", env: "BROWX_TOOL_PROFILE", configKey: "toolProfile", fileKey: nil,
         kind: [.operational], type: .enum, validator: "tool-profile",
-        defaultValue: .string("full"), widens: .none, widensExceptions: [],
+        defaultValue: .string("full"), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .tools, control: "picker",
@@ -336,7 +339,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "tools.unstable", env: nil, configKey: "unstable", fileKey: nil,
         kind: [.operational], type: .map, validator: nil,
-        defaultValue: .emptyMap, widens: .none, widensExceptions: [],
+        defaultValue: .emptyMap, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -345,7 +348,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
     SettingSpec(
         id: "storage.workspace", env: "BROWX_WORKSPACE", configKey: nil, fileKey: nil,
         kind: [.widening, .path], type: .path, validator: "workspace-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .storage, control: "folder-picker",
@@ -359,7 +362,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "storage.defaultProfile", env: "BROWX_DEFAULT_PROFILE", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: "profile-dir-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .storage, control: "folder-picker",
@@ -368,7 +371,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "storage.extensionsDir", env: "BROWX_EXTENSIONS_DIR", configKey: nil, fileKey: nil,
         kind: [.widening, .path], type: .path, validator: "absolute-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .storage, control: "folder-picker",
@@ -377,7 +380,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "diagnostics.retentionDays", env: "BROWX_DIAGNOSTICS_RETENTION_DAYS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "non-negative-int",
-        defaultValue: .int(30), widens: .none, widensExceptions: [],
+        defaultValue: .int(30), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .diagnostics, control: "number",
@@ -386,7 +389,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "attach.cdpEndpoint", env: "BROWX_ATTACH_CDP", configKey: nil, fileKey: nil,
         kind: [.widening], type: .url, validator: "loopback-url",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .attach, control: "endpoint-field",
@@ -395,7 +398,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "attach.claimExisting", env: "BROWX_ATTACH_CLAIM_EXISTING", configKey: nil, fileKey: nil,
         kind: [.widening], type: .bool, validator: "bool-flag",
-        defaultValue: .bool(false), widens: .boolTrue, widensExceptions: [],
+        defaultValue: .bool(false), widens: .boolTrue, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .attach, control: "switch",
@@ -404,7 +407,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "attach.poolMax", env: "BROWX_ATTACH_POOL_MAX", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "positive-int",
-        defaultValue: .int(8), widens: .none, widensExceptions: [],
+        defaultValue: .int(8), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .attach, control: "number",
@@ -413,7 +416,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "attach.leaseTtlMs", env: "BROWX_ATTACH_LEASE_TTL_MS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "positive-int",
-        defaultValue: .int(300000), widens: .none, widensExceptions: [],
+        defaultValue: .int(300000), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .attach, control: "duration",
@@ -422,7 +425,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.apps", env: "BROWX_DESKTOP_APPS", configKey: nil, fileKey: .desktopApps,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "app-list",
@@ -431,7 +434,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.defaultApp", env: "BROWX_DESKTOP_APP", configKey: nil, fileKey: .desktopApp,
         kind: [.operational], type: .string, validator: "macos-bundle-id",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "picker",
@@ -440,7 +443,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.axTreeApps", env: "BROWX_DESKTOP_AX_TREE_APPS", configKey: nil, fileKey: .axTreeApps,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "app-switch-list",
@@ -449,16 +452,16 @@ private func settingSpecsPart2() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.axEnhancedApps", env: "BROWX_DESKTOP_AX_ENHANCED_APPS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
-        gate: .none, ownerValues: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
+        gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
-        pane: nil, control: nil,
+        pane: .desktopApps, control: "app-switch-list",
         title: "Screen-reader accessibility mode apps", keywords: ["desktop", "accessibility", "ax", "enhanced", "screen-reader"],
-        exportable: false, status: .notApp, hardLine: nil),
+        exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
         id: "desktop.quitOnClose", env: "BROWX_DESKTOP_QUIT_ON_CLOSE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-01",
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .desktopApps, control: "switch",
@@ -472,7 +475,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.humanIdleMs", env: "BROWX_DESKTOP_HUMAN_IDLE_MS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(1500), widens: .down, widensExceptions: [],
+        defaultValue: .int(1500), widens: .down, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [.int(0)],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -481,7 +484,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxInputsPerSecond", env: "BROWX_DESKTOP_MAX_INPUTS_PER_SECOND", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(10), widens: .up, widensExceptions: [],
+        defaultValue: .int(10), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -490,7 +493,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxInputs", env: "BROWX_DESKTOP_MAX_INPUTS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(5000), widens: .up, widensExceptions: [],
+        defaultValue: .int(5000), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -499,7 +502,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxLaunches", env: "BROWX_DESKTOP_MAX_LAUNCHES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(20), widens: .up, widensExceptions: [],
+        defaultValue: .int(20), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -508,7 +511,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxFocus", env: "BROWX_DESKTOP_MAX_FOCUS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(60), widens: .up, widensExceptions: [],
+        defaultValue: .int(60), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -517,7 +520,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxNodes", env: "BROWX_DESKTOP_MAX_NODES", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "non-negative-int",
-        defaultValue: .int(1500), widens: .none, widensExceptions: [],
+        defaultValue: .int(1500), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -526,7 +529,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "desktop.maxSnapshotMs", env: "BROWX_DESKTOP_MAX_SNAPSHOT_MS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "non-negative-int",
-        defaultValue: .int(2000), widens: .none, widensExceptions: [],
+        defaultValue: .int(2000), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .desktopApps, control: "number",
@@ -535,7 +538,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosTarget", env: "BROWX_IOS_TARGET", configKey: nil, fileKey: nil,
         kind: [.widening], type: .enum, validator: "ios-target",
-        defaultValue: .string("simulator"), widens: .order(["simulator", "device"]), widensExceptions: [],
+        defaultValue: .string("simulator"), widens: .order(["simulator", "device"]), widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "picker",
@@ -544,7 +547,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDevice", env: "BROWX_IOS_DEVICE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "picker",
@@ -553,7 +556,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosAppId", env: "BROWX_IOS_APP_ID", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "text-field",
@@ -561,8 +564,8 @@ private func settingSpecsPart3() -> [SettingSpec] {
         exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
         id: "phones.iosAppPath", env: "BROWX_IOS_APP_PATH", configKey: nil, fileKey: nil,
-        kind: [.path], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        kind: [.path], type: .path, validator: "absolute-path",
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "file-picker",
@@ -571,7 +574,7 @@ private func settingSpecsPart3() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosWdaUrl", env: "BROWX_IOS_WDA_URL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .url, validator: "non-loopback-http-url",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "url-field",
@@ -585,7 +588,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceAllowlist", env: "BROWX_IOS_DEVICE_ALLOWLIST", configKey: nil, fileKey: nil,
         kind: [.widening], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "id-list",
@@ -594,7 +597,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceApps", env: "BROWX_IOS_DEVICE_APPS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "id-list",
@@ -603,7 +606,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceUrlSchemes", env: "BROWX_IOS_DEVICE_URL_SCHEMES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .schemeList, validator: "device-scheme-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "scheme-list",
@@ -612,7 +615,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceMaxInstalls", env: "BROWX_IOS_DEVICE_MAX_INSTALLS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(5), widens: .up, widensExceptions: [],
+        defaultValue: .int(5), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -621,7 +624,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceMaxLaunches", env: "BROWX_IOS_DEVICE_MAX_LAUNCHES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(30), widens: .up, widensExceptions: [],
+        defaultValue: .int(30), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -630,7 +633,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceMaxDeepLinks", env: "BROWX_IOS_DEVICE_MAX_DEEP_LINKS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(20), widens: .up, widensExceptions: [],
+        defaultValue: .int(20), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -639,7 +642,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceMaxInputs", env: "BROWX_IOS_DEVICE_MAX_INPUTS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(3000), widens: .up, widensExceptions: [],
+        defaultValue: .int(3000), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -648,7 +651,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.iosDeviceMaxInputsPerSecond", env: "BROWX_IOS_DEVICE_MAX_INPUTS_PER_SECOND", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(5), widens: .up, widensExceptions: [],
+        defaultValue: .int(5), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -657,7 +660,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidAppSerial", env: "BROWX_ANDROID_APP_SERIAL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "picker",
@@ -666,7 +669,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "attach.androidSerial", env: "BROWX_ANDROID_SERIAL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .attach, control: "picker",
@@ -675,7 +678,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceAllowlist", env: "BROWX_ANDROID_DEVICE_ALLOWLIST", configKey: nil, fileKey: nil,
         kind: [.widening], type: .list, validator: "android-physical-serial-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "id-list",
@@ -684,7 +687,7 @@ private func settingSpecsPart4() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceApps", env: "BROWX_ANDROID_DEVICE_APPS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .list, validator: "non-empty-string-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "id-list",
@@ -698,7 +701,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidAppId", env: "BROWX_ANDROID_APP_ID", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .phones, control: "text-field",
@@ -707,7 +710,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceUrlSchemes", env: "BROWX_ANDROID_DEVICE_URL_SCHEMES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .schemeList, validator: "device-scheme-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "scheme-list",
@@ -716,7 +719,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceMaxInstalls", env: "BROWX_ANDROID_DEVICE_MAX_INSTALLS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(5), widens: .up, widensExceptions: [],
+        defaultValue: .int(5), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -725,7 +728,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceMaxLaunches", env: "BROWX_ANDROID_DEVICE_MAX_LAUNCHES", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(30), widens: .up, widensExceptions: [],
+        defaultValue: .int(30), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -734,7 +737,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceMaxDeepLinks", env: "BROWX_ANDROID_DEVICE_MAX_DEEP_LINKS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(20), widens: .up, widensExceptions: [],
+        defaultValue: .int(20), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -743,7 +746,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceMaxInputs", env: "BROWX_ANDROID_DEVICE_MAX_INPUTS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(3000), widens: .up, widensExceptions: [],
+        defaultValue: .int(3000), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -752,7 +755,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "phones.androidDeviceMaxInputsPerSecond", env: "BROWX_ANDROID_DEVICE_MAX_INPUTS_PER_SECOND", configKey: nil, fileKey: nil,
         kind: [.widening], type: .int, validator: "non-negative-int",
-        defaultValue: .int(5), widens: .up, widensExceptions: [],
+        defaultValue: .int(5), widens: .up, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .phones, control: "number",
@@ -761,7 +764,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "attach.androidWebviewApp", env: "BROWX_ANDROID_WEBVIEW_APP", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "android-package-name",
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .attach, control: "text-field",
@@ -770,7 +773,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "attach.androidTargetId", env: "BROWX_ANDROID_TARGET_ID", configKey: nil, fileKey: nil,
         kind: [.widening], type: .string, validator: "non-empty-string",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .attach, control: "text-field",
@@ -779,7 +782,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "attach.androidTargetUrl", env: "BROWX_ANDROID_TARGET_URL", configKey: nil, fileKey: nil,
         kind: [.widening], type: .url, validator: "absolute-url",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .sheet, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .attach, control: "url-field",
@@ -788,8 +791,8 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.requireMaskedInput", env: "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT", configKey: nil, fileKey: nil,
         kind: [.narrowing], type: .bool, validator: "bool-one",
-        defaultValue: .bool(false), widens: .boolFalse, widensExceptions: [],
-        gate: .none, ownerValues: [],
+        defaultValue: .bool(false), widens: .boolFalse, widensExceptions: [], emptyWidens: false,
+        gate: .sheet, ownerValues: [],
         onInvalid: .strictest, restart: .daemon,
         pane: .credentials, control: "switch",
         title: "Require masked password input on Android", keywords: ["credentials", "android", "secrets", "masked", "password"],
@@ -797,7 +800,7 @@ private func settingSpecsPart5() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.provider", env: "BROWX_CREDENTIALS_PROVIDER", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .enum, validator: "credentials-provider",
-        defaultValue: .string("oathtool"), widens: .set, widensExceptions: [],
+        defaultValue: .string("oathtool"), widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "picker",
@@ -811,7 +814,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.origins", env: "BROWX_CREDENTIAL_ORIGINS", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .map, validator: "credential-origins-map",
-        defaultValue: .emptyMap, widens: .add, widensExceptions: [],
+        defaultValue: .emptyMap, widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "account-origins-map",
@@ -819,17 +822,17 @@ private func settingSpecsPart6() -> [SettingSpec] {
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "credentials.oathtoolSeedsFile", env: "BROWX_OATHTOOL_SEEDS_FILE", configKey: nil, fileKey: nil,
-        kind: [.path, .secretAdjacent], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
-        gate: .owner, ownerValues: [],
-        onInvalid: .failClosed, restart: .daemon,
-        pane: .credentials, control: "file-picker",
-        title: "Oathtool seeds file", keywords: ["credentials", "oathtool", "totp", "seeds", "file"],
-        exportable: false, status: .settable, hardLine: nil),
+        kind: [.path, .secretAdjacent], type: .path, validator: nil,
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: nil, restart: nil,
+        pane: nil, control: nil,
+        title: "Oathtool seeds file (unused placeholder)", keywords: [],
+        exportable: false, status: .notASetting, hardLine: nil),
     SettingSpec(
         id: "credentials.oathtoolBin", env: "BROWX_OATHTOOL_BIN", configKey: nil, fileKey: nil,
-        kind: [.path, .secretAdjacent], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        kind: [.path, .secretAdjacent], type: .path, validator: "absolute-path",
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "file-picker",
@@ -837,8 +840,8 @@ private func settingSpecsPart6() -> [SettingSpec] {
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "credentials.onePasswordBin", env: "BROWX_1PASSWORD_BIN", configKey: nil, fileKey: nil,
-        kind: [.path, .secretAdjacent], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        kind: [.path, .secretAdjacent], type: .path, validator: "absolute-path",
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "file-picker",
@@ -846,8 +849,8 @@ private func settingSpecsPart6() -> [SettingSpec] {
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "credentials.bitwardenBin", env: "BROWX_BITWARDEN_BIN", configKey: nil, fileKey: nil,
-        kind: [.path, .secretAdjacent], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        kind: [.path, .secretAdjacent], type: .path, validator: "absolute-path",
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "file-picker",
@@ -855,8 +858,8 @@ private func settingSpecsPart6() -> [SettingSpec] {
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "credentials.lastpassBin", env: "BROWX_LASTPASS_BIN", configKey: nil, fileKey: nil,
-        kind: [.path, .secretAdjacent], type: .path, validator: "non-empty-path",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        kind: [.path, .secretAdjacent], type: .path, validator: "absolute-path",
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "file-picker",
@@ -865,7 +868,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.captchaProvider", env: "BROWX_CAPTCHA_PROVIDER", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .enum, validator: "captcha-provider",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "picker",
@@ -874,7 +877,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.captchaApiBase", env: "BROWX_CAPTCHA_API_BASE", configKey: nil, fileKey: nil,
         kind: [.secretAdjacent], type: .url, validator: "https-or-loopback-url",
-        defaultValue: .none, widens: .set, widensExceptions: [],
+        defaultValue: .none, widens: .set, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "url-field",
@@ -883,7 +886,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.captchaPollMs", env: "BROWX_CAPTCHA_POLL_MS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "positive-int",
-        defaultValue: .int(5000), widens: .none, widensExceptions: [],
+        defaultValue: .int(5000), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .credentials, control: "number",
@@ -892,7 +895,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.captchaTimeoutMs", env: "BROWX_CAPTCHA_TIMEOUT_MS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "positive-int",
-        defaultValue: .int(120000), widens: .none, widensExceptions: [],
+        defaultValue: .int(120000), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .credentials, control: "number",
@@ -901,7 +904,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.nativeSecretNames", env: "BROWX_NATIVE_SECRET_NAMES", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .nameList, validator: "secret-name-list",
-        defaultValue: .stringList([]), widens: .add, widensExceptions: [],
+        defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "name-list",
@@ -910,7 +913,7 @@ private func settingSpecsPart6() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.oathtoolSeeds", env: "BROWX_OATHTOOL_SEEDS", configKey: nil, fileKey: nil,
         kind: [.secret], type: .map, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .advanced, control: "read-only",
@@ -924,7 +927,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "credentials.captchaApiKey", env: "BROWX_CAPTCHA_API_KEY", configKey: nil, fileKey: nil,
         kind: [.secret], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .credentials, control: "read-only",
@@ -933,7 +936,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "launcher.socket", env: "BROWX_SOCKET", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .advanced, control: "read-only",
@@ -942,7 +945,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "launcher.operatorSocket", env: "BROWX_OPERATOR_SOCKET", configKey: nil, fileKey: nil,
         kind: [.secretAdjacent], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .overview, control: "read-only",
@@ -951,7 +954,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "launcher.operatorToken", env: "BROWX_OPERATOR_TOKEN", configKey: nil, fileKey: nil,
         kind: [.secret], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
@@ -960,7 +963,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.desktopHelperSocket", env: "BROWX_DESKTOP_HELPER_SOCKET", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .advanced, control: "read-only",
@@ -969,7 +972,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.desktopHelperPath", env: "BROWX_DESKTOP_HELPER_PATH", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
@@ -978,7 +981,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.desktopHelperDir", env: "BROWX_DESKTOP_HELPER_DIR", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
@@ -987,7 +990,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.desktopHelperPipe", env: "BROWX_DESKTOP_HELPER_PIPE", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
@@ -996,7 +999,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.desktopHelperAllowUnsignedPeer", env: "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER", configKey: nil, fileKey: nil,
         kind: [.widening], type: .bool, validator: nil,
-        defaultValue: .bool(false), widens: .none, widensExceptions: [],
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .helper,
         pane: .advanced, control: "read-only",
@@ -1005,7 +1008,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "trust.androidPinchDexPath", env: "BROWX_ANDROID_PINCH_DEX_PATH", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .advanced, control: "read-only",
@@ -1014,7 +1017,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.channel", env: "BROWX_RUNTIME_CHANNEL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1023,7 +1026,7 @@ private func settingSpecsPart7() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.autoUpdate", env: "BROWX_RUNTIME_AUTO_UPDATE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1037,7 +1040,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.daemonRestart", env: "BROWX_RUNTIME_DAEMON_RESTART", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1046,7 +1049,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.dir", env: "BROWX_RUNTIME_DIR", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1055,7 +1058,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.version", env: "BROWX_RUNTIME_VERSION", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1064,7 +1067,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "runtime.node", env: "BROWX_RUNTIME_NODE", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1073,7 +1076,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "shell.session", env: "BROWX_SESSION", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1082,7 +1085,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.pageStub", env: "BROWX_PAGE_STUB", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1091,7 +1094,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.playerStyle", env: "BROWX_STYLE__", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1100,7 +1103,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.playerArtifact", env: "BROWX_ARTIFACT__", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1109,7 +1112,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.playerRrweb", env: "BROWX_RRWEB__", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1118,7 +1121,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.playerBundle", env: "BROWX_PLAYER__", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1127,7 +1130,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.attachBidi", env: "BROWX_ATTACH_BIDI", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1136,7 +1139,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
     SettingSpec(
         id: "internal.replayVersion", env: "BROWX_VERSION", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
@@ -1150,47 +1153,11 @@ private func settingSpecsPart9() -> [SettingSpec] {
     SettingSpec(
         id: "internal.doctorTargetPath", env: "BROWX_DOCTOR_TARGET_PATH", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
         title: "Doctor Windows child target path", keywords: [],
-        exportable: false, status: .notASetting, hardLine: nil),
-    SettingSpec(
-        id: "internal.desktopPrefix", env: "BROWX_DESKTOP_", configKey: nil, fileKey: nil,
-        kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
-        gate: .none, ownerValues: [],
-        onInvalid: nil, restart: nil,
-        pane: nil, control: nil,
-        title: "Desktop env prefix fragment", keywords: [],
-        exportable: false, status: .notASetting, hardLine: nil),
-    SettingSpec(
-        id: "internal.desktopMaxPrefix", env: "BROWX_DESKTOP_MAX_", configKey: nil, fileKey: nil,
-        kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
-        gate: .none, ownerValues: [],
-        onInvalid: nil, restart: nil,
-        pane: nil, control: nil,
-        title: "Desktop limit env prefix fragment", keywords: [],
-        exportable: false, status: .notASetting, hardLine: nil),
-    SettingSpec(
-        id: "internal.androidDeviceMaxPrefix", env: "BROWX_ANDROID_DEVICE_MAX_", configKey: nil, fileKey: nil,
-        kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
-        gate: .none, ownerValues: [],
-        onInvalid: nil, restart: nil,
-        pane: nil, control: nil,
-        title: "Android device limit env prefix fragment", keywords: [],
-        exportable: false, status: .notASetting, hardLine: nil),
-    SettingSpec(
-        id: "internal.runtimePrefix", env: "BROWX_RUNTIME_", configKey: nil, fileKey: nil,
-        kind: [.operational], type: .string, validator: nil,
-        defaultValue: .none, widens: .none, widensExceptions: [],
-        gate: .none, ownerValues: [],
-        onInvalid: nil, restart: nil,
-        pane: nil, control: nil,
-        title: "Runtime env prefix fragment", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
     ]
 }

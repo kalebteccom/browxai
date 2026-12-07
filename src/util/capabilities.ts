@@ -578,7 +578,7 @@ export type ConfirmHook =
   | "native_desktop_app"
   | "native_secret_type";
 
-const ALL_CONFIRM_HOOKS: readonly ConfirmHook[] = [
+export const ALL_CONFIRM_HOOKS: readonly ConfirmHook[] = [
   "navigate_off_allowlist",
   "file_download",
   "file_upload",

@@ -102,12 +102,15 @@ function hardLineLiteral(hl) {
 }
 
 function entryLiteral(e) {
+  if (typeof e.emptyWidens !== "boolean") {
+    throw new Error(`gen-settings-registry: invalid emptyWidens ${JSON.stringify(e.emptyWidens)}`);
+  }
   const ownerValues = `[${e.ownerValues.map(valueTokenLiteral).join(", ")}]`;
   return [
     "    SettingSpec(",
     `        id: ${idLit(e.id)}, env: ${optIdLit(e.env)}, configKey: ${optIdLit(e.configKey)}, fileKey: ${optCase(e.fileKey)},`,
     `        kind: ${caseList(e.kind)}, type: .${caseName(e.type)}, validator: ${optIdLit(e.validator)},`,
-    `        defaultValue: ${defaultLiteral(e.default)}, widens: ${widensLiteral(e.widens)}, widensExceptions: ${idList(e.widensExceptions)},`,
+    `        defaultValue: ${defaultLiteral(e.default)}, widens: ${widensLiteral(e.widens)}, widensExceptions: ${idList(e.widensExceptions)}, emptyWidens: ${e.emptyWidens ? "true" : "false"},`,
     `        gate: .${caseName(e.gate)}, ownerValues: ${ownerValues},`,
     `        onInvalid: ${optCase(e.onInvalid)}, restart: ${optCase(e.restart)},`,
     `        pane: ${optCase(e.pane)}, control: ${optIdLit(e.control)},`,
@@ -246,7 +249,10 @@ struct SettingSpec: Equatable {
     let validator: String?
     let defaultValue: SettingDefault
     let widens: SettingWidens
+    /// Items whose widening direction is the reverse of \`widens\` (not items that never widen).
     let widensExceptions: [String]
+    /// When true, transitioning a non-empty list to empty widens because empty means unrestricted.
+    let emptyWidens: Bool
     let gate: SettingGate
     let ownerValues: [SettingValueToken]
     let onInvalid: SettingOnInvalid?

@@ -1,10 +1,12 @@
 // Settings registry inventory, parity and self-service fitness tests (RFC 0023
 // section 7).
 //
-// 1. Source-grep inventory: every BROWX_* token under src/ and macos/ (outside
-//    tests, src/settings/, and the generated Swift file) and every process.env
-//    BROWX_* access in src/ must be registered in src/settings/registry.json,
-//    and every registered env var must still appear in source.
+// 1. Source-grep inventory: every BROWX_* token under src/, macos/, helpers/,
+//    and scripts/ (outside tests, src/settings/, the generated Swift file, and
+//    the generator script) and every process.env BROWX_* access in src/ must be
+//    registered in src/settings/registry.json, every registered env var must
+//    still appear in source, and no scanned source file may construct BROWX_*
+//    env names dynamically.
 // 2. Registry parity: every ConfigLayer key appears once, every envLayer() var
 //    carries its configKey, policy widening directions match config-ceiling.ts
 //    and STRICTER_WHEN_ABSENT, and validator goldens agree with real TS readers.
@@ -20,7 +22,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import "../../src/tools/tool-metadata.js";
 
-import { loadSettingsRegistry, type SettingSpec } from "../../src/settings/settings-registry.js";
+import {
+  doesSettingChangeWiden,
+  gateForSettingChange,
+  loadSettingsRegistry,
+  type SettingSpec,
+} from "../../src/settings/settings-registry.js";
 import {
   SETTING_VALIDATORS,
   serializeSettingForEnv,
@@ -61,9 +68,16 @@ import { assertByobAttach } from "../../src/session/byob-attach.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GENERATED_SWIFT = "macos/launcher/status-settings-registry.generated.swift";
+const GENERATOR_SCRIPT = "scripts/gen-settings-registry.mjs";
+const SKIP_DIRS = new Set(["node_modules", "target", "dist", ".git"]);
+const BINARY_EXT =
+  /\.(png|jpe?g|gif|webp|icns|ico|pdf|woff2?|ttf|zip|tar|gz|dex|jar|class|o|a|dylib|so|exe|bin)$/i;
+const WILDCARD_ENV_RE = /BROWX_[A-Z0-9_]*_\*(?!\/)/g;
+const DYNAMIC_ENV_RE = /BROWX_(?:[A-Z0-9_]*_)?(?:\$\{|["']\s*\+|\\\()/g;
 
 function walkFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(full, acc);
     else acc.push(full);
@@ -78,8 +92,11 @@ function nonTestSourceFiles(roots: readonly string[]): string[] {
   for (const r of roots) {
     for (const full of walkFiles(join(ROOT, r))) {
       const p = rel(full);
-      if (p.endsWith(".test.ts") || p.endsWith("-check.swift")) continue;
-      if (p.startsWith("src/settings/") || p === GENERATED_SWIFT) continue;
+      if (p.endsWith(".test.ts") || p.endsWith(".test.mjs") || p.endsWith("-check.swift")) continue;
+      if (p.startsWith("src/settings/") || p === GENERATED_SWIFT || p === GENERATOR_SCRIPT) {
+        continue;
+      }
+      if (BINARY_EXT.test(p)) continue;
       out.push(full);
     }
   }
@@ -108,8 +125,17 @@ interface RegistryGolden {
     configKey: string;
     widens: SettingSpec["widens"];
     widensExceptions: string[];
+    emptyWidens: boolean;
     gate: SettingSpec["gate"];
     ownerValues: SettingSpec["ownerValues"];
+  }>;
+  gateTransitions: Array<{
+    label: string;
+    id: string;
+    before: unknown;
+    after: unknown;
+    widens: boolean;
+    gate: SettingSpec["gate"];
   }>;
   validators: Record<string, ValidatorGolden>;
 }
@@ -124,16 +150,38 @@ describe("settings registry inventory", () => {
     registry.entries.map((e) => e.env).filter((v): v is string => v !== null),
   );
 
-  it("accounts for every BROWX_* match in src/ and macos/ with zero unregistered or stale names", () => {
+  it("accounts for every BROWX_* match in src/, macos/, helpers/, and scripts/ with zero unregistered or stale names", () => {
     const found = new Set<string>();
-    for (const full of nonTestSourceFiles(["src", "macos"])) {
-      const text = readFileSync(full, "utf8");
+    for (const full of nonTestSourceFiles(["src", "macos", "helpers", "scripts"])) {
+      const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) found.add(m[0]);
     }
     const unregistered = [...found].filter((name) => !registeredEnvs.has(name)).sort();
     const stale = [...registeredEnvs].filter((name) => !found.has(name)).sort();
     expect(unregistered).toEqual([]);
     expect(stale).toEqual([]);
+  });
+
+  it("forbids dynamic BROWX_* env name construction in scanned sources", () => {
+    // Prove the detector itself catches JS template, string concat, and Swift interpolation forms.
+    const probeSamples = [
+      "`BROWX_DESKTOP_${suffix}`",
+      '"BROWX_DESKTOP_" + suffix',
+      "'BROWX_' + suffix",
+      '"BROWX_DESKTOP_\\(suffix)"',
+    ];
+    for (const sample of probeSamples) {
+      expect(sample.match(DYNAMIC_ENV_RE), sample).not.toBeNull();
+    }
+
+    const violations: string[] = [];
+    for (const full of nonTestSourceFiles(["src", "macos", "helpers", "scripts"])) {
+      const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
+      for (const m of text.matchAll(DYNAMIC_ENV_RE)) {
+        violations.push(`${rel(full)}: ${m[0]}`);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it("accounts for every process.env BROWX_* read in src/", () => {
@@ -224,10 +272,26 @@ describe("settings registry parity", () => {
       expect(spec, row.configKey).toBeDefined();
       expect(spec?.widens).toEqual(row.widens);
       expect(spec?.widensExceptions).toEqual(row.widensExceptions);
+      expect(spec?.emptyWidens).toBe(row.emptyWidens);
       expect(spec?.gate).toBe(row.gate);
       expect(spec?.ownerValues).toEqual(row.ownerValues);
     }
     expect(byConfigKey.get("confirmRequired")?.widensExceptions).toEqual([...STRICTER_WHEN_ABSENT]);
+  });
+
+  it("gate transition goldens match registry widening and gate semantics", () => {
+    const byId = new Map(registry.entries.map((e) => [e.id, e]));
+    expect(GOLDEN.gateTransitions.length).toBeGreaterThan(0);
+    for (const row of GOLDEN.gateTransitions) {
+      const spec = byId.get(row.id);
+      expect(spec, row.label).toBeDefined();
+      expect(doesSettingChangeWiden(spec!, row.before, row.after), `${row.label} widens`).toBe(
+        row.widens,
+      );
+      expect(gateForSettingChange(spec!, row.before, row.after), `${row.label} gate`).toBe(
+        row.gate,
+      );
+    }
   });
 
   it("matches counts, top-level file keys, and hard-line rows in the golden fixture", () => {
