@@ -139,8 +139,10 @@ export interface DesktopHello {
 /** What `axTreeEnable` or `axEnhancedEnable` did to an app's accessibility flag
  *  (RFC 0021 section 4.1 and Q5). `set`: the helper recorded the prior value and
  *  turned it on. `already-on`: it was on, and nothing was recorded or changed.
- *  `unsupported`: the app does not have the attribute. */
-export type DesktopAxTreeState = "set" | "already-on" | "unsupported";
+ *  `unsupported`: the app does not have the attribute. `voiceover-skipped`:
+ *  screen-reader mode was not changed because VoiceOver is running or its status
+ *  could not be checked. */
+export type DesktopAxTreeState = "set" | "already-on" | "unsupported" | "voiceover-skipped";
 
 /** The walk limits for one `tree` call (RFC 0016 section 3.3, D15). */
 export interface DesktopTreeBudget {

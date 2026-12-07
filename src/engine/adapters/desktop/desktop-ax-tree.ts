@@ -37,6 +37,7 @@ interface AxFlagSpec {
   restore: (driver: DesktopDriver, pid: number) => Promise<void>;
   missingFeatureWarning: (identity: string) => string;
   unsupportedWarning: (identity: string) => string;
+  voiceOverSkippedWarning?: (identity: string) => string;
 }
 
 const AX_TREE_SPEC: AxFlagSpec = {
@@ -67,6 +68,10 @@ const AX_ENHANCED_SPEC: AxFlagSpec = {
     `${AX_ENHANCED_APPS_ENV} lists "${identity}", but the app does not support ` +
     "screen-reader accessibility mode (AXEnhancedUserInterface), so some controls inside " +
     "the app may not expose full state in a snapshot.",
+  voiceOverSkippedWarning: (identity) =>
+    `${AX_ENHANCED_APPS_ENV} lists "${identity}", but screen-reader mode was not turned on ` +
+    "because VoiceOver is running or its status could not be checked, so some controls inside " +
+    "the app may not report their state in a snapshot.",
 };
 
 function restoreFor(
@@ -108,7 +113,14 @@ async function enableAxFlag(
   log.info(`session.desktop: ${spec.label}`, { app: identity, pid, state });
   if (state === "set") return { warnings: [], restore };
   if (state === "already-on") return AX_TREE_UNTOUCHED;
-  return { warnings: [spec.unsupportedWarning(identity)], restore: nothingToRestore };
+  if (state === "voiceover-skipped") {
+    const warning = spec.voiceOverSkippedWarning?.(identity);
+    return { warnings: warning ? [warning] : [], restore: nothingToRestore };
+  }
+  if (state === "unsupported") {
+    return { warnings: [spec.unsupportedWarning(identity)], restore: nothingToRestore };
+  }
+  return AX_TREE_UNTOUCHED;
 }
 
 /**

@@ -55,7 +55,7 @@ let desktopFeatureAxTree = "ax-tree"
 let desktopFeatureAxEnhanced = "ax-enhanced"
 
 struct WireAxTreeEnable: Encodable {
-    /// `set`, `already-on` or `unsupported`.
+    /// `set`, `already-on`, `unsupported` or `voiceover-skipped`.
     let state: String
 }
 

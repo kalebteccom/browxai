@@ -651,6 +651,23 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
     expect(helper.methods()).toContain("axTreeRestore");
   });
 
+  it("a voiceover-skipped AXEnhancedUserInterface warns and skips enhanced restore", async () => {
+    const { connect, helper } = connector(macDesktop({ axEnhanced: "voiceover-skipped" }));
+    const handle = await launchDesktopSession(
+      "macos-app",
+      {},
+      macDeps(arcEnv(ARC, ARC), { connect, confirm: approve() }),
+    );
+    expect(handle.openWarnings).toEqual([
+      expect.stringMatching(
+        /^BROWX_DESKTOP_AX_ENHANCED_APPS lists "company\.thebrowser\.Browser", but screen-reader mode was not turned on because VoiceOver is running or its status could not be checked/,
+      ),
+    ]);
+    await handle.close();
+    expect(helper.methods()).not.toContain("axEnhancedRestore");
+    expect(helper.methods()).toContain("axTreeRestore");
+  });
+
   it("an older helper listing only ax-tree warns on enhanced and never calls axEnhancedEnable", async () => {
     const desktop = macDesktop();
     desktop.hello.features = ["ax-tree"];

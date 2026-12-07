@@ -244,7 +244,7 @@ extension StatusModelCheck {
             "ax-tree: a recorded enable answers set")
         check(axTreeEnableAnswer(.join, outcome: .set) == "set", "ax-tree: a joined enable answers set, so its close restores")
         check(axTreeEnableAnswer(.alreadyOn, outcome: nil) == "already-on", "ax-tree: already-on")
-        check(axTreeEnableAnswer(.skipVoiceOver, outcome: nil) == "already-on", "ax-tree: VoiceOver skip answers already-on cleanly")
+        check(axTreeEnableAnswer(.skipVoiceOver, outcome: nil) == "voiceover-skipped", "ax-tree: VoiceOver skip answers voiceover-skipped")
         check(axTreeEnableAnswer(.record(.unknown), outcome: .unsupported) == "unsupported", "ax-tree: an unsupported write answers unsupported")
 
         // Tri-state VoiceOver signal parsing & combining (all 9 combinations).
@@ -280,7 +280,9 @@ extension StatusModelCheck {
             "ax-tree: process says on while preference says off -> on")
         check(combineVoiceOverSignals(preference: .unknown, process: .on) == .on, "ax-tree: vo (unknown, on) -> on")
         check(combineVoiceOverSignals(preference: .off, process: .off) == .off, "ax-tree: vo (off, off) -> off")
-        check(combineVoiceOverSignals(preference: .off, process: .unknown) == .off, "ax-tree: vo (off, unknown) -> off")
+        check(
+            combineVoiceOverSignals(preference: .off, process: .unknown) == .unknown,
+            "ax-tree: pref off with failed/truncated process scan fails closed as unknown")
         check(combineVoiceOverSignals(preference: .unknown, process: .off) == .off, "ax-tree: vo (unknown, off) -> off")
         check(
             combineVoiceOverSignals(preference: .unknown, process: .unknown) == .unknown,
@@ -404,8 +406,8 @@ extension StatusModelCheck {
             axTreeReplayStep(enhancedOff, facts: live, denied: false, voiceOver: .on) == .dropVoiceOver,
             "ax-tree: VoiceOver turning on mid-session skips AXEnhancedUserInterface restore and drops entry")
         check(
-            axTreeReplayStep(enhancedOff, facts: live, denied: false, voiceOver: .unknown) == .dropVoiceOver,
-            "ax-tree: VoiceOver unknown skips AXEnhancedUserInterface restore and drops entry (never writes false)")
+            axTreeReplayStep(enhancedOff, facts: live, denied: false, voiceOver: .unknown) == .keepVoiceOverUnknown,
+            "ax-tree: VoiceOver unknown skips AXEnhancedUserInterface restore and keeps entry for next start")
         check(
             axTreeReplayStep(
                 enhancedOff,
@@ -415,8 +417,19 @@ extension StatusModelCheck {
             ) == .dropVoiceOver,
             "ax-tree: process-on with pref-off drops AXEnhancedUserInterface without writing false")
         check(
+            axTreeReplayStep(
+                enhancedOff,
+                facts: live,
+                denied: false,
+                voiceOver: combineVoiceOverSignals(preference: .off, process: .unknown)
+            ) == .keepVoiceOverUnknown,
+            "ax-tree: pref-off with unknown process scan keeps AXEnhancedUserInterface without writing false")
+        check(
             axTreeShouldRemoveEntry(after: .dropVoiceOver),
             "ax-tree: dropVoiceOver removes the AXEnhancedUserInterface journal entry without writing false")
+        check(
+            !axTreeShouldRemoveEntry(after: .keepVoiceOverUnknown),
+            "ax-tree: keepVoiceOverUnknown retains the AXEnhancedUserInterface journal entry for retry without writing false")
         check(
             axTreeReplayStep(off, facts: live, denied: false, voiceOver: .on) == .restore(false),
             "ax-tree: VoiceOver turning on mid-session still restores AXManualAccessibility normally")
@@ -594,23 +607,43 @@ extension StatusModelCheck {
             let journalCode = journalSrc.components(separatedBy: "\n")
                 .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
                 .joined(separator: "\n")
-            let axTreeCode = axTreeSrc.components(separatedBy: "\n")
+            let axTreeCodeLines = axTreeSrc.components(separatedBy: "\n")
                 .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            let axTreeCode = axTreeCodeLines.joined(separator: "\n")
             check(
                 journalCode.contains("CFPreferencesAppSynchronize")
                     && journalCode.contains("CFPreferencesCopyAppValue")
                     && journalCode.contains("proc_listpids")
                     && journalCode.contains("proc_pidpath")
                     && journalCode.contains("guard count > 0, count < capacity else { return .unknown }")
+                    && !journalCode.contains("String(cString: pathBuf)")
                     && !journalCode.contains("NSWorkspace")
                     && !axTreeCode.contains("NSWorkspace.shared.isVoiceOverEnabled"),
-                "ax-tree sources: tri-state VoiceOver check combines synchronized CFPreferences and Darwin libproc without AppKit")
+                "ax-tree sources: tri-state VoiceOver check combines synchronized CFPreferences and non-deprecated Darwin libproc without AppKit")
+            let writeFlagCalls = axTreeCodeLines.filter {
+                $0.contains("writeFlag(") && !$0.contains("private func writeFlag(")
+            }
             check(
-                axTreeCode.contains("if attribute == axEnhancedUserInterfaceAttribute {")
-                    && axTreeCode.contains("if entry.attribute == axEnhancedUserInterfaceAttribute {")
-                    && axTreeCode.contains("if latestVo != .off"),
-                "ax-tree sources: tri-state VoiceOver is re-checked immediately before every AXEnhancedUserInterface write")
+                writeFlagCalls.count == 2,
+                "ax-tree sources: ax-tree.swift has exactly 2 writeFlag call sites (restoreEntryLocked and performAxAttributeEnable)")
+            func axTreeBody(of function: String) -> String {
+                guard let start = axTreeCode.range(of: "func \(function)(") else { return "" }
+                let rest = axTreeCode[start.lowerBound...]
+                let end = rest.range(of: "\n}\n")?.upperBound ?? rest.endIndex
+                return String(rest[..<end])
+            }
+            func axTreeOrder(_ first: String, _ second: String, in body: String) -> Bool {
+                guard let a = body.range(of: first), let b = body.range(of: second) else { return false }
+                return a.lowerBound < b.lowerBound
+            }
+            let restoreBody = axTreeBody(of: "restoreEntryLocked")
+            let enableBody = axTreeBody(of: "performAxAttributeEnable")
+            check(
+                axTreeOrder("voiceOverState(syncPrefs)", "writeFlag(", in: restoreBody),
+                "ax-tree sources: restoreEntryLocked checks voiceOverState before writeFlag")
+            check(
+                axTreeOrder("voiceOverState(true)", "writeFlag(", in: enableBody),
+                "ax-tree sources: performAxAttributeEnable checks voiceOverState before writeFlag")
         } else {
             check(false, "ax-tree sources: could not read macos/desktop-helper sources from \(axTreeRepoRoot.path)")
         }

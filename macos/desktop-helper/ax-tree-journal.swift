@@ -16,7 +16,9 @@
 // tri-state (`on`, `off`, `unknown`) before every write by combining
 // `CFPreferencesAppSynchronize` + `CFPreferencesCopyAppValue` with a Darwin
 // `proc_listpids`/`proc_pidpath` scan for VoiceOver: on `on` or `unknown`, an
-// enable is skipped and a restore drops the entry without writing `false`.
+// enable is skipped; on restore, `on` drops the entry without writing `false`,
+// and `unknown` keeps the entry in the journal for retry without writing
+// `false`.
 //
 // Journal format versions:
 //   - version 1: legacy format carrying only `AXManualAccessibility` entries.
@@ -89,18 +91,22 @@ func parseVoiceOverPreferenceValue(_ raw: Any?) -> VoiceOverState {
 }
 
 /// Combine the preference and process VoiceOver signals. Either signal seeing
-/// VoiceOver on wins (`.on`); when the preference read fails (`.unknown`) and
-/// no process check succeeded (`.unknown`), fail closed as `.unknown`.
+/// VoiceOver on wins (`.on`). The live process scan is the only signal allowed
+/// to say `.off`, so a failed or truncated process scan always fails closed as
+/// `.unknown` even when the preference reads `false`.
 func combineVoiceOverSignals(preference: VoiceOverState, process: VoiceOverState) -> VoiceOverState {
     if preference == .on || process == .on { return .on }
-    if preference == .off || process == .off { return .off }
-    return .unknown
+    if process == .unknown { return .unknown }
+    return .off
 }
 
-/// Synchronize and read VoiceOver's preference key via CoreFoundation (safe on
-/// the signal dispatch queue without AppKit).
-func readVoiceOverPreferenceState() -> VoiceOverState {
-    _ = CFPreferencesAppSynchronize("com.apple.universalaccess" as CFString)
+/// Read VoiceOver's preference key via CoreFoundation (safe on the signal
+/// dispatch queue without AppKit). `synchronize: false` avoids `cfprefsd` XPC
+/// on the bounded exit path while the live process scan still guards `.off`.
+func readVoiceOverPreferenceState(synchronize: Bool = true) -> VoiceOverState {
+    if synchronize {
+        _ = CFPreferencesAppSynchronize("com.apple.universalaccess" as CFString)
+    }
     let raw = CFPreferencesCopyAppValue(
         "voiceOverOnOffKey" as CFString,
         "com.apple.universalaccess" as CFString
@@ -143,17 +149,20 @@ func readVoiceOverProcessState() -> VoiceOverState {
         let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
         if len > 0 {
             readAny = true
-            if isVoiceOverExecutablePath(String(cString: pathBuf)) { return .on }
+            let path = pathBuf.withUnsafeBufferPointer { buf -> String in
+                let bytes = UnsafeRawBufferPointer(start: buf.baseAddress, count: Int(len))
+                return String(decoding: bytes, as: UTF8.self)
+            }
+            if isVoiceOverExecutablePath(path) { return .on }
         }
     }
     return voiceOverProcessScanResult(foundVoiceOver: false, count: count, capacity: capacity, readAny: readAny)
 }
 
-/// Tri-state VoiceOver check combining synchronized preferences and live
-/// process inspection.
-func readVoiceOverState() -> VoiceOverState {
+/// Tri-state VoiceOver check combining preferences and live process inspection.
+func readVoiceOverState(synchronizePreferences: Bool = true) -> VoiceOverState {
     return combineVoiceOverSignals(
-        preference: readVoiceOverPreferenceState(),
+        preference: readVoiceOverPreferenceState(synchronize: synchronizePreferences),
         process: readVoiceOverProcessState()
     )
 }
@@ -315,9 +324,10 @@ func axTreeSetOutcome(step: AxTreeEnableStep, setError: Int32) -> AxTreeSetOutco
     return .failed
 }
 
-/// The wire answer: `set`, `already-on` or `unsupported`.
+/// The wire answer: `set`, `already-on`, `unsupported` or `voiceover-skipped`.
 func axTreeEnableAnswer(_ step: AxTreeEnableStep, outcome: AxTreeSetOutcome?) -> String {
-    if step == .alreadyOn || step == .skipVoiceOver { return "already-on" }
+    if step == .alreadyOn { return "already-on" }
+    if step == .skipVoiceOver { return "voiceover-skipped" }
     return outcome == .unsupported ? "unsupported" : "set"
 }
 
@@ -358,6 +368,10 @@ enum AxTreeReplayStep: Equatable {
     /// VoiceOver is currently running: drop AXEnhancedUserInterface without
     /// writing false so screen-reader mode is not turned off under VoiceOver.
     case dropVoiceOver
+    /// VoiceOver state could not be determined: keep AXEnhancedUserInterface in
+    /// the journal without writing false so a later start can retry once the
+    /// check succeeds.
+    case keepVoiceOverUnknown
     /// The pid is gone, or now names another process.
     case dropGone
     /// A protected process: never touched.
@@ -382,8 +396,9 @@ func axTreeReplayStep(
     }
     guard axTreeSupportedAttributes.contains(entry.attribute) else { return .keepUnsupported }
     if denied { return .dropDenied }
-    if entry.attribute == axEnhancedUserInterfaceAttribute && voiceOver != .off {
-        return .dropVoiceOver
+    if entry.attribute == axEnhancedUserInterfaceAttribute {
+        if voiceOver == .on { return .dropVoiceOver }
+        if voiceOver == .unknown { return .keepVoiceOverUnknown }
     }
     switch axTreeRestoreStep(entry.prior) {
     case .write(let value): return .restore(value)
@@ -407,7 +422,7 @@ func axTreeShouldRemoveEntry(after step: AxTreeReplayStep, writeSucceeded: Bool 
     switch step {
     case .dropGone, .dropDenied, .dropUnknown, .dropVoiceOver:
         return true
-    case .keepUnsupported:
+    case .keepUnsupported, .keepVoiceOverUnknown:
         return false
     case .restore:
         return writeSucceeded
