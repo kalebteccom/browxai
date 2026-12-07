@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-06
 **Status:** Draft. Design only, no code. Defaults are taken for every open question in section 9.
+**Amended by:** [RFC 0025](0025-desktop-app-permissions.md) (2026-12-07, draft): three new settings file keys for the desktop lists, a version bump, a gate per list write, and one sentence added to H6.
 **Extends:** [RFC 0020](0020-app-capability-settings.md) (the app-owned settings file, the launcher handoff, the safe writer, owner authentication, the section 10 web accessibility tree amendment), [RFC 0012](0012-signed-macos-app.md) (the app and its login agent), [RFC 0022](0022-app-update-check.md) (the Settings pane and its Updates section).
 
 ---
