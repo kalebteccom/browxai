@@ -32,11 +32,17 @@ const REQUIRES =
   "Requires the `native-desktop` capability (off by default) and a desktop-app session " +
   "(`macos-app`, `windows-app` or `linux-app`).";
 
-/** `{ok:false, error, code}` for a refusal that carries a code, else `{ok:false, error}`. */
+/** `{ok:false, error, code}` for a refusal that carries a code, else `{ok:false, error}`.
+ *  A refusal whose text names no identity carries it in `detail`. */
 function failure(err: unknown) {
   const error = err instanceof Error ? err.message : String(err);
-  const code = (err as { code?: unknown }).code;
-  return json({ ok: false, error, ...(typeof code === "string" ? { code } : {}) });
+  const { code, detail } = err as { code?: unknown; detail?: unknown };
+  return json({
+    ok: false,
+    error,
+    ...(typeof code === "string" ? { code } : {}),
+    ...(detail !== null && typeof detail === "object" ? { detail } : {}),
+  });
 }
 
 export function registerDesktopTools(

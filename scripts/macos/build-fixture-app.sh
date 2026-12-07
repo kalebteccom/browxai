@@ -14,14 +14,14 @@
 #
 # Compiles test/fixtures/desktop/macos/main.swift with plain swiftc at macOS
 # 14.0 target, writes Contents/Info.plist with CFBundleIdentifier
-# com.kalebtec.browxai.fixture-macos, and ad-hoc signs the bundle (`codesign
+# com.kalebtec.fixture-macos, and ad-hoc signs the bundle (`codesign
 # --force --sign -`). No network access, no real signing identity, no secrets.
 
 set -euo pipefail
 
 APP_NAME="BrowxaiFixture"
 EXECUTABLE="browxai-fixture-macos"
-BUNDLE_ID="com.kalebtec.browxai.fixture-macos"
+BUNDLE_ID="com.kalebtec.fixture-macos"
 MACOS_TARGET="14.0"
 BUNDLE_SHORT_VERSION="1.0.0"
 BUNDLE_VERSION="1"

@@ -8,6 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- A built-in block list for the desktop engines. A session open, `desktop_app_launch` or `desktop_app_quit` on one of its apps refuses with the new code `desktop-app-permabanned`, before `BROWX_DESKTOP_APPS` is read and before anyone is asked, and listing the app there changes nothing. It covers macOS System Settings (`com.apple.systempreferences` and the `com.apple.settings` and `com.apple.preference` families), `com.apple.SecurityAgent`, `com.apple.LocalAuthentication.UIAgent`, `com.apple.UserNotificationCenter`, `com.apple.CoreServicesUIAgent` and `com.apple.loginwindow`; Windows `consent.exe`, `CredentialUIBroker.exe` and `LogonUI.exe`; and the Linux polkit agents (`polkit-gnome-authentication-agent-1`, `polkit-kde-authentication-agent-1`, `lxpolkit`) and portal dialog hosts (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde`). `desktop-app-self` now covers every macOS id in the `com.kalebtec.browxai` family (the id or the id followed by `.`) and the desktop helper's executable on Windows and Linux. A blocked app is left out of `desktop_app_list`. Both refusals name the app by its display name, or "that app", and carry the identity in a new `detail` field (`identity`, `list`, `listed`) on the `open_session` and `desktop_*` result. The table and its near misses are pinned in `test/fixtures/desktop-permabans/seed.json`.
+
+### Changed
+
+- macOS System Settings leaves the desktop high-reach list for the built-in block list: a listed System Settings used to open after a person approved it, and now refuses with `desktop-app-permabanned`. Finder (`com.apple.finder`) joins the high-reach list as a new `file-manager` category, since it opens any file and a `.command` file runs a shell script: a listed Finder now asks a person at every session open and launch, and an unlisted Finder refuses with `desktop-app-high-reach`. The Linux `polkit-gnome-authentication-agent-1` moves from the high-reach list to the block list. The macOS fixture app's bundle id is now `com.kalebtec.fixture-macos`, outside the Browxai family.
+
 ## [0.28.1] - 2026-12-07
 
 **Upgrading from 0.28.0.** Default behavior is unchanged. On macOS, you can now opt an app into screen-reader accessibility mode with `BROWX_DESKTOP_AX_ENHANCED_APPS` (for example, Arc) so web check boxes and toggles can report their checked state. Apps not listed are untouched, and browxai never writes the flag while VoiceOver is running or its status cannot be checked.

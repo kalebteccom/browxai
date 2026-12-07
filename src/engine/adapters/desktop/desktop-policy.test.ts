@@ -23,7 +23,9 @@ describe("the high-reach list (G4)", () => {
     ["macos", "COM.GOOGLE.CHROME", "browser"],
     ["macos", "Company.TheBrowser.Browser", "browser"],
     ["macos", "com.apple.keychainaccess", "password-manager"],
-    ["macos", "com.apple.systempreferences", "system-settings"],
+    ["macos", "com.apple.ActivityMonitor", "system-settings"],
+    ["macos", "com.apple.finder", "file-manager"],
+    ["macos", "COM.APPLE.FINDER", "file-manager"],
     ["windows", "path:C:\\Windows\\System32\\cmd.exe", "terminal"],
     ["windows", "path:D:\\tools\\PowerShell\\pwsh.exe", "terminal"],
     ["windows", "aumid:Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "terminal"],
@@ -39,6 +41,9 @@ describe("the high-reach list (G4)", () => {
 
   it.each([
     ["macos", "com.example.mail"],
+    // On the built-in block list, so no longer on this one.
+    ["macos", "com.apple.systempreferences"],
+    ["linux", "exe:/usr/libexec/polkit-gnome-authentication-agent-1"],
     ["windows", "path:C:\\Program Files\\Contoso\\mail.exe"],
     ["linux", "exe:/usr/bin/gnome-calculator"],
   ] as const)("%s %s is not high-reach", (platform, raw) => {
@@ -132,7 +137,12 @@ describe("desktopAppVerdict (G1, G3, G4)", () => {
 });
 
 describe("desktopAppVerdict: Browxai itself (desktop-app-self)", () => {
-  const SELF = ["com.kalebtec.browxai", "COM.KALEBTEC.BROWXAI.DESKTOP-HELPER"];
+  const SELF = [
+    "com.kalebtec.browxai",
+    "COM.KALEBTEC.BROWXAI.DESKTOP-HELPER",
+    "com.kalebtec.browxai.node",
+    "com.kalebtec.browxai.fixture-macos",
+  ];
   const listed = desktopAppsFrom(
     { BROWX_DESKTOP_APPS: "com.kalebtec.browxai,com.kalebtec.browxai.desktop-helper" },
     "macos",
@@ -158,11 +168,26 @@ describe("desktopAppVerdict: Browxai itself (desktop-app-self)", () => {
     }
   });
 
-  it("matches exact ids only, so another kalebtec bundle id is an ordinary app", () => {
-    for (const raw of ["com.kalebtec.browxai.fixture-macos", "com.kalebtec.browxaix"]) {
+  it("matches the family only: the id itself or the id plus a dot", () => {
+    for (const raw of ["com.kalebtec.fixture-macos", "com.kalebtec.browxaix"]) {
       expect(isBrowxaiSelf(parseIdentity("macos", raw)), raw).toBe(false);
     }
     expect(isBrowxaiSelf(parseIdentity("linux", "exe:/usr/bin/com.kalebtec.browxai"))).toBe(false);
+    expect(isBrowxaiSelf(parseIdentity("linux", "exe:/opt/b/browxai-desktop-helper"))).toBe(true);
+  });
+
+  it("names the app, never the identity, and keeps the identity in detail", () => {
+    const v = desktopAppVerdict(
+      "open",
+      parseIdentity("macos", "com.kalebtec.browxai"),
+      [],
+      "macos",
+    );
+    expect(v).toMatchObject({
+      kind: "refuse",
+      detail: { identity: "com.kalebtec.browxai", list: "built-in", listed: false },
+    });
+    expect(v.kind === "refuse" && v.error).not.toContain("com.kalebtec");
   });
 
   it("a guard never reports Browxai itself as listed", () => {
@@ -172,6 +197,50 @@ describe("desktopAppVerdict: Browxai itself (desktop-app-self)", () => {
     expect(guard.verdict("open", "com.kalebtec.browxai")).toMatchObject({
       code: "desktop-app-self",
     });
+  });
+});
+
+describe("desktopAppVerdict: the built-in block list (desktop-app-permabanned)", () => {
+  const listed = desktopAppsFrom(
+    { BROWX_DESKTOP_APPS: "com.apple.systempreferences,com.example.mail" },
+    "macos",
+  );
+
+  it("refuses System Settings for every verb before the allowlist, listed or not", () => {
+    for (const list of [[], listed]) {
+      for (const verb of ["open", "launch", "quit"] as const) {
+        const v = desktopAppVerdict(
+          verb,
+          parseIdentity("macos", "com.apple.systempreferences"),
+          list,
+          "macos",
+        );
+        expect(v, `${verb} with ${list.length} listed`).toMatchObject({
+          kind: "refuse",
+          code: "desktop-app-permabanned",
+        });
+        expect(v.kind === "refuse" && v.error).toMatch(
+          /^desktop-app-permabanned: An agent can't .*System Settings\./,
+        );
+        expect(v.kind === "refuse" && v.error.includes("BROWX_DESKTOP_APPS")).toBe(list.length > 0);
+      }
+    }
+  });
+
+  it("names an app with no display name as that app", () => {
+    const v = desktopAppVerdict(
+      "open",
+      parseIdentity("macos", "com.apple.SecurityAgent"),
+      [],
+      "macos",
+    );
+    expect(v.kind === "refuse" && v.error).toMatch(/open a session on that app\./);
+  });
+
+  it("a guard never reports a blocked app as listed", () => {
+    const guard = new SessionDesktopGuard("macos", listed, DEFAULT_DESKTOP_LIMITS);
+    expect(guard.listed("com.apple.systempreferences")).toBe(false);
+    expect(guard.listed("com.example.mail")).toBe(true);
   });
 });
 
