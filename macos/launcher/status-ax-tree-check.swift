@@ -260,6 +260,18 @@ extension StatusModelCheck {
         check(
             !isVoiceOverExecutablePath("/Applications/Arc.app/Contents/MacOS/Arc"),
             "ax-tree: non-VoiceOver executable path does not match")
+        check(
+            voiceOverProcessScanResult(foundVoiceOver: false, count: 64, capacity: 64, readAny: true) == .unknown,
+            "ax-tree: full proc_listpids buffer (possible truncation) fails closed as unknown")
+        check(
+            voiceOverProcessScanResult(foundVoiceOver: false, count: 63, capacity: 64, readAny: true) == .off,
+            "ax-tree: non-truncated proc_listpids scan with no match returns off")
+        check(
+            voiceOverProcessScanResult(foundVoiceOver: true, count: 64, capacity: 64, readAny: true) == .on,
+            "ax-tree: found VoiceOver returns on even when buffer filled")
+        check(
+            voiceOverProcessScanResult(foundVoiceOver: false, count: 10, capacity: 64, readAny: false) == .unknown,
+            "ax-tree: scan reading zero paths fails closed as unknown")
         check(combineVoiceOverSignals(preference: .on, process: .on) == .on, "ax-tree: vo (on, on) -> on")
         check(combineVoiceOverSignals(preference: .on, process: .off) == .on, "ax-tree: vo (on, off) -> on")
         check(combineVoiceOverSignals(preference: .on, process: .unknown) == .on, "ax-tree: vo (on, unknown) -> on")
@@ -545,6 +557,11 @@ extension StatusModelCheck {
         check(decodeAxTreeJournal(legacyBody) == [off], "ax-tree: an existing v1 journal with only AXManualAccessibility still decodes")
         check(decodeAxTreeJournal(Data("{\"version\":2.5,\"entries\":[]}".utf8)) == nil, "ax-tree: non-whole version 2.5 does not decode")
         check(decodeAxTreeJournal(Data("{\"version\":1.5,\"entries\":[]}".utf8)) == nil, "ax-tree: non-whole version 1.5 does not decode")
+        check(decodeAxTreeJournal(Data("{\"version\":9223372036854775808,\"entries\":[]}".utf8)) == nil, "ax-tree: Int64 overflow version 2^63 does not trap and returns nil")
+        check(decodeAxTreeJournal(Data("{\"version\":-9223372036854775809,\"entries\":[]}".utf8)) == nil, "ax-tree: negative overflow version does not trap and returns nil")
+        check(
+            decodeAxTreeJournal(Data("{\"version\":2,\"entries\":[{\"pid\":1,\"startTime\":9223372036854775808,\"bundleId\":\"a\",\"attribute\":\"AXManualAccessibility\",\"prior\":\"false\"}]}".utf8)) == nil,
+            "ax-tree: Int64 overflow startTime does not trap and rejects entry")
         check(decodeAxTreeJournal(Data("{\"version\":true,\"entries\":[]}".utf8)) == nil, "ax-tree: boolean version true does not decode")
         check(decodeAxTreeJournal(Data("{\"version\":false,\"entries\":[]}".utf8)) == nil, "ax-tree: boolean version false does not decode")
         check(decodeAxTreeJournal(Data("{\"version\":3,\"entries\":[]}".utf8)) == nil, "ax-tree: version 3 does not decode")
@@ -585,6 +602,7 @@ extension StatusModelCheck {
                     && journalCode.contains("CFPreferencesCopyAppValue")
                     && journalCode.contains("proc_listpids")
                     && journalCode.contains("proc_pidpath")
+                    && journalCode.contains("guard count > 0, count < capacity else { return .unknown }")
                     && !journalCode.contains("NSWorkspace")
                     && !axTreeCode.contains("NSWorkspace.shared.isVoiceOverEnabled"),
                 "ax-tree sources: tri-state VoiceOver check combines synchronized CFPreferences and Darwin libproc without AppKit")

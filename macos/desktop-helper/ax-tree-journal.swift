@@ -108,10 +108,19 @@ func readVoiceOverPreferenceState() -> VoiceOverState {
     return parseVoiceOverPreferenceValue(raw)
 }
 
+/// Decide the non-match result of a `proc_listpids` scan. If the buffer filled
+/// (`count >= capacity`), PIDs may have been truncated, so fail closed as
+/// `.unknown`.
+func voiceOverProcessScanResult(foundVoiceOver: Bool, count: Int, capacity: Int, readAny: Bool) -> VoiceOverState {
+    if foundVoiceOver { return .on }
+    guard count > 0, count < capacity, readAny else { return .unknown }
+    return .off
+}
+
 /// Check running current-user processes via Darwin libproc (no AppKit, no XPC,
 /// safe on the signal dispatch queue). Returns `.on` when VoiceOver is running,
-/// `.off` when the scan succeeds with no VoiceOver process, or `.unknown` when
-/// the process list cannot be read.
+/// `.off` when the scan succeeds completely with no VoiceOver process, or
+/// `.unknown` when the process list cannot be read or the buffer filled.
 func readVoiceOverProcessState() -> VoiceOverState {
     let estimatedBytes = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), nil, 0)
     guard estimatedBytes > 0 else { return .unknown }
@@ -125,7 +134,7 @@ func readVoiceOverProcessState() -> VoiceOverState {
     )
     guard actualBytes > 0 else { return .unknown }
     let count = Int(actualBytes) / MemoryLayout<pid_t>.stride
-    guard count > 0 else { return .unknown }
+    guard count > 0, count < capacity else { return .unknown }
     var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
     var readAny = false
     for i in 0..<count {
@@ -137,7 +146,7 @@ func readVoiceOverProcessState() -> VoiceOverState {
             if isVoiceOverExecutablePath(String(cString: pathBuf)) { return .on }
         }
     }
-    return readAny ? .off : .unknown
+    return voiceOverProcessScanResult(foundVoiceOver: false, count: count, capacity: capacity, readAny: readAny)
 }
 
 /// Tri-state VoiceOver check combining synchronized preferences and live
@@ -444,11 +453,16 @@ struct AxTreeOwners: Equatable {
 
 // MARK: - Encoding
 
+/// Maximum exact integer representable in IEEE-754 Double (`2^53 - 1`).
+/// Avoids `Double(Int.max)` rounding up to `2^63` and trapping `Int(d)` /
+/// `Int64(d)` on huge JSON numbers such as `9223372036854775808`.
+private let maxExactDoubleInt: Double = 9_007_199_254_740_991.0
+
 private func exactWholeInt(_ value: Any?) -> Int? {
     guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
     let d = num.doubleValue
     guard d.isFinite, d.truncatingRemainder(dividingBy: 1) == 0,
-        d >= Double(Int.min), d <= Double(Int.max)
+        d >= -maxExactDoubleInt, d <= maxExactDoubleInt
     else { return nil }
     return Int(d)
 }
@@ -461,8 +475,10 @@ private func exactWholeInt32(_ value: Any?) -> Int32? {
 private func exactWholeInt64(_ value: Any?) -> Int64? {
     guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
     let d = num.doubleValue
-    guard d.isFinite, d.truncatingRemainder(dividingBy: 1) == 0 else { return nil }
-    return num.int64Value
+    guard d.isFinite, d.truncatingRemainder(dividingBy: 1) == 0,
+        d >= -maxExactDoubleInt, d <= maxExactDoubleInt
+    else { return nil }
+    return Int64(d)
 }
 
 func encodeAxTreeJournal(_ entries: [AxTreeJournalEntry]) -> Data? {
