@@ -1,0 +1,469 @@
+{
+  "version": 1,
+  "counts": {
+    "total": 112,
+    "settable": 80,
+    "hardLine": 12,
+    "notApp": 8,
+    "notASetting": 12,
+    "envVars": 108,
+    "configKeys": 17
+  },
+  "topLevelFileKeys": ["capabilities", "desktopApps", "desktopApp", "axTreeApps"],
+  "hardLineEnvVars": [
+    { "env": "BROWX_CONFIG_READONLY", "rule": "H5", "showReadOnly": true },
+    { "env": "BROWX_OATHTOOL_SEEDS", "rule": "H3", "showReadOnly": true },
+    { "env": "BROWX_CAPTCHA_API_KEY", "rule": "H3", "showReadOnly": true },
+    { "env": "BROWX_SOCKET", "rule": "H2", "showReadOnly": true },
+    { "env": "BROWX_OPERATOR_SOCKET", "rule": "H1", "showReadOnly": true },
+    { "env": "BROWX_OPERATOR_TOKEN", "rule": "H1", "showReadOnly": false },
+    { "env": "BROWX_DESKTOP_HELPER_SOCKET", "rule": "H4", "showReadOnly": true },
+    { "env": "BROWX_DESKTOP_HELPER_PATH", "rule": "H4", "showReadOnly": false },
+    { "env": "BROWX_DESKTOP_HELPER_DIR", "rule": "H4", "showReadOnly": false },
+    { "env": "BROWX_DESKTOP_HELPER_PIPE", "rule": "H4", "showReadOnly": false },
+    { "env": "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER", "rule": "H4", "showReadOnly": true },
+    { "env": "BROWX_ANDROID_PINCH_DEX_PATH", "rule": "H4", "showReadOnly": true }
+  ],
+  "policyWidening": [
+    {
+      "configKey": "capabilities",
+      "widens": "add",
+      "widensExceptions": [],
+      "gate": "sheet",
+      "ownerValues": ["self-approval", "human-gate-override"]
+    },
+    {
+      "configKey": "confirmRequired",
+      "widens": "remove",
+      "widensExceptions": ["native_device_app", "native_desktop_app"],
+      "gate": "owner",
+      "ownerValues": []
+    },
+    {
+      "configKey": "allowedOrigins",
+      "widens": "add",
+      "widensExceptions": [],
+      "gate": "sheet",
+      "ownerValues": []
+    },
+    {
+      "configKey": "blockedOrigins",
+      "widens": "remove",
+      "widensExceptions": [],
+      "gate": "sheet",
+      "ownerValues": []
+    },
+    {
+      "configKey": "disableWebSecurity",
+      "widens": "true",
+      "widensExceptions": [],
+      "gate": "owner",
+      "ownerValues": []
+    },
+    {
+      "configKey": "plugins",
+      "widens": "add",
+      "widensExceptions": [],
+      "gate": "owner",
+      "ownerValues": []
+    },
+    {
+      "configKey": "chromiumSandbox",
+      "widens": { "order": ["on", "auto", "off"] },
+      "widensExceptions": [],
+      "gate": "none",
+      "ownerValues": ["off"]
+    }
+  ],
+  "validators": {
+    "capability-list": {
+      "accepted": [
+        {
+          "value": ["read", "navigation", "action", "human"],
+          "env": "read,navigation,action,human"
+        },
+        { "value": ["read", "eval"], "env": "read,eval" }
+      ],
+      "refused": [
+        { "value": [], "code": "empty-list" },
+        { "value": ["read", "operator-channel"], "code": "invalid-capability" },
+        { "value": ["read", "live-view"], "code": "invalid-capability" },
+        { "value": ["read", "unstable"], "code": "invalid-capability" },
+        { "value": ["read", "not-a-cap"], "code": "invalid-capability" },
+        { "value": ["read", "read"], "code": "duplicate-item" }
+      ]
+    },
+    "confirm-hook-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        {
+          "value": [
+            "navigate_off_allowlist",
+            "byob_action",
+            "native_device_app",
+            "native_desktop_app"
+          ],
+          "env": "navigate_off_allowlist,byob_action,native_device_app,native_desktop_app"
+        },
+        { "value": ["native_secret_type"], "env": "native_secret_type" }
+      ],
+      "refused": [
+        { "value": ["unknown_hook"], "code": "invalid-confirm-hook" },
+        { "value": ["byob_action", "byob_action"], "code": "duplicate-item" }
+      ]
+    },
+    "origin-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        {
+          "value": [
+            "https://app.example.com",
+            "https://*.cdn.example.com",
+            "http://localhost:3000"
+          ],
+          "env": "https://app.example.com,https://*.cdn.example.com,http://localhost:3000"
+        }
+      ],
+      "refused": [
+        { "value": ["example.com"], "code": "invalid-origin" },
+        { "value": ["https://a.example.com,https://b.example.com"], "code": "invalid-origin" },
+        { "value": ["not a url"], "code": "invalid-origin" }
+      ]
+    },
+    "navigate-extra-scheme-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        { "value": ["chrome", "view-source", "about"], "env": "chrome,view-source,about" }
+      ],
+      "refused": [
+        { "value": ["file"], "code": "capability-gated-scheme" },
+        { "value": ["javascript"], "code": "capability-gated-scheme" },
+        { "value": ["chrome-extension"], "code": "capability-gated-scheme" },
+        { "value": ["moz-extension"], "code": "capability-gated-scheme" },
+        { "value": ["CHROME"], "code": "invalid-scheme" },
+        { "value": ["http:"], "code": "invalid-scheme" }
+      ]
+    },
+    "bool-flag": {
+      "accepted": [
+        { "value": true, "env": "1" },
+        { "value": false, "env": "0" }
+      ],
+      "refused": [
+        { "value": "1", "code": "not-a-boolean" },
+        { "value": 1, "code": "not-a-boolean" }
+      ]
+    },
+    "bool-01": {
+      "accepted": [
+        { "value": true, "env": "1" },
+        { "value": false, "env": "0" }
+      ],
+      "refused": [
+        { "value": "true", "code": "not-a-boolean" },
+        { "value": 0, "code": "not-a-boolean" }
+      ]
+    },
+    "bool-one": {
+      "accepted": [
+        { "value": true, "env": "1" },
+        { "value": false, "env": "0" }
+      ],
+      "refused": [
+        { "value": "1", "code": "not-a-boolean" },
+        { "value": null, "code": "not-a-boolean" }
+      ]
+    },
+    "chromium-sandbox": {
+      "accepted": [
+        { "value": "auto", "env": "auto" },
+        { "value": "on", "env": "on" },
+        { "value": "off", "env": "off" }
+      ],
+      "refused": [
+        { "value": "strict", "code": "invalid-chromium-sandbox" },
+        { "value": true, "code": "invalid-chromium-sandbox" }
+      ]
+    },
+    "engine-kind": {
+      "accepted": [
+        { "value": "chromium", "env": "chromium" },
+        { "value": "firefox", "env": "firefox" },
+        { "value": "macos-app", "env": "macos-app" }
+      ],
+      "refused": [
+        { "value": "Firefox", "code": "invalid-engine" },
+        { "value": "opera", "code": "invalid-engine" }
+      ]
+    },
+    "chromium-channel": {
+      "accepted": [
+        { "value": "chrome", "env": "chrome" },
+        { "value": "chromium", "env": "chromium" },
+        { "value": "msedge", "env": "msedge" }
+      ],
+      "refused": [
+        { "value": "", "code": "invalid-channel" },
+        { "value": "chrome beta", "code": "invalid-channel" }
+      ]
+    },
+    "firefox-channel": {
+      "accepted": [{ "value": "moz-firefox", "env": "moz-firefox" }],
+      "refused": [
+        { "value": "firefox", "code": "invalid-firefox-channel" },
+        { "value": "", "code": "invalid-firefox-channel" }
+      ]
+    },
+    "tool-list-mode": {
+      "accepted": [
+        { "value": "enabled", "env": "enabled" },
+        { "value": "all", "env": "all" }
+      ],
+      "refused": [{ "value": "minimal", "code": "invalid-tool-list" }]
+    },
+    "tool-profile": {
+      "accepted": [
+        { "value": "full", "env": "full" },
+        { "value": "core", "env": "core" }
+      ],
+      "refused": [{ "value": "tiny", "code": "invalid-tool-profile" }]
+    },
+    "action-timeout-ms": {
+      "accepted": [
+        { "value": 1, "env": null },
+        { "value": 5000, "env": null },
+        { "value": 3600000, "env": null }
+      ],
+      "refused": [
+        { "value": 0, "code": "invalid-action-timeout" },
+        { "value": 3600001, "code": "invalid-action-timeout" },
+        { "value": 500.5, "code": "invalid-action-timeout" }
+      ]
+    },
+    "viewport": {
+      "accepted": [{ "value": { "width": 1280, "height": 800 }, "env": null }],
+      "refused": [
+        { "value": { "width": 0, "height": 800 }, "code": "invalid-viewport" },
+        { "value": { "width": 1280, "height": 800, "extra": 1 }, "code": "invalid-viewport" },
+        { "value": "1280x800", "code": "not-an-object" }
+      ]
+    },
+    "non-negative-int": {
+      "accepted": [
+        { "value": 0, "env": "0" },
+        { "value": 1500, "env": "1500" }
+      ],
+      "refused": [
+        { "value": -1, "code": "invalid-non-negative-int" },
+        { "value": 1.5, "code": "invalid-non-negative-int" },
+        { "value": "10", "code": "invalid-non-negative-int" }
+      ]
+    },
+    "positive-int": {
+      "accepted": [
+        { "value": 1, "env": "1" },
+        { "value": 300000, "env": "300000" }
+      ],
+      "refused": [
+        { "value": 0, "code": "invalid-positive-int" },
+        { "value": -5, "code": "invalid-positive-int" }
+      ]
+    },
+    "non-empty-string": {
+      "accepted": [
+        { "value": "iPhone 14", "env": "iPhone 14" },
+        { "value": "emulator-5554", "env": "emulator-5554" }
+      ],
+      "refused": [
+        { "value": "", "code": "empty-string" },
+        { "value": " padded ", "code": "empty-string" },
+        { "value": "a\nb", "code": "empty-string" }
+      ]
+    },
+    "non-empty-string-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        { "value": ["data-testid", "data-qa"], "env": "data-testid,data-qa" }
+      ],
+      "refused": [
+        { "value": [""], "code": "invalid-list-item" },
+        { "value": ["a,b"], "code": "invalid-list-item" },
+        { "value": ["a", "a"], "code": "duplicate-item" }
+      ]
+    },
+    "non-empty-path": {
+      "accepted": [
+        { "value": "/opt/homebrew/bin/op", "env": "/opt/homebrew/bin/op" },
+        { "value": "~/seeds.json", "env": "~/seeds.json" }
+      ],
+      "refused": [
+        { "value": "", "code": "invalid-path" },
+        { "value": "/tmp/a\u0000b", "code": "invalid-path" }
+      ]
+    },
+    "absolute-path": {
+      "accepted": [{ "value": "/Users/alice/extensions", "env": "/Users/alice/extensions" }],
+      "refused": [
+        { "value": "relative/dir", "code": "path-not-absolute" },
+        { "value": "~/extensions", "code": "path-not-absolute" }
+      ]
+    },
+    "workspace-path": {
+      "accepted": [
+        { "value": "/Users/alice/.browxai-work", "env": "/Users/alice/.browxai-work" },
+        { "value": "~/browxai-work", "env": "~/browxai-work" }
+      ],
+      "refused": [
+        { "value": "/", "code": "path-too-broad" },
+        { "value": "~/", "code": "path-too-broad" },
+        { "value": "relative", "code": "path-not-absolute" }
+      ]
+    },
+    "profile-dir-path": {
+      "accepted": [
+        { "value": "/Users/alice/browx-profile", "env": "/Users/alice/browx-profile" },
+        { "value": "~/browx-profile", "env": "~/browx-profile" }
+      ],
+      "refused": [
+        { "value": "/", "code": "path-too-broad" },
+        { "value": "~/", "code": "path-too-broad" },
+        { "value": "profile", "code": "path-not-absolute" }
+      ]
+    },
+    "loopback-url": {
+      "accepted": [
+        { "value": "http://127.0.0.1:9222", "env": "http://127.0.0.1:9222" },
+        { "value": "http://localhost:9222", "env": "http://localhost:9222" },
+        {
+          "value": "ws://[::1]:9222/devtools/browser/1",
+          "env": "ws://[::1]:9222/devtools/browser/1"
+        }
+      ],
+      "refused": [
+        { "value": "http://192.168.1.5:9222", "code": "non-loopback-host" },
+        { "value": "ftp://127.0.0.1:9222", "code": "invalid-scheme" },
+        { "value": "not-a-url", "code": "invalid-url" }
+      ]
+    },
+    "non-loopback-http-url": {
+      "accepted": [
+        { "value": "http://192.168.1.42:8100", "env": "http://192.168.1.42:8100" },
+        { "value": "https://phone.local:8100", "env": "https://phone.local:8100" }
+      ],
+      "refused": [
+        { "value": "http://127.0.0.1:8100", "code": "loopback-host" },
+        { "value": "http://localhost:8100", "code": "loopback-host" },
+        { "value": "ws://192.168.1.42:8100", "code": "invalid-scheme" }
+      ]
+    },
+    "https-or-loopback-url": {
+      "accepted": [
+        { "value": "https://api.capmonster.cloud", "env": "https://api.capmonster.cloud" },
+        { "value": "http://127.0.0.1:8080", "env": "http://127.0.0.1:8080" }
+      ],
+      "refused": [
+        { "value": "http://api.capmonster.cloud", "code": "https-required" },
+        { "value": "not-a-url", "code": "invalid-url" }
+      ]
+    },
+    "absolute-url": {
+      "accepted": [{ "value": "https://example.com/app", "env": "https://example.com/app" }],
+      "refused": [{ "value": "/relative/path", "code": "invalid-url" }]
+    },
+    "macos-bundle-id": {
+      "accepted": [{ "value": "company.thebrowser.Browser", "env": "company.thebrowser.Browser" }],
+      "refused": [
+        { "value": "com.kalebtec.browxai", "code": "self-bundle-id" },
+        { "value": "com.kalebtec.browxai.desktop-helper", "code": "self-bundle-id" },
+        { "value": "com.example.*", "code": "invalid-bundle-id" }
+      ]
+    },
+    "macos-bundle-id-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        {
+          "value": ["com.example.notes", "company.thebrowser.Browser"],
+          "env": "com.example.notes,company.thebrowser.Browser"
+        }
+      ],
+      "refused": [
+        { "value": ["com.kalebtec.browxai"], "code": "self-bundle-id" },
+        { "value": ["com.example.a", "COM.EXAMPLE.A"], "code": "duplicate-item" },
+        { "value": ["not-a-bundle"], "code": "invalid-bundle-id" }
+      ]
+    },
+    "ios-target": {
+      "accepted": [
+        { "value": "simulator", "env": "simulator" },
+        { "value": "device", "env": "device" }
+      ],
+      "refused": [{ "value": "phone", "code": "invalid-ios-target" }]
+    },
+    "device-scheme-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        { "value": ["myapp", "demo-app"], "env": "myapp,demo-app" }
+      ],
+      "refused": [
+        { "value": ["MYAPP"], "code": "invalid-scheme" },
+        { "value": ["myapp:"], "code": "invalid-scheme" }
+      ]
+    },
+    "android-physical-serial-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        { "value": ["R5CT12345AB"], "env": "R5CT12345AB" }
+      ],
+      "refused": [
+        { "value": ["emulator-5554"], "code": "emulator-serial-not-allowed" },
+        { "value": ["a,b"], "code": "invalid-serial" }
+      ]
+    },
+    "android-package-name": {
+      "accepted": [{ "value": "com.example.app", "env": "com.example.app" }],
+      "refused": [
+        { "value": "app", "code": "invalid-android-package" },
+        { "value": "com.example.*", "code": "invalid-android-package" }
+      ]
+    },
+    "credentials-provider": {
+      "accepted": [
+        { "value": "oathtool", "env": "oathtool" },
+        { "value": "1password", "env": "1password" },
+        { "value": "none", "env": "none" }
+      ],
+      "refused": [{ "value": "vault", "code": "invalid-credentials-provider" }]
+    },
+    "credential-origins-map": {
+      "accepted": [
+        { "value": {}, "env": "" },
+        {
+          "value": { "acme": ["https://app.example.com", "https://sso.example.com"] },
+          "env": "acme=https://app.example.com|https://sso.example.com"
+        }
+      ],
+      "refused": [
+        { "value": { "acme": [] }, "code": "empty-list" },
+        { "value": { "acme": ["https://*.example.com"] }, "code": "invalid-scope-origin" },
+        { "value": { "-bad": ["https://app.example.com"] }, "code": "invalid-account" }
+      ]
+    },
+    "captcha-provider": {
+      "accepted": [
+        { "value": "2captcha", "env": "2captcha" },
+        { "value": "capmonster", "env": "capmonster" }
+      ],
+      "refused": [{ "value": "anticaptcha", "code": "invalid-captcha-provider" }]
+    },
+    "secret-name-list": {
+      "accepted": [
+        { "value": [], "env": "" },
+        { "value": ["APP_PASSWORD", "PIN_2"], "env": "APP_PASSWORD,PIN_2" }
+      ],
+      "refused": [
+        { "value": ["app_password"], "code": "invalid-secret-name" },
+        { "value": ["1PASSWORD"], "code": "invalid-secret-name" }
+      ]
+    }
+  }
+}

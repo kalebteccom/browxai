@@ -32,6 +32,8 @@
 // test/fixtures/operator-channel/prompts.json and end to end with a fake daemon
 // (status-prompt-check.swift), and the generated doctor findings table against
 // src/doctor/findings.json and test/fixtures/doctor/ (status-doctor-findings-check.swift),
+// the generated settings registry table against src/settings/registry.json and
+// test/fixtures/app-settings/settings-registry.json (status-settings-registry-check.swift),
 // the shared setup record's reader, merge and writer against test/fixtures/setup-record/,
 // a fake file system and a temp directory, with the directory chain rule
 // (status-setup-record-check.swift), and the first-run state (status-first-run-check.swift).
@@ -87,6 +89,7 @@
 //     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
 //     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
 //     macos/launcher/status-doctor-findings.generated.swift macos/launcher/status-doctor-findings-check.swift \
+//     macos/launcher/status-settings-registry.generated.swift macos/launcher/status-settings-registry-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
@@ -1592,6 +1595,8 @@ enum StatusModelCheck {
         checkPrompts()
         // The generated doctor findings table against its JSON source and goldens (status-doctor-findings-check.swift)
         checkDoctorFindings()
+        // The generated settings registry table against its JSON source and goldens (status-settings-registry-check.swift)
+        checkSettingsRegistry()
         // The setup record: goldens, the JSON reader, the writer and the chain rule (status-setup-record-check.swift)
         checkSetupRecordSide()
         // The first-run state from facts and the record (status-first-run-check.swift)
