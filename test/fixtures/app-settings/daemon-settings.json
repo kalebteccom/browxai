@@ -215,7 +215,7 @@
     },
     {
       "name": "a later version",
-      "text": "{\"version\": 2}",
+      "text": "{\"version\": 3}",
       "accepted": false,
       "error": "unsupported-version"
     },

@@ -25,23 +25,90 @@ func jsonStringArray(_ list: [String]) -> String {
 
 // MARK: - The settings file
 
+private func jsonAlwaysAllowArray(_ list: [DesktopAlwaysAllowEntry]) -> String {
+    if list.isEmpty { return "[]" }
+    let items = list.map { entry in
+        "    { \"id\": \(jsonStringLiteral(entry.id)), \"added\": \(jsonStringLiteral(entry.added)), \"via\": \(jsonStringLiteral(entry.via.rawValue)) }"
+    }
+    return "[\n" + items.joined(separator: ",\n") + "\n  ]"
+}
+
+private func jsonPermabanArray(_ list: [DesktopPermabanEntry]) -> String {
+    if list.isEmpty { return "[]" }
+    let items = list.map { entry in
+        "    { \"id\": \(jsonStringLiteral(entry.id)), \"added\": \(jsonStringLiteral(entry.added)) }"
+    }
+    return "[\n" + items.joined(separator: ",\n") + "\n  ]"
+}
+
+/// Migrate a version 1 `DaemonSettings` to version 2 (RFC 0025 section 3.1).
+/// Each v1 `desktopApps` entry becomes a `desktopAlwaysAllow` entry with
+/// `via: .migrated` and `added: addedTimestamp`; legacy `desktopApps` is cleared.
+/// High-reach migrated entries keep R7 behavior at launcher handoff until
+/// confirmed in Settings with owner authentication.
+func migrateDaemonSettingsToV2(_ settings: DaemonSettings, addedTimestamp: String) -> DaemonSettings {
+    if settings.version == daemonSettingsVersionV2 && settings.desktopApps == nil {
+        return settings
+    }
+    var out = settings
+    out.version = daemonSettingsVersionV2
+    if let legacy = settings.desktopApps {
+        out.desktopAlwaysAllow = legacy.map { id in
+            DesktopAlwaysAllowEntry(id: id, added: addedTimestamp, via: .migrated)
+        }
+        out.desktopApps = nil
+    }
+    return out
+}
+
 /// The bytes the pane writes for `settings`: keys in a fixed order, two-space
 /// indent, a trailing newline. Refused with the parser's own error unless
 /// `parseDaemonSettings` accepts the bytes and reads back the same settings.
 func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSettingsError> {
-    var members = ["  \"version\": \(daemonSettingsVersion)"]
+    let hasV2Fields =
+        settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
+        || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
+    let version = (settings.version == daemonSettingsVersionV2 || hasV2Fields)
+        ? daemonSettingsVersionV2 : settings.version
+    guard version == daemonSettingsVersion || version == daemonSettingsVersionV2 else {
+        return .failure(.unsupportedVersion)
+    }
+    if settings.desktopApps != nil && (version == daemonSettingsVersionV2 || settings.desktopAlwaysAllow != nil) {
+        return .failure(.invalidFile)
+    }
+
+    var members = ["  \"version\": \(version)"]
     if let list = settings.capabilities { members.append("  \"capabilities\": " + jsonStringArray(list)) }
-    if let list = settings.desktopApps { members.append("  \"desktopApps\": " + jsonStringArray(list)) }
-    if let app = settings.desktopApp { members.append("  \"desktopApp\": " + jsonStringLiteral(app)) }
-    if let list = settings.axTreeApps { members.append("  \"axTreeApps\": " + jsonStringArray(list)) }
+    if version == daemonSettingsVersion {
+        if let list = settings.desktopApps { members.append("  \"desktopApps\": " + jsonStringArray(list)) }
+        if let app = settings.desktopApp { members.append("  \"desktopApp\": " + jsonStringLiteral(app)) }
+        if let list = settings.axTreeApps { members.append("  \"axTreeApps\": " + jsonStringArray(list)) }
+    } else {
+        if let list = settings.desktopAlwaysAllow {
+            members.append("  \"desktopAlwaysAllow\": " + jsonAlwaysAllowArray(list))
+        }
+        if let list = settings.desktopPermaban {
+            members.append("  \"desktopPermaban\": " + jsonPermabanArray(list))
+        }
+        if let gen = settings.desktopListsGeneration {
+            members.append("  \"desktopListsGeneration\": \(gen)")
+        }
+        if let seal = settings.desktopListsSeal {
+            members.append("  \"desktopListsSeal\": " + jsonStringLiteral(seal))
+        }
+        if let app = settings.desktopApp { members.append("  \"desktopApp\": " + jsonStringLiteral(app)) }
+        if let list = settings.axTreeApps { members.append("  \"axTreeApps\": " + jsonStringArray(list)) }
+    }
     let data = Data(("{\n" + members.joined(separator: ",\n") + "\n}\n").utf8)
+    var expected = settings
+    expected.version = version
     switch parseDaemonSettings(data) {
     case .failure(let error):
         return .failure(error)
     case .success(let back):
         // Cannot differ for strings this encoder escapes; checked so a future
         // encoder bug fails closed instead of writing something else.
-        return back == settings ? .success(data) : .failure(.invalidJSON)
+        return back == expected ? .success(data) : .failure(.invalidJSON)
     }
 }
 
