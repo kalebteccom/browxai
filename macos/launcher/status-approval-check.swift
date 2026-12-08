@@ -1,11 +1,12 @@
 // Local self-check for the desktop app approval alert (status-approval-model.swift,
-// run by status-prompt-flow-model.swift and status-prompt-coordinator.swift),
-// part of status-model-check.swift. Not
-// compiled into Browxai.app and not run in CI. The text, the buttons, the
-// authentication rule and the flow are checked as pure functions; then the real
-// host and server run on a socket under the per-user temporary directory with a
-// fake daemon sending real desktop open frames, a fake alert presenter and a
-// fake authenticator.
+// run by status-prompt-flow-model.swift and status-prompt-coordinator.swift;
+// RFC 0025 Slice P5), part of status-model-check.swift. Not compiled into
+// Browxai.app and not run in CI. The text, the buttons, the signer and
+// rememberable rules, owner authentication on every Allow, write-then-answer
+// sealed persistence, and notices are checked as pure functions; then the real
+// host, server, and `SealedDesktopAlwaysAllowWriter` run on a socket under the
+// per-user temporary directory with a fake daemon, a fake presenter, a fake
+// authenticator, and a fake keychain.
 
 import Darwin
 import Foundation
@@ -41,11 +42,13 @@ final class FakePromptPresenter: PromptPresenter {
 extension PromptReturn {
     static let deny = PromptReturn(press: .button(0))
     static let allow = PromptReturn(press: .button(1))
+    static let allowAlways = PromptReturn(press: .button(1), rememberAlways: true)
+    static let denyChecked = PromptReturn(press: .button(0), rememberAlways: true)
     static let abandoned = PromptReturn(press: .abandoned)
 }
 
 /// The owner authentication sheet, answered by the test.
-final class FakeApprovalAuthenticator: OwnerAuthenticator {
+final class FakeApprovalAuthenticator: DesktopOwnerAuthenticator {
     private let queue: DispatchQueue
     private(set) var reasons: [String] = []
     private(set) var cancels = 0
@@ -70,9 +73,34 @@ final class FakeApprovalAuthenticator: OwnerAuthenticator {
     }
 }
 
-final class FakeApprovalAppNames: ApprovalAppNames {
-    var names: [String: String] = [:]
-    func installedName(bundleID: String) -> String? { names[bundleID] }
+final class FakeDesktopAppFactsProvider: DesktopAppFactsProvider {
+    var factsByBundleID: [String: DesktopAppFacts] = [:]
+    func appFacts(bundleID: String) -> DesktopAppFacts {
+        factsByBundleID[bundleID] ?? DesktopAppFacts()
+    }
+}
+
+final class FakeDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
+    private(set) var calls: [String] = []
+    private var pending: ((DesktopAlwaysAllowPersistResult) -> Void)?
+    var immediateResult: DesktopAlwaysAllowPersistResult?
+
+    var isPending: Bool { pending != nil }
+
+    func persistAlwaysAllow(bundleID: String, completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void) {
+        calls.append(bundleID)
+        if let result = immediateResult {
+            completion(result)
+        } else {
+            pending = completion
+        }
+    }
+
+    func finish(_ result: DesktopAlwaysAllowPersistResult) {
+        let done = pending
+        pending = nil
+        done?(result)
+    }
 }
 
 extension StatusModelCheck {
@@ -80,6 +108,7 @@ extension StatusModelCheck {
         checkApprovalOneLine()
         checkApprovalAlertText()
         checkApprovalAlertTool()
+        checkApprovalRememberableInvariants()
         checkApprovalSupportSet()
         checkApprovalFlow()
         checkApprovalEndToEnd()
@@ -88,14 +117,20 @@ extension StatusModelCheck {
     static func approvalRequest(
         id: String = "req_a", app: String = "company.thebrowser.Browser", category: String = "browser",
         session: String = "default", scope: String = "native_desktop_app", kind: OperatorPromptKind = .approval,
-        tool: String = "open_session"
+        tool: String = "open_session", rememberable: Bool = false, axTree: Bool = false, backgroundAx: Bool = false
     ) -> OperatorRequest {
         OperatorRequest(
             id: id, session: session, kind: kind, scope: kind == .approval ? scope : "", tool: kind == .approval ? tool : "",
             summary: "open_session \"\(app)\" on this desktop", prompt: "", choices: [],
             answers: kind == .approval ? [.approve, .deny] : [.done, .abort], grantScopes: [],
-            truncated: false, omittedChoices: 0, daemonTimeoutMs: 90_000, app: app, category: category)
+            truncated: false, omittedChoices: 0, daemonTimeoutMs: 90_000, app: app, category: category,
+            rememberable: rememberable, axTree: axTree, backgroundAx: backgroundAx)
     }
+
+    static let sampleAppleFacts = DesktopAppFacts(displayName: "Notes", signer: .apple)
+    static let sampleArcFacts = DesktopAppFacts(
+        displayName: "Arc", signer: .identifiedDeveloper(name: "The Browser Company", teamID: "ABCDE12345"))
+    static let sampleUnsignedFacts = DesktopAppFacts(displayName: "UnsignedTool", signer: .unsigned)
 
     static func checkApprovalOneLine() {
         check(approvalOneLine("default", max: 64) == "default", "one line: plain text stays")
@@ -118,35 +153,50 @@ extension StatusModelCheck {
     /// The frame's `tool` picks the wording: an open, a launch, and the open
     /// wording for anything else. The tool text itself is never shown.
     static func checkApprovalAlertTool() {
-        let launch = buildApprovalAlert(approvalRequest(session: "research", tool: "desktop_app_launch"), installedName: "Arc")
-        check(launch.title == "Launch Arc?", "tool launch: the title")
+        let launch = buildApprovalAlert(
+            approvalRequest(session: "research", tool: "desktop_app_launch"),
+            facts: sampleArcFacts, strings: .englishFallback)
+        check(launch.title == "Let AI open Arc?", "tool launch: the title")
         check(launch.informative == """
-            Arc is a web browser. A launch of it reads and acts on web pages and the accounts signed in to them.
-
-            App: company.thebrowser.Browser
-            Action: launch this app on this Mac
-            Session name from the agent, unverified: "research"
-
-            Allow asks for Touch ID, your Apple Watch or your login password.
+            An AI wants to open Arc.
+            By The Browser Company.
+            Action: open this app.
+            Arc is a browser. AI can see pages and your signed-in accounts.
+            Agent label (unverified): "research"
+            Touch ID, Apple Watch, or Mac password confirms Allow.
             """, "tool launch: the whole text for a browser")
-        check(launch.needsOwnerAuthentication && launch.authenticationReason == "let an agent launch Arc", "tool launch: the reason")
+        check(launch.needsOwnerAuthentication && launch.authenticationReason == "let AI open Arc", "tool launch: the reason")
         check(launch.buttons == ["Deny", "Allow"], "tool launch: Deny first, Allow second")
+        check(!launch.canRemember, "tool launch: high-reach browser hides Always allow in P5")
+
+        // Normal app launch STILL requires owner authentication in P5!
         let offList = buildApprovalAlert(
-            approvalRequest(app: "com.example.Notes", category: "", session: "", tool: "desktop_app_launch"), installedName: "Notes")
-        check(offList.title == "Launch Notes?" && !offList.needsOwnerAuthentication && offList.authenticationReason == nil, "tool launch: off the list, no authentication")
-        check(offList.informative.hasPrefix("Notes is not on the desktop apps list, so each launch asks you."), "tool launch: off the list text")
+            approvalRequest(app: "com.example.Notes", category: "", session: "", tool: "desktop_app_launch", rememberable: true),
+            facts: sampleAppleFacts, strings: .englishFallback)
+        check(
+            offList.title == "Let AI open Notes?" && offList.needsOwnerAuthentication
+                && offList.authenticationReason == "let AI open Notes"
+                && offList.alwaysAuthenticationReason == "always allow Notes",
+            "tool launch: normal app still requires owner auth and has always reason")
+        check(offList.canRemember && offList.alwaysLabel == "Always allow Notes", "tool launch: signed normal app offers Always allow")
+        check(!offList.informative.contains("com.example.Notes"), "tool launch: bundle ID never appears in prompt")
+
         for r in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
-            check(approvalAuthenticationNotice(r, verb: .launch)?.hasSuffix("so the app launch was denied.") == true, "tool launch: authentication \(r) notice")
+            check(
+                approvalAuthenticationNotice(r, verb: .launch, strings: .englishFallback)?.hasSuffix("so the app launch was denied.") == true,
+                "tool launch: authentication \(r) notice")
         }
         check(
-            promptAuthenticationNotice(approvalRequest(tool: "desktop_app_launch"), .cancelled)
-                == "Authentication was cancelled, so the app launch was denied.", "tool launch: the prompt notice follows the tool")
+            promptAuthenticationNotice(approvalRequest(tool: "desktop_app_launch"), .cancelled, strings: .englishFallback)
+                == "You cancelled verification, so the app launch was denied.",
+            "tool launch: the prompt notice follows the tool")
 
-        let open = buildApprovalAlert(approvalRequest(session: "research", tool: "open_session"), installedName: "Arc")
-        check(open.title == "Open a session on Arc?", "tool open: the title")
-        check(open.informative.contains("Action: open a desktop session on this app"), "tool open: the action")
-        check(open.informative.hasPrefix("Arc is a web browser. A session on it "), "tool open: the category sentence")
-        check(open.authenticationReason == "let an agent open a session on Arc", "tool open: the reason")
+        let open = buildApprovalAlert(
+            approvalRequest(session: "research", tool: "open_session"),
+            facts: sampleArcFacts, strings: .englishFallback)
+        check(open.title == "Let AI use Arc?", "tool open: the title")
+        check(open.informative.contains("Action: click, type, and read windows."), "tool open: the action")
+        check(open.authenticationReason == "let AI use Arc", "tool open: the reason")
 
         // Missing, unknown and hostile tools read as an open and are never shown.
         let hostile = [
@@ -158,13 +208,16 @@ extension StatusModelCheck {
             let label = "tool fallback \(tool.unicodeScalars.count) scalars"
             let request = approvalRequest(session: "research", tool: tool)
             check(approvalVerb(request) == .open, "\(label): reads as an open")
-            let c = buildApprovalAlert(request, installedName: "Arc")
+            let c = buildApprovalAlert(request, facts: sampleArcFacts, strings: .englishFallback)
             check(c.title == open.title && c.informative == open.informative, "\(label): the open's text")
             check(c.authenticationReason == open.authenticationReason, "\(label): the open's reason")
             if !tool.isEmpty {
                 check(!c.title.contains(tool) && !c.informative.contains(tool), "\(label): the tool is not shown")
             }
-            check(promptAuthenticationNotice(request, .failed) == "Authentication did not succeed, so the app open was denied.", "\(label): the open's notice")
+            check(
+                promptAuthenticationNotice(request, .failed, strings: .englishFallback)
+                    == "Verification failed, so the app access was denied.",
+                "\(label): the open's notice")
         }
         // A tool the frame parser cuts or refuses never becomes a launch either.
         var frame = promptLaunchFrame()
@@ -173,7 +226,10 @@ extension StatusModelCheck {
         if case .request(let r) = parseOperatorRequest(frame) { wireVerb = approvalVerb(r) }
         check(wireVerb != .launch, "tool fallback: an over-long tool on the wire is refused or reads as an open")
         if case .request(let r) = parseOperatorRequest(promptLaunchFrame()) {
-            check(approvalVerb(r) == .launch && buildApprovalAlert(r, installedName: "Terminal").title == "Launch Terminal?", "tool launch: the golden launch frame")
+            let termFacts = DesktopAppFacts(displayName: "Terminal", signer: .apple)
+            check(
+                approvalVerb(r) == .launch && buildApprovalAlert(r, facts: termFacts, strings: .englishFallback).title == "Let AI open Terminal?",
+                "tool launch: the golden launch frame")
         } else {
             check(false, "tool launch: the golden launch frame parses")
         }
@@ -185,49 +241,70 @@ extension StatusModelCheck {
     }
 
     static func checkApprovalAlertText() {
-        // Every category in the high-reach table has its own words.
-        var seen: Set<String> = []
+        // Every category in the 9-entry high-reach table has its own localized risk line and label.
+        var seenRisk: Set<String> = []
+        var seenLabel: Set<String> = []
+        let exampleFacts = DesktopAppFacts(
+            displayName: "Example", signer: .identifiedDeveloper(name: "Example Inc.", teamID: "ABCDE12345"))
         for category in approvalHighReachCategories {
-            let words = approvalCategoryWords(category)
-            check(!words.what.contains("high-reach") && !words.reach.isEmpty, "category: \(category) has plain words")
-            seen.insert(words.what)
-            let content = buildApprovalAlert(approvalRequest(app: "com.example.App", category: category), installedName: "Example")
+            let label = approvalCategoryLabel(category, strings: .englishFallback)
+            check(!label.contains("high-reach") && !label.isEmpty, "category: \(category) has plain label")
+            seenLabel.insert(label)
+            let content = buildApprovalAlert(
+                approvalRequest(app: "com.example.App", category: category, rememberable: true),
+                facts: exampleFacts, strings: .englishFallback)
+            let riskLine = AppStrings.englishFallback.text(approvalRiskKey(for: category), ["appName": "Example"])
+            seenRisk.insert(riskLine)
             check(content.needsOwnerAuthentication, "category: \(category) needs owner authentication")
-            check(content.informative.hasPrefix("Example is \(words.what). A session on it \(words.reach)."), "category: \(category) is named in the text")
-            check(content.authenticationReason == "let an agent open a session on Example", "category: \(category) reason")
+            check(!content.canRemember, "category: \(category) hides Always allow in P5")
+            check(content.informative.contains(riskLine), "category: \(category) risk line shown")
+            check(!content.informative.contains("com.example.App"), "category: \(category) bundle ID never shown")
+            check(content.authenticationReason == "let AI use Example", "category: \(category) reason")
         }
-        check(seen.count == approvalHighReachCategories.count, "category: the words differ per category")
-        check(approvalCategoryWords("browser").reach == "reads and acts on web pages and the accounts signed in to them", "category: browser words")
-        check(approvalCategoryWords("terminal").reach == "runs commands as you", "category: terminal words")
-        check(approvalCategoryWords("password-manager").reach == "reads your passwords and other secrets", "category: password manager words")
+        check(seenRisk.count == approvalHighReachCategories.count, "category: risk lines differ per category")
+        check(seenLabel.count == approvalHighReachCategories.count, "category: labels differ per category")
 
-        let arc = buildApprovalAlert(approvalRequest(session: "research"), installedName: "Arc")
-        check(arc.title == "Open a session on Arc?", "alert: the title names the app")
+        let arc = buildApprovalAlert(approvalRequest(session: "research"), facts: sampleArcFacts, strings: .englishFallback)
+        check(arc.title == "Let AI use Arc?", "alert: the title names the app")
         check(arc.informative == """
-            Arc is a web browser. A session on it reads and acts on web pages and the accounts signed in to them.
-
-            App: company.thebrowser.Browser
-            Action: open a desktop session on this app
-            Session name from the agent, unverified: "research"
-
-            Allow asks for Touch ID, your Apple Watch or your login password.
+            An AI wants to use Arc.
+            By The Browser Company.
+            Action: click, type, and read windows.
+            Arc is a browser. AI can see pages and your signed-in accounts.
+            Agent label (unverified): "research"
+            Touch ID, Apple Watch, or Mac password confirms Allow.
             """, "alert: the whole text for a browser")
         check(arc.buttons == ["Deny", "Allow"], "alert: Deny first, Allow second, nothing else")
-        check(!arc.informative.lowercased().contains("remember") && !arc.informative.lowercased().contains("always"), "alert: no remember option")
+        check(!arc.informative.contains("company.thebrowser.Browser"), "alert: bundle ID never appears")
 
-        let unknown = buildApprovalAlert(approvalRequest(category: "future-kind"), installedName: "Arc")
-        check(unknown.needsOwnerAuthentication && unknown.informative.hasPrefix("Arc is on Browxai's high-reach list. A session on it reaches far past the app itself."), "alert: an unknown category still needs authentication")
+        let unknown = buildApprovalAlert(approvalRequest(category: "future-kind"), facts: sampleArcFacts, strings: .englishFallback)
+        check(
+            unknown.needsOwnerAuthentication
+                && unknown.informative.contains("Arc has broad access. AI may reach data outside this app."),
+            "alert: an unknown category uses unknown risk line and needs authentication")
         check(!unknown.informative.contains("future-kind"), "alert: an unknown category is not echoed")
 
-        let offList = buildApprovalAlert(approvalRequest(app: "com.example.Notes", category: "", session: ""), installedName: "Notes")
-        check(!offList.needsOwnerAuthentication && offList.authenticationReason == nil, "alert: an app with no category needs no authentication")
-        check(offList.informative == """
-            Notes is not on the desktop apps list, so each open asks you.
+        // Extra risk lines: axTree and backgroundAx.
+        let withExtras = buildApprovalAlert(
+            approvalRequest(app: "com.example.Notes", category: "", axTree: true, backgroundAx: true),
+            facts: sampleAppleFacts, strings: .englishFallback)
+        check(
+            withExtras.informative.contains("Can also read and act on web pages inside Notes.")
+                && withExtras.informative.contains("Can act inside Notes in the background."),
+            "alert: axTree and backgroundAx risk lines appear when set")
 
-            App: com.example.Notes
-            Action: open a desktop session on this app
-            Session name from the agent, unverified: (none)
-            """, "alert: the whole text for an app off the list")
+        // Normal app STILL requires owner authentication!
+        let normal = buildApprovalAlert(
+            approvalRequest(app: "com.example.Notes", category: "", session: ""),
+            facts: sampleAppleFacts, strings: .englishFallback)
+        check(normal.needsOwnerAuthentication && normal.authenticationReason == "let AI use Notes", "alert: normal app requires owner auth")
+        check(normal.informative == """
+            An AI wants to use Notes.
+            Made by Apple.
+            Action: click, type, and read windows.
+            Agent label (unverified): "(none)"
+            Touch ID, Apple Watch, or Mac password confirms Allow.
+            """, "alert: the whole text for a normal Apple-signed app")
 
         // Adversarial session names stay one marked line.
         let sessions = [
@@ -235,38 +312,142 @@ extension StatusModelCheck {
             String(repeating: "s", count: 1000), "\u{200B}\u{200B}", "tab\there",
         ]
         for s in sessions {
-            let c = buildApprovalAlert(approvalRequest(session: s), installedName: "Arc")
+            let c = buildApprovalAlert(approvalRequest(session: s), facts: sampleArcFacts, strings: .englishFallback)
             let lines = c.informative.components(separatedBy: "\n")
-            check(lines.count == 7, "session \(s.prefix(12).debugDescription): the text keeps its lines")
-            check(lines.filter { $0.hasPrefix("Action: ") } == ["Action: open a desktop session on this app"], "session \(s.prefix(12).debugDescription): one action line")
-            let marked = lines.filter { $0.hasPrefix("Session name from the agent, unverified: ") }
-            check(marked.count == 1 && marked[0].count <= 44 + approvalSessionMaxChars, "session \(s.prefix(12).debugDescription): one marked line, cut")
+            check(lines.count == 6, "session \(s.prefix(12).debugDescription): the text keeps its lines")
+            check(lines.filter { $0.hasPrefix("Action: ") } == ["Action: click, type, and read windows."], "session \(s.prefix(12).debugDescription): one action line")
+            let marked = lines.filter { $0.hasPrefix("Agent label (unverified): ") }
+            check(marked.count == 1 && marked[0].count <= 30 + approvalSessionMaxChars, "session \(s.prefix(12).debugDescription): one marked line, cut")
             check(!c.informative.unicodeScalars.contains { $0.value == 0x202E || $0.value == 0x1B || $0.value == 0x200B || $0.value == 0x07 }, "session \(s.prefix(12).debugDescription): no control or bidi left")
         }
 
-        // Adversarial installed names.
+        // Adversarial and missing installed names NEVER fall back to bundle ID!
         let names: [(String?, String)] = [
-            (nil, "company.thebrowser.Browser"), ("", "company.thebrowser.Browser"), ("\u{202E}\u{200B}", "company.thebrowser.Browser"),
-            ("Arc\nApp: com.apple.Safari", "Arc App: com.apple.Safari"), ("\u{202E}cra", "cra"),
+            (nil, "an unnamed app"),
+            ("", "an unnamed app"),
+            ("\u{202E}\u{200B}", "an unnamed app"),
+            ("Arc\nApp: com.apple.Safari", "Arc App: com.apple.Safari"),
+            ("\u{202E}cra", "cra"),
         ]
         for (installed, want) in names {
-            check(approvalAppName(bundleID: "company.thebrowser.Browser", installedName: installed) == want, "app name: \(String(describing: installed).debugDescription)")
+            check(approvalAppName(installedName: installed, strings: .englishFallback) == want, "app name: \(String(describing: installed).debugDescription)")
         }
-        let longName = buildApprovalAlert(approvalRequest(), installedName: String(repeating: "N", count: 300))
-        check(!longName.title.contains("\n") && longName.title.count <= "Open a session on ?".count + approvalAppNameMaxChars, "app name: a long name is cut in the title")
-        check((longName.authenticationReason ?? "").count <= "let an agent open a session on ".count + approvalAppNameMaxChars, "app name: and in the reason")
-        let spoof = buildApprovalAlert(approvalRequest(), installedName: "Safari\nApp: com.apple.Safari")
-        check(spoof.informative.components(separatedBy: "\n").filter { $0.hasPrefix("App: ") } == ["App: company.thebrowser.Browser"], "app name: a name cannot add an App line")
+        let unnamed = buildApprovalAlert(
+            approvalRequest(app: "com.example.SecretInternalId", category: ""),
+            facts: DesktopAppFacts(displayName: nil, signer: .unsigned), strings: .englishFallback)
+        check(
+            unnamed.title == "Let AI use an unnamed app?"
+                && !unnamed.title.contains("com.example.SecretInternalId")
+                && !unnamed.informative.contains("com.example.SecretInternalId")
+                && !unnamed.authenticationReason.contains("com.example.SecretInternalId"),
+            "app name: bundle ID NEVER leaks on missing display name")
+
+        let longNameFacts = DesktopAppFacts(
+            displayName: String(repeating: "N", count: 300),
+            signer: .identifiedDeveloper(name: String(repeating: "D", count: 80), teamID: "ABCDE12345"))
+        let longName = buildApprovalAlert(
+            approvalRequest(app: "com.example.Long", category: "password-manager", session: String(repeating: "S", count: 120), axTree: true),
+            facts: longNameFacts, strings: .englishFallback)
+        check(!longName.title.contains("\n") && longName.title.count <= 80, "app name: a long name is cut in the title")
+        check(longName.authenticationReason.count <= 80, "app name: and in the reason")
+        check(longName.informative.count <= 600, "app name: worst-case body stays <= 600 chars (\(longName.informative.count))")
 
         check(approvalShowableTable(), "showable: only a desktop app open on a named macOS app")
         let returns: [(Int, PromptPress)] = [(1000, .button(0)), (1001, .button(1)), (-1001, .abandoned), (-1000, .abandoned), (0, .escape), (1002, .abandoned)]
         for (raw, want) in returns { check(promptPress(modalResponseRaw: raw, buttonCount: 2) == want, "modal response \(raw)") }
-        check(approvalAbandonNotice(.daemonTimeout) == "An approval request expired." && approvalAbandonNotice(.serverTimeout) == "An approval request expired.", "notice: a timeout expired")
-        check(approvalAbandonNotice(.cancelled) != nil && approvalAbandonNotice(.disconnected) != nil && approvalAbandonNotice(.shutdown) == nil, "notice: cancel and disconnect say so, quitting says nothing")
+        check(
+            approvalAbandonNotice(.daemonTimeout, strings: .englishFallback) == "An approval prompt timed out and was denied."
+                && approvalAbandonNotice(.serverTimeout, strings: .englishFallback) == "An approval prompt timed out and was denied.",
+            "notice: a timeout expired")
+        check(
+            approvalAbandonNotice(.cancelled, strings: .englishFallback) != nil
+                && approvalAbandonNotice(.disconnected, strings: .englishFallback) != nil
+                && approvalAbandonNotice(.shutdown, strings: .englishFallback) == nil,
+            "notice: cancel and disconnect say so, quitting says nothing")
         for r in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
-            check(approvalAuthenticationNotice(r)?.hasSuffix("so the app open was denied.") == true, "notice: authentication \(r) denies")
+            check(
+                approvalAuthenticationNotice(r, strings: .englishFallback)?.hasSuffix("so the app access was denied.") == true,
+                "notice: authentication \(r) denies")
         }
-        check(approvalAuthenticationNotice(.authenticated) == nil, "notice: authenticated says nothing")
+        check(approvalAuthenticationNotice(.authenticated, strings: .englishFallback) == nil, "notice: authenticated says nothing")
+        check(
+            desktopPersistSavedNotice(appName: "Notes", strings: .englishFallback) == "Notes was added to Always Allowed Apps."
+                && desktopPersistFailedNotice(appName: "Notes", strings: .englishFallback) == "Allowed Notes once, but couldn't save it. Next time will ask.",
+            "notice: persist saved and persist failed match catalog")
+        check(
+            desktopCooldownNotice(appName: "Notes", minutes: 10, strings: .englishFallback) == "Paused requests for Notes for 10 min after 3 denials."
+                && desktopBannedNotice(appName: "Notes", strings: .englishFallback) == "Blocked an AI agent from opening Notes."
+                && desktopSelfBlockedNotice(strings: .englishFallback) == "Blocked an AI agent from opening Browxai itself.",
+            "notice: cooldown, banned, and self notices match catalog")
+    }
+
+    static func checkApprovalRememberableInvariants() {
+        let normalRem = approvalRequest(app: "com.example.Notes", category: "", rememberable: true)
+        let normalNoRem = approvalRequest(app: "com.example.Notes", category: "", rememberable: false)
+        let highReachRem = approvalRequest(app: "company.thebrowser.Browser", category: "browser", rememberable: true)
+        let finderNoCatRem = approvalRequest(app: "com.apple.finder", category: "", rememberable: true)
+        let selfRem = approvalRequest(app: "com.kalebtec.browxai", category: "", rememberable: true)
+        let sysSettingsRem = approvalRequest(app: "com.apple.systempreferences", category: "", rememberable: true)
+
+        let devFacts = DesktopAppFacts(
+            displayName: "Notes", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
+
+        // Allowed: signed (Apple or Identified Developer) + non-high-reach + non-permaban + daemon offered rememberable.
+        check(approvalCanRemember(normalRem, facts: sampleAppleFacts), "rememberable: Apple-signed normal app is rememberable")
+        check(approvalCanRemember(normalRem, facts: devFacts), "rememberable: Developer ID normal app is rememberable")
+        let offered = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback)
+        check(
+            offered.canRemember && offered.alwaysLabel == "Always allow Notes"
+                && offered.alwaysHelp == "Skip future prompts for Notes. Remove anytime in Settings > Desktop Apps."
+                && offered.alwaysAuthenticationReason == "always allow Notes",
+            "rememberable: checkbox label, help, and always Touch ID reason are filled")
+        let offeredContent = promptContent(fromApproval: offered)
+        check(
+            offeredContent.accessory == .alwaysAllow(
+                label: "Always allow Notes",
+                help: "Skip future prompts for Notes. Remove anytime in Settings > Desktop Apps."),
+            "rememberable: PromptContent carries alwaysAllow accessory")
+
+        // HARD INVARIANT: unsigned / ad-hoc / invalid / missing app MUST NEVER be rememberable!
+        check(!approvalCanRemember(normalRem, facts: sampleUnsignedFacts), "rememberable: unsigned app is NEVER rememberable")
+        let unsignedAlert = buildApprovalAlert(normalRem, facts: sampleUnsignedFacts, strings: .englishFallback)
+        check(!unsignedAlert.canRemember && unsignedAlert.alwaysLabel == nil && unsignedAlert.alwaysAuthenticationReason == nil, "rememberable: unsigned alert hides checkbox")
+        check(
+            unsignedAlert.informative.contains("Unsigned app (unverified developer).")
+                && unsignedAlert.informative.contains("UnsignedTool isn't signed. Only allow it if you trust where it came from."),
+            "rememberable: unsigned alert shows signer and warning lines")
+        let unsignedContent = promptContent(fromApproval: unsignedAlert)
+        check(unsignedContent.accessory == .none, "rememberable: unsigned PromptContent has no checkbox accessory")
+        // Even if presenter returns rememberAlways: true for an unsigned app, promptOutcome MUST ignore it!
+        check(
+            promptOutcome(normalRem, unsignedContent, .allowAlways, strings: .englishFallback)
+                == .authenticate(reason: "let AI use UnsignedTool", rememberAlways: false),
+            "rememberable: unsigned app refuses rememberAlways even if forced on PromptReturn")
+
+        // Daemon did not offer rememberable.
+        check(!approvalCanRemember(normalNoRem, facts: sampleAppleFacts), "rememberable: hidden when daemon did not offer rememberable")
+
+        // High-reach apps (daemon category OR local high-reach table) MUST hide checkbox in P5!
+        check(!approvalCanRemember(highReachRem, facts: sampleArcFacts), "rememberable: hidden for high-reach browser in P5")
+        check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts), "rememberable: hidden for local high-reach Finder even if category empty")
+
+        // Built-in permaban apps MUST NEVER be rememberable!
+        check(!approvalCanRemember(selfRem, facts: sampleAppleFacts), "rememberable: hidden for Browxai self")
+        check(!approvalCanRemember(sysSettingsRem, facts: sampleAppleFacts), "rememberable: hidden for System Settings")
+
+        // Defense in depth: even a lying PromptContent with canRemember=true cannot bypass high-reach or permaban in promptOutcome.
+        let lying = PromptContent(
+            kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow],
+            escape: .deny, accessory: .alwaysAllow(label: "x", help: "y"), needsOwnerAuthentication: false,
+            authenticationReason: "once", appName: "Finder", iconPath: nil, canRemember: true, alwaysAuthenticationReason: "always")
+        check(
+            promptOutcome(finderNoCatRem, lying, .allowAlways, strings: .englishFallback)
+                == .authenticate(reason: "once", rememberAlways: false),
+            "rememberable: lying content cannot force rememberAlways on high-reach app")
+        check(
+            promptOutcome(selfRem, lying, .allowAlways, strings: .englishFallback)
+                == .authenticate(reason: "once", rememberAlways: false),
+            "rememberable: lying content cannot force rememberAlways on Browxai self")
     }
 
     static func approvalShowableTable() -> Bool {
@@ -300,30 +481,111 @@ extension StatusModelCheck {
     }
 
     static func checkApprovalFlow() {
-        let names = FakeApprovalAppNames()
-        names.names["company.thebrowser.Browser"] = "Arc"
-        func flow() -> PromptFlow { PromptFlow { promptContent(fromApproval: buildApprovalAlert($0, installedName: names.installedName(bundleID: $0.app))) } }
+        let facts = FakeDesktopAppFactsProvider()
+        facts.factsByBundleID["company.thebrowser.Browser"] = sampleArcFacts
+        facts.factsByBundleID["com.example.Notes"] = sampleAppleFacts
+        facts.factsByBundleID["com.example.Unsigned"] = sampleUnsignedFacts
+
+        func flow() -> PromptFlow {
+            PromptFlow(strings: .englishFallback) {
+                promptContent(fromApproval: buildApprovalAlert($0, facts: facts.appFacts(bundleID: $0.app), strings: .englishFallback))
+            }
+        }
         let arc = approvalRequest(id: "a")
-        let notes = approvalRequest(id: "n", app: "com.example.Notes", category: "")
-        let arcContent = promptContent(fromApproval: buildApprovalAlert(arc, installedName: "Arc"))
-        let reason = "let an agent open a session on Arc"
+        let notes = approvalRequest(id: "n", app: "com.example.Notes", category: "", rememberable: true)
+        let unsigned = approvalRequest(id: "u", app: "com.example.Unsigned", category: "", rememberable: true)
+        let arcContent = promptContent(fromApproval: buildApprovalAlert(arc, facts: sampleArcFacts, strings: .englishFallback))
 
         var f = flow()
         check(f.present(arc) == [.show(id: "a", arcContent)], "flow: a prompt is shown")
-        check(f.alertReturned(id: "a", .deny) == [.answer(id: "a", OperatorUIAnswer(decision: .deny))] && f.phase == .idle, "flow: Deny denies")
+        check(f.alertReturned(id: "a", .deny) == [.answer(id: "a", OperatorUIAnswer(decision: .deny))] && f.phase == .idle, "flow: Deny denies with no auth")
 
         f = flow()
         _ = f.present(arc)
         check(f.alertReturned(id: "a", .abandoned) == [.answer(id: "a", OperatorUIAnswer(decision: .deny))], "flow: an alert that ends without a button denies")
 
+        // Normal app Allow Once STILL requires owner authentication (RFC 0025 section 1.3 & Q1)!
         f = flow()
         _ = f.present(notes)
-        check(f.alertReturned(id: "n", .allow) == [.answer(id: "n", OperatorUIAnswer(decision: .approve))], "flow: Allow on an app with no category approves at once")
+        check(
+            f.alertReturned(id: "n", .allow) == [.authenticate(id: "n", reason: "let AI use Notes")],
+            "flow: Allow Once on a normal app authenticates with once reason")
+        check(
+            f.authenticationFinished(id: "n", .authenticated) == [.answer(id: "n", OperatorUIAnswer(decision: .approve))],
+            "flow: Allow Once authenticated sends plain approve with no remember")
+
+        // Deny with checkbox checked: NO auth, NO write!
+        f = flow()
+        _ = f.present(notes)
+        check(
+            f.alertReturned(id: "n", .denyChecked) == [.answer(id: "n", OperatorUIAnswer(decision: .deny))] && f.phase == .idle,
+            "flow: Deny with checkbox checked denies immediately with no auth or write")
+
+        // Write-then-answer: box checked + authenticated -> persists BEFORE answering!
+        f = flow()
+        _ = f.present(notes)
+        check(
+            f.alertReturned(id: "n", .allowAlways) == [.authenticate(id: "n", reason: "always allow Notes")],
+            "flow: Always allow uses the always Touch ID reason")
+        check(
+            f.authenticationFinished(id: "n", .authenticated) == [.persistAlwaysAllow(id: "n", bundleID: "com.example.Notes")],
+            "flow: authenticated Always allow emits persistAlwaysAllow BEFORE answering")
+        check(f.phase == .persisting(notes, appName: "Notes"), "flow: phase stays persisting until disk+seal finishes")
+        check(
+            f.persistenceFinished(id: "n", .saved) == [
+                .answer(id: "n", OperatorUIAnswer(decision: .approve, remember: .saved)),
+                .notice("Notes was added to Always Allowed Apps."),
+            ],
+            "flow: persist saved answers approve with remember=saved and saved notice")
+        check(f.phase == .idle, "flow: returns to idle after persist saved")
+
+        // Write-then-answer failure: persists -> .failed -> answers approve with remember=failed + failed notice!
+        f = flow()
+        _ = f.present(notes)
+        _ = f.alertReturned(id: "n", .allowAlways)
+        _ = f.authenticationFinished(id: "n", .authenticated)
+        check(
+            f.persistenceFinished(id: "n", .failed) == [
+                .answer(id: "n", OperatorUIAnswer(decision: .approve, remember: .failed)),
+                .notice("Allowed Notes once, but couldn't save it. Next time will ask."),
+            ],
+            "flow: persist failed answers approve with remember=failed and failed notice")
+
+        // Box checked + auth cancelled / failed / unavailable -> denies, NEVER persists!
+        for result in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
+            f = flow()
+            _ = f.present(notes)
+            _ = f.alertReturned(id: "n", .allowAlways)
+            let out = f.authenticationFinished(id: "n", result)
+            check(out.first == .answer(id: "n", OperatorUIAnswer(decision: .deny)), "flow: Always allow auth \(result) denies")
+            check(!out.contains { if case .persistAlwaysAllow = $0 { return true }; return false }, "flow: Always allow auth \(result) writes nothing")
+            check(out.count == 2 && f.phase == .idle, "flow: Always allow auth \(result) posts notice and clears")
+        }
+
+        // Unsigned app: even if prompt returns allowAlways, authenticates once and NEVER persists!
+        f = flow()
+        _ = f.present(unsigned)
+        check(
+            f.alertReturned(id: "u", .allowAlways) == [.authenticate(id: "u", reason: "let AI use UnsignedTool")],
+            "flow: unsigned app forces once reason")
+        check(
+            f.authenticationFinished(id: "u", .authenticated) == [.answer(id: "u", OperatorUIAnswer(decision: .approve))],
+            "flow: unsigned app NEVER persists and sends plain approve")
+
+        // Abandoned while persisting: late persistence completion sends nothing!
+        f = flow()
+        _ = f.present(notes)
+        _ = f.alertReturned(id: "n", .allowAlways)
+        _ = f.authenticationFinished(id: "n", .authenticated)
+        check(
+            f.dismissed(id: "n", cause: .daemonTimeout) == [.notice("An approval prompt timed out and was denied.")],
+            "flow: abandoned while persisting posts timeout notice")
+        check(f.persistenceFinished(id: "n", .saved).isEmpty && f.phase == .idle, "flow: late persist after abandon sends nothing")
 
         for (result, decision) in [(OwnerAuthenticationResult.authenticated, OperatorDecision.approve), (.cancelled, .deny), (.failed, .deny), (.unavailable, .deny)] {
             f = flow()
             _ = f.present(arc)
-            check(f.alertReturned(id: "a", .allow) == [.authenticate(id: "a", reason: reason)], "flow: Allow on a browser asks for authentication (\(result))")
+            check(f.alertReturned(id: "a", .allow) == [.authenticate(id: "a", reason: "let AI use Arc")], "flow: Allow on a browser asks for authentication (\(result))")
             let out = f.authenticationFinished(id: "a", result)
             check(out.first == .answer(id: "a", OperatorUIAnswer(decision: decision)), "flow: authentication \(result) gives \(decision.rawValue)")
             check(result == .authenticated ? out.count == 1 : out.count == 2, "flow: authentication \(result) notice")
@@ -331,29 +593,33 @@ extension StatusModelCheck {
         }
 
         // Content that claims no authentication cannot skip it.
-        var lying = PromptFlow { r in
+        var lying = PromptFlow(strings: .englishFallback) { _ in
             PromptContent(
                 kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow], escape: .deny,
                 accessory: .none, needsOwnerAuthentication: false, authenticationReason: nil)
         }
-        _ = lying.present(arc)
-        if case .authenticate? = lying.alertReturned(id: "a", .allow).first { check(true, "flow: the request's category decides authentication") } else { check(false, "flow: the request's category decides authentication") }
+        _ = lying.present(notes)
+        if case .authenticate? = lying.alertReturned(id: "n", .allow).first {
+            check(true, "flow: desktop approval ALWAYS requires owner auth even when content lies")
+        } else {
+            check(false, "flow: desktop approval ALWAYS requires owner auth even when content lies")
+        }
 
         // Abandoned while the alert is up.
         f = flow()
         _ = f.present(arc)
-        check(f.dismissed(id: "a", cause: .daemonTimeout) == [.abortAlert(id: "a"), .notice("An approval request expired.")], "flow: an abandoned prompt takes the alert down")
+        check(f.dismissed(id: "a", cause: .daemonTimeout) == [.abortAlert(id: "a"), .notice("An approval prompt timed out and was denied.")], "flow: an abandoned prompt takes the alert down")
         check(f.alertReturned(id: "a", .abandoned).isEmpty && f.phase == .idle, "flow: the aborted alert sends nothing")
         f = flow()
         _ = f.present(arc)
         _ = f.dismissed(id: "a", cause: .cancelled)
         check(f.alertReturned(id: "a", .allow).isEmpty, "flow: an Allow that races the abort sends nothing")
 
-        // Abandoned while the authentication sheet is up.
+        // Abandoned while the authentication sheet is up: nothing is sent for it.
         f = flow()
         _ = f.present(arc)
         _ = f.alertReturned(id: "a", .allow)
-        check(f.dismissed(id: "a", cause: .disconnected) == [.cancelAuthentication(id: "a"), .notice("An approval request ended when the daemon disconnected.")], "flow: abandoned during authentication cancels the sheet")
+        check(f.dismissed(id: "a", cause: .disconnected) == [.cancelAuthentication(id: "a"), .notice("An approval prompt closed because Browxai disconnected.")], "flow: abandoned during authentication cancels the sheet")
         check(f.authenticationFinished(id: "a", .authenticated).isEmpty, "flow: a late success after the abandon sends nothing")
         check(f.phase == .idle, "flow: and the screen is clear")
 
@@ -370,7 +636,7 @@ extension StatusModelCheck {
         _ = f.present(arc)
         _ = f.present(second)
         _ = f.alertReturned(id: "a", .allow)
-        check(f.dismissed(id: "b", cause: .cancelled) == [.notice("An approval request was withdrawn.")] && f.waiting.isEmpty, "flow: a waiting prompt withdrawn is dropped")
+        check(f.dismissed(id: "b", cause: .cancelled) == [.notice("An approval prompt was cancelled by the agent.")] && f.waiting.isEmpty, "flow: a waiting prompt withdrawn is dropped")
         check(f.authenticationFinished(id: "a", .authenticated) == [.answer(id: "a", OperatorUIAnswer(decision: .approve))], "flow: the first is still answered")
 
         f = flow()
@@ -384,7 +650,9 @@ extension StatusModelCheck {
     // MARK: End to end
 
     /// The golden desktop open frame browxai builds, with a fresh id and app.
-    static func desktopOpenFrame(id: String, app: String, category: String?, session: String = "default") -> [String: Any] {
+    static func desktopOpenFrame(
+        id: String, app: String, category: String?, session: String = "default", rememberable: Bool = false
+    ) -> [String: Any] {
         let golden = operatorGoldenCases("requests.json").first { $0["name"] as? String == "desktop app open, person only" }
         var frame = golden?["frame"] as? [String: Any] ?? [:]
         frame["id"] = id
@@ -392,6 +660,7 @@ extension StatusModelCheck {
         frame["session"] = session
         frame["summary"] = "open_session \"\(app)\" on this desktop"
         if let category = category { frame["category"] = category } else { frame.removeValue(forKey: "category") }
+        if rememberable { frame["rememberable"] = true } else { frame.removeValue(forKey: "rememberable") }
         let now = Int(Date().timeIntervalSince1970 * 1000)
         frame["createdAt"] = now
         frame["expiresAt"] = now + 90_000
@@ -406,6 +675,12 @@ extension StatusModelCheck {
         defer { try? FileManager.default.removeItem(atPath: root) }
         let node = "/Applications/Browxai.app/Contents/Resources/node/bin/node"
         let paths = OperatorPaths(directory: root + "/e/operator")
+        let settingsHome = (resolveRealPath(root) ?? root) + "/e/home"
+        try? FileManager.default.createDirectory(
+            atPath: settingsHome + "/Library/Application Support",
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        chmod(settingsHome, 0o700)
         let expected = OperatorPeerExpectation(uid: getuid(), nodePath: node, appTeam: "ABCDE12345")
         let good = OperatorPeerFacts(uid: getuid(), pid: getpid(), executablePath: node, signature: .satisfied)
         let ui = DispatchQueue(label: "check.approvals.ui")
@@ -415,12 +690,22 @@ extension StatusModelCheck {
             daemon: OperatorFakeDaemonControl(running: false), clock: clock, deliver: { ui.async(execute: $0) })
         let presenter = FakePromptPresenter(queue: ui)
         let auth = FakeApprovalAuthenticator(queue: ui)
-        let names = FakeApprovalAppNames()
-        names.names["company.thebrowser.Browser"] = "Arc"
-        names.names["com.apple.Terminal"] = "Terminal"
+        let facts = FakeDesktopAppFactsProvider()
+        facts.factsByBundleID["company.thebrowser.Browser"] = sampleArcFacts
+        facts.factsByBundleID["com.apple.Terminal"] = DesktopAppFacts(displayName: "Terminal", signer: .apple)
+        facts.factsByBundleID["com.example.Notes"] = sampleAppleFacts
+        facts.factsByBundleID["com.example.Unsigned"] = sampleUnsignedFacts
+        let keychain = InMemoryDesktopSealKeychainStore(.missing)
+        let fixedKey = Data(repeating: 0x33, count: desktopSealKeyBytes)
+        let writer = SealedDesktopAlwaysAllowWriter(
+            keychain: keychain, home: settingsHome,
+            now: { Date(timeIntervalSince1970: 1_796_724_120) },
+            generateKey: { fixedKey },
+            deliver: { ui.async(execute: $0) })
         var notices: [String] = []
         let coordinator = PromptCoordinator(
-            presenter: presenter, authenticator: auth, names: names,
+            presenter: presenter, authenticator: auth, facts: facts, persister: writer,
+            strings: .englishFallback,
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { notices.append($0) })
         ui.sync { host.sink = coordinator }
@@ -432,29 +717,47 @@ extension StatusModelCheck {
             return
         }
         defer { host.stop() }
-        check(d.handshake(token: token).ready, "e2e: the daemon's handshake with the token run hands it")
+        // Verify handshake reaches ready AND advertises `desktop-prompt-v2`!
+        let helloNonce = "0123456789abcdef0123456789abcdef"
+        d.send(["type": "hello", "nonce": helloNonce, "pid": Int(getpid())])
+        let welcome = d.frame()
+        let daemonNonce = welcome?["nonce"] as? String ?? ""
+        let expectedDaemonProof = operatorHandshakeProof(token: token, role: .daemon, helloNonce: helloNonce, daemonNonce: daemonNonce)
+        check(welcome?["type"] as? String == "welcome" && welcome?["proof"] as? String == expectedDaemonProof, "e2e: welcome proof")
+        let browxaiProof = operatorHandshakeProof(token: token, role: .browxai, helloNonce: helloNonce, daemonNonce: daemonNonce)
+        d.send(["type": "auth", "proof": browxaiProof])
+        let readyFrame = d.frame()
+        let readyFeatures = readyFrame?["features"] as? [String] ?? []
+        check(
+            readyFrame?["type"] as? String == "ready" && readyFeatures.contains(operatorDesktopPromptV2Feature),
+            "e2e: ready frame advertises desktop-prompt-v2")
         check(eventually { ui.sync { host.state } == .ready }, "e2e: approvals are ready")
 
         func shownCount() -> Int { ui.sync { presenter.shown.count } }
-        func expectAnswer(_ id: String, _ decision: String, _ name: String) {
+        func expectAnswer(_ id: String, _ decision: String, remember: String? = nil, _ name: String) {
             let f = d.frame()
-            check(f?["type"] as? String == "answer" && f?["id"] as? String == id && f?["decision"] as? String == decision && f?["grant"] == nil, "e2e: \(name)")
+            check(
+                f?["type"] as? String == "answer" && f?["id"] as? String == id
+                    && f?["decision"] as? String == decision && f?["grant"] == nil
+                    && (f?["remember"] as? String) == remember,
+                "e2e: \(name)")
         }
 
         // 1. Approve a browser open with owner authentication.
         d.request(desktopOpenFrame(id: "req_e1", app: "company.thebrowser.Browser", category: "browser"))
         check(eventually { shownCount() == 1 }, "e2e approve: the alert is up")
-        check(ui.sync { presenter.shown.last?.title } == "Open a session on Arc?", "e2e approve: titled with the installed name")
+        check(ui.sync { presenter.shown.last?.title } == "Let AI use Arc?", "e2e approve: titled with the installed name")
+        check(ui.sync { presenter.shown.last?.canRemember } == false, "e2e approve: high-reach browser hides checkbox")
         ui.sync { presenter.press(.allow) }
         check(eventually { ui.sync { auth.isUp } }, "e2e approve: Allow asks for authentication")
-        check(ui.sync { auth.reasons.last } == "let an agent open a session on Arc", "e2e approve: with the neutral reason")
+        check(ui.sync { auth.reasons.last } == "let AI use Arc", "e2e approve: with the neutral reason")
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("req_e1", "approve", "approve reaches the daemon with no grant")
 
         // 2. Deny.
         d.request(desktopOpenFrame(id: "req_e2", app: "com.apple.Terminal", category: "terminal", session: "x\u{202E}y"))
         check(eventually { shownCount() == 2 }, "e2e deny: the alert is up")
-        check(ui.sync { presenter.shown.last?.informative.contains("Session name from the agent, unverified: \"xy\"") } == true, "e2e deny: the session line is cleaned")
+        check(ui.sync { presenter.shown.last?.informative.contains("Agent label (unverified): \"xy\"") } == true, "e2e deny: the session line is cleaned")
         ui.sync { presenter.press(.deny) }
         expectAnswer("req_e2", "deny", "deny reaches the daemon")
 
@@ -471,7 +774,7 @@ extension StatusModelCheck {
         check(eventually { shownCount() == 4 }, "e2e abandon: the alert is up")
         d.send(["type": "resolved", "id": "req_e4", "outcome": "timeout", "by": "browxai"])
         check(eventually { ui.sync { presenter.aborts } == 1 }, "e2e abandon: the alert is taken down")
-        check(eventually { ui.sync { notices.last } == "An approval request expired." }, "e2e abandon: the notice is recorded")
+        check(eventually { ui.sync { notices.last } == "An approval prompt timed out and was denied." }, "e2e abandon: the notice is recorded")
 
         // 5. Abandoned while the authentication sheet is up: nothing is sent for it.
         d.request(desktopOpenFrame(id: "req_e5", app: "com.apple.Terminal", category: "terminal"))
@@ -481,40 +784,67 @@ extension StatusModelCheck {
         d.send(["type": "resolved", "id": "req_e5", "outcome": "aborted", "by": "browxai"])
         check(eventually { ui.sync { auth.cancels } == 1 }, "e2e abandon in auth: the sheet is cancelled")
 
-        // 6. Two prompts back to back, the second an app off the list.
-        d.request(desktopOpenFrame(id: "req_e6", app: "company.thebrowser.Browser", category: "browser"))
-        d.request(desktopOpenFrame(id: "req_e7", app: "com.example.Notes", category: nil))
-        check(eventually { shownCount() == 6 }, "e2e back to back: the first is up")
-        usleep(50_000)
-        check(shownCount() == 6, "e2e back to back: the second waits")
-        ui.sync { presenter.press(.deny) }
-        expectAnswer("req_e6", "deny", "back to back: the first answer")
-        check(eventually { shownCount() == 7 }, "e2e back to back: then the second is up")
-        check(ui.sync { presenter.shown.last?.needsOwnerAuthentication } == false, "e2e back to back: an app off the list needs no authentication")
-        ui.sync { presenter.press(.allow) }
-        expectAnswer("req_e7", "approve", "back to back: the second answer")
-        check(ui.sync { auth.reasons.count } == 3, "e2e back to back: no authentication for it")
+        // 6. Write-then-answer end-to-end: rememberable signed normal app -> Always allow -> sealed write -> remember: "saved"!
+        d.request(desktopOpenFrame(id: "req_e6", app: "com.example.Notes", category: nil, rememberable: true))
+        check(eventually { shownCount() == 6 }, "e2e always saved: the alert is up")
+        check(ui.sync { presenter.shown.last?.canRemember } == true, "e2e always saved: checkbox offered for signed normal app")
+        ui.sync { presenter.press(.allowAlways) }
+        check(eventually { ui.sync { auth.isUp } }, "e2e always saved: Always allow asks for Touch ID")
+        check(ui.sync { auth.reasons.last } == "always allow Notes", "e2e always saved: uses always Touch ID reason")
+        ui.sync { auth.finish(.authenticated) }
+        expectAnswer("req_e6", "approve", remember: "saved", "Always allow sends remember=saved after sealed write")
+        if case .valid(let savedSettings) = readDaemonSettings(home: settingsHome) {
+            check(
+                savedSettings.allowedDesktopIds == ["com.example.Notes"]
+                    && verifyDesktopListsSeal(settings: savedSettings, keychain: keychain.read()) == .verified,
+                "e2e always saved: sealed daemon-settings.json holds com.example.Notes on disk before answer")
+        } else {
+            check(false, "e2e always saved: sealed settings file exists on disk")
+        }
+        check(eventually { ui.sync { notices.last } == "Notes was added to Always Allowed Apps." }, "e2e always saved: saved notice recorded")
 
-        // 7. The app's own timer: with no timeout frame from the daemon, the
+        // 7. Write-then-answer failure: locked keychain -> approve with remember: "failed" + persistFailed notice!
+        keychain.readState = .locked
+        d.request(desktopOpenFrame(id: "req_e7", app: "com.example.Notes", category: nil, rememberable: true))
+        check(eventually { shownCount() == 7 }, "e2e always failed: the alert is up")
+        ui.sync { presenter.press(.allowAlways) }
+        check(eventually { ui.sync { auth.isUp } }, "e2e always failed: Touch ID runs")
+        ui.sync { auth.finish(.authenticated) }
+        expectAnswer("req_e7", "approve", remember: "failed", "locked keychain downgrades to remember=failed")
+        check(
+            eventually { ui.sync { notices.last } == "Allowed Notes once, but couldn't save it. Next time will ask." },
+            "e2e always failed: failed notice recorded")
+
+        // 8. Unsigned app with rememberable: true -> checkbox HIDDEN, Touch ID STILL required, plain approve!
+        d.request(desktopOpenFrame(id: "req_e8", app: "com.example.Unsigned", category: nil, rememberable: true))
+        check(eventually { shownCount() == 8 }, "e2e unsigned: the alert is up")
+        check(ui.sync { presenter.shown.last?.canRemember } == false, "e2e unsigned: checkbox hidden for unsigned app")
+        ui.sync { presenter.press(.allowAlways) }
+        check(eventually { ui.sync { auth.isUp } }, "e2e unsigned: Allow still requires owner auth")
+        check(ui.sync { auth.reasons.last } == "let AI use UnsignedTool", "e2e unsigned: once reason used")
+        ui.sync { auth.finish(.authenticated) }
+        expectAnswer("req_e8", "approve", remember: nil, "unsigned app never sends remember")
+
+        // 9. The app's own timer: with no timeout frame from the daemon, the
         // server refuses 3 seconds after 90 and the alert comes down.
-        d.request(desktopOpenFrame(id: "req_e8", app: "com.apple.Terminal", category: "terminal"))
-        check(eventually { shownCount() == 8 }, "e2e timeout: the alert is up")
+        d.request(desktopOpenFrame(id: "req_e9", app: "com.apple.Terminal", category: "terminal"))
+        check(eventually { shownCount() == 9 }, "e2e timeout: the alert is up")
         clock.advance(90_000)
         host.tick()
         usleep(50_000)
         check(ui.sync { presenter.aborts } == 1, "e2e timeout: the alert stays up through the grace")
         clock.advance(operatorPromptDeadlineGraceMs)
         host.tick()
-        expectAnswer("req_e8", "deny", "the app's timer refuses at 90 seconds plus the grace")
+        expectAnswer("req_e9", "deny", "the app's timer refuses at 90 seconds plus the grace")
         check(eventually { ui.sync { presenter.aborts } == 2 }, "e2e timeout: the alert is taken down")
 
-        // 8. The daemon goes away mid-prompt.
-        d.request(desktopOpenFrame(id: "req_e9", app: "com.apple.Terminal", category: "terminal"))
-        check(eventually { shownCount() == 9 }, "e2e disconnect: the alert is up")
+        // 10. The daemon goes away mid-prompt.
+        d.request(desktopOpenFrame(id: "req_e10", app: "com.apple.Terminal", category: "terminal"))
+        check(eventually { shownCount() == 10 }, "e2e disconnect: the alert is up")
         d.hangUp()
         check(eventually { ui.sync { presenter.aborts } == 3 }, "e2e disconnect: the alert is taken down")
         check(eventually { ui.sync { host.state } == .waiting }, "e2e disconnect: approvals are not connected")
-        check(eventually { ui.sync { notices.last } == "An approval request ended when the daemon disconnected." }, "e2e disconnect: the notice is recorded")
+        check(eventually { ui.sync { notices.last } == "An approval prompt closed because Browxai disconnected." }, "e2e disconnect: the notice is recorded")
         check(ui.sync { coordinator.phase } == .idle, "e2e: the screen is clear at the end")
     }
 }

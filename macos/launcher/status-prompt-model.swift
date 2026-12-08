@@ -7,18 +7,24 @@
 // a fake.
 //
 // What decides what:
-// - The title and the lead line are fixed text per kind and scope. Nothing the
-//   agent or a page wrote is in a title.
+// - Every person-facing string comes from the shared localized catalog
+//   (macos/launcher/{en,es}.lproj/Localizable.strings via AppStrings).
+// - The title and the lead line are fixed localized text per kind and scope.
+//   Nothing the agent or a page wrote is in a title.
 // - Trusted facts from browxai (tool, app, category) are shown on their own
 //   lines. The summary, the prompt, the choices and the session name are
 //   untrusted: each is cleaned by the release notes sanitizer, made one line,
 //   cut to a cap at or under the TypeScript field cap, and quoted.
 // - Buttons, and what Return and Escape do, are per kind. The first button is
 //   the default (Return). Deny is first for every approval.
-// - Owner authentication guards Allow only on the person-only high-risk scopes:
-//   `native_desktop_app` with a high-reach category, `native_device_app` and
+// - Owner authentication guards Allow on ALL person-only scopes: EVERY
+//   `native_desktop_app` prompt (RFC 0025 section 1.3 & P5, normal and
+//   high-reach, box clear or checked), `native_device_app`, and
 //   `native_secret_type`. Every other approval is a plain one-shot answer.
-// - No answer carries a grant. An Allow covers the one request on screen.
+// - No answer carries a grant. An Allow covers the one request on screen
+//   (plus an optional sealed `remember: "saved" | "failed"` result when the
+//   person checked "Always allow" on a rememberable, signed, non-high-reach
+//   desktop app).
 // - Typed input is a secret: it goes into the answer and nowhere else, never
 //   into a notice, a log line or an error.
 
@@ -45,6 +51,9 @@ enum PromptAccessory: Equatable {
     case choices([String])
     /// A text field. `secret` makes it a secure field that shows dots.
     case text(secret: Bool)
+    /// Desktop "Always allow" checkbox (always clear by default, never initial
+    /// key focus) paired with its help line (RFC 0025 section 4).
+    case alwaysAllow(label: String, help: String)
 }
 
 /// What a button, or Escape, does.
@@ -77,8 +86,16 @@ struct PromptContent: Equatable {
     let escape: PromptAction
     let accessory: PromptAccessory
     let needsOwnerAuthentication: Bool
-    /// For the system sheet: "Browxai is trying to <reason>." Fixed text only.
+    /// For the system sheet: "Browxai is trying to <reason>." Fixed/localized text only.
     let authenticationReason: String?
+    /// Cleaned display name for desktop prompts (used in persist notices).
+    var appName: String? = nil
+    /// Resolved app bundle path for the alert icon in AppKit. Never shown in text.
+    var iconPath: String? = nil
+    /// True only when the desktop "Always allow" checkbox was offered and verified eligible.
+    var canRemember: Bool = false
+    /// Touch ID reason used when the person checked "Always allow" before pressing Allow.
+    var alwaysAuthenticationReason: String? = nil
 }
 
 // MARK: - Approvals
@@ -99,137 +116,144 @@ let promptKnownApprovalScopes = [
     "permission", "notification",
 ]
 
-func promptScopeWords(_ scope: String) -> PromptScopeWords {
+func promptScopeWords(_ scope: String, strings: AppStrings = .mainBundle) -> PromptScopeWords {
     switch scope {
     case "navigate_off_allowlist":
         return PromptScopeWords(
-            title: "Allow a page off the allowed sites?",
-            lead: "An agent wants to open a page that is not on the allowed-origins list.")
+            title: strings.text("prompt.scope.navigate_off_allowlist.title"),
+            lead: strings.text("prompt.scope.navigate_off_allowlist.lead"))
     case "byob_action":
         return PromptScopeWords(
-            title: "Allow an action in your attached browser?",
-            lead: "An agent wants to act in the browser you attached, where you may be signed in.")
+            title: strings.text("prompt.scope.byob_action.title"),
+            lead: strings.text("prompt.scope.byob_action.lead"))
     case "native_device_app":
         return PromptScopeWords(
-            title: "Allow an app on your phone?",
-            lead: "An agent wants to launch or install a phone app that Browxai sends to a person every time.")
+            title: strings.text("prompt.scope.native_device_app.title"),
+            lead: strings.text("prompt.scope.native_device_app.lead"))
     case "native_desktop_app":
         return PromptScopeWords(
-            title: "Allow a desktop app?",
-            lead: "An agent wants to reach a desktop app that Browxai sends to a person every time.")
+            title: strings.text("prompt.scope.native_desktop_app.title"),
+            lead: strings.text("prompt.scope.native_desktop_app.lead"))
     case "native_secret_type":
         return PromptScopeWords(
-            title: "Allow a password fill?",
-            lead: "An agent wants to type a stored secret into a password field. The secret is not shown here.")
+            title: strings.text("prompt.scope.native_secret_type.title"),
+            lead: strings.text("prompt.scope.native_secret_type.lead"))
     case "permission":
-        return PromptScopeWords(title: "Allow a site permission?", lead: "A page asks for a browser permission.")
+        return PromptScopeWords(
+            title: strings.text("prompt.scope.permission.title"),
+            lead: strings.text("prompt.scope.permission.lead"))
     case "notification":
-        return PromptScopeWords(title: "Allow a page notification?", lead: "A page wants to show a notification.")
+        return PromptScopeWords(
+            title: strings.text("prompt.scope.notification.title"),
+            lead: strings.text("prompt.scope.notification.lead"))
     default:
-        return PromptScopeWords(title: "Allow an agent action?", lead: "Browxai holds this action until a person answers.")
+        return PromptScopeWords(
+            title: strings.text("prompt.scope.other.title"),
+            lead: strings.text("prompt.scope.other.lead"))
     }
 }
 
 /// Whether Allow needs owner authentication. Read from the request, so no
-/// content can skip it.
+/// content can skip it. RFC 0025 section 1.3 & P5: EVERY `native_desktop_app`
+/// approval requires owner authentication on Allow.
 func promptNeedsOwnerAuthentication(_ request: OperatorRequest) -> Bool {
     guard request.kind == .approval else { return false }
     switch request.scope {
-    case "native_desktop_app": return !request.category.isEmpty
-    case "native_device_app", "native_secret_type": return true
+    case "native_desktop_app", "native_device_app", "native_secret_type": return true
     default: return false
     }
 }
 
 /// The sheet's reason for each person-only scope, naming its action. macOS
 /// prints it as "Browxai is trying to <reason>.", so each is a short lowercase
-/// verb phrase with no full stop. Fixed text: no app id, summary or other
-/// agent text reaches the system sheet. Nil for a scope with no owner
+/// verb phrase with no full stop. Fixed localized text: no app id, summary or
+/// other agent text reaches the system sheet. Nil for a scope with no owner
 /// authentication. A named macOS app open has its own reason that names the
 /// installed app (status-approval-model.swift).
-func promptAuthenticationReason(scope: String) -> String? {
+func promptAuthenticationReason(scope: String, strings: AppStrings = .mainBundle) -> String? {
     switch scope {
-    case "native_desktop_app": return "let an agent open a high-reach desktop app"
-    case "native_device_app": return "let an agent open an app on a connected phone"
-    case "native_secret_type": return "let an agent type a stored secret into an app"
+    case "native_desktop_app": return strings.text("prompt.scope.authReason.native_desktop_app")
+    case "native_device_app": return strings.text("prompt.scope.authReason.native_device_app")
+    case "native_secret_type": return strings.text("prompt.scope.authReason.native_secret_type")
     default: return nil
     }
 }
 
 /// The sheet's reason for a request whose Allow needs the owner.
-func promptAuthenticationReason(_ request: OperatorRequest) -> String? {
+func promptAuthenticationReason(_ request: OperatorRequest, strings: AppStrings = .mainBundle) -> String? {
     guard promptNeedsOwnerAuthentication(request) else { return nil }
-    return promptAuthenticationReason(scope: request.scope)
+    return promptAuthenticationReason(scope: request.scope, strings: strings)
 }
 
-/// `Label: "text"` for untrusted text, or `Label: (none)` when nothing is left.
-func promptQuoted(_ label: String, _ raw: String, max: Int) -> String {
-    let text = approvalOneLine(raw, max: max)
-    return "\(label): \(text.isEmpty ? "(none)" : "\"\(text)\"")"
-}
-
-let promptAuthenticationLine = "Allow asks for Touch ID, your Apple Watch or your login password."
-let promptTruncatedLine = "Browxai cut some of this text to fit."
-
-private func promptSessionLine(_ request: OperatorRequest) -> String {
-    promptQuoted("Session name from the agent, unverified", request.session, max: approvalSessionMaxChars)
+private func promptSessionLine(_ request: OperatorRequest, strings: AppStrings) -> String {
+    let cleaned = approvalOneLine(request.session, max: approvalSessionMaxChars)
+    let label = cleaned.isEmpty ? strings.text("prompt.generic.emptyValue") : cleaned
+    return strings.text("prompt.agentNameLine", ["agentName": label])
 }
 
 /// The desktop app open alert (status-approval-model.swift), as prompt content.
 func promptContent(fromApproval a: ApprovalAlertContent) -> PromptContent {
-    PromptContent(
+    let accessory: PromptAccessory
+    if a.canRemember, let label = a.alwaysLabel, let help = a.alwaysHelp {
+        accessory = .alwaysAllow(label: label, help: help)
+    } else {
+        accessory = .none
+    }
+    return PromptContent(
         kind: .approval, title: a.title, informative: a.informative, buttons: a.buttons, actions: [.deny, .allow],
-        escape: .deny, accessory: .none, needsOwnerAuthentication: a.needsOwnerAuthentication,
-        authenticationReason: a.authenticationReason)
+        escape: .deny, accessory: accessory, needsOwnerAuthentication: a.needsOwnerAuthentication,
+        authenticationReason: a.authenticationReason, appName: a.appName, iconPath: a.iconPath,
+        canRemember: a.canRemember, alwaysAuthenticationReason: a.alwaysAuthenticationReason)
 }
 
 /// The line naming the app, or nil when the frame names none. A phone app open
-/// says the app is on the phone; any other scope with an app says `App:`.
-func promptAppLine(_ request: OperatorRequest) -> String? {
+/// says the app is on the phone; any other scope with an app uses the generic
+/// app line.
+func promptAppLine(_ request: OperatorRequest, strings: AppStrings = .mainBundle) -> String? {
     guard !request.app.isEmpty else { return nil }
-    let label = request.scope == "native_device_app" ? "App on the phone" : "App"
-    return "\(label): \(approvalOneLine(request.app, max: promptAppMaxChars))"
+    let cleanApp = approvalOneLine(request.app, max: promptAppMaxChars)
+    let key = request.scope == "native_device_app" ? "prompt.generic.appPhoneLine" : "prompt.generic.appLine"
+    return strings.text(key, ["appName": cleanApp])
 }
 
-func buildApprovalPrompt(_ request: OperatorRequest) -> PromptContent {
-    let words = promptScopeWords(request.scope)
+func buildApprovalPrompt(_ request: OperatorRequest, strings: AppStrings = .mainBundle) -> PromptContent {
+    let words = promptScopeWords(request.scope, strings: strings)
     let needsAuth = promptNeedsOwnerAuthentication(request)
     var lines = [words.lead, ""]
     if !promptKnownApprovalScopes.contains(request.scope) {
-        lines.append("Check: \(approvalOneLine(request.scope, max: promptToolMaxChars))")
+        lines.append(strings.text("prompt.generic.checkLine", ["check": approvalOneLine(request.scope, max: promptToolMaxChars)]))
     }
-    lines.append("Tool: \(approvalOneLine(request.tool, max: promptToolMaxChars))")
-    if let line = promptAppLine(request) { lines.append(line) }
-    if !request.category.isEmpty { lines.append("Category: \(approvalCategoryWords(request.category).what)") }
-    lines.append(promptQuoted("Request, unverified", request.summary, max: promptSummaryMaxChars))
-    lines.append(promptSessionLine(request))
-    if request.truncated { lines.append(promptTruncatedLine) }
+    lines.append(strings.text("prompt.generic.toolLine", ["tool": approvalOneLine(request.tool, max: promptToolMaxChars)]))
+    if let line = promptAppLine(request, strings: strings) { lines.append(line) }
+    if !request.category.isEmpty {
+        lines.append(strings.text("prompt.generic.categoryLine", ["category": approvalCategoryLabel(request.category, strings: strings)]))
+    }
+    let cleanSummary = approvalOneLine(request.summary, max: promptSummaryMaxChars)
+    let summaryText = cleanSummary.isEmpty ? strings.text("prompt.generic.emptyValue") : cleanSummary
+    lines.append(strings.text("prompt.generic.requestLine", ["summary": summaryText]))
+    lines.append(promptSessionLine(request, strings: strings))
+    if request.truncated { lines.append(strings.text("prompt.generic.truncated")) }
     lines.append("")
-    lines.append("Allow covers this one request.")
-    if needsAuth { lines.append(promptAuthenticationLine) }
+    lines.append(strings.text("prompt.generic.onceOnly"))
+    if needsAuth { lines.append(strings.text("prompt.authLine")) }
     return PromptContent(
         kind: .approval, title: words.title, informative: lines.joined(separator: "\n"),
-        buttons: [approvalDenyButton, approvalAllowButton], actions: [.deny, .allow], escape: .deny,
-        accessory: .none, needsOwnerAuthentication: needsAuth, authenticationReason: promptAuthenticationReason(request))
+        buttons: [strings.text("prompt.button.deny"), strings.text("prompt.button.allow")],
+        actions: [.deny, .allow], escape: .deny, accessory: .none,
+        needsOwnerAuthentication: needsAuth,
+        authenticationReason: promptAuthenticationReason(request, strings: strings))
 }
 
 // MARK: - await_human
 
 /// A choice as a pop-up item or a list line: numbered, so two choices that
 /// clean to the same text stay apart, and NSPopUpButton never merges them.
-func promptChoiceTitle(_ index: Int, _ raw: String, max: Int) -> String {
+func promptChoiceTitle(_ index: Int, _ raw: String, max: Int, strings: AppStrings = .mainBundle) -> String {
     let text = approvalOneLine(raw, max: max)
-    return "\(index + 1). \(text.isEmpty ? "(empty)" : text)"
+    return "\(index + 1). \(text.isEmpty ? strings.text("prompt.human.emptyChoice") : text)"
 }
 
-let promptOKButton = "OK"
-let promptAbortButton = "Abort"
-let promptNoButton = "No"
-let promptYesButton = "Yes"
-let promptCancelButton = "Cancel"
-let promptChooseButton = "Choose"
-
-func buildHumanPrompt(_ request: OperatorRequest) -> PromptContent {
+func buildHumanPrompt(_ request: OperatorRequest, strings: AppStrings = .mainBundle) -> PromptContent {
     var lines: [String] = []
     let title: String
     var buttons: [String]
@@ -237,58 +261,70 @@ func buildHumanPrompt(_ request: OperatorRequest) -> PromptContent {
     var accessory = PromptAccessory.none
     switch request.kind {
     case .acknowledge:
-        title = "An agent is waiting for you"
-        lines.append("Do what the agent asks, then click OK. Abort stops the agent's wait.")
-        buttons = [promptOKButton, promptAbortButton]
+        title = strings.text("prompt.human.acknowledge.title")
+        lines.append(strings.text("prompt.human.acknowledge.lead"))
+        buttons = [strings.text("prompt.human.button.ok"), strings.text("prompt.human.button.abort")]
         actions = [.done, .abort]
     case .confirm:
-        title = "An agent asks a yes or no question"
-        lines.append("Your answer goes back to the agent. Escape aborts the question.")
-        buttons = [promptNoButton, promptYesButton]
+        title = strings.text("prompt.human.confirm.title")
+        lines.append(strings.text("prompt.human.confirm.lead"))
+        buttons = [strings.text("prompt.human.button.no"), strings.text("prompt.human.button.yes")]
         actions = [.confirm(false), .confirm(true)]
     case .choose:
-        title = "An agent asks you to pick one"
-        lines.append("Your pick goes back to the agent. Cancel aborts the question.")
+        title = strings.text("prompt.human.choose.title")
+        lines.append(strings.text("prompt.human.choose.lead"))
         let choices = Array(request.choices.prefix(operatorMaxChoices))
         if choices.count <= promptMaxChoiceButtons {
-            buttons = [promptCancelButton] + choices.indices.map { promptChoiceTitle($0, choices[$0], max: promptChoiceButtonMaxChars) }
+            buttons = [strings.text("prompt.human.button.cancel")]
+                + choices.indices.map { promptChoiceTitle($0, choices[$0], max: promptChoiceButtonMaxChars, strings: strings) }
             actions = [.abort] + choices.indices.map { PromptAction.pick($0) }
         } else {
-            buttons = [promptCancelButton, promptChooseButton]
+            buttons = [strings.text("prompt.human.button.cancel"), strings.text("prompt.human.button.choose")]
             actions = [.abort, .pickSelected]
-            accessory = .choices(choices.indices.map { promptChoiceTitle($0, choices[$0], max: promptChoiceMaxChars) })
+            accessory = .choices(choices.indices.map { promptChoiceTitle($0, choices[$0], max: promptChoiceMaxChars, strings: strings) })
         }
     case .input, .approval:
-        title = "An agent asks you to type an answer"
-        lines.append("What you type goes back to the agent. Cancel aborts the question.")
-        if request.secret { lines.append("The text is hidden as you type.") }
-        buttons = [promptOKButton, promptCancelButton]
+        title = strings.text("prompt.human.input.title")
+        lines.append(strings.text("prompt.human.input.lead"))
+        if request.secret { lines.append(strings.text("prompt.human.input.secretHint")) }
+        buttons = [strings.text("prompt.human.button.ok"), strings.text("prompt.human.button.cancel")]
         actions = [.submitText, .abort]
         accessory = .text(secret: request.secret)
     }
     lines.append("")
-    lines.append(promptQuoted("Message from the agent, unverified", request.prompt, max: promptTextMaxChars))
+    let cleanPrompt = approvalOneLine(request.prompt, max: promptTextMaxChars)
+    let messageText = cleanPrompt.isEmpty ? strings.text("prompt.generic.emptyValue") : cleanPrompt
+    lines.append(strings.text("prompt.human.messageLine", ["message": messageText]))
     if request.kind == .choose && request.choices.count <= promptMaxChoiceButtons {
         // The buttons are cut short; the list shows each choice in full.
-        lines.append("Choices, unverified:")
-        for (i, c) in request.choices.enumerated() { lines.append(promptChoiceTitle(i, c, max: promptChoiceMaxChars)) }
+        lines.append(strings.text("prompt.human.choicesHeading"))
+        for (i, c) in request.choices.enumerated() {
+            lines.append(promptChoiceTitle(i, c, max: promptChoiceMaxChars, strings: strings))
+        }
     }
     if request.omittedChoices > 0 {
-        lines.append("Browxai left out \(request.omittedChoices) more choice\(request.omittedChoices == 1 ? "" : "s").")
+        let omittedKey = request.omittedChoices == 1 ? "prompt.human.omittedChoices.one" : "prompt.human.omittedChoices.other"
+        lines.append(strings.text(omittedKey, ["count": String(request.omittedChoices)]))
     }
-    lines.append(promptSessionLine(request))
-    if request.truncated { lines.append(promptTruncatedLine) }
+    lines.append(promptSessionLine(request, strings: strings))
+    if request.truncated { lines.append(strings.text("prompt.generic.truncated")) }
     return PromptContent(
         kind: request.kind, title: title, informative: lines.joined(separator: "\n"), buttons: buttons,
         actions: actions, escape: .abort, accessory: accessory, needsOwnerAuthentication: false, authenticationReason: nil)
 }
 
-/// The alert for any request. A desktop app open on a named macOS app keeps the
-/// alert that names the installed app.
-func buildPromptContent(_ request: OperatorRequest, installedName: String?) -> PromptContent {
-    guard request.kind == .approval else { return buildHumanPrompt(request) }
-    if approvalIsShowable(request) { return promptContent(fromApproval: buildApprovalAlert(request, installedName: installedName)) }
-    return buildApprovalPrompt(request)
+/// The alert for any request. A desktop app open on a named macOS app uses the
+/// dedicated desktop alert with verified app name and code-signing facts.
+func buildPromptContent(
+    _ request: OperatorRequest,
+    facts: DesktopAppFacts = DesktopAppFacts(),
+    strings: AppStrings = .mainBundle
+) -> PromptContent {
+    guard request.kind == .approval else { return buildHumanPrompt(request, strings: strings) }
+    if approvalIsShowable(request) {
+        return promptContent(fromApproval: buildApprovalAlert(request, facts: facts, strings: strings))
+    }
+    return buildApprovalPrompt(request, strings: strings)
 }
 
 /// Whether the app puts the request on screen. A choose needs 1 to 32 choices;
@@ -308,12 +344,13 @@ enum PromptPress: Equatable {
     case abandoned
 }
 
-/// What the presenter reports. `selected` and `text` are read from the
-/// accessory only for a button press.
+/// What the presenter reports. `selected`, `text`, and `rememberAlways` are
+/// read from the accessory only for a button press.
 struct PromptReturn: Equatable {
     let press: PromptPress
     var selected: Int? = nil
     var text: String? = nil
+    var rememberAlways: Bool = false
 }
 
 /// `NSApplication.ModalResponse` raw values: the first button is 1000, the
@@ -327,14 +364,21 @@ func promptPress(modalResponseRaw raw: Int, buttonCount: Int) -> PromptPress {
 
 enum PromptOutcome: Equatable {
     case answer(OperatorUIAnswer, notice: String?)
-    case authenticate(reason: String)
+    case authenticate(reason: String, rememberAlways: Bool)
 }
 
-let promptInputTooLongNotice = "The typed answer was over \(operatorMaxInputChars) characters, so the question was aborted."
+func promptInputTooLongNotice(strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.human.inputTooLong", ["max": String(operatorMaxInputChars)])
+}
 
 /// What the app sends for how the alert came down. Anything that does not fit
 /// the kind is the request's refusal. Never a grant.
-func promptOutcome(_ request: OperatorRequest, _ content: PromptContent, _ ret: PromptReturn) -> PromptOutcome {
+func promptOutcome(
+    _ request: OperatorRequest,
+    _ content: PromptContent,
+    _ ret: PromptReturn,
+    strings: AppStrings = .mainBundle
+) -> PromptOutcome {
     let refusal = PromptOutcome.answer(OperatorUIAnswer(decision: request.refusal), notice: nil)
     let action: PromptAction
     switch ret.press {
@@ -346,14 +390,37 @@ func promptOutcome(_ request: OperatorRequest, _ content: PromptContent, _ ret: 
     case .abandoned:
         return refusal
     }
-    func done(_ value: OperatorAnswerValue) -> PromptOutcome { .answer(OperatorUIAnswer(decision: .done, value: value), notice: nil) }
+    func done(_ value: OperatorAnswerValue) -> PromptOutcome {
+        .answer(OperatorUIAnswer(decision: .done, value: value), notice: nil)
+    }
     switch (request.kind, action) {
     case (.approval, .deny):
         return .answer(OperatorUIAnswer(decision: .deny), notice: nil)
     case (.approval, .allow):
         if content.needsOwnerAuthentication || promptNeedsOwnerAuthentication(request) {
-            let reason = content.authenticationReason ?? promptAuthenticationReason(request) ?? "let an agent go ahead"
-            return .authenticate(reason: reason)
+            // SECURITY: Defense in depth. Even if a caller/presenter sets
+            // `rememberAlways: true`, refuse to treat it as rememberable unless
+            // the content allowed it, the daemon offered it, the app is a valid
+            // non-permabanned non-high-reach macOS bundle, and signer checks passed.
+            let remember = ret.rememberAlways
+                && content.canRemember
+                && request.rememberable
+                && approvalIsShowable(request)
+                && request.category.isEmpty
+                && desktopHighReachCategory(request.app) == nil
+                && !isBuiltInPermabanned(request.app)
+            let fallbackReason = strings.text("prompt.scope.authReason.fallback")
+            if remember {
+                let reason = content.alwaysAuthenticationReason
+                    ?? content.authenticationReason
+                    ?? promptAuthenticationReason(request, strings: strings)
+                    ?? fallbackReason
+                return .authenticate(reason: reason, rememberAlways: true)
+            }
+            let reason = content.authenticationReason
+                ?? promptAuthenticationReason(request, strings: strings)
+                ?? fallbackReason
+            return .authenticate(reason: reason, rememberAlways: false)
         }
         return .answer(OperatorUIAnswer(decision: .approve), notice: nil)
     case (.acknowledge, .done):
@@ -368,7 +435,7 @@ func promptOutcome(_ request: OperatorRequest, _ content: PromptContent, _ ret: 
     case (.input, .submitText):
         guard let text = ret.text else { return refusal }
         guard operatorJSLength(text) <= operatorMaxInputChars else {
-            return .answer(OperatorUIAnswer(decision: .abort), notice: promptInputTooLongNotice)
+            return .answer(OperatorUIAnswer(decision: .abort), notice: promptInputTooLongNotice(strings: strings))
         }
         return done(.text(text))
     default:
@@ -380,22 +447,33 @@ func promptOutcome(_ request: OperatorRequest, _ content: PromptContent, _ ret: 
 
 /// The one-line notice when a prompt goes away unanswered. Nil when the app is
 /// quitting.
-func promptAbandonNotice(_ kind: OperatorPromptKind, _ cause: OperatorAbandonCause) -> String? {
-    if kind == .approval { return approvalAbandonNotice(cause) }
+func promptAbandonNotice(
+    _ kind: OperatorPromptKind,
+    _ cause: OperatorAbandonCause,
+    strings: AppStrings = .mainBundle
+) -> String? {
+    if kind == .approval { return approvalAbandonNotice(cause, strings: strings) }
     switch cause {
-    case .daemonTimeout, .serverTimeout: return "A question from an agent expired."
-    case .cancelled: return "A question from an agent was withdrawn."
-    case .disconnected: return "A question from an agent ended when the daemon disconnected."
+    case .daemonTimeout, .serverTimeout: return strings.text("prompt.human.abandon.expired")
+    case .cancelled: return strings.text("prompt.human.abandon.cancelled")
+    case .disconnected: return strings.text("prompt.human.abandon.disconnected")
     case .shutdown: return nil
     }
 }
 
-func promptAuthenticationNotice(_ request: OperatorRequest, _ result: OwnerAuthenticationResult) -> String? {
-    if approvalIsShowable(request) { return approvalAuthenticationNotice(result, verb: approvalVerb(request)) }
+func promptAuthenticationNotice(
+    _ request: OperatorRequest,
+    _ result: OwnerAuthenticationResult,
+    strings: AppStrings = .mainBundle
+) -> String? {
+    if approvalIsShowable(request) {
+        return approvalAuthenticationNotice(result, verb: approvalVerb(request), strings: strings)
+    }
+    let noun = strings.text("prompt.auth.noun.request")
     switch result {
     case .authenticated: return nil
-    case .cancelled: return "Authentication was cancelled, so the request was denied."
-    case .failed: return "Authentication did not succeed, so the request was denied."
-    case .unavailable: return "This Mac could not ask for Touch ID or your login password, so the request was denied."
+    case .cancelled: return strings.text("prompt.auth.cancelled", ["noun": noun])
+    case .failed: return strings.text("prompt.auth.failed", ["noun": noun])
+    case .unavailable: return strings.text("prompt.auth.unavailable", ["noun": noun])
     }
 }

@@ -1,46 +1,46 @@
 // Pure model for the approval alert the menu-bar app shows when an agent asks
 // to open a desktop session on a named macOS app, or to launch one from inside
 // a session (the `native_desktop_app` hold, tool `open_session` or
-// `desktop_app_launch`). Every other prompt's text is in status-prompt-model.swift,
-// and the flow that shows them all is status-prompt-flow-model.swift. No
-// AppKit and no LocalAuthentication: the presenter and the authenticator are
-// seams (status-prompt-coordinator.swift), so the self-check drives every path
-// with fakes.
+// `desktop_app_launch`; RFC 0025 Slice P5). Every other prompt's text is in
+// status-prompt-model.swift, and the flow that shows them all is
+// status-prompt-flow-model.swift. No AppKit and no LocalAuthentication: the
+// presenter, the authenticator, the app facts lookup, and the sealed settings
+// writer are seams (status-prompt-coordinator.swift), so the self-check drives
+// every path with fakes.
 //
-// What the alert says:
-// - The title names the app by the name its installed bundle gives, looked up
-//   from the trusted bundle id. The bundle id itself is on its own line.
-// - The category from browxai's high-reach table, in plain words.
-// - The action, fixed text per tool: "open a desktop session on this app", or
-//   "launch this app on this Mac" for `desktop_app_launch`. The title, the
-//   category sentence, the authentication reason and the notices follow the
-//   same split. Only the exact tool `desktop_app_launch` reads as a launch; any
-//   other value, missing, unknown, long or with control characters, reads as a
-//   session open, and the tool text itself is never shown.
-// - The agent's session name, on a line marked as unverified: cut to
-//   `approvalSessionMaxChars`, with control, bidi and other format characters
-//   removed by the release notes sanitizer.
-// - Deny is the default button and Escape; Allow is the second. No "remember".
-//
-// Who decides: Allow on an app with a high-reach category asks for owner
-// authentication (Touch ID, an Apple Watch or the login password) through the
-// same gate the Capabilities pane uses. A cancelled, failed or unavailable
-// authentication is a deny. An app with no category (an app that is not on the
-// desktop apps list) is allowed by the button alone.
-//
-// Abandoned prompts: when browxai cancels, its 90 second wait or the app's own
-// timer runs out, the daemon disconnects or the app quits, the alert or the
-// authentication sheet goes away and nothing is sent for it. The status item
-// records a one-line notice.
+// What the alert says (RFC 0025 sections 4 and 5):
+// - Every person-facing string comes from the shared localized catalog
+//   (macos/launcher/{en,es}.lproj/Localizable.strings via AppStrings).
+// - The title and body name the app by its localized bundle display name
+//   (`CFBundleDisplayName` else `CFBundleName`), cleaned by `approvalOneLine`
+//   and cut to `approvalAppNameMaxChars` (60). With neither, the fallback
+//   slot (`prompt.appNameFallback`) is used. The bundle identifier is NEVER
+//   shown in a prompt.
+// - The verified code-signing line (`apple`, `identifiedDeveloper`, `unsigned`)
+//   sits directly under the app line.
+// - The action line follows `open_session` vs `desktop_app_launch`. Only the
+//   exact tool `desktop_app_launch` reads as a launch; any other value reads as
+//   an open, and the tool text itself is never shown.
+// - Risk lines appear for any high-reach category (known or unknown), for any
+//   unsigned/ad-hoc/invalid app, and for `axTree` / `backgroundAx` facts.
+// - The agent's session label is marked unverified, sanitized, and cut to 64.
+// - Deny is the default button and Escape; Allow is second.
+// - "Always allow" checkbox is offered ONLY when:
+//     1. The daemon sent `rememberable: true`,
+//     2. The app is a valid non-permabanned macOS bundle ID,
+//     3. The app is NOT high-reach (P5 keeps the box hidden on high-reach; P8
+//        unlocks high-reach "Always allow" later), AND
+//     4. The app has a cryptographically verified Apple or Identified Developer
+//        signature (HARD INVARIANT: unsigned / ad-hoc / invalid / unverifiable
+//        apps MUST NEVER be rememberable).
+// - EVERY Allow on a desktop prompt (box clear or checked, normal or high-reach)
+//   requires one owner authentication (`LAContext` `.deviceOwnerAuthentication`).
+//   A cancelled, failed or unavailable authentication is a deny and writes nothing.
 
 import Foundation
 
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
-let approvalAction = "open a desktop session on this app"
-let approvalLaunchAction = "launch this app on this Mac"
-let approvalDenyButton = "Deny"
-let approvalAllowButton = "Allow"
 
 /// What the approval asks to do with the app, read from the frame's `tool`.
 enum ApprovalVerb: Equatable {
@@ -49,31 +49,9 @@ enum ApprovalVerb: Equatable {
 }
 
 /// The exact tool `desktop_app_launch` is a launch. Anything else falls back to
-/// the session open wording, the stricter-sounding of the two.
+/// the open wording, the stricter-sounding of the two.
 func approvalVerb(_ request: OperatorRequest) -> ApprovalVerb {
     request.tool == "desktop_app_launch" ? .launch : .open
-}
-
-/// The fixed words for one verb. `name` is the cleaned app name.
-struct ApprovalVerbWords: Equatable {
-    let verb: ApprovalVerb
-
-    var action: String { verb == .launch ? approvalLaunchAction : approvalAction }
-    /// Before the category's reach clause: "A session on it runs commands as you."
-    var subject: String { verb == .launch ? "A launch of it" : "A session on it" }
-    /// In "so each open asks you".
-    var each: String { verb == .launch ? "launch" : "open" }
-    /// In "so the app open was denied".
-    var noticeNoun: String { verb == .launch ? "app launch" : "app open" }
-
-    func title(_ name: String) -> String {
-        verb == .launch ? "Launch \(name)?" : "Open a session on \(name)?"
-    }
-
-    /// For the system sheet: "Browxai is trying to <reason>."
-    func reason(_ name: String) -> String {
-        verb == .launch ? "let an agent launch \(name)" : "let an agent open a session on \(name)"
-    }
 }
 
 /// Untrusted text as one short line: the release notes sanitizer, then line
@@ -120,108 +98,248 @@ private func approvalIsCombiningMark(_ s: Unicode.Scalar) -> Bool {
     }
 }
 
-/// Plain words for each category in browxai's high-reach table
-/// (src/engine/adapters/desktop/desktop-high-reach.ts).
-struct ApprovalCategoryWords: Equatable {
-    /// "a web browser", after "<app> is".
-    let what: String
-    /// What a session on it can do, as a clause after "a session on it".
-    let reach: String
-}
-
+/// All nine high-reach categories in browxai's table
+/// (src/engine/adapters/desktop/desktop-high-reach.ts, RFC 0025 section 2.2).
 let approvalHighReachCategories = [
-    "terminal", "script-editor", "browser", "password-manager", "system-settings", "installer", "remote-access", "security",
+    "terminal", "script-editor", "browser", "password-manager", "system-settings",
+    "installer", "remote-access", "security", "file-manager",
 ]
 
-func approvalCategoryWords(_ category: String) -> ApprovalCategoryWords {
+/// Catalog risk-line key for one high-reach category name. Unknown categories
+/// map to `prompt.desktop.risk.unknown` and are never echoed verbatim.
+func approvalRiskKey(for category: String) -> String {
     switch category {
-    case "browser": return ApprovalCategoryWords(what: "a web browser", reach: "reads and acts on web pages and the accounts signed in to them")
-    case "terminal": return ApprovalCategoryWords(what: "a terminal", reach: "runs commands as you")
-    case "script-editor": return ApprovalCategoryWords(what: "a script editor", reach: "writes and runs scripts as you")
-    case "password-manager": return ApprovalCategoryWords(what: "a password manager", reach: "reads your passwords and other secrets")
-    case "system-settings": return ApprovalCategoryWords(what: "a system settings app", reach: "changes how this Mac is set up")
-    case "installer": return ApprovalCategoryWords(what: "an installer", reach: "installs and removes software")
-    case "remote-access": return ApprovalCategoryWords(what: "a remote access app", reach: "reaches other computers")
-    case "security": return ApprovalCategoryWords(what: "a security tool", reach: "changes accounts and reads system logs")
-    default:
-        // A category this app does not know yet is still high reach.
-        return ApprovalCategoryWords(what: "on Browxai's high-reach list", reach: "reaches far past the app itself")
+    case "browser": return "prompt.desktop.risk.browser"
+    case "terminal": return "prompt.desktop.risk.terminal"
+    case "script-editor": return "prompt.desktop.risk.scriptEditor"
+    case "password-manager": return "prompt.desktop.risk.passwordManager"
+    case "system-settings": return "prompt.desktop.risk.systemTool"
+    case "installer": return "prompt.desktop.risk.installer"
+    case "remote-access": return "prompt.desktop.risk.remoteAccess"
+    case "security": return "prompt.desktop.risk.security"
+    case "file-manager": return "prompt.desktop.risk.fileManager"
+    case "unsigned": return "prompt.desktop.risk.unsigned"
+    default: return "prompt.desktop.risk.unknown"
     }
 }
 
-/// Whether Allow on this request needs owner authentication: any high-reach
-/// category, known or not.
-func approvalNeedsOwnerAuthentication(_ request: OperatorRequest) -> Bool {
-    !request.category.isEmpty
+/// Catalog short-label key for one category name (used in generic prompts and
+/// Settings descriptions).
+func approvalCategoryLabelKey(for category: String) -> String {
+    switch category {
+    case "browser": return "prompt.desktop.category.browser"
+    case "terminal": return "prompt.desktop.category.terminal"
+    case "script-editor": return "prompt.desktop.category.scriptEditor"
+    case "password-manager": return "prompt.desktop.category.passwordManager"
+    case "system-settings": return "prompt.desktop.category.systemTool"
+    case "installer": return "prompt.desktop.category.installer"
+    case "remote-access": return "prompt.desktop.category.remoteAccess"
+    case "security": return "prompt.desktop.category.security"
+    case "file-manager": return "prompt.desktop.category.fileManager"
+    case "unsigned": return "prompt.desktop.category.unsigned"
+    default: return "prompt.desktop.category.unknown"
+    }
 }
 
-/// Only a desktop app open on a named macOS app is ever shown.
+/// Localized short category label (e.g. "a web browser" / "un navegador web").
+func approvalCategoryLabel(_ category: String, strings: AppStrings = .mainBundle) -> String {
+    strings.text(approvalCategoryLabelKey(for: category))
+}
+
+/// Whether Allow on this desktop request needs owner authentication.
+/// RFC 0025 section 1.3 & Q1: EVERY desktop app prompt requires owner
+/// authentication on Allow (both Allow Once and Always Allow, normal and
+/// high-reach).
+func approvalNeedsOwnerAuthentication(_ request: OperatorRequest) -> Bool {
+    request.kind == .approval && request.scope == "native_desktop_app"
+}
+
+/// Only a desktop app open/launch on a named macOS app uses the dedicated
+/// desktop approval alert.
 func approvalIsShowable(_ request: OperatorRequest) -> Bool {
     request.kind == .approval && request.scope == "native_desktop_app" && isValidBundleId(request.app)
 }
 
-/// The app's display name: the installed bundle's name when there is one, else
-/// the bundle id. Cleaned like any outside text.
-func approvalAppName(bundleID: String, installedName: String?) -> String {
-    let name = approvalOneLine(installedName ?? "", max: approvalAppNameMaxChars)
-    return name.isEmpty ? bundleID : name
+/// Whether this desktop prompt may offer the "Always allow" checkbox and
+/// accept `rememberAlways == true` (RFC 0025 sections 1.1, 1.3, 4, 10.2 & Q9).
+///
+/// SECURITY:
+/// - Requires `request.rememberable == true` from the daemon.
+/// - Refuses built-in Permaban entries (Browxai family, System Settings, etc.).
+/// - Refuses high-reach apps in Slice P5 (checks both `request.category` and
+///   local `desktopHighReachCategory(request.app)` for defense in depth).
+/// - HARD INVARIANT: unsigned / ad-hoc / invalid / unverifiable apps MUST
+///   NEVER be rememberable (`facts.signer.isRememberable` must be true).
+func approvalCanRemember(_ request: OperatorRequest, facts: DesktopAppFacts) -> Bool {
+    guard approvalIsShowable(request) else { return false }
+    guard request.rememberable else { return false }
+    guard !isBuiltInPermabanned(request.app) else { return false }
+    guard request.category.isEmpty, desktopHighReachCategory(request.app) == nil else { return false }
+    guard facts.signer.isRememberable else { return false }
+    return true
+}
+
+/// The app's display name for a desktop prompt: the cleaned localized bundle
+/// name cut to `approvalAppNameMaxChars`, or `prompt.appNameFallback` when
+/// absent. NEVER falls back to the bundle identifier (RFC 0025 section 4).
+func approvalAppName(installedName: String?, strings: AppStrings = .mainBundle) -> String {
+    let cleaned = approvalOneLine(installedName ?? "", max: approvalAppNameMaxChars)
+    return cleaned.isEmpty ? strings.text("prompt.appNameFallback") : cleaned
+}
+
+/// Localized signer line for the verified `DesktopAppSigner`.
+func approvalSignerLine(_ signer: DesktopAppSigner, strings: AppStrings = .mainBundle) -> String {
+    switch signer {
+    case .apple:
+        return strings.text("prompt.desktop.signer.apple")
+    case .identifiedDeveloper(let name, _):
+        let cleanName = approvalOneLine(name, max: approvalDeveloperNameMaxChars)
+        if cleanName.isEmpty {
+            return strings.text("prompt.desktop.signer.unsigned")
+        }
+        return strings.text("prompt.desktop.signer.identifiedDeveloper", ["developerName": cleanName])
+    case .unsigned:
+        return strings.text("prompt.desktop.signer.unsigned")
+    }
+}
+
+/// Localized Touch ID reason when the "Always allow" checkbox is clear.
+func approvalOnceAuthReason(verb: ApprovalVerb, appName: String, strings: AppStrings = .mainBundle) -> String {
+    let key = verb == .launch ? "prompt.desktop.authReason.once.launch" : "prompt.desktop.authReason.once.open"
+    return strings.text(key, ["appName": appName])
+}
+
+/// Localized Touch ID reason when the "Always allow" checkbox is checked.
+func approvalAlwaysAuthReason(appName: String, strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.authReason.always", ["appName": appName])
 }
 
 struct ApprovalAlertContent: Equatable {
+    let appName: String
+    let iconPath: String?
     let title: String
     let informative: String
-    /// First is the default and Escape.
+    /// First is Deny (default and Escape); second is Allow.
     let buttons: [String]
     let needsOwnerAuthentication: Bool
-    /// For the system sheet: "Browxai is trying to <reason>."
-    let authenticationReason: String?
+    /// Touch ID reason for Allow Once (box clear).
+    let authenticationReason: String
+    /// True only when the "Always allow" checkbox may be offered and checked.
+    let canRemember: Bool
+    /// Checkbox label when `canRemember` is true.
+    let alwaysLabel: String?
+    /// Checkbox help line when `canRemember` is true.
+    let alwaysHelp: String?
+    /// Touch ID reason for Always Allow (box checked) when `canRemember` is true.
+    let alwaysAuthenticationReason: String?
 }
 
-func buildApprovalAlert(_ request: OperatorRequest, installedName: String?) -> ApprovalAlertContent {
-    let name = approvalAppName(bundleID: request.app, installedName: installedName)
-    let needsAuth = approvalNeedsOwnerAuthentication(request)
-    let verb = ApprovalVerbWords(verb: approvalVerb(request))
-    var lines: [String] = []
-    if needsAuth {
-        let words = approvalCategoryWords(request.category)
-        lines.append("\(name) is \(words.what). \(verb.subject) \(words.reach).")
-    } else {
-        lines.append("\(name) is not on the desktop apps list, so each \(verb.each) asks you.")
+/// Build the localized desktop app approval alert from the daemon's facts and
+/// the locally inspected bundle facts (`DesktopAppFacts`).
+func buildApprovalAlert(
+    _ request: OperatorRequest,
+    facts: DesktopAppFacts,
+    strings: AppStrings = .mainBundle
+) -> ApprovalAlertContent {
+    let name = approvalAppName(installedName: facts.displayName, strings: strings)
+    let verb = approvalVerb(request)
+    let titleKey = verb == .launch ? "prompt.desktop.ask.launch.title" : "prompt.desktop.ask.open.title"
+    let bodyKey = verb == .launch ? "prompt.desktop.ask.launch.body" : "prompt.desktop.ask.open.body"
+    let actionKey = verb == .launch ? "prompt.desktop.actionLine.launch" : "prompt.desktop.actionLine.open"
+
+    // Effective category: prefer daemon fact, fall back to local high-reach table for defense in depth.
+    let effectiveCategory = !request.category.isEmpty ? request.category : (desktopHighReachCategory(request.app) ?? "")
+
+    var lines: [String] = [
+        strings.text(bodyKey, ["appName": name]),
+        approvalSignerLine(facts.signer, strings: strings),
+        strings.text(actionKey),
+    ]
+    if !effectiveCategory.isEmpty {
+        lines.append(strings.text(approvalRiskKey(for: effectiveCategory), ["appName": name]))
     }
-    lines.append("")
-    lines.append("App: \(request.app)")
-    lines.append("Action: \(verb.action)")
-    let session = approvalOneLine(request.session, max: approvalSessionMaxChars)
-    lines.append("Session name from the agent, unverified: \(session.isEmpty ? "(none)" : "\"\(session)\"")")
-    if needsAuth {
-        lines.append("")
-        lines.append("Allow asks for Touch ID, your Apple Watch or your login password.")
+    if !facts.signer.isRememberable {
+        lines.append(strings.text("prompt.desktop.risk.unsigned", ["appName": name]))
     }
+    if request.axTree {
+        lines.append(strings.text("prompt.desktop.risk.axTree", ["appName": name]))
+    }
+    if request.backgroundAx {
+        lines.append(strings.text("prompt.desktop.risk.backgroundInput", ["appName": name]))
+    }
+
+    let cleanedSession = approvalOneLine(request.session, max: approvalSessionMaxChars)
+    let agentLabel = cleanedSession.isEmpty ? strings.text("prompt.generic.emptyValue") : cleanedSession
+    lines.append(strings.text("prompt.agentNameLine", ["agentName": agentLabel]))
+    lines.append(strings.text("prompt.authLine"))
+
+    let canRemember = approvalCanRemember(request, facts: facts)
+    let settingsPlace = strings.text("settings.desktopApps.settingsPlace")
+    let alwaysLabel = canRemember ? strings.text("prompt.desktop.always.label", ["appName": name]) : nil
+    let alwaysHelp = canRemember
+        ? strings.text("prompt.desktop.always.help", ["appName": name, "settingsPlace": settingsPlace])
+        : nil
+    let onceReason = approvalOnceAuthReason(verb: verb, appName: name, strings: strings)
+    let alwaysReason = canRemember ? approvalAlwaysAuthReason(appName: name, strings: strings) : nil
+
     return ApprovalAlertContent(
-        title: verb.title(name),
+        appName: name,
+        iconPath: facts.bundlePath,
+        title: strings.text(titleKey, ["appName": name]),
         informative: lines.joined(separator: "\n"),
-        buttons: [approvalDenyButton, approvalAllowButton],
-        needsOwnerAuthentication: needsAuth,
-        authenticationReason: needsAuth ? verb.reason(name) : nil)
+        buttons: [strings.text("prompt.button.deny"), strings.text("prompt.button.allow")],
+        needsOwnerAuthentication: true,
+        authenticationReason: onceReason,
+        canRemember: canRemember,
+        alwaysLabel: alwaysLabel,
+        alwaysHelp: alwaysHelp,
+        alwaysAuthenticationReason: alwaysReason)
 }
+
+// MARK: - Localized desktop notices
 
 /// The one-line notice for the status item when a prompt goes away unanswered.
 /// Nil when the app is quitting.
-func approvalAbandonNotice(_ cause: OperatorAbandonCause) -> String? {
+func approvalAbandonNotice(_ cause: OperatorAbandonCause, strings: AppStrings = .mainBundle) -> String? {
     switch cause {
-    case .daemonTimeout, .serverTimeout: return "An approval request expired."
-    case .cancelled: return "An approval request was withdrawn."
-    case .disconnected: return "An approval request ended when the daemon disconnected."
+    case .daemonTimeout, .serverTimeout: return strings.text("prompt.abandon.expired")
+    case .cancelled: return strings.text("prompt.abandon.cancelled")
+    case .disconnected: return strings.text("prompt.abandon.disconnected")
     case .shutdown: return nil
     }
 }
 
-func approvalAuthenticationNotice(_ result: OwnerAuthenticationResult, verb: ApprovalVerb = .open) -> String? {
-    let noun = ApprovalVerbWords(verb: verb).noticeNoun
+func approvalAuthenticationNotice(
+    _ result: OwnerAuthenticationResult,
+    verb: ApprovalVerb = .open,
+    strings: AppStrings = .mainBundle
+) -> String? {
+    let nounKey = verb == .launch ? "prompt.auth.noun.launch" : "prompt.auth.noun.open"
+    let noun = strings.text(nounKey)
     switch result {
     case .authenticated: return nil
-    case .cancelled: return "Authentication was cancelled, so the \(noun) was denied."
-    case .failed: return "Authentication did not succeed, so the \(noun) was denied."
-    case .unavailable: return "This Mac could not ask for Touch ID or your login password, so the \(noun) was denied."
+    case .cancelled: return strings.text("prompt.auth.cancelled", ["noun": noun])
+    case .failed: return strings.text("prompt.auth.failed", ["noun": noun])
+    case .unavailable: return strings.text("prompt.auth.unavailable", ["noun": noun])
     }
+}
+
+func desktopPersistSavedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.persistSaved", ["appName": appName])
+}
+
+func desktopPersistFailedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.persistFailed", ["appName": appName])
+}
+
+func desktopCooldownNotice(appName: String, minutes: Int, strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.cooldown", ["appName": appName, "minutes": String(minutes)])
+}
+
+func desktopBannedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.banned", ["appName": appName])
+}
+
+func desktopSelfBlockedNotice(strings: AppStrings = .mainBundle) -> String {
+    strings.text("prompt.desktop.self")
 }

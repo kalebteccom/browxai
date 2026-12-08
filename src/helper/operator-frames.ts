@@ -36,6 +36,12 @@ export type OperatorPrompt =
       rememberable?: boolean;
       /** Expiry window in days for a high-reach "Always allow" (after P8). */
       expiryDays?: number;
+      /** True when the desktop session enables web page reading for this app
+       *  (`BROWX_DESKTOP_AX_TREE_APPS`, RFC 0025 section 5.1). Only emitted when true. */
+      axTree?: boolean;
+      /** True when background Accessibility input is active (RFC 0025 section 5.1).
+       *  Only emitted when true. */
+      backgroundAx?: boolean;
     }
   | {
       kind: "human";
@@ -123,6 +129,8 @@ export function requestFrame(
       ...(p.rememberable === true && p.expiryDays !== undefined
         ? { expiryDays: p.expiryDays }
         : {}),
+      ...(p.axTree === true ? { axTree: true } : {}),
+      ...(p.backgroundAx === true ? { backgroundAx: true } : {}),
       untrusted: ["summary", "session"],
       answers,
       ...(p.grantable ? { grantScopes: ["session", "workspace"] } : {}),

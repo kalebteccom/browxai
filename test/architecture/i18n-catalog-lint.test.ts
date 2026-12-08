@@ -18,7 +18,7 @@
 // Fix a failure in the catalog, never here, unless a rule itself is wrong.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BANNED_WORDS, CONTRAST_CLOSER } from "../../scripts/check-copy-rules.mjs";
@@ -74,6 +74,13 @@ function codeReferences(): Set<string> {
   const installerPath = join(ROOT, "scripts/install.sh");
   for (const m of readCachedFile(installerPath).matchAll(literal)) {
     refs.add(m[1]!);
+  }
+  const launcherDir = join(ROOT, "macos/launcher");
+  for (const entry of readdirSync(launcherDir)) {
+    if (!entry.endsWith(".swift") || entry.endsWith("-check.swift")) continue;
+    for (const m of readCachedFile(join(launcherDir, entry)).matchAll(literal)) {
+      refs.add(m[1]!);
+    }
   }
   return refs;
 }

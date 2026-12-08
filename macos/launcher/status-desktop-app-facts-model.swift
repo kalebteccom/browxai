@@ -1,0 +1,233 @@
+// Pure model for installed macOS desktop app facts (localized display name,
+// code-signing identity) and prompt-driven Permanent Allow settings updates
+// (RFC 0025 sections 3.6, 4 and 7 row P10). No AppKit, no Security.framework
+// IO and no disk IO: status-desktop-app-facts-io.swift provides the thin
+// macOS adapter and status-desktop-app-facts-check.swift tests every rule.
+//
+// SECURITY:
+// - Display names are untrusted bundle metadata and can spoof another app.
+//   The prompt pairs the cleaned display name with cryptographically verified
+//   code-signing facts (`DesktopAppSigner`).
+// - Unsigned, ad-hoc signed, self-signed, tampered, invalid, unreadable, or
+//   uninstalled apps all classify as `.unsigned` (fail closed) and MUST NEVER
+//   be rememberable (`signer.isRememberable == false`).
+// - Bundle identifiers are never returned as a display name fallback.
+
+import Foundation
+
+/// Maximum cleaned character length for a developer organization name in the
+/// prompt's signer line (`prompt.desktop.signer.identifiedDeveloper`, pinned
+/// by `i18n-catalog-lint.test.ts`).
+let approvalDeveloperNameMaxChars = 40
+
+/// Cryptographically verified code-signing classification of an installed app.
+enum DesktopAppSigner: Equatable {
+    /// Valid signature anchored to Apple (`anchor apple`).
+    case apple
+    /// Valid Developer ID Application or Mac App Store signature with a
+    /// verified 10-character Apple Team ID and cleaned developer name.
+    case identifiedDeveloper(name: String, teamID: String)
+    /// Unsigned, ad-hoc signed, self-signed, invalid/tampered signature,
+    /// unreadable bundle, or app not installed.
+    case unsigned
+
+    /// HARD INVARIANT (RFC 0025 section 4 & Q9): only apps with a verified
+    /// Apple or Identified Developer signature may ever be remembered in
+    /// Permanent Allow. Unsigned / ad-hoc / invalid apps MUST NEVER be
+    /// rememberable.
+    var isRememberable: Bool {
+        switch self {
+        case .apple, .identifiedDeveloper: return true
+        case .unsigned: return false
+        }
+    }
+}
+
+/// Verified metadata for an installed macOS app, resolved from its bundle ID.
+struct DesktopAppFacts: Equatable {
+    /// Localized bundle display name (`CFBundleDisplayName` else `CFBundleName`),
+    /// cleaned by `approvalOneLine` and cut to `approvalAppNameMaxChars`, or nil.
+    /// Never a bundle identifier.
+    let displayName: String?
+    /// Code-signing facts for the installed bundle. Defaults to `.unsigned`.
+    let signer: DesktopAppSigner
+    /// Optional resolved bundle path used only to load the app icon in AppKit.
+    /// Never displayed in prompt text.
+    let bundlePath: String?
+
+    init(displayName: String? = nil, signer: DesktopAppSigner = .unsigned, bundlePath: String? = nil) {
+        self.displayName = displayName
+        self.signer = signer
+        self.bundlePath = bundlePath
+    }
+}
+
+/// Injectable seam for resolving installed app display name, icon path, and
+/// code-signing facts from a validated macOS bundle identifier.
+protocol DesktopAppFactsProvider: AnyObject {
+    func appFacts(bundleID: String) -> DesktopAppFacts
+}
+
+/// Raw code-signing observations extracted by the thin Security.framework IO
+/// layer and fed into pure `classifyDesktopAppSigner`.
+struct DesktopAppSignatureInputs: Equatable {
+    let signatureValid: Bool
+    let isAdHoc: Bool
+    let isAppleSigned: Bool
+    let isIdentifiedDeveloper: Bool
+    let teamID: String?
+    let organization: String?
+    let subjectSummary: String?
+
+    init(
+        signatureValid: Bool,
+        isAdHoc: Bool,
+        isAppleSigned: Bool,
+        isIdentifiedDeveloper: Bool,
+        teamID: String? = nil,
+        organization: String? = nil,
+        subjectSummary: String? = nil
+    ) {
+        self.signatureValid = signatureValid
+        self.isAdHoc = isAdHoc
+        self.isAppleSigned = isAppleSigned
+        self.isIdentifiedDeveloper = isIdentifiedDeveloper
+        self.teamID = teamID
+        self.organization = organization
+        self.subjectSummary = subjectSummary
+    }
+}
+
+/// Read the app's display name from localized then unlocalized bundle Info
+/// dictionaries: `CFBundleDisplayName` first, then `CFBundleName`, cleaned by
+/// `approvalOneLine` and cut to `approvalAppNameMaxChars`. Returns nil when
+/// neither yields non-empty text (never falls back to a bundle ID or file name).
+func desktopAppDisplayName(localizedInfo: [String: Any]?, info: [String: Any]?) -> String? {
+    let candidates: [Any?] = [
+        localizedInfo?["CFBundleDisplayName"],
+        localizedInfo?["CFBundleName"],
+        info?["CFBundleDisplayName"],
+        info?["CFBundleName"],
+    ]
+    for raw in candidates {
+        guard let text = raw as? String else { continue }
+        let cleaned = approvalOneLine(text, max: approvalAppNameMaxChars)
+        if !cleaned.isEmpty { return cleaned }
+    }
+    return nil
+}
+
+private let developerSummaryPrefixes = [
+    "Developer ID Application: ",
+    "Apple Distribution: ",
+    "3rd Party Mac Developer Application: ",
+]
+
+/// Extract and sanitize the developer's human-readable name from the leaf
+/// certificate's Organization (`O`) field, falling back to the cleaned leaf
+/// subject summary (`CN` with Apple's prefix and trailing `(TEAMID)` stripped).
+/// Returns nil if nothing usable remains.
+func extractDeveloperDisplayName(organization: String?, subjectSummary: String?, teamID: String) -> String? {
+    if let org = organization {
+        let cleaned = approvalOneLine(org, max: approvalDeveloperNameMaxChars)
+        if !cleaned.isEmpty { return cleaned }
+    }
+    guard var summary = subjectSummary else { return nil }
+    summary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+    for prefix in developerSummaryPrefixes where summary.hasPrefix(prefix) {
+        summary = String(summary.dropFirst(prefix.count))
+        break
+    }
+    let suffix = " (\(teamID))"
+    if summary.hasSuffix(suffix) {
+        summary = String(summary.dropLast(suffix.count))
+    }
+    let cleaned = approvalOneLine(summary, max: approvalDeveloperNameMaxChars)
+    return cleaned.isEmpty ? nil : cleaned
+}
+
+/// Classify an app bundle's signature into `.apple`, `.identifiedDeveloper`,
+/// or `.unsigned`. Fails closed to `.unsigned` on any invalid, ad-hoc,
+/// self-signed, incomplete, or unverifiable signature.
+func classifyDesktopAppSigner(_ inputs: DesktopAppSignatureInputs) -> DesktopAppSigner {
+    guard inputs.signatureValid, !inputs.isAdHoc else { return .unsigned }
+    if inputs.isAppleSigned { return .apple }
+    guard inputs.isIdentifiedDeveloper,
+        let team = inputs.teamID,
+        isAppleTeamID(team),
+        let developerName = extractDeveloperDisplayName(
+            organization: inputs.organization,
+            subjectSummary: inputs.subjectSummary,
+            teamID: team)
+    else { return .unsigned }
+    return .identifiedDeveloper(name: developerName, teamID: team)
+}
+
+// MARK: - Write-then-answer Permanent Allow seam (RFC 0025 section 3.6)
+
+/// Result of attempting to persist a prompt's "Always allow" entry through P4's
+/// sealed settings writer and verifying the re-read file and seal on disk.
+enum DesktopAlwaysAllowPersistResult: Equatable {
+    case saved
+    case failed
+}
+
+/// Injectable seam for persisting a single owner-authenticated bundle ID into
+/// `daemon-settings.json` (`desktopAlwaysAllow`) with an HMAC seal before
+/// answering the daemon's prompt (RFC 0025 section 3.6 step 3).
+protocol DesktopAlwaysAllowWriter: AnyObject {
+    func persistAlwaysAllow(bundleID: String, completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void)
+}
+
+enum DesktopAlwaysAllowPrepareError: Error, Equatable {
+    case invalidBundleId
+    case builtInBan
+    case highReachNotRememberable
+    case tooManyEntries
+}
+
+/// Pure transformation that builds the next version 2 `DaemonSettings` holding
+/// `bundleID` in `desktopAlwaysAllow` (`via: .prompt`), preserving existing
+/// capabilities, permabans, default app, `axTreeApps`, and prior allows.
+///
+/// SECURITY:
+/// - Refuses invalid bundle IDs and built-in Permaban entries (Browxai family,
+///   System Settings, SecurityAgent, etc.).
+/// - Refuses high-reach apps unless `allowHighReach` is explicitly enabled
+///   (false in Slice P5; Slice P8 enables high-reach "Always allow" later).
+/// - Never removes or weakens any existing `desktopPermaban` entry.
+/// - Enforces the 256-entry cap (`maxDesktopListEntries`).
+func prepareAlwaysAllowSettingsWrite(
+    current: DaemonSettings?,
+    bundleID: String,
+    now: Date = Date(),
+    allowHighReach: Bool = false
+) -> Result<DaemonSettings, DesktopAlwaysAllowPrepareError> {
+    guard isValidBundleId(bundleID) else { return .failure(.invalidBundleId) }
+    guard !isBuiltInPermabanned(bundleID) else { return .failure(.builtInBan) }
+    if !allowHighReach, desktopHighReachCategory(bundleID) != nil {
+        return .failure(.highReachNotRememberable)
+    }
+
+    let timestamp = formatDesktopTimestamp(now)
+    var next: DaemonSettings
+    if let existing = current {
+        next = migrateDaemonSettingsToV2(existing, addedTimestamp: timestamp)
+    } else {
+        next = DaemonSettings(version: daemonSettingsVersionV2)
+    }
+    var entries = next.desktopAlwaysAllow ?? []
+    if let idx = entries.firstIndex(where: { sameBundleId($0.id, bundleID) }) {
+        // Promote a migrated entry to an explicit owner-authenticated prompt allow.
+        if entries[idx].via == .migrated {
+            entries[idx] = DesktopAlwaysAllowEntry(id: entries[idx].id, added: timestamp, via: .prompt)
+        }
+    } else {
+        guard entries.count < maxDesktopListEntries else {
+            return .failure(.tooManyEntries)
+        }
+        entries.append(DesktopAlwaysAllowEntry(id: bundleID, added: timestamp, via: .prompt))
+    }
+    next.desktopAlwaysAllow = entries
+    return .success(next)
+}

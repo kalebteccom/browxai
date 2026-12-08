@@ -16,6 +16,10 @@ export interface DesktopAppAsk {
   rememberable?: boolean;
   /** High-reach expiry length in days when offering "Always allow" (after P8). */
   expiryDays?: number;
+  /** True when the desktop session turns on web page reading for this app. */
+  axTree?: boolean;
+  /** True when background Accessibility input is enabled for this session. */
+  backgroundAx?: boolean;
 }
 
 /** The approval the operator sees. `app`, `category` and `rememberable` are
@@ -33,5 +37,7 @@ export function desktopAppPrompt(tool: string, ask: DesktopAppAsk): OperatorProm
     ...(ask.rememberable === true && ask.expiryDays !== undefined
       ? { expiryDays: ask.expiryDays }
       : {}),
+    ...(ask.axTree === true ? { axTree: true } : {}),
+    ...(ask.backgroundAx === true ? { backgroundAx: true } : {}),
   };
 }

@@ -19,6 +19,10 @@ import Foundation
 // MARK: - Limits, the same numbers as the TypeScript side
 
 let operatorProtocolVersion = 1
+/// Feature flag advertised in the app's `ready` frame once RFC 0025 P5 prompt
+/// owner authentication, signer verification, and write-then-answer are wired
+/// (matches `DESKTOP_PROMPT_V2_FEATURE` in src/helper/operator-channel-remember.ts).
+let operatorDesktopPromptV2Feature = "desktop-prompt-v2"
 /// A line longer than this drops the connection (`MAX_FRAME_BYTES`).
 let operatorMaxFrameBytes = 64 * 1024
 /// Upper bound on one grant (`MAX_GRANT_TTL_SECONDS`).
@@ -230,6 +234,12 @@ enum OperatorDecision: String, CaseIterable, Equatable {
     case approve, deny, done, abort
 }
 
+/// Result of the app's sealed "Always allow" write on a rememberable desktop
+/// prompt (RFC 0025 section 3.6; matches `OperatorRemember` in operator-protocol.ts).
+enum OperatorRemember: String, CaseIterable, Equatable {
+    case saved, failed
+}
+
 /// One request, as the app shows it. Every text field is untrusted: the agent or
 /// a page wrote it, so a card renders it as data.
 struct OperatorRequest: Equatable {
@@ -259,6 +269,16 @@ struct OperatorRequest: Equatable {
     /// Approval only: the app's high-reach category from browxai's own table
     /// (`terminal`, `browser`, ...). Empty when the app is not on it.
     var category: String = ""
+    /// Approval only: true when the daemon offers "Always allow" for this
+    /// desktop prompt (RFC 0025 section 3.6). The app still hides it for
+    /// unsigned, high-reach (in P5), or built-in-banned apps.
+    var rememberable: Bool = false
+    /// Approval only: true when the desktop session turns on web page reading
+    /// (`BROWX_DESKTOP_AX_TREE_APPS`) for this app (RFC 0025 section 5.1).
+    var axTree: Bool = false
+    /// Approval only: true when background Accessibility input is enabled for
+    /// this session (RFC 0025 section 5.1).
+    var backgroundAx: Bool = false
     /// Input only: the frame asks for the typed text to be hidden, so the alert
     /// shows a secure field. A frame without the field, as from a browxai older
     /// than it, is false. The typed text is handled as a secret either way.
@@ -362,10 +382,26 @@ func parseOperatorRequest(_ f: [String: Any]) -> OperatorRequestParse {
             }
             grantScopes = list
         }
+        var rememberable = false
+        if let raw = f["rememberable"] {
+            guard let flag = operatorBool(raw) else { return refuse("bad-rememberable") }
+            rememberable = flag
+        }
+        var axTree = false
+        if let raw = f["axTree"] {
+            guard let flag = operatorBool(raw) else { return refuse("bad-ax-tree") }
+            axTree = flag
+        }
+        var backgroundAx = false
+        if let raw = f["backgroundAx"] {
+            guard let flag = operatorBool(raw) else { return refuse("bad-background-ax") }
+            backgroundAx = flag
+        }
         return .request(OperatorRequest(
             id: id, session: session, kind: .approval, scope: scope, tool: tool, summary: summary,
             prompt: "", choices: [], answers: answers, grantScopes: grantScopes,
-            truncated: truncated, omittedChoices: 0, daemonTimeoutMs: timeout, app: app, category: category))
+            truncated: truncated, omittedChoices: 0, daemonTimeoutMs: timeout, app: app, category: category,
+            rememberable: rememberable, axTree: axTree, backgroundAx: backgroundAx))
     case "human":
         guard answers == [.done, .abort] else { return refuse("bad-answers") }
         guard let humanText = f["humanKind"] as? String, let kind = OperatorPromptKind(rawValue: humanText),
@@ -416,6 +452,7 @@ struct OperatorUIAnswer: Equatable {
     let decision: OperatorDecision
     var value: OperatorAnswerValue = .none
     var grant: OperatorGrant? = nil
+    var remember: OperatorRemember? = nil
 }
 
 /// `AnswerRules` in operator-protocol.ts: what browxai will accept for one request.
@@ -424,12 +461,20 @@ struct OperatorAnswerRules: Equatable {
     var humanKind: OperatorPromptKind? = nil
     var choiceCount: Int = 0
     var grantable: Bool = false
+    var rememberable: Bool = false
 
-    init(answers: [OperatorDecision], humanKind: OperatorPromptKind? = nil, choiceCount: Int = 0, grantable: Bool = false) {
+    init(
+        answers: [OperatorDecision],
+        humanKind: OperatorPromptKind? = nil,
+        choiceCount: Int = 0,
+        grantable: Bool = false,
+        rememberable: Bool = false
+    ) {
         self.answers = answers
         self.humanKind = humanKind
         self.choiceCount = choiceCount
         self.grantable = grantable
+        self.rememberable = rememberable
     }
 
     /// The rules browxai holds for `request`, with the app's grant policy on top.
@@ -438,11 +483,12 @@ struct OperatorAnswerRules: Equatable {
         humanKind = request.kind == .approval ? nil : request.kind
         choiceCount = request.choices.count
         grantable = request.grantAllowed
+        rememberable = request.kind == .approval && request.scope == "native_desktop_app" && request.rememberable
     }
 }
 
 enum OperatorAnswerCheck: Equatable {
-    case ok(decision: OperatorDecision, hasValue: Bool, grant: OperatorGrant?)
+    case ok(decision: OperatorDecision, hasValue: Bool, grant: OperatorGrant?, remember: OperatorRemember? = nil)
     case invalid(code: String)
 }
 
@@ -467,13 +513,25 @@ func operatorCheckAnswer(_ rules: OperatorAnswerRules, frame: [String: Any]) -> 
         }
     }
     guard valueOK else { return .invalid(code: "invalid-answer") }
-    guard let rawGrant = frame["grant"] else { return .ok(decision: decision, hasValue: value != nil, grant: nil) }
+    // RFC 0025 section 3.6: reject `remember` on a deny, on a request that did
+    // not offer `rememberable`, and on any value outside `"saved" | "failed"`.
+    var remember: OperatorRemember? = nil
+    if let rawRemember = frame["remember"] {
+        guard decision == .approve, rules.rememberable,
+            let rememberText = rawRemember as? String,
+            let parsed = OperatorRemember(rawValue: rememberText)
+        else { return .invalid(code: "invalid-answer") }
+        remember = parsed
+    }
+    guard let rawGrant = frame["grant"] else {
+        return .ok(decision: decision, hasValue: value != nil, grant: nil, remember: remember)
+    }
     guard decision == .approve, rules.grantable else { return .invalid(code: "grant-not-allowed") }
     guard let g = rawGrant as? [String: Any], let scope = g["scope"] as? String,
         scope == "session" || scope == "workspace",
         let ttl = operatorInteger(g["ttlSeconds"]), ttl >= 1, ttl <= operatorMaxGrantTTLSeconds
     else { return .invalid(code: "invalid-answer") }
-    return .ok(decision: decision, hasValue: value != nil, grant: OperatorGrant(scope: scope, ttlSeconds: ttl))
+    return .ok(decision: decision, hasValue: value != nil, grant: OperatorGrant(scope: scope, ttlSeconds: ttl), remember: remember)
 }
 
 /// The `answer` frame fields for a person's answer.
@@ -486,6 +544,7 @@ func operatorAnswerFields(id: String, _ answer: OperatorUIAnswer) -> [String: An
     case .text(let s): fields["value"] = s
     }
     if let g = answer.grant { fields["grant"] = ["scope": g.scope, "ttlSeconds": g.ttlSeconds] }
+    if let r = answer.remember { fields["remember"] = r.rawValue }
     return fields
 }
 
