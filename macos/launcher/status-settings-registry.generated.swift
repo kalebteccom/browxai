@@ -438,7 +438,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "app-list",
-        title: "Blocked desktop apps", keywords: ["desktop", "apps", "bundle", "blocklist"],
+        title: "Blocked desktop apps (macOS app uses bundle ids, env takes platform ids)", keywords: ["desktop", "apps", "bundle", "blocklist"],
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "desktop.defaultApp", env: "BROWX_DESKTOP_APP", configKey: nil, fileKey: .desktopApp,

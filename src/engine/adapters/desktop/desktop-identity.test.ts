@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  desktopIdentityKey,
   formatIdentity,
   identityBasename,
   parseIdentity,
@@ -41,6 +42,15 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
     ["path:\\\\server\\share\\mail.exe", "a UNC path"],
     ["path:relative\\mail.exe", "a relative path"],
     ["path:C:\\x\\*.exe", "a wildcard"],
+    ["path:C:\\Apps\\..\\Windows\\cmd.exe", "a parent segment"],
+    ["path:C:\\Apps\\mail.exe.", "a trailing dot on file segment"],
+    ["path:C:\\Apps.\\mail.exe", "a trailing dot on directory segment"],
+    ["path:C:\\Apps \\mail.exe", "a trailing space on directory segment"],
+    ["path:C:\\PROGRA~1\\App\\mail.exe", "a Windows 8.3 short directory name"],
+    ["path:C:\\Apps\\BANK~1.EXE", "a Windows 8.3 short file name"],
+    ["path:C:\\Apps/mail.exe", "a forward slash in a Windows path"],
+    ["path:C:\\Apps\\", "a trailing backslash"],
+    ["path:C:\\Apps\\.", "a trailing dot segment"],
     ["aumid:no-bang", "an AUMID with no application id"],
     ["bundle:com.example.mail", "the macOS form"],
   ])("Windows refuses %j (%s)", (raw) => {
@@ -62,10 +72,27 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
     ["exe:usr/bin/x", "a relative path"],
     ["exe:/usr/../bin/x", "a parent segment"],
     ["exe:/usr/bin/*", "a wildcard"],
+    ["exe:/usr/bin/", "a trailing slash"],
+    ["exe:/usr/bin/.", "a trailing dot segment"],
+    ["exe:/", "root only"],
     ["desktop:org.gnome.Calculator", "no .desktop suffix"],
     ["/usr/bin/x", "no form prefix"],
   ])("Linux refuses %j (%s)", (raw) => {
     expect(() => parseIdentity("linux", raw)).toThrow(/^desktop-app-list-invalid: /);
+  });
+
+  it("canonicalizes dot segments and duplicate separators on Windows and Linux paths", () => {
+    const winA = parseIdentity("windows", "path:C:\\Apps\\.\\Sub\\\\Mail.exe");
+    const winB = parseIdentity("windows", "path:c:\\apps\\sub\\mail.exe");
+    expect(formatIdentity(winA)).toBe("path:C:\\Apps\\Sub\\Mail.exe");
+    expect(sameIdentity(winA, winB)).toBe(true);
+    expect(desktopIdentityKey(winA)).toBe(desktopIdentityKey(winB));
+
+    const linA = parseIdentity("linux", "exe:/usr//bin/./mail");
+    const linB = parseIdentity("linux", "exe:/usr/bin/mail");
+    expect(formatIdentity(linA)).toBe("exe:/usr/bin/mail");
+    expect(sameIdentity(linA, linB)).toBe(true);
+    expect(desktopIdentityKey(linA)).toBe(desktopIdentityKey(linB));
   });
 });
 

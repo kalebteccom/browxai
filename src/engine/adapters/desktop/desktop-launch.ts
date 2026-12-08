@@ -256,7 +256,13 @@ export async function launchDesktopSession(
   const effectiveFileAllows = mergeIdentities(fileAllowsFromEnv, liveFileAllows);
   const requestedId = opts.desktopApp?.id;
   blockedTargetCheck(env, platform, effectiveApps, permaban, requestedId);
-  const appChannel = deps.appChannel ?? deps.operator?.desktopPromptV2?.() === true;
+  // Re-evaluated dynamically on every verdict call (at open and on subsequent
+  // desktop_app_launch / desktop_app_quit calls) so a channel reconnect that
+  // drops `desktop-prompt-v2` immediately falls back to fail-closed.
+  const isAppChannel =
+    deps.appChannel !== undefined
+      ? () => deps.appChannel === true
+      : () => deps.operator?.desktopPromptV2?.() === true;
   if (requestedId === undefined && effectiveApps.length === 0) {
     throw notAllowlistedError(platform);
   }
@@ -269,7 +275,7 @@ export async function launchDesktopSession(
     permaban,
     fileAllows: effectiveFileAllows,
     expires,
-    appChannel,
+    appChannel: isAppChannel,
     highReachAlwaysAllow: deps.highReachAlwaysAllow,
     runtime,
   });

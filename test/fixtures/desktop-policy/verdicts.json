@@ -324,6 +324,35 @@
       "approvedForSession": "com.example.notes",
       "appChannel": true,
       "expect": { "kind": "refuse", "code": "desktop-app-not-allowlisted" }
+    },
+    {
+      "name": "R3 Windows path alias with dot and duplicate backslash hits person permaban",
+      "verb": "open",
+      "platform": "windows",
+      "id": "path:c:\\apps\\.\\\\bank.exe",
+      "apps": ["path:C:\\Apps\\bank.exe"],
+      "permaban": ["path:C:\\Apps\\bank.exe"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R3 Linux exe path alias with dot and double slash hits person permaban",
+      "verb": "launch",
+      "platform": "linux",
+      "id": "exe:/usr//bin/./bank",
+      "apps": ["exe:/usr/bin/bank"],
+      "permaban": ["exe:/usr/bin/bank"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R6 Windows AUMID stays exact case (different case does not match allow)",
+      "verb": "open",
+      "platform": "windows",
+      "id": "aumid:contoso.mail_8wekyb3d8bbwe!app",
+      "apps": ["aumid:Contoso.Mail_8wekyb3d8bbwe!App"],
+      "appChannel": false,
+      "expect": { "kind": "confirm", "rememberable": false }
     }
   ]
 }

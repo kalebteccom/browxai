@@ -174,8 +174,10 @@ export interface ConfirmDecision {
 }
 
 /** True when a failed ConfirmDecision came from an explicit operator denial or
- *  an invalid answer (RFC 0025 section 3.6), as opposed to a timeout, dropped
- *  channel or missing hook. */
+ *  an invalid `remember` answer (RFC 0025 section 3.6 treats an invalid
+ *  `remember` answer as an immediate deny, so both count consistently toward
+ *  the 3-denial prompt cooldown), as opposed to a timeout, dropped channel or
+ *  missing hook. */
 export function isConfirmDenial(decision: ConfirmDecision): boolean {
   if (decision.ok || !decision.asked) return false;
   return (

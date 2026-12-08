@@ -257,7 +257,9 @@ function checkRemember(
 /** Validate one `answer` frame against the request it names. A grant rides only
  *  on an `approve` of a request that declared a grantable scope, and `remember`
  *  rides only on an `approve` of a request that declared `rememberable`.
- *  Anything else is rejected whole, leaving the request pending. */
+ *  `OperatorLink.#onAnswer` rejects an invalid `remember` frame with
+ *  `invalid-answer` and immediately resolves the request as a deny (RFC 0025
+ *  section 3.6); other invalid frames leave the request pending. */
 export function checkAnswer(rules: AnswerRules, frame: Record<string, unknown>): AnswerCheck {
   const { decision } = frame;
   if (

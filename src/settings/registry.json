@@ -798,7 +798,7 @@
       "restart": "daemon",
       "pane": "desktop-apps",
       "control": "app-list",
-      "title": "Blocked desktop apps",
+      "title": "Blocked desktop apps (macOS app uses bundle ids, env takes platform ids)",
       "keywords": ["desktop", "apps", "bundle", "blocklist"],
       "export": false,
       "status": "settable",

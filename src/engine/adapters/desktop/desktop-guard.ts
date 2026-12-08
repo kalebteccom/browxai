@@ -26,7 +26,9 @@ export interface SessionDesktopGuardOptions {
   permaban?: readonly DesktopIdentity[];
   fileAllows?: readonly DesktopIdentity[];
   expires?: ReadonlyMap<string, number>;
-  appChannel?: boolean;
+  /** Boolean or live getter (re-evaluated on every verdict call so a channel
+   *  that reconnects without `desktop-prompt-v2` falls back to fail-closed). */
+  appChannel?: boolean | (() => boolean);
   highReachAlwaysAllow?: boolean;
   approvedForSession?: DesktopIdentity;
   runtime?: DesktopPolicyRuntime;
@@ -38,7 +40,7 @@ export class SessionDesktopGuard implements DesktopGuard {
   private readonly permaban: readonly DesktopIdentity[];
   private readonly initialFileAllows: readonly DesktopIdentity[];
   private readonly expires?: ReadonlyMap<string, number>;
-  private readonly appChannel: boolean;
+  private readonly isAppChannel: () => boolean;
   private readonly highReachAlwaysAllow: boolean;
   private approvedForSession?: DesktopIdentity;
   private readonly runtime?: DesktopPolicyRuntime;
@@ -55,7 +57,8 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.permaban = options.permaban ?? [];
     this.initialFileAllows = options.fileAllows ?? [];
     this.expires = options.expires;
-    this.appChannel = options.appChannel === true;
+    const ch = options.appChannel;
+    this.isAppChannel = typeof ch === "function" ? ch : () => ch === true;
     this.highReachAlwaysAllow = options.highReachAlwaysAllow === true;
     this.approvedForSession = options.approvedForSession;
     this.runtime = options.runtime;
@@ -113,12 +116,16 @@ export class SessionDesktopGuard implements DesktopGuard {
 
   verdict(verb: DesktopAppVerb, identity: string): DesktopAppVerdict {
     const id = parseIdentity(this.platform, identity);
+    // Live bundle code-signature (`unsigned`) inspection runs in the macOS app
+    // in slice P5 (RFC 0025 section 4), which hides the "Always allow" box for
+    // unsigned apps before presenting the prompt. Daemon-side `unsigned` facts
+    // are not available yet and will be wired here once P5 lands.
     return desktopAppVerdict(verb, id, this.effectiveApps(), this.platform, {
       permaban: this.permaban,
       fileAllows: this.effectiveFileAllows(),
       expires: this.expires,
       nowMs: this.now(),
-      appChannel: this.appChannel,
+      appChannel: this.isAppChannel(),
       highReachAlwaysAllow: this.highReachAlwaysAllow,
       approvedForSession: this.approvedForSession,
       inCooldown: this.runtime?.cooldown.isInCooldown(id) ?? false,

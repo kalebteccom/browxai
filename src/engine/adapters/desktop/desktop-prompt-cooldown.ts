@@ -109,9 +109,11 @@ export class DesktopPromptCooldown {
     };
   }
 
-  /** Record an explicit operator denial (or invalid answer treated as deny)
-   *  for `id`. Three denials within the rolling 10-minute window engage a
-   *  10-minute cooldown for `id`. */
+  /** Record an explicit operator denial (or an invalid `remember` answer, which
+   *  RFC 0025 section 3.6 treats as an immediate deny and counts consistently
+   *  toward cooldown) for `id`. Timeouts, dropped channels and missing hooks
+   *  are never recorded here. Three denials within the rolling 10-minute window
+   *  engage a 10-minute cooldown for `id`. */
   recordDenial(id: DesktopIdentity): DenialOutcome {
     const t = this.now();
     const key = desktopIdentityKey(id);

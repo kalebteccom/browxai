@@ -231,6 +231,31 @@ describe("BROWX_DESKTOP_PERMABAN (RFC 0025 sections 1.2, 3.4, 3.5)", () => {
     expect(() =>
       desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "exe:/usr/bin/*" }, "linux"),
     ).toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/);
+    for (const badWin of [
+      "path:C:\\Apps\\..\\bank.exe",
+      "path:C:\\PROGRA~1\\Bank\\bank.exe",
+      "path:C:\\Apps\\bank.exe.",
+      "path:C:\\Apps \\bank.exe",
+    ]) {
+      expect(() => desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: badWin }, "windows")).toThrow(
+        /^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/,
+      );
+    }
+  });
+
+  it("deduplicates canonicalized Windows and Linux path aliases", () => {
+    expect(
+      desktopPermabanFrom(
+        { BROWX_DESKTOP_PERMABAN: "path:C:\\Apps\\.\\bank.exe,path:c:\\apps\\\\bank.exe" },
+        "windows",
+      ).map(formatIdentity),
+    ).toEqual(["path:C:\\Apps\\bank.exe"]);
+    expect(
+      desktopPermabanFrom(
+        { BROWX_DESKTOP_PERMABAN: "exe:/usr//bin/./bank,exe:/usr/bin/bank" },
+        "linux",
+      ).map(formatIdentity),
+    ).toEqual(["exe:/usr/bin/bank"]);
   });
 });
 

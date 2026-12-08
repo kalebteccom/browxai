@@ -442,8 +442,18 @@ class OperatorLink implements OperatorChannel {
     this.#backoff = BACKOFF_START_MS;
     log.info("operator channel connected");
     // Requests made while the channel was down, or sent to a daemon that
-    // restarted, go out again under the same id.
-    for (const p of this.#pending.values()) this.#send(p.frame);
+    // restarted, go out again under the same id. A pending `rememberable`
+    // request is denied immediately if the reconnected daemon no longer
+    // advertises `desktop-prompt-v2` (fail closed on downgrade).
+    const v2 = this.#features.has("desktop-prompt-v2");
+    for (const p of [...this.#pending.values()]) {
+      if (p.rules.rememberable && !v2) {
+        this.#send({ type: "resolved", id: p.id, outcome: "denied", by: "browxai" });
+        p.settle({ answer: { decision: "deny" } });
+      } else {
+        this.#send(p.frame);
+      }
+    }
   }
 
   #onAnswer(f: Record<string, unknown>): void {
@@ -451,7 +461,16 @@ class OperatorLink implements OperatorChannel {
     const p = this.#pending.get(id);
     if (!p) return this.#send({ type: "error", id: id.slice(0, 64), code: "unknown-request" });
     const check = checkAnswer(p.rules, f);
-    if (!check.ok) return this.#send({ type: "error", id, code: check.code });
+    if (!check.ok) {
+      this.#send({ type: "error", id, code: check.code });
+      // RFC 0025 section 3.6: an invalid `remember` field is treated as a deny
+      // immediately so the prompt does not hang waiting for timeout.
+      if (f.remember !== undefined && p.rules.answers.includes("deny")) {
+        this.#send({ type: "resolved", id, outcome: "denied", by: "browxai" });
+        p.settle({ answer: { decision: "deny" } });
+      }
+      return;
+    }
     this.#send({ type: "resolved", id, outcome: OUTCOME[check.decision], by: "operator" });
     p.settle({
       answer: {

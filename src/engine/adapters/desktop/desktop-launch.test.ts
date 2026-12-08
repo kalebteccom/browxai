@@ -1082,4 +1082,43 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
       infoSpy.mockRestore();
     }
   });
+
+  it("re-checks operator.desktopPromptV2() dynamically and falls back to fail-closed on downgrade", async () => {
+    let v2 = true;
+    const op = {
+      ask: vi.fn(async () => ({ decision: "approve" as const })),
+      connected: () => true,
+      desktopPromptV2: () => v2,
+      close: () => undefined,
+    };
+    const { connect } = connector(macDesktop());
+    const handle = await launchDesktopSession(
+      "macos-app",
+      { desktopApp: { id: NOTES } },
+      deps({ env: { BROWX_DESKTOP_APPS: NOTES }, hostPlatform: "darwin", connect, operator: op }),
+    );
+    try {
+      // While v2 is active: unlisted high-reach prompts (R8), unlisted normal offers rememberable (R9).
+      expect(handle.guard.verdict("launch", ARC)).toMatchObject({
+        kind: "confirm",
+        category: "browser",
+      });
+      expect(handle.guard.verdict("launch", BANK)).toMatchObject({
+        kind: "confirm",
+        rememberable: true,
+      });
+
+      // Operator channel reconnects downgraded without desktop-prompt-v2: immediately fail-closed.
+      v2 = false;
+      expect(handle.guard.verdict("launch", ARC)).toMatchObject({
+        kind: "refuse",
+        code: "desktop-app-high-reach",
+      });
+      const bankVerdict = handle.guard.verdict("launch", BANK);
+      expect(bankVerdict.kind).toBe("confirm");
+      expect(bankVerdict.kind === "confirm" && bankVerdict.rememberable).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
 });

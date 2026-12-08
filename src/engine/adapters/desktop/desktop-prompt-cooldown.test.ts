@@ -91,6 +91,20 @@ describe("DesktopPromptCooldown", () => {
     expect(cd.isInCooldown(win("path:c:\\Apps\\Demo.exe"))).toBe(true);
   });
 
+  it("buckets canonicalized Windows and Linux path aliases into the same cooldown bucket", () => {
+    const cd = new DesktopPromptCooldown(() => 50_000);
+    cd.recordDenial(win("path:C:\\Apps\\.\\Bank.exe"));
+    cd.recordDenial(win("path:c:\\apps\\\\bank.exe"));
+    cd.recordDenial(win("path:C:\\Apps\\bank.exe"));
+    expect(cd.isInCooldown(win("path:c:\\Apps\\.\\bank.exe"))).toBe(true);
+
+    const lin = (raw: string) => parseIdentity("linux", raw);
+    cd.recordDenial(lin("exe:/usr//bin/./bank"));
+    cd.recordDenial(lin("exe:/usr/bin/./bank"));
+    cd.recordDenial(lin("exe:/usr/bin/bank"));
+    expect(cd.isInCooldown(lin("exe:/usr///bin/bank"))).toBe(true);
+  });
+
   it("drops denials outside the rolling 10-minute window", () => {
     let now = 0;
     const cd = new DesktopPromptCooldown(() => now);

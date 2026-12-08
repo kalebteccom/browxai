@@ -2,12 +2,19 @@
 //
 //   macOS     a bundle identifier, compared without regard to case
 //   Windows   `aumid:<AppUserModelID>` (exact) or `path:<full image path>`
-//             (compared without regard to case)
-//   Linux     `exe:<absolute path>` or `desktop:<desktop file id>` (exact)
+//             (canonicalized and compared without regard to case)
+//   Linux     `exe:<absolute path>` (canonicalized, exact case) or
+//             `desktop:<desktop file id>` (exact)
 //
 // A pid alone is never an identity, and neither is a window title: the app's
 // content sets the title. Nothing here accepts a wildcard or a prefix. An entry
 // that does not parse in this OS's form is an error, never a skipped entry.
+//
+// Path forms canonicalize `.` and duplicate separators (`\\` / `//`) and reject
+// parent segments (`..`), trailing separators/dots, Windows trailing-dot or
+// trailing-space segments, forward slashes inside Windows paths, and Windows
+// 8.3 short-name segments (such as `PROGRA~1`) fail closed so an alias can
+// never dodge a permaban or obtain a fresh cooldown bucket.
 
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -25,10 +32,14 @@ export interface DesktopIdentity {
 const BUNDLE_ID = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 /** No space, no wildcard. `Package_PublisherId!App`. */
 const AUMID = /^[^\s*?]+![^\s*?]+$/;
-/** A drive-letter absolute path. A UNC path names another machine and is refused. */
-const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|]+$/;
+/** A drive-letter absolute path. UNC paths and forward slashes are refused. */
+const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/\x00-\x1f\x7f]+$/;
+/** Windows 8.3 short-name segment (e.g. `PROGRA~1`, `MYAPP~1.EXE`). */
+const WINDOWS_SHORT_NAME = /~\d+(?:\.[^.]+)?$/;
 /** A desktop file id, `org.gnome.Calculator.desktop`. */
 const DESKTOP_FILE_ID = /^[A-Za-z0-9._-]+\.desktop$/;
+/** Control characters forbidden in POSIX paths. */
+const CONTROL_CHAR = /[\x00-\x1f\x7f]/;
 
 const FORMS: Readonly<Record<DesktopPlatform, readonly DesktopIdentityForm[]>> = {
   macos: ["bundle"],
@@ -50,8 +61,55 @@ function invalid(platform: DesktopPlatform, raw: string, why: string): DesktopEr
   );
 }
 
-function linuxPathOk(value: string): boolean {
-  return value.startsWith("/") && !value.includes("*") && !value.split("/").includes("..");
+/** Canonicalize a Windows `path:` value, collapsing `.` and duplicate `\\`.
+ *  Returns null (fail closed) on UNC paths, forward slashes, `..`, trailing
+ *  separator or `.`, trailing dot/space on any segment, or 8.3 short names. */
+function canonicalizeWindowsPath(value: string): string | null {
+  if (!WINDOWS_PATH.test(value)) return null;
+  if (value.endsWith("\\")) return null;
+  const drive = value.slice(0, 2);
+  const rawSegments = value.slice(3).split("\\");
+  const last = rawSegments[rawSegments.length - 1];
+  if (last === "" || last === "." || last === "..") return null;
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    if (seg.endsWith(".") || seg.endsWith(" ")) return null;
+    if (WINDOWS_SHORT_NAME.test(seg)) return null;
+    out.push(seg);
+  }
+  if (out.length === 0) return null;
+  return `${drive}\\${out.join("\\")}`;
+}
+
+/** Canonicalize a Linux `exe:` path, collapsing `.` and duplicate `/`.
+ *  Returns null (fail closed) on relative paths, wildcards, control chars,
+ *  `..`, or trailing `/` or `.` segments. */
+function canonicalizeLinuxExe(value: string): string | null {
+  if (!value.startsWith("/") || value.includes("*") || CONTROL_CHAR.test(value)) return null;
+  if (value.endsWith("/")) return null;
+  const rawSegments = value.slice(1).split("/");
+  const last = rawSegments[rawSegments.length - 1];
+  if (last === "" || last === "." || last === "..") return null;
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    out.push(seg);
+  }
+  if (out.length === 0) return null;
+  return `/${out.join("/")}`;
+}
+
+/** Canonical comparison string for `id`, used by `sameIdentity`,
+ *  `desktopIdentityKey` and `identityBasename` so path aliases can never dodge
+ *  bans or split cooldown buckets. `aumid` and `desktop` stay exact. */
+function canonicalIdentityValue(id: DesktopIdentity): string {
+  if (id.form === "bundle") return id.value.toLowerCase();
+  if (id.form === "path") return (canonicalizeWindowsPath(id.value) ?? id.value).toLowerCase();
+  if (id.form === "exe") return canonicalizeLinuxExe(id.value) ?? id.value;
+  return id.value;
 }
 
 /** Parse one identity in `platform`'s form, or throw `desktop-app-list-invalid`. */
@@ -66,11 +124,18 @@ export function parseIdentity(platform: DesktopPlatform, raw: string): DesktopId
   const form = (colon > 0 ? text.slice(0, colon) : "") as DesktopIdentityForm;
   const value = colon > 0 ? text.slice(colon + 1) : "";
   if (!FORMS[platform].includes(form)) throw invalid(platform, raw, "it has no form prefix");
+  if (form === "path") {
+    const canonical = canonicalizeWindowsPath(value);
+    if (canonical === null) throw invalid(platform, raw, "the path value does not parse");
+    return { platform, form, value: canonical };
+  }
+  if (form === "exe") {
+    const canonical = canonicalizeLinuxExe(value);
+    if (canonical === null) throw invalid(platform, raw, "the exe value does not parse");
+    return { platform, form, value: canonical };
+  }
   const ok =
-    (form === "aumid" && AUMID.test(value)) ||
-    (form === "path" && WINDOWS_PATH.test(value)) ||
-    (form === "exe" && linuxPathOk(value)) ||
-    (form === "desktop" && DESKTOP_FILE_ID.test(value));
+    (form === "aumid" && AUMID.test(value)) || (form === "desktop" && DESKTOP_FILE_ID.test(value));
   if (!ok) throw invalid(platform, raw, `the ${form} value does not parse`);
   return { platform, form, value };
 }
@@ -80,29 +145,27 @@ export function formatIdentity(id: DesktopIdentity): string {
   return id.form === "bundle" ? id.value : `${id.form}:${id.value}`;
 }
 
-/** Whether two identities name the same app. Bundle ids and Windows paths
- *  compare without regard to case, as the OS does; everything else is exact. */
+/** Whether two identities name the same app. Bundle ids and canonical Windows
+ *  paths compare without regard to case; canonical Linux exe paths, AUMIDs and
+ *  desktop file ids compare exact. */
 export function sameIdentity(a: DesktopIdentity, b: DesktopIdentity): boolean {
   if (a.platform !== b.platform || a.form !== b.form) return false;
-  if (a.form === "bundle" || a.form === "path") {
-    return a.value.toLowerCase() === b.value.toLowerCase();
-  }
-  return a.value === b.value;
+  return canonicalIdentityValue(a) === canonicalIdentityValue(b);
 }
 
-/** Canonical map key matching `sameIdentity`: bundle ids and Windows paths are
- *  lowercased, everything else stays exact. Two identities have the same key
- *  iff `sameIdentity(a, b)` is true. */
+/** Canonical map key matching `sameIdentity`: bundle ids and canonical Windows
+ *  paths are lowercased, canonical Linux exe paths and AUMIDs stay exact. Two
+ *  identities have the same key iff `sameIdentity(a, b)` is true. */
 export function desktopIdentityKey(id: DesktopIdentity): string {
-  const normalized = id.form === "bundle" || id.form === "path" ? id.value.toLowerCase() : id.value;
-  return `${id.platform}:${id.form}:${normalized}`;
+  return `${id.platform}:${id.form}:${canonicalIdentityValue(id)}`;
 }
 
 /** The last path segment of a `path:` or `exe:` identity, lowercased: what the
  *  high-reach list matches on, since the same terminal can be installed in more
  *  than one place. */
 export function identityBasename(id: DesktopIdentity): string {
-  const parts = id.value.split(id.form === "path" ? "\\" : "/");
+  const canonical = canonicalIdentityValue(id);
+  const parts = canonical.split(id.form === "path" ? "\\" : "/");
   return (parts[parts.length - 1] ?? "").toLowerCase();
 }
 

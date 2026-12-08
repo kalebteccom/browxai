@@ -430,6 +430,40 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
     now = 1_000_000;
     expect(guard.listed("company.thebrowser.Browser")).toBe(false);
   });
+
+  it("canonicalizes Windows and Linux path aliases against R3 permaban", () => {
+    const winBan = desktopPermabanFrom(
+      { BROWX_DESKTOP_PERMABAN: "path:C:\\Apps\\bank.exe" },
+      "windows",
+    );
+    expect(
+      desktopAppVerdict(
+        "open",
+        parseIdentity("windows", "path:c:\\apps\\.\\\\bank.exe"),
+        [],
+        "windows",
+        { permaban: winBan, appChannel: true },
+      ),
+    ).toMatchObject({
+      kind: "refuse",
+      code: "desktop-app-permabanned",
+      detail: { list: "person" },
+    });
+
+    const linBan = desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "exe:/usr/bin/bank" }, "linux");
+    expect(
+      desktopAppVerdict("launch", parseIdentity("linux", "exe:/usr//bin/./bank"), [], "linux", {
+        permaban: linBan,
+        appChannel: true,
+      }),
+    ).toMatchObject({
+      kind: "refuse",
+      code: "desktop-app-permabanned",
+      detail: { list: "person" },
+    });
+  });
+
+  it.todo("hides rememberable from live bundle signer inspection once P5 wires unsigned facts");
 });
 
 describe("SessionDesktopGuard", () => {

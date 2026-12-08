@@ -728,14 +728,42 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
       });
       const req = await v2Daemon.nextRequest();
       expect(req.rememberable).toBe(true);
-      // Invalid remember value is rejected with error code invalid-answer, leaving the request pending.
+      // Invalid remember value is rejected with invalid-answer and immediately
+      // resolved as a deny per RFC 0025 section 3.6 (never left hanging).
       v2Daemon.answer(req.id, { decision: "approve", remember: "bogus" });
+      await expect(pending).resolves.toEqual({ decision: "deny" });
       await until(() =>
-        v2Daemon.frames.some((f) => f.type === "error" && f.code === "invalid-answer"),
+        v2Daemon.frames.some(
+          (f) => f.type === "error" && f.id === req.id && f.code === "invalid-answer",
+        ),
       );
-      // Valid remember: "saved" settles the request cleanly.
-      v2Daemon.answer(req.id, { decision: "approve", remember: "saved" });
-      await expect(pending).resolves.toEqual({ decision: "approve", remember: "saved" });
+      await until(() =>
+        v2Daemon.frames.some(
+          (f) =>
+            f.type === "resolved" &&
+            f.id === req.id &&
+            f.outcome === "denied" &&
+            f.by === "browxai",
+        ),
+      );
+
+      // Valid remember: "saved" on a fresh request settles cleanly.
+      const pendingOk = ch.ask({
+        session: "s",
+        timeoutMs: 2_000,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open com.example.notes",
+          app: "com.example.notes",
+          rememberable: true,
+        },
+      });
+      const req2 = await v2Daemon.nextRequest();
+      v2Daemon.answer(req2.id, { decision: "approve", remember: "saved" });
+      await expect(pendingOk).resolves.toEqual({ decision: "approve", remember: "saved" });
 
       ch.close();
       expect(ch.desktopPromptV2?.()).toBe(false);
@@ -743,5 +771,29 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
       ch.close();
       await v2Daemon.close();
     }
+  });
+
+  it("denies a pending rememberable prompt immediately if the channel reconnects downgraded", async () => {
+    const ch = open();
+    await until(() => ch.connected?.() === true);
+    expect(ch.desktopPromptV2?.()).toBe(false);
+    // Drop the connection, queue a rememberable ask while down, and let it reconnect to the
+    // non-v2 daemon: #onReady must immediately deny instead of re-sending a rememberable prompt.
+    daemon.drop();
+    await until(() => ch.connected?.() === false);
+    const pending = ch.ask({
+      session: "s",
+      timeoutMs: 5_000,
+      mask: (v) => v,
+      prompt: {
+        kind: "approval",
+        scope: "native_desktop_app",
+        tool: "open_session",
+        summary: "open com.example.notes",
+        app: "com.example.notes",
+        rememberable: true,
+      },
+    });
+    await expect(pending).resolves.toEqual({ decision: "deny" });
   });
 });
