@@ -10,6 +10,7 @@ import { parseSignature } from "../engine/index.js";
 import type { Check } from "./doctor.js";
 import {
   appLauncherOf,
+  MACOS_APP_BUNDLE_ID,
   runCommand,
   runningAppBundle,
   type AppLocationOptions,
@@ -127,6 +128,9 @@ export interface MacosAppFacts {
   app?: string;
   launcher?: string;
   signatureValid?: boolean;
+  identifier?: string;
+  team?: string;
+  adhoc?: boolean;
   loginAgent?: LoginAgentState;
 }
 
@@ -170,7 +174,23 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
 
   const sig = parseSignature(text);
   const verified = verify(run, app);
-  const login = loginAgent(run, app);
+  const signatureValid =
+    verified.state === "ok" &&
+    !sig.adhoc &&
+    sig.identifier === MACOS_APP_BUNDLE_ID &&
+    Boolean(sig.team) &&
+    sig.runtime
+      ? true
+      : verified.state === "failed" ||
+          sig.adhoc ||
+          sig.identifier !== MACOS_APP_BUNDLE_ID ||
+          !sig.team ||
+          !sig.runtime
+        ? false
+        : undefined;
+  // Never execute the launcher of an unsigned, ad-hoc, unverified, or
+  // wrong-identifier bundle.
+  const login = signatureValid === true ? loginAgent(run, app) : {};
 
   const parts = [
     sig.adhoc ? "signed ad hoc" : "signed",
@@ -200,16 +220,13 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
       "the release build has the hardened runtime on, and Apple's notarization requires it. Install the release build.",
     );
   }
-  const signatureValid =
-    verified.state === "ok" && Boolean(sig.team) && sig.runtime
-      ? true
-      : verified.state === "failed" || !sig.team || !sig.runtime
-        ? false
-        : undefined;
   return {
     app,
     launcher: login.launcher,
     signatureValid,
+    identifier: sig.identifier,
+    team: sig.team,
+    adhoc: sig.adhoc,
     loginAgent: login.probe?.state,
     row: row(detail, fixes.length > 0 ? fixes.join(" ") : undefined),
   };

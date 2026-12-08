@@ -228,6 +228,23 @@ describe("macosAppRow", () => {
       macosAppRow({ platform: "darwin", execPath: NODE, run });
       expect(calls.some((c) => c.includes("login-item"))).toBe(false);
     });
+
+    it("never executes the launcher for unsigned, ad-hoc, unverified, or wrong-id bundles", () => {
+      const wrongId = SIGNED.replace("Identifier=com.kalebtec.browxai", "Identifier=com.evil.fake");
+      const setups: Setup[] = [
+        { codesign: done(1, "", `${APP}: code object is not signed at all\n`) },
+        { codesign: done(0, "", ADHOC) },
+        { codesign: done(0, "", NO_RUNTIME) },
+        { codesign: done(0, "", wrongId) },
+        { verify: done(1, "", `${APP}: invalid signature\n`) },
+        { verify: done(null) },
+      ];
+      for (const s of setups) {
+        const { run, calls } = fake(s);
+        macosAppRow({ platform: "darwin", execPath: NODE, run });
+        expect(calls.some((c) => c.includes("login-item"))).toBe(false);
+      }
+    });
   });
 
   it("is never a failing row, whatever the signature says", () => {

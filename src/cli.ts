@@ -38,6 +38,10 @@ Usage: browxai [subcommand]
   browxai                       start the MCP server on stdio (the default).
                                 In a terminal, with no arguments and CI unset,
                                 show a short menu instead.
+  browxai setup [opts]          guided first-run setup wizard. Walks device,
+                                command on PATH, browser, AI tools, permissions
+                                and checks. --yes, --json, --device, --clients,
+                                --lang, --verbose.
   browxai doctor [--verbose]    check this machine and its setup (run this
                                 first). --verbose prints every check.
   browxai chrome start [opts]   launch a Chrome that browxai can attach to
@@ -213,6 +217,7 @@ async function main(): Promise<void> {
       completedOnce: completedOnceFrom(),
     });
     const outcome = await actOnChoice(choice, deps, {
+      setup: () => commandFor("setup")!([]),
       doctor: () => commandFor("doctor")!([]),
       help: () => void process.stdout.write(USAGE),
     });
