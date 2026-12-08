@@ -333,6 +333,11 @@ async function offerLinuxInstaller(
     ]);
     if (dl.status !== 0) return "declined";
     const dry = rt.run("sh", [scriptPath, "--dry-run"]);
+    if (dry.status !== 0) {
+      out.emit({ kind: "warn", text: i18n.t("doctor.fix-run.failed") });
+      if (dry.stderr.trim()) out.emit({ kind: "detail", text: dry.stderr.trim() });
+      return "declined";
+    }
     for (const line of dry.stdout.split(/\r?\n/).filter((l) => l.trim() !== "")) {
       out.emit({ kind: "note", text: line.trim() });
     }

@@ -56,19 +56,29 @@ describe("appendToShellProfile", () => {
     expect(readFileSync(file, "utf8")).toBe(`alias ll='ls -la'\n${exportLine}\n`);
   });
 
-  it("refuses symlinks, directories, another owner, and multiline strings", () => {
+  it("refuses symlinks (live and dangling), directories, another owner, and multiline strings", () => {
     const dir = makeTempDir();
     const real = join(dir, "real");
     writeFileSync(real, "");
     const link = join(dir, ".zshrc");
     symlinkSync(real, link);
-    expect(appendToShellProfile(link, exportLine).ok).toBe(false);
+    const linkRes = appendToShellProfile(link, exportLine);
+    expect(linkRes.ok).toBe(false);
+    if (!linkRes.ok) expect(linkRes.reason).toContain("symbolic link");
+    expect(readFileSync(real, "utf8")).toBe("");
+
+    const dangling = join(dir, ".dangling-zshrc");
+    symlinkSync(join(dir, "nonexistent-target"), dangling);
+    const danglingRes = appendToShellProfile(dangling, exportLine);
+    expect(danglingRes.ok).toBe(false);
+    if (!danglingRes.ok) expect(danglingRes.reason).toContain("symbolic link");
 
     const sub = join(dir, "subdir");
     mkdirSync(sub);
     expect(appendToShellProfile(sub, exportLine).ok).toBe(false);
 
     expect(appendToShellProfile(real, exportLine, 999999).ok).toBe(false);
+    expect(readFileSync(real, "utf8")).toBe("");
     expect(appendToShellProfile(real, "line1\nline2").ok).toBe(false);
     expect(appendToShellProfile(real, "   ").ok).toBe(false);
   });

@@ -719,6 +719,49 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
     expect(hNone.getRecord()?.skipped?.clients).toBeDefined();
   });
 
+  it("fails closed when the Linux installer --dry-run exits non-zero without prompting to run it", async () => {
+    const run = vi.fn((file: string, args: readonly string[]) => {
+      if (file === "curl") return { status: 0, stdout: "", stderr: "" };
+      if (file === "sh" && args.includes("--dry-run")) {
+        return { status: 1, stdout: "", stderr: "dry-run check failed" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    });
+    const prompter = scriptedPrompter({
+      choose: [{ kind: "value", value: 1 }], // server
+      yesNo: [
+        { kind: "value", value: true }, // installer-offer yes
+        // NOTE: no second yesNo for installer-run; if asked, scriptedPrompter throws!
+        { kind: "value", value: true }, // consent confirm yes
+      ],
+    });
+    const h = baseHarness({
+      stdinIsTTY: true,
+      prompter,
+      runCommand: run,
+      snapshot: {
+        detectedDevice: "server",
+        distCli: "/tmp/.npm/_npx/abc123/node_modules/browxai/dist/cli.js",
+        facts: {
+          platform: "linux",
+          "command.onPath": true,
+          "browser.available": true,
+          "clients.connected": [],
+          "capabilities.effective": ["read", "navigation", "action", "human"],
+          "consent.recordedVersion": null,
+          "consent.currentVersion": 1,
+        },
+      },
+    });
+
+    await expect(runSetup([], h.deps)).resolves.toBe(0);
+    const shCalls = run.mock.calls.filter(([file]) => file === "sh");
+    expect(shCalls).toHaveLength(1);
+    expect(shCalls[0]![1]).toContain("--dry-run");
+    expect(prompter.calls.some((c) => c.includes(EN["setup.command.installer-run"]))).toBe(false);
+    expect(h.stdout.text()).toContain(EN["doctor.fix-run.failed"]);
+  });
+
   it("prints ASCII banner in tty mode and never in plain mode", async () => {
     const ttyOut = bufferStream(true);
     const hTty = baseHarness({ stdout: ttyOut, stdinIsTTY: true });
