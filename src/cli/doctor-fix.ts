@@ -3,12 +3,19 @@
 // Maps finding codes to a closed set of local, reversible handlers in code.
 // The registry carries action ids and display copy only; nothing here ever
 // runs a shell string from the registry, invokes `sudo`, or touches the
-// network. Client entry rewrites and link replacements always confirm in a
-// terminal first and use the atomic safe writers.
+// network.
+//
+// Consent model:
+// - An explicit `--fix <code>` counts as consent for local reversible
+//   non-destructive actions (creating a new command link, starting or
+//   restarting the service or helper, opening System Settings).
+// - Client config rewrites (`client.entry-stale`, `client.entry-own-server`)
+//   and replacing an existing command link ALWAYS require a TTY plus explicit
+//   interactive confirmation and use the atomic safe writers.
+// - `--fix` with no code requires a TTY and confirms each fixable finding.
 
 import { lstatSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { createInterface } from "node:readline/promises";
 import type { FindingsRegistry } from "../doctor/findings-registry.js";
 import {
   MACOS_DESKTOP_HELPER_APP_REL,
@@ -20,12 +27,15 @@ import { createTranslator, type Translator } from "../i18n/translate.js";
 import { writeCommandLink, type CommandLinkWriteResult } from "../setup/command-link-write.js";
 import type { CommandLinkOutcome } from "../setup/command-link.js";
 import { REPO_URL } from "../util/docs-links.js";
+import { formatRedactedClientPreview, promptYesNo } from "./doctor-args.js";
 import {
   applyClientEntryUpdate,
+  ClientConfigChangedError,
   planClientEntryUpdate,
   type ClientConfigSnapshot,
   type ClientRewritePlan,
 } from "./doctor-clients.js";
+export { formatRedactedClientPreview, promptYesNo } from "./doctor-args.js";
 import {
   evaluateCommandLink,
   writeFallbackCommandLink,
@@ -40,7 +50,7 @@ import {
   type ServerEntry,
 } from "./init-clients.js";
 import { bridgeEntry, DESKTOP_CLIENTS, initEntries } from "./init-entries.js";
-import { lineDiff, type UserConfigIo } from "./init-user-config.js";
+import type { UserConfigIo } from "./init-user-config.js";
 import { appWrapperOf, MACOS_APP_BUNDLE_ID, runCommand, type CommandRunner } from "./macos-app.js";
 import { SHORT_COMMAND } from "./short-command.js";
 
@@ -75,7 +85,12 @@ export type CliFixActionId =
 
 export type FixOutcome =
   | { readonly ok: true; readonly notes?: readonly string[] }
-  | { readonly ok: false; readonly reason: string; readonly skipped?: boolean };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly skipped?: boolean;
+      readonly friendly?: boolean;
+    };
 
 export interface FixContext {
   readonly platform: NodeJS.Platform;
@@ -221,10 +236,11 @@ async function applyConfirmedClientUpdates(
 ): Promise<FixOutcome> {
   if (ids.length === 0) return { ok: true };
   if (!ctx.stdinIsTTY) {
-    return { ok: false, reason: ctx.i18n.t("doctor.fix-run.confirm-required") };
+    return { ok: false, reason: ctx.i18n.t("doctor.fix-run.confirm-required"), friendly: true };
   }
   let changed = 0;
   let refused = 0;
+  let sawFileChanged = false;
   const notes: string[] = [];
   for (const id of ids) {
     const plan = ctx.planClient(id, entryFor(id), ctx.clientSystem);
@@ -234,7 +250,7 @@ async function applyConfirmedClientUpdates(
       notes.push(plan.message);
       continue;
     }
-    if (ctx.verbose) ctx.out(`${lineDiff(plan.before, plan.after, plan.path)}\n`);
+    if (ctx.verbose) ctx.out(`${formatRedactedClientPreview(plan)}\n`);
     const yes = await ctx.confirm(
       ctx.i18n.t("doctor.fix-run.confirm-write", { client: CLIENT_LABELS[id] }),
     );
@@ -247,10 +263,21 @@ async function applyConfirmedClientUpdates(
       changed++;
     } catch (e) {
       refused++;
-      notes.push(e instanceof Error ? e.message : String(e));
+      if (e instanceof ClientConfigChangedError) {
+        sawFileChanged = true;
+        notes.push(ctx.i18n.t("doctor.fix-run.file-changed"));
+      } else {
+        notes.push(e instanceof Error ? e.message : String(e));
+      }
     }
   }
-  if (refused > 0) return { ok: false, reason: notes.join("; ") || "update refused" };
+  if (refused > 0) {
+    return {
+      ok: false,
+      reason: notes.join("; ") || "update refused",
+      ...(sawFileChanged ? { friendly: true } : {}),
+    };
+  }
   if (changed === 0 && notes.length > 0) {
     return { ok: false, reason: notes.join("; "), skipped: true };
   }
@@ -339,27 +366,6 @@ export const CLI_FIX_HANDLERS: Readonly<Record<CliFixActionId, FixHandler>> = {
   },
 };
 
-/** Default terminal yes/no prompt (default: no). */
-export async function promptYesNo(
-  question: string,
-  lang: Lang,
-  out: (s: string) => void = (s) => process.stdout.write(s),
-): Promise<boolean> {
-  const hint = lang === "es" ? "[s/N]" : "[y/N]";
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = (await rl.question(`${question} ${hint} `)).trim().toLowerCase();
-    return lang === "es"
-      ? answer === "s" || answer === "si" || answer === "sí" || answer === "y" || answer === "yes"
-      : answer === "y" || answer === "yes";
-  } catch {
-    out("\n");
-    return false;
-  } finally {
-    rl.close();
-  }
-}
-
 export type FixContextOverrides = Partial<
   Pick<
     FixContext,
@@ -415,7 +421,7 @@ export async function runDoctorFix(opts: RunDoctorFixOptions): Promise<number> {
 
 async function executeAction(finding: ResolvedFinding, ctx: FixContext): Promise<boolean> {
   const actionId = finding.fixAction as CliFixActionId | null;
-  if (actionId === null || !(actionId in CLI_FIX_HANDLERS)) {
+  if (actionId === null || !Object.hasOwn(CLI_FIX_HANDLERS, actionId)) {
     ctx.out(`${ctx.i18n.t("doctor.fix-run.not-auto", { fix: finding.fix })}\n`);
     return false;
   }
@@ -430,7 +436,7 @@ async function executeAction(finding: ResolvedFinding, ctx: FixContext): Promise
     return true;
   }
   ctx.err(`✗ ${ctx.i18n.t("doctor.fix-run.failed")}\n`);
-  if (ctx.verbose && outcome.reason) ctx.err(`  ${outcome.reason}\n`);
+  if ((ctx.verbose || outcome.friendly) && outcome.reason) ctx.err(`  ${outcome.reason}\n`);
   return false;
 }
 

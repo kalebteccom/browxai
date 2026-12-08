@@ -86,8 +86,52 @@ async function runHarness(opts: HarnessOptions) {
 }
 
 describe("doctor --fix closed action parity", () => {
-  it("implements every cliFixAction from src/doctor/findings.json and no extras", () => {
-    expect(Object.keys(CLI_FIX_HANDLERS).sort()).toEqual([...REGISTRY.cliFixActions].sort());
+  it("has 1:1 bidirectional parity with cliFixActions in findings.json and rejects prototype keys", async () => {
+    const handlerKeys = Object.keys(CLI_FIX_HANDLERS);
+    const registryActions = REGISTRY.cliFixActions;
+    expect(handlerKeys.length).toBe(registryActions.length);
+    for (const action of registryActions) {
+      expect(Object.hasOwn(CLI_FIX_HANDLERS, action), action).toBe(true);
+    }
+    for (const key of handlerKeys) {
+      expect(registryActions.includes(key), key).toBe(true);
+    }
+
+    // Prototype property names must never dispatch as fix actions
+    let out = "";
+    const protoFinding: ResolvedFinding = {
+      spec: REGISTRY.findings[0]!,
+      code: "install.node-too-old",
+      area: "install",
+      severity: "blocking",
+      step: null,
+      title: "t",
+      body: "b",
+      fix: "manual fix",
+      fixAction: "toString",
+    };
+    const status = await runDoctorFix({
+      code: "install.node-too-old",
+      registry: REGISTRY,
+      findings: [protoFinding],
+      context: {
+        platform: "linux",
+        env: {},
+        home: "/tmp/h",
+        distCli: "/opt/browxai/dist/cli.js",
+        execPath: "/opt/node/bin/node",
+        ownRealPaths: [],
+        commandOnPath: false,
+        clients: { connected: [], stale: [], ownServer: [], entries: [] },
+        verbose: false,
+        stdinIsTTY: true,
+        lang: "en",
+        out: (s) => void (out += s),
+        err: () => undefined,
+      },
+    });
+    expect(status).toBe(1);
+    expect(out).toContain("This finding can't be fixed automatically.");
   });
 });
 
@@ -383,7 +427,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
       connected: ["cursor"],
       stale: ["cursor"],
       ownServer: [],
-      entries: [{ id: "cursor", path: cursorPath, command: "/gone/browxai", args: [] }],
+      entries: [{ id: "cursor", path: cursorPath, command: "/gone/browxai", args: [], env: {} }],
     };
 
     // Non-TTY fails closed and leaves file unchanged
@@ -423,6 +467,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
           path: cursorPath,
           command: "/opt/node/bin/node",
           args: ["/opt/browxai/dist/cli.js"],
+          env: {},
         },
       ],
     };
@@ -446,6 +491,124 @@ describe("doctor --fix <code> dispatch and validation", () => {
       args: ["bridge"],
       env: {},
     });
+  });
+
+  it("redacts env values and never leaks other MCP servers' secrets under --fix --verbose, while preserving browxai env", async () => {
+    const home = makeTempDir("browxai-verbose-redact-");
+    const cursorDir = join(home, ".cursor");
+    const cursorPath = join(cursorDir, "mcp.json");
+    mkdirSync(cursorDir, { recursive: true });
+    // Build test token values from parts so no literal credential patterns appear in source.
+    const otherSecret = ["OTHER", "SRV", "TOK", "987654321"].join("_");
+    const browxEnvVal = "https://preserved.example.com";
+    writeFileSync(
+      cursorPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            other: {
+              command: "other-mcp",
+              args: [],
+              env: { SECRET_API_TOKEN: otherSecret },
+            },
+            browxai: {
+              command: "/gone/browxai",
+              args: [],
+              env: { BROWX_ALLOWED_ORIGINS: browxEnvVal },
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    const sys = { platform: "darwin" as const, home, env: {}, exists: () => false };
+    const clients: ClientConfigSnapshot = {
+      connected: ["cursor"],
+      stale: ["cursor"],
+      ownServer: [],
+      entries: [
+        {
+          id: "cursor",
+          path: cursorPath,
+          command: "/gone/browxai",
+          args: [],
+          env: { BROWX_ALLOWED_ORIGINS: browxEnvVal },
+        },
+      ],
+    };
+
+    const res = await runHarness({
+      code: "client.entry-stale",
+      facts: { platform: "macos", "clients.stale": ["cursor"] },
+      stdinIsTTY: true,
+      verbose: true,
+      clients,
+      overrides: { clientSystem: sys, confirm: async () => true },
+    });
+    expect(res.status).toBe(0);
+    // Neither the other server's secret nor browxai's own env value may appear in verbose output.
+    expect(res.out).not.toContain(otherSecret);
+    expect(res.out).not.toContain("SECRET_API_TOKEN");
+    expect(res.out).not.toContain("other-mcp");
+    expect(res.out).not.toContain(browxEnvVal);
+    expect(res.out).toContain("BROWX_ALLOWED_ORIGINS");
+    expect(res.out).toContain("[redacted]");
+
+    // Existing browxai env var and other server entry both survive intact on disk.
+    const onDisk = JSON.parse(readFileSync(cursorPath, "utf8")) as {
+      mcpServers: {
+        other: { env: Record<string, string> };
+        browxai: { command: string; env: Record<string, string> };
+      };
+    };
+    expect(onDisk.mcpServers.other.env.SECRET_API_TOKEN).toBe(otherSecret);
+    expect(onDisk.mcpServers.browxai.env.BROWX_ALLOWED_ORIGINS).toBe(browxEnvVal);
+  });
+
+  it("aborts with a friendly localized message if the config changes during confirmation (TOCTOU)", async () => {
+    const home = makeTempDir("browxai-toctou-fix-");
+    const cursorDir = join(home, ".cursor");
+    const cursorPath = join(cursorDir, "mcp.json");
+    mkdirSync(cursorDir, { recursive: true });
+    writeFileSync(
+      cursorPath,
+      JSON.stringify({ mcpServers: { browxai: { command: "/gone/browxai", args: [] } } }, null, 2) +
+        "\n",
+    );
+    const sys = { platform: "darwin" as const, home, env: {}, exists: () => false };
+    const clients: ClientConfigSnapshot = {
+      connected: ["cursor"],
+      stale: ["cursor"],
+      ownServer: [],
+      entries: [{ id: "cursor", path: cursorPath, command: "/gone/browxai", args: [], env: {} }],
+    };
+
+    const mutated =
+      JSON.stringify(
+        { mcpServers: { browxai: { command: "/external-edit", args: [] } } },
+        null,
+        2,
+      ) + "\n";
+    const res = await runHarness({
+      code: "client.entry-stale",
+      facts: { platform: "macos", "clients.stale": ["cursor"] },
+      stdinIsTTY: true,
+      verbose: false,
+      lang: "es",
+      clients,
+      overrides: {
+        clientSystem: sys,
+        confirm: async () => {
+          writeFileSync(cursorPath, mutated);
+          return true;
+        },
+      },
+    });
+    expect(res.status).toBe(1);
+    expect(res.err).toContain("cambió durante la confirmación");
+    expect(readFileSync(cursorPath, "utf8")).toBe(mutated);
   });
 });
 

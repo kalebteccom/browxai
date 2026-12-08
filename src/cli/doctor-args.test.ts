@@ -34,6 +34,8 @@ describe("browxai doctor arguments", () => {
     expect(await runDoctor(args)).toBe(2);
     expect(err).toBe(DOCTOR_USAGE);
     expect(err).toContain("usage: browxai doctor [--verbose] [--json]");
+    expect(err).toContain("explicit --fix <code> counts as consent");
+    expect(err).toContain("explicit interactive confirmation");
     expect(out).toBe("");
   });
 

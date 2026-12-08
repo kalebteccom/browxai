@@ -91,6 +91,7 @@
 "doctor.fix-run.export-path" = "Añade esta línea a tu shell para ejecutar browxai por su nombre: {line}";
 "doctor.fix-run.hash-refresh" = "Ejecuta hash -r en las terminales abiertas para que usen el comando browxai actualizado.";
 "doctor.fix-run.confirm-required" = "Esta corrección actualiza un archivo y necesita confirmación en una terminal.";
+"doctor.fix-run.file-changed" = "El archivo de configuración cambió durante la confirmación, así que no se escribió nada. Vuelve a ejecutar browxai doctor --fix.";
 "doctor.path-hidden" = "(la ruta aparece con --verbose)";
 "doctor.macos-app.no-daemon" = "El servicio de Browxai no responde, así que una herramienta de IA configurada con browxai bridge no tiene servidor. Abre Browxai e inicia el servicio, o ejecuta browxai doctor --verbose para ver cómo revisarlo.";
 "doctor.summary.connect" = "Para añadir browxai a Claude Code: claude mcp add browxai -- {command}";

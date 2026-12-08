@@ -153,6 +153,8 @@ export const EN = {
     "Run hash -r in open shells so they pick up the updated browxai command.",
   "doctor.fix-run.confirm-required":
     "This fix updates a file and needs confirmation in a terminal.",
+  "doctor.fix-run.file-changed":
+    "The config file changed while confirming, so nothing was written. Run browxai doctor --fix again.",
 
   "menu.setup": "Set up browxai",
   "menu.check": "Check this machine",

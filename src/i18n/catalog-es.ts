@@ -147,6 +147,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Ejecuta hash -r en las terminales abiertas para que usen el comando browxai actualizado.",
   "doctor.fix-run.confirm-required":
     "Esta corrección actualiza un archivo y necesita confirmación en una terminal.",
+  "doctor.fix-run.file-changed":
+    "El archivo de configuración cambió durante la confirmación, así que no se escribió nada. Vuelve a ejecutar browxai doctor --fix.",
 
   "menu.setup": "Configurar browxai",
   "menu.check": "Revisar este equipo",
