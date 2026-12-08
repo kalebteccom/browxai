@@ -262,7 +262,7 @@ func requireTrusted() throws {
     guard AXIsProcessTrusted() else {
         throw HelperError(
             code: "macos-app-not-trusted",
-            message: "the desktop helper has no Accessibility permission. Run `browxai desktop permissions` and grant it in System Settings."
+            message: "Browxai Desktop Helper needs Accessibility permission. Allow Accessibility for Browxai Desktop Helper in Browxai, Permissions. (permission.accessibility-missing)"
         )
     }
 }

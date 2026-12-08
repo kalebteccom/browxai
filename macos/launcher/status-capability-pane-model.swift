@@ -336,7 +336,7 @@ func buildCapabilityPane(
         desktopNotes.append("BROWX_DESKTOP_APPS in the launch environment lists \(env.count == 1 ? "1 app" : "\(env.count) apps"). Your first change here starts a list in the settings file, which then wins.")
     }
     if entries.isEmpty {
-        desktopNotes.append("No app is listed in the settings file.")
+        desktopNotes.append("No apps added yet. Add one to let agents use it.")
     } else if entries.count > 1 && explicitDefault == nil {
         desktopNotes.append(DaemonSettingsError.noDefaultApp.message)
     }
@@ -390,7 +390,7 @@ private func savedCard(
     case .absent?:
         return CapabilitySavedCard(
             state: .ok, headline: "No saved config",
-            detail: "\(configLabel) does not exist, so nothing narrows the ceiling.", button: nil)
+            detail: "No saved capability list turns anything off.", button: nil)
     case .unreadable(let why)?:
         return CapabilitySavedCard(state: .warning, headline: "Saved config left alone", detail: why, button: nil)
     case .malformed?:
@@ -406,11 +406,11 @@ private func savedCard(
             let leftOut = ceiling.filter { !user.contains($0) }
             if leftOut.isEmpty {
                 headline = "Your saved list narrows nothing today"
-                parts.append("user.capabilities in \(configLabel) holds every capability the ceiling turns on. A capability you turn on later stays off unless the list holds it.")
+                parts.append("user.capabilities in \(configLabel) holds every capability turned on here. A capability you turn on later stays off unless the list holds it.")
             } else {
                 cardState = .warning
                 headline = "Your saved list narrows Browxai"
-                parts.append("user.capabilities in \(configLabel) leaves out \(spokenList(leftOut)), so the daemon keeps \(leftOut.count == 1 ? "it" : "them") off even though the ceiling turns \(leftOut.count == 1 ? "it" : "them") on.")
+                parts.append("user.capabilities in \(configLabel) leaves out \(spokenList(leftOut)), so the daemon keeps \(leftOut.count == 1 ? "it" : "them") off even though \(leftOut.count == 1 ? "it is" : "they are") turned on here. (settings.saved-list-narrows)")
             }
         } else {
             headline = lists.project == nil ? "No saved capability list" : "A project list is saved"

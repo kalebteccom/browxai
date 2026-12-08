@@ -10,6 +10,8 @@
 import { resolve } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { DEFAULT_LANG } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 import { parseCallArgs } from "./shell-args.js";
 import { connectDaemon, DaemonUnreachableError } from "./shell-connect.js";
 import { processIo, settle, type ShellIo } from "./shell-io.js";
@@ -36,7 +38,8 @@ export const CALL_USAGE =
   "  ARGS           the tool's arguments as one JSON object, quoted. A single -\n" +
   "                 reads them from standard input. No ARGS means {}.\n" +
   "  --args-file F  read the arguments from file F\n" +
-  "  --socket PATH  the daemon's socket, or set BROWX_SOCKET. No default.\n" +
+  "  --socket PATH  the daemon's socket, or set BROWX_SOCKET. Defaults to the\n" +
+  "                 Browxai app service when it is running.\n" +
   '  --session ID   add "session" to the arguments unless they carry one, or\n' +
   "                 set BROWX_SESSION. A session in the arguments wins.\n" +
   "  --max-chars N  cut the printed result to N characters (default 40000,\n" +
@@ -48,6 +51,7 @@ export const CALL_USAGE =
   "                 owner-only. An existing file is left alone unless --force\n" +
   "                 is given. A write that fails after the tool ran: exit 1.\n" +
   "  --force        replace the --out file (a symlink there is unlinked first)\n" +
+  "  --verbose      show socket paths and raw errors on connection failures\n" +
   "\n" +
   "  Anything on the command line shows up in process listings and in shell\n" +
   "  history. Pass a token or a password on standard input or in --args-file,\n" +
@@ -109,9 +113,24 @@ async function runCallCommand(rest: string[], io: ShellIo): Promise<number> {
   const body = { ...args.value };
   if (opts.session !== undefined && body.session === undefined) body.session = opts.session;
 
+  const lang = io.lang ?? DEFAULT_LANG;
+  const { t } = createTranslator(lang);
+  const resolvedSocket = opts.socket ?? io.appSocket?.();
+  const isAppSocket = opts.socket === undefined && resolvedSocket !== undefined;
+  if (isAppSocket) {
+    await io.stderr(
+      `browxai call: ${t("errors.shell.using-app-socket")}${opts.verbose ? ` (${resolvedSocket})` : ""}\n`,
+    );
+  }
   let client: Client;
   try {
-    client = await connectDaemon(opts.socket);
+    client = await connectDaemon(resolvedSocket, {
+      lang,
+      verbose: opts.verbose,
+      isAppSocket,
+      appInstalled: isAppSocket || io.appInstalled?.(),
+      setupCompleted: io.setupCompleted?.(),
+    });
   } catch (err) {
     const message = err instanceof DaemonUnreachableError ? err.message : String(err);
     await io.stderr(`browxai call: ${message}\n`);

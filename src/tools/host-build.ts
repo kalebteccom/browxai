@@ -37,7 +37,6 @@ import { EgressSanitiser } from "../util/egress-sanitiser.js";
 import { screenshotSave } from "../page/screenshot-save.js";
 import type { ActionContext } from "../page/actionresult.js";
 import {
-  capabilitiesWith,
   capabilityMissing,
   capabilityOffReason,
   isToolEnabled,
@@ -61,7 +60,8 @@ import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { holdAttached, shouldHold, type ByobHoldDeps } from "./byob-hold.js";
 import { nativeSecretsServerFor } from "./native-secret-hold.js";
-import { docsUrl } from "../util/docs-links.js";
+import { isRunningInMacosApp } from "../util/app-context.js";
+import { capabilityDisabledHint } from "./capability-hint.js";
 
 /** The createServer locals the host's closures close over. Each field is the
  *  exact local `createServer` built before the host literal; the closures move
@@ -115,6 +115,8 @@ export interface HostDeps {
   ) => Promise<string>;
   /** Narrow wire target args to a resolved `ActionTarget`. */
   asTarget: ToolHost["asTarget"];
+  /** Override app-context detection for capability hints. Defaults to `isRunningInMacosApp()`. */
+  runningInApp?: boolean;
 }
 
 /**
@@ -150,6 +152,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     describeTarget,
     asTarget,
   } = deps;
+  const runningInApp = deps.runningInApp ?? isRunningInMacosApp();
 
   // Dispatch is the lease heartbeat: no timer, no sweeper. A session making
   // calls never goes idle, and one that stopped stops renewing immediately.
@@ -189,12 +192,7 @@ export function buildHost(deps: HostDeps): ToolHost {
       activeCapabilities: active,
       ...(reason ? { reason } : {}),
       ...(whyOff ? { whyOff } : {}),
-      hint:
-        "Add the capability to `BROWX_CAPABILITIES` and restart the browxai server. The variable replaces the default set, so keep the defaults in it, e.g. `" +
-        capabilitiesWith(requiredCapability ?? "<capability>") +
-        '`. `set_config` cannot enable it: capabilities are read once at server start, and a saved list can only narrow them. If it stays off after a restart, run `reset_config` to clear a saved list that omits it, then check `get_config({scope:"resolved"}).capabilities`, which is the set this gate enforces. See ' +
-        docsUrl.threatModelConfiguring +
-        ".",
+      hint: capabilityDisabledHint(requiredCapability, { runningInApp, whyOff }),
     });
   };
 

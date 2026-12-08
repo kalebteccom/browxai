@@ -719,7 +719,7 @@ enum StatusModelCheck {
         )
         check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
 
-        // Helper not running + macOS 12 shows Start Helper & launchctl hint
+        // Helper not running + macOS 12 shows Start Helper & no dead launchctl hint
         let coldStartMac12 = StatusSnapshot(
             daemon: .stopped,
             loginItem: .unsupportedMacOS12,
@@ -734,8 +734,8 @@ enum StatusModelCheck {
         check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop Helper")
         check(!coldRows.contains { $0.action == .requestPermissions }, "not-running helper hides Request Permissions")
         check(
-            coldRows.contains { $0.title.contains("launchctl") && !$0.enabled },
-            "macOS 12 login item shows launchctl hint"
+            !coldRows.contains { $0.title.contains("launchctl") },
+            "macOS 12 login item omits dead launchctl hint"
         )
         check(
             !coldRows.contains { $0.action == .loginItemRegister || $0.action == .loginItemUnregister },

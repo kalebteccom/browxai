@@ -16,8 +16,9 @@ import { runChrome, CHROME_USAGE } from "./chrome.js";
 import { runInit, INIT_USAGE } from "./init.js";
 import { runServe, SERVE_USAGE } from "./serve.js";
 import { runCall, CALL_USAGE } from "./shell-call.js";
+import { processIo } from "./shell-io.js";
 import { runTools, TOOLS_USAGE } from "./shell-tools.js";
-import { runBridge, BRIDGE_USAGE } from "./bridge.js";
+import { processBridgeIo, runBridge, BRIDGE_USAGE } from "./bridge.js";
 import { runRuntime, RUNTIME_USAGE } from "./runtime.js";
 import { runDesktop, DESKTOP_USAGE } from "./desktop.js";
 import { runPlugin } from "../plugin/cli.js";
@@ -35,9 +36,13 @@ registerCommand("doctor", (rest) => runDoctor(rest, { lang: processCliLang() }),
 registerCommand("chrome", (rest) => runChrome(rest), CHROME_USAGE);
 registerCommand("init", (rest) => runInit(rest, { lang: processCliLang() }), INIT_USAGE);
 registerCommand("serve", (rest) => runServe(rest), SERVE_USAGE);
-registerCommand("tools", (rest) => runTools(rest), TOOLS_USAGE);
-registerCommand("call", (rest) => runCall(rest), CALL_USAGE);
-registerCommand("bridge", (rest) => runBridge(rest), BRIDGE_USAGE);
+registerCommand("tools", (rest) => runTools(rest, processIo(processCliLang())), TOOLS_USAGE);
+registerCommand("call", (rest) => runCall(rest, processIo(processCliLang())), CALL_USAGE);
+registerCommand(
+  "bridge",
+  (rest) => runBridge(rest, processBridgeIo(processCliLang())),
+  BRIDGE_USAGE,
+);
 registerCommand("runtime", (rest) => runRuntime(rest, { lang: processCliLang() }), RUNTIME_USAGE);
 registerCommand("desktop", (rest) => runDesktop(rest), DESKTOP_USAGE);
 registerCommand("plugin", (rest) => runPlugin(rest, process.cwd()));

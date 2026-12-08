@@ -2,6 +2,10 @@
 // seam so a test can supply its own: the environment, the two output streams, and
 // where arguments are read from.
 
+import { homedir } from "node:os";
+import type { Lang } from "../i18n/locale.js";
+import { findInstalledMacosApp } from "./setup-detect.js";
+import { detectAppSocket, isSetupCompleted } from "./shell-connect.js";
 import { type InputSources, readArgsFile, readStdinText } from "./shell-input.js";
 
 export interface ShellIo {
@@ -15,6 +19,14 @@ export interface ShellIo {
   /** A description of the first write to standard output that failed for a reason other than
    *  a closed pipe (a full disk, an I/O error), or undefined. The real process sets it. */
   readonly writeFailure?: () => string | undefined;
+  /** Language for human-facing error and status lines. Defaults to English. */
+  readonly lang?: Lang;
+  /** The Browxai.app daemon socket path when present on this machine, or undefined. */
+  readonly appSocket?: () => string | undefined;
+  /** True when Browxai.app is installed on this machine. */
+  readonly appInstalled?: () => boolean;
+  /** True when the setup record records `completedOnce`. */
+  readonly setupCompleted?: () => boolean;
 }
 
 /** The streams that already have a quiet error listener. */
@@ -86,9 +98,21 @@ export async function settle(io: ShellIo, code: number): Promise<number> {
 }
 
 /** The real process: its environment, streams and files. */
-export function processIo(): ShellIo {
-  return streamIo(process.stdout, process.stderr, {
-    env: process.env,
-    input: { readStdin: () => readStdinText(), readFile: readArgsFile },
-  });
+export function processIo(lang?: Lang): ShellIo {
+  return {
+    ...streamIo(process.stdout, process.stderr, {
+      env: process.env,
+      input: { readStdin: () => readStdinText(), readFile: readArgsFile },
+    }),
+    ...(lang !== undefined ? { lang } : {}),
+    appSocket: () => detectAppSocket(),
+    appInstalled: () =>
+      findInstalledMacosApp({
+        platform: process.platform,
+        home: homedir(),
+        execPath: process.execPath,
+        env: process.env,
+      }) !== undefined,
+    setupCompleted: () => isSetupCompleted(),
+  };
 }

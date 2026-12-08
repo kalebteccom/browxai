@@ -8,10 +8,16 @@
 // standard error. With a name it prints that tool's full description and input schema
 // from this install's own registration table, with no daemon needed.
 
+import { DEFAULT_LANG } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 import { collectToolMetadata } from "../tools/tool-metadata.js";
 import type { ToolRegistration } from "../tools/host.js";
 import { parseToolsArgs } from "./shell-args.js";
-import { connectDaemon, DaemonUnreachableError } from "./shell-connect.js";
+import {
+  connectDaemon,
+  DaemonUnreachableError,
+  type ConnectErrorOptions,
+} from "./shell-connect.js";
 import { processIo, settle, type ShellIo } from "./shell-io.js";
 import { CAPABILITY_META_KEY, inputSchemaOf, toolRow, type ToolRow } from "./serve-listing.js";
 import { summaryOf } from "../tools/tool-catalog-tools.js";
@@ -20,27 +26,25 @@ import { EXIT, type ExitCode } from "./shell-result.js";
 /** Printed for `browxai tools --help` (exit 0, from `cli.ts`) and to standard error
  *  when the arguments are wrong (exit 2). */
 export const TOOLS_USAGE =
-  "usage: browxai tools [NAME] [--socket PATH] [--json]\n" +
+  "usage: browxai tools [NAME] [--socket PATH] [--json] [--verbose]\n" +
   "  With no NAME, print one line per tool: its name, the capability it needs\n" +
-  "  and a one-line description. With a daemon (--socket PATH, or set\n" +
-  "  BROWX_SOCKET) the list is what that daemon reports, so its tool list\n" +
-  "  setting, its tool profile and its plugin tools apply. With no socket it\n" +
-  "  lists every tool this install registers and says so on standard error.\n" +
-  "  With a NAME, print that tool's full description and input schema. That\n" +
-  "  needs no daemon.\n" +
+  "  and a one-line description. With a daemon (--socket PATH, BROWX_SOCKET,\n" +
+  "  or the running Browxai app service) the list is what that daemon reports,\n" +
+  "  so its tool list setting, its tool profile and its plugin tools apply.\n" +
+  "  With no server it lists every tool this install registers and says so on\n" +
+  "  standard error. With a NAME, print that tool's full description and input\n" +
+  "  schema. That needs no daemon.\n" +
   "\n" +
-  "  --socket PATH  the daemon's socket. No default, and nothing is searched for.\n" +
+  "  --socket PATH  the daemon's socket (defaults to the Browxai app service\n" +
+  "                 when it is running)\n" +
   "  --json         print the answer as one JSON document\n" +
+  "  --verbose      show socket paths and raw errors on connection failures\n" +
   "\n" +
   "  Exit codes: 0 ok, 2 usage, 3 daemon unreachable.\n" +
   "\n" +
   "  Example:\n" +
   "    browxai tools --socket /tmp/b.sock\n" +
   "    browxai tools click\n";
-
-const NO_SOCKET_NOTE =
-  "browxai tools: no socket given, so this lists every tool this install registers, " +
-  "not the tools a daemon reports. Pass --socket PATH (or set BROWX_SOCKET) for those.\n";
 
 /** The rows for every tool this install registers, by name. */
 function localRows(): ToolRow[] {
@@ -51,8 +55,11 @@ function localRows(): ToolRow[] {
 
 /** The rows a daemon's `tools/list` reports, by name. The daemon lists each tool's full
  *  description, and a row shows its first sentence. */
-async function daemonRows(socket: string | undefined): Promise<ToolRow[]> {
-  const client = await connectDaemon(socket);
+async function daemonRows(
+  socket: string | undefined,
+  opts: ConnectErrorOptions,
+): Promise<ToolRow[]> {
+  const client = await connectDaemon(socket, opts);
   try {
     const listed = await client.listTools();
     return listed.tools
@@ -127,17 +134,36 @@ async function runToolsCommand(rest: string[], io: ShellIo): Promise<number> {
     await io.stderr(`browxai tools: ${parsed.message}\n${TOOLS_USAGE}`);
     return EXIT.usage;
   }
-  const { name, socket, json } = parsed.value;
+  const { name, socket, json, verbose } = parsed.value;
   if (name !== undefined) return describeTool(name, json, io);
+  const lang = io.lang ?? DEFAULT_LANG;
+  const { t } = createTranslator(lang);
   let rows: ToolRow[];
   let source: "daemon" | "local";
-  if (socket === undefined) {
-    await io.stderr(NO_SOCKET_NOTE);
+  const resolvedSocket = socket ?? io.appSocket?.();
+  const isAppSocket = socket === undefined && resolvedSocket !== undefined;
+  if (resolvedSocket === undefined) {
+    const note =
+      io.appInstalled?.() && !io.setupCompleted?.()
+        ? `${t("errors.not-running")} ${t("errors.tools.local-fallback")}`
+        : `${t("errors.tools.no-socket")}${verbose ? " (or set BROWX_SOCKET)" : ""}`;
+    await io.stderr(`browxai tools: ${note}\n`);
     rows = localRows();
     source = "local";
   } else {
+    if (isAppSocket) {
+      await io.stderr(
+        `browxai tools: ${t("errors.shell.using-app-socket")}${verbose ? ` (${resolvedSocket})` : ""}\n`,
+      );
+    }
     try {
-      rows = await daemonRows(socket);
+      rows = await daemonRows(resolvedSocket, {
+        lang,
+        verbose,
+        isAppSocket,
+        appInstalled: isAppSocket || io.appInstalled?.(),
+        setupCompleted: io.setupCompleted?.(),
+      });
       source = "daemon";
     } catch (err) {
       const message = err instanceof DaemonUnreachableError ? err.message : String(err);
