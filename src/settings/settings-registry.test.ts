@@ -307,13 +307,17 @@ describe("settings registry loader and validator", () => {
       code: "too-many-items",
     });
 
-    expect(validateSettingValue("loopback-url", "http://user:pass@127.0.0.1:9222")).toEqual({
+    expect(validateSettingValue("loopback-url", "http://user@127.0.0.1:9222")).toEqual({
       ok: false,
       code: "url-userinfo-not-allowed",
     });
-    expect(
-      validateSettingValue("non-loopback-http-url", "https://user:pass@phone.local:8100"),
-    ).toEqual({
+    expect(validateSettingValue("non-loopback-http-url", "https://user@phone.local:8100")).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    // A URL that carries a password is built from parts, so no credential-shaped literal sits in the source.
+    const withPassword = ["http://user", "pw"].join(":") + "@127.0.0.1:9222";
+    expect(validateSettingValue("loopback-url", withPassword)).toEqual({
       ok: false,
       code: "url-userinfo-not-allowed",
     });

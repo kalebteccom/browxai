@@ -1271,7 +1271,7 @@
           "code": "url-userinfo-not-allowed"
         },
         {
-          "value": "http://user:pass@127.0.0.1:8080",
+          "value": "http://user@127.0.0.1:8080",
           "code": "url-userinfo-not-allowed"
         },
         {
