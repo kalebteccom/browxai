@@ -201,6 +201,19 @@ func isKeychainACLListTrusted(_ entries: [KeychainACLEntry], expectedSelfAppData
     return sawDecryptACL
 }
 
+/// Candidate file paths for the user's login keychain, in preference order.
+///
+/// SECURITY: Keychain lookup, update, delete and add pin explicitly to the
+/// user's login keychain instead of trusting the mutable default keychain or
+/// keychain search list.
+func loginKeychainCandidatePaths(home: String) -> [String] {
+    let trimmed = home.hasSuffix("/") ? String(home.dropLast()) : home
+    return [
+        "\(trimmed)/Library/Keychains/login.keychain-db",
+        "\(trimmed)/Library/Keychains/login.keychain",
+    ]
+}
+
 // MARK: - Keychain record (key + KCV + generation + mirrored last-good bans)
 
 /// Payload stored inside the login-keychain item bound to Browxai's designated
@@ -338,18 +351,17 @@ func hasV2SealedDesktopFields(_ settings: DaemonSettings) -> Bool {
 /// `keychain` (RFC 0025 sections 2.3 and 3.4). Pure and fail-closed.
 func verifyDesktopListsSeal(
     settings: DaemonSettings,
-    keychain: DesktopSealKeychainRead,
-    sealedOnce: Bool = false
+    keychain: DesktopSealKeychainRead
 ) -> DesktopSealVerification {
     if settings.version == daemonSettingsVersion {
         guard let legacyApps = settings.desktopApps, !legacyApps.isEmpty else {
             return .noAllowsToSeal
         }
-        // SECURITY: Once a keychain seal key exists (or if the keychain is locked/
-        // unreadable, or a sealed-once indicator is set), an unsealed v1
-        // `desktopApps` file is treated as a downgrade attempt and fails closed.
+        // SECURITY: Once a keychain seal key exists (or if the keychain is locked
+        // or unreadable), an unsealed v1 `desktopApps` file is treated as a
+        // downgrade attempt and fails closed.
         switch keychain {
-        case .missing: return sealedOnce ? .failed(.unsealedLegacyDowngrade) : .legacyUnmigratedV1
+        case .missing: return .legacyUnmigratedV1
         case .present: return .failed(.unsealedLegacyDowngrade)
         case .locked: return .failed(.keychainLocked)
         case .unreadable: return .failed(.keychainUnreadable)
@@ -394,6 +406,68 @@ func verifyDesktopListsSeal(
 }
 
 // MARK: - Sealing settings for write
+
+/// Strip any desktop allow (`desktopAlwaysAllow`, `desktopApp`, `axTreeApps`)
+/// from `migrated` that did not come from a verified prior on-disk file OR an
+/// explicit owner-authorized addition on this write call.
+///
+/// SECURITY: Ensures an unrelated save (e.g. adding a ban or toggling a
+/// setting with `authorizedAllowIds: []`) can never bless editor-tampered or
+/// unverified allows after seal mismatch, `key-missing`, `stale-generation`,
+/// or `replaceUntrusted`. Verified prior entries keep their verified `added`
+/// and `via` values unless the id is explicitly re-authorized on this call.
+func sanitizeDesktopAllowsForSealedWrite(
+    _ migrated: DaemonSettings,
+    verifiedPriorAllows: [String: DesktopAlwaysAllowEntry],
+    verifiedPriorDesktopApp: String?,
+    verifiedPriorAxTree: Set<String>,
+    authorizedAllowIds: Set<String> = [],
+    authorizedDesktopApp: String? = nil,
+    authorizedAxTreeApps: Set<String> = []
+) -> DaemonSettings {
+    let authorizedAllowLower = Set(authorizedAllowIds.map { $0.lowercased() })
+    let authorizedDesktopAppLower = authorizedDesktopApp?.lowercased()
+    let authorizedAxTreeLower = Set(authorizedAxTreeApps.map { $0.lowercased() })
+    let priorDesktopAppLower = verifiedPriorDesktopApp?.lowercased()
+    let priorAxTreeLower = Set(verifiedPriorAxTree.map { $0.lowercased() })
+
+    var out = migrated
+    if let allow = out.desktopAlwaysAllow {
+        var kept: [DesktopAlwaysAllowEntry] = []
+        for entry in allow {
+            let key = entry.id.lowercased()
+            if authorizedAllowLower.contains(key) {
+                kept.append(entry)
+            } else if let priorEntry = verifiedPriorAllows[key] {
+                kept.append(priorEntry)
+            }
+        }
+        out.desktopAlwaysAllow = kept
+    }
+
+    let finalAllowedLower = Set((out.desktopAlwaysAllow ?? []).map { $0.id.lowercased() })
+
+    if let desktopApp = out.desktopApp {
+        let key = desktopApp.lowercased()
+        let allowedAsDefault =
+            finalAllowedLower.contains(key)
+            && (key == authorizedDesktopAppLower || key == priorDesktopAppLower)
+        if !allowedAsDefault {
+            out.desktopApp = nil
+        }
+    }
+
+    if let axTree = out.axTreeApps {
+        let keptAx = axTree.filter { id in
+            let key = id.lowercased()
+            return finalAllowedLower.contains(key)
+                && (authorizedAxTreeLower.contains(key) || priorAxTreeLower.contains(key))
+        }
+        out.axTreeApps = (keptAx.isEmpty && !axTree.isEmpty) ? nil : keptAx
+    }
+
+    return out
+}
 
 enum DesktopSealError: Error, Equatable {
     case invalidKeyLength

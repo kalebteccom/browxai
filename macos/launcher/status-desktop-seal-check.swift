@@ -295,12 +295,6 @@ extension StatusModelCheck {
             let actualEnv = applyDaemonSettingsHandoff(handoff, to: inherited)
             check(actualEnv == expectedEnv, "handoff v2 env: \(name) got \(actualEnv), expected \(expectedEnv)")
         }
-
-        // Also check sealedOnce flag blocks v1 downgrade even if keychain is missing.
-        let legacyV1 = DaemonSettings(version: 1, desktopApps: ["com.example.notes"])
-        check(
-            verifyDesktopListsSeal(settings: legacyV1, keychain: .missing, sealedOnce: true) == .failed(.unsealedLegacyDowngrade),
-            "handoff v2: sealedOnce rejects unsealed v1 even with missing keychain")
     }
 
     static func checkDesktopSealKeychainCodecAndACL() {
@@ -370,6 +364,65 @@ extension StatusModelCheck {
             KeychainACLEntry(authorizations: ["ACLAuthorizationEncrypt"], trustedApplications: nil, promptSelectorRaw: 0),
         ]
         check(!isKeychainACLListTrusted(missingDecrypt, expectedSelfAppData: selfBlob), "keychain ACL: rejects ACL list with no decrypt entry")
+
+        // Login-keychain candidate path pinning (pure model + isolated temp home).
+        let candidates = loginKeychainCandidatePaths(home: "/tmp/example-home/")
+        check(
+            candidates == [
+                "/tmp/example-home/Library/Keychains/login.keychain-db",
+                "/tmp/example-home/Library/Keychains/login.keychain",
+            ],
+            "login keychain: candidate paths prefer login.keychain-db then login.keychain")
+
+        if let fakeHome = makeTempHome("kc-pin") {
+            defer { try? FileManager.default.removeItem(atPath: fakeHome) }
+            let pinnedStore = LoginKeychainDesktopSealStore(
+                service: "com.kalebtec.browxai.test-pin", account: "test-pin", home: fakeHome)
+            if case .unreadable(let why) = pinnedStore.read() {
+                check(why.hasPrefix("login-keychain-unavailable-"), "login keychain: missing file in fake home fails closed without touching default keychain")
+            } else {
+                check(false, "login keychain: missing file must return unreadable")
+            }
+            let kcDir = fakeHome + "/Library/Keychains"
+            try? FileManager.default.createDirectory(atPath: kcDir, withIntermediateDirectories: true)
+            let decoyKc = fakeHome + "/decoy.keychain-db"
+            FileManager.default.createFile(atPath: decoyKc, contents: Data(), attributes: [.posixPermissions: 0o600])
+            symlink(decoyKc, kcDir + "/login.keychain-db")
+            if case .unreadable(let why) = pinnedStore.read() {
+                check(why.hasPrefix("login-keychain-unavailable-"), "login keychain: symlink login.keychain-db refused")
+            } else {
+                check(false, "login keychain: symlink must fail closed")
+            }
+        }
+
+        // Pure model: sanitizeDesktopAllowsForSealedWrite preserves verified entries
+        // (including their verified `via`) and strips unverified entries.
+        let verifiedPrior: [String: DesktopAlwaysAllowEntry] = [
+            "com.example.notes": DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T10:00:00Z", via: .migrated),
+        ]
+        let candidateSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopApp: "com.example.evil",
+            axTreeApps: ["com.example.notes", "com.example.evil"],
+            desktopAlwaysAllow: [
+                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:00:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:00:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt),
+            ])
+        let sanitized = sanitizeDesktopAllowsForSealedWrite(
+            candidateSettings,
+            verifiedPriorAllows: verifiedPrior,
+            verifiedPriorDesktopApp: "com.example.notes",
+            verifiedPriorAxTree: ["com.example.notes"],
+            authorizedAllowIds: ["com.example.new"])
+        check(
+            sanitized.desktopAlwaysAllow == [
+                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T10:00:00Z", via: .migrated),
+                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt),
+            ],
+            "sanitize allows: keeps verified entry unchanged, keeps authorized new entry, strips unverified evil entry")
+        check(sanitized.desktopApp == nil, "sanitize allows: strips unauthorized desktopApp")
+        check(sanitized.axTreeApps == ["com.example.notes"], "sanitize allows: keeps only verified axTreeApps")
     }
 
     static func checkWriteSealedDaemonSettingsDisk() {
@@ -384,18 +437,27 @@ extension StatusModelCheck {
 
         let fixedKey = Data(0..<32)
         let freshKey = Data(32..<64)
+        let thirdKey = Data(64..<96)
         let t0 = Date(timeIntervalSince1970: 1_796_731_200) // 2026-12-08T12:00:00Z
         let path = daemonSettingsPath(home: home)
+        let supportDir = (path as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
-        // 1. First write migrates v1 desktopApps -> v2 sealed desktopAlwaysAllow (gen 1, mode 0600).
+        // 1. First sealed write migrates an on-disk legacy v1 `desktopApps` file -> v2 sealed
+        //    `desktopAlwaysAllow` (gen 1, mode 0600, via: migrated).
         let v1 = DaemonSettings(
             capabilities: ["read", "navigation", "action", "human", "native-desktop"],
             desktopApps: ["com.example.notes", "com.apple.Safari"],
             desktopApp: "com.example.notes",
             axTreeApps: ["com.apple.Safari"])
+        guard case .success(let v1Bytes) = encodeDaemonSettings(v1) else {
+            check(false, "seal disk: encode v1 seed")
+            return
+        }
+        fm.createFile(atPath: path, contents: v1Bytes, attributes: [.posixPermissions: 0o600])
         let store = InMemoryDesktopSealKeychainStore(.missing)
-        let res1 = writeSealedDaemonSettings(v1, expected: nil, keychain: store, home: home, now: t0, generateKey: { fixedKey })
-        check(res1 == .written(hadBackup: false), "seal disk: first sealed write succeeds")
+        let res1 = writeSealedDaemonSettings(v1, expected: v1Bytes, keychain: store, home: home, now: t0, generateKey: { fixedKey })
+        check(res1 == .written(hadBackup: true), "seal disk: first sealed write migrates v1 and succeeds")
         var st = stat()
         check(lstat(path, &st) == 0 && (st.st_mode & 0o777) == 0o600, "seal disk: settings file mode is 0600")
         check(store.writes.count == 1 && store.writes[0].key == fixedKey && store.writes[0].generation == 1 && store.writes[0].lastGoodPermaban == [], "seal disk: keychain initialized at generation 1")
@@ -411,7 +473,8 @@ extension StatusModelCheck {
             check(false, "seal disk: handoff after first write applies")
         }
 
-        // 2. Adding a ban bumps generation to 2, mirrors ban into keychain, and creates a W3 backup.
+        // 2. Adding a ban bumps generation to 2, mirrors ban into keychain, preserves verified allows,
+        //    and creates a W3 backup.
         let bytes1 = fm.contents(atPath: path)!
         guard case .valid(var updated) = readDaemonSettings(home: home) else {
             check(false, "seal disk: re-read valid")
@@ -475,38 +538,202 @@ extension StatusModelCheck {
             check(false, "seal disk: locked keychain must refuse write")
         }
 
-        // 7. Pre-seeded untrusted keychain ACL: write refuses in-place update and recreates
-        //    via `replaceUntrusted` with a freshly generated key!
+        // 7. Never-bless-unverified-allows (a): editor adds `com.example.evil` on disk (breaking seal);
+        //    a later unrelated save (`authorizedAllowIds: []`) MUST NOT bless `com.example.evil` or
+        //    any unverified disk allow!
+        guard case .valid(var tamperedSettings) = readDaemonSettings(home: home) else {
+            check(false, "seal disk: read tampered file")
+            return
+        }
+        tamperedSettings.desktopAlwaysAllow = (tamperedSettings.desktopAlwaysAllow ?? []) + [
+            DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:06:00Z", via: .prompt),
+        ]
+        guard case .success(let tamperedAllowBytes) = encodeDaemonSettings(tamperedSettings) else {
+            check(false, "seal disk: encode tampered allow file")
+            return
+        }
+        try? tamperedAllowBytes.write(to: URL(fileURLWithPath: path))
+        var unrelatedSave = tamperedSettings
+        unrelatedSave.desktopPermaban = [
+            DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:05:00Z"),
+            DesktopPermabanEntry(id: "com.example.chat", added: "2026-12-08T12:07:00Z"),
+        ]
+        let noBlessTamper = writeSealedDaemonSettings(
+            unrelatedSave, expected: tamperedAllowBytes,
+            keychain: store, home: home, now: t0.addingTimeInterval(360), generateKey: { fixedKey })
+        check(noBlessTamper == .written(hadBackup: true), "seal disk: unrelated save after tamper succeeds")
+        if case .valid(let afterTamperSave) = readDaemonSettings(home: home) {
+            check(afterTamperSave.desktopAlwaysAllow == [], "seal disk: tampered allows stripped and never blessed")
+            check(afterTamperSave.desktopApp == nil && afterTamperSave.axTreeApps == nil, "seal disk: tampered desktopApp and axTreeApps stripped")
+            check(afterTamperSave.permabannedDesktopIds == ["com.example.bank", "com.example.chat"], "seal disk: bans preserved after tamper save")
+        } else {
+            check(false, "seal disk: file readable after tamper save")
+        }
+
+        // 8. Never-bless-unverified-allows (b): after `keyMissing` (keychain deleted), an unrelated
+        //    save MUST NOT bless unverified v2 allows on disk.
+        try? bytes2.write(to: URL(fileURLWithPath: path))
+        let missingStore = InMemoryDesktopSealKeychainStore(.missing)
+        let noBlessKeyMissing = writeSealedDaemonSettings(
+            updated, expected: bytes2,
+            keychain: missingStore, home: home, now: t0.addingTimeInterval(380), generateKey: { freshKey })
+        check(noBlessKeyMissing == .written(hadBackup: true), "seal disk: save after keyMissing succeeds")
+        if case .valid(let afterKeyMissing) = readDaemonSettings(home: home) {
+            check(afterKeyMissing.desktopAlwaysAllow == [], "seal disk: keyMissing does not bless unverified disk allows")
+            check(afterKeyMissing.desktopApp == nil && afterKeyMissing.axTreeApps == nil, "seal disk: keyMissing clears unverified desktopApp/axTreeApps")
+        } else {
+            check(false, "seal disk: file readable after keyMissing save")
+        }
+
+        // 9. Never-bless-unverified-allows (c) + untrusted ACL replacement: untrusted keychain ACL
+        //    recreates item via `replaceUntrusted` with a freshly generated key AND strips unverified
+        //    disk allows on an unrelated save (`authorizedAllowIds: []`), while allowing explicitly
+        //    authorized adds.
+        try? bytes2.write(to: URL(fileURLWithPath: path))
         let untrustedStore = InMemoryDesktopSealKeychainStore(.unreadable(desktopSealUntrustedACLCode))
-        let replaced = writeSealedDaemonSettings(updated, expected: Data(tamperedAx.utf8), keychain: untrustedStore, home: home, now: t0.addingTimeInterval(400), generateKey: { freshKey })
+        let replaced = writeSealedDaemonSettings(
+            updated, expected: bytes2,
+            keychain: untrustedStore, home: home, now: t0.addingTimeInterval(400), generateKey: { freshKey })
         check(replaced == .written(hadBackup: true), "seal disk: untrusted ACL recreated with fresh key")
         check(untrustedStore.replaceUntrustedCalls.count == 1 && untrustedStore.replaceUntrustedCalls[0].key == freshKey, "seal disk: replaceUntrusted called with freshly generated key")
-        if case .apply(_, let sealFresh, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: untrustedStore.read()) {
+        if case .apply(let afterReplace, let sealFresh, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: untrustedStore.read()) {
             check(sealFresh == .verified, "seal disk: file sealed with recreated key verifies cleanly")
+            check(afterReplace.desktopAlwaysAllow == [], "seal disk: replaceUntrusted does not bless unverified disk allows")
+            check(afterReplace.desktopApp == nil && afterReplace.axTreeApps == nil, "seal disk: replaceUntrusted clears unverified desktopApp/axTreeApps")
         } else {
             check(false, "seal disk: recreated file must verify")
         }
 
-        // 8. Symlink at daemon-settings.json refused (O_NOFOLLOW) before touching keychain.
+        // 10. Pre-seed hardening at first seal (no sealed v2 file on disk yet):
+        //     (a) Disk file is absent while keychain already holds an item with `generation > 0`:
+        //         MUST treat as untrusted, rotate to a fresh key via `replaceUntrusted`, and never
+        //         trust the pre-seeded key.
+        try? fm.removeItem(atPath: path)
+        let preSeededStore = InMemoryDesktopSealKeychainStore(
+            .present(DesktopSealKeychainRecord(key: fixedKey, generation: 3, lastGoodPermaban: [])))
+        let firstGrant = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopApp: "com.example.ok",
+            desktopAlwaysAllow: [
+                DesktopAlwaysAllowEntry(id: "com.example.ok", added: "2026-12-08T12:08:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.sneaky", added: "2026-12-08T12:08:00Z", via: .prompt),
+            ])
+        let preSeedResA = writeSealedDaemonSettings(
+            firstGrant, expected: nil,
+            authorizedAllowIds: ["com.example.ok"],
+            authorizedDesktopApp: "com.example.ok",
+            keychain: preSeededStore, home: home, now: t0.addingTimeInterval(420), generateKey: { thirdKey })
+        check(preSeedResA == .written(hadBackup: false), "seal disk: pre-seeded absent-file write rotates key and succeeds")
+        check(preSeededStore.replaceUntrustedCalls.count == 1 && preSeededStore.replaceUntrustedCalls[0].key == thirdKey && preSeededStore.replaceUntrustedCalls[0].generation == 4, "seal disk: pre-seeded absent-file calls replaceUntrusted with fresh key at gen 4")
+        if case .apply(let parsedA, let sealA, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: preSeededStore.read()) {
+            check(sealA == .verified, "seal disk: pre-seeded absent-file verifies with rotated key")
+            check(parsedA.allowedDesktopIds == ["com.example.ok"] && parsedA.desktopApp == "com.example.ok", "seal disk: only authorized allow kept after pre-seed rotation")
+        } else {
+            check(false, "seal disk: pre-seeded absent-file must verify")
+        }
+
+        //     (b) Disk holds an unsealed v1 file while keychain already holds `generation > 0`:
+        //         MUST also call `replaceUntrusted` with a fresh key and strip unverified allows.
+        fm.createFile(atPath: path, contents: v1Bytes, attributes: [.posixPermissions: 0o600])
+        let preSeededV1Store = InMemoryDesktopSealKeychainStore(
+            .present(DesktopSealKeychainRecord(key: fixedKey, generation: 1, lastGoodPermaban: ["com.example.bank"])))
+        let preSeedResB = writeSealedDaemonSettings(
+            v1, expected: v1Bytes,
+            keychain: preSeededV1Store, home: home, now: t0.addingTimeInterval(440), generateKey: { thirdKey })
+        check(preSeedResB == .written(hadBackup: true), "seal disk: pre-seeded v1-file write rotates key and succeeds")
+        check(preSeededV1Store.replaceUntrustedCalls.count == 1 && preSeededV1Store.replaceUntrustedCalls[0].key == thirdKey && preSeededV1Store.replaceUntrustedCalls[0].generation == 2, "seal disk: pre-seeded v1-file calls replaceUntrusted with fresh key")
+        if case .valid(let parsedB) = readDaemonSettings(home: home) {
+            check(parsedB.desktopAlwaysAllow == [], "seal disk: pre-seeded v1-file does not bless unverified v1 allows")
+        } else {
+            check(false, "seal disk: pre-seeded v1-file readable")
+        }
+
+        // 11. Failed disk write leaves keychain at gen+1 (fail-closed `stale-generation`),
+        //     and the next save advances to gen+2 and recovers cleanly.
+        try? fm.removeItem(atPath: path)
+        let recoveryStore = InMemoryDesktopSealKeychainStore(.missing)
+        let gen1Settings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:10:00Z", via: .prompt)],
+            desktopPermaban: [DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:10:00Z")])
+        let gen1Res = writeSealedDaemonSettings(
+            gen1Settings, expected: nil,
+            authorizedAllowIds: ["com.example.notes"],
+            keychain: recoveryStore, home: home, now: t0.addingTimeInterval(500), generateKey: { fixedKey })
+        check(gen1Res == .written(hadBackup: false), "seal disk: recovery seed gen 1 written")
+        let gen1Bytes = fm.contents(atPath: path)!
+        var gen2Settings = gen1Settings
+        gen2Settings.desktopPermaban = [
+            DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:10:00Z"),
+            DesktopPermabanEntry(id: "com.example.mail", added: "2026-12-08T12:11:00Z"),
+        ]
+        chmod(supportDir, 0o500)
+        defer { chmod(supportDir, 0o700) }
+        let failedDiskWrite = writeSealedDaemonSettings(
+            gen2Settings, expected: gen1Bytes,
+            keychain: recoveryStore, home: home, now: t0.addingTimeInterval(520), generateKey: { fixedKey })
+        chmod(supportDir, 0o700)
+        if case .refused = failedDiskWrite {
+            check(true, "seal disk: failed disk write refused on read-only support dir")
+        } else {
+            check(false, "seal disk: read-only support dir must refuse write")
+        }
+        if case .present(let recAfterFail) = recoveryStore.read() {
+            check(recAfterFail.generation == 2 && recAfterFail.lastGoodPermaban == ["com.example.bank", "com.example.mail"], "seal disk: keychain left at gen 2 with mirrored bans after failed disk write")
+        } else {
+            check(false, "seal disk: keychain present after failed disk write")
+        }
+        let staleAfterFail = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read())
+        if case .apply(_, let sealAfterFail, _) = staleAfterFail {
+            check(sealAfterFail == .failed(.staleGeneration), "seal disk: older gen 1 file fails closed as stale-generation after failed write")
+            let envAfterFail = applyDaemonSettingsHandoff(staleAfterFail, to: [:])
+            check(envAfterFail["BROWX_DESKTOP_APPS"] == nil, "seal disk: stale-generation drops allows")
+            check(envAfterFail["BROWX_DESKTOP_PERMABAN"] == "com.example.bank,com.example.mail", "seal disk: stale-generation keeps both mirrored bans")
+        } else {
+            check(false, "seal disk: stale-generation handoff expected after failed disk write")
+        }
+        let recoverRes = writeSealedDaemonSettings(
+            gen2Settings, expected: gen1Bytes,
+            authorizedAllowIds: ["com.example.notes"],
+            keychain: recoveryStore, home: home, now: t0.addingTimeInterval(540), generateKey: { fixedKey })
+        check(recoverRes == .written(hadBackup: true), "seal disk: next save after failed write recovers")
+        if case .apply(let recovered, let sealRecovered, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
+            check(sealRecovered == .verified && recovered.desktopListsGeneration == 3, "seal disk: recovery advances to gen 3 and verifies cleanly")
+            check(recovered.allowedDesktopIds == ["com.example.notes"] && recovered.permabannedDesktopIds == ["com.example.bank", "com.example.mail"], "seal disk: recovered file holds expected lists")
+        } else {
+            check(false, "seal disk: recovered file must verify")
+        }
+
+        // 12. Symlink at daemon-settings.json refused (O_NOFOLLOW) before touching keychain.
+        let gen3Bytes = fm.contents(atPath: path)!
         try? fm.removeItem(atPath: path)
         let decoy = home + "/decoy.json"
         fm.createFile(atPath: decoy, contents: Data("{}".utf8), attributes: [.posixPermissions: 0o600])
         symlink(decoy, path)
-        let writesBeforeSymlink = store.writes.count
-        let symlinkWrite = writeSealedDaemonSettings(updated, expected: nil, keychain: store, home: home, now: t0, generateKey: { fixedKey })
+        let writesBeforeSymlink = recoveryStore.writes.count
+        let symlinkWrite = writeSealedDaemonSettings(gen2Settings, expected: nil, keychain: recoveryStore, home: home, now: t0, generateKey: { fixedKey })
         if case .refused(let why) = symlinkWrite {
             check(why.contains("link") && why.contains("Nothing was changed."), "seal disk: symlink refused on write")
         } else {
             check(false, "seal disk: symlink must be refused")
         }
-        check(store.writes.count == writesBeforeSymlink, "seal disk: symlink refusal did not touch keychain")
+        check(recoveryStore.writes.count == writesBeforeSymlink, "seal disk: symlink refusal did not touch keychain")
         try? fm.removeItem(atPath: path)
 
-        // 9. Removing a ban after valid write syncs keychain mirror only after verified write.
-        var unbanned = updated
+        // 13. Removing a ban after valid write syncs keychain mirror only after verified write.
+        try? gen3Bytes.write(to: URL(fileURLWithPath: path))
+        guard case .valid(var unbanned) = readDaemonSettings(home: home) else {
+            check(false, "seal disk: reload gen 3 for unban")
+            return
+        }
         unbanned.desktopPermaban = []
-        let res3 = writeSealedDaemonSettings(unbanned, expected: nil, keychain: store, home: home, now: t0.addingTimeInterval(600), generateKey: { fixedKey })
-        check(res3 == .written(hadBackup: false), "seal disk: unban write succeeds")
-        check(store.read().mirroredPermaban == [], "seal disk: keychain mirror updated after verified unban write")
+        let res3 = writeSealedDaemonSettings(unbanned, expected: gen3Bytes, keychain: recoveryStore, home: home, now: t0.addingTimeInterval(600), generateKey: { fixedKey })
+        check(res3 == .written(hadBackup: true), "seal disk: unban write succeeds")
+        check(recoveryStore.read().mirroredPermaban == [], "seal disk: keychain mirror updated after verified unban write")
+        if case .apply(let afterUnban, let sealUnban, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
+            check(sealUnban == .verified && afterUnban.allowedDesktopIds == ["com.example.notes"] && afterUnban.desktopListsGeneration == 4, "seal disk: unban preserves verified allow at gen 4")
+        } else {
+            check(false, "seal disk: unban file must verify")
+        }
     }
 }

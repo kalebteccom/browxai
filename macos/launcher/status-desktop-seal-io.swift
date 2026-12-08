@@ -8,22 +8,40 @@
 //   256-bit HMAC key lives in the login file-keychain bound to Browxai's
 //   designated requirement (`SecTrustedApplicationCreateFromPath(nil, ...)` +
 //   `SecAccessCreate`).
+// - Login-keychain pinning: all `SecItemCopyMatching`, `SecItemUpdate`,
+//   `SecItemDelete` and `SecItemAdd` calls resolve `~/Library/Keychains/login.keychain-db`
+//   (with fallback to `login.keychain`) as a regular user-owned file inside `home`,
+//   open it with `SecKeychainOpen`, and pin `kSecMatchSearchList` / `kSecUseKeychain`
+//   so a modified default keychain or search list cannot redirect reads or writes.
 // - Pre-seeding defense: on EVERY `read()` and BEFORE every `SecItemUpdate`,
 //   the item's `SecAccess` ACL list is inspected via `SecKeychainItemCopyAccess`
 //   + `SecAccessCopyACLList` + `SecACLCopyContents` and checked by
 //   `isKeychainACLListTrusted`. Any open/wildcard ACL, foreign trusted app, or
 //   bypass prompt flag fails closed (`untrusted-keychain-acl`) on read, and on
 //   write refuses in-place update and recreates only via `SecItemDelete` +
-//   `SecItemAdd` with a freshly generated 256-bit key.
+//   `SecItemAdd` with a freshly generated 256-bit key. In addition, at first
+//   seal (when no sealed v2 file exists on disk yet), any pre-existing keychain
+//   item with `generation > 0` is treated as untrusted and replaced with a
+//   fresh 256-bit key via `replaceUntrusted`.
+// - Never-bless-unverified-allows guard: `writeSealedDaemonSettings` verifies
+//   the current on-disk file against the keychain BEFORE sealing and strips
+//   any allow, `desktopApp`, or `axTreeApps` entry not backed by either a
+//   verified prior file (or unmigrated v1 with missing keychain) or explicit
+//   caller authorization (`authorizedAllowIds`, `authorizedDesktopApp`,
+//   `authorizedAxTreeApps`).
 // - Non-interactive launch: `read()` sets BOTH `kSecUseAuthenticationUI:
 //   kSecUseAuthenticationUIFail` and `LAContext.interactionNotAllowed = true`
 //   so a locked login keychain or changed ad-hoc cdhash never hangs the login
 //   agent on an interactive dialog and instead returns `.locked` (fail closed).
-// - Monotonic replay defense: `writeSealedDaemonSettings` increments
-//   `generation = max(record.generation, file.generation) + 1`, persists the
-//   new generation and `oldBans U newBans` to the keychain BEFORE writing
-//   `daemon-settings.json`, writes atomically via W1-W8 `replaceSettingsFile`,
-//   and re-reads + re-parses + verifies seal and generation on disk.
+// - Monotonic replay defense & failed-write recovery: `writeSealedDaemonSettings`
+//   increments `generation = max(record.generation, file.generation) + 1`,
+//   persists the new generation and `oldBans U newBans` to the keychain BEFORE
+//   writing `daemon-settings.json`, writes atomically via W1-W8
+//   `replaceSettingsFile`, and re-reads + re-parses + verifies seal and
+//   generation on disk. If the disk write fails after the keychain advances to
+//   `gen+1`, the older `gen` file remains on disk and intentionally fails
+//   closed as `stale-generation` (zero allows, mirrored bans kept) until the
+//   next `writeSealedDaemonSettings` call advances to `gen+2` and recovers.
 
 import Darwin
 import Foundation
@@ -59,6 +77,7 @@ func generateDesktopSealKey() -> Data? {
 // MARK: - File-keychain ACL bridge (macOS 12+, zero compiler warnings)
 
 private protocol FileKeychainACLBridge {
+    static func openKeychain(path: String) -> (OSStatus, SecKeychain?)
     static func copySelfApp() -> (OSStatus, SecTrustedApplication?)
     static func copyAppData(_ app: SecTrustedApplication) -> (OSStatus, Data?)
     static func createAccess(label: String, apps: [SecTrustedApplication]) -> (OSStatus, SecAccess?)
@@ -70,6 +89,13 @@ private protocol FileKeychainACLBridge {
 }
 
 private enum FileKeychainACLImpl: FileKeychainACLBridge {
+    @available(*, deprecated)
+    static func openKeychain(path: String) -> (OSStatus, SecKeychain?) {
+        var kc: SecKeychain?
+        let status = path.withCString { SecKeychainOpen($0, &kc) }
+        return (status, kc)
+    }
+
     @available(*, deprecated)
     static func copySelfApp() -> (OSStatus, SecTrustedApplication?) {
         var app: SecTrustedApplication?
@@ -160,17 +186,21 @@ private func inspectKeychainItemACLTrusted(_ item: SecKeychainItem) -> Bool {
     return isKeychainACLListTrusted(entries, expectedSelfAppData: selfData)
 }
 
-/// Production login-keychain store bound to Browxai's designated requirement.
+/// Production login-keychain store pinned to the user's login keychain and
+/// bound to Browxai's designated requirement.
 struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
     let service: String
     let account: String
+    let home: String
 
     init(
         service: String = desktopSealKeychainService,
-        account: String = desktopSealKeychainAccount
+        account: String = desktopSealKeychainAccount,
+        home: String = NSHomeDirectory()
     ) {
         self.service = service
         self.account = account
+        self.home = home
     }
 
     private func nonInteractiveAuthContext() -> LAContext {
@@ -179,11 +209,34 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         return ctx
     }
 
-    private func lookupExistingItemRef() -> (OSStatus, SecKeychainItem?) {
+    /// Resolve and open `~/Library/Keychains/login.keychain-db` (falling back
+    /// to `login.keychain`) as a regular, user-owned file contained inside
+    /// `home`. Never relies on the mutable default keychain or search list.
+    private func openLoginKeychain() -> (OSStatus, SecKeychain?) {
+        guard let realHome = resolveRealPath(home) else {
+            return (errSecNoSuchKeychain, nil)
+        }
+        for candidate in loginKeychainCandidatePaths(home: home) {
+            var st = stat()
+            guard lstat(candidate, &st) == 0 else { continue }
+            guard (st.st_mode & S_IFMT) == S_IFREG,
+                st.st_uid == getuid(),
+                let realPath = resolveRealPath(candidate),
+                isResolvedPathContained(childPath: realPath, insideBasePath: realHome)
+            else {
+                return (errSecNoSuchKeychain, nil)
+            }
+            return fileKeychainACL.openKeychain(path: realPath)
+        }
+        return (errSecNoSuchKeychain, nil)
+    }
+
+    private func lookupExistingItemRef(in loginKeychain: SecKeychain) -> (OSStatus, SecKeychainItem?) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecMatchSearchList as String: [loginKeychain] as CFArray,
             kSecReturnRef as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecUseAuthenticationUI as String: fileKeychainACL.authUIFailValue,
@@ -200,7 +253,10 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         return (status, (rawRef as! SecKeychainItem))
     }
 
-    private func addWithStrictSelfACL(payload: Data) -> Result<Void, DesktopSealKeychainWriteError> {
+    private func addWithStrictSelfACL(
+        payload: Data,
+        in loginKeychain: SecKeychain
+    ) -> Result<Void, DesktopSealKeychainWriteError> {
         let (appStatus, selfAppOpt) = fileKeychainACL.copySelfApp()
         guard appStatus == errSecSuccess, let selfApp = selfAppOpt else {
             return .failure(.keychainWriteFailed(Int32(appStatus)))
@@ -215,6 +271,7 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrLabel as String: "Browxai Desktop Permissions Seal",
+            kSecUseKeychain as String: loginKeychain,
             kSecValueData as String: payload,
             kSecAttrAccess as String: itemAccess,
         ]
@@ -227,8 +284,13 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
     }
 
     func read() -> DesktopSealKeychainRead {
+        // Step 0: Pin explicitly to the user's login keychain.
+        let (kcStatus, kcOpt) = openLoginKeychain()
+        guard kcStatus == errSecSuccess, let loginKeychain = kcOpt else {
+            return .unreadable("login-keychain-unavailable-\(kcStatus)")
+        }
         // Step 1: Resolve item ref without triggering any UI dialog.
-        let (refStatus, itemOpt) = lookupExistingItemRef()
+        let (refStatus, itemOpt) = lookupExistingItemRef(in: loginKeychain)
         switch refStatus {
         case errSecSuccess:
             guard let item = itemOpt else { return .unreadable("missing-item-ref") }
@@ -239,6 +301,7 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
             // Step 3: Read data from the exact inspected SecKeychainItem ref.
             let dataQuery: [String: Any] = [
                 kSecValueRef as String: item,
+                kSecMatchSearchList as String: [loginKeychain] as CFArray,
                 kSecReturnData as String: true,
                 kSecUseAuthenticationUI as String: fileKeychainACL.authUIFailValue,
                 kSecUseAuthenticationContext as String: nonInteractiveAuthContext(),
@@ -269,10 +332,14 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         guard let payload = encodeDesktopSealKeychainRecord(record) else {
             return .failure(.invalidRecord)
         }
-        let (refStatus, itemOpt) = lookupExistingItemRef()
+        let (kcStatus, kcOpt) = openLoginKeychain()
+        guard kcStatus == errSecSuccess, let loginKeychain = kcOpt else {
+            return .failure(.keychainWriteFailed(Int32(kcStatus)))
+        }
+        let (refStatus, itemOpt) = lookupExistingItemRef(in: loginKeychain)
         switch refStatus {
         case errSecItemNotFound:
-            return addWithStrictSelfACL(payload: payload)
+            return addWithStrictSelfACL(payload: payload, in: loginKeychain)
         case errSecInteractionNotAllowed, errSecAuthFailed:
             return .failure(.keychainLocked)
         case errSecSuccess:
@@ -281,7 +348,10 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
             guard inspectKeychainItemACLTrusted(item) else {
                 return .failure(.untrustedExistingACL)
             }
-            let matchQuery: [String: Any] = [kSecValueRef as String: item]
+            let matchQuery: [String: Any] = [
+                kSecValueRef as String: item,
+                kSecMatchSearchList as String: [loginKeychain] as CFArray,
+            ]
             let updateAttributes: [String: Any] = [kSecValueData as String: payload]
             let updateStatus = SecItemUpdate(matchQuery as CFDictionary, updateAttributes as CFDictionary)
             if updateStatus == errSecSuccess { return .success(()) }
@@ -298,10 +368,15 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         guard let payload = encodeDesktopSealKeychainRecord(record) else {
             return .failure(.invalidRecord)
         }
+        let (kcStatus, kcOpt) = openLoginKeychain()
+        guard kcStatus == errSecSuccess, let loginKeychain = kcOpt else {
+            return .failure(.keychainWriteFailed(Int32(kcStatus)))
+        }
         let deleteQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecMatchSearchList as String: [loginKeychain] as CFArray,
         ]
         let delStatus = SecItemDelete(deleteQuery as CFDictionary)
         if delStatus != errSecSuccess && delStatus != errSecItemNotFound {
@@ -310,7 +385,7 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
             }
             return .failure(.keychainWriteFailed(Int32(delStatus)))
         }
-        return addWithStrictSelfACL(payload: payload)
+        return addWithStrictSelfACL(payload: payload, in: loginKeychain)
     }
 }
 
@@ -318,16 +393,24 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
 /// sections 2.3, 3.1, 3.3, 3.4 and 3.6):
 /// 1. Pre-checks the on-disk file against `expected` (W1/W2/W5) before touching
 ///    the keychain so a stale view or symlink never bumps the generation counter.
-/// 2. Migrates legacy v1 `desktopApps` entries into `desktopAlwaysAllow` with
-///    `via: .migrated` and timestamp `now`.
-/// 3. Reads or initializes the 256-bit HMAC key in `keychain`. If the existing
-///    keychain item failed ACL inspection (`untrusted-keychain-acl`), generates
-///    a fresh 256-bit key and recreates the item via `replaceUntrusted` (never
-///    trusting a foreign key or updating an untrusted item in place).
+/// 2. Reads or initializes the 256-bit HMAC key in `keychain`. If the existing
+///    keychain item failed ACL inspection (`untrusted-keychain-acl`), OR if no
+///    sealed v2 file exists on disk yet while a keychain item already exists
+///    with `generation > 0`, generates a fresh 256-bit key and recreates the
+///    item via `replaceUntrusted` (never trusting a pre-seeded key or updating
+///    an untrusted item in place).
+/// 3. Verifies the current on-disk file against the keychain record and strips
+///    any allow, `desktopApp`, or `axTreeApps` entry not backed by either a
+///    verified prior file (or unmigrated v1 with missing keychain) or explicit
+///    caller authorization (`authorizedAllowIds`, `authorizedDesktopApp`,
+///    `authorizedAxTreeApps`). Unrelated saves never bless tampered allows.
 /// 4. Increments `nextGeneration = max(record.generation, file.generation) + 1`,
 ///    computes `desktopListsSeal` over generation, lists, `desktopApp` and
 ///    `axTreeApps`, and persists `(nextGeneration, oldBans U newBans)` to the
-///    keychain BEFORE renaming the file onto disk.
+///    keychain BEFORE renaming the file onto disk. If the disk write fails
+///    after this point, the keychain remains at `nextGeneration` while the
+///    older file stays on disk (intentionally fail-closed as `stale-generation`
+///    until the next save advances to `nextGeneration + 1`).
 /// 5. Writes `daemon-settings.json` via W1-W8 `replaceSettingsFile` (`O_NOFOLLOW`,
 ///    0600, backup, fsync, atomic rename, stale-view `expected` check).
 /// 6. Re-reads, re-parses, and verifies both seal and generation on disk before
@@ -335,6 +418,9 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
 func writeSealedDaemonSettings(
     _ settings: DaemonSettings,
     expected: Data?,
+    authorizedAllowIds: Set<String> = [],
+    authorizedDesktopApp: String? = nil,
+    authorizedAxTreeApps: Set<String> = [],
     keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
     home: String = NSHomeDirectory(),
     now: Date = Date(),
@@ -344,6 +430,7 @@ func writeSealedDaemonSettings(
     let settingsPath = daemonSettingsPath(home: home)
     let changedMessage = "\(daemonSettingsTitle) changed while it was being edited. Nothing was changed. Reload and try again."
     var currentFileGeneration: UInt64 = settings.desktopListsGeneration ?? 0
+    var parsedCurrent: DaemonSettings?
     switch readCapabilityFile(path: settingsPath, home: home) {
     case .unreadable(let why):
         return .refused(why + " Nothing was changed.")
@@ -351,25 +438,46 @@ func writeSealedDaemonSettings(
         if expected != nil { return .refused(changedMessage) }
     case .bytes(let currentBytes):
         if expected != currentBytes { return .refused(changedMessage) }
-        if case .success(let parsedCurrent) = parseDaemonSettings(currentBytes),
-            let gen = parsedCurrent.desktopListsGeneration
-        {
-            currentFileGeneration = max(currentFileGeneration, gen)
+        if case .success(let parsed) = parseDaemonSettings(currentBytes) {
+            parsedCurrent = parsed
+            if let gen = parsed.desktopListsGeneration {
+                currentFileGeneration = max(currentFileGeneration, gen)
+            }
         }
     }
 
-    let migrated = migrateDaemonSettingsToV2(settings, addedTimestamp: formatDesktopTimestamp(now))
+    let hasSealedV2OnDisk =
+        parsedCurrent.map { $0.version == daemonSettingsVersionV2 && $0.desktopListsSeal != nil } ?? false
+    let addedTimestamp = formatDesktopTimestamp(now)
+    let migrated = migrateDaemonSettingsToV2(settings, addedTimestamp: addedTimestamp)
 
+    let priorKeychainRead = keychain.read()
     let key: Data
     let oldBans: [String]
     let oldGeneration: UInt64
     let mustReplaceUntrusted: Bool
-    switch keychain.read() {
+    switch priorKeychainRead {
     case .present(let record):
-        key = record.key
-        oldBans = record.lastGoodPermaban
-        oldGeneration = record.generation
-        mustReplaceUntrusted = false
+        if !hasSealedV2OnDisk && record.generation > 0 {
+            // SECURITY: No sealed v2 file exists on disk yet (missing file,
+            // unsealed v1, or unsealed v2), yet a keychain item already exists
+            // with generation > 0. Treat it as untrusted (possible pre-seed),
+            // rotate to a fresh 256-bit key via `replaceUntrusted`, and keep
+            // `record.lastGoodPermaban` in `oldBans` so deleting the file can
+            // never drop mirrored bans before the verified write finishes.
+            guard let fresh = generateKey(), fresh.count == desktopSealKeyBytes else {
+                return .refused("Browxai could not generate a seal key. Nothing was changed.")
+            }
+            key = fresh
+            oldBans = record.lastGoodPermaban
+            oldGeneration = record.generation
+            mustReplaceUntrusted = true
+        } else {
+            key = record.key
+            oldBans = record.lastGoodPermaban
+            oldGeneration = record.generation
+            mustReplaceUntrusted = false
+        }
     case .missing:
         guard let fresh = generateKey(), fresh.count == desktopSealKeyBytes else {
             return .refused("Browxai could not generate a seal key. Nothing was changed.")
@@ -394,6 +502,42 @@ func writeSealedDaemonSettings(
         return .refused("Browxai could not read its seal key from the login keychain. Nothing was changed.")
     }
 
+    // SECURITY: Only preserve prior on-disk allows when the prior on-disk file
+    // verified cleanly (or was an unmigrated v1 file with missing keychain) and
+    // the keychain item was not untrusted/replaced. Otherwise only explicitly
+    // authorized allows on this call may be sealed.
+    var verifiedPriorAllows: [String: DesktopAlwaysAllowEntry] = [:]
+    var verifiedPriorDesktopApp: String?
+    var verifiedPriorAxTree: Set<String> = []
+    if !mustReplaceUntrusted, let prior = parsedCurrent {
+        switch verifyDesktopListsSeal(settings: prior, keychain: priorKeychainRead) {
+        case .verified:
+            for entry in prior.desktopAlwaysAllow ?? [] {
+                verifiedPriorAllows[entry.id.lowercased()] = entry
+            }
+            verifiedPriorDesktopApp = prior.desktopApp
+            verifiedPriorAxTree = Set(prior.axTreeApps ?? [])
+        case .legacyUnmigratedV1:
+            let priorMigrated = migrateDaemonSettingsToV2(prior, addedTimestamp: addedTimestamp)
+            for entry in priorMigrated.desktopAlwaysAllow ?? [] {
+                verifiedPriorAllows[entry.id.lowercased()] = entry
+            }
+            verifiedPriorDesktopApp = prior.desktopApp
+            verifiedPriorAxTree = Set(prior.axTreeApps ?? [])
+        case .noAllowsToSeal, .failed:
+            break
+        }
+    }
+
+    let sanitized = sanitizeDesktopAllowsForSealedWrite(
+        migrated,
+        verifiedPriorAllows: verifiedPriorAllows,
+        verifiedPriorDesktopApp: verifiedPriorDesktopApp,
+        verifiedPriorAxTree: verifiedPriorAxTree,
+        authorizedAllowIds: authorizedAllowIds,
+        authorizedDesktopApp: authorizedDesktopApp,
+        authorizedAxTreeApps: authorizedAxTreeApps)
+
     let baseGeneration = max(oldGeneration, currentFileGeneration)
     guard baseGeneration < maxDesktopListsGeneration else {
         return .refused("Browxai could not advance the settings generation counter. Nothing was changed.")
@@ -401,7 +545,7 @@ func writeSealedDaemonSettings(
     let nextGeneration = baseGeneration + 1
 
     let sealed: DaemonSettings
-    switch sealDaemonSettings(migrated, key: key, generation: nextGeneration) {
+    switch sealDaemonSettings(sanitized, key: key, generation: nextGeneration) {
     case .failure(.invalidKeyLength), .failure(.invalidGeneration):
         return .refused("Browxai could not seal its desktop app lists. Nothing was changed.")
     case .failure(.invalidSettings(let error)):
