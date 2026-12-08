@@ -651,6 +651,82 @@
         "ok": false,
         "code": "grant-not-allowed"
       }
+    },
+    {
+      "name": "remember saved on rememberable approve",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "rememberable": true
+      },
+      "frame": {
+        "decision": "approve",
+        "remember": "saved"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "approve",
+        "remember": "saved"
+      }
+    },
+    {
+      "name": "remember failed on rememberable approve",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "rememberable": true
+      },
+      "frame": {
+        "decision": "approve",
+        "remember": "failed"
+      },
+      "expect": {
+        "ok": true,
+        "decision": "approve",
+        "remember": "failed"
+      }
+    },
+    {
+      "name": "remember on deny refused",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "rememberable": true
+      },
+      "frame": {
+        "decision": "deny",
+        "remember": "saved"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "remember on non-rememberable request refused",
+      "rules": {
+        "answers": ["approve", "deny"]
+      },
+      "frame": {
+        "decision": "approve",
+        "remember": "saved"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
+    },
+    {
+      "name": "remember with unknown value refused",
+      "rules": {
+        "answers": ["approve", "deny"],
+        "rememberable": true
+      },
+      "frame": {
+        "decision": "approve",
+        "remember": "always"
+      },
+      "expect": {
+        "ok": false,
+        "code": "invalid-answer"
+      }
     }
   ]
 }

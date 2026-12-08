@@ -118,6 +118,8 @@ struct OperatorServerMachine {
     let token: String
     let support: OperatorPromptSupport
     let hardMaxMs: UInt64
+    /// Feature flags advertised in the `ready` frame (RFC 0025 P3/P5).
+    let features: [String]
 
     private var link: Link = .none
     private var buffer = OperatorLineBuffer()
@@ -129,10 +131,16 @@ struct OperatorServerMachine {
     private var answeredOrder: [String] = []
     private static let answeredMemory = 64
 
-    init(token: String, support: OperatorPromptSupport, hardMaxMs: UInt64 = operatorPromptHardMaxMs) {
+    init(
+        token: String,
+        support: OperatorPromptSupport,
+        hardMaxMs: UInt64 = operatorPromptHardMaxMs,
+        features: [String] = [operatorDesktopPromptV2Feature]
+    ) {
         self.token = token
         self.support = support
         self.hardMaxMs = hardMaxMs
+        self.features = features
     }
 
     var hasConnection: Bool {
@@ -259,7 +267,9 @@ struct OperatorServerMachine {
             let expected = operatorHandshakeProof(token: token, role: .browxai, helloNonce: helloNonce, daemonNonce: nonce)
             guard operatorProofMatches(expectedHex: expected, presented: f["proof"]) else { return close(.authFailed) }
             link = .ready
-            guard let ready = encodeOperatorFrame(["type": "ready"]) else { return close(.authFailed) }
+            var readyFields: [String: Any] = ["type": "ready"]
+            if !features.isEmpty { readyFields["features"] = features }
+            guard let ready = encodeOperatorFrame(readyFields) else { return close(.authFailed) }
             return [.send(ready), .event(.ready)]
         case .ready:
             // After `ready`, a malformed or other-version line is ignored, as

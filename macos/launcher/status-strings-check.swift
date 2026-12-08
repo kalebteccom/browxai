@@ -100,5 +100,45 @@ extension StatusModelCheck {
         let plistText = (try? String(contentsOfFile: plistPath, encoding: .utf8)) ?? ""
         check(plistText.contains("<key>CFBundleLocalizations</key>"), "app strings: Info.plist.in declares CFBundleLocalizations")
         check(plistText.contains("<string>en</string>") && plistText.contains("<string>es</string>"), "app strings: Info.plist.in lists en and es")
+
+        // Pin `promptStringsEnglishFallback` 1:1 to `en.lproj/Localizable.strings` so standalone
+        // fallback can never drift from the generated catalog.
+        var fallbackDrift: [String] = []
+        for (key, fallbackVal) in promptStringsEnglishFallback {
+            if en[key] != fallbackVal {
+                fallbackDrift.append(key)
+            }
+        }
+        check(
+            fallbackDrift.isEmpty,
+            "app strings: promptStringsEnglishFallback matches en.lproj 1:1 (\(fallbackDrift.joined(separator: ", ")))")
+
+        // Single-pass interpolation prevents `{other}` injection across params.
+        check(
+            renderAppString("{a} and {b}", params: ["a": "{b}", "b": "SAFE"]) == "{b} and SAFE",
+            "app strings: single-pass substitution never re-interpolates param values")
+
+        // Render a desktop prompt in both English and Spanish and verify zero raw `{placeholders}` or bundle IDs.
+        let enStrings = AppStrings.fromTable(en)
+        let esStrings = AppStrings.fromTable(es)
+        let req = OperatorRequest(
+            id: "req_i18n", session: "work", kind: .approval, scope: "native_desktop_app",
+            tool: "open_session", summary: "s", prompt: "", choices: [],
+            answers: [.approve, .deny], grantScopes: [], truncated: false, omittedChoices: 0,
+            daemonTimeoutMs: 90_000, app: "com.example.Notes", category: "", rememberable: true)
+        let facts = DesktopAppFacts(displayName: "Notes", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
+        let enAlert = buildApprovalAlert(req, facts: facts, strings: enStrings, alwaysAllowOfferEnabled: true)
+        let esAlert = buildApprovalAlert(req, facts: facts, strings: esStrings, alwaysAllowOfferEnabled: true)
+        check(enAlert.title == "Let AI use Notes?" && esAlert.title == "¿Permitir usar Notes?", "app strings: localized prompt titles")
+        check(enAlert.buttons == ["Deny", "Allow"] && esAlert.buttons == ["Rechazar", "Permitir"], "app strings: localized buttons")
+        check(
+            enAlert.alwaysLabel == "Always allow Notes" && esAlert.alwaysLabel == "Permitir siempre Notes",
+            "app strings: localized Always allow label")
+        check(
+            !enAlert.informative.contains("com.example.Notes") && !esAlert.informative.contains("com.example.Notes"),
+            "app strings: bundle ID never appears in English or Spanish prompt")
+        check(
+            !enAlert.informative.contains("{") && !esAlert.informative.contains("{"),
+            "app strings: no unfilled placeholders in English or Spanish prompt")
     }
 }
