@@ -96,7 +96,8 @@ func daemonSettingsHandoff(
             return .failClosed(code: "invalid-file", mirroredPermaban: mirrored)
         }
         if settings.version == daemonSettingsVersion
-            && (settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil || settings.desktopListsSeal != nil)
+            && (settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
+                || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil)
         {
             return .failClosed(code: "invalid-file", mirroredPermaban: mirrored)
         }
@@ -194,9 +195,23 @@ func applyDaemonSettingsHandoff(
             out[capabilitiesEnvKey] = caps.joined(separator: ",")
         }
         let fileBans = settings.permabannedDesktopIds
+        // SECURITY: Always union keychain-mirrored last-good bans into
+        // effectiveBans (even on `.verified`) so a replayed file or crash before
+        // mirror sync can never drop a person's ban. On a legitimate ban removal,
+        // `writeSealedDaemonSettings` updates the keychain mirror after verified write.
+        let effectiveBans = unionDesktopLists(unionDesktopLists(fileBans, mirrored), inheritedBans)
+        if effectiveBans.isEmpty {
+            out.removeValue(forKey: desktopPermabanEnvKey)
+        } else {
+            out[desktopPermabanEnvKey] = effectiveBans.joined(separator: ",")
+        }
         if seal.allowsFileDesktopAllows {
-            let fileAllows = settings.allowedDesktopIds
-            let sourceAllows = fileSourceAllowIds(for: settings)
+            let bannedLower = Set(effectiveBans.map { $0.lowercased() })
+            // SECURITY: Subtract effective bans (including keychain-mirrored bans)
+            // from file-sourced allows so a mirrored ban never enters BROWX_DESKTOP_APPS
+            // or BROWX_DESKTOP_APPS_SOURCE from the settings file.
+            let fileAllows = settings.allowedDesktopIds.filter { !bannedLower.contains($0.lowercased()) }
+            let sourceAllows = fileSourceAllowIds(for: settings).filter { !bannedLower.contains($0.lowercased()) }
             let unionApps = unionDesktopLists(fileAllows, inheritedApps)
             if unionApps.isEmpty {
                 out.removeValue(forKey: desktopAppsEnvKey)
@@ -206,37 +221,26 @@ func applyDaemonSettingsHandoff(
             if !sourceAllows.isEmpty {
                 out[desktopAppsSourceEnvKey] = sourceAllows.joined(separator: ",")
             }
-            let effectiveBans: [String]
-            if case .verified = seal {
-                // Sealed file is authoritative for file bans, unioned with env bans.
-                effectiveBans = unionDesktopLists(fileBans, inheritedBans)
-            } else {
-                effectiveBans = unionDesktopLists(unionDesktopLists(fileBans, mirrored), inheritedBans)
-            }
-            if effectiveBans.isEmpty {
-                out.removeValue(forKey: desktopPermabanEnvKey)
-            } else {
-                out[desktopPermabanEnvKey] = effectiveBans.joined(separator: ",")
-            }
-            if let app = settings.desktopApp {
+            if let app = settings.desktopApp, !bannedLower.contains(app.lowercased()) {
                 out[desktopAppEnvKey] = app
             }
             if let treeApps = settings.axTreeApps {
-                if treeApps.isEmpty {
+                let unionLower = Set(unionApps.map { $0.lowercased() })
+                let allowedTree = treeApps.filter {
+                    let lower = $0.lowercased()
+                    return unionLower.contains(lower) && !bannedLower.contains(lower)
+                }
+                if allowedTree.isEmpty {
                     out.removeValue(forKey: desktopAxTreeAppsEnvKey)
                 } else {
-                    out[desktopAxTreeAppsEnvKey] = treeApps.joined(separator: ",")
+                    out[desktopAxTreeAppsEnvKey] = allowedTree.joined(separator: ",")
                 }
             }
         } else {
-            // SECURITY (RFC 0025 section 3.4): Seal check failed. Drop all file
-            // allows (and file desktopApp/axTreeApps that depend on them). Keep
-            // inherited env allows as env-only (no BROWX_DESKTOP_APPS_SOURCE),
-            // and enforce file bans + keychain mirrored last-good bans + env bans.
-            let effectiveBans = unionDesktopLists(unionDesktopLists(fileBans, mirrored), inheritedBans)
-            if !effectiveBans.isEmpty {
-                out[desktopPermabanEnvKey] = effectiveBans.joined(separator: ",")
-            }
+            // SECURITY (RFC 0025 section 3.4): Seal or generation check failed.
+            // Drop all file allows (and file desktopApp/axTreeApps that depend on
+            // them). Keep inherited env allows as env-only (no BROWX_DESKTOP_APPS_SOURCE),
+            // and enforce file bans + keychain mirrored last-good bans + env bans above.
         }
     case .failClosed(_, let mirrored):
         out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")

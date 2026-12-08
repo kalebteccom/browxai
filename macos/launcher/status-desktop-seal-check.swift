@@ -1,11 +1,13 @@
 // Local self-check for RFC 0025 Slice P4:
 // - macOS built-in Permaban seed parity against test/fixtures/desktop-permabans/seed.json,
-// - version 2 settings file parser, migration and HMAC-SHA-256 vectors against
-//   test/fixtures/app-settings/daemon-settings-v2.json,
-// - launcher handoff, seal failure, downgrade and ban-mirror rules against
-//   test/fixtures/app-settings/daemon-settings-handoff.json,
-// - keychain record codec and atomic sealed disk writes (`writeSealedDaemonSettings`)
-//   against a temp home and an in-memory keychain seam.
+// - version 2 settings file parser, generation counter, migration, KCV and HMAC-SHA-256
+//   vectors against test/fixtures/app-settings/daemon-settings-v2.json,
+// - launcher handoff, replay/stale-generation, axTree/desktopApp tamper, ACL failure,
+//   downgrade and ban-mirror rules against test/fixtures/app-settings/daemon-settings-handoff.json,
+// - file-keychain ACL inspection pure model (`isKeychainACLListTrusted`) and keychain
+//   record codec (KCV + generation),
+// - atomic sealed disk writes (`writeSealedDaemonSettings`), backup replay rejection,
+//   and untrusted-ACL pre-seed replacement with a fresh key.
 // Not compiled into Browxai.app and not run in CI.
 
 import Darwin
@@ -15,6 +17,7 @@ final class InMemoryDesktopSealKeychainStore: DesktopSealKeychainStore {
     var readState: DesktopSealKeychainRead
     var writeError: DesktopSealKeychainWriteError?
     var writes: [DesktopSealKeychainRecord] = []
+    var replaceUntrustedCalls: [DesktopSealKeychainRecord] = []
 
     init(_ initial: DesktopSealKeychainRead = .missing) {
         self.readState = initial
@@ -26,7 +29,17 @@ final class InMemoryDesktopSealKeychainStore: DesktopSealKeychainStore {
 
     func write(_ record: DesktopSealKeychainRecord) -> Result<Void, DesktopSealKeychainWriteError> {
         if let err = writeError { return .failure(err) }
+        if case .unreadable(let code) = readState, code == desktopSealUntrustedACLCode {
+            return .failure(.untrustedExistingACL)
+        }
         writes.append(record)
+        readState = .present(record)
+        return .success(())
+    }
+
+    func replaceUntrusted(_ record: DesktopSealKeychainRecord) -> Result<Void, DesktopSealKeychainWriteError> {
+        if let err = writeError { return .failure(err) }
+        replaceUntrustedCalls.append(record)
         readState = .present(record)
         return .success(())
     }
@@ -37,7 +50,7 @@ extension StatusModelCheck {
         checkBuiltInPermabanSeedGolden()
         checkDesktopSettingsV2Golden()
         checkDesktopSettingsHandoffGolden()
-        checkDesktopSealKeychainCodec()
+        checkDesktopSealKeychainCodecAndACL()
         checkWriteSealedDaemonSettingsDisk()
     }
 
@@ -112,29 +125,36 @@ extension StatusModelCheck {
         check(doc["maxDesktopListEntries"] as? Int == maxDesktopListEntries, "v2 golden: list cap matches")
         check(doc["maxDesktopIdLength"] as? Int == maxDesktopIdLength, "v2 golden: id length cap matches")
         check(doc["domainSeparator"] as? String == desktopSealDomainSeparator, "v2 golden: domain separator matches")
+        check(doc["kcvPrefix"] as? String == desktopSealKCVPrefix, "v2 golden: KCV prefix matches")
 
         let keyB64 = doc["testKeyBase64"] as? String ?? ""
         guard let testKey = decodeStrictBase64Bytes(keyB64, expectedLength: desktopSealKeyBytes) else {
             check(false, "v2 golden: valid 32-byte test key")
             return
         }
+        check(desktopSealKeyCheckValue(key: testKey) == doc["testKeyCheckValue"] as? String, "v2 golden: testKeyCheckValue matches")
 
         // 1. Canonical payload & HMAC-SHA-256 vectors.
         let vectors = doc["sealVectors"] as? [[String: Any]] ?? []
-        check(vectors.count >= 6, "v2 golden: seal vectors populated")
+        check(vectors.count >= 8, "v2 golden: seal vectors populated")
         for vec in vectors {
             let name = vec["name"] as? String ?? "?"
+            let gen = UInt64((vec["generation"] as? Int) ?? 0)
             let allow = parseAllowArrayJSON(vec["desktopAlwaysAllow"])
             let ban = parseBanArrayJSON(vec["desktopPermaban"])
-            let payload = canonicalDesktopListsPayload(allow: allow, ban: ban)
+            let desktopApp = vec["desktopApp"] as? String
+            let axTreeApps = vec["axTreeApps"] as? [String]
+            let payload = canonicalDesktopListsPayload(
+                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp, axTreeApps: axTreeApps)
             check(String(decoding: payload, as: UTF8.self) == vec["canonical"] as? String, "v2 seal canonical: \(name)")
-            let tag = computeDesktopListsSeal(allow: allow, ban: ban, key: testKey)
+            let tag = computeDesktopListsSeal(
+                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp, axTreeApps: axTreeApps, key: testKey)
             check(tag == vec["seal"] as? String, "v2 seal HMAC: \(name)")
         }
 
         // 2. Parser cases (accepted + refused).
         let parserCases = doc["parserCases"] as? [[String: Any]] ?? []
-        check(parserCases.count >= 25, "v2 golden: parser cases populated")
+        check(parserCases.count >= 30, "v2 golden: parser cases populated")
         for c in parserCases {
             let name = c["name"] as? String ?? "?"
             let data = Data((c["text"] as? String ?? "").utf8)
@@ -145,10 +165,11 @@ extension StatusModelCheck {
                 check(parsed.capabilities == c["capabilities"] as? [String], "v2 parser: \(name) capabilities")
                 check(parsed.desktopAlwaysAllow == parseAllowArrayJSON(c["desktopAlwaysAllow"]), "v2 parser: \(name) allow")
                 check(parsed.desktopPermaban == parseBanArrayJSON(c["desktopPermaban"]), "v2 parser: \(name) ban")
+                let expectedGen = (c["desktopListsGeneration"] as? Int).map { UInt64($0) }
+                check(parsed.desktopListsGeneration == expectedGen, "v2 parser: \(name) generation")
                 check(parsed.desktopListsSeal == c["desktopListsSeal"] as? String, "v2 parser: \(name) seal")
                 check(parsed.desktopApp == c["desktopApp"] as? String, "v2 parser: \(name) desktopApp")
                 check(parsed.axTreeApps == c["axTreeApps"] as? [String], "v2 parser: \(name) axTreeApps")
-                // Round-trip encode check.
                 switch encodeDaemonSettings(parsed) {
                 case .success(let encoded):
                     check((try? parseDaemonSettings(encoded).get()) == parsed, "v2 encode round-trip: \(name)")
@@ -185,6 +206,7 @@ extension StatusModelCheck {
             let name = c["name"] as? String ?? "?"
             let v1Text = c["v1Text"] as? String ?? ""
             let ts = c["addedTimestamp"] as? String ?? ""
+            let gen = UInt64((c["generation"] as? Int) ?? 1)
             guard case .success(let v1) = parseDaemonSettings(Data(v1Text.utf8)) else {
                 check(false, "v2 migration: \(name) parses as v1")
                 continue
@@ -195,13 +217,13 @@ extension StatusModelCheck {
             check(migrated.desktopApp == c["expectedDesktopApp"] as? String, "v2 migration: \(name) desktopApp")
             check(migrated.axTreeApps == c["expectedAxTreeApps"] as? [String], "v2 migration: \(name) axTreeApps")
             if let expectedSeal = c["expectedSeal"] as? String {
-                guard case .success(let sealed) = sealDaemonSettings(migrated, key: testKey) else {
+                guard case .success(let sealed) = sealDaemonSettings(migrated, key: testKey, generation: gen) else {
                     check(false, "v2 migration: \(name) seals")
                     continue
                 }
+                check(sealed.desktopListsGeneration == gen, "v2 migration: \(name) generation matches")
                 check(sealed.desktopListsSeal == expectedSeal, "v2 migration: \(name) seal matches")
             }
-            // Idempotency: migrating an already-v2 record preserves original entries.
             check(migrateDaemonSettingsToV2(migrated, addedTimestamp: "2027-01-01T00:00:00Z") == migrated, "v2 migration: \(name) is idempotent")
         }
     }
@@ -223,7 +245,7 @@ extension StatusModelCheck {
             return
         }
         let cases = doc["cases"] as? [[String: Any]] ?? []
-        check(cases.count >= 15, "handoff v2 golden: cases populated")
+        check(cases.count >= 20, "handoff v2 golden: cases populated")
 
         for c in cases {
             let name = c["name"] as? String ?? "?"
@@ -238,11 +260,12 @@ extension StatusModelCheck {
             switch kcObj["state"] as? String {
             case "present":
                 let bans = kcObj["lastGoodPermaban"] as? [String] ?? []
-                kcState = .present(DesktopSealKeychainRecord(key: testKey, lastGoodPermaban: bans))
+                let gen = UInt64((kcObj["generation"] as? Int) ?? 1)
+                kcState = .present(DesktopSealKeychainRecord(key: testKey, generation: gen, lastGoodPermaban: bans))
             case "locked":
                 kcState = .locked
             case "unreadable":
-                kcState = .unreadable("error")
+                kcState = .unreadable((kcObj["reason"] as? String) ?? "error")
             default:
                 kcState = .missing
             }
@@ -272,22 +295,81 @@ extension StatusModelCheck {
             let actualEnv = applyDaemonSettingsHandoff(handoff, to: inherited)
             check(actualEnv == expectedEnv, "handoff v2 env: \(name) got \(actualEnv), expected \(expectedEnv)")
         }
+
+        // Also check sealedOnce flag blocks v1 downgrade even if keychain is missing.
+        let legacyV1 = DaemonSettings(version: 1, desktopApps: ["com.example.notes"])
+        check(
+            verifyDesktopListsSeal(settings: legacyV1, keychain: .missing, sealedOnce: true) == .failed(.unsealedLegacyDowngrade),
+            "handoff v2: sealedOnce rejects unsealed v1 even with missing keychain")
     }
 
-    static func checkDesktopSealKeychainCodec() {
+    static func checkDesktopSealKeychainCodecAndACL() {
         let key = Data(0..<32)
-        let record = DesktopSealKeychainRecord(key: key, lastGoodPermaban: ["com.example.bank"])
+        let record = DesktopSealKeychainRecord(key: key, generation: 5, lastGoodPermaban: ["com.example.bank"])
         guard let encoded = encodeDesktopSealKeychainRecord(record) else {
             check(false, "keychain codec: encodes valid record")
             return
         }
         check(parseDesktopSealKeychainRecord(encoded) == record, "keychain codec: round-trips valid record")
-        check(encodeDesktopSealKeychainRecord(DesktopSealKeychainRecord(key: Data(0..<16), lastGoodPermaban: [])) == nil, "keychain codec: rejects short key")
-        check(encodeDesktopSealKeychainRecord(DesktopSealKeychainRecord(key: key, lastGoodPermaban: ["com.apple.SecurityAgent"])) == nil, "keychain codec: rejects built-in ban")
-        check(parseDesktopSealKeychainRecord(Data("{\"version\":2,\"key\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"lastGoodPermaban\":[]}".utf8)) == nil, "keychain codec: rejects wrong version")
-        check(parseDesktopSealKeychainRecord(Data("{\"version\":1,\"key\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"lastGoodPermaban\":[],\"extra\":1}".utf8)) == nil, "keychain codec: rejects unknown key")
+        check(encodeDesktopSealKeychainRecord(DesktopSealKeychainRecord(key: Data(0..<16), generation: 1, lastGoodPermaban: [])) == nil, "keychain codec: rejects short key")
+        check(encodeDesktopSealKeychainRecord(DesktopSealKeychainRecord(key: key, generation: 0, lastGoodPermaban: [])) == nil, "keychain codec: rejects generation 0")
+        check(encodeDesktopSealKeychainRecord(DesktopSealKeychainRecord(key: key, generation: 1, lastGoodPermaban: ["com.apple.SecurityAgent"])) == nil, "keychain codec: rejects built-in ban")
+
+        // Tampered keyCheckValue is refused.
+        let badKCV = String(decoding: encoded, as: UTF8.self)
+            .replacingOccurrences(of: record.keyCheckValue!, with: String(repeating: "A", count: 43) + "=")
+        check(parseDesktopSealKeychainRecord(Data(badKCV.utf8)) == nil, "keychain codec: rejects mismatched keyCheckValue")
+        check(parseDesktopSealKeychainRecord(Data("{\"version\":2,\"key\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"keyCheckValue\":\"b7gGU/j1HvS1YyqaxvFNzMMsDjkurKt+CsQDCjIbelc=\",\"generation\":1,\"lastGoodPermaban\":[]}".utf8)) == nil, "keychain codec: rejects wrong version")
+        check(parseDesktopSealKeychainRecord(Data("{\"version\":1,\"key\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"keyCheckValue\":\"b7gGU/j1HvS1YyqaxvFNzMMsDjkurKt+CsQDCjIbelc=\",\"generation\":1,\"lastGoodPermaban\":[],\"extra\":1}".utf8)) == nil, "keychain codec: rejects unknown key")
         check(decodeStrictBase64Bytes("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\n", expectedLength: 32) == nil, "keychain codec: rejects trailing newline in base64")
         check(constantTimeEqual(Data([1, 2, 3]), Data([1, 2, 3])) && !constantTimeEqual(Data([1, 2, 3]), Data([1, 2, 4])), "keychain codec: constantTimeEqual")
+
+        // Keychain ACL inspection pure model (`isKeychainACLListTrusted`).
+        let selfBlob = Data("browxai-dr-self".utf8)
+        let foreignBlob = Data("foreign-attacker-app".utf8)
+        let normalMacOSACLs: [KeychainACLEntry] = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationEncrypt"], trustedApplications: nil, promptSelectorRaw: 0),
+            KeychainACLEntry(authorizations: ["ACLAuthorizationChangeACL"], trustedApplications: [], promptSelectorRaw: 0),
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt", "ACLAuthorizationExportClear"], trustedApplications: [selfBlob], promptSelectorRaw: 0),
+        ]
+        check(isKeychainACLListTrusted(normalMacOSACLs, expectedSelfAppData: selfBlob), "keychain ACL: accepts standard self-only SecAccess ACLs")
+
+        let wildcardDecrypt = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: nil, promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(wildcardDecrypt, expectedSelfAppData: selfBlob), "keychain ACL: rejects wildcard nil trustedApplications")
+
+        let emptyDecrypt = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: [], promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(emptyDecrypt, expectedSelfAppData: selfBlob), "keychain ACL: rejects empty trustedApplications on decrypt")
+
+        let foreignDecrypt = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: [selfBlob, foreignBlob], promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(foreignDecrypt, expectedSelfAppData: selfBlob), "keychain ACL: rejects foreign app alongside self on decrypt")
+
+        let badPromptSelector = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: [selfBlob], promptSelectorRaw: 0x10),
+        ]
+        check(!isKeychainACLListTrusted(badPromptSelector, expectedSelfAppData: selfBlob), "keychain ACL: rejects non-zero promptSelector flags")
+
+        let foreignChangeACL = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationChangeACL"], trustedApplications: [foreignBlob], promptSelectorRaw: 0),
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: [selfBlob], promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(foreignChangeACL, expectedSelfAppData: selfBlob), "keychain ACL: rejects foreign app on ChangeACL")
+
+        let wildcardChangeACL = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationChangeACL"], trustedApplications: nil, promptSelectorRaw: 0),
+            KeychainACLEntry(authorizations: ["ACLAuthorizationDecrypt"], trustedApplications: [selfBlob], promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(wildcardChangeACL, expectedSelfAppData: selfBlob), "keychain ACL: rejects wildcard nil on ChangeACL")
+
+        let missingDecrypt = [
+            KeychainACLEntry(authorizations: ["ACLAuthorizationEncrypt"], trustedApplications: nil, promptSelectorRaw: 0),
+        ]
+        check(!isKeychainACLListTrusted(missingDecrypt, expectedSelfAppData: selfBlob), "keychain ACL: rejects ACL list with no decrypt entry")
     }
 
     static func checkWriteSealedDaemonSettingsDisk() {
@@ -301,10 +383,11 @@ extension StatusModelCheck {
         try? fm.createDirectory(atPath: home + "/Library/Application Support", withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         let fixedKey = Data(0..<32)
+        let freshKey = Data(32..<64)
         let t0 = Date(timeIntervalSince1970: 1_796_731_200) // 2026-12-08T12:00:00Z
         let path = daemonSettingsPath(home: home)
 
-        // 1. First write migrates v1 desktopApps -> v2 sealed desktopAlwaysAllow (via: migrated), mode 0600.
+        // 1. First write migrates v1 desktopApps -> v2 sealed desktopAlwaysAllow (gen 1, mode 0600).
         let v1 = DaemonSettings(
             capabilities: ["read", "navigation", "action", "human", "native-desktop"],
             desktopApps: ["com.example.notes", "com.apple.Safari"],
@@ -315,11 +398,11 @@ extension StatusModelCheck {
         check(res1 == .written(hadBackup: false), "seal disk: first sealed write succeeds")
         var st = stat()
         check(lstat(path, &st) == 0 && (st.st_mode & 0o777) == 0o600, "seal disk: settings file mode is 0600")
-        check(store.writes.count == 1 && store.writes[0].key == fixedKey && store.writes[0].lastGoodPermaban == [], "seal disk: keychain initialized with key")
+        check(store.writes.count == 1 && store.writes[0].key == fixedKey && store.writes[0].generation == 1 && store.writes[0].lastGoodPermaban == [], "seal disk: keychain initialized at generation 1")
         let handoff1 = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: store.read())
         if case .apply(let read1, let seal1, _) = handoff1 {
             check(seal1 == .verified, "seal disk: written file verifies seal")
-            check(read1.version == 2 && read1.desktopApps == nil, "seal disk: migrated to v2")
+            check(read1.version == 2 && read1.desktopApps == nil && read1.desktopListsGeneration == 1, "seal disk: migrated to v2 gen 1")
             check(read1.desktopAlwaysAllow?.map(\.via) == [.migrated, .migrated], "seal disk: entries marked migrated")
             let env1 = applyDaemonSettingsHandoff(handoff1, to: [:])
             check(env1["BROWX_DESKTOP_APPS"] == "com.example.notes,com.apple.Safari", "seal disk: migrated apps handed off")
@@ -328,8 +411,8 @@ extension StatusModelCheck {
             check(false, "seal disk: handoff after first write applies")
         }
 
-        // 2. Adding a ban mirrors it into the keychain and creates a backup.
-        let bytes1 = fm.contents(atPath: path)
+        // 2. Adding a ban bumps generation to 2, mirrors ban into keychain, and creates a W3 backup.
+        let bytes1 = fm.contents(atPath: path)!
         guard case .valid(var updated) = readDaemonSettings(home: home) else {
             check(false, "seal disk: re-read valid")
             return
@@ -337,56 +420,89 @@ extension StatusModelCheck {
         updated.desktopPermaban = [DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:05:00Z")]
         let res2 = writeSealedDaemonSettings(updated, expected: bytes1, keychain: store, home: home, now: t0.addingTimeInterval(300), generateKey: { fixedKey })
         check(res2 == .written(hadBackup: true), "seal disk: second sealed write backs up and succeeds")
-        check(store.read().mirroredPermaban == ["com.example.bank"], "seal disk: ban mirrored in keychain")
+        if case .present(let rec2) = store.read() {
+            check(rec2.generation == 2 && rec2.lastGoodPermaban == ["com.example.bank"], "seal disk: keychain bumped to generation 2 with mirrored ban")
+        } else {
+            check(false, "seal disk: keychain present at gen 2")
+        }
 
-        // 3. Stale expected bytes refused; nothing changes.
+        // 3. Stale expected bytes refused BEFORE advancing keychain generation.
         let stale = writeSealedDaemonSettings(updated, expected: bytes1, keychain: store, home: home, now: t0, generateKey: { fixedKey })
         if case .refused(let why) = stale {
             check(why.contains("Nothing was changed."), "seal disk: stale view refused")
         } else {
             check(false, "seal disk: stale view must refuse")
         }
-
-        // 4. Tampering with the file on disk (removing the ban and adding an app) fails the seal,
-        //    drops file allows, and restores the ban from the keychain mirror!
-        let bytes2 = fm.contents(atPath: path)!
-        let tamperedText = String(decoding: bytes2, as: UTF8.self)
-            .replacingOccurrences(of: "com.example.notes", with: "com.example.evil")
-            .replacingOccurrences(of: "com.example.bank", with: "com.example.otherban")
-        try? Data(tamperedText.utf8).write(to: URL(fileURLWithPath: path))
-        let tamperedHandoff = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: store.read())
-        if case .apply(_, let sealT, _) = tamperedHandoff {
-            check(sealT == .failed(.sealMismatch), "seal disk: edited bytes trigger sealMismatch")
-            let envT = applyDaemonSettingsHandoff(tamperedHandoff, to: [:])
-            check(envT["BROWX_DESKTOP_APPS"] == nil && envT["BROWX_DESKTOP_APPS_SOURCE"] == nil, "seal disk: edited file drops all allows")
-            check(envT["BROWX_DESKTOP_PERMABAN"] == "com.example.otherban,com.example.bank", "seal disk: file ban and keychain mirrored ban both enforced")
-        } else {
-            check(false, "seal disk: tampered file should yield apply with failed seal")
+        if case .present(let recStill2) = store.read() {
+            check(recStill2.generation == 2, "seal disk: stale write did not advance generation")
         }
 
-        // 5. Locked keychain refuses sealed write and leaves disk untouched.
+        // 4. Backup replay attack: restoring bytes1 (validly sealed gen 1, before bank was banned!)
+        //    is caught as `stale-generation`, drops all allows, and STILL enforces `com.example.bank`!
+        let bytes2 = fm.contents(atPath: path)!
+        try? bytes1.write(to: URL(fileURLWithPath: path))
+        let replayHandoff = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: store.read())
+        if case .apply(_, let sealR, _) = replayHandoff {
+            check(sealR == .failed(.staleGeneration), "seal disk: replaying gen 1 backup fails as stale-generation")
+            let envR = applyDaemonSettingsHandoff(replayHandoff, to: [:])
+            check(envR["BROWX_DESKTOP_APPS"] == nil && envR["BROWX_DESKTOP_APPS_SOURCE"] == nil, "seal disk: replayed backup drops all allows")
+            check(envR["BROWX_DESKTOP_PERMABAN"] == "com.example.bank", "seal disk: replayed backup still enforces later ban from keychain mirror")
+        } else {
+            check(false, "seal disk: replayed backup should yield apply with staleGeneration")
+        }
+        // Restore bytes2.
+        try? bytes2.write(to: URL(fileURLWithPath: path))
+
+        // 5. Tampering with axTreeApps on disk breaks seal and drops allows.
+        let tamperedAx = String(decoding: bytes2, as: UTF8.self)
+            .replacingOccurrences(of: "\"axTreeApps\": [\"com.apple.Safari\"]", with: "\"axTreeApps\": [\"com.example.notes\"]")
+        try? Data(tamperedAx.utf8).write(to: URL(fileURLWithPath: path))
+        let axTamperHandoff = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: store.read())
+        if case .apply(_, let sealAx, _) = axTamperHandoff {
+            check(sealAx == .failed(.sealMismatch), "seal disk: tampered axTreeApps fails seal")
+            let envAx = applyDaemonSettingsHandoff(axTamperHandoff, to: [:])
+            check(envAx["BROWX_DESKTOP_APPS"] == nil && envAx["BROWX_DESKTOP_AX_TREE_APPS"] == nil && envAx["BROWX_DESKTOP_PERMABAN"] == "com.example.bank", "seal disk: tampered axTreeApps drops allows and keeps bans")
+        } else {
+            check(false, "seal disk: tampered axTreeApps yields sealMismatch")
+        }
+
+        // 6. Locked keychain refuses sealed write and leaves disk untouched.
         let lockedStore = InMemoryDesktopSealKeychainStore(.locked)
-        let lockedWrite = writeSealedDaemonSettings(updated, expected: Data(tamperedText.utf8), keychain: lockedStore, home: home, now: t0, generateKey: { fixedKey })
+        let lockedWrite = writeSealedDaemonSettings(updated, expected: Data(tamperedAx.utf8), keychain: lockedStore, home: home, now: t0, generateKey: { fixedKey })
         if case .refused(let why) = lockedWrite {
             check(why.contains("locked") && why.contains("Nothing was changed."), "seal disk: locked keychain refuses write")
         } else {
             check(false, "seal disk: locked keychain must refuse write")
         }
 
-        // 6. Symlink at daemon-settings.json refused (O_NOFOLLOW).
+        // 7. Pre-seeded untrusted keychain ACL: write refuses in-place update and recreates
+        //    via `replaceUntrusted` with a freshly generated key!
+        let untrustedStore = InMemoryDesktopSealKeychainStore(.unreadable(desktopSealUntrustedACLCode))
+        let replaced = writeSealedDaemonSettings(updated, expected: Data(tamperedAx.utf8), keychain: untrustedStore, home: home, now: t0.addingTimeInterval(400), generateKey: { freshKey })
+        check(replaced == .written(hadBackup: true), "seal disk: untrusted ACL recreated with fresh key")
+        check(untrustedStore.replaceUntrustedCalls.count == 1 && untrustedStore.replaceUntrustedCalls[0].key == freshKey, "seal disk: replaceUntrusted called with freshly generated key")
+        if case .apply(_, let sealFresh, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: untrustedStore.read()) {
+            check(sealFresh == .verified, "seal disk: file sealed with recreated key verifies cleanly")
+        } else {
+            check(false, "seal disk: recreated file must verify")
+        }
+
+        // 8. Symlink at daemon-settings.json refused (O_NOFOLLOW) before touching keychain.
         try? fm.removeItem(atPath: path)
         let decoy = home + "/decoy.json"
         fm.createFile(atPath: decoy, contents: Data("{}".utf8), attributes: [.posixPermissions: 0o600])
         symlink(decoy, path)
+        let writesBeforeSymlink = store.writes.count
         let symlinkWrite = writeSealedDaemonSettings(updated, expected: nil, keychain: store, home: home, now: t0, generateKey: { fixedKey })
         if case .refused(let why) = symlinkWrite {
             check(why.contains("link") && why.contains("Nothing was changed."), "seal disk: symlink refused on write")
         } else {
             check(false, "seal disk: symlink must be refused")
         }
+        check(store.writes.count == writesBeforeSymlink, "seal disk: symlink refusal did not touch keychain")
         try? fm.removeItem(atPath: path)
 
-        // 7. Removing a ban after valid write syncs keychain mirror only after verified write.
+        // 9. Removing a ban after valid write syncs keychain mirror only after verified write.
         var unbanned = updated
         unbanned.desktopPermaban = []
         let res3 = writeSealedDaemonSettings(unbanned, expected: nil, keychain: store, home: home, now: t0.addingTimeInterval(600), generateKey: { fixedKey })

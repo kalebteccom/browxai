@@ -1,13 +1,15 @@
 // Drift guard and end-to-end golden suite for RFC 0025 Slice P4:
-// - version 2 settings file keys (`desktopAlwaysAllow`, `desktopPermaban`, `desktopListsSeal`),
-// - canonical HMAC-SHA-256 seal vectors pinned against `node:crypto`,
+// - version 2 settings file keys (`desktopAlwaysAllow`, `desktopPermaban`,
+//   `desktopListsGeneration`, `desktopListsSeal`),
+// - canonical HMAC-SHA-256 seal vectors (covering generation, lists, `desktopApp`
+//   and `axTreeApps`) and `keyCheckValue` pinned against `node:crypto`,
 // - legacy v1 `desktopApps` migration golden cases,
 // - launcher handoff goldens (`BROWX_DESKTOP_APPS`, `BROWX_DESKTOP_APPS_SOURCE`,
-//   `BROWX_DESKTOP_PERMABAN`) verified through the real daemon readers and
-//   `desktopAppVerdict()`,
+//   `BROWX_DESKTOP_PERMABAN`) including replay / stale-generation and untrusted
+//   keychain ACL cases verified through the real daemon readers and `desktopAppVerdict()`,
 // - build-app.sh and status-model-check.swift wiring for the new Swift modules.
 
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,8 +51,11 @@ interface PermabanEntry {
 
 interface SealVector {
   name: string;
+  generation: number;
   desktopAlwaysAllow: AlwaysAllowEntry[] | null;
   desktopPermaban: PermabanEntry[] | null;
+  desktopApp: string | null;
+  axTreeApps: string[] | null;
   canonical: string;
   seal: string;
 }
@@ -63,6 +68,7 @@ interface V2ParserCase {
   capabilities?: string[] | null;
   desktopAlwaysAllow?: AlwaysAllowEntry[] | null;
   desktopPermaban?: PermabanEntry[] | null;
+  desktopListsGeneration?: number | null;
   desktopListsSeal?: string | null;
   desktopApp?: string | null;
   axTreeApps?: string[] | null;
@@ -73,6 +79,7 @@ interface V2ParserCase {
 interface MigrationCase {
   name: string;
   addedTimestamp: string;
+  generation: number;
   v1Text: string;
   expectedAlwaysAllow: AlwaysAllowEntry[] | null;
   expectedDesktopApp: string | null;
@@ -85,7 +92,9 @@ interface V2Golden {
   maxDesktopListEntries: number;
   maxDesktopIdLength: number;
   domainSeparator: string;
+  kcvPrefix: string;
   testKeyBase64: string;
+  testKeyCheckValue: string;
   sealVectors: SealVector[];
   parserCases: V2ParserCase[];
   migrationCases: MigrationCase[];
@@ -101,7 +110,12 @@ interface VerdictCheck {
 interface HandoffCase {
   name: string;
   fileText: string | null;
-  keychain: { state: "present" | "missing" | "locked"; lastGoodPermaban?: string[] };
+  keychain: {
+    state: "present" | "missing" | "locked" | "unreadable";
+    generation?: number;
+    lastGoodPermaban?: string[];
+    reason?: string;
+  };
   inheritedEnv: Record<string, string>;
   expectedOutcome: string;
   expectedSeal?: string;
@@ -116,10 +130,13 @@ interface HandoffGolden {
 
 function canonicalPayload(
   domainSeparator: string,
+  generation: number,
   allow: AlwaysAllowEntry[] | null,
   ban: PermabanEntry[] | null,
+  desktopApp: string | null,
+  axTreeApps: string[] | null,
 ): string {
-  const lines: string[] = [domainSeparator];
+  const lines: string[] = [domainSeparator, `gen:${generation}`];
   if (allow === null) {
     lines.push("allow:absent");
   } else {
@@ -132,6 +149,13 @@ function canonicalPayload(
     lines.push(`ban:${ban.length}`);
     for (const e of ban) lines.push(`${e.id}\t${e.added}`);
   }
+  lines.push(desktopApp === null ? "default:absent" : `default:${desktopApp}`);
+  if (axTreeApps === null) {
+    lines.push("axTree:absent");
+  } else {
+    lines.push(`axTree:${axTreeApps.length}`);
+    for (const id of axTreeApps) lines.push(id);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -139,11 +163,15 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
   const v2 = readJson<V2Golden>("daemon-settings-v2.json");
   const testKey = Buffer.from(v2.testKeyBase64, "base64");
 
-  it("uses a 256-bit test key and RFC 0025 section 3.2 caps", () => {
+  it("uses a 256-bit test key, verified keyCheckValue, and RFC 0025 section 3.2 caps", () => {
     expect(v2.version).toBe(2);
     expect(v2.maxDesktopListEntries).toBe(256);
     expect(v2.maxDesktopIdLength).toBe(1024);
     expect(testKey.length).toBe(32);
+    const kcv = createHash("sha256")
+      .update(Buffer.concat([Buffer.from(v2.kcvPrefix, "utf8"), testKey]))
+      .digest("base64");
+    expect(kcv).toBe(v2.testKeyCheckValue);
   });
 
   it.each(v2.sealVectors.map((v) => [v.name, v] as const))(
@@ -151,8 +179,11 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
     (_name, vec) => {
       const payload = canonicalPayload(
         v2.domainSeparator,
+        vec.generation,
         vec.desktopAlwaysAllow,
         vec.desktopPermaban,
+        vec.desktopApp,
+        vec.axTreeApps,
       );
       expect(payload).toBe(vec.canonical);
       const mac = createHmac("sha256", testKey).update(payload, "utf8").digest("base64");
@@ -160,22 +191,28 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
     },
   );
 
-  it("reordered allow list yields a distinct HMAC seal", () => {
-    const ordered = v2.sealVectors.find((x) => x.name === "notes and browser allow with bank ban");
+  it("reordered allow list, generation bump, and desktopApp/axTreeApps each change the HMAC seal", () => {
+    const base = v2.sealVectors.find(
+      (x) => x.name === "notes and browser allow with bank ban at generation 1",
+    );
+    const gen2 = v2.sealVectors.find(
+      (x) => x.name === "same lists at generation 2 produce a distinct seal",
+    );
     const reordered = v2.sealVectors.find(
       (x) => x.name === "reordered allows produce a distinct seal",
     );
-    expect(ordered).toBeDefined();
-    expect(reordered).toBeDefined();
-    expect(ordered!.seal).not.toBe(reordered!.seal);
+    const withAx = v2.sealVectors.find(
+      (x) => x.name === "desktopApp and axTreeApps are covered by the seal",
+    );
+    expect(new Set([base?.seal, gen2?.seal, reordered?.seal, withAx?.seal]).size).toBe(4);
   });
 
   const accepted = v2.parserCases.filter((c) => c.accepted);
   const refused = v2.parserCases.filter((c) => !c.accepted);
 
-  it("covers accepted and refused v2 parser cases including built-in bans and expires rejection", () => {
+  it("covers accepted and refused v2 parser cases including generation, built-in bans, and expires", () => {
     expect(accepted.length).toBeGreaterThanOrEqual(6);
-    expect(refused.length).toBeGreaterThanOrEqual(20);
+    expect(refused.length).toBeGreaterThanOrEqual(25);
     const codes = new Set(refused.map((c) => c.error));
     for (const required of [
       "unsupported-version",
@@ -194,6 +231,9 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
       expect(codes.has(required), required).toBe(true);
     }
     expect(refused.some((c) => c.error === "invalid-entry" && c.detail === "expires")).toBe(true);
+    expect(
+      refused.some((c) => c.error === "invalid-entry" && c.detail === "desktopListsGeneration"),
+    ).toBe(true);
   });
 
   it.each(accepted.map((c) => [c.name, c] as const))(
@@ -268,7 +308,14 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
       expect(parsedV1.desktopApp ?? null).toBe(c.expectedDesktopApp);
       expect(parsedV1.axTreeApps ?? null).toEqual(c.expectedAxTreeApps);
       if (c.expectedSeal) {
-        const payload = canonicalPayload(v2.domainSeparator, migrated, null);
+        const payload = canonicalPayload(
+          v2.domainSeparator,
+          c.generation,
+          migrated,
+          null,
+          c.expectedDesktopApp,
+          c.expectedAxTreeApps,
+        );
         const mac = createHmac("sha256", testKey).update(payload, "utf8").digest("base64");
         expect(mac).toBe(c.expectedSeal);
       }
@@ -279,8 +326,8 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
 describe("daemon-settings-handoff.json (RFC 0025 P4)", () => {
   const handoff = readJson<HandoffGolden>("daemon-settings-handoff.json");
 
-  it("covers verified, migrated, conflict, seal-failure, downgrade, locked and fail-closed handoffs", () => {
-    expect(handoff.cases.length).toBeGreaterThanOrEqual(15);
+  it("covers verified, migrated, replay/stale-generation, axTree/desktopApp tamper, ACL, locked and fail-closed handoffs", () => {
+    expect(handoff.cases.length).toBeGreaterThanOrEqual(20);
     const seals = new Set(handoff.cases.map((c) => c.expectedSeal).filter(Boolean));
     for (const expected of [
       "verified",
@@ -288,8 +335,11 @@ describe("daemon-settings-handoff.json (RFC 0025 P4)", () => {
       "failed:seal-mismatch",
       "failed:seal-missing",
       "failed:seal-malformed",
+      "failed:generation-missing",
+      "failed:stale-generation",
       "failed:key-missing",
       "failed:keychain-locked",
+      "failed:keychain-unreadable",
       "failed:unsealed-legacy-downgrade",
     ]) {
       expect(seals.has(expected), expected).toBe(true);

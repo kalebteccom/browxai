@@ -1,13 +1,27 @@
-// Pure model for the HMAC-SHA-256 seal on desktop app permission lists
+// Pure model for the HMAC-SHA-256 seal on desktop app permission settings
 // (RFC 0025 sections 2.3 and 3.4). No Keychain IO, no file IO and no AppKit.
 //
-// SECURITY: Any approved text editor can open daemon-settings.json and edit it.
-// `desktopListsSeal` authenticates the canonical form of both `desktopAlwaysAllow`
-// and `desktopPermaban` using a 256-bit key held in a login-keychain item whose
-// access list names only Browxai's designated requirement. A missing, malformed,
-// or mismatched seal, or a missing/locked/unreadable keychain item, MUST fail
-// closed on allows (zero file allows) while STILL enforcing file bans, the
-// keychain's mirrored last-good ban list, inherited env bans, and built-in bans.
+// SECURITY:
+// - Any approved text editor can open daemon-settings.json and edit it, or
+//   restore an older W3/W6 backup sitting beside it.
+// - `desktopListsSeal` authenticates the canonical form of `desktopListsGeneration`,
+//   `desktopAlwaysAllow`, `desktopPermaban`, `desktopApp` and `axTreeApps` using a
+//   256-bit key held in a login-keychain item whose SecAccess ACL names ONLY
+//   Browxai's own designated requirement.
+// - `capabilities` stays outside `desktopListsSeal` in P4 because existing
+//   capability toggle writes (`status-capability-toggle-io.swift`) still go
+//   through `writeDaemonSettings` (unsealed v1/v2 writer) until Settings UI
+//   unification; sealing `capabilities` before that migration would invalidate
+//   the desktop lists seal on every capability toggle.
+// - Monotonic generation defense: `desktopListsGeneration` (>= 1) is stored in
+//   both the sealed file and `DesktopSealKeychainRecord`. Replaying any older
+//   sealed file or backup with `file.generation < record.generation` fails closed
+//   with `.staleGeneration` (zero file allows; all bans still apply).
+// - Every failure mode (missing/malformed/mismatched seal, missing/stale
+//   generation, missing key, locked/unreadable keychain, untrusted keychain ACL,
+//   or unsealed v1 downgrade while a keychain key exists) MUST fail closed on
+//   allows while STILL enforcing file bans, keychain-mirrored last-good bans,
+//   inherited env bans, and built-in bans.
 
 import CryptoKit
 import Foundation
@@ -16,24 +30,35 @@ import Foundation
 
 let desktopSealKeyBytes = 32
 let desktopSealHMACBytes = 32
-let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v1"
+let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v2"
+let desktopSealKCVPrefix = "browxai-desktop-seal-kcv-v1:"
 let desktopSealKeychainRecordVersion = 1
 let desktopSealKeychainService = "com.kalebtec.browxai.desktop-lists-seal"
 let desktopSealKeychainAccount = "desktop-lists-seal-v1"
+let desktopSealUntrustedACLCode = "untrusted-keychain-acl"
 
 // MARK: - Canonical encoding & HMAC-SHA-256
 
-/// Canonical byte representation of `desktopAlwaysAllow` and `desktopPermaban`
-/// covered by `desktopListsSeal` (RFC 0025 section 2.3).
+/// Canonical byte representation of `desktopListsGeneration`, `desktopAlwaysAllow`,
+/// `desktopPermaban`, `desktopApp` and `axTreeApps` covered by `desktopListsSeal`
+/// (RFC 0025 sections 2.3 and 3.1).
 ///
-/// SECURITY: Preserves exact entry order, exact id case, `added`, `via`, and
-/// absent-vs-empty distinction so editing any field, promoting `via: migrated`
-/// to `via: prompt`, deleting a ban, or reordering entries invalidates the HMAC.
+/// SECURITY: Preserves exact entry order, exact id case, `added`, `via`,
+/// `desktopApp`, `axTreeApps`, and absent-vs-empty distinction so editing any
+/// field, promoting `via: migrated` to `via: prompt`, moving a sealed allow into
+/// `axTreeApps`, altering `desktopApp`, deleting a ban, replaying an older
+/// generation, or reordering entries invalidates the HMAC.
 func canonicalDesktopListsPayload(
+    generation: UInt64,
     allow: [DesktopAlwaysAllowEntry]?,
-    ban: [DesktopPermabanEntry]?
+    ban: [DesktopPermabanEntry]?,
+    desktopApp: String? = nil,
+    axTreeApps: [String]? = nil
 ) -> Data {
-    var lines: [String] = [desktopSealDomainSeparator]
+    var lines: [String] = [
+        desktopSealDomainSeparator,
+        "gen:\(generation)",
+    ]
     if let allow = allow {
         lines.append("allow:\(allow.count)")
         for entry in allow {
@@ -50,6 +75,19 @@ func canonicalDesktopListsPayload(
     } else {
         lines.append("ban:absent")
     }
+    if let desktopApp = desktopApp {
+        lines.append("default:\(desktopApp)")
+    } else {
+        lines.append("default:absent")
+    }
+    if let axTreeApps = axTreeApps {
+        lines.append("axTree:\(axTreeApps.count)")
+        for id in axTreeApps {
+            lines.append(id)
+        }
+    } else {
+        lines.append("axTree:absent")
+    }
     return Data((lines.joined(separator: "\n") + "\n").utf8)
 }
 
@@ -64,7 +102,7 @@ func decodeStrictBase64Bytes(_ raw: String, expectedLength: Int) -> Data? {
     return decoded
 }
 
-/// Constant-time comparison for fixed-length authentication tags.
+/// Constant-time comparison for fixed-length authentication tags and digests.
 func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
     guard a.count == b.count else { return false }
     var diff: UInt8 = 0
@@ -74,49 +112,140 @@ func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
     return diff == 0
 }
 
-/// Compute the Base64-encoded HMAC-SHA-256 seal over both lists, or nil when
-/// `key` is not exactly `desktopSealKeyBytes` (32 bytes).
+/// Compute `SHA256("browxai-desktop-seal-kcv-v1:" + key)` as canonical Base64,
+/// or nil when `key` is not `desktopSealKeyBytes` (32 bytes).
+func desktopSealKeyCheckValue(key: Data) -> String? {
+    guard key.count == desktopSealKeyBytes else { return nil }
+    var input = Data(desktopSealKCVPrefix.utf8)
+    input.append(key)
+    return Data(SHA256.hash(data: input)).base64EncodedString()
+}
+
+/// Compute the Base64-encoded HMAC-SHA-256 seal over the canonical desktop
+/// permission payload, or nil when `key` is not 32 bytes or `generation < 1`.
 func computeDesktopListsSeal(
+    generation: UInt64,
     allow: [DesktopAlwaysAllowEntry]?,
     ban: [DesktopPermabanEntry]?,
+    desktopApp: String? = nil,
+    axTreeApps: [String]? = nil,
     key: Data
 ) -> String? {
-    guard key.count == desktopSealKeyBytes else { return nil }
-    let payload = canonicalDesktopListsPayload(allow: allow, ban: ban)
+    guard key.count == desktopSealKeyBytes, generation >= 1, generation <= maxDesktopListsGeneration else {
+        return nil
+    }
+    let payload = canonicalDesktopListsPayload(
+        generation: generation, allow: allow, ban: ban,
+        desktopApp: desktopApp, axTreeApps: axTreeApps)
     let mac = HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: key))
     return Data(mac).base64EncodedString()
 }
 
-// MARK: - Keychain record (key + mirrored last-good bans)
+// MARK: - Keychain ACL verification (pure model)
+
+/// One decoded `SecACL` entry inspected from a file-keychain item's `SecAccess`.
+struct KeychainACLEntry: Equatable {
+    /// Authorization names (e.g. `ACLAuthorizationDecrypt`, `ACLAuthorizationChangeACL`).
+    let authorizations: [String]
+    /// Serialized `SecTrustedApplication` blobs. `nil` means wildcard (ANY app trusted).
+    let trustedApplications: [Data]?
+    /// Raw `SecKeychainPromptSelector` bits (`0` = standard trusted-app check only).
+    let promptSelectorRaw: UInt32
+}
+
+private let sensitiveReadACLAuthorizations: Set<String> = [
+    "ACLAuthorizationDecrypt",
+    "ACLAuthorizationExportClear",
+    "ACLAuthorizationExportWrapped",
+    "ACLAuthorizationAny",
+]
+
+private let sensitiveModifyACLAuthorizations: Set<String> = [
+    "ACLAuthorizationChangeACL",
+    "ACLAuthorizationChangeOwner",
+]
+
+/// Verify that a file-keychain item's ACL list trusts ONLY Browxai's own
+/// designated requirement (`expectedSelfAppData`).
+///
+/// SECURITY: Defends against same-user pre-seeding on the legacy file keychain
+/// where another process calls `SecItemAdd` first with an open or foreign ACL.
+/// - Requires at least one decrypt/any ACL entry.
+/// - Every read/decrypt/export/any ACL entry must have a non-nil, non-empty
+///   `trustedApplications` list whose ONLY blob equals `expectedSelfAppData`,
+///   and `promptSelectorRaw == 0` (no open/unsigned/invalid bypass flags).
+/// - Every change-ACL / change-owner entry must have non-nil `trustedApplications`
+///   containing zero foreign apps (empty `[]` or `[expectedSelfAppData]` only).
+func isKeychainACLListTrusted(_ entries: [KeychainACLEntry], expectedSelfAppData: Data) -> Bool {
+    guard !expectedSelfAppData.isEmpty, !entries.isEmpty else { return false }
+    var sawDecryptACL = false
+    for entry in entries {
+        let authSet = Set(entry.authorizations)
+        if !authSet.isDisjoint(with: sensitiveReadACLAuthorizations) {
+            if authSet.contains("ACLAuthorizationDecrypt") || authSet.contains("ACLAuthorizationAny") {
+                sawDecryptACL = true
+            }
+            guard entry.promptSelectorRaw == 0,
+                let apps = entry.trustedApplications,
+                !apps.isEmpty,
+                apps.allSatisfy({ $0 == expectedSelfAppData })
+            else { return false }
+        }
+        if !authSet.isDisjoint(with: sensitiveModifyACLAuthorizations) {
+            guard entry.promptSelectorRaw == 0,
+                let apps = entry.trustedApplications,
+                apps.allSatisfy({ $0 == expectedSelfAppData })
+            else { return false }
+        }
+    }
+    return sawDecryptACL
+}
+
+// MARK: - Keychain record (key + KCV + generation + mirrored last-good bans)
 
 /// Payload stored inside the login-keychain item bound to Browxai's designated
-/// requirement (RFC 0025 sections 2.3 and 3.4). Mirrors the last-good person
-/// Permaban list alongside the 256-bit seal key so tampering with or deleting
-/// daemon-settings.json cannot erase a person's bans.
+/// requirement (RFC 0025 sections 2.3 and 3.4). Holds the 256-bit HMAC key, its
+/// `keyCheckValue`, the monotonic `generation` counter, and a mirror of the
+/// last-good person Permaban list so tampering with, replaying, or deleting
+/// daemon-settings.json can never widen allows or erase a person's bans.
 struct DesktopSealKeychainRecord: Equatable {
     let key: Data
+    let generation: UInt64
     let lastGoodPermaban: [String]
+
+    init(key: Data, generation: UInt64 = 1, lastGoodPermaban: [String]) {
+        self.key = key
+        self.generation = generation
+        self.lastGoodPermaban = lastGoodPermaban
+    }
+
+    var keyCheckValue: String? {
+        desktopSealKeyCheckValue(key: key)
+    }
 }
 
 private let desktopSealKeychainRecordKeys: Set<String> = [
-    "version", "key", "lastGoodPermaban",
+    "version", "key", "keyCheckValue", "generation", "lastGoodPermaban",
 ]
 
-/// Encode a keychain seal record as strict JSON, or nil when the key length or
-/// any mirrored ban entry is invalid.
+/// Encode a keychain seal record as strict JSON, or nil when the key length,
+/// generation counter, or any mirrored ban entry is invalid.
 func encodeDesktopSealKeychainRecord(_ record: DesktopSealKeychainRecord) -> Data? {
-    guard record.key.count == desktopSealKeyBytes,
+    guard let kcv = desktopSealKeyCheckValue(key: record.key),
+        record.generation >= 1,
+        record.generation <= maxDesktopListsGeneration,
         record.lastGoodPermaban.count <= maxDesktopListEntries,
         validateDesktopEntries(record.lastGoodPermaban).allSatisfy({ $0 == .valid })
     else { return nil }
     let keyLiteral = jsonStringLiteral(record.key.base64EncodedString())
+    let kcvLiteral = jsonStringLiteral(kcv)
     let bansLiteral = jsonStringArray(record.lastGoodPermaban)
-    let text = "{\"version\":\(desktopSealKeychainRecordVersion),\"key\":\(keyLiteral),\"lastGoodPermaban\":\(bansLiteral)}"
+    let text = "{\"version\":\(desktopSealKeychainRecordVersion),\"key\":\(keyLiteral),\"keyCheckValue\":\(kcvLiteral),\"generation\":\(record.generation),\"lastGoodPermaban\":\(bansLiteral)}"
     return Data(text.utf8)
 }
 
-/// Parse a keychain seal record strictly. Returns nil on any syntax, version,
-/// key length, unknown key, duplicate key, or invalid ban entry (fail closed).
+/// Parse a keychain seal record strictly, verifying `keyCheckValue` and
+/// `generation >= 1`. Returns nil on any error (fail closed).
 func parseDesktopSealKeychainRecord(_ data: Data) -> DesktopSealKeychainRecord? {
     guard let value = parseJSONValue(data), !hasDuplicateJSONObjectKeys(data),
         let root = value as? [String: Any],
@@ -125,6 +254,15 @@ func parseDesktopSealKeychainRecord(_ data: Data) -> DesktopSealKeychainRecord? 
         versionNum.doubleValue == Double(desktopSealKeychainRecordVersion),
         let keyRaw = root["key"].flatMap(jsonString),
         let key = decodeStrictBase64Bytes(keyRaw, expectedLength: desktopSealKeyBytes),
+        let kcvRaw = root["keyCheckValue"].flatMap(jsonString),
+        let kcvBytes = decodeStrictBase64Bytes(kcvRaw, expectedLength: desktopSealHMACBytes),
+        let expectedKCVRaw = desktopSealKeyCheckValue(key: key),
+        let expectedKCVBytes = decodeStrictBase64Bytes(expectedKCVRaw, expectedLength: desktopSealHMACBytes),
+        constantTimeEqual(kcvBytes, expectedKCVBytes),
+        let genNum = root["generation"] as? NSNumber, !isJSONBool(genNum),
+        genNum.doubleValue.isFinite, genNum.doubleValue >= 1,
+        genNum.doubleValue <= Double(maxDesktopListsGeneration),
+        genNum.doubleValue == floor(genNum.doubleValue),
         let rawBans = root["lastGoodPermaban"] as? [Any]
     else { return nil }
     var bans: [String] = []
@@ -135,19 +273,20 @@ func parseDesktopSealKeychainRecord(_ data: Data) -> DesktopSealKeychainRecord? 
     guard bans.count <= maxDesktopListEntries,
         validateDesktopEntries(bans).allSatisfy({ $0 == .valid })
     else { return nil }
-    return DesktopSealKeychainRecord(key: key, lastGoodPermaban: bans)
+    return DesktopSealKeychainRecord(
+        key: key, generation: UInt64(genNum.doubleValue), lastGoodPermaban: bans)
 }
 
 // MARK: - Keychain read state & seal verification
 
 enum DesktopSealKeychainRead: Equatable {
-    /// Keychain item exists and parsed cleanly.
+    /// Keychain item exists, passed ACL inspection, and parsed cleanly.
     case present(DesktopSealKeychainRecord)
     /// No keychain item exists yet (`errSecItemNotFound`).
     case missing
-    /// Login keychain is locked (`errSecInteractionNotAllowed` / `errSecAuthFailed`).
+    /// Login keychain is locked or interactive auth would be required.
     case locked
-    /// Keychain returned another error or stored bytes failed validation.
+    /// Keychain returned another error, failed ACL inspection, or stored invalid bytes.
     case unreadable(String)
 
     /// Mirrored last-good person permabans when the keychain record is readable.
@@ -161,6 +300,8 @@ enum DesktopSealFailureReason: String, CaseIterable, Equatable {
     case sealMissing = "seal-missing"
     case sealMalformed = "seal-malformed"
     case sealMismatch = "seal-mismatch"
+    case generationMissing = "generation-missing"
+    case staleGeneration = "stale-generation"
     case keyMissing = "key-missing"
     case keychainLocked = "keychain-locked"
     case keychainUnreadable = "keychain-unreadable"
@@ -168,13 +309,13 @@ enum DesktopSealFailureReason: String, CaseIterable, Equatable {
 }
 
 enum DesktopSealVerification: Equatable {
-    /// Valid HMAC-SHA-256 seal on a version 2 settings file.
+    /// Valid HMAC-SHA-256 seal and current generation on a version 2 settings file.
     case verified
-    /// Settings file carries no desktop allow or ban lists that require a seal.
+    /// Settings file carries no desktop permission keys that require a seal.
     case noAllowsToSeal
     /// Legacy version 1 file with `desktopApps` on a Mac with no seal key yet.
     case legacyUnmigratedV1
-    /// Seal check failed: file allows MUST be dropped; bans still apply.
+    /// Seal or generation check failed: file allows MUST be dropped; bans still apply.
     case failed(DesktopSealFailureReason)
 
     /// True only when file-sourced allows may be handed off to the daemon.
@@ -186,31 +327,38 @@ enum DesktopSealVerification: Equatable {
     }
 }
 
-/// Verify `desktopListsSeal` against `settings` and `keychain` (RFC 0025
-/// sections 2.3 and 3.4). Pure and fail-closed.
+/// True when a version 2 settings object contains any desktop permission or seal key.
+func hasV2SealedDesktopFields(_ settings: DaemonSettings) -> Bool {
+    settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
+        || settings.desktopApp != nil || settings.axTreeApps != nil
+        || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
+}
+
+/// Verify `desktopListsSeal` and `desktopListsGeneration` against `settings` and
+/// `keychain` (RFC 0025 sections 2.3 and 3.4). Pure and fail-closed.
 func verifyDesktopListsSeal(
     settings: DaemonSettings,
-    keychain: DesktopSealKeychainRead
+    keychain: DesktopSealKeychainRead,
+    sealedOnce: Bool = false
 ) -> DesktopSealVerification {
     if settings.version == daemonSettingsVersion {
         guard let legacyApps = settings.desktopApps, !legacyApps.isEmpty else {
             return .noAllowsToSeal
         }
         // SECURITY: Once a keychain seal key exists (or if the keychain is locked/
-        // unreadable so we cannot rule one out), an unsealed v1 `desktopApps` file
-        // is treated as a downgrade attempt and fails closed on allows.
+        // unreadable, or a sealed-once indicator is set), an unsealed v1
+        // `desktopApps` file is treated as a downgrade attempt and fails closed.
         switch keychain {
-        case .missing: return .legacyUnmigratedV1
+        case .missing: return sealedOnce ? .failed(.unsealedLegacyDowngrade) : .legacyUnmigratedV1
         case .present: return .failed(.unsealedLegacyDowngrade)
         case .locked: return .failed(.keychainLocked)
         case .unreadable: return .failed(.keychainUnreadable)
         }
     }
 
-    // Version 2 settings file.
-    let hasListOrSeal =
-        settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil || settings.desktopListsSeal != nil
-    guard hasListOrSeal else { return .noAllowsToSeal }
+    // Version 2 settings file: any desktop permission or seal field requires a
+    // verified keychain record, valid generation >= record.generation, and HMAC.
+    guard hasV2SealedDesktopFields(settings) else { return .noAllowsToSeal }
 
     switch keychain {
     case .locked:
@@ -220,6 +368,13 @@ func verifyDesktopListsSeal(
     case .missing:
         return .failed(.keyMissing)
     case .present(let record):
+        guard let fileGen = settings.desktopListsGeneration, fileGen >= 1 else {
+            return .failed(.generationMissing)
+        }
+        // SECURITY: Reject any replayed older file or W3/W6 backup.
+        if fileGen < record.generation {
+            return .failed(.staleGeneration)
+        }
         guard let seal = settings.desktopListsSeal else {
             return .failed(.sealMissing)
         }
@@ -227,7 +382,11 @@ func verifyDesktopListsSeal(
             return .failed(.sealMalformed)
         }
         let payload = canonicalDesktopListsPayload(
-            allow: settings.desktopAlwaysAllow, ban: settings.desktopPermaban)
+            generation: fileGen,
+            allow: settings.desktopAlwaysAllow,
+            ban: settings.desktopPermaban,
+            desktopApp: settings.desktopApp,
+            axTreeApps: settings.axTreeApps)
         let expected = Data(
             HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: record.key)))
         return constantTimeEqual(sealBytes, expected) ? .verified : .failed(.sealMismatch)
@@ -238,27 +397,42 @@ func verifyDesktopListsSeal(
 
 enum DesktopSealError: Error, Equatable {
     case invalidKeyLength
+    case invalidGeneration
     case invalidSettings(DaemonSettingsError)
 }
 
-/// Attach a fresh HMAC-SHA-256 `desktopListsSeal` to a version 2 `DaemonSettings`
-/// and validate that the resulting document round-trips through `encodeDaemonSettings`.
+/// Attach `desktopListsGeneration` and a fresh HMAC-SHA-256 `desktopListsSeal`
+/// to a version 2 `DaemonSettings` and validate that the resulting document
+/// round-trips through `encodeDaemonSettings`.
 func sealDaemonSettings(
     _ settings: DaemonSettings,
-    key: Data
+    key: Data,
+    generation: UInt64
 ) -> Result<DaemonSettings, DesktopSealError> {
     guard key.count == desktopSealKeyBytes else { return .failure(.invalidKeyLength) }
+    guard generation >= 1, generation <= maxDesktopListsGeneration else {
+        return .failure(.invalidGeneration)
+    }
     guard settings.version == daemonSettingsVersionV2, settings.desktopApps == nil else {
         return .failure(.invalidSettings(.invalidFile))
     }
     var sealed = settings
-    let hasLists = sealed.desktopAlwaysAllow != nil || sealed.desktopPermaban != nil
-    if hasLists {
+    let needsSeal =
+        sealed.desktopAlwaysAllow != nil || sealed.desktopPermaban != nil
+        || sealed.desktopApp != nil || sealed.axTreeApps != nil
+    if needsSeal {
         guard let tag = computeDesktopListsSeal(
-            allow: sealed.desktopAlwaysAllow, ban: sealed.desktopPermaban, key: key)
+            generation: generation,
+            allow: sealed.desktopAlwaysAllow,
+            ban: sealed.desktopPermaban,
+            desktopApp: sealed.desktopApp,
+            axTreeApps: sealed.axTreeApps,
+            key: key)
         else { return .failure(.invalidKeyLength) }
+        sealed.desktopListsGeneration = generation
         sealed.desktopListsSeal = tag
     } else {
+        sealed.desktopListsGeneration = nil
         sealed.desktopListsSeal = nil
     }
     switch encodeDaemonSettings(sealed) {

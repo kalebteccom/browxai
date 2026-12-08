@@ -387,6 +387,8 @@ let daemonSettingsVersionV2 = 2
 let maxDesktopApps = 64
 /// Per-list entry cap for `desktopAlwaysAllow` and `desktopPermaban` (RFC 0025 section 3.2).
 let maxDesktopListEntries = 256
+/// Maximum monotonic generation counter representable losslessly in JSON (`2^53 - 1`).
+let maxDesktopListsGeneration: UInt64 = 9_007_199_254_740_991
 
 /// How a `desktopAlwaysAllow` entry was added (RFC 0025 section 3.1).
 enum DesktopAllowVia: String, CaseIterable, Equatable {
@@ -459,7 +461,9 @@ struct DaemonSettings: Equatable {
     var desktopAlwaysAllow: [DesktopAlwaysAllowEntry]?
     /// Version 2 person Permaban list (RFC 0025 section 3.1).
     var desktopPermaban: [DesktopPermabanEntry]?
-    /// Version 2 HMAC-SHA-256 base64 seal over the canonical form of both lists.
+    /// Version 2 monotonic positive generation counter (>= 1) for replay defense.
+    var desktopListsGeneration: UInt64?
+    /// Version 2 HMAC-SHA-256 base64 seal over the canonical desktop permission payload.
     var desktopListsSeal: String?
 
     /// Effective allowed bundle ids regardless of file version.
@@ -481,6 +485,7 @@ struct DaemonSettings: Equatable {
         axTreeApps: [String]? = nil,
         desktopAlwaysAllow: [DesktopAlwaysAllowEntry]? = nil,
         desktopPermaban: [DesktopPermabanEntry]? = nil,
+        desktopListsGeneration: UInt64? = nil,
         desktopListsSeal: String? = nil
     ) {
         self.version = version
@@ -490,6 +495,7 @@ struct DaemonSettings: Equatable {
         self.axTreeApps = axTreeApps
         self.desktopAlwaysAllow = desktopAlwaysAllow
         self.desktopPermaban = desktopPermaban
+        self.desktopListsGeneration = desktopListsGeneration
         self.desktopListsSeal = desktopListsSeal
     }
 }
@@ -622,7 +628,7 @@ private let daemonSettingsV1Keys: Set<String> = [
 
 private let daemonSettingsV2Keys: Set<String> = [
     "version", "capabilities", "desktopApps", "desktopApp", "axTreeApps",
-    "desktopAlwaysAllow", "desktopPermaban", "desktopListsSeal",
+    "desktopAlwaysAllow", "desktopPermaban", "desktopListsGeneration", "desktopListsSeal",
 ]
 
 private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via"]
@@ -751,6 +757,16 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
             case .failure(let error): return .failure(error)
             case .success(let entries): settings.desktopPermaban = entries
             }
+        }
+        if let raw = root["desktopListsGeneration"] {
+            guard let num = raw as? NSNumber, !isJSONBool(num) else {
+                return .failure(.wrongType("desktopListsGeneration"))
+            }
+            let d = num.doubleValue
+            guard d.isFinite, d >= 1, d <= Double(maxDesktopListsGeneration), d == floor(d) else {
+                return .failure(.invalidEntry("desktopListsGeneration"))
+            }
+            settings.desktopListsGeneration = UInt64(d)
         }
         if let raw = root["desktopListsSeal"] {
             guard let seal = jsonString(raw) else { return .failure(.wrongType("desktopListsSeal")) }

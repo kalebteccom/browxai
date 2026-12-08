@@ -66,7 +66,8 @@ func migrateDaemonSettingsToV2(_ settings: DaemonSettings, addedTimestamp: Strin
 /// `parseDaemonSettings` accepts the bytes and reads back the same settings.
 func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSettingsError> {
     let hasV2Fields =
-        settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil || settings.desktopListsSeal != nil
+        settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
+        || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
     let version = (settings.version == daemonSettingsVersionV2 || hasV2Fields)
         ? daemonSettingsVersionV2 : settings.version
     guard version == daemonSettingsVersion || version == daemonSettingsVersionV2 else {
@@ -88,6 +89,9 @@ func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSett
         }
         if let list = settings.desktopPermaban {
             members.append("  \"desktopPermaban\": " + jsonPermabanArray(list))
+        }
+        if let gen = settings.desktopListsGeneration {
+            members.append("  \"desktopListsGeneration\": \(gen)")
         }
         if let seal = settings.desktopListsSeal {
             members.append("  \"desktopListsSeal\": " + jsonStringLiteral(seal))
