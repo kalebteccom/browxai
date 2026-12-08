@@ -35,6 +35,9 @@ protocol OwnerAuthenticator {
     func cancel()
 }
 
+/// Alias used by the desktop prompt flow (RFC 0025 Slice P5).
+typealias DesktopOwnerAuthenticator = OwnerAuthenticator
+
 extension OwnerAuthenticator {
     func cancel() {}
 }

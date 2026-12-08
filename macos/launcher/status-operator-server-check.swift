@@ -123,7 +123,12 @@ extension StatusModelCheck {
         check(!m.isReady, "machine: not ready before auth")
         let proof = operatorHandshakeProof(token: opToken, role: .browxai, helloNonce: opHello, daemonNonce: opNonce)
         let ready = m.received(opLine(["type": "auth", "proof": proof]), now: 20)
-        check(opSent(ready).first?["type"] as? String == "ready" && ready.contains(.event(.ready)) && m.isReady, "machine: ready after a good proof")
+        let readyFrame = opSent(ready).first
+        let readyFeatures = readyFrame?["features"] as? [String] ?? []
+        check(
+            readyFrame?["type"] as? String == "ready" && readyFeatures.contains(operatorDesktopPromptV2Feature)
+                && ready.contains(.event(.ready)) && m.isReady,
+            "machine: ready advertises desktop-prompt-v2 after a good proof")
 
         func closesWith(_ lines: [Data], _ reason: OperatorCloseReason, _ name: String, pid: Int32? = 77) {
             var x = OperatorServerMachine(token: opToken, support: .everyKind)

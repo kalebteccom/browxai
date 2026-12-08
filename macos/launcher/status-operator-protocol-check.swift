@@ -113,6 +113,7 @@ extension StatusModelCheck {
             if r.kind == .approval {
                 check(r.summary == frame["summary"] as? String, "operator requests: \(name) summary")
                 check(r.app == (frame["app"] as? String ?? ""), "operator requests: \(name) app")
+                check(r.rememberable == (frame["rememberable"] as? Bool ?? false), "operator requests: \(name) rememberable flag")
             } else {
                 check(r.prompt == frame["prompt"] as? String, "operator requests: \(name) prompt")
                 check(r.choices == (frame["choices"] as? [String] ?? []), "operator requests: \(name) choices")
@@ -131,7 +132,8 @@ extension StatusModelCheck {
                 answers: (r["answers"] as? [String] ?? []).compactMap(OperatorDecision.init(rawValue:)),
                 humanKind: (r["humanKind"] as? String).flatMap(OperatorPromptKind.init(rawValue:)),
                 choiceCount: r["choiceCount"] as? Int ?? 0,
-                grantable: r["grantable"] is String)
+                grantable: r["grantable"] is String,
+                rememberable: r["rememberable"] as? Bool ?? false)
             let frame = operatorExpand(c["frame"] ?? [:]) as? [String: Any] ?? [:]
             let expect = operatorExpand(c["expect"] ?? [:]) as? [String: Any] ?? [:]
             let got = operatorCheckAnswer(rules, frame: frame)
@@ -140,8 +142,11 @@ extension StatusModelCheck {
                 if let g = expect["grant"] as? [String: Any] {
                     expectedGrant = OperatorGrant(scope: g["scope"] as? String ?? "", ttlSeconds: g["ttlSeconds"] as? Int ?? 0)
                 }
+                let expectedRemember = (expect["remember"] as? String).flatMap(OperatorRemember.init(rawValue:))
                 let decision = OperatorDecision(rawValue: expect["decision"] as? String ?? "") ?? .deny
-                check(got == .ok(decision: decision, hasValue: expect["value"] != nil, grant: expectedGrant), "operator answers: \(name)")
+                check(
+                    got == .ok(decision: decision, hasValue: expect["value"] != nil, grant: expectedGrant, remember: expectedRemember),
+                    "operator answers: \(name)")
             } else {
                 check(got == .invalid(code: expect["code"] as? String ?? ""), "operator answers: \(name)")
             }
@@ -166,6 +171,7 @@ extension StatusModelCheck {
                 if let grant = expect["grantAllowed"] as? Bool { check(r.grantAllowed == grant, "operator wire: \(name) grant") }
                 if let secret = expect["secret"] as? Bool { check(r.secret == secret, "operator wire: \(name) secret") }
                 if let app = expect["app"] as? String { check(r.app == app, "operator wire: \(name) app") }
+                if let rem = expect["rememberable"] as? Bool { check(r.rememberable == rem, "operator wire: \(name) rememberable") }
             case "refuse":
                 let decision = OperatorDecision(rawValue: expect["decision"] as? String ?? "") ?? .approve
                 check(
@@ -244,5 +250,16 @@ extension StatusModelCheck {
         let ack = operatorTestRequest(.acknowledge)
         check(operatorOutgoingAnswer(ack, OperatorUIAnswer(decision: .done)).decision == .done, "outgoing: acknowledge done")
         check(operatorOutgoingAnswer(ack, OperatorUIAnswer(decision: .done, value: .text("x"))).decision == .abort, "outgoing: acknowledge with a value aborts")
+        // RFC 0025 section 3.6: remember rides only on rememberable native_desktop_app approve.
+        var remDesk = operatorTestRequest(.approval, scope: "native_desktop_app")
+        remDesk.rememberable = true
+        let remSaved = operatorOutgoingAnswer(remDesk, OperatorUIAnswer(decision: .approve, remember: .saved))
+        check(remSaved.decision == .approve && remSaved.fields["remember"] as? String == "saved", "outgoing: rememberable approve keeps remember=saved")
+        let remFailed = operatorOutgoingAnswer(remDesk, OperatorUIAnswer(decision: .approve, remember: .failed))
+        check(remFailed.decision == .approve && remFailed.fields["remember"] as? String == "failed", "outgoing: rememberable approve keeps remember=failed")
+        let remOnDeny = operatorOutgoingAnswer(remDesk, OperatorUIAnswer(decision: .deny, remember: .saved))
+        check(remOnDeny.decision == .deny && remOnDeny.fields["remember"] == nil, "outgoing: remember on deny fails closed to plain deny")
+        let remNotOffered = operatorOutgoingAnswer(desk, OperatorUIAnswer(decision: .approve, remember: .saved))
+        check(remNotOffered.decision == .deny && remNotOffered.fields["remember"] == nil, "outgoing: remember on non-rememberable request fails closed to deny")
     }
 }
