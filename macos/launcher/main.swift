@@ -252,8 +252,8 @@ func redirectAgentLogs() {
 
 /// The daemon's environment: PATH, the fixed pass-through list, every BROWX_* the
 /// launcher inherited, then the app's settings file (status-daemon-env-model.swift),
-/// which may only set or clear BROWX_CAPABILITIES, BROWX_DESKTOP_APPS and
-/// BROWX_DESKTOP_APP. The socket is set last.
+/// which may only set or clear BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
+/// BROWX_DESKTOP_APP and BROWX_DESKTOP_AX_TREE_APPS. The socket is set last.
 func agentEnvironment(socket: String, settings: DaemonSettingsHandoff) -> [String: String] {
     let source = ProcessInfo.processInfo.environment
     var environment: [String: String] = ["PATH": agentPath]

@@ -4,7 +4,8 @@
 // Two files feed it:
 //   - the app-owned settings file (`daemon-settings.json` in the app's support
 //     directory). The launcher turns it into the daemon's BROWX_CAPABILITIES,
-//     BROWX_DESKTOP_APPS and BROWX_DESKTOP_APP, so it sets the ceiling.
+//     BROWX_DESKTOP_APPS, BROWX_DESKTOP_APP and BROWX_DESKTOP_AX_TREE_APPS, so
+//     it sets the ceiling.
 //   - the workspace `config.json`, whose `user` and `project` capability lists can
 //     only narrow that ceiling.
 //
@@ -275,6 +276,7 @@ struct DaemonSettings: Equatable {
     var capabilities: [String]?
     var desktopApps: [String]?
     var desktopApp: String?
+    var axTreeApps: [String]?
 }
 
 enum DaemonSettingsError: Error, Equatable {
@@ -297,6 +299,7 @@ enum DaemonSettingsError: Error, Equatable {
     case tooManyApps(Int)
     case defaultNotListed(String)
     case noDefaultApp
+    case axTreeAppNotListed(String)
 
     /// Stable code, as the golden file spells it.
     var code: String {
@@ -317,6 +320,7 @@ enum DaemonSettingsError: Error, Equatable {
         case .tooManyApps: return "too-many-apps"
         case .defaultNotListed: return "default-not-listed"
         case .noDefaultApp: return "no-default-app"
+        case .axTreeAppNotListed: return "ax-tree-app-not-listed"
         }
     }
 
@@ -325,7 +329,7 @@ enum DaemonSettingsError: Error, Equatable {
         switch self {
         case .unknownKey(let s), .wrongType(let s), .unknownCapability(let s), .capabilityNotOffered(let s), .retiredCapability(let s),
             .duplicateCapability(let s), .invalidBundleId(let s), .duplicateApp(let s), .selfApp(let s),
-            .defaultNotListed(let s):
+            .defaultNotListed(let s), .axTreeAppNotListed(let s):
             return s
         case .tooManyApps(let n):
             return String(n)
@@ -352,6 +356,7 @@ enum DaemonSettingsError: Error, Equatable {
         case .tooManyApps(let n): return "\(n) apps are listed, and at most \(maxDesktopApps) are allowed."
         case .defaultNotListed(let id): return "The default app \(id) is not on the app list."
         case .noDefaultApp: return "Pick the app sessions open on by default."
+        case .axTreeAppNotListed(let id): return "The web accessibility tree app \(id) is not on the app list."
         }
     }
 }
@@ -377,7 +382,9 @@ func validateDesktopEntries(_ entries: [String]) -> [DesktopEntryValidation] {
     }
 }
 
-private let daemonSettingsKeys: Set<String> = ["version", "capabilities", "desktopApps", "desktopApp"]
+private let daemonSettingsKeys: Set<String> = [
+    "version", "capabilities", "desktopApps", "desktopApp", "axTreeApps",
+]
 
 /// Parse and validate the settings file. The launcher runs the same check before it
 /// uses the file, so the daemon never sees a value this refuses.
@@ -427,6 +434,23 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
         settings.desktopApp = app
     } else if (settings.desktopApps?.count ?? 0) > 1 {
         return .failure(.noDefaultApp)
+    }
+    if let raw = root["axTreeApps"] {
+        guard let list = jsonStringList(raw) else { return .failure(.wrongType("axTreeApps")) }
+        for (entry, state) in zip(list, validateDesktopEntries(list)) {
+            switch state {
+            case .valid: continue
+            case .notBundleId: return .failure(.invalidBundleId(entry))
+            case .selfApp: return .failure(.selfApp(entry))
+            case .duplicate: return .failure(.duplicateApp(entry))
+            }
+        }
+        for entry in list {
+            guard (settings.desktopApps ?? []).contains(where: { sameBundleId($0, entry) }) else {
+                return .failure(.axTreeAppNotListed(entry))
+            }
+        }
+        settings.axTreeApps = list
     }
     return .success(settings)
 }
