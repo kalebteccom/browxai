@@ -13,7 +13,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  chownSync,
+  copyFileSync,
   existsSync,
+  lchownSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -29,7 +32,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { EN } from "../../src/i18n/catalog-en.js";
 import { ES } from "../../src/i18n/catalog-es.js";
 import { SPAWN_TEST_TIMEOUT } from "./_guard-tree.js";
@@ -37,11 +40,92 @@ import { SPAWN_TEST_TIMEOUT } from "./_guard-tree.js";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const INSTALL_SH = join(ROOT, "scripts", "install.sh");
 const CASES_JSON = join(ROOT, "test", "fixtures", "command-link", "cases.json");
-const SANDBOX_PARENT = join(ROOT, "node_modules", ".cache");
+const DEFAULT_SANDBOX_PARENT = join(ROOT, "node_modules", ".cache");
 const US = "\x1f";
 const HOST_IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+const ROOT_TEST_UID = 1000;
+const ROOT_TEST_GID = 1000;
 
 const sandboxes: string[] = [];
+let rootSandboxParent: string | null = null;
+
+function isTempRootPath(p: string): boolean {
+  for (const prefix of ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]) {
+    if (p === prefix || p.startsWith(`${prefix}/`)) return true;
+  }
+  return false;
+}
+
+function isSafeRootSandboxBase(base: string): boolean {
+  if (!existsSync(base)) return false;
+  let cur: string;
+  try {
+    cur = realpathSync(base);
+  } catch {
+    return false;
+  }
+  if (isTempRootPath(cur)) return false;
+
+  let childUid = 0;
+  for (;;) {
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return false;
+    }
+    if (!st.isDirectory()) return false;
+    const mode = st.mode & 0o7777;
+    if (st.uid !== 0 && st.uid !== ROOT_TEST_UID) return false;
+    const traversable = st.uid === ROOT_TEST_UID ? (mode & 0o100) !== 0 : (mode & 0o001) !== 0;
+    if (!traversable) return false;
+    if ((mode & 0o022) !== 0) {
+      if ((mode & 0o1000) === 0) return false;
+      if (childUid !== 0 && childUid !== ROOT_TEST_UID) return false;
+    }
+    if (cur === "/") return true;
+    childUid = st.uid;
+    cur = dirname(cur);
+  }
+}
+
+function getSandboxParent(): string {
+  if (!HOST_IS_ROOT) {
+    mkdirSync(DEFAULT_SANDBOX_PARENT, { recursive: true });
+    return DEFAULT_SANDBOX_PARENT;
+  }
+  if (rootSandboxParent && existsSync(rootSandboxParent)) {
+    return rootSandboxParent;
+  }
+  for (const candidate of ["/var/cache", "/var/tmp", "/opt", "/home", "/"]) {
+    if (!isSafeRootSandboxBase(candidate)) continue;
+    try {
+      const realBase = realpathSync(candidate);
+      const dir = mkdtempSync(join(realBase, "browxai-install-sh-"));
+      chmodSync(dir, 0o755);
+      chownSync(dir, 0, 0);
+      rootSandboxParent = dir;
+      return dir;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  throw new Error("Could not create a root-safe sandbox parent outside temp roots");
+}
+
+function chownTree(target: string, uid: number, gid: number): void {
+  const st = lstatSync(target);
+  if (st.isSymbolicLink()) {
+    lchownSync(target, uid, gid);
+    return;
+  }
+  chownSync(target, uid, gid);
+  if (st.isDirectory()) {
+    for (const name of readdirSync(target)) {
+      chownTree(join(target, name), uid, gid);
+    }
+  }
+}
 
 function chmodTreeWritable(dir: string): void {
   try {
@@ -59,6 +143,14 @@ afterEach(() => {
     const dir = sandboxes.pop()!;
     chmodTreeWritable(dir);
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+afterAll(() => {
+  if (rootSandboxParent) {
+    chmodTreeWritable(rootSandboxParent);
+    rmSync(rootSandboxParent, { recursive: true, force: true });
+    rootSandboxParent = null;
   }
 });
 
@@ -149,8 +241,8 @@ function createSandbox(opts?: {
   stubUid?: number;
   tarMode?: "fail-tvzf" | "line-count-mismatch" | "link-to-line";
 }): Sandbox {
-  mkdirSync(SANDBOX_PARENT, { recursive: true });
-  const root = realpathSync(mkdtempSync(join(SANDBOX_PARENT, "install-sh-")));
+  const sandboxParent = getSandboxParent();
+  const root = realpathSync(mkdtempSync(join(sandboxParent, "install-sh-")));
   chmodSync(root, 0o755);
   sandboxes.push(root);
 
@@ -185,47 +277,16 @@ esac
     { mode: 0o755 },
   );
 
-  // Stub id / stat when explicitly testing root/unowned uid OR when CI runs as root.
-  const effectiveStubUid = opts?.stubUid ?? (HOST_IS_ROOT ? 1000 : undefined);
-  if (effectiveStubUid !== undefined) {
+  // Stub id when explicitly testing root or unowned uid refusal.
+  if (opts?.stubUid !== undefined) {
     writeFileSync(
       join(stubBin, "id"),
       `#!/bin/sh
 if [ "\${1:-}" = "-u" ]; then
-  printf '%s\\n' '${effectiveStubUid}'
+  printf '%s\\n' '${opts.stubUid}'
 else
   exec /usr/bin/id "$@"
 fi
-`,
-      { mode: 0o755 },
-    );
-  }
-  if (HOST_IS_ROOT && opts?.stubUid === undefined) {
-    // Map uid 0 inside the test sandbox to simulated non-root uid 1000 so CI
-    // containers running as root exercise the real non-root ownership checks.
-    writeFileSync(
-      join(stubBin, "stat"),
-      `#!/bin/sh
-real_stat=/usr/bin/stat
-[ ! -x "$real_stat" ] && real_stat=/bin/stat
-out=$("$real_stat" "$@")
-rc=$?
-if [ "$rc" -ne 0 ]; then
-  exit "$rc"
-fi
-last=""
-for a in "$@"; do last="$a"; done
-case "$last" in
-  '${root}'|'${root}'/*)
-    case "$out" in
-      "0 "*) printf '1000 %s\\n' "\${out#0 }" ;;
-      *) printf '%s\\n' "$out" ;;
-    esac
-    ;;
-  *)
-    printf '%s\\n' "$out"
-    ;;
-esac
 `,
       { mode: 0o755 },
     );
@@ -409,9 +470,22 @@ function runInstaller(
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  const res = spawnSync("/bin/sh", [scriptPath, ...args], {
+  let effectiveScriptPath = scriptPath;
+  if (HOST_IS_ROOT) {
+    // Ensure the non-root child can read scripts/install.sh even when the
+    // checked-out repository lives under a restricted root-owned directory.
+    if (!scriptPath.startsWith(`${sb.root}/`)) {
+      const stagedScript = join(sb.root, ".install-under-test.sh");
+      copyFileSync(scriptPath, stagedScript);
+      chmodSync(stagedScript, 0o755);
+      effectiveScriptPath = stagedScript;
+    }
+    chownTree(sb.root, ROOT_TEST_UID, ROOT_TEST_GID);
+  }
+  const res = spawnSync("/bin/sh", [effectiveScriptPath, ...args], {
     env,
     encoding: "utf8",
+    ...(HOST_IS_ROOT ? { uid: ROOT_TEST_UID, gid: ROOT_TEST_GID } : {}),
   });
   return {
     status: res.status ?? -1,
