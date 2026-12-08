@@ -43,7 +43,7 @@ extension StatusModelCheck {
             let s = c["settings"] as? [String: Any] ?? [:]
             let settings = DaemonSettings(
                 capabilities: nullableStrings(s["capabilities"]), desktopApps: nullableStrings(s["desktopApps"]),
-                desktopApp: s["desktopApp"] as? String)
+                desktopApp: s["desktopApp"] as? String, axTreeApps: nullableStrings(s["axTreeApps"]))
             let result = encodeDaemonSettings(settings)
             if c["accepted"] as? Bool == true {
                 guard case .success(let data) = result else {

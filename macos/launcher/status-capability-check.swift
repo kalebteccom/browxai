@@ -119,11 +119,12 @@ extension StatusModelCheck {
                 check(parsed.capabilities == c["capabilities"] as? [String], "daemon settings: \(name) capabilities")
                 check(parsed.desktopApps == c["desktopApps"] as? [String], "daemon settings: \(name) apps")
                 check(parsed.desktopApp == c["desktopApp"] as? String, "daemon settings: \(name) default app")
+                check(parsed.axTreeApps == c["axTreeApps"] as? [String], "daemon settings: \(name) axTreeApps")
             case .failure(let error):
                 check(c["accepted"] as? Bool == false, "daemon settings: \(name) should be accepted, got \(error.code)")
                 check(error.code == c["error"] as? String, "daemon settings: \(name) code \(error.code)")
                 check(error.detail == c["detail"] as? String, "daemon settings: \(name) detail \(error.detail ?? "nil")")
-                check(!error.message.isEmpty && !error.message.contains("\u{2014}"), "daemon settings: \(name) message")
+                check(!error.message.isEmpty && !error.message.contains("\u{2013}") && !error.message.contains("\u{2014}"), "daemon settings: \(name) message")
             }
         }
     }

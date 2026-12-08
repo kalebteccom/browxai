@@ -3,11 +3,13 @@
 // access; main.swift reads the file with `readDaemonSettings` and calls in here.
 //
 // Rules this file encodes:
-// - Only three variables change: BROWX_CAPABILITIES, BROWX_DESKTOP_APPS and
-//   BROWX_DESKTOP_APP. Everything else the launcher passes stays as it was.
+// - Only four variables change: BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
+//   BROWX_DESKTOP_APP and BROWX_DESKTOP_AX_TREE_APPS. Everything else the
+//   launcher passes stays as it was.
 // - A key the file sets replaces the inherited variable (section 9 Q3). A key the
-//   file leaves out passes the inherited variable on. The desktop list and its
-//   default travel together: a file that sets `desktopApps` owns both.
+//   file leaves out passes the inherited variable on. The desktop list, its
+//   default and its web accessibility tree list travel together: a file that
+//   sets `desktopApps` owns all three.
 // - A file that is invalid or unreadable fails closed (Q4): the default
 //   capability set and no desktop app, whatever was inherited.
 // - A capability `parseDaemonSettings` refuses never reaches the daemon, so the
@@ -22,6 +24,7 @@ import Foundation
 let capabilitiesEnvKey = "BROWX_CAPABILITIES"
 let desktopAppsEnvKey = "BROWX_DESKTOP_APPS"
 let desktopAppEnvKey = "BROWX_DESKTOP_APP"
+let desktopAxTreeAppsEnvKey = "BROWX_DESKTOP_AX_TREE_APPS"
 
 /// What the launcher does with the settings file at one daemon start.
 enum DaemonSettingsHandoff: Equatable {
@@ -56,6 +59,15 @@ func daemonSettingsHandoff(_ state: DaemonSettingsState) -> DaemonSettingsHandof
         {
             return .failClosed(code: "default-not-listed")
         }
+        if let treeApps = settings.axTreeApps {
+            if validateDesktopEntries(treeApps).contains(where: { $0 != .valid }) {
+                return .failClosed(code: "invalid-bundle-id")
+            }
+            let listed = settings.desktopApps ?? []
+            if treeApps.contains(where: { entry in !listed.contains(where: { sameBundleId($0, entry) }) }) {
+                return .failClosed(code: "ax-tree-app-not-listed")
+            }
+        }
         return .apply(settings)
     }
 }
@@ -73,17 +85,24 @@ func applyDaemonSettingsHandoff(_ handoff: DaemonSettingsHandoff, to environment
         }
         if let apps = settings.desktopApps {
             out.removeValue(forKey: desktopAppEnvKey)
+            out.removeValue(forKey: desktopAxTreeAppsEnvKey)
             if apps.isEmpty {
                 out.removeValue(forKey: desktopAppsEnvKey)
             } else {
                 out[desktopAppsEnvKey] = apps.joined(separator: ",")
                 if let app = settings.desktopApp { out[desktopAppEnvKey] = app }
+                if let treeApps = settings.axTreeApps, !treeApps.isEmpty {
+                    out[desktopAxTreeAppsEnvKey] = treeApps.joined(separator: ",")
+                }
             }
+        } else if settings.axTreeApps != nil {
+            out.removeValue(forKey: desktopAxTreeAppsEnvKey)
         }
     case .failClosed:
         out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")
         out.removeValue(forKey: desktopAppsEnvKey)
         out.removeValue(forKey: desktopAppEnvKey)
+        out.removeValue(forKey: desktopAxTreeAppsEnvKey)
     }
     return out
 }
