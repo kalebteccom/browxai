@@ -41,9 +41,15 @@ interface VerdictCase {
   };
 }
 
+interface InvalidIdentityCase {
+  name: string;
+  platform: DesktopPlatform;
+  raw: string;
+}
+
 const GOLDEN = JSON.parse(
   readFileSync(join(ROOT, "test/fixtures/desktop-policy/verdicts.json"), "utf8"),
-) as { nowMs: number; cases: VerdictCase[] };
+) as { nowMs: number; cases: VerdictCase[]; invalidIdentities: InvalidIdentityCase[] };
 
 describe("RFC 0025 section 1.3: verdict table v2 goldens", () => {
   it.each(GOLDEN.cases)("$name", (c) => {
@@ -79,5 +85,9 @@ describe("RFC 0025 section 1.3: verdict table v2 goldens", () => {
       expect(got.audit === true).toBe(c.expect.audit === true);
       expect(got.category).toBe(c.expect.category);
     }
+  });
+
+  it.each(GOLDEN.invalidIdentities)("$name", (c) => {
+    expect(() => parseIdentity(c.platform, c.raw)).toThrow(/^desktop-app-list-invalid: /);
   });
 });

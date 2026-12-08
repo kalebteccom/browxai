@@ -150,15 +150,20 @@ export function proofMatches(expectedHex: string, presented: unknown): boolean {
  *  ended the request. None names the socket path or the token. */
 export const OPERATOR_CLOSED = "operator-channel: the channel is closed";
 export const OPERATOR_FULL = "operator-channel: too many requests are waiting";
+export const OPERATOR_DOWNGRADED =
+  "operator-channel: the reconnected daemon no longer supports desktop-prompt-v2";
 export const operatorTimedOut = (ms: number): string =>
   `awaitHuman timed out after ${ms}ms (no operator answer)`;
 
 /** Which of those ended a rejected `ask`, or `other`, so a caller can say why
  *  without reading free text. */
-export function operatorAskFailure(err: unknown): "closed" | "full" | "timeout" | "other" {
+export function operatorAskFailure(
+  err: unknown,
+): "closed" | "full" | "downgraded" | "timeout" | "other" {
   const message = err instanceof Error ? err.message : String(err);
   if (message === OPERATOR_CLOSED) return "closed";
   if (message === OPERATOR_FULL) return "full";
+  if (message === OPERATOR_DOWNGRADED) return "downgraded";
   // The bridge's own DevTools wait ends the same way, without the suffix.
   if (/^awaitHuman timed out after \d+ms( \(no operator answer\))?$/.test(message))
     return "timeout";

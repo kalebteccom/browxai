@@ -55,6 +55,7 @@ import {
   proofMatches,
   takeOperatorEnv,
   OPERATOR_CLOSED,
+  OPERATOR_DOWNGRADED,
   OPERATOR_FULL,
   operatorTimedOut,
   type AnswerRules,
@@ -69,7 +70,7 @@ export type {
   OperatorRemember,
   HumanKind,
 } from "./operator-protocol.js";
-export { operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
+export { OPERATOR_DOWNGRADED, operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
 export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
 
@@ -443,13 +444,14 @@ class OperatorLink implements OperatorChannel {
     log.info("operator channel connected");
     // Requests made while the channel was down, or sent to a daemon that
     // restarted, go out again under the same id. A pending `rememberable`
-    // request is denied immediately if the reconnected daemon no longer
-    // advertises `desktop-prompt-v2` (fail closed on downgrade).
+    // request is aborted with OPERATOR_DOWNGRADED if the reconnected daemon
+    // no longer advertises `desktop-prompt-v2`, so it fails closed without
+    // counting as a human denial toward the prompt cooldown.
     const v2 = this.#features.has("desktop-prompt-v2");
     for (const p of [...this.#pending.values()]) {
       if (p.rules.rememberable && !v2) {
-        this.#send({ type: "resolved", id: p.id, outcome: "denied", by: "browxai" });
-        p.settle({ answer: { decision: "deny" } });
+        this.#send({ type: "resolved", id: p.id, outcome: "aborted", by: "browxai" });
+        p.settle({ error: new Error(OPERATOR_DOWNGRADED) });
       } else {
         this.#send(p.frame);
       }

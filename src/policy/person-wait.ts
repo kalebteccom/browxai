@@ -36,6 +36,8 @@ export function personWaitFailureReason(err: unknown, f: PersonWaitFailure): str
       return `nobody answered the prompt for ${f.tool} on ${app} within ${seconds} seconds, so ${f.outcome}. Ask the operator to watch for the prompt, then call again.`;
     case "full":
       return `too many requests are waiting on the operator channel, so ${f.tool} on ${app} was not asked and ${f.outcome}. Call again once the operator has answered the others.`;
+    case "downgraded":
+      return `the operator channel reconnected without owner-authenticated desktop prompts, so ${f.tool} on ${app} was aborted and ${f.outcome}.`;
     default:
       return `the prompt for ${f.tool} on ${app} failed (${err instanceof Error ? err.message : String(err)}), so ${f.outcome}.`;
   }

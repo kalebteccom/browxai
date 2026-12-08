@@ -4,6 +4,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { log } from "../../../util/logging.js";
+import { OPERATOR_DOWNGRADED } from "../../../helper/operator-protocol.js";
 import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
@@ -1120,5 +1121,44 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
     } finally {
       await handle.close();
     }
+  });
+
+  it("reconnect downgrade (OPERATOR_DOWNGRADED) aborts open without counting toward cooldown", async () => {
+    let now = 2_000_000;
+    const runtime = new DesktopPolicyRuntime(() => now);
+    const recordDenialSpy = vi.spyOn(runtime.cooldown, "recordDenial");
+    const op = {
+      ask: vi.fn(async () => {
+        throw new Error(OPERATOR_DOWNGRADED);
+      }),
+      connected: () => true,
+      desktopPromptV2: () => true,
+      close: () => undefined,
+    };
+
+    // 3 reconnect downgrades within 10 minutes must all abort with desktop-app-needs-person
+    // without calling recordDenial or engaging desktop-app-prompt-cooldown.
+    for (let i = 0; i < 3; i++) {
+      now += 10_000;
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: NOTES } },
+          deps({ env: {}, hostPlatform: "darwin", operator: op, runtime, now: () => now }),
+        ),
+      ).rejects.toThrow(/^desktop-app-needs-person: .*reconnected without owner-authenticated/);
+    }
+    expect(recordDenialSpy).not.toHaveBeenCalled();
+
+    // A 4th open still reaches the operator prompt (never locked out by cooldown).
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: NOTES } },
+        deps({ env: {}, hostPlatform: "darwin", operator: op, runtime, now: () => now }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+    expect(op.ask).toHaveBeenCalledTimes(4);
+    expect(recordDenialSpy).not.toHaveBeenCalled();
   });
 });

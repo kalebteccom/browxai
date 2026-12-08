@@ -12,9 +12,11 @@
 //
 // Path forms canonicalize `.` and duplicate separators (`\\` / `//`) and reject
 // parent segments (`..`), trailing separators/dots, Windows trailing-dot or
-// trailing-space segments, forward slashes inside Windows paths, and Windows
-// 8.3 short-name segments (such as `PROGRA~1`) fail closed so an alias can
-// never dodge a permaban or obtain a fresh cooldown bucket.
+// trailing-space segments, forward slashes inside Windows paths, colons past
+// the drive prefix (NTFS alternate data streams such as `::$DATA` or `:stream`),
+// drive-relative paths (`C:foo`), and Windows 8.3 short-name segments (such as
+// `PROGRA~1`) fail closed so an alias can never dodge a permaban or obtain a
+// fresh cooldown bucket.
 
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -32,8 +34,10 @@ export interface DesktopIdentity {
 const BUNDLE_ID = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 /** No space, no wildcard. `Package_PublisherId!App`. */
 const AUMID = /^[^\s*?]+![^\s*?]+$/;
-/** A drive-letter absolute path. UNC paths and forward slashes are refused. */
-const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/\x00-\x1f\x7f]+$/;
+/** A drive-letter absolute path (`^[A-Za-z]:\\`). UNC paths, drive-relative
+ *  paths (`C:foo`), forward slashes, and any `:` past index 1 (NTFS ADS
+ *  `::$DATA` / `:stream`) are refused. */
+const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/:\x00-\x1f\x7f]+$/;
 /** Windows 8.3 short-name segment (e.g. `PROGRA~1`, `MYAPP~1.EXE`). */
 const WINDOWS_SHORT_NAME = /~\d+(?:\.[^.]+)?$/;
 /** A desktop file id, `org.gnome.Calculator.desktop`. */

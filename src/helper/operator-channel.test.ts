@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { chmodSync } from "node:fs";
 import {
+  OPERATOR_DOWNGRADED,
   openOperatorChannel,
   operatorChannelWanted,
   operatorCombinationWarnings,
@@ -773,12 +774,13 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
     }
   });
 
-  it("denies a pending rememberable prompt immediately if the channel reconnects downgraded", async () => {
+  it("aborts a pending rememberable prompt with OPERATOR_DOWNGRADED if the channel reconnects downgraded", async () => {
     const ch = open();
     await until(() => ch.connected?.() === true);
     expect(ch.desktopPromptV2?.()).toBe(false);
     // Drop the connection, queue a rememberable ask while down, and let it reconnect to the
-    // non-v2 daemon: #onReady must immediately deny instead of re-sending a rememberable prompt.
+    // non-v2 daemon: #onReady must abort with OPERATOR_DOWNGRADED (not a human deny) so it
+    // fails closed without counting toward the desktop prompt cooldown.
     daemon.drop();
     await until(() => ch.connected?.() === false);
     const pending = ch.ask({
@@ -794,6 +796,11 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
         rememberable: true,
       },
     });
-    await expect(pending).resolves.toEqual({ decision: "deny" });
+    await expect(pending).rejects.toThrow(OPERATOR_DOWNGRADED);
+    await until(() =>
+      daemon.frames.some(
+        (f) => f.type === "resolved" && f.outcome === "aborted" && f.by === "browxai",
+      ),
+    );
   });
 });

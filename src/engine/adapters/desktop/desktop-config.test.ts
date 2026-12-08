@@ -236,6 +236,9 @@ describe("BROWX_DESKTOP_PERMABAN (RFC 0025 sections 1.2, 3.4, 3.5)", () => {
       "path:C:\\PROGRA~1\\Bank\\bank.exe",
       "path:C:\\Apps\\bank.exe.",
       "path:C:\\Apps \\bank.exe",
+      "path:C:\\Windows\\System32\\cmd.exe::$DATA",
+      "path:C:\\Apps\\bank.exe:stream",
+      "path:C:foo",
     ]) {
       expect(() => desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: badWin }, "windows")).toThrow(
         /^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/,

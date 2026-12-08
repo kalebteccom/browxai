@@ -354,5 +354,37 @@
       "appChannel": false,
       "expect": { "kind": "confirm", "rememberable": false }
     }
+  ],
+  "invalidIdentities": [
+    {
+      "name": "Windows NTFS alternate data stream ::$DATA fails closed",
+      "platform": "windows",
+      "raw": "path:C:\\Windows\\System32\\cmd.exe::$DATA"
+    },
+    {
+      "name": "Windows NTFS alternate data stream :stream fails closed",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\bank.exe:stream"
+    },
+    {
+      "name": "Windows drive-relative path C:foo fails closed",
+      "platform": "windows",
+      "raw": "path:C:foo"
+    },
+    {
+      "name": "Windows parent traversal segment fails closed",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\..\\Windows\\cmd.exe"
+    },
+    {
+      "name": "Windows 8.3 short name segment fails closed",
+      "platform": "windows",
+      "raw": "path:C:\\PROGRA~1\\App\\bank.exe"
+    },
+    {
+      "name": "Windows trailing dot on segment fails closed",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\bank.exe."
+    }
   ]
 }

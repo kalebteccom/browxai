@@ -413,6 +413,8 @@ P1 can ship first and alone. Default-prompt (P3) never ships without the prompt 
 - The exact process ids for System Settings panes, the Touch ID sheet and TCC prompts on macOS 26 (section 2.1).
 - That the login keychain is unlocked when the login agent starts, so the seal check can run. If it is not, the launcher fails closed on allows until the next start with the keychain open, and the pane must say so.
 - That `Bundle(url:)` gives the localized display name for every installed app without launching it.
+- Linux `exe:` currently matches by basename without symlink resolution (`x-terminal-emulator`, `gnome-terminal`, `dash`, `python3`, and usrmerge `/bin` vs `/usr/bin`); symlink canonicalization is tracked for the Linux slice.
+- Windows `path:` rejects NTFS alternate data streams (`:`) and drive-relative paths, and `backend-windows` calls `CreateProcessW` with `lpApplicationName` directly (without appending `.exe`); verify extensionless `path:...\cmd` behavior on a real Windows host.
 
 ## Non-goals
 
