@@ -36,7 +36,9 @@
 // test/fixtures/app-settings/settings-registry.json (status-settings-registry-check.swift),
 // the shared setup record's reader, merge and writer against test/fixtures/setup-record/,
 // a fake file system and a temp directory, with the directory chain rule
-// (status-setup-record-check.swift), and the first-run state (status-first-run-check.swift).
+// (status-setup-record-check.swift), the first-run state (status-first-run-check.swift),
+// and the Health pane model, detectors, Overview summary and Copy report
+// (status-health-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -94,6 +96,7 @@
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
+//     macos/launcher/status-health-model.swift macos/launcher/status-health-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -1604,6 +1607,8 @@ enum StatusModelCheck {
         checkSetupRecordSide()
         // The first-run state from facts and the record (status-first-run-check.swift)
         checkFirstRun()
+        // The Health pane model, shared fact goldens, Overview summary and Copy report (status-health-check.swift)
+        checkHealthModel()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
