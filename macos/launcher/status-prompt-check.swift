@@ -47,9 +47,12 @@ extension StatusModelCheck {
         _ ret: PromptReturn,
         auth: OwnerAuthenticationResult? = nil,
         persist: DesktopAlwaysAllowPersistResult? = nil,
-        facts: DesktopAppFacts = DesktopAppFacts()
+        facts: DesktopAppFacts = DesktopAppFacts(),
+        alwaysAllowOfferEnabled: Bool = false
     ) -> (answer: OperatorUIAnswer?, effects: [PromptUIEffect]) {
-        var f = PromptFlow(strings: .englishFallback) { buildPromptContent($0, facts: facts, strings: .englishFallback) }
+        var f = PromptFlow(strings: .englishFallback, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled) {
+            buildPromptContent($0, facts: facts, strings: .englishFallback, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
+        }
         var all = f.present(r)
         let out = f.alertReturned(id: r.id, ret)
         all += out
@@ -107,7 +110,8 @@ extension StatusModelCheck {
             let facts = signedFixture
                 ? DesktopAppFacts(displayName: "Notes", signer: .apple)
                 : DesktopAppFacts()
-            let content = buildPromptContent(r, facts: facts, strings: .englishFallback)
+            let content = buildPromptContent(
+                r, facts: facts, strings: .englishFallback, alwaysAllowOfferEnabled: signedFixture)
             check(content.buttons == (c["buttons"] as? [String] ?? []), "prompts golden: \(name) buttons")
             check(content.actions.count == content.buttons.count, "prompts golden: \(name) one action per button")
             check(promptAccessoryName(content.accessory) == c["accessory"] as? String, "prompts golden: \(name) accessory")
@@ -151,7 +155,8 @@ extension StatusModelCheck {
                 case "failed"?: persist = .failed
                 default: persist = nil
                 }
-                let run = promptRun(r, ret, auth: auth, persist: persist, facts: facts)
+                let run = promptRun(
+                    r, ret, auth: auth, persist: persist, facts: facts, alwaysAllowOfferEnabled: signedFixture)
                 guard let answer = run.answer else {
                     check(false, "prompts golden: \(oname) answers")
                     continue

@@ -69,30 +69,49 @@ describe("RFC 0025 Slice P5: prompt model, feature negotiation, and build wiring
       'request.kind == .approval && request.scope == "native_desktop_app"',
     );
 
+    // Always-allow checkbox stays gated off in shipping builds until Slice P7 ships Settings revocation.
+    expect(approval).toContain("let desktopAlwaysAllowOfferEnabled = false");
+    expect(approval).toContain("guard alwaysAllowOfferEnabled else { return false }");
+
     // Unsigned / ad-hoc / invalid / identifier-mismatched apps are NEVER rememberable.
     expect(factsModel).toContain("case .unsigned: return false");
     expect(factsModel).toContain(
       "guard inputs.signatureValid, !inputs.isAdHoc else { return .unsigned }",
     );
     expect(factsModel).toContain("case permabanned");
+    expect(factsModel).toContain("final class PersistCancellationToken");
+    expect(factsModel).toContain("let desktopAppFactsTimeoutSeconds: TimeInterval = 1.5");
     expect(factsIO).toContain("kSecCSStrictValidate");
     expect(factsIO).toContain("kSecCodeInfoIdentifier");
     expect(factsIO).toContain("guard facts.appFacts(bundleID: bundleID).signer.isRememberable");
     expect(factsIO).toContain("keychain.read().mirroredPermaban");
+    expect(factsIO).toContain("if cancel.isCancelled { return .cancelled }");
+    expect(factsIO).toContain("func resolveAppFacts(");
     expect(approval).toContain("guard facts.signer.isRememberable else { return false }");
 
-    // Write-then-answer through P4 writeSealedDaemonSettings with authorizedAllowIds + post-write verify.
+    // Write-then-answer through P4 writeSealedDaemonSettings with authorizedAllowIds + post-write verify,
+    // cancellation, never-silent abandoned saved notices, and async off-main facts resolution.
+    expect(flow).toContain("case resolvingFacts(OperatorRequest)");
     expect(flow).toContain("case .persisting(");
     expect(flow).toContain("case persistAlwaysAllow(id: String, bundleID: String)");
+    expect(flow).toContain("case cancelPersistence(id: String)");
+    expect(flow).toContain("abandonedPersisting");
     expect(factsIO).toContain("writeSealedDaemonSettings(");
     expect(factsIO).toContain("authorizedAllowIds: [bundleID]");
     expect(factsIO).toContain(
       "verifyDesktopListsSeal(settings: reread, keychain: rereadKeychain) == .verified",
     );
 
-    // Checkbox starts clear and never takes initial key focus.
+    // Checkbox starts clear, never takes initial key focus, and composites target icon as a badge.
     expect(alert).toContain("box.state = .off");
     expect(alert).toContain("if let first = popUp ?? field {");
+    expect(alert).toContain("func compositeDesktopAlertIcon(");
+    expect(alert).toContain("NSApp.applicationIconImage");
+
+    // RFC 0025 Slice P7 tracks flipping desktopAlwaysAllowOfferEnabled and signer teamID binding.
+    const rfc = read("docs/rfcs/0025-desktop-app-permissions.md");
+    expect(rfc).toContain("flip `desktopAlwaysAllowOfferEnabled` to `true` in P7");
+    expect(rfc).toContain("teamID");
   });
 
   it("desktopAppPrompt and requestFrame emit axTree and backgroundAx facts only when true", () => {

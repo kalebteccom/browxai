@@ -82,15 +82,21 @@ final class FakeDesktopAppFactsProvider: DesktopAppFactsProvider {
 
 final class FakeDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
     private(set) var calls: [String] = []
+    private(set) var tokens: [PersistCancellationToken] = []
     private var pending: ((DesktopAlwaysAllowPersistResult) -> Void)?
     var immediateResult: DesktopAlwaysAllowPersistResult?
 
     var isPending: Bool { pending != nil }
 
-    func persistAlwaysAllow(bundleID: String, completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void) {
+    func persistAlwaysAllow(
+        bundleID: String,
+        cancel: PersistCancellationToken,
+        completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void
+    ) {
         calls.append(bundleID)
+        tokens.append(cancel)
         if let result = immediateResult {
-            completion(result)
+            completion(cancel.isCancelled ? .cancelled : result)
         } else {
             pending = completion
         }
@@ -111,6 +117,7 @@ extension StatusModelCheck {
         checkApprovalRememberableInvariants()
         checkApprovalSupportSet()
         checkApprovalFlow()
+        checkApprovalAsyncFactsAndCancelFlow()
         checkApprovalEndToEnd()
     }
 
@@ -172,7 +179,7 @@ extension StatusModelCheck {
         // Normal app launch STILL requires owner authentication in P5!
         let offList = buildApprovalAlert(
             approvalRequest(app: "com.example.Notes", category: "", session: "", tool: "desktop_app_launch", rememberable: true),
-            facts: sampleAppleFacts, strings: .englishFallback)
+            facts: sampleAppleFacts, strings: .englishFallback, alwaysAllowOfferEnabled: true)
         check(
             offList.title == "Let AI open Notes?" && offList.needsOwnerAuthentication
                 && offList.authenticationReason == "let AI open Notes"
@@ -392,10 +399,22 @@ extension StatusModelCheck {
         let devFacts = DesktopAppFacts(
             displayName: "Notes", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
 
-        // Allowed: signed (Apple or Identified Developer) + non-high-reach + non-permaban + daemon offered rememberable.
-        check(approvalCanRemember(normalRem, facts: sampleAppleFacts), "rememberable: Apple-signed normal app is rememberable")
-        check(approvalCanRemember(normalRem, facts: devFacts), "rememberable: Developer ID normal app is rememberable")
-        let offered = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback)
+        // Shipping default until P7: desktopAlwaysAllowOfferEnabled MUST be false so no
+        // unrevocable Always Allow entry can be created before Settings > Desktop Apps ships!
+        check(!desktopAlwaysAllowOfferEnabled, "rememberable: shipping default desktopAlwaysAllowOfferEnabled is false until P7")
+        check(!approvalCanRemember(normalRem, facts: sampleAppleFacts), "rememberable: default shipping config hides checkbox for Apple app")
+        check(!approvalCanRemember(normalRem, facts: devFacts), "rememberable: default shipping config hides checkbox for Developer ID app")
+        let shippingDefaultAlert = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback)
+        check(
+            !shippingDefaultAlert.canRemember && shippingDefaultAlert.alwaysLabel == nil
+                && promptContent(fromApproval: shippingDefaultAlert).accessory == .none,
+            "rememberable: default shipping build renders no Always allow checkbox")
+
+        // When enabled (P7+ / explicit test flag): signed (Apple or Identified Developer) +
+        // non-high-reach + non-permaban + daemon offered rememberable.
+        check(approvalCanRemember(normalRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: Apple-signed normal app is rememberable")
+        check(approvalCanRemember(normalRem, facts: devFacts, alwaysAllowOfferEnabled: true), "rememberable: Developer ID normal app is rememberable")
+        let offered = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback, alwaysAllowOfferEnabled: true)
         check(
             offered.canRemember && offered.alwaysLabel == "Always allow Notes"
                 && offered.alwaysHelp == "Skip future prompts for Notes. Remove anytime in Settings > Desktop Apps."
@@ -409,8 +428,8 @@ extension StatusModelCheck {
             "rememberable: PromptContent carries alwaysAllow accessory")
 
         // HARD INVARIANT: unsigned / ad-hoc / invalid / missing app MUST NEVER be rememberable!
-        check(!approvalCanRemember(normalRem, facts: sampleUnsignedFacts), "rememberable: unsigned app is NEVER rememberable")
-        let unsignedAlert = buildApprovalAlert(normalRem, facts: sampleUnsignedFacts, strings: .englishFallback)
+        check(!approvalCanRemember(normalRem, facts: sampleUnsignedFacts, alwaysAllowOfferEnabled: true), "rememberable: unsigned app is NEVER rememberable")
+        let unsignedAlert = buildApprovalAlert(normalRem, facts: sampleUnsignedFacts, strings: .englishFallback, alwaysAllowOfferEnabled: true)
         check(!unsignedAlert.canRemember && unsignedAlert.alwaysLabel == nil && unsignedAlert.alwaysAuthenticationReason == nil, "rememberable: unsigned alert hides checkbox")
         check(
             unsignedAlert.informative.contains("Unsigned app (unverified developer).")
@@ -420,34 +439,38 @@ extension StatusModelCheck {
         check(unsignedContent.accessory == .none, "rememberable: unsigned PromptContent has no checkbox accessory")
         // Even if presenter returns rememberAlways: true for an unsigned app, promptOutcome MUST ignore it!
         check(
-            promptOutcome(normalRem, unsignedContent, .allowAlways, strings: .englishFallback)
+            promptOutcome(normalRem, unsignedContent, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
                 == .authenticate(reason: "let AI use UnsignedTool", rememberAlways: false),
             "rememberable: unsigned app refuses rememberAlways even if forced on PromptReturn")
 
         // Daemon did not offer rememberable.
-        check(!approvalCanRemember(normalNoRem, facts: sampleAppleFacts), "rememberable: hidden when daemon did not offer rememberable")
+        check(!approvalCanRemember(normalNoRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden when daemon did not offer rememberable")
 
         // High-reach apps (daemon category OR local high-reach table) MUST hide checkbox in P5!
-        check(!approvalCanRemember(highReachRem, facts: sampleArcFacts), "rememberable: hidden for high-reach browser in P5")
-        check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts), "rememberable: hidden for local high-reach Finder even if category empty")
+        check(!approvalCanRemember(highReachRem, facts: sampleArcFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for high-reach browser in P5")
+        check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for local high-reach Finder even if category empty")
 
         // Built-in permaban apps MUST NEVER be rememberable!
-        check(!approvalCanRemember(selfRem, facts: sampleAppleFacts), "rememberable: hidden for Browxai self")
-        check(!approvalCanRemember(sysSettingsRem, facts: sampleAppleFacts), "rememberable: hidden for System Settings")
+        check(!approvalCanRemember(selfRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for Browxai self")
+        check(!approvalCanRemember(sysSettingsRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for System Settings")
 
-        // Defense in depth: even a lying PromptContent with canRemember=true cannot bypass high-reach or permaban in promptOutcome.
+        // Defense in depth: even a lying PromptContent with canRemember=true cannot bypass high-reach, permaban, or shipping gate in promptOutcome.
         let lying = PromptContent(
             kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow],
             escape: .deny, accessory: .alwaysAllow(label: "x", help: "y"), needsOwnerAuthentication: false,
             authenticationReason: "once", appName: "Finder", iconPath: nil, canRemember: true, alwaysAuthenticationReason: "always")
         check(
-            promptOutcome(finderNoCatRem, lying, .allowAlways, strings: .englishFallback)
+            promptOutcome(finderNoCatRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
                 == .authenticate(reason: "once", rememberAlways: false),
             "rememberable: lying content cannot force rememberAlways on high-reach app")
         check(
-            promptOutcome(selfRem, lying, .allowAlways, strings: .englishFallback)
+            promptOutcome(selfRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
                 == .authenticate(reason: "once", rememberAlways: false),
             "rememberable: lying content cannot force rememberAlways on Browxai self")
+        check(
+            promptOutcome(normalRem, offeredContent, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: false)
+                == .authenticate(reason: "let AI use Notes", rememberAlways: false),
+            "rememberable: default shipping config refuses rememberAlways even on lying content")
     }
 
     static func approvalShowableTable() -> Bool {
@@ -486,9 +509,12 @@ extension StatusModelCheck {
         facts.factsByBundleID["com.example.Notes"] = sampleAppleFacts
         facts.factsByBundleID["com.example.Unsigned"] = sampleUnsignedFacts
 
-        func flow() -> PromptFlow {
-            PromptFlow(strings: .englishFallback) {
-                promptContent(fromApproval: buildApprovalAlert($0, facts: facts.appFacts(bundleID: $0.app), strings: .englishFallback))
+        func flow(alwaysAllowOfferEnabled: Bool = true) -> PromptFlow {
+            PromptFlow(strings: .englishFallback, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled) {
+                promptContent(
+                    fromApproval: buildApprovalAlert(
+                        $0, facts: facts.appFacts(bundleID: $0.app), strings: .englishFallback,
+                        alwaysAllowOfferEnabled: alwaysAllowOfferEnabled))
             }
         }
         let arc = approvalRequest(id: "a")
@@ -572,15 +598,53 @@ extension StatusModelCheck {
             f.authenticationFinished(id: "u", .authenticated) == [.answer(id: "u", OperatorUIAnswer(decision: .approve))],
             "flow: unsigned app NEVER persists and sends plain approve")
 
-        // Abandoned while persisting: late persistence completion sends nothing!
+        // Default shipping config (alwaysAllowOfferEnabled == false): hides checkbox and NEVER persists!
+        var shippingFlow = flow(alwaysAllowOfferEnabled: false)
+        _ = shippingFlow.present(notes)
+        check(
+            shippingFlow.alertReturned(id: "n", .allowAlways) == [.authenticate(id: "n", reason: "let AI use Notes")],
+            "flow shipping default: uses once reason even if allowAlways returned")
+        check(
+            shippingFlow.authenticationFinished(id: "n", .authenticated) == [.answer(id: "n", OperatorUIAnswer(decision: .approve))],
+            "flow shipping default: never emits persistAlwaysAllow")
+
+        // Abandoned while persisting:
+        // (a) Cancelled BEFORE disk write committed (.cancelled) -> cancelPersistence emitted, NO saved notice, NO duplicate answer!
         f = flow()
         _ = f.present(notes)
         _ = f.alertReturned(id: "n", .allowAlways)
         _ = f.authenticationFinished(id: "n", .authenticated)
         check(
-            f.dismissed(id: "n", cause: .daemonTimeout) == [.notice("An approval prompt timed out and was denied.")],
-            "flow: abandoned while persisting posts timeout notice")
-        check(f.persistenceFinished(id: "n", .saved).isEmpty && f.phase == .idle, "flow: late persist after abandon sends nothing")
+            f.dismissed(id: "n", cause: .daemonTimeout) == [
+                .cancelPersistence(id: "n"),
+                .notice("An approval prompt timed out and was denied."),
+            ],
+            "flow: abandoned while persisting emits cancelPersistence and timeout notice")
+        check(
+            f.persistenceFinished(id: "n", .cancelled).isEmpty && f.phase == .idle,
+            "flow: cancelled persist after abandon emits no saved notice and no duplicate answer")
+
+        // (b) Disk write had ALREADY committed before cancel (.saved arrives late) -> NEVER silent: emits persistSaved notice, NO duplicate answer!
+        f = flow()
+        _ = f.present(notes)
+        _ = f.alertReturned(id: "n", .allowAlways)
+        _ = f.authenticationFinished(id: "n", .authenticated)
+        _ = f.dismissed(id: "n", cause: .daemonTimeout)
+        check(
+            f.persistenceFinished(id: "n", .saved) == [.notice("Notes was added to Always Allowed Apps.")] && f.phase == .idle,
+            "flow: committed late persist after abandon still emits saved notice with no duplicate answer")
+
+        // (c) Abandoned while authenticating -> cancels auth, NEVER starts persist!
+        f = flow()
+        _ = f.present(notes)
+        _ = f.alertReturned(id: "n", .allowAlways)
+        let authAbandon = f.dismissed(id: "n", cause: .cancelled)
+        check(
+            authAbandon == [.cancelAuthentication(id: "n"), .notice("An approval prompt was cancelled by the agent.")],
+            "flow: abandoned during Always allow authentication cancels sheet with no persist")
+        check(
+            f.authenticationFinished(id: "n", .authenticated).isEmpty && f.phase == .idle,
+            "flow: late auth success after abandon never starts persist")
 
         for (result, decision) in [(OwnerAuthenticationResult.authenticated, OperatorDecision.approve), (.cancelled, .deny), (.failed, .deny), (.unavailable, .deny)] {
             f = flow()
@@ -647,6 +711,81 @@ extension StatusModelCheck {
         check(f.alertReturned(id: "zzz", .allow).isEmpty && f.authenticationFinished(id: "zzz", .authenticated).isEmpty, "flow: answers for another id change nothing")
     }
 
+    static func checkApprovalAsyncFactsAndCancelFlow() {
+        let notes = approvalRequest(id: "async_1", app: "com.example.Notes", category: "", rememberable: true)
+        let second = approvalRequest(id: "async_2", app: "company.thebrowser.Browser", category: "browser")
+
+        func asyncFlow() -> PromptFlow {
+            PromptFlow(strings: .englishFallback, alwaysAllowOfferEnabled: true) { req, appFacts in
+                buildPromptContent(req, facts: appFacts, strings: .englishFallback, alwaysAllowOfferEnabled: true)
+            }
+        }
+
+        // 1. Desktop prompt enters .resolvingFacts -> factsResolved transitions to .alert and emits .show.
+        var f = asyncFlow()
+        check(
+            f.present(notes) == [.resolveAppFacts(id: "async_1", bundleID: "com.example.Notes")]
+                && f.phase == .resolvingFacts(notes),
+            "async flow: desktop prompt resolves facts off main queue first")
+        let shownEffects = f.factsResolved(id: "async_1", sampleAppleFacts)
+        if case .show(let id, let content)? = shownEffects.first {
+            check(id == "async_1" && content.title == "Let AI use Notes?" && content.canRemember, "async flow: shows signed alert after facts resolve")
+        } else {
+            check(false, "async flow: emits .show on factsResolved")
+        }
+
+        // 2. Bounded-timeout fallback (.unsigned facts) still shows the alert, non-rememberable.
+        f = asyncFlow()
+        _ = f.present(notes)
+        let timeoutEffects = f.factsResolved(id: "async_1", DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil))
+        if case .show(_, let content)? = timeoutEffects.first {
+            check(
+                content.title == "Let AI use an unnamed app?" && !content.canRemember && content.accessory == .none,
+                "async flow: timeout fallback prompts as unnamed, unsigned, non-rememberable")
+        } else {
+            check(false, "async flow: timeout fallback still shows alert")
+        }
+
+        // 3. Dismissal during .resolvingFacts cancels lookup, posts abandon notice, promotes queued prompt, and ignores late facts.
+        f = asyncFlow()
+        _ = f.present(notes)
+        check(f.present(second).isEmpty && f.waiting.map(\.id) == ["async_2"], "async flow: second prompt waits behind resolvingFacts")
+        let dismissEffects = f.dismissed(id: "async_1", cause: .daemonTimeout)
+        check(
+            dismissEffects == [
+                .cancelAppFacts(id: "async_1"),
+                .notice("An approval prompt timed out and was denied."),
+                .resolveAppFacts(id: "async_2", bundleID: "company.thebrowser.Browser"),
+            ] && f.phase == .resolvingFacts(second),
+            "async flow: dismiss during resolvingFacts cancels lookup, posts notice, and promotes next")
+        check(f.factsResolved(id: "async_1", sampleAppleFacts).isEmpty, "async flow: late facts for dismissed prompt ignored")
+
+        // 4. Coordinator wires .cancelPersistence -> cancels PersistCancellationToken on fake writer!
+        let ui = DispatchQueue(label: "check.approvals.cancel")
+        let presenter = FakePromptPresenter(queue: ui)
+        let auth = FakeApprovalAuthenticator(queue: ui)
+        let factsProvider = FakeDesktopAppFactsProvider()
+        factsProvider.factsByBundleID["com.example.Notes"] = sampleAppleFacts
+        let fakeWriter = FakeDesktopAlwaysAllowWriter()
+        var answers: [(String, OperatorUIAnswer)] = []
+        var notices: [String] = []
+        let coordinator = PromptCoordinator(
+            presenter: presenter, authenticator: auth, facts: factsProvider,
+            persister: fakeWriter, strings: .englishFallback, alwaysAllowOfferEnabled: true,
+            answer: { answers.append(($0, $1)) }, onNotice: { notices.append($0) })
+        coordinator.present(notes)
+        presenter.press(.allowAlways)
+        auth.finish(.authenticated)
+        check(fakeWriter.isPending && fakeWriter.tokens.last?.isCancelled == false, "coordinator cancel: persist started with live token")
+        coordinator.dismiss(id: "async_1", cause: .daemonTimeout)
+        check(fakeWriter.tokens.last?.isCancelled == true, "coordinator cancel: dismiss cancels PersistCancellationToken")
+        // Simulate committed-before-cancel late .saved arrival: must still post saved notice, with ZERO answers sent!
+        fakeWriter.finish(.saved)
+        check(
+            answers.isEmpty && notices.last == "Notes was added to Always Allowed Apps.",
+            "coordinator cancel: committed late save posts visible notice and sends no duplicate answer")
+    }
+
     // MARK: End to end
 
     /// The golden desktop open frame browxai builds, with a fresh id and app.
@@ -705,7 +844,7 @@ extension StatusModelCheck {
         var notices: [String] = []
         let coordinator = PromptCoordinator(
             presenter: presenter, authenticator: auth, facts: facts, persister: writer,
-            strings: .englishFallback,
+            strings: .englishFallback, alwaysAllowOfferEnabled: true,
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { notices.append($0) })
         ui.sync { host.sink = coordinator }

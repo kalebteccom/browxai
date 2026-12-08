@@ -318,11 +318,15 @@ func buildHumanPrompt(_ request: OperatorRequest, strings: AppStrings = .mainBun
 func buildPromptContent(
     _ request: OperatorRequest,
     facts: DesktopAppFacts = DesktopAppFacts(),
-    strings: AppStrings = .mainBundle
+    strings: AppStrings = .mainBundle,
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
 ) -> PromptContent {
     guard request.kind == .approval else { return buildHumanPrompt(request, strings: strings) }
     if approvalIsShowable(request) {
-        return promptContent(fromApproval: buildApprovalAlert(request, facts: facts, strings: strings))
+        return promptContent(
+            fromApproval: buildApprovalAlert(
+                request, facts: facts, strings: strings,
+                alwaysAllowOfferEnabled: alwaysAllowOfferEnabled))
     }
     return buildApprovalPrompt(request, strings: strings)
 }
@@ -377,7 +381,8 @@ func promptOutcome(
     _ request: OperatorRequest,
     _ content: PromptContent,
     _ ret: PromptReturn,
-    strings: AppStrings = .mainBundle
+    strings: AppStrings = .mainBundle,
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
 ) -> PromptOutcome {
     let refusal = PromptOutcome.answer(OperatorUIAnswer(decision: request.refusal), notice: nil)
     let action: PromptAction
@@ -402,7 +407,8 @@ func promptOutcome(
             // `rememberAlways: true`, refuse to treat it as rememberable unless
             // the content allowed it, the daemon offered it, the app is a valid
             // non-permabanned non-high-reach macOS bundle, and signer checks passed.
-            let remember = ret.rememberAlways
+            let remember = alwaysAllowOfferEnabled
+                && ret.rememberAlways
                 && content.canRemember
                 && request.rememberable
                 && approvalIsShowable(request)

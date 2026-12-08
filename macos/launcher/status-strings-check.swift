@@ -127,8 +127,8 @@ extension StatusModelCheck {
             answers: [.approve, .deny], grantScopes: [], truncated: false, omittedChoices: 0,
             daemonTimeoutMs: 90_000, app: "com.example.Notes", category: "", rememberable: true)
         let facts = DesktopAppFacts(displayName: "Notes", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
-        let enAlert = buildApprovalAlert(req, facts: facts, strings: enStrings)
-        let esAlert = buildApprovalAlert(req, facts: facts, strings: esStrings)
+        let enAlert = buildApprovalAlert(req, facts: facts, strings: enStrings, alwaysAllowOfferEnabled: true)
+        let esAlert = buildApprovalAlert(req, facts: facts, strings: esStrings, alwaysAllowOfferEnabled: true)
         check(enAlert.title == "Let AI use Notes?" && esAlert.title == "¿Permitir usar Notes?", "app strings: localized prompt titles")
         check(enAlert.buttons == ["Deny", "Allow"] && esAlert.buttons == ["Rechazar", "Permitir"], "app strings: localized buttons")
         check(

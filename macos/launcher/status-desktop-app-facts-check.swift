@@ -12,6 +12,7 @@ extension StatusModelCheck {
         checkDesktopAppSignerModel()
         checkPrepareAlwaysAllowModel()
         checkSealedAlwaysAllowWriterIO()
+        checkAsyncDesktopAppFactsResolution()
         checkRealAppleSystemAppFacts()
     }
 
@@ -369,6 +370,68 @@ extension StatusModelCheck {
             keychain: kcMirrored, facts: signedFacts, home: homeMirrored, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerMirrored.persistAlwaysAllowSync(bundleID: "com.example.Bank") == .failed, "sealed writer: refuses keychain mirroredPermaban app")
         check(readDaemonSettings(home: homeMirrored) == .absent && kcMirrored.writes.isEmpty, "sealed writer: mirroredPermaban refusal writes nothing")
+
+        // 11. Pre-cancelled PersistCancellationToken stops BEFORE writeSealedDaemonSettings: nothing written to disk or keychain!
+        let homeCancelled = makeSubHome("h-cancelled")
+        let kcCancelled = InMemoryDesktopSealKeychainStore(.missing)
+        let writerCancelled = SealedDesktopAlwaysAllowWriter(
+            keychain: kcCancelled, facts: signedFacts, home: homeCancelled, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+        let cancelToken = PersistCancellationToken()
+        cancelToken.cancel()
+        check(
+            writerCancelled.persistAlwaysAllowSync(bundleID: "com.example.Notes", cancel: cancelToken) == .cancelled,
+            "sealed writer: cancelled token returns .cancelled before writing")
+        check(
+            readDaemonSettings(home: homeCancelled) == .absent && kcCancelled.writes.isEmpty,
+            "sealed writer: cancelled token writes nothing to disk or keychain")
+    }
+
+    static func checkAsyncDesktopAppFactsResolution() {
+        // 1. Fast background lookup delivers verified facts asynchronously (off caller thread).
+        let fastDone = DispatchSemaphore(value: 0)
+        var fastResult: DesktopAppFacts?
+        var ranOffMain = false
+        let fastProvider = LaunchServicesDesktopAppFacts(
+            deliver: { $0() },
+            inspect: { bundleID in
+                ranOffMain = !Thread.isMainThread
+                return DesktopAppFacts(displayName: "FastApp (\(bundleID))", signer: .apple, bundlePath: "/Applications/Fast.app")
+            })
+        fastProvider.resolveAppFacts(bundleID: "com.example.Fast", timeout: 1.0) { facts in
+            fastResult = facts
+            fastDone.signal()
+        }
+        check(fastDone.wait(timeout: .now() + 2.0) == .success, "async facts: fast lookup completes")
+        check(
+            ranOffMain && fastResult?.signer == .apple && fastResult?.displayName == "FastApp (com.example.Fast)",
+            "async facts: runs off main thread and returns verified facts")
+
+        // 2. Slow lookup hitting bounded timeout falls back to .unsigned and delivers at most once.
+        let slowDone = DispatchSemaphore(value: 0)
+        let releaseSlow = DispatchSemaphore(value: 0)
+        var slowResults: [DesktopAppFacts] = []
+        let lock = NSLock()
+        let slowProvider = LaunchServicesDesktopAppFacts(
+            deliver: { $0() },
+            inspect: { _ in
+                _ = releaseSlow.wait(timeout: .now() + 1.0)
+                return DesktopAppFacts(displayName: "TooLate", signer: .apple)
+            })
+        slowProvider.resolveAppFacts(bundleID: "com.example.Slow", timeout: 0.05) { facts in
+            lock.lock()
+            slowResults.append(facts)
+            lock.unlock()
+            slowDone.signal()
+        }
+        check(slowDone.wait(timeout: .now() + 1.0) == .success, "async facts timeout: fires within bounded timeout")
+        releaseSlow.signal()
+        usleep(40_000)
+        lock.lock()
+        let delivered = slowResults
+        lock.unlock()
+        check(
+            delivered == [DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)],
+            "async facts timeout: delivers .unsigned fallback exactly once")
     }
 
     static func checkRealAppleSystemAppFacts() {

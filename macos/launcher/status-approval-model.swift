@@ -42,6 +42,12 @@ import Foundation
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
 
+/// Gates the "Always allow" checkbox on desktop prompts until Slice P7 ships
+/// `Settings > Desktop Apps` so no unrevocable Permanent Allow entry can be
+/// created before revocation UI exists (RFC 0025 section 10.2). Slice P7 flips
+/// this constant to `true`.
+let desktopAlwaysAllowOfferEnabled = false
+
 /// What the approval asks to do with the app, read from the frame's `tool`.
 enum ApprovalVerb: Equatable {
     case open
@@ -164,13 +170,20 @@ func approvalIsShowable(_ request: OperatorRequest) -> Bool {
 /// accept `rememberAlways == true` (RFC 0025 sections 1.1, 1.3, 4, 10.2 & Q9).
 ///
 /// SECURITY:
+/// - Requires `alwaysAllowOfferEnabled == true` (gated off in shipping builds
+///   until Slice P7 ships Settings revocation UI).
 /// - Requires `request.rememberable == true` from the daemon.
 /// - Refuses built-in Permaban entries (Browxai family, System Settings, etc.).
 /// - Refuses high-reach apps in Slice P5 (checks both `request.category` and
 ///   local `desktopHighReachCategory(request.app)` for defense in depth).
 /// - HARD INVARIANT: unsigned / ad-hoc / invalid / unverifiable apps MUST
 ///   NEVER be rememberable (`facts.signer.isRememberable` must be true).
-func approvalCanRemember(_ request: OperatorRequest, facts: DesktopAppFacts) -> Bool {
+func approvalCanRemember(
+    _ request: OperatorRequest,
+    facts: DesktopAppFacts,
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
+) -> Bool {
+    guard alwaysAllowOfferEnabled else { return false }
     guard approvalIsShowable(request) else { return false }
     guard request.rememberable else { return false }
     guard !isBuiltInPermabanned(request.app) else { return false }
@@ -239,7 +252,8 @@ struct ApprovalAlertContent: Equatable {
 func buildApprovalAlert(
     _ request: OperatorRequest,
     facts: DesktopAppFacts,
-    strings: AppStrings = .mainBundle
+    strings: AppStrings = .mainBundle,
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
 ) -> ApprovalAlertContent {
     let name = approvalAppName(installedName: facts.displayName, strings: strings)
     let verb = approvalVerb(request)
@@ -273,7 +287,8 @@ func buildApprovalAlert(
     lines.append(strings.text("prompt.agentNameLine", ["agentName": agentLabel]))
     lines.append(strings.text("prompt.authLine"))
 
-    let canRemember = approvalCanRemember(request, facts: facts)
+    let canRemember = approvalCanRemember(
+        request, facts: facts, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
     let settingsPlace = strings.text("settings.desktopApps.settingsPlace")
     let alwaysLabel = canRemember ? strings.text("prompt.desktop.always.label", ["appName": name]) : nil
     let alwaysHelp = canRemember

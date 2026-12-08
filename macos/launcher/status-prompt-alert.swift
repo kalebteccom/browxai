@@ -19,6 +19,23 @@
 import AppKit
 import Foundation
 
+/// Draw Browxai's own application icon with the target app's icon composited as
+/// a bottom-right badge (~45% of the icon width) so an untrusted app cannot
+/// spoof Browxai's identity on the security prompt (RFC 0025 Slice P5).
+func compositeDesktopAlertIcon(appIcon: NSImage?, targetIcon: NSImage) -> NSImage {
+    let side: CGFloat = 64
+    let canvasSize = NSSize(width: side, height: side)
+    return NSImage(size: canvasSize, flipped: false) { rect in
+        appIcon?.draw(
+            in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        let badgeSide = (side * 0.45).rounded()
+        let badgeRect = NSRect(x: side - badgeSide, y: 0, width: badgeSide, height: badgeSide)
+        targetIcon.draw(
+            in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        return true
+    }
+}
+
 final class NSAlertPromptPresenter: PromptPresenter {
     private var showing = false
     private var abortRequested = false
@@ -38,7 +55,11 @@ final class NSAlertPromptPresenter: PromptPresenter {
             let alert = NSAlert()
             alert.alertStyle = content.needsOwnerAuthentication ? .warning : .informational
             if let iconPath = content.iconPath, !iconPath.isEmpty {
-                alert.icon = NSWorkspace.shared.icon(forFile: iconPath)
+                let targetIcon = NSWorkspace.shared.icon(forFile: iconPath)
+                alert.icon = compositeDesktopAlertIcon(
+                    appIcon: NSApp.applicationIconImage, targetIcon: targetIcon)
+            } else {
+                alert.icon = NSApp.applicationIconImage
             }
             alert.messageText = content.title
             alert.informativeText = content.informative

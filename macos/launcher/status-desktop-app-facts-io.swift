@@ -133,14 +133,66 @@ func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> Desk
 }
 
 /// Production `DesktopAppFactsProvider` backed by LaunchServices and Security.framework.
+/// `resolveAppFacts` runs `SecStaticCodeCheckValidity` off the main queue with a
+/// bounded timeout, failing closed to `.unsigned` on timeout so the menu-bar app
+/// never stalls while still prompting safely.
 final class LaunchServicesDesktopAppFacts: DesktopAppFactsProvider {
-    func appFacts(bundleID: String) -> DesktopAppFacts {
+    private let ioQueue = DispatchQueue(
+        label: "com.kalebtec.browxai.desktop-app-facts",
+        qos: .userInitiated,
+        attributes: .concurrent)
+    private let deliver: (@escaping () -> Void) -> Void
+    private let inspect: (String) -> DesktopAppFacts
+
+    init(
+        deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+        inspect: ((String) -> DesktopAppFacts)? = nil
+    ) {
+        self.deliver = deliver
+        self.inspect = inspect ?? Self.defaultInspect
+    }
+
+    private static func defaultInspect(bundleID: String) -> DesktopAppFacts {
         guard isValidBundleId(bundleID),
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         else {
             return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
         }
         return inspectAppBundleFacts(at: url, expectedBundleID: bundleID)
+    }
+
+    func appFacts(bundleID: String) -> DesktopAppFacts {
+        inspect(bundleID)
+    }
+
+    func resolveAppFacts(
+        bundleID: String,
+        timeout: TimeInterval = desktopAppFactsTimeoutSeconds,
+        completion: @escaping (DesktopAppFacts) -> Void
+    ) {
+        let lock = NSLock()
+        var settled = false
+        func finish(_ result: DesktopAppFacts) {
+            lock.lock()
+            let shouldDeliver = !settled
+            settled = true
+            lock.unlock()
+            guard shouldDeliver else { return }
+            deliver { completion(result) }
+        }
+
+        let timeoutWork = DispatchWorkItem {
+            finish(DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil))
+        }
+        let clampedTimeout = max(0.01, timeout)
+        ioQueue.asyncAfter(deadline: .now() + clampedTimeout, execute: timeoutWork)
+
+        let inspector = self.inspect
+        ioQueue.async {
+            let result = inspector(bundleID)
+            timeoutWork.cancel()
+            finish(result)
+        }
     }
 }
 
@@ -175,10 +227,14 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         self.deliver = deliver
     }
 
-    func persistAlwaysAllow(bundleID: String, completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void) {
+    func persistAlwaysAllow(
+        bundleID: String,
+        cancel: PersistCancellationToken,
+        completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void
+    ) {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
-            let result = self.persistAlwaysAllowSync(bundleID: bundleID)
+            let result = self.persistAlwaysAllowSync(bundleID: bundleID, cancel: cancel)
             self.deliver { completion(result) }
         }
     }
@@ -191,7 +247,14 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
     ///   before writing to close TOCTOU bundle swaps while Touch ID is up.
     /// - Refuses any bundle ID present in the keychain's `mirroredPermaban` or
     ///   in the on-disk file's `desktopPermaban` list.
-    func persistAlwaysAllowSync(bundleID: String) -> DesktopAlwaysAllowPersistResult {
+    /// - Checks `cancel.isCancelled` immediately before calling
+    ///   `writeSealedDaemonSettings` so a cancelled/timed-out prompt never
+    ///   starts a new disk or keychain write.
+    func persistAlwaysAllowSync(
+        bundleID: String,
+        cancel: PersistCancellationToken = PersistCancellationToken()
+    ) -> DesktopAlwaysAllowPersistResult {
+        if cancel.isCancelled { return .cancelled }
         guard isValidBundleId(bundleID), !isBuiltInPermabanned(bundleID) else { return .failed }
         if !allowHighReach, desktopHighReachCategory(bundleID) != nil { return .failed }
         // TOCTOU defense: re-verify the installed bundle's signature right before persisting.
@@ -222,6 +285,9 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         guard case .success(let next) = prepareAlwaysAllowSettingsWrite(
             current: current, bundleID: bundleID, now: stamp, allowHighReach: allowHighReach)
         else { return .failed }
+
+        // Final cancellation check immediately before mutating keychain or disk.
+        if cancel.isCancelled { return .cancelled }
 
         let writeResult = writeSealedDaemonSettings(
             next,

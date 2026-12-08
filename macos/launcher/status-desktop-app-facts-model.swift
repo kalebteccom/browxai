@@ -62,10 +62,31 @@ struct DesktopAppFacts: Equatable {
     }
 }
 
+/// Maximum time allowed for background bundle + code-signature inspection
+/// before failing closed to `.unsigned` so the menu bar never stalls.
+let desktopAppFactsTimeoutSeconds: TimeInterval = 1.5
+
 /// Injectable seam for resolving installed app display name, icon path, and
 /// code-signing facts from a validated macOS bundle identifier.
 protocol DesktopAppFactsProvider: AnyObject {
     func appFacts(bundleID: String) -> DesktopAppFacts
+    /// Resolve facts off the main queue with a bounded timeout, delivering the
+    /// result on the caller's UI queue. Falls back to `.unsigned` on timeout.
+    func resolveAppFacts(
+        bundleID: String,
+        timeout: TimeInterval,
+        completion: @escaping (DesktopAppFacts) -> Void
+    )
+}
+
+extension DesktopAppFactsProvider {
+    func resolveAppFacts(
+        bundleID: String,
+        timeout: TimeInterval = desktopAppFactsTimeoutSeconds,
+        completion: @escaping (DesktopAppFacts) -> Void
+    ) {
+        completion(appFacts(bundleID: bundleID))
+    }
 }
 
 /// Raw code-signing observations extracted by the thin Security.framework IO
@@ -184,13 +205,48 @@ func classifyDesktopAppSigner(_ inputs: DesktopAppSignatureInputs) -> DesktopApp
 enum DesktopAlwaysAllowPersistResult: Equatable {
     case saved
     case failed
+    /// Cancelled before starting the sealed write (nothing written to disk).
+    case cancelled
+}
+
+/// Thread-safe cancellation token shared between `PromptCoordinator` and
+/// `SealedDesktopAlwaysAllowWriter` so abandoning a prompt during `.persisting`
+/// prevents starting a disk/keychain write when not yet committed.
+final class PersistCancellationToken {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
 }
 
 /// Injectable seam for persisting a single owner-authenticated bundle ID into
 /// `daemon-settings.json` (`desktopAlwaysAllow`) with an HMAC seal before
 /// answering the daemon's prompt (RFC 0025 section 3.6 step 3).
 protocol DesktopAlwaysAllowWriter: AnyObject {
-    func persistAlwaysAllow(bundleID: String, completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void)
+    func persistAlwaysAllow(
+        bundleID: String,
+        cancel: PersistCancellationToken,
+        completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void
+    )
+}
+
+extension DesktopAlwaysAllowWriter {
+    func persistAlwaysAllow(
+        bundleID: String,
+        completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void
+    ) {
+        persistAlwaysAllow(bundleID: bundleID, cancel: PersistCancellationToken(), completion: completion)
+    }
 }
 
 enum DesktopAlwaysAllowPrepareError: Error, Equatable {
