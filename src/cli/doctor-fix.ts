@@ -290,7 +290,7 @@ function runHelperLaunch(ctx: FixContext, writeStopFirst: boolean): FixOutcome {
   }
   const helperPath = resolveNestedHelper(ctx.appBundle);
   if (!helperPath) return { ok: false, reason: "desktop helper bundle not found inside app" };
-  const socket = macosHelperSocketPath(ctx.env);
+  const socket = macosHelperSocketPath(ctx.env, ctx.home);
   if (writeStopFirst && !writeStopMarkerSafe(socket)) {
     return { ok: false, reason: "refused to update helper stop marker" };
   }

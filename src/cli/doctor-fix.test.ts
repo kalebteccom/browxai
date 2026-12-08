@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { findingsFrom, type DoctorFacts } from "../doctor/findings-from.js";
 import { loadFindingsRegistry } from "../doctor/findings-registry.js";
-import { MACOS_DESKTOP_HELPER_APP_REL } from "../engine/index.js";
+import { MACOS_DESKTOP_HELPER_APP_REL, MACOS_HELPER_SOCKET_ENV } from "../engine/index.js";
 import { resolveFindings, type ResolvedFinding } from "./doctor-findings.js";
 import {
   CLI_FIX_HANDLERS,
@@ -281,7 +281,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
         "helper.running": false,
       },
       appBundle: appDir,
-      env: { BROWX_MACOS_HELPER_SOCKET: socket },
+      env: { [MACOS_HELPER_SOCKET_ENV]: socket },
     });
     expect(started.status).toBe(0);
     expect(started.calls).toHaveLength(1);
@@ -296,9 +296,11 @@ describe("doctor --fix <code> dispatch and validation", () => {
         "permission.screenRecording": "needs-relaunch",
       },
       appBundle: appDir,
-      env: { BROWX_MACOS_HELPER_SOCKET: socket },
+      env: { [MACOS_HELPER_SOCKET_ENV]: socket },
     });
     expect(restarted.status).toBe(0);
+    expect(restarted.calls).toHaveLength(1);
+    expect(restarted.calls[0]!.file).toBe("/usr/bin/open");
 
     // Symlink escape outside the app bundle must be refused
     const outside = makeTempDir("browxai-outside-");
@@ -314,7 +316,7 @@ describe("doctor --fix <code> dispatch and validation", () => {
         "helper.running": false,
       },
       appBundle: evilApp,
-      env: { BROWX_MACOS_HELPER_SOCKET: socket },
+      env: { [MACOS_HELPER_SOCKET_ENV]: socket },
     });
     expect(refused.status).toBe(1);
     expect(refused.calls).toEqual([]);
