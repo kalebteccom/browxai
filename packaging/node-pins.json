@@ -1,0 +1,21 @@
+{
+  "version": "26.13.1",
+  "tarballs": {
+    "linux-x64": {
+      "filename": "node-v26.13.1-linux-x64.tar.xz",
+      "sha256": "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
+    },
+    "linux-arm64": {
+      "filename": "node-v26.13.1-linux-arm64.tar.xz",
+      "sha256": "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
+    },
+    "darwin-arm64": {
+      "filename": "node-v26.13.1-darwin-arm64.tar.gz",
+      "sha256": "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
+    },
+    "darwin-x64": {
+      "filename": "node-v26.13.1-darwin-x64.tar.gz",
+      "sha256": "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f"
+    }
+  }
+}
