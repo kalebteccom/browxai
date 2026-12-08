@@ -116,6 +116,10 @@ describe("no-trace contract — static source guard", () => {
     // and creates the user's own `~/.local/bin` fallback directory (mode 0755) when no
     // eligible PATH directory exists, before handing off to setup/command-link-write.ts.
     // It never runs in the server and never writes a workspace artifact.
+    // cli/setup-profile.ts runs only in interactive `browxai setup` after explicit user
+    // confirmation to append the PATH export line to the user's own shell profile
+    // (~/.zshrc, ~/.bashrc, or ~/.profile). It refuses symlinks and other owners, and
+    // never runs in the server or writes a workspace artifact.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
@@ -123,6 +127,7 @@ describe("no-trace contract — static source guard", () => {
       "cli/shell-out.ts",
       "cli/runtime-agent.ts",
       "cli/doctor-command-link.ts",
+      "cli/setup-profile.ts",
       "engine/adapters/desktop/helper-installer.ts",
       "setup/command-link-write.ts",
       "setup/setup-record-file.ts",

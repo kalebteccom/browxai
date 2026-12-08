@@ -70,13 +70,13 @@ afterEach(() => resetStdoutLockForTests());
 
 describe("menuDefault", () => {
   it("is setup until setup completed once, then the check, while setup exists", () => {
-    expect(menuDefault(false, true)).toBe("setup");
-    expect(menuDefault(true, true)).toBe("check");
+    expect(menuDefault(false)).toBe("setup");
+    expect(menuDefault(true)).toBe("check");
   });
 
-  it("is the check while this version has no setup", () => {
-    expect(menuDefault(false)).toBe("check");
-    expect(menuDefault(true)).toBe("check");
+  it("is the check when setup is explicitly unavailable", () => {
+    expect(menuDefault(false, false)).toBe("check");
+    expect(menuDefault(true, false)).toBe("check");
   });
 });
 
@@ -126,7 +126,7 @@ describe("runMenu", () => {
     expect(text).toContain("browxai 9.9.9");
     for (const key of ["menu.setup", "menu.check", "menu.serve", "menu.help", "menu.quit"] as const)
       expect(text).toContain(EN[key]);
-    expect(text).toContain(`Enter picks ${EN["menu.check"]}.`);
+    expect(text).toContain(`Enter picks ${EN["menu.setup"]}.`);
   });
 
   it("skips keys it does not know and waits for one it does", async () => {
@@ -153,14 +153,25 @@ describe("runMenu", () => {
 
   it("speaks Spanish when asked", async () => {
     const d = deps(["\r"], { lang: "es" });
-    await expect(runMenu(d.menu)).resolves.toBe("check");
+    await expect(runMenu(d.menu)).resolves.toBe("setup");
     expect(d.stdout.text()).toContain(ES["menu.setup"]);
-    expect(d.stdout.text()).toContain(ES["menu.choose"].replace("{default}", ES["menu.check"]));
+    expect(d.stdout.text()).toContain(ES["menu.choose"].replace("{default}", ES["menu.setup"]));
   });
 });
 
 describe("actOnChoice", () => {
-  const actions = () => ({ doctor: vi.fn(async () => 1), help: vi.fn() });
+  const actions = () => ({
+    setup: vi.fn(async () => 0),
+    doctor: vi.fn(async () => 1),
+    help: vi.fn(),
+  });
+
+  it("runs setup and passes its exit code on", async () => {
+    const a = actions();
+    a.setup.mockResolvedValueOnce(2);
+    await expect(actOnChoice("setup", deps([]).menu, a)).resolves.toEqual({ exit: 2 });
+    expect(a.setup).toHaveBeenCalledOnce();
+  });
 
   it("runs the doctor and passes its exit code on", async () => {
     const a = actions();
@@ -178,9 +189,9 @@ describe("actOnChoice", () => {
     await expect(actOnChoice("serve", deps([]).menu, actions())).resolves.toEqual({ serve: true });
   });
 
-  it("says setup isn't in this version yet and names the doctor", async () => {
+  it("falls back to the unavailable message when no setup handler is passed", async () => {
     const d = deps([]);
-    const a = actions();
+    const a = { doctor: vi.fn(async () => 1), help: vi.fn() };
     await expect(actOnChoice("setup", d.menu, a)).resolves.toEqual({ exit: 0 });
     expect(d.stdout.text().replace(/\s+/g, " ").trim()).toBe(EN["menu.setup-unavailable"]);
     expect(EN["menu.setup-unavailable"]).toContain("browxai doctor");

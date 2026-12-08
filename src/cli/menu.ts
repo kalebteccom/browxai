@@ -5,9 +5,6 @@
 //
 // Keys: 1 to 4 pick an action, Enter picks the default, and q, Escape or Ctrl+C
 // leave with exit 0 and nothing more printed. Any other key is ignored.
-//
-// The setup wizard is not in this version yet, so "Set up browxai" prints one
-// line that names the doctor, and the default is the check.
 
 import type { Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
@@ -21,7 +18,7 @@ export type MenuChoice = "setup" | "check" | "serve" | "help" | "quit";
 
 /** Whether `browxai setup` exists in this version. The menu's default and its
  *  setup entry follow it. */
-export const SETUP_AVAILABLE = false;
+export const SETUP_AVAILABLE = true;
 
 /** The menu rows in display order: the key, the action and its label. */
 const ROWS: ReadonlyArray<readonly [key: string, choice: MenuChoice, label: MessageKey]> = [
@@ -115,6 +112,8 @@ export async function runMenu(deps: MenuDeps): Promise<MenuChoice> {
 export type MenuOutcome = { readonly serve: true } | { readonly exit: number };
 
 export interface MenuActions {
+  /** Runs `browxai setup` and returns its exit code. */
+  readonly setup?: () => Promise<number>;
   /** Runs `browxai doctor` and returns its exit code. */
   readonly doctor: () => Promise<number>;
   /** Prints the top-level help. */
@@ -138,6 +137,7 @@ export async function actOnChoice(
       actions.help();
       return { exit: 0 };
     case "setup": {
+      if (actions.setup) return { exit: await actions.setup() };
       const out = createOutput({ stdout: deps.stdout, env: deps.env, lang: deps.lang });
       out.emit({ kind: "note", text: createTranslator(deps.lang).t("menu.setup-unavailable") });
       return { exit: 0 };

@@ -10,6 +10,7 @@
 
 import { registerCommand } from "./command-registry.js";
 import { processCliLang } from "./cli-lang.js";
+import { runSetup, SETUP_USAGE } from "./setup.js";
 import { runDoctor, DOCTOR_USAGE } from "./doctor.js";
 import { runChrome, CHROME_USAGE } from "./chrome.js";
 import { runInit, INIT_USAGE } from "./init.js";
@@ -29,6 +30,7 @@ import { runPlugin } from "../plugin/cli.js";
 // `runPlugin` accepts a `ReadonlyArray<string>`, which `string[]` satisfies.
 // The third argument is the text `browxai <name> --help` prints. `plugin` has
 // none: it prints its own help when `cli.ts` hands it the `help` verb.
+registerCommand("setup", (rest) => runSetup(rest, { lang: processCliLang() }), SETUP_USAGE);
 registerCommand("doctor", (rest) => runDoctor(rest, { lang: processCliLang() }), DOCTOR_USAGE);
 registerCommand("chrome", (rest) => runChrome(rest), CHROME_USAGE);
 registerCommand("init", (rest) => runInit(rest, { lang: processCliLang() }), INIT_USAGE);

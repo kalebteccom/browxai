@@ -76,6 +76,7 @@ describe("subcommand usage registry", () => {
       "plugin",
       "runtime",
       "serve",
+      "setup",
       "tools",
     ]);
     expect(usageFor("plugin")).toBeUndefined();
@@ -90,6 +91,7 @@ describe("subcommand usage registry", () => {
       "call",
       "bridge",
       "runtime",
+      "setup",
     ]) {
       expect(usageFor(name), name).toMatch(new RegExp(`^usage: browxai ${name}\\b`));
     }
