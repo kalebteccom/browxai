@@ -55,6 +55,7 @@ import { Recorder } from "../page/recording.js";
 import { ReplaySession } from "../replay/session.js";
 import { FeedbackMemory } from "../page/learning.js";
 import { log } from "../util/logging.js";
+import { DesktopPolicyRuntime } from "../engine/adapters/desktop/desktop-prompt-cooldown.js";
 import {
   capabilitiesAssignment,
   capabilityMissing,
@@ -136,6 +137,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
   // scripts on THIS server's sessions. The closure-owned local makes that
   // impossible: every session this registry opens wires with exactly these deps.
   const serverPostWireDeps: PostWireDeps = { caps, configStore, workspace };
+  const desktopRuntime = new DesktopPolicyRuntime();
   // The substrate deps the registry resolves its substrates with. It holds none
   // of the server's host config (`ctxFor` / `describeTarget` / `save` are
   // host-build's), so each of those throws if reached — lazily, when called. The
@@ -379,6 +381,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           // An engine that asks a person before its session exists (a desktop
           // app open) asks here. The session's bridge below wraps the same channel.
           operator: operator ?? null,
+          desktopRuntime,
         });
       }
       // Initialise HAR recorder state. If `recordHar` was wired at context

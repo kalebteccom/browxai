@@ -324,12 +324,28 @@ export interface DesktopDriver {
 /** The verbs the app policy decides on. `open` is a session open on an app. */
 export type DesktopAppVerb = "open" | "launch" | "quit";
 
-/** What the app policy says about one verb on one app (RFC 0016 G1, G3, G4). */
+/** What the app policy says about one verb on one app (RFC 0016 G1, G3, G4; RFC 0025 section 1.3). */
 export type DesktopAppVerdict =
-  | { kind: "allow"; identity: string }
+  | {
+      kind: "allow";
+      identity: string;
+      /** Set on row R5 (file-sourced high-reach allow after P8) for audit log and notice. */
+      audit?: true;
+      /** High-reach category on row R5. */
+      category?: string;
+    }
   /** Allowed once a person approves it, through the `native_desktop_app` hook.
-   *  `category` is the app's built-in high-reach category, absent when it has none. */
-  | { kind: "confirm"; identity: string; why: string; category?: string }
+   *  `category` is the app's built-in high-reach category, absent when it has none.
+   *  `rememberable` is true when the prompt may offer "Always allow" (RFC 0025 section 3.6). */
+  | {
+      kind: "confirm";
+      identity: string;
+      why: string;
+      category?: string;
+      rememberable?: true;
+      expiryDays?: number;
+      expired?: true;
+    }
   /** `detail` holds machine-readable facts (the identity, which list refused
    *  it) for a refusal whose text names no identity. */
   | {
@@ -337,7 +353,7 @@ export type DesktopAppVerdict =
       identity: string;
       code: string;
       error: string;
-      detail?: Readonly<Record<string, string | boolean>>;
+      detail?: Readonly<Record<string, string | number | boolean>>;
     };
 
 /** The per-session counters (RFC 0016 G11). */
@@ -352,6 +368,16 @@ export interface DesktopGuard {
   verdict(verb: DesktopAppVerb, identity: string): DesktopAppVerdict;
   /** Count one call, or throw `desktop-rate-limit`. A refused call is not counted. */
   take(kind: DesktopLimitKind): void;
+  /** Acquire the daemon's single pending desktop prompt slot after checking
+   *  cooldown. Returns an idempotent release callback. Optional on test doubles. */
+  beginPrompt?(identity: string): () => void;
+  /** Record an explicit denial of a desktop prompt for `identity`. */
+  recordDenial?(identity: string): void;
+  /** Record an explicit approval of a desktop prompt for `identity`. */
+  recordApproval?(identity: string): void;
+  /** Add `identity` to the daemon's live file-derived allow set after a
+   *  successful `remember: "saved"` write. */
+  addLiveFileAllow?(identity: string): void;
 }
 
 /** The app process a session is bound to. */

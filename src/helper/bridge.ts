@@ -27,7 +27,12 @@
 import { randomBytes } from "node:crypto";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { BROWX_PAGE_STUB, HUMAN_WORLD, browxHumanScript } from "./browx-page.js";
-import type { OperatorChannel, OperatorGrant, OperatorPrompt } from "./operator-channel.js";
+import type {
+  OperatorChannel,
+  OperatorGrant,
+  OperatorPrompt,
+  OperatorRemember,
+} from "./operator-channel.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 
@@ -47,6 +52,8 @@ export interface BrowxSignal {
   url?: string;
   /** A grant the operator attached to an approval. Operator channel only. */
   grant?: OperatorGrant;
+  /** Result of the app's "Always allow" write on a rememberable desktop prompt. */
+  remember?: OperatorRemember;
 }
 
 interface Waiter {
@@ -368,6 +375,7 @@ export class BrowxBridge {
         data: { kind: "confirm", value: answer.decision === "approve" },
         ts,
         ...(answer.grant ? { grant: answer.grant } : {}),
+        ...(answer.remember !== undefined ? { remember: answer.remember } : {}),
       };
     }
     if (prompt.humanKind === "acknowledge") return { name: "proceed", data: null, ts };

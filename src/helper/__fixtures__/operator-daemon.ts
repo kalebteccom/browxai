@@ -23,6 +23,8 @@ export interface FakeDaemonOptions {
   /** On a second and later connection, send the first connection's welcome
    *  instead of a fresh one: a replay of an old proof. */
   replayFirstWelcome?: boolean;
+  /** Optional feature names advertised on the `ready` frame. */
+  readyFeatures?: string[];
 }
 
 export interface FakeDaemon {
@@ -125,7 +127,13 @@ export async function startFakeDaemon(opts: FakeDaemonOptions = {}): Promise<Fak
           const expected = handshakeProof(token, "browxai", helloNonce, daemonNonce);
           if (proofMatches(expected, f.proof)) {
             daemon.authenticated++;
-            sock.write(JSON.stringify({ v: 1, type: "ready" }) + "\n");
+            sock.write(
+              JSON.stringify({
+                v: 1,
+                type: "ready",
+                ...(opts.readyFeatures ? { features: opts.readyFeatures } : {}),
+              }) + "\n",
+            );
           } else {
             sock.destroy();
           }

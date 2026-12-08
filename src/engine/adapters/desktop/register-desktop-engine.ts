@@ -34,6 +34,7 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
         await launchDesktopSession(kind, opts, {
           connect: connectorFor(kind),
           operator: opts.operator ?? null,
+          runtime: opts.desktopRuntime,
         }),
       ),
     makeSubstrates: (deps) => desktopSubstrateBundle(kind, deps),

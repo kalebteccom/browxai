@@ -51,6 +51,7 @@ import { validateEngine } from "../../src/engine/select.js";
 import { firefoxChannelFromEnv } from "../../src/engine/adapters/playwright-firefox.js";
 import {
   desktopAppsFrom,
+  desktopPermabanFrom,
   quitOnCloseFrom,
   wholeNumberFrom,
 } from "../../src/engine/adapters/desktop/desktop-config.js";
@@ -412,8 +413,12 @@ describe("settings registry parity", () => {
 
     for (const raw of envsOf("macos-bundle-id-list")) {
       expect(() => desktopAppsFrom({ BROWX_DESKTOP_APPS: raw }, "macos")).not.toThrow();
+      expect(() => desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: raw }, "macos")).not.toThrow();
     }
     expect(() => desktopAppsFrom({ BROWX_DESKTOP_APPS: "not-a-bundle" }, "macos")).toThrow();
+    expect(() =>
+      desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "not-a-bundle" }, "macos"),
+    ).toThrow();
 
     for (const raw of envsOf("ios-target")) {
       expect(iosTargetFrom({ BROWX_IOS_TARGET: raw })).toBe(raw);

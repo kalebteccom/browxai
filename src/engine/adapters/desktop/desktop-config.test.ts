@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   axEnhancedAppsFrom,
   axTreeAppsFrom,
+  desktopAppsExpiresFrom,
   desktopAppsFrom,
+  desktopAppsSourceFrom,
+  desktopPermabanFrom,
   desktopTargetFrom,
   humanIdleMsFrom,
   quitOnCloseFrom,
 } from "./desktop-config.js";
-import { formatIdentity } from "./desktop-identity.js";
+import { desktopIdentityKey, formatIdentity, parseIdentity } from "./desktop-identity.js";
 import { DESKTOP_LIMIT_ENV, desktopLimitsFrom, DEFAULT_DESKTOP_LIMITS } from "./desktop-limits.js";
 import { treeCeilingFrom } from "./desktop-budget.js";
 import { BUILTIN_DEFAULTS, envLayer } from "../../../util/config-store.js";
@@ -186,6 +189,142 @@ describe("the session's target (section 2.2)", () => {
     expect(formatIdentity(desktopTargetFrom({}, "linux", apps.slice(0, 1)))).toBe("exe:/usr/bin/a");
     expect(() => desktopTargetFrom({}, "linux", apps)).toThrow(/^desktop-app-no-target: /);
   });
+
+  it("refuses a permabanned BROWX_DESKTOP_APP and accepts explicit requestedId", () => {
+    const permaban = desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "exe:/usr/bin/b" }, "linux");
+    expect(() =>
+      desktopTargetFrom({ BROWX_DESKTOP_APP: "exe:/usr/bin/b" }, "linux", apps, { permaban }),
+    ).toThrow(/^desktop-app-default-not-listed: /);
+    expect(
+      formatIdentity(desktopTargetFrom({}, "linux", [], { requestedId: "exe:/usr/bin/c" })),
+    ).toBe("exe:/usr/bin/c");
+    expect(() => desktopTargetFrom({}, "linux", [], { requestedId: "not-an-id" })).toThrow(
+      /^desktop-app-id-invalid: /,
+    );
+  });
+});
+
+describe("BROWX_DESKTOP_PERMABAN (RFC 0025 sections 1.2, 3.4, 3.5)", () => {
+  it("unset and empty give no bans", () => {
+    expect(desktopPermabanFrom({}, "macos")).toEqual([]);
+    expect(desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: " , " }, "macos")).toEqual([]);
+  });
+
+  it("parses, trims and drops duplicates without case on macOS and Windows", () => {
+    const mac = desktopPermabanFrom(
+      { BROWX_DESKTOP_PERMABAN: " com.example.bank , COM.EXAMPLE.BANK, com.example.mail " },
+      "macos",
+    ).map(formatIdentity);
+    expect(mac).toEqual(["com.example.bank", "com.example.mail"]);
+
+    const win = desktopPermabanFrom(
+      { BROWX_DESKTOP_PERMABAN: "path:C:\\App\\a.exe,path:c:\\app\\a.exe" },
+      "windows",
+    ).map(formatIdentity);
+    expect(win).toEqual(["path:C:\\App\\a.exe"]);
+  });
+
+  it("refuses any unparseable entry with desktop-setting-invalid (fail closed)", () => {
+    expect(() =>
+      desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "com.example.bank,not-a-bundle" }, "macos"),
+    ).toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/);
+    expect(() =>
+      desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "exe:/usr/bin/*" }, "linux"),
+    ).toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/);
+    for (const badWin of [
+      "path:C:\\Apps\\..\\bank.exe",
+      "path:C:\\PROGRA~1\\Bank\\bank.exe",
+      "path:C:\\Apps\\bank.exe.",
+      "path:C:\\Apps \\bank.exe",
+      "path:C:\\Windows\\System32\\cmd.exe::$DATA",
+      "path:C:\\Apps\\bank.exe:stream",
+      "path:C:foo",
+    ]) {
+      expect(() => desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: badWin }, "windows")).toThrow(
+        /^desktop-setting-invalid: BROWX_DESKTOP_PERMABAN/,
+      );
+    }
+  });
+
+  it("deduplicates canonicalized Windows and Linux path aliases", () => {
+    expect(
+      desktopPermabanFrom(
+        { BROWX_DESKTOP_PERMABAN: "path:C:\\Apps\\.\\bank.exe,path:c:\\apps\\\\bank.exe" },
+        "windows",
+      ).map(formatIdentity),
+    ).toEqual(["path:C:\\Apps\\bank.exe"]);
+    expect(
+      desktopPermabanFrom(
+        { BROWX_DESKTOP_PERMABAN: "exe:/usr//bin/./bank,exe:/usr/bin/bank" },
+        "linux",
+      ).map(formatIdentity),
+    ).toEqual(["exe:/usr/bin/bank"]);
+  });
+});
+
+describe("BROWX_DESKTOP_APPS_SOURCE (RFC 0025 section 3.5)", () => {
+  const apps = desktopAppsFrom(
+    { BROWX_DESKTOP_APPS: "com.example.mail,com.example.notes" },
+    "macos",
+  );
+
+  it("unset and empty give no file-sourced ids", () => {
+    expect(desktopAppsSourceFrom({}, "macos", apps)).toEqual([]);
+    expect(desktopAppsSourceFrom({ BROWX_DESKTOP_APPS_SOURCE: " , " }, "macos", apps)).toEqual([]);
+  });
+
+  it("parses and deduplicates ids that are on BROWX_DESKTOP_APPS", () => {
+    const src = desktopAppsSourceFrom(
+      { BROWX_DESKTOP_APPS_SOURCE: " com.example.notes , COM.EXAMPLE.NOTES " },
+      "macos",
+      apps,
+    ).map(formatIdentity);
+    expect(src).toEqual(["com.example.notes"]);
+  });
+
+  it("fails closed with desktop-setting-invalid on unparseable or unlisted entries", () => {
+    expect(() =>
+      desktopAppsSourceFrom({ BROWX_DESKTOP_APPS_SOURCE: "not-a-bundle" }, "macos", apps),
+    ).toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_APPS_SOURCE/);
+    expect(() =>
+      desktopAppsSourceFrom({ BROWX_DESKTOP_APPS_SOURCE: "com.example.unlisted" }, "macos", apps),
+    ).toThrow(/^desktop-setting-invalid: BROWX_DESKTOP_APPS_SOURCE/);
+  });
+});
+
+describe("BROWX_DESKTOP_APPS_EXPIRES (RFC 0025 section 3.5)", () => {
+  it("unset and empty give an empty map", () => {
+    expect(desktopAppsExpiresFrom({}, "macos").size).toBe(0);
+    expect(desktopAppsExpiresFrom({ BROWX_DESKTOP_APPS_EXPIRES: " , " }, "macos").size).toBe(0);
+  });
+
+  it("parses id=unix-seconds pairs into unix ms, accepting 0 and past timestamps", () => {
+    const map = desktopAppsExpiresFrom(
+      {
+        BROWX_DESKTOP_APPS_EXPIRES: "company.thebrowser.Browser=1700000000,com.apple.Terminal=0",
+      },
+      "macos",
+    );
+    expect(map.get(desktopIdentityKey(parseIdentity("macos", "COMPANY.THEBROWSER.BROWSER")))).toBe(
+      1_700_000_000_000,
+    );
+    expect(map.get(desktopIdentityKey(parseIdentity("macos", "com.apple.Terminal")))).toBe(0);
+  });
+
+  it.each([
+    ["missing equals", "company.thebrowser.Browser"],
+    ["empty id", "=1700000000"],
+    ["bad identity", "not-a-bundle=1700000000"],
+    ["non-integer timestamp", "company.thebrowser.Browser=1700.5"],
+    ["negative timestamp", "company.thebrowser.Browser=-10"],
+    ["alpha timestamp", "company.thebrowser.Browser=never"],
+    ["overflow timestamp", "company.thebrowser.Browser=999999999999999999"],
+    ["duplicate id differing in case", "com.apple.Terminal=100,COM.APPLE.TERMINAL=200"],
+  ])("fails closed with desktop-setting-invalid on %s", (_label, value) => {
+    expect(() => desktopAppsExpiresFrom({ BROWX_DESKTOP_APPS_EXPIRES: value }, "macos")).toThrow(
+      /^desktop-setting-invalid: BROWX_DESKTOP_APPS_EXPIRES/,
+    );
+  });
 });
 
 describe("the other variables fail closed", () => {
@@ -225,6 +364,9 @@ describe("no config-store key (section 2.2)", () => {
   it("the env layer ignores every BROWX_DESKTOP_* variable", () => {
     const layer = envLayer({
       BROWX_DESKTOP_APPS: "exe:/usr/bin/a",
+      BROWX_DESKTOP_APPS_SOURCE: "exe:/usr/bin/a",
+      BROWX_DESKTOP_APPS_EXPIRES: "exe:/usr/bin/a=1700000000",
+      BROWX_DESKTOP_PERMABAN: "exe:/usr/bin/b",
       BROWX_DESKTOP_APP: "exe:/usr/bin/a",
       BROWX_DESKTOP_MAX_INPUTS: "1",
       BROWX_DESKTOP_HUMAN_IDLE_MS: "0",

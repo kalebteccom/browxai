@@ -121,3 +121,23 @@ export function permabanRefusal(
     { identity: formatIdentity(id), list: "built-in", listed },
   );
 }
+
+/** The refusal for an app on the person's block list (BROWX_DESKTOP_PERMABAN
+ *  or the settings file's `desktopPermaban`, RFC 0025 row R3). Names no
+ *  identity in prose; the identity rides in `detail` with `list: "person"`.
+ *  Overrides Permanent Allow and refuses without any prompt. */
+export function personPermabanRefusal(
+  id: DesktopIdentity,
+  verb: DesktopAppVerb,
+  listed: boolean,
+): DesktopError {
+  const why =
+    `An agent can't ${VERB_PHRASE[verb]} that app. It is on the blocked desktop apps list, ` +
+    "which overrides every allow and refuses without asking.";
+  const note = listed ? ` Listing it on ${APPS_ENV} doesn't change this.` : "";
+  return new DesktopError(DESKTOP_EXTRA_CODES.permabanned, why + note, {
+    identity: formatIdentity(id),
+    list: "person",
+    listed,
+  });
+}

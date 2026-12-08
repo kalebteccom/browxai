@@ -5,6 +5,9 @@
 // refuses the session, and never turns into "no list" or "no limit".
 //
 //   BROWX_DESKTOP_APPS            the allowlist, comma-separated identities
+//   BROWX_DESKTOP_APPS_SOURCE     launcher handoff: ids from the settings file
+//   BROWX_DESKTOP_APPS_EXPIRES    launcher handoff: `id=unix-seconds` expiry pairs
+//   BROWX_DESKTOP_PERMABAN        blocked apps (additive over built-in bans)
 //   BROWX_DESKTOP_APP             the default target, which must be on the list
 //   BROWX_DESKTOP_QUIT_ON_CLOSE   `1`: closing a session quits an app it launched
 //   BROWX_DESKTOP_HUMAN_IDLE_MS   the human-first pause, default 1500
@@ -22,9 +25,17 @@
 
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
-import { parseIdentity, sameIdentity, type DesktopIdentity } from "./desktop-identity.js";
+import {
+  desktopIdentityKey,
+  parseIdentity,
+  sameIdentity,
+  type DesktopIdentity,
+} from "./desktop-identity.js";
 
 export const APPS_ENV = "BROWX_DESKTOP_APPS";
+export const APPS_SOURCE_ENV = "BROWX_DESKTOP_APPS_SOURCE";
+export const APPS_EXPIRES_ENV = "BROWX_DESKTOP_APPS_EXPIRES";
+export const PERMABAN_ENV = "BROWX_DESKTOP_PERMABAN";
 export const APP_ENV = "BROWX_DESKTOP_APP";
 export const QUIT_ON_CLOSE_ENV = "BROWX_DESKTOP_QUIT_ON_CLOSE";
 export const HUMAN_IDLE_ENV = "BROWX_DESKTOP_HUMAN_IDLE_MS";
@@ -46,6 +57,131 @@ export function desktopAppsFrom(
     if (part.trim() === "") continue;
     const id = parseIdentity(platform, part);
     if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_PERMABAN for `platform`, in order, duplicates dropped
+ *  (RFC 0025 sections 1.2, 3.4, 3.5). Additive only: built-in bans are always
+ *  enforced ahead of this list and can never be removed. An entry that does
+ *  not parse throws `desktop-setting-invalid` so every desktop session fails
+ *  closed. Unset or empty gives `[]`. */
+export function desktopPermabanFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+): DesktopIdentity[] {
+  const out: DesktopIdentity[] = [];
+  for (const part of (env[PERMABAN_ENV] ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed === "") continue;
+    let id: DesktopIdentity;
+    try {
+      id = parseIdentity(platform, trimmed);
+    } catch (err) {
+      const detail =
+        err instanceof DesktopError ? err.message.slice(err.code.length + 2) : String(err);
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${PERMABAN_ENV} contains an invalid entry: ${detail}`,
+      );
+    }
+    if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_APPS_SOURCE for `platform` (RFC 0025 section 3.5): the subset
+ *  of BROWX_DESKTOP_APPS that came from the app's settings file, so the policy
+ *  can tell file-sourced allows (R4, R5) from env-sourced allows (R6, R7).
+ *  Fails closed with `desktop-setting-invalid` on an unparseable entry or one
+ *  missing from BROWX_DESKTOP_APPS. Unset or empty gives `[]`. */
+export function desktopAppsSourceFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  apps: readonly DesktopIdentity[],
+): DesktopIdentity[] {
+  const out: DesktopIdentity[] = [];
+  for (const part of (env[APPS_SOURCE_ENV] ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed === "") continue;
+    let id: DesktopIdentity;
+    try {
+      id = parseIdentity(platform, trimmed);
+    } catch (err) {
+      const detail =
+        err instanceof DesktopError ? err.message.slice(err.code.length + 2) : String(err);
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_SOURCE_ENV} contains an invalid entry: ${detail}`,
+      );
+    }
+    if (!onDesktopList(apps, id)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_SOURCE_ENV} names "${trimmed}", which is not on ${APPS_ENV}.`,
+      );
+    }
+    if (!onDesktopList(out, id)) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_APPS_EXPIRES for `platform` (RFC 0025 section 3.5): comma-
+ *  separated `id=unix-seconds` pairs handed off by the launcher for high-reach
+ *  file allows. Returns a map keyed by `desktopIdentityKey(id)` with values in
+ *  unix milliseconds. Past timestamps are accepted and mean expired. Any
+ *  malformed pair, invalid identity, non-integer timestamp or duplicate
+ *  identity throws `desktop-setting-invalid` (fail closed). */
+export function desktopAppsExpiresFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const part of (env[APPS_EXPIRES_ENV] ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed === "") continue;
+    const eq = trimmed.lastIndexOf("=");
+    if (eq <= 0) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_EXPIRES_ENV} entry "${trimmed}" must have the form "id=unix-seconds".`,
+      );
+    }
+    const rawId = trimmed.slice(0, eq).trim();
+    const rawSec = trimmed.slice(eq + 1).trim();
+    let id: DesktopIdentity;
+    try {
+      id = parseIdentity(platform, rawId);
+    } catch (err) {
+      const detail =
+        err instanceof DesktopError ? err.message.slice(err.code.length + 2) : String(err);
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_EXPIRES_ENV} contains an invalid identity: ${detail}`,
+      );
+    }
+    if (!/^\d+$/.test(rawSec)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_EXPIRES_ENV} expiry for "${rawId}" is "${rawSec}". It takes a whole number of unix seconds.`,
+      );
+    }
+    const sec = Number(rawSec);
+    const ms = sec * 1_000;
+    if (!Number.isSafeInteger(sec) || !Number.isSafeInteger(ms)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_EXPIRES_ENV} expiry for "${rawId}" is out of range.`,
+      );
+    }
+    const key = desktopIdentityKey(id);
+    if (out.has(key)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_EXPIRES_ENV} lists "${rawId}" more than once.`,
+      );
+    }
+    out.set(key, ms);
   }
   return out;
 }
@@ -128,7 +264,8 @@ export function notAllowlistedError(platform: DesktopPlatform): DesktopError {
 }
 
 /**
- * The app a session opens on: BROWX_DESKTOP_APP when it is on the list, else the
+ * The app a session opens on: an explicit `requestedId` from `open_session`,
+ * else BROWX_DESKTOP_APP when it is on the list and not permabanned, else the
  * only entry when the list has one. Several entries and no BROWX_DESKTOP_APP is
  * refused: the engine never picks an app because it happens to be first.
  */
@@ -136,12 +273,24 @@ export function desktopTargetFrom(
   env: NodeJS.ProcessEnv,
   platform: DesktopPlatform,
   apps: readonly DesktopIdentity[],
+  opts?: { permaban?: readonly DesktopIdentity[]; requestedId?: string },
 ): DesktopIdentity {
+  const requested = opts?.requestedId?.trim();
+  if (requested !== undefined) {
+    try {
+      return parseIdentity(platform, requested);
+    } catch (err) {
+      const detail =
+        err instanceof DesktopError ? err.message.slice(err.code.length + 2) : String(err);
+      throw new DesktopError(DESKTOP_EXTRA_CODES.idInvalid, detail);
+    }
+  }
   if (apps.length === 0) throw notAllowlistedError(platform);
+  const permaban = opts?.permaban ?? [];
   const raw = env[APP_ENV]?.trim();
   if (raw) {
     const wanted = parseIdentity(platform, raw);
-    if (onDesktopList(apps, wanted)) return wanted;
+    if (onDesktopList(apps, wanted) && !onDesktopList(permaban, wanted)) return wanted;
     throw new DesktopError(
       DESKTOP_EXTRA_CODES.defaultNotListed,
       `${APP_ENV} names "${raw}", which is not on ${APPS_ENV}. The default target must be one ` +

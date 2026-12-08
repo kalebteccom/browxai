@@ -129,6 +129,12 @@ export interface SessionOptions {
    *  session's own bridge wraps the same channel once the session is built.
    *  Internal: never set from the wire. */
   operator?: OperatorChannel | null;
+  /** Target desktop app identity for `open_session` when opening a desktop
+   *  session on an explicit app (RFC 0025 section 1.3). */
+  desktopApp?: { id: string };
+  /** Per-server desktop permission runtime (prompt cooldown and live
+   *  file-derived allows). Internal: never set from the wire. */
+  desktopRuntime?: import("../engine/adapters/desktop/desktop-prompt-cooldown.js").DesktopPolicyRuntime;
 }
 
 export interface BrowserSession {

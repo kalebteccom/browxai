@@ -7,7 +7,7 @@ import type { OperatorAsk, OperatorChannel } from "../helper/operator-channel.js
 import { operatorTimedOut } from "../helper/operator-channel.js";
 import { requestFrame } from "../helper/operator-frames.js";
 import type { ConfirmHook } from "../util/capabilities.js";
-import { confirmNativeDesktopApp } from "./confirm.js";
+import { confirmNativeDesktopApp, isConfirmDenial } from "./confirm.js";
 import {
   AX_ENHANCED_OPEN_WHY,
   AX_TREE_OPEN_WHY,
@@ -231,5 +231,39 @@ describe("with no channel, or with the hook off", () => {
     expect(decision).toEqual(await legacy(off));
     expect(decision.reason).toContain("is not in BROWX_CONFIRM_REQUIRED");
     expect(op.asks).toHaveLength(0);
+  });
+});
+
+describe("rememberable and remember validation (RFC 0025 section 3.6)", () => {
+  const REMEMBERABLE_ASK: DesktopOpenAsk = {
+    identity: "com.example.notes",
+    why: "not on BROWX_DESKTOP_APPS",
+    sessionId: "notes",
+    rememberable: true,
+  };
+
+  it("emits rememberable on the prompt and returns saved or failed on approve", async () => {
+    for (const remember of ["saved", "failed"] as const) {
+      const op = channel(async () => ({ decision: "approve", remember }) as never);
+      const decision = await confirmDesktopOpen(REMEMBERABLE_ASK, { hooks: HOOKS, operator: op });
+      expect(decision).toEqual({ ok: true, reason: "human-approved", asked: true, remember });
+      expect(op.asks[0]?.prompt).toMatchObject({ rememberable: true });
+    }
+  });
+
+  it("rejects remember on a deny, on a non-rememberable request, or with an unknown value as a denial", async () => {
+    const cases: Array<[DesktopOpenAsk, Record<string, unknown>]> = [
+      [REMEMBERABLE_ASK, { decision: "deny", remember: "saved" }],
+      [ASK, { decision: "approve", remember: "saved" }],
+      [REMEMBERABLE_ASK, { decision: "approve", remember: "always" }],
+      [REMEMBERABLE_ASK, { decision: "approve", remember: true }],
+    ];
+    for (const [ask, rawAnswer] of cases) {
+      const op = channel(async () => rawAnswer as never);
+      const decision = await confirmDesktopOpen(ask, { hooks: HOOKS, operator: op });
+      expect(decision.ok).toBe(false);
+      expect(decision.reason).toContain("invalid-answer");
+      expect(isConfirmDenial(decision)).toBe(true);
+    }
   });
 });

@@ -66,6 +66,10 @@ export const DESKTOP_EXTRA_CODES = {
   permabanned: "desktop-app-permabanned",
   /** A session open or launch that needs a person, refused because nobody was asked. */
   needsPerson: "desktop-app-needs-person",
+  /** Another desktop prompt is already pending in this daemon (RFC 0025 section 1.3). */
+  promptBusy: "desktop-app-prompt-busy",
+  /** Three denials for the same app within 10 minutes block further prompts for 10 minutes. */
+  promptCooldown: "desktop-app-prompt-cooldown",
   /** A limit or budget variable that is not a whole number. */
   settingInvalid: "desktop-setting-invalid",
   /** The helper speaks a different protocol version. */
@@ -124,7 +128,7 @@ export const DESKTOP_EXTRA_CODES = {
 
 /** Machine-readable facts a refusal carries next to its text. The text may be
  *  shown to a person and names no identity; the identity rides here. */
-export type DesktopRefusalDetail = Readonly<Record<string, string | boolean>>;
+export type DesktopRefusalDetail = Readonly<Record<string, string | number | boolean>>;
 
 export class DesktopError extends Error {
   readonly code: string;
