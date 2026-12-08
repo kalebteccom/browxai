@@ -47,16 +47,19 @@ private func certificateOrganizationName(_ cert: SecCertificate) -> String? {
     return nil
 }
 
-/// Inspect a macOS app bundle URL with Security.framework and classify its
-/// signer via `classifyDesktopAppSigner`. Fails closed to `.unsigned`.
-func inspectAppBundleSigner(at url: URL) -> DesktopAppSigner {
+/// Inspect a macOS app bundle URL with Security.framework (`kSecCSStrictValidate`)
+/// and classify its signer via `classifyDesktopAppSigner`. When `expectedBundleID`
+/// is supplied, requires the signed code directory identifier
+/// (`kSecCodeInfoIdentifier`) to match `expectedBundleID`. Fails closed to `.unsigned`.
+func inspectAppBundleSigner(at url: URL, expectedBundleID: String? = nil) -> DesktopAppSigner {
     var staticCodeOpt: SecStaticCode?
     guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCodeOpt) == errSecSuccess,
         let staticCode = staticCodeOpt
     else { return .unsigned }
 
-    // Basic cryptographic signature check over the executable, Info.plist, and sealed resources.
-    let validStatus = SecStaticCodeCheckValidity(staticCode, [], nil)
+    // Strict cryptographic signature verification (`codesign --verify --strict`).
+    let strictFlags = SecCSFlags(rawValue: kSecCSStrictValidate)
+    let validStatus = SecStaticCodeCheckValidity(staticCode, strictFlags, nil)
     guard validStatus == errSecSuccess else { return .unsigned }
 
     var infoCF: CFDictionary?
@@ -69,12 +72,19 @@ func inspectAppBundleSigner(at url: URL) -> DesktopAppSigner {
     let isAdHoc = (rawFlags & SecCodeSignatureFlags.adhoc.rawValue) != 0
     if isAdHoc { return .unsigned }
 
+    let signedIdentifier = info[kSecCodeInfoIdentifier as String] as? String
+    if let expected = expectedBundleID {
+        guard let signed = signedIdentifier, !signed.isEmpty, sameBundleId(signed, expected) else {
+            return .unsigned
+        }
+    }
+
     func satisfies(_ requirementText: String) -> Bool {
         var reqOpt: SecRequirement?
         guard SecRequirementCreateWithString(requirementText as CFString, [], &reqOpt) == errSecSuccess,
             let req = reqOpt
         else { return false }
-        return SecStaticCodeCheckValidity(staticCode, [], req) == errSecSuccess
+        return SecStaticCodeCheckValidity(staticCode, strictFlags, req) == errSecSuccess
     }
 
     let isApple = satisfies(appleCodeRequirementString)
@@ -98,12 +108,14 @@ func inspectAppBundleSigner(at url: URL) -> DesktopAppSigner {
             isIdentifiedDeveloper: isDeveloper,
             teamID: teamID,
             organization: organization,
-            subjectSummary: subjectSummary))
+            subjectSummary: subjectSummary,
+            signedIdentifier: signedIdentifier,
+            expectedBundleID: expectedBundleID))
 }
 
 /// Inspect an app bundle URL for display name, code signer, and icon path.
-/// Verifies that the bundle's own `CFBundleIdentifier` matches `expectedBundleID`
-/// when supplied.
+/// Verifies both the bundle's `CFBundleIdentifier` and its signed code directory
+/// identifier (`kSecCodeInfoIdentifier`) match `expectedBundleID` when supplied.
 func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> DesktopAppFacts {
     guard let bundle = Bundle(url: url) else {
         return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
@@ -116,7 +128,7 @@ func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> Desk
     let name = desktopAppDisplayName(
         localizedInfo: bundle.localizedInfoDictionary,
         info: bundle.infoDictionary)
-    let signer = inspectAppBundleSigner(at: url)
+    let signer = inspectAppBundleSigner(at: url, expectedBundleID: expectedBundleID)
     return DesktopAppFacts(displayName: name, signer: signer, bundlePath: url.path)
 }
 
@@ -137,6 +149,7 @@ final class LaunchServicesDesktopAppFacts: DesktopAppFactsProvider {
 /// on `deliver` (the main queue in the app).
 final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
     private let keychain: DesktopSealKeychainStore
+    private let facts: DesktopAppFactsProvider
     private let home: String
     private let now: () -> Date
     private let generateKey: () -> Data?
@@ -146,6 +159,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
 
     init(
         keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
+        facts: DesktopAppFactsProvider = LaunchServicesDesktopAppFacts(),
         home: String = NSHomeDirectory(),
         now: @escaping () -> Date = Date.init,
         generateKey: @escaping () -> Data? = generateDesktopSealKey,
@@ -153,6 +167,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
     ) {
         self.keychain = keychain
+        self.facts = facts
         self.home = home
         self.now = now
         self.generateKey = generateKey
@@ -170,9 +185,21 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
 
     /// Synchronous sealed write + post-write re-read + seal and presence check
     /// (RFC 0025 section 3.6 step 3).
+    ///
+    /// SECURITY:
+    /// - Re-verifies `facts.appFacts(bundleID:).signer.isRememberable` right
+    ///   before writing to close TOCTOU bundle swaps while Touch ID is up.
+    /// - Refuses any bundle ID present in the keychain's `mirroredPermaban` or
+    ///   in the on-disk file's `desktopPermaban` list.
     func persistAlwaysAllowSync(bundleID: String) -> DesktopAlwaysAllowPersistResult {
         guard isValidBundleId(bundleID), !isBuiltInPermabanned(bundleID) else { return .failed }
         if !allowHighReach, desktopHighReachCategory(bundleID) != nil { return .failed }
+        // TOCTOU defense: re-verify the installed bundle's signature right before persisting.
+        guard facts.appFacts(bundleID: bundleID).signer.isRememberable else { return .failed }
+        // Defense against ban bypass: refuse any app mirrored as permabanned in the keychain.
+        if keychain.read().mirroredPermaban.contains(where: { sameBundleId($0, bundleID) }) {
+            return .failed
+        }
 
         let settingsPath = daemonSettingsPath(home: home)
         let expected: Data?

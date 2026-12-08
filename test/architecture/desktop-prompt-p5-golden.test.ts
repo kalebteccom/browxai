@@ -69,11 +69,16 @@ describe("RFC 0025 Slice P5: prompt model, feature negotiation, and build wiring
       'request.kind == .approval && request.scope == "native_desktop_app"',
     );
 
-    // Unsigned / ad-hoc / invalid apps are NEVER rememberable.
+    // Unsigned / ad-hoc / invalid / identifier-mismatched apps are NEVER rememberable.
     expect(factsModel).toContain("case .unsigned: return false");
     expect(factsModel).toContain(
       "guard inputs.signatureValid, !inputs.isAdHoc else { return .unsigned }",
     );
+    expect(factsModel).toContain("case permabanned");
+    expect(factsIO).toContain("kSecCSStrictValidate");
+    expect(factsIO).toContain("kSecCodeInfoIdentifier");
+    expect(factsIO).toContain("guard facts.appFacts(bundleID: bundleID).signer.isRememberable");
+    expect(factsIO).toContain("keychain.read().mirroredPermaban");
     expect(approval).toContain("guard facts.signer.isRememberable else { return false }");
 
     // Write-then-answer through P4 writeSealedDaemonSettings with authorizedAllowIds + post-write verify.

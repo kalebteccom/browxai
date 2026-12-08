@@ -78,6 +78,11 @@ struct DesktopAppSignatureInputs: Equatable {
     let teamID: String?
     let organization: String?
     let subjectSummary: String?
+    /// Signed code identifier (`kSecCodeInfoIdentifier`) from the code directory.
+    let signedIdentifier: String?
+    /// Expected bundle identifier being authorized; when present, `signedIdentifier`
+    /// must exist and match case-insensitively or classification fails closed to `.unsigned`.
+    let expectedBundleID: String?
 
     init(
         signatureValid: Bool,
@@ -86,7 +91,9 @@ struct DesktopAppSignatureInputs: Equatable {
         isIdentifiedDeveloper: Bool,
         teamID: String? = nil,
         organization: String? = nil,
-        subjectSummary: String? = nil
+        subjectSummary: String? = nil,
+        signedIdentifier: String? = nil,
+        expectedBundleID: String? = nil
     ) {
         self.signatureValid = signatureValid
         self.isAdHoc = isAdHoc
@@ -95,6 +102,8 @@ struct DesktopAppSignatureInputs: Equatable {
         self.teamID = teamID
         self.organization = organization
         self.subjectSummary = subjectSummary
+        self.signedIdentifier = signedIdentifier
+        self.expectedBundleID = expectedBundleID
     }
 }
 
@@ -148,9 +157,14 @@ func extractDeveloperDisplayName(organization: String?, subjectSummary: String?,
 
 /// Classify an app bundle's signature into `.apple`, `.identifiedDeveloper`,
 /// or `.unsigned`. Fails closed to `.unsigned` on any invalid, ad-hoc,
-/// self-signed, incomplete, or unverifiable signature.
+/// self-signed, incomplete, identifier-mismatched, or unverifiable signature.
 func classifyDesktopAppSigner(_ inputs: DesktopAppSignatureInputs) -> DesktopAppSigner {
     guard inputs.signatureValid, !inputs.isAdHoc else { return .unsigned }
+    if let expected = inputs.expectedBundleID {
+        guard let signed = inputs.signedIdentifier, !signed.isEmpty, sameBundleId(signed, expected) else {
+            return .unsigned
+        }
+    }
     if inputs.isAppleSigned { return .apple }
     guard inputs.isIdentifiedDeveloper,
         let team = inputs.teamID,
@@ -182,6 +196,7 @@ protocol DesktopAlwaysAllowWriter: AnyObject {
 enum DesktopAlwaysAllowPrepareError: Error, Equatable {
     case invalidBundleId
     case builtInBan
+    case permabanned
     case highReachNotRememberable
     case tooManyEntries
 }
@@ -193,6 +208,7 @@ enum DesktopAlwaysAllowPrepareError: Error, Equatable {
 /// SECURITY:
 /// - Refuses invalid bundle IDs and built-in Permaban entries (Browxai family,
 ///   System Settings, SecurityAgent, etc.).
+/// - Refuses any bundle ID already on the person's `desktopPermaban` list.
 /// - Refuses high-reach apps unless `allowHighReach` is explicitly enabled
 ///   (false in Slice P5; Slice P8 enables high-reach "Always allow" later).
 /// - Never removes or weakens any existing `desktopPermaban` entry.
@@ -205,6 +221,11 @@ func prepareAlwaysAllowSettingsWrite(
 ) -> Result<DaemonSettings, DesktopAlwaysAllowPrepareError> {
     guard isValidBundleId(bundleID) else { return .failure(.invalidBundleId) }
     guard !isBuiltInPermabanned(bundleID) else { return .failure(.builtInBan) }
+    if let existing = current,
+        existing.permabannedDesktopIds.contains(where: { sameBundleId($0, bundleID) })
+    {
+        return .failure(.permabanned)
+    }
     if !allowHighReach, desktopHighReachCategory(bundleID) != nil {
         return .failure(.highReachNotRememberable)
     }

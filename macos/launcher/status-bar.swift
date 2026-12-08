@@ -161,10 +161,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             paths: OperatorPaths.forHome(NSHomeDirectory()), expectation: expectation,
             inspector: OperatorSystemPeerInspector(expectation: expectation),
             daemon: LaunchdOperatorDaemonControl(label: validatedCurrentAgentLabel()))
+        let appFacts = LaunchServicesDesktopAppFacts()
         let coordinator = PromptCoordinator(
             presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
-            facts: LaunchServicesDesktopAppFacts(),
-            persister: SealedDesktopAlwaysAllowWriter(),
+            facts: appFacts,
+            persister: SealedDesktopAlwaysAllowWriter(facts: appFacts),
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { [weak self] line in
                 self?.lastFeedback = ActionFeedback(message: line)

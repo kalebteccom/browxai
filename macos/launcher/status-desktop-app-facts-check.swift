@@ -120,11 +120,23 @@ extension StatusModelCheck {
             ("empty developer name", DesktopAppSignatureInputs(
                 signatureValid: true, isAdHoc: false, isAppleSigned: false, isIdentifiedDeveloper: true,
                 teamID: "ABCDE12345", organization: "  \u{200B} ", subjectSummary: nil)),
+            ("signed code identifier mismatch", DesktopAppSignatureInputs(
+                signatureValid: true, isAdHoc: false, isAppleSigned: true, isIdentifiedDeveloper: false,
+                signedIdentifier: "com.apple.TextEdit", expectedBundleID: "com.example.Notes")),
+            ("missing signed code identifier when expected", DesktopAppSignatureInputs(
+                signatureValid: true, isAdHoc: false, isAppleSigned: true, isIdentifiedDeveloper: false,
+                signedIdentifier: nil, expectedBundleID: "com.example.Notes")),
         ]
         for (label, inputs) in failClosedCases {
             let signer = classifyDesktopAppSigner(inputs)
             check(signer == .unsigned && !signer.isRememberable, "signer fail-closed (\(label)): unsigned and not rememberable")
         }
+        // Matching signed code identifier (case-insensitive) succeeds.
+        let matchingId = classifyDesktopAppSigner(
+            DesktopAppSignatureInputs(
+                signatureValid: true, isAdHoc: false, isAppleSigned: true, isIdentifiedDeveloper: false,
+                signedIdentifier: "COM.APPLE.CALCULATOR", expectedBundleID: "com.apple.calculator"))
+        check(matchingId == .apple && matchingId.isRememberable, "signer: matching signedIdentifier passes case-insensitively")
     }
 
     static func checkPrepareAlwaysAllowModel() {
@@ -159,7 +171,7 @@ extension StatusModelCheck {
             check(false, "prepare always-allow: v1 migration succeeds")
         }
 
-        // Preserves existing person permaban (never weakens bans).
+        // Preserves existing person permaban (never weakens bans) and refuses permabanned targets.
         let withBan = DaemonSettings(
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [],
@@ -169,6 +181,9 @@ extension StatusModelCheck {
         } else {
             check(false, "prepare always-allow: preserves bans")
         }
+        check(
+            prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.bank", now: now) == .failure(.permabanned),
+            "prepare always-allow: refuses user-permabanned app (case-insensitive)")
 
         // Refuses invalid bundle ID, Browxai self, built-in permaban, and high-reach in P5.
         check(
@@ -224,12 +239,19 @@ extension StatusModelCheck {
 
         let fixedKey = Data(repeating: 0x42, count: desktopSealKeyBytes)
         let fixedNow = Date(timeIntervalSince1970: 1_796_724_120)
+        let signedFacts = FakeDesktopAppFactsProvider()
+        signedFacts.factsByBundleID["com.example.Notes"] = DesktopAppFacts(displayName: "Notes", signer: .apple)
+        signedFacts.factsByBundleID["com.example.Calc"] = DesktopAppFacts(
+            displayName: "Calc", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
+        signedFacts.factsByBundleID["com.example.Draw"] = DesktopAppFacts(displayName: "Draw", signer: .apple)
+        signedFacts.factsByBundleID["com.example.Bank"] = DesktopAppFacts(displayName: "Bank", signer: .apple)
+        signedFacts.factsByBundleID["com.example.Unsigned"] = DesktopAppFacts(displayName: "Unsigned", signer: .unsigned)
 
         // 1. Fresh write creates a sealed v2 file, verified on re-read.
         let home1 = makeSubHome("h1")
         let kc1 = InMemoryDesktopSealKeychainStore(.missing)
         let writer1 = SealedDesktopAlwaysAllowWriter(
-            keychain: kc1, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kc1, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writer1.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .saved, "sealed writer: fresh save succeeds")
         if case .valid(let reread) = readDaemonSettings(home: home1) {
             check(
@@ -279,7 +301,7 @@ extension StatusModelCheck {
         let homeLocked = makeSubHome("h-locked")
         let kcLocked = InMemoryDesktopSealKeychainStore(.locked)
         let writerLocked = SealedDesktopAlwaysAllowWriter(
-            keychain: kcLocked, home: homeLocked, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kcLocked, facts: signedFacts, home: homeLocked, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerLocked.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: locked keychain returns .failed")
         check(readDaemonSettings(home: homeLocked) == .absent, "sealed writer: locked keychain writes nothing to disk")
 
@@ -293,7 +315,7 @@ extension StatusModelCheck {
         try? badBytes.write(to: URL(fileURLWithPath: badPath))
         let kcBad = InMemoryDesktopSealKeychainStore(.missing)
         let writerBad = SealedDesktopAlwaysAllowWriter(
-            keychain: kcBad, home: homeBad, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kcBad, facts: signedFacts, home: homeBad, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerBad.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: invalid file returns .failed")
         check(fm.contents(atPath: badPath) == badBytes, "sealed writer: invalid file is untouched")
 
@@ -305,16 +327,48 @@ extension StatusModelCheck {
         defer { chmod(roSupport, 0o700) }
         let kcRO = InMemoryDesktopSealKeychainStore(.missing)
         let writerRO = SealedDesktopAlwaysAllowWriter(
-            keychain: kcRO, home: homeRO, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kcRO, facts: signedFacts, home: homeRO, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRO.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: read-only dir returns .failed")
 
         // 7. Refuses built-in permaban and high-reach without touching keychain.
         let kcRefuse = InMemoryDesktopSealKeychainStore(.missing)
         let writerRefuse = SealedDesktopAlwaysAllowWriter(
-            keychain: kcRefuse, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kcRefuse, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer: refuses System Settings")
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .failed, "sealed writer: refuses high-reach Terminal in P5")
         check(kcRefuse.writes.isEmpty && kcRefuse.replaceUntrustedCalls.isEmpty, "sealed writer: refused ids never touch keychain")
+
+        // 8. Refuses unsigned or missing/unverifiable bundle right before persisting (TOCTOU defense).
+        let homeUnsigned = makeSubHome("h-unsigned")
+        let kcUnsigned = InMemoryDesktopSealKeychainStore(.missing)
+        let writerUnsigned = SealedDesktopAlwaysAllowWriter(
+            keychain: kcUnsigned, facts: signedFacts, home: homeUnsigned, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+        check(writerUnsigned.persistAlwaysAllowSync(bundleID: "com.example.Unsigned") == .failed, "sealed writer: refuses unsigned app")
+        check(writerUnsigned.persistAlwaysAllowSync(bundleID: "com.example.NotInstalled") == .failed, "sealed writer: refuses unverifiable missing app")
+        check(readDaemonSettings(home: homeUnsigned) == .absent && kcUnsigned.writes.isEmpty, "sealed writer: unsigned/missing writes nothing")
+
+        // 9. Refuses user-permabanned app present in on-disk desktopPermaban.
+        let homeBanned = makeSubHome("h-banned")
+        let kcBanned = InMemoryDesktopSealKeychainStore(.missing)
+        let bannedSeed = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [],
+            desktopPermaban: [DesktopPermabanEntry(id: "com.example.Bank", added: "2026-12-08T00:00:00Z")])
+        _ = writeSealedDaemonSettings(bannedSeed, expected: nil, keychain: kcBanned, home: homeBanned, now: fixedNow, generateKey: { fixedKey })
+        let writesBeforeBanCheck = kcBanned.writes.count
+        let writerBanned = SealedDesktopAlwaysAllowWriter(
+            keychain: kcBanned, facts: signedFacts, home: homeBanned, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+        check(writerBanned.persistAlwaysAllowSync(bundleID: "com.example.Bank") == .failed, "sealed writer: refuses user-permabanned app on disk")
+        check(kcBanned.writes.count == writesBeforeBanCheck, "sealed writer: user-permabanned refusal does not advance keychain")
+
+        // 10. Refuses app present in keychain mirroredPermaban even when disk file is absent!
+        let homeMirrored = makeSubHome("h-mirrored")
+        let kcMirrored = InMemoryDesktopSealKeychainStore(
+            .present(DesktopSealKeychainRecord(key: fixedKey, generation: 3, lastGoodPermaban: ["com.example.Bank"])))
+        let writerMirrored = SealedDesktopAlwaysAllowWriter(
+            keychain: kcMirrored, facts: signedFacts, home: homeMirrored, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+        check(writerMirrored.persistAlwaysAllowSync(bundleID: "com.example.Bank") == .failed, "sealed writer: refuses keychain mirroredPermaban app")
+        check(readDaemonSettings(home: homeMirrored) == .absent && kcMirrored.writes.isEmpty, "sealed writer: mirroredPermaban refusal writes nothing")
     }
 
     static func checkRealAppleSystemAppFacts() {
@@ -325,5 +379,7 @@ extension StatusModelCheck {
         check(facts.displayName != nil && !(facts.displayName ?? "").isEmpty, "real bundle: Calculator.app has a display name")
         let mismatch = inspectAppBundleFacts(at: calcURL, expectedBundleID: "com.example.Fake")
         check(mismatch.signer == .unsigned && mismatch.displayName == nil, "real bundle: bundle ID mismatch fails closed to unsigned")
+        let signerMismatch = inspectAppBundleSigner(at: calcURL, expectedBundleID: "com.example.Fake")
+        check(signerMismatch == .unsigned && !signerMismatch.isRememberable, "real bundle: signed kSecCodeInfoIdentifier mismatch fails closed to unsigned")
     }
 }

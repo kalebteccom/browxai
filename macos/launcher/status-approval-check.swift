@@ -698,7 +698,7 @@ extension StatusModelCheck {
         let keychain = InMemoryDesktopSealKeychainStore(.missing)
         let fixedKey = Data(repeating: 0x33, count: desktopSealKeyBytes)
         let writer = SealedDesktopAlwaysAllowWriter(
-            keychain: keychain, home: settingsHome,
+            keychain: keychain, facts: facts, home: settingsHome,
             now: { Date(timeIntervalSince1970: 1_796_724_120) },
             generateKey: { fixedKey },
             deliver: { ui.async(execute: $0) })
@@ -815,9 +815,24 @@ extension StatusModelCheck {
             eventually { ui.sync { notices.last } == "Allowed Notes once, but couldn't save it. Next time will ask." },
             "e2e always failed: failed notice recorded")
 
-        // 8. Unsigned app with rememberable: true -> checkbox HIDDEN, Touch ID STILL required, plain approve!
+        // 8. TOCTOU swap to unsigned while Touch ID is on screen -> persist fails closed with remember: "failed"!
+        keychain.readState = .present(DesktopSealKeychainRecord(key: fixedKey, generation: 1, lastGoodPermaban: []))
+        facts.factsByBundleID["com.example.SwapApp"] = DesktopAppFacts(displayName: "SwapApp", signer: .apple)
+        d.request(desktopOpenFrame(id: "req_e8_swap", app: "com.example.SwapApp", category: nil, rememberable: true))
+        check(eventually { shownCount() == 8 }, "e2e toctou: the alert is up")
+        ui.sync { presenter.press(.allowAlways) }
+        check(eventually { ui.sync { auth.isUp } }, "e2e toctou: Touch ID runs")
+        // Bundle swapped to unsigned before Touch ID finishes:
+        facts.factsByBundleID["com.example.SwapApp"] = DesktopAppFacts(displayName: "SwapApp", signer: .unsigned)
+        ui.sync { auth.finish(.authenticated) }
+        expectAnswer("req_e8_swap", "approve", remember: "failed", "TOCTOU swap to unsigned refuses persist and reports failed")
+        if case .valid(let afterSwap) = readDaemonSettings(home: settingsHome) {
+            check(!afterSwap.allowedDesktopIds.contains("com.example.SwapApp"), "e2e toctou: swapped unsigned app NOT saved on disk")
+        }
+
+        // 9. Unsigned app with rememberable: true -> checkbox HIDDEN, Touch ID STILL required, plain approve!
         d.request(desktopOpenFrame(id: "req_e8", app: "com.example.Unsigned", category: nil, rememberable: true))
-        check(eventually { shownCount() == 8 }, "e2e unsigned: the alert is up")
+        check(eventually { shownCount() == 9 }, "e2e unsigned: the alert is up")
         check(ui.sync { presenter.shown.last?.canRemember } == false, "e2e unsigned: checkbox hidden for unsigned app")
         ui.sync { presenter.press(.allowAlways) }
         check(eventually { ui.sync { auth.isUp } }, "e2e unsigned: Allow still requires owner auth")
@@ -825,10 +840,10 @@ extension StatusModelCheck {
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("req_e8", "approve", remember: nil, "unsigned app never sends remember")
 
-        // 9. The app's own timer: with no timeout frame from the daemon, the
+        // 10. The app's own timer: with no timeout frame from the daemon, the
         // server refuses 3 seconds after 90 and the alert comes down.
         d.request(desktopOpenFrame(id: "req_e9", app: "com.apple.Terminal", category: "terminal"))
-        check(eventually { shownCount() == 9 }, "e2e timeout: the alert is up")
+        check(eventually { shownCount() == 10 }, "e2e timeout: the alert is up")
         clock.advance(90_000)
         host.tick()
         usleep(50_000)
@@ -838,9 +853,9 @@ extension StatusModelCheck {
         expectAnswer("req_e9", "deny", "the app's timer refuses at 90 seconds plus the grace")
         check(eventually { ui.sync { presenter.aborts } == 2 }, "e2e timeout: the alert is taken down")
 
-        // 10. The daemon goes away mid-prompt.
+        // 11. The daemon goes away mid-prompt.
         d.request(desktopOpenFrame(id: "req_e10", app: "com.apple.Terminal", category: "terminal"))
-        check(eventually { shownCount() == 10 }, "e2e disconnect: the alert is up")
+        check(eventually { shownCount() == 11 }, "e2e disconnect: the alert is up")
         d.hangUp()
         check(eventually { ui.sync { presenter.aborts } == 3 }, "e2e disconnect: the alert is taken down")
         check(eventually { ui.sync { host.state } == .waiting }, "e2e disconnect: approvals are not connected")
