@@ -6,6 +6,25 @@ interface Props {
   command: string;
 }
 const { command } = Astro.props;
+const isEs = Astro.locals.starlightRoute?.lang === "es";
+const labels = isEs
+  ? {
+      aria: `Copiar comando: ${command}`,
+      idle: "Copiar",
+      copied: "Copiado",
+      failed: "Error al copiar",
+      copiedStatus: "Comando copiado al portapapeles.",
+      failedStatus:
+        "No se pudo copiar. El comando quedó seleccionado, pulsa Ctrl+C o Cmd+C para copiarlo.",
+    }
+  : {
+      aria: `Copy command: ${command}`,
+      idle: "Copy",
+      copied: "Copied",
+      failed: "Copy failed",
+      copiedStatus: "Command copied to the clipboard.",
+      failedStatus: "Copy failed. The command is selected, press Ctrl+C or Cmd+C to copy it.",
+    };
 ---
 
 <div class="browx-install">
@@ -15,13 +34,15 @@ const { command } = Astro.props;
     type="button"
     class="browx-copy"
     data-copy={command}
+    data-copied-msg={labels.copiedStatus}
+    data-failed-msg={labels.failedStatus}
     data-state="idle"
     hidden
-    aria-label={`Copy command: ${command}`}
+    aria-label={labels.aria}
   >
-    <span class="lbl lbl-idle" aria-hidden="true">Copy</span>
-    <span class="lbl lbl-copied" aria-hidden="true">Copied</span>
-    <span class="lbl lbl-failed" aria-hidden="true">Copy failed</span>
+    <span class="lbl lbl-idle" aria-hidden="true">{labels.idle}</span>
+    <span class="lbl lbl-copied" aria-hidden="true">{labels.copied}</span>
+    <span class="lbl lbl-failed" aria-hidden="true">{labels.failed}</span>
   </button>
   <span class="browx-sr-only" role="status" aria-live="polite"></span>
 </div>
@@ -41,9 +62,9 @@ const { command } = Astro.props;
       if (status) {
         status.textContent =
           state === "copied"
-            ? "Command copied to the clipboard."
+            ? (btn.dataset.copiedMsg ?? "")
             : state === "failed"
-              ? "Copy failed. The command is selected, press Ctrl+C or Cmd+C to copy it."
+              ? (btn.dataset.failedMsg ?? "")
               : "";
       }
       window.clearTimeout(timer);
