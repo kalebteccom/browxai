@@ -67,6 +67,8 @@
 //     macos/launcher/status-capability-pane-check.swift \
 //     macos/launcher/status-capability-toggle-model.swift macos/launcher/status-capability-toggle-io.swift \
 //     macos/launcher/status-capability-toggle-check.swift \
+//     macos/launcher/status-desktop-seal-model.swift macos/launcher/status-desktop-seal-io.swift \
+//     macos/launcher/status-desktop-seal-check.swift \
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
@@ -1569,6 +1571,8 @@ enum StatusModelCheck {
         checkStartAgent()
         // The launcher handoff of the settings file (status-daemon-env-check.swift)
         checkDaemonEnvHandoff()
+        // Desktop permissions v2, HMAC seal, migration and handoff goldens (status-desktop-seal-check.swift)
+        checkDesktopSealAndHandoff()
         // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
         checkOwnerAuthentication()
         // A capability switch changes the effective set (status-capability-toggle-check.swift)

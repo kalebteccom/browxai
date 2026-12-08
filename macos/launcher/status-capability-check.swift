@@ -234,7 +234,9 @@ extension StatusModelCheck {
         check(desktopEntryVerdictText(desktopEntryVerdict("company.thebrowser.Browser")) == "Browser: every session open asks you first.", "desktop: Arc is a browser")
         check(desktopEntryVerdictText(desktopEntryVerdict("com.example.mail")) == "Opens with no prompt.", "desktop: unlisted app opens")
         check(desktopEntryVerdict("com.kalebtec.browxai.desktop-helper") == .refuse && desktopEntryVerdictText(.refuse) == "Browxai cannot control itself.", "desktop: Browxai refused")
-        check(desktopEntryVerdict("com.kalebtec.browxai.fixture-macos") == .allow, "desktop: exact ids only")
+        check(desktopEntryVerdict("com.kalebtec.browxai.fixture-macos") == .refuse, "desktop: Browxai family refused")
+        check(desktopEntryVerdict("com.kalebtec.fixture-macos") == .allow, "desktop: non-family fixture allowed")
+        check(desktopEntryVerdict("com.apple.systempreferences") == .refuse, "desktop: built-in permaban refused")
     }
 
     static func checkCapabilityFileReads() {

@@ -253,7 +253,8 @@ func redirectAgentLogs() {
 /// The daemon's environment: PATH, the fixed pass-through list, every BROWX_* the
 /// launcher inherited, then the app's settings file (status-daemon-env-model.swift),
 /// which may only set or clear BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
-/// BROWX_DESKTOP_APP and BROWX_DESKTOP_AX_TREE_APPS. The socket is set last.
+/// BROWX_DESKTOP_APPS_SOURCE, BROWX_DESKTOP_PERMABAN, BROWX_DESKTOP_APP and
+/// BROWX_DESKTOP_AX_TREE_APPS. The socket is set last.
 func agentEnvironment(socket: String, settings: DaemonSettingsHandoff) -> [String: String] {
     let source = ProcessInfo.processInfo.environment
     var environment: [String: String] = ["PATH": agentPath]
@@ -300,10 +301,13 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
     redirectAgentLogs()
     _ = umask(previousMask)
 
-    // The app's settings file, read with the same checks the companion window uses.
+    // The app's settings file, read with the same checks the companion window uses,
+    // verified against the login-keychain desktop lists seal (RFC 0025 section 2.3).
     // A file that cannot be used starts the daemon with the default set and no
-    // desktop app, and the log says so.
-    let settings = daemonSettingsHandoff(readDaemonSettings(home: NSHomeDirectory()))
+    // desktop app; a broken or unreadable seal drops file allows while keeping bans.
+    let sealKeychain = LoginKeychainDesktopSealStore().read()
+    let settings = daemonSettingsHandoff(
+        readDaemonSettings(home: NSHomeDirectory()), keychain: sealKeychain)
     if let line = daemonSettingsHandoffLogLine(settings) { note(line) }
 
     // The operator channel the menu-bar app hosts (status-operator-handoff-model.swift).

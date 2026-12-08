@@ -134,7 +134,15 @@ Windows: the desktop helper's image name from `helper-layout.ts` as a `path:` fi
 
 ### 2.3 Tampering with the store from an allowed app
 
-Any approved text editor (TextEdit, a code editor) can open the settings file and add itself to Permanent Allow. Under default-prompt that editor is one approval away, so RFC 0020 T5 is no longer only "other code the person runs". The control is a **seal**: the app keeps a random 256-bit key in a login-keychain item whose access list names only Browxai's designated requirement, and writes `desktopListsSeal`, an HMAC-SHA-256 over the canonical form of both lists. The launcher, the same signed executable, checks it before the handoff. A file edited by anything else fails the check. Reading the key from another process needs a keychain dialog, which `com.apple.SecurityAgent` draws and the seed refuses. Section 3.4 gives the fail-closed rule.
+Any approved text editor (TextEdit, a code editor) can open the settings file, edit it, or restore an older W3/W6 backup sitting beside it. Under default-prompt that editor is one approval away, so RFC 0020 T5 is no longer only "other code the person runs". The control is a **seal**: the app keeps a random 256-bit key, its SHA-256 `keyCheckValue`, a monotonic positive `generation` counter, and a mirror of `lastGoodPermaban` inside a login file-keychain item whose `SecAccess` ACL names only Browxai's designated requirement. It writes `desktopListsGeneration` and `desktopListsSeal`, an HMAC-SHA-256 over the canonical form of `desktopListsGeneration`, `desktopAlwaysAllow`, `desktopPermaban`, `desktopApp` and `axTreeApps`. (`capabilities` stays outside the seal in P4 because capability toggles still write through the unsealed `writeDaemonSettings` path until the Settings UI unifies writes.)
+
+The launcher, the same signed executable, pins every keychain lookup, add, update and delete to the user's login keychain (`~/Library/Keychains/login.keychain-db`, falling back to `login.keychain`) via `kSecMatchSearchList` and `kSecUseKeychain` instead of trusting the mutable default keychain or search list. It inspects the keychain item's `SecAccess` ACL on every read (and before any update), verifies `keyCheckValue`, checks `file.generation >= record.generation`, and checks `desktopListsSeal` before the handoff. Reading uses both `kSecUseAuthenticationUIFail` and `LAContext.interactionNotAllowed = true` so a locked keychain never hangs launch. A file edited or replayed from a backup fails the check. Before sealing a write, the app verifies the current on-disk file against the keychain and strips any allow, `desktopApp`, or `axTreeApps` entry not backed by either a verified prior file or explicit owner authorization on that write, so an unrelated save never blesses tampered or unverified allows. If a disk write fails after the keychain advances to `generation + 1`, the older `generation` file remains on disk and intentionally fails closed as `stale-generation` (zero file allows, mirrored bans kept) until the next sealed save advances to `generation + 2` and recovers. Reading the key from another process needs a keychain dialog, which `com.apple.SecurityAgent` draws and the seed refuses. Section 3.4 gives the fail-closed rule.
+
+**Residual file-keychain limits (P4).** Developer ID builds of Browxai carry no entitlements on the launcher (RFC 0012 D6, enforced by `scripts/macos/verify-app.sh`) and no embedded provisioning profile, so Apple's Data Protection keychain (`kSecUseDataProtectionKeychain`) is unavailable without changing RFC 0012 D6 and the release pipeline. On the legacy login file-keychain:
+
+- **Pre-seeding before first seal (accepted documented residual):** ACL inspection refuses any keychain item whose decrypt or change-ACL entry carries a wildcard, empty decrypt list, foreign trusted app, or non-zero prompt flags (`untrusted-keychain-acl`), and writes replace any pre-existing keychain item with `generation > 0` whenever no sealed version 2 file exists on disk yet. Even so, a same-user process with keychain API access can still pre-seed an item before first seal with a Browxai-only `SecAccess` (via path-based `SecTrustedApplicationCreateFromPath` on the Browxai binary), its own 256-bit key, a valid KCV, and a matching sealed version 2 `daemon-settings.json`. This is accepted as a documented residual on the file keychain because pre-P4 version 1 already allowed same-user edits to `daemon-settings.json`, high-reach apps still require per-open owner authentication (R7), and inherited env bans plus the built-in Permaban seed still survive.
+- **Same-user keychain deletion plus file edit or v1 replacement:** A same-user process with shell or Security API access can delete the keychain item and edit or replace `daemon-settings.json`. Because a missing keychain item yields an empty mirrored ban list (`mirroredPermaban = []`), deleting the keychain item and editing the file loses the keychain ban mirror on both version 1 and version 2 files; replacing the file with an unsealed version 1 `desktopApps` file also triggers legacy migration while version 1 parsing remains supported. That residual case is bounded by RFC 0020 T5 (full same-user code execution), R7 on all high-reach apps (owner authentication every open, box hidden), inherited env bans, and the built-in Permaban seed; retiring version 1 `desktopApps` parsing after migration or moving to the Data Protection keychain closes the downgrade path.
+- **Ad-hoc-signed developer builds:** An ad-hoc binary's designated requirement is its per-build cdhash, so rebuilding invalidates keychain ACL access and non-interactive reads return `.locked`, dropping all file allows fail-closed until re-sealed by the new build. Verify signed Developer ID behavior on a real Mac before release.
 
 ---
 
@@ -142,7 +150,7 @@ Any approved text editor (TextEdit, a code editor) can open the settings file an
 
 ### 3.1 Keys
 
-The settings file (`daemon-settings.json`) gains three keys. Its `version` goes up by one: to 3 if RFC 0023's version 2 has shipped by then, else to 2 with RFC 0023 taking 3. An older launcher refuses the new version and fails closed (RFC 0020 Q4: default capabilities, no desktop app).
+The settings file (`daemon-settings.json`) gains four keys (`desktopAlwaysAllow`, `desktopPermaban`, `desktopListsGeneration`, `desktopListsSeal`). Its `version` goes up by one: to 3 if RFC 0023's version 2 has shipped by then, else to 2 with RFC 0023 taking 3. An older launcher refuses the new version and fails closed (RFC 0020 Q4: default capabilities, no desktop app).
 
 ```json
 {
@@ -152,6 +160,7 @@ The settings file (`daemon-settings.json`) gains three keys. Its `version` goes 
     { "id": "company.thebrowser.Browser", "added": "2026-12-08T10:05:00Z", "via": "prompt" }
   ],
   "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+  "desktopListsGeneration": 1,
   "desktopListsSeal": "<base64 HMAC>"
 }
 ```
@@ -176,14 +185,14 @@ The settings file (`daemon-settings.json`) gains three keys. Its `version` goes 
 
 ### 3.4 Fail-closed rules
 
-| Condition                                                 | Effect at launch                                                                                      |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| File invalid as a whole                                   | RFC 0023 section 2.4: fail closed. No file allows; built-in bans apply; env bans apply                |
-| Seal missing, wrong, or the keychain locked or unreadable | No file allows. File bans apply, plus the last-good ban list the app mirrors inside the keychain item |
-| One entry invalid                                         | The whole file fails closed, as `default-not-listed` does today                                       |
-| `BROWX_DESKTOP_PERMABAN` does not parse                   | The daemon refuses every desktop session with `desktop-setting-invalid`                               |
+| Condition                                                                   | Effect at launch                                                                                      |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| File invalid as a whole                                                     | RFC 0023 section 2.4: fail closed. No file allows; built-in bans apply; env and mirrored bans apply   |
+| Seal or generation missing, wrong, stale, untrusted ACL, or keychain locked | No file allows. File bans apply, plus the last-good ban list the app mirrors inside the keychain item |
+| One entry invalid                                                           | The whole file fails closed, as `default-not-listed` does today                                       |
+| `BROWX_DESKTOP_PERMABAN` does not parse                                     | The daemon refuses every desktop session with `desktop-setting-invalid`                               |
 
-The pane shows which rule fired. A same-user process that deletes the keychain item can only remove allows.
+The pane shows which rule fired. The launcher always unions the keychain's mirrored `lastGoodPermaban` into `BROWX_DESKTOP_PERMABAN` and subtracts effective bans from file allows, even when the seal verifies, so a replayed backup or a failed disk write (which leaves the keychain at `generation + 1` and fails closed as `stale-generation` until the next save advances to `generation + 2`) never drops a ban. A same-user process that deletes the keychain item removes allows on any version 2 file and clears the keychain ban mirror; section 2.3 records the residual pre-seeding, ban-mirror loss, and version 1 downgrade bounds.
 
 ### 3.5 The handoff and live updates
 
@@ -370,7 +379,7 @@ No app means no operator channel. Default-prompt cannot show a prompt, so rows R
 - **Seal.** Swift self-check: edited bytes, a missing key, a locked keychain, a reordered list; each falls back per section 3.4.
 - **Prompt model.** Box hidden per section 4; risk block per class; name fallback never shows an identity; unsigned hides the box.
 - **Copy lint** (section 5.3).
-- **Manual on a Mac**, added to `docs/ai-context/testing/macos-manual-checks.md`: open an unlisted app and deny; allow once and see the next open ask; allow with the box and see the next open skip the prompt and Touch ID and the row appear; allow a high-reach app with the box and see the audit line and notice on each later open; cancel Touch ID with the box checked (nothing saved); make the file read-only and check the box (session opens, persist-failed notice); ban an allowed app (refused, no prompt); try System Settings and Browxai (refused, no prompt); edit the file in TextEdit (allows dropped); three denials (cooldown); a headless run (needs person).
+- **Manual on a Mac**, added to `docs/ai-context/testing/macos-manual-checks.md`: open an unlisted app and deny; allow once and see the next open ask; allow with the box and see the next open skip the prompt and Touch ID and the row appear; allow a high-reach app with the box and see the audit line and notice on each later open; cancel Touch ID with the box checked (nothing saved); make the file read-only and check the box (session opens, persist-failed notice); ban an allowed app (refused, no prompt); try System Settings and Browxai (refused, no prompt); edit the file in TextEdit (allows dropped); three denials (cooldown); a headless run (needs person); create a login-keychain item via path-based `SecTrustedApplicationCreateFromPath` vs `nil` and compare the serialized ACL blobs; test a pre-seed attempt before first seal; run `security delete-generic-password -s com.kalebtec.browxai.desktop-lists-seal -a desktop-lists-seal-v1` against the seal item and record whether macOS prompts or deletes silently.
 
 ### 10.2 Slices
 
@@ -410,8 +419,9 @@ P1 can ship first and alone. Default-prompt (P3) never ships without the prompt 
 
 ## Unverified
 
+- Data Protection keychain needs entitlements and a provisioning profile, which requires a decision to relax RFC 0012 D6.
 - The exact process ids for System Settings panes, the Touch ID sheet and TCC prompts on macOS 26 (section 2.1).
-- That the login keychain is unlocked when the login agent starts, so the seal check can run. If it is not, the launcher fails closed on allows until the next start with the keychain open, and the pane must say so.
+- That the login keychain is unlocked when the login agent starts, so the seal check can run. If it is not, the launcher fails closed on allows until the next start with the keychain open, and the pane must say so. On ad-hoc-signed developer builds, rebuilding changes the cdhash designated requirement so non-interactive reads return `.locked` and drop file allows; verify Developer ID persistence and ACL enforcement on a real Mac.
 - That `Bundle(url:)` gives the localized display name for every installed app without launching it.
 - Linux `exe:` currently matches by basename without symlink resolution (`x-terminal-emulator`, `gnome-terminal`, `dash`, `python3`, and usrmerge `/bin` vs `/usr/bin`); symlink canonicalization is tracked for the Linux slice.
 - Windows `path:` rejects NTFS alternate data streams (`:`) and drive-relative paths, and `backend-windows` calls `CreateProcessW` with `lpApplicationName` directly (without appending `.exe`); verify extensionless `path:...\cmd` behavior on a real Windows host.
