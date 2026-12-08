@@ -49,20 +49,24 @@ import {
   MAX_FRAME_BYTES,
   MIN_TOKEN_LENGTH,
   OPERATOR_PROTOCOL_VERSION,
-  checkAnswer,
   checkOperatorSocket,
   handshakeProof,
   proofMatches,
   takeOperatorEnv,
   OPERATOR_CLOSED,
-  OPERATOR_DOWNGRADED,
   OPERATOR_FULL,
   operatorTimedOut,
   type AnswerRules,
-  type OperatorDecision,
-  type OperatorGrant,
-  type OperatorRemember,
 } from "./operator-protocol.js";
+import {
+  DESKTOP_PROMPT_V2_FEATURE,
+  handleOperatorAnswer,
+  parseReadyFeatures,
+  reconcilePendingOnReady,
+  type OperatorAnswer,
+  type OperatorOutcome,
+  type PendingOperatorRequest,
+} from "./operator-channel-remember.js";
 
 export type {
   OperatorDecision,
@@ -71,15 +75,9 @@ export type {
   HumanKind,
 } from "./operator-protocol.js";
 export { OPERATOR_DOWNGRADED, operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
+export type { OperatorAnswer } from "./operator-channel-remember.js";
 export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
-
-export interface OperatorAnswer {
-  decision: OperatorDecision;
-  value?: unknown;
-  grant?: OperatorGrant;
-  remember?: OperatorRemember;
-}
 
 /** The seam the bridge routes through. `ask` rejects on timeout (message ends
  *  `timed out after <n>ms`), on cancel and when the channel is closed. */
@@ -99,28 +97,10 @@ export interface OperatorChannel {
 }
 
 type State = "down" | "hello" | "auth" | "ready" | "closed";
-type Outcome = "approved" | "denied" | "done" | "aborted" | "timeout";
-
-interface Pending {
-  id: string;
-  cls: PromptClass;
-  session: string;
-  frame: Record<string, unknown>;
-  rules: AnswerRules;
-  timer: NodeJS.Timeout;
-  settle: (r: { answer: OperatorAnswer } | { error: Error }) => void;
-}
 
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 const BACKOFF_START_MS = 250;
 const BACKOFF_MAX_MS = 5_000;
-
-const OUTCOME: Record<OperatorDecision, Outcome> = {
-  approve: "approved",
-  deny: "denied",
-  done: "done",
-  abort: "aborted",
-};
 
 class OperatorLink implements OperatorChannel {
   readonly #path: string;
@@ -135,7 +115,7 @@ class OperatorLink implements OperatorChannel {
   #backoff = BACKOFF_START_MS;
   #lastUnsafe = "";
   #features = new Set<string>();
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending = new Map<string, PendingOperatorRequest>();
   readonly #pageAsks = new Map<string, Promise<OperatorAnswer>>();
   readonly #views: ViewHub | null;
   readonly liveView?: LiveViewRegistry;
@@ -167,7 +147,7 @@ class OperatorLink implements OperatorChannel {
   }
 
   desktopPromptV2(): boolean {
-    return this.#state === "ready" && this.#features.has("desktop-prompt-v2");
+    return this.#state === "ready" && this.#features.has(DESKTOP_PROMPT_V2_FEATURE);
   }
 
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
@@ -247,7 +227,7 @@ class OperatorLink implements OperatorChannel {
         if ("answer" in r) resolve(r.answer);
         else reject(r.error);
       };
-      const finish = (outcome: Outcome, by: string, error: Error): void => {
+      const finish = (outcome: OperatorOutcome, by: string, error: Error): void => {
         this.#send({ type: "resolved", id, outcome, by });
         settle({ error });
       };
@@ -433,55 +413,15 @@ class OperatorLink implements OperatorChannel {
   #onReady(sock: Socket, f: Record<string, unknown>): void {
     if (f.type !== "ready") return void sock.destroy();
     this.#clearHandshake();
-    this.#features.clear();
-    if (Array.isArray(f.features)) {
-      for (const feat of f.features) {
-        if (typeof feat === "string") this.#features.add(feat);
-      }
-    }
+    this.#features = parseReadyFeatures(f);
     this.#state = "ready";
     this.#backoff = BACKOFF_START_MS;
     log.info("operator channel connected");
-    // Requests made while the channel was down, or sent to a daemon that
-    // restarted, go out again under the same id. A pending `rememberable`
-    // request is aborted with OPERATOR_DOWNGRADED if the reconnected daemon
-    // no longer advertises `desktop-prompt-v2`, so it fails closed without
-    // counting as a human denial toward the prompt cooldown.
-    const v2 = this.#features.has("desktop-prompt-v2");
-    for (const p of [...this.#pending.values()]) {
-      if (p.rules.rememberable && !v2) {
-        this.#send({ type: "resolved", id: p.id, outcome: "aborted", by: "browxai" });
-        p.settle({ error: new Error(OPERATOR_DOWNGRADED) });
-      } else {
-        this.#send(p.frame);
-      }
-    }
+    reconcilePendingOnReady(this.#pending, this.#features, (frame) => this.#send(frame));
   }
 
   #onAnswer(f: Record<string, unknown>): void {
-    const id = typeof f.id === "string" ? f.id : "";
-    const p = this.#pending.get(id);
-    if (!p) return this.#send({ type: "error", id: id.slice(0, 64), code: "unknown-request" });
-    const check = checkAnswer(p.rules, f);
-    if (!check.ok) {
-      this.#send({ type: "error", id, code: check.code });
-      // RFC 0025 section 3.6: an invalid `remember` field is treated as a deny
-      // immediately so the prompt does not hang waiting for timeout.
-      if (f.remember !== undefined && p.rules.answers.includes("deny")) {
-        this.#send({ type: "resolved", id, outcome: "denied", by: "browxai" });
-        p.settle({ answer: { decision: "deny" } });
-      }
-      return;
-    }
-    this.#send({ type: "resolved", id, outcome: OUTCOME[check.decision], by: "operator" });
-    p.settle({
-      answer: {
-        decision: check.decision,
-        ...(check.value !== undefined ? { value: check.value } : {}),
-        ...(check.grant ? { grant: check.grant } : {}),
-        ...(check.remember !== undefined ? { remember: check.remember } : {}),
-      },
-    });
+    handleOperatorAnswer(f, this.#pending, (frame) => this.#send(frame));
   }
 }
 

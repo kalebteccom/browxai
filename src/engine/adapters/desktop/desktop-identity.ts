@@ -37,13 +37,20 @@ const AUMID = /^[^\s*?]+![^\s*?]+$/;
 /** A drive-letter absolute path (`^[A-Za-z]:\\`). UNC paths, drive-relative
  *  paths (`C:foo`), forward slashes, and any `:` past index 1 (NTFS ADS
  *  `::$DATA` / `:stream`) are refused. */
-const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/:\x00-\x1f\x7f]+$/;
+const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/:]+$/;
 /** Windows 8.3 short-name segment (e.g. `PROGRA~1`, `MYAPP~1.EXE`). */
 const WINDOWS_SHORT_NAME = /~\d+(?:\.[^.]+)?$/;
 /** A desktop file id, `org.gnome.Calculator.desktop`. */
 const DESKTOP_FILE_ID = /^[A-Za-z0-9._-]+\.desktop$/;
-/** Control characters forbidden in POSIX paths. */
-const CONTROL_CHAR = /[\x00-\x1f\x7f]/;
+
+/** True when `value` contains any ASCII control character (0x00-0x1f or 0x7f). */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 
 const FORMS: Readonly<Record<DesktopPlatform, readonly DesktopIdentityForm[]>> = {
   macos: ["bundle"],
@@ -69,7 +76,7 @@ function invalid(platform: DesktopPlatform, raw: string, why: string): DesktopEr
  *  Returns null (fail closed) on UNC paths, forward slashes, `..`, trailing
  *  separator or `.`, trailing dot/space on any segment, or 8.3 short names. */
 function canonicalizeWindowsPath(value: string): string | null {
-  if (!WINDOWS_PATH.test(value)) return null;
+  if (hasControlChar(value) || !WINDOWS_PATH.test(value)) return null;
   if (value.endsWith("\\")) return null;
   const drive = value.slice(0, 2);
   const rawSegments = value.slice(3).split("\\");
@@ -91,7 +98,7 @@ function canonicalizeWindowsPath(value: string): string | null {
  *  Returns null (fail closed) on relative paths, wildcards, control chars,
  *  `..`, or trailing `/` or `.` segments. */
 function canonicalizeLinuxExe(value: string): string | null {
-  if (!value.startsWith("/") || value.includes("*") || CONTROL_CHAR.test(value)) return null;
+  if (!value.startsWith("/") || value.includes("*") || hasControlChar(value)) return null;
   if (value.endsWith("/")) return null;
   const rawSegments = value.slice(1).split("/");
   const last = rawSegments[rawSegments.length - 1];
