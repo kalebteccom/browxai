@@ -32,7 +32,8 @@ a version bump.
    what ties a package to its source is the npm provenance statement signed by the
    workflow run (`npm audit signatures`), so keep that check in step 8. v0.12.0
    was released this way.
-7. Watch the Actions UI; approve the `release` environment when prompted.
+7. Watch the Actions UI; approve the `release` environment when prompted
+   (again for `publish-linux-release` on a stable tag).
    Publishing happens **only** through `release.yml` — never run
    `npm publish` / `pnpm publish` locally (see "OIDC trusted publishing").
 8. After publish succeeds, wait until the registry serves the version:
@@ -60,6 +61,25 @@ a version bump.
    tag's `CHANGELOG.md` section as its body
    (`scripts/changelog-section.mjs`) and attaches `sbom.cdx.json`. A missing
    or empty section fails the `sbom` job, so fix `CHANGELOG.md` before tagging.
+   For a stable tag the Release also gets the Linux files, see the next section.
+
+## Linux and server release files (automatic, stable tags)
+
+For a stable `vX.Y.Z` tag, `release.yml` also builds, attests and attaches the Linux and server files that `scripts/install.sh` downloads ([RFC 0026](docs/rfcs/0026-linux-server-release-artifact.md)). A prerelease tag (a `-` in the version) builds none of them, because the installer takes strict `X.Y.Z` versions. The jobs hold no new secret and change nothing in the jobs that publish to the npm registry.
+
+- `build-linux-artifact` runs on `ubuntu-24.04` and `ubuntu-24.04-arm`. It checks that `package.json#version` equals the tag, then runs `scripts/linux/build-tarball.sh --verify-reproducible` on the `dist/` that the `build` job made and `reproducibility` checked. The tarball holds `dist/`, hoisted production `node_modules` with no symlink and no native code, and the Node.js release pinned in `packaging/node-pins.json`, so a host needs no Node. The script packs twice and fails unless both archives are byte-identical, then runs `bin/browxai --version` from the staged tree.
+- `stage-linux-installer` runs `scripts/linux/stage-installer.sh`. It sets `DEFAULT_VERSION` and both `DEFAULT_SHA256_*` digests in a copy of `scripts/install.sh`, so the installer pins its own tarballs.
+- `publish-linux-release` runs after `publish` and `sbom`, behind the `release` environment. Approve it when GitHub asks again, as with `publish`. It checks that the eight files are present and every digest matches, refuses to overwrite an asset the Release already has, attests the tarballs, `install.sh` and the SBOMs with `actions/attest-build-provenance`, and attaches all eight to the Release.
+
+The eight assets are `browxai-X.Y.Z-linux-x64.tar.gz` and `browxai-X.Y.Z-linux-arm64.tar.gz`, a `.sha256` file for each (`sha256sum` format), `browxai-X.Y.Z-linux-<arch>.sbom.cdx.json` for each, `install.sh` and `install.sh.sha256`. The names are the ones `scripts/install.sh` builds its download URLs from, so renaming one means changing the script in the same release.
+
+After the first stable release that carries these jobs, and after any change to them, check by hand:
+
+1. The Release lists all eight Linux files next to `sbom.cdx.json`.
+2. `gh attestation verify browxai-X.Y.Z-linux-x64.tar.gz --repo kalebteccom/browxai --signer-workflow kalebteccom/browxai/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z` exits 0, and the same for the arm64 tarball and `install.sh`. These are the arguments `scripts/install.sh` passes.
+3. On a clean Ubuntu 24.04 machine with no Node, `sh install.sh` installs and `browxai --version` prints `X.Y.Z`, once with `gh` installed and once without (`docs/ai-context/testing/linux-installer-manual-checks.md`).
+
+To move the bundled Node, change the version and the four digests in `packaging/node-pins.json` together, taking each digest from `SHASUMS256.txt` on nodejs.org, and keep `macos/node-version.txt` equal to the version (a test checks it). Run `scripts/linux/build-tarball.sh --arch x64 --out <dir>` on a Linux machine with GNU tar to try a change before tagging. It needs `dist/` built, `pnpm` and network access to nodejs.org. If the Release already holds a Linux file for the tag, delete it by hand before re-running `publish-linux-release`.
 
 ## macOS app (manual, on the owner's Mac)
 
@@ -132,6 +152,7 @@ Releases go out via `.github/workflows/release.yml`, which uses a GitHub Actions
 - Every published artifact is signed with `--provenance` via the OIDC pipeline. The attestation is logged to the Sigstore transparency log and can be verified with `npm audit signatures`.
 - The trusted publisher is this repository's `release.yml`, run from a `v*` tag. `browxai runtime update` relies on that: it reads `dist.attestations.url` and requires the SLSA provenance (`https://slsa.dev/provenance/v1`) to carry `buildDefinition.externalParameters.workflow` with `repository` `https://github.com/kalebteccom/browxai`, `path` `.github/workflows/release.yml` and `ref` `refs/tags/vX.Y.Z`, and a signing certificate for `https://github.com/kalebteccom/browxai/.github/workflows/release.yml@refs/tags/vX.Y.Z`. Renaming the workflow, moving the repository or publishing from a branch makes every runtime hold that version, so any such change ships with a matching change to the pin in `src/cli/runtime-provenance.ts` first, one release ahead.
 - The release workflow generates `sbom.cdx.json` (CycloneDX format) and attaches it to the GitHub Release alongside `THIRD_PARTY_NOTICES.md`.
+- For a stable tag it also attaches a CycloneDX SBOM for each Linux tarball (the production packages plus the bundled Node binary) and signs SLSA build provenance for the tarballs, `install.sh` and those SBOMs. `gh attestation verify` checks it against this repository, `release.yml` and the tag.
 
 ## Keystone is a hard prerequisite
 
