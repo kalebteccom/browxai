@@ -252,6 +252,61 @@ export const EN = {
   "installer.provenance-unchecked":
     "Provenance not checked: no verifier is installed. Only the SHA-256 matched.",
   "installer.path-line": "Add this line to your shell profile: {line}",
+  "installer.step.check": "Check this machine",
+  "installer.step.download": "Download browxai {version}",
+  "installer.step.verify": "Verify the download",
+  "installer.step.install": "Install browxai",
+  "installer.step.link": "Command on your PATH",
+  "installer.bad-version": "Version must look like 1.2.3.",
+  "installer.bad-option": "Unknown option: {option}",
+  "installer.no-home": "HOME must be an absolute directory.",
+  "installer.home-not-owned": "HOME must be an existing directory owned by you.",
+  "installer.root": "Do not run this installer as root. In a container, install with npm instead.",
+  "installer.unsafe-path": "Install paths contain characters the installer refuses for safety.",
+  "installer.install-dir-unsafe":
+    "The install directory or a parent directory is not safely owned by you. Nothing was installed.",
+  "installer.no-downloader": "Need curl to download browxai.",
+  "installer.no-sha256-tool":
+    "Need sha256sum or shasum to verify the download. Nothing was installed.",
+  "installer.download-failed": "Could not download {name}.",
+  "installer.untrusted-host": "Download redirected to an unlisted address. Nothing was installed.",
+  "installer.checksum-ok": "SHA-256 matched",
+  "installer.checksum-unpinned":
+    "No embedded SHA-256 is set in this script. The checksum comes from the same release page and is not independently pinned.",
+  "installer.checksum-version-unpinned":
+    "Installing a chosen version: the checksum comes from the same release page and is not independently pinned.",
+  "installer.provenance-unauthenticated":
+    "Provenance not checked: could not confirm gh sign-in. Only the SHA-256 matched.",
+  "installer.provenance-gh-too-old": "gh is too old to check provenance. Only the SHA-256 matched.",
+  "installer.provenance-gh-too-old-stop":
+    "gh is too old to check provenance and no embedded SHA-256 is pinned. Nothing was installed.",
+  "installer.provenance-failed": "Provenance verification failed. Nothing was installed.",
+  "installer.archive-unsafe": "The archive holds an unsafe path. Nothing was installed.",
+  "installer.archive-invalid":
+    "The downloaded archive could not be unpacked. Nothing was installed.",
+  "installer.node-missing": "browxai needs Node 22 or later. Install Node 22 first.",
+  "installer.existing-non-browxai":
+    "A path browxai needs already exists and was not created by browxai. Nothing was changed.",
+  "installer.installed": "Installed browxai {version} in {dir}",
+  "installer.upgraded": "Upgraded browxai from {old} to {version} in {dir}",
+  "installer.link-ok": "Linked browxai in {dir}",
+  "installer.link-already": "browxai is already linked in {dir}",
+  "installer.link-replaced": "Updated the browxai link in {dir}",
+  "installer.link-hash-hint": "Run hash -r if this shell cached the older browxai.",
+  "installer.link-shadowed": "Another browxai already exists in {dir}. Nothing was overwritten.",
+  "installer.link-dir-unsafe":
+    "The command link directory is not safely writable. Nothing was installed.",
+  "installer.link-failed-installed":
+    "Installed browxai {version} in {dir}, but could not create the command link.",
+  "installer.link-none": "No safe writable directory was found on PATH.",
+  "installer.profile-offer": "Append this line to {file}?",
+  "installer.profile-added": "Added the PATH line to {file}",
+  "installer.dry-run.note": "Dry run: nothing was downloaded or written.",
+  "installer.dry-run.plan": "Would install browxai {version} into {dir}",
+  "installer.dry-run.upgrade": "Would upgrade browxai from {old} to {version} in {dir}",
+  "installer.dry-run.link": "Would link browxai into {dir}",
+  "installer.dry-run.replace": "Would replace the existing browxai link in {dir}",
+  "installer.next-step": "Run {command}",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

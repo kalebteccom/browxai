@@ -248,6 +248,63 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.provenance-unchecked":
     "No se comprobó la procedencia: no hay ningún verificador instalado. Solo coincidió el SHA-256.",
   "installer.path-line": "Añade esta línea al perfil de tu shell: {line}",
+  "installer.step.check": "Comprobar este equipo",
+  "installer.step.download": "Descargar browxai {version}",
+  "installer.step.verify": "Verificar la descarga",
+  "installer.step.install": "Instalar browxai",
+  "installer.step.link": "Comando en tu PATH",
+  "installer.bad-version": "La versión debe tener el formato 1.2.3.",
+  "installer.bad-option": "Opción desconocida: {option}",
+  "installer.no-home": "HOME debe ser un directorio absoluto.",
+  "installer.home-not-owned": "HOME debe ser un directorio existente que te pertenezca.",
+  "installer.root": "No ejecutes este instalador como root. En un contenedor, instala con npm.",
+  "installer.unsafe-path":
+    "Las rutas de instalación contienen caracteres que el instalador rechaza por seguridad.",
+  "installer.install-dir-unsafe":
+    "El directorio de instalación o uno de sus padres no te pertenece de forma segura. No se instaló nada.",
+  "installer.no-downloader": "Hace falta curl para descargar browxai.",
+  "installer.no-sha256-tool":
+    "Hace falta sha256sum o shasum para verificar la descarga. No se instaló nada.",
+  "installer.download-failed": "No se pudo descargar {name}.",
+  "installer.untrusted-host":
+    "La descarga redirigió a una dirección no permitida. No se instaló nada.",
+  "installer.checksum-ok": "El SHA-256 coincide",
+  "installer.checksum-unpinned":
+    "Este script no tiene un SHA-256 incrustado. La suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente.",
+  "installer.checksum-version-unpinned":
+    "Instalando una versión elegida: la suma de comprobación viene de la misma página de lanzamiento y no está fijada de forma independiente.",
+  "installer.provenance-unauthenticated":
+    "No se comprobó la procedencia: no se pudo confirmar el inicio de sesión en gh. Solo coincidió el SHA-256.",
+  "installer.provenance-gh-too-old":
+    "gh es demasiado antiguo para comprobar la procedencia. Solo coincidió el SHA-256.",
+  "installer.provenance-gh-too-old-stop":
+    "gh es demasiado antiguo para comprobar la procedencia y no hay un SHA-256 incrustado. No se instaló nada.",
+  "installer.provenance-failed": "Falló la verificación de procedencia. No se instaló nada.",
+  "installer.archive-unsafe": "El archivo contiene una ruta insegura. No se instaló nada.",
+  "installer.archive-invalid": "No se pudo descomprimir el archivo descargado. No se instaló nada.",
+  "installer.node-missing": "browxai necesita Node 22 o posterior. Instala Node 22 primero.",
+  "installer.existing-non-browxai":
+    "Una ruta que browxai necesita ya existe y no fue creada por browxai. No se cambió nada.",
+  "installer.installed": "browxai {version} instalado en {dir}",
+  "installer.upgraded": "browxai actualizado de {old} a {version} en {dir}",
+  "installer.link-ok": "browxai enlazado en {dir}",
+  "installer.link-already": "browxai ya está enlazado en {dir}",
+  "installer.link-replaced": "Enlace de browxai actualizado en {dir}",
+  "installer.link-hash-hint": "Ejecuta hash -r si esta shell guardó en caché el browxai anterior.",
+  "installer.link-shadowed": "Ya existe otro browxai en {dir}. No se sobrescribió nada.",
+  "installer.link-dir-unsafe":
+    "El directorio del enlace del comando no se puede escribir de forma segura. No se instaló nada.",
+  "installer.link-failed-installed":
+    "Se instaló browxai {version} en {dir}, pero no se pudo crear el enlace del comando.",
+  "installer.link-none": "No se encontró ningún directorio seguro y escribible en PATH.",
+  "installer.profile-offer": "¿Añadir esta línea a {file}?",
+  "installer.profile-added": "Línea de PATH añadida a {file}",
+  "installer.dry-run.note": "Simulación: no se descargó ni se escribió nada.",
+  "installer.dry-run.plan": "Se instalaría browxai {version} en {dir}",
+  "installer.dry-run.upgrade": "Se actualizaría browxai de {old} a {version} en {dir}",
+  "installer.dry-run.link": "Se enlazaría browxai en {dir}",
+  "installer.dry-run.replace": "Se reemplazaría el enlace de browxai en {dir}",
+  "installer.next-step": "Ejecuta {command}",
 
   ...DESKTOP_ES,
 };

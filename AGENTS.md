@@ -33,6 +33,8 @@ Agents reading this file must not invoke the commands below unless the operator 
 | `git clean`                                                         | prompt         | Deletes untracked work; needs explicit operator review.                                                                            |
 | `rm -rf`                                                            | prompt         | Recursive deletion needs explicit operator review.                                                                                 |
 
+The Linux installer (`scripts/install.sh`) exists for people at a terminal; the pipe-to-shell rule above is unchanged and still binds agents and CI.
+
 Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rules`](.codex/rules/default.rules) (Codex DSL) and [`.claude/hooks/block-forbidden-commands.sh`](.claude/hooks/block-forbidden-commands.sh) (Claude `PreToolUse`); advisory in [`.cursor/rules/01-forbidden-commands.mdc`](.cursor/rules/01-forbidden-commands.mdc) (Cursor has no hook system — the model is expected to respect the rule).
 
 ## Repo map
