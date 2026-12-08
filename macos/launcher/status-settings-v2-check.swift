@@ -10,12 +10,14 @@
 // - defensive handoff re-checks on hand-constructed `DaemonSettings`.
 // Not compiled into Browxai.app and not run in CI.
 
+import Darwin
 import Foundation
 
 extension StatusModelCheck {
     static func checkSettingsV2AndHandoff() {
         checkAllRegistryValidatorsGolden()
         checkValidatorBoundaryCaps()
+        checkPathCanonicalizationAndOriginStrictness()
         checkSettingsV2ParserGolden()
         checkSettingsV2HandoffGolden()
         checkDefensiveSettingsHandoff()
@@ -163,6 +165,99 @@ extension StatusModelCheck {
             validateSettingJSONValue(validator: "non-loopback-http-url", raw: "https://user@phone.local:8100")
                 == .invalid(code: "url-userinfo-not-allowed"),
             "s3 caps: non-loopback HTTP URL userinfo refused")
+    }
+
+    static func checkPathCanonicalizationAndOriginStrictness() {
+        // Strict origin-list checks (userinfo, path, trailing slash, query, fragment).
+        let withSecretOrigin = ["https://user", "pw"].joined(separator: ":") + "@app.example.com"
+        check(
+            validateSettingJSONValue(validator: "origin-list", raw: ["https://user@app.example.com"])
+                == .invalid(code: "url-userinfo-not-allowed"),
+            "s3 origin: user@ refused")
+        check(
+            validateSettingJSONValue(validator: "origin-list", raw: [withSecretOrigin])
+                == .invalid(code: "url-userinfo-not-allowed"),
+            "s3 origin: userinfo with separator refused")
+        for bad in [
+            "https://app.example.com/foo",
+            "https://app.example.com/",
+            "https://app.example.com?a=1",
+            "https://app.example.com?",
+            "https://app.example.com#frag",
+            "https://app.example.com#",
+        ] {
+            check(
+                validateSettingJSONValue(validator: "origin-list", raw: [bad])
+                    == .invalid(code: "invalid-origin"),
+                "s3 origin: \(bad) refused")
+        }
+
+        // Lexical dot-dot canonicalization: returned value never contains `..`.
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/tmp/sub/../browxai-work")
+                == .valid(.string("/tmp/browxai-work")),
+            "s3 path: absolute dot-dot normalized cleanly")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "~/sub/../browxai-work")
+                == .valid(.string("~/browxai-work")),
+            "s3 path: tilde dot-dot normalized cleanly")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "~/sub/../Library/Application Support/Browxai")
+                == .invalid(code: "path-app-support"),
+            "s3 path: tilde dot-dot into Application Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "~/../other/work")
+                == .invalid(code: "path-not-normalized"),
+            "s3 path: tilde dot-dot escaping home refused")
+
+        // macOS Firmlink and Volume mount aliases (constructed from segments).
+        let firmlinkAppSupport = [
+            "", "System", "Volumes", "Data", "Users", "alice", "Library", "Application Support", "Browxai",
+        ].joined(separator: "/")
+        let firmlinkHome = ["", "System", "Volumes", "Data", "Users", "alice"].joined(separator: "/")
+        let volumeAppSupport = [
+            "", "Volumes", "Macintosh HD", "Users", "alice", "Library", "Application Support", "Browxai", "run",
+        ].joined(separator: "/")
+        let volumeHome = ["", "Volumes", "Macintosh HD", "Users", "alice"].joined(separator: "/")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: firmlinkAppSupport)
+                == .invalid(code: "path-app-support"),
+            "s3 path: System/Volumes/Data App Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: firmlinkHome)
+                == .invalid(code: "path-too-broad"),
+            "s3 path: System/Volumes/Data home refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: volumeAppSupport)
+                == .invalid(code: "path-app-support"),
+            "s3 path: Volumes/Macintosh HD App Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: volumeHome)
+                == .invalid(code: "path-too-broad"),
+            "s3 path: Volumes/Macintosh HD home refused")
+
+        // Real on-disk symlink (existing and nested non-existent leaf) targeting Application Support.
+        let fm = FileManager.default
+        let tmpDir = NSTemporaryDirectory() + "browxai-s3-sym-\(getpid())"
+        try? fm.removeItem(atPath: tmpDir)
+        try? fm.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: tmpDir) }
+        let appSupportTarget = NSHomeDirectory() + "/Library/Application Support/Browxai"
+        let linkPath = tmpDir + "/sneaky-app-support"
+        symlink(appSupportTarget, linkPath)
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: linkPath)
+                == .invalid(code: "path-app-support"),
+            "s3 path: real symlink into Application Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: linkPath + "/nested")
+                == .invalid(code: "path-app-support"),
+            "s3 path: nested path under symlink into Application Support refused")
+        let safeDir = tmpDir + "/safe-work"
+        try? fm.createDirectory(atPath: safeDir, withIntermediateDirectories: true)
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: safeDir) == .valid(.string(safeDir)),
+            "s3 path: safe on-disk directory accepted")
     }
 
     static func checkSettingsV2ParserGolden() {

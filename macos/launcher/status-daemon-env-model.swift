@@ -21,15 +21,19 @@
 //   R7 behavior (ask every open, box hidden) until confirmed in Settings.
 // - SECURITY (RFC 0023 section 2.4 & RFC 0025 section 3.4):
 //   * Whole file invalid or unreadable: default capabilities, every posture-widening
-//     env variable cleared regardless of registry status (including inherited values,
-//     except restriction lists whose empty default would widen such as permabans
-//     and origin allow/block lists), `BROWX_DESKTOP_APP` and `_SOURCE` cleared,
-//     while inherited and keychain-mirrored permabans STILL apply and operational
-//     entries fall back to inherited or default.
+//     env variable cleared regardless of registry status when its inherited value is
+//     wider than default or unparseable, while preserving inherited values proven
+//     equal-or-stricter than the registry default (such as stricter
+//     BROWX_CONFIRM_REQUIRED, tighter caps, higher idle pauses,
+//     BROWX_CHROMIUM_SANDBOX=on, origin restrictions, and permabans).
+//     `BROWX_DESKTOP_APP` and `_SOURCE` are cleared; inherited and keychain-mirrored
+//     permabans STILL apply; operational entries fall back to inherited or default.
 //   * Seal missing, malformed, mismatched, key missing, keychain locked/unreadable,
 //     or unsealed v1 downgrade while a keychain key exists: zero file allows
-//     (and file `desktopApp`/`axTreeApps`/`desktop.axEnhancedApps` are not applied),
-//     while file bans, keychain-mirrored last-good bans, and inherited env bans ALL apply.
+//     (and file `desktopApp`/`axTreeApps`/`desktop.axEnhancedApps` plus every
+//     widening, secret-adjacent, fail-closed, or gated `settings.*` entry are dropped),
+//     while file bans, keychain-mirrored last-good bans, inherited env bans, purely
+//     operational settings, and strictest narrowing values still apply.
 
 import Foundation
 
@@ -245,6 +249,76 @@ private func fileSourceAllowIds(for settings: DaemonSettings) -> [String] {
     return []
 }
 
+/// Parse a strict non-negative decimal integer from an inherited env string.
+private func parseStrictWholeEnvInt(_ raw: String) -> Int? {
+    let trimmed = raw.trimmingCharacters(in: .whitespaces)
+    guard !trimmed.isEmpty,
+        trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+        let n = Int(trimmed), n >= 0
+    else { return nil }
+    return n
+}
+
+/// True iff an inherited env string for `spec` is valid and proven equal-or-stricter
+/// than the registry default in `spec.widens` direction (RFC 0023 section 2.4).
+/// Any value strictly wider than default, or unparseable/invalid, returns `false`
+/// so whole-file `.failClosed` clears it back to the daemon's default.
+func isInheritedValueEqualOrStricterThanDefault(spec: SettingSpec, rawEnvValue: String) -> Bool {
+    if spec.emptyWidens {
+        let items = splitEnvDesktopList(rawEnvValue)
+        guard !items.isEmpty, let validator = spec.validator else { return false }
+        if case .valid = validateSettingJSONValue(validator: validator, raw: items) {
+            return true
+        }
+        return false
+    }
+
+    switch spec.widens {
+    case .remove:
+        guard case .stringList(let defaultList) = spec.defaultValue else { return false }
+        let items = splitEnvDesktopList(rawEnvValue)
+        guard !items.isEmpty, let validator = spec.validator else { return false }
+        guard case .valid = validateSettingJSONValue(validator: validator, raw: items) else {
+            return false
+        }
+        if defaultList.isEmpty { return true }
+        let inheritedSet = Set(items)
+        let defaultSet = Set(defaultList)
+        let exceptions = Set(spec.widensExceptions)
+        for hook in defaultSet where !exceptions.contains(hook) {
+            if !inheritedSet.contains(hook) { return false }
+        }
+        for hook in inheritedSet where exceptions.contains(hook) {
+            if !defaultSet.contains(hook) { return false }
+        }
+        return true
+    case .up:
+        guard case .int(let defVal) = spec.defaultValue,
+            let n = parseStrictWholeEnvInt(rawEnvValue)
+        else { return false }
+        return n <= defVal
+    case .down:
+        guard case .int(let defVal) = spec.defaultValue,
+            let n = parseStrictWholeEnvInt(rawEnvValue)
+        else { return false }
+        return n >= defVal
+    case .order(let order):
+        guard case .string(let defStr) = spec.defaultValue,
+            let defIdx = order.firstIndex(of: defStr),
+            let rawIdx = order.firstIndex(of: rawEnvValue.trimmingCharacters(in: .whitespaces))
+        else { return false }
+        return rawIdx <= defIdx
+    case .boolTrue:
+        let lower = rawEnvValue.trimmingCharacters(in: .whitespaces).lowercased()
+        return lower == "0" || lower == "false"
+    case .boolFalse:
+        let lower = rawEnvValue.trimmingCharacters(in: .whitespaces).lowercased()
+        return lower == "1" || lower == "true"
+    case .add, .set, .none:
+        return false
+    }
+}
+
 /// The daemon's environment after the handoff. `environment` is what the launcher
 /// would pass without a settings file.
 func applyDaemonSettingsHandoff(
@@ -322,6 +396,9 @@ func applyDaemonSettingsHandoff(
         }
 
         // Registry-driven handoff for version 2 `"settings"` entries (RFC 0023 section 2.3).
+        // SECURITY: Every widening, secret-adjacent, fail-closed, or gated setting
+        // requires a `.verified` HMAC seal (`browxai-desktop-lists-seal-v3`); purely
+        // operational settings and strictest narrowing values still apply if the seal fails.
         for id in settings.settings.keys.sorted() {
             guard let spec = settingSpec(id: id),
                 spec.status == .settable,
@@ -329,8 +406,11 @@ func applyDaemonSettingsHandoff(
                 let env = spec.env,
                 let value = settings.settings[id]
             else { continue }
+            if settingRequiresVerifiedSeal(spec: spec, value: value) && seal != .verified {
+                continue
+            }
             if id == "desktop.axEnhancedApps" {
-                guard seal.allowsFileDesktopAllows else { continue }
+                guard seal == .verified else { continue }
                 if case .stringList(let enhanced) = value {
                     let allowedEnhanced = enhanced.filter { entry in
                         let lower = entry.lowercased()
@@ -354,15 +434,18 @@ func applyDaemonSettingsHandoff(
     case .failClosed(_, let mirrored):
         out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")
         out.removeValue(forKey: desktopAppEnvKey)
-        // SECURITY (RFC 0023 section 2.4): Clear every posture-widening entry regardless
-        // of status (including inherited values), except restriction lists whose empty
-        // default would widen (permabans and origin allow/block lists).
+        // SECURITY (RFC 0023 section 2.4): Drop every posture-widening entry regardless
+        // of status when its inherited value is wider than the registry default or
+        // unparseable, while preserving inherited values proven equal-or-stricter than
+        // default so a broken settings file can never loosen operator restrictions.
         for spec in settingSpecs where spec.kind.contains(.widening) {
             guard let env = spec.env else { continue }
             if env == capabilitiesEnvKey || env == desktopPermabanEnvKey { continue }
-            let clearingWidens =
-                spec.emptyWidens || (spec.widens == .remove && spec.defaultValue == .stringList([]))
-            if clearingWidens { continue }
+            if let rawInherited = out[env],
+                isInheritedValueEqualOrStricterThanDefault(spec: spec, rawEnvValue: rawInherited)
+            {
+                continue
+            }
             out.removeValue(forKey: env)
         }
         // SECURITY (RFC 0025 section 3.4): Never clear inherited or keychain
@@ -386,8 +469,8 @@ func daemonSettingsHandoffLogLines(_ handoff: DaemonSettingsHandoff) -> [String]
         var lines: [String] = []
         if case .failed(let reason) = seal {
             lines.append(
-                "the desktop app list seal in ~/\(daemonSettingsRelativePath) failed (\(reason.rawValue)). "
-                    + "File desktop app allows were dropped; blocked apps still apply.")
+                "the settings seal in ~/\(daemonSettingsRelativePath) failed (\(reason.rawValue)). "
+                    + "File desktop app allows and widening settings were dropped; blocked apps still apply.")
         }
         for diag in settings.settingDiagnostics {
             switch diag.action {

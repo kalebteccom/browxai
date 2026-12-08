@@ -56,6 +56,7 @@ interface SealVector {
   desktopPermaban: PermabanEntry[] | null;
   desktopApp: string | null;
   axTreeApps: string[] | null;
+  settings?: Record<string, unknown> | null;
   canonical: string;
   seal: string;
 }
@@ -128,6 +129,23 @@ interface HandoffGolden {
   cases: HandoffCase[];
 }
 
+function canonicalSettingValue(v: unknown): string {
+  if (typeof v === "boolean" || typeof v === "number" || typeof v === "string") {
+    return JSON.stringify(v);
+  }
+  if (Array.isArray(v)) {
+    return `[${v.map((item) => JSON.stringify(item)).join(", ")}]`;
+  }
+  if (v && typeof v === "object") {
+    const entries = Object.entries(v as Record<string, string[]>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    if (entries.length === 0) return "{}";
+    return `{ ${entries.map(([k, list]) => `${JSON.stringify(k)}: [${list.map((s) => JSON.stringify(s)).join(", ")}]`).join(", ")} }`;
+  }
+  return JSON.stringify(v);
+}
+
 function canonicalPayload(
   domainSeparator: string,
   generation: number,
@@ -135,6 +153,7 @@ function canonicalPayload(
   ban: PermabanEntry[] | null,
   desktopApp: string | null,
   axTreeApps: string[] | null,
+  settings: Record<string, unknown> | null = null,
 ): string {
   const lines: string[] = [domainSeparator, `gen:${generation}`];
   if (allow === null) {
@@ -155,6 +174,13 @@ function canonicalPayload(
   } else {
     lines.push(`axTree:${axTreeApps.length}`);
     for (const id of axTreeApps) lines.push(id);
+  }
+  if (settings === null) {
+    lines.push("settings:absent");
+  } else {
+    const keys = Object.keys(settings).sort();
+    lines.push(`settings:${keys.length}`);
+    for (const key of keys) lines.push(`${key}\t${canonicalSettingValue(settings[key])}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -184,6 +210,7 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
         vec.desktopPermaban,
         vec.desktopApp,
         vec.axTreeApps,
+        vec.settings ?? null,
       );
       expect(payload).toBe(vec.canonical);
       const mac = createHmac("sha256", testKey).update(payload, "utf8").digest("base64");
@@ -191,7 +218,7 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
     },
   );
 
-  it("reordered allow list, generation bump, and desktopApp/axTreeApps each change the HMAC seal", () => {
+  it("reordered allow list, generation bump, desktopApp/axTreeApps, and settings map each change the HMAC seal", () => {
     const base = v2.sealVectors.find(
       (x) => x.name === "notes and browser allow with bank ban at generation 1",
     );
@@ -204,7 +231,12 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
     const withAx = v2.sealVectors.find(
       (x) => x.name === "desktopApp and axTreeApps are covered by the seal",
     );
-    expect(new Set([base?.seal, gen2?.seal, reordered?.seal, withAx?.seal]).size).toBe(4);
+    const withSettings = v2.sealVectors.find(
+      (x) => x.name === "normalized settings map is covered by the v3 seal",
+    );
+    expect(
+      new Set([base?.seal, gen2?.seal, reordered?.seal, withAx?.seal, withSettings?.seal]).size,
+    ).toBe(5);
   });
 
   const accepted = v2.parserCases.filter((c) => c.accepted);

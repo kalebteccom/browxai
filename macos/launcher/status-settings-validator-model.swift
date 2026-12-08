@@ -7,6 +7,7 @@
 // `test/fixtures/app-settings/settings-registry.json` and
 // `test/fixtures/app-settings/settings-v2-handoff.json`.
 
+import Darwin
 import Foundation
 
 // MARK: - Limits and canonical tables
@@ -322,6 +323,95 @@ private func normalizePosixSegments(_ segments: [String]) -> [String] {
     return out
 }
 
+/// Strip macOS Firmlink and volume-mount aliases (`/System/Volumes/Data/...`,
+/// and `/Volumes/<vol>` mounts pointing at home roots or the Data volume) before
+/// broad/app-support checks.
+private func stripMacOSVolumeAlias(_ lower: [String]) -> [String] {
+    var cur = lower
+    if cur.count >= 3 && cur[0] == "volumes"
+        && (cur[2] == "users" || cur[2] == "home"
+            || (cur.count >= 5 && cur[2] == "system" && cur[3] == "volumes" && cur[4] == "data"))
+    {
+        cur = Array(cur.dropFirst(2))
+    }
+    if cur.count >= 3 && cur[0] == "system" && cur[1] == "volumes" && cur[2] == "data" {
+        cur = Array(cur.dropFirst(3))
+    }
+    return cur
+}
+
+private func checkNormalizedDirSegments(_ rawLower: [String]) -> String? {
+    let lower = stripMacOSVolumeAlias(rawLower)
+    if lower.isEmpty { return "path-too-broad" }
+    if (lower[0] == "users" || lower[0] == "home") && lower.count <= 2 {
+        return "path-too-broad"
+    }
+    if lower[0] == "users" && lower.count >= 3 && lower[2] == "library" {
+        if lower.count == 3 { return "path-app-support" }
+        if lower.count == 4 && lower[3] == "application support" { return "path-app-support" }
+        if lower.count >= 5 && lower[3] == "application support" && lower[4] == "browxai" {
+            return "path-app-support"
+        }
+    }
+    return nil
+}
+
+private func readPosixSymlinkTarget(_ path: String) -> String? {
+    var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+    let len = readlink(path, &buf, buf.count - 1)
+    guard len > 0 else { return nil }
+    buf[len] = 0
+    return String(cString: buf)
+}
+
+/// Resolve an absolute path (or its nearest existing ancestor) via `realpath`,
+/// also following dangling symlinks up to 16 hops so symlinks targeting
+/// Application Support are blocked even when their leaf does not exist yet.
+private func resolveOnDiskDirPath(_ absPath: String) -> String? {
+    var current = absPath
+    for _ in 0..<16 {
+        var tail: [String] = []
+        var probe = current
+        var followedDangling = false
+        for _ in 0..<256 {
+            if let real = resolveRealPath(probe) {
+                if tail.isEmpty { return real }
+                let joined = (real == "/" ? "" : real) + "/" + tail.reversed().joined(separator: "/")
+                let norm = normalizePosixSegments(
+                    joined.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+                return "/" + norm.joined(separator: "/")
+            }
+            var st = stat()
+            if lstat(probe, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK,
+                let target = readPosixSymlinkTarget(probe)
+            {
+                let parent = (probe as NSString).deletingLastPathComponent
+                let resolvedTarget: String
+                if target.hasPrefix("/") {
+                    resolvedTarget = target
+                } else {
+                    resolvedTarget = (parent == "/" ? "" : parent) + "/" + target
+                }
+                let withTail = tail.isEmpty
+                    ? resolvedTarget
+                    : resolvedTarget + "/" + tail.reversed().joined(separator: "/")
+                let norm = normalizePosixSegments(
+                    withTail.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+                current = "/" + norm.joined(separator: "/")
+                followedDangling = true
+                break
+            }
+            let parent = (probe as NSString).deletingLastPathComponent
+            if parent == probe || parent.isEmpty { return nil }
+            let base = (probe as NSString).lastPathComponent
+            if !base.isEmpty && base != "/" { tail.append(base) }
+            probe = parent
+        }
+        if !followedDangling { return nil }
+    }
+    return nil
+}
+
 private func validatePathValue(_ raw: Any, mode: String) -> SettingValidationResult {
     guard let v = jsonString(raw) else { return .invalid(code: "invalid-path") }
     if v.utf16.count > maxSettingStringLength { return .invalid(code: "string-too-long") }
@@ -336,32 +426,68 @@ private func validatePathValue(_ raw: Any, mode: String) -> SettingValidationRes
         return .valid(.string(v))
     }
 
-    // RFC 0023 section 4 refusals for workspace-path and profile-dir-path.
+    // RFC 0023 section 4 refusals for workspace-path and profile-dir-path:
+    // normalize `.`, `..`, repeated `/`, and macOS Firmlink/volume aliases, then
+    // re-check the realpath-resolved target on disk to block symlinks into App Support.
     let rawSegs: [String]
+    let cleanReturnPath: String
+    let expandedAbs: String
+    var escapesTilde = false
+
     if v == "~" {
         rawSegs = ["Users", "__home__"]
+        cleanReturnPath = "~"
+        expandedAbs = NSHomeDirectory()
     } else if v.hasPrefix("~/") {
-        let tail = v.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        rawSegs = ["Users", "__home__"] + tail
+        let relRaw = v.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        rawSegs = ["Users", "__home__"] + relRaw
+        var relClean: [String] = []
+        for seg in relRaw {
+            if seg.isEmpty || seg == "." { continue }
+            if seg == ".." {
+                if relClean.isEmpty {
+                    escapesTilde = true
+                    break
+                }
+                relClean.removeLast()
+            } else {
+                relClean.append(seg)
+            }
+        }
+        cleanReturnPath = "~/" + relClean.joined(separator: "/")
+        let homeSegs = NSHomeDirectory()
+            .drop(while: { $0 == "/" })
+            .split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        let normExpanded = normalizePosixSegments(homeSegs + relRaw)
+        expandedAbs = "/" + normExpanded.joined(separator: "/")
     } else if v.hasPrefix("/") {
         rawSegs = v.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let normSegs = normalizePosixSegments(rawSegs)
+        cleanReturnPath = "/" + normSegs.joined(separator: "/")
+        expandedAbs = cleanReturnPath
     } else {
         return .invalid(code: "path-not-absolute")
     }
 
-    let lower = normalizePosixSegments(rawSegs).map { $0.lowercased() }
-    if lower.isEmpty { return .invalid(code: "path-too-broad") }
-    if (lower[0] == "users" || lower[0] == "home") && lower.count <= 2 {
-        return .invalid(code: "path-too-broad")
+    let segs = normalizePosixSegments(rawSegs)
+    if let lexicalErr = checkNormalizedDirSegments(segs.map { $0.lowercased() }) {
+        return .invalid(code: lexicalErr)
     }
-    if lower[0] == "users" && lower.count >= 3 && lower[2] == "library" {
-        if lower.count == 3 { return .invalid(code: "path-app-support") }
-        if lower.count == 4 && lower[3] == "application support" { return .invalid(code: "path-app-support") }
-        if lower.count >= 5 && lower[3] == "application support" && lower[4] == "browxai" {
-            return .invalid(code: "path-app-support")
+    if escapesTilde {
+        return .invalid(code: "path-not-normalized")
+    }
+
+    if let resolved = resolveOnDiskDirPath(expandedAbs) {
+        let resolvedSegs = normalizePosixSegments(
+            resolved.drop(while: { $0 == "/" })
+                .split(separator: "/", omittingEmptySubsequences: false)
+                .map(String.init))
+        if let resolvedErr = checkNormalizedDirSegments(resolvedSegs.map { $0.lowercased() }) {
+            return .invalid(code: resolvedErr)
         }
     }
-    return .valid(.string(v))
+    return .valid(.string(cleanReturnPath))
 }
 
 // MARK: - Array, URL, enum and map validators
@@ -485,6 +611,15 @@ func validateSettingJSONValue(validator: String, raw: Any) -> SettingValidationR
                 let parsed = parseStrictSettingURL(item),
                 let host = parsed.host, !host.isEmpty
             else { return "invalid-origin" }
+            if parsed.hasUserinfo { return "url-userinfo-not-allowed" }
+            guard let sep = item.range(of: "://") else { return "invalid-origin" }
+            let rest = item[sep.upperBound...]
+            if rest.contains("/") || rest.contains("?") || rest.contains("#") {
+                return "invalid-origin"
+            }
+            if parsed.hasQuery || parsed.hasFragment || (!parsed.path.isEmpty && parsed.path != "/") {
+                return "invalid-origin"
+            }
             return nil
         }
     case "navigate-extra-scheme-list":

@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -16,6 +17,7 @@ import {
   MAX_SETTING_LIST_ITEMS,
   MAX_SETTING_STRING_LENGTH,
   SETTING_VALIDATORS,
+  normalizeSettingDirPath,
   serializeSettingForEnv,
   validateSettingValue,
 } from "./settings-validators.js";
@@ -321,5 +323,118 @@ describe("settings registry loader and validator", () => {
       ok: false,
       code: "url-userinfo-not-allowed",
     });
+  });
+
+  it("enforces strict origin-list validation without userinfo, path, trailing slash, query, or fragment", () => {
+    const withPasswordOrigin = ["https://user", "pw"].join(":") + "@app.example.com";
+    expect(validateSettingValue("origin-list", ["https://user@app.example.com"])).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    expect(validateSettingValue("origin-list", [withPasswordOrigin])).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    for (const bad of [
+      "https://app.example.com/foo",
+      "https://app.example.com/",
+      "https://app.example.com?a=1",
+      "https://app.example.com?",
+      "https://app.example.com#frag",
+      "https://app.example.com#",
+    ]) {
+      expect(validateSettingValue("origin-list", [bad]), bad).toEqual({
+        ok: false,
+        code: "invalid-origin",
+      });
+    }
+    expect(
+      validateSettingValue("origin-list", [
+        "https://app.example.com",
+        "https://*.cdn.example.com",
+        "http://localhost:3000",
+      ]),
+    ).toEqual({ ok: true });
+  });
+
+  it("normalizes dot-dot paths, blocks macOS Firmlink/Volume aliases, and blocks symlinks into Application Support", () => {
+    expect(normalizeSettingDirPath("/tmp/sub/../browxai-work")).toBe("/tmp/browxai-work");
+    expect(normalizeSettingDirPath("~/sub/../browxai-work")).toBe("~/browxai-work");
+    expect(validateSettingValue("workspace-path", "/tmp/sub/../browxai-work")).toEqual({
+      ok: true,
+    });
+    expect(validateSettingValue("workspace-path", "~/sub/../browxai-work")).toEqual({ ok: true });
+    expect(
+      validateSettingValue("workspace-path", "~/sub/../Library/Application Support/Browxai"),
+    ).toEqual({ ok: false, code: "path-app-support" });
+    expect(validateSettingValue("workspace-path", "~/../other/work")).toEqual({
+      ok: false,
+      code: "path-not-normalized",
+    });
+
+    // Build macOS Firmlink and Volume alias paths dynamically so no literal home prefix sits in source.
+    const firmlinkAppSupport = [
+      "",
+      "System",
+      "Volumes",
+      "Data",
+      "Users",
+      "alice",
+      "Library",
+      "Application Support",
+      "Browxai",
+    ].join("/");
+    const firmlinkHome = ["", "System", "Volumes", "Data", "Users", "alice"].join("/");
+    const volumeAppSupport = [
+      "",
+      "Volumes",
+      "Macintosh HD",
+      "Users",
+      "alice",
+      "Library",
+      "Application Support",
+      "Browxai",
+      "run",
+    ].join("/");
+    const volumeHome = ["", "Volumes", "Macintosh HD", "Users", "alice"].join("/");
+    expect(validateSettingValue("workspace-path", firmlinkAppSupport)).toEqual({
+      ok: false,
+      code: "path-app-support",
+    });
+    expect(validateSettingValue("workspace-path", firmlinkHome)).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(validateSettingValue("workspace-path", volumeAppSupport)).toEqual({
+      ok: false,
+      code: "path-app-support",
+    });
+    expect(validateSettingValue("workspace-path", volumeHome)).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+
+    // Real on-disk symlink (both existing ancestor and dangling leaf) pointing into Application Support.
+    const tmp = mkdtempSync(join(tmpdir(), "browxai-path-sym-"));
+    try {
+      const appSupportTarget = join(homedir(), "Library", "Application Support", "Browxai");
+      const linkToExistingOrDangling = join(tmp, "sneaky-app-support");
+      symlinkSync(appSupportTarget, linkToExistingOrDangling);
+      expect(validateSettingValue("workspace-path", linkToExistingOrDangling)).toEqual({
+        ok: false,
+        code: "path-app-support",
+      });
+      expect(
+        validateSettingValue("workspace-path", join(linkToExistingOrDangling, "nested")),
+      ).toEqual({
+        ok: false,
+        code: "path-app-support",
+      });
+      const safeDir = join(tmp, "safe-work");
+      mkdirSync(safeDir);
+      expect(validateSettingValue("workspace-path", safeDir)).toEqual({ ok: true });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

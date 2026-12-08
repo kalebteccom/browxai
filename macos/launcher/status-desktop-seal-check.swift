@@ -144,11 +144,14 @@ extension StatusModelCheck {
             let ban = parseBanArrayJSON(vec["desktopPermaban"])
             let desktopApp = vec["desktopApp"] as? String
             let axTreeApps = vec["axTreeApps"] as? [String]
+            let settingsMap = decodeExpectedSettingsDict(vec["settings"])
             let payload = canonicalDesktopListsPayload(
-                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp, axTreeApps: axTreeApps)
+                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp,
+                axTreeApps: axTreeApps, settings: settingsMap)
             check(String(decoding: payload, as: UTF8.self) == vec["canonical"] as? String, "v2 seal canonical: \(name)")
             let tag = computeDesktopListsSeal(
-                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp, axTreeApps: axTreeApps, key: testKey)
+                generation: gen, allow: allow, ban: ban, desktopApp: desktopApp,
+                axTreeApps: axTreeApps, settings: settingsMap, key: testKey)
             check(tag == vec["seal"] as? String, "v2 seal HMAC: \(name)")
         }
 
@@ -735,5 +738,45 @@ extension StatusModelCheck {
         } else {
             check(false, "seal disk: unban file must verify")
         }
+
+        // 14. Unrelated save never blesses editor-tampered widening/sensitive settings.* entries (browxai-desktop-lists-seal-v3).
+        let gen4Bytes = fm.contents(atPath: path)!
+        guard case .valid(var tamperedOnDisk) = readDaemonSettings(home: home) else {
+            check(false, "seal disk: reload gen 4 for settings tamper test")
+            return
+        }
+        tamperedOnDisk.axTreeApps = ["com.example.notes"]
+        tamperedOnDisk.settings = [
+            "browser.disableWebSecurity": .bool(true),
+            "browser.headless": .bool(true),
+            "credentials.oathtoolBin": .string("/opt/homebrew/bin/oathtool"),
+            "desktop.axEnhancedApps": .stringList(["com.example.notes"]),
+            "sites.allowedOrigins": .stringList([]),
+            "tools.plugins": .stringList(["evil-plugin"]),
+        ]
+        guard case .success(let tamperedBytes) = encodeDaemonSettings(tamperedOnDisk) else {
+            check(false, "seal disk: encode tampered settings")
+            return
+        }
+        try? tamperedBytes.write(to: URL(fileURLWithPath: path))
+        // Unrelated save (adding a permaban) with empty authorizedSettingIds MUST strip all tampered widening/sensitive settings.
+        var unrelatedSettingsSave = tamperedOnDisk
+        unrelatedSettingsSave.desktopPermaban = [DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T10:15:00Z")]
+        let resTamper = writeSealedDaemonSettings(
+            unrelatedSettingsSave, expected: tamperedBytes,
+            keychain: recoveryStore, home: home, now: t0.addingTimeInterval(660), generateKey: { fixedKey })
+        check(resTamper == .written(hadBackup: true), "seal disk: unrelated save over tampered settings succeeds")
+        if case .apply(let afterTamper, let sealTamper, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
+            check(sealTamper == .verified && afterTamper.desktopListsGeneration == 5, "seal disk: sanitized save verifies at gen 5")
+            check(afterTamper.settings["browser.disableWebSecurity"] == nil, "seal disk: tampered disableWebSecurity stripped")
+            check(afterTamper.settings["credentials.oathtoolBin"] == nil, "seal disk: tampered oathtoolBin stripped")
+            check(afterTamper.settings["desktop.axEnhancedApps"] == nil, "seal disk: tampered axEnhancedApps stripped")
+            check(afterTamper.settings["sites.allowedOrigins"] == nil, "seal disk: tampered allowedOrigins stripped")
+            check(afterTamper.settings["tools.plugins"] == nil, "seal disk: tampered plugins stripped")
+            check(afterTamper.settings["browser.headless"] == .bool(true), "seal disk: purely operational headless kept")
+        } else {
+            check(false, "seal disk: sanitized save must verify")
+        }
+        _ = gen4Bytes
     }
 }

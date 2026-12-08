@@ -5,8 +5,9 @@
 // - Any approved text editor can open daemon-settings.json and edit it, or
 //   restore an older W3/W6 backup sitting beside it.
 // - `desktopListsSeal` authenticates the canonical form of `desktopListsGeneration`,
-//   `desktopAlwaysAllow`, `desktopPermaban`, `desktopApp` and `axTreeApps` using a
-//   256-bit key held in a login-keychain item whose SecAccess ACL names ONLY
+//   `desktopAlwaysAllow`, `desktopPermaban`, `desktopApp`, `axTreeApps`, and the
+//   full normalized v2 `settings` map under `browxai-desktop-lists-seal-v3` using
+//   a 256-bit key held in a login-keychain item whose SecAccess ACL names ONLY
 //   Browxai's own designated requirement.
 // - `capabilities` stays outside `desktopListsSeal` in P4 because existing
 //   capability toggle writes (`status-capability-toggle-io.swift`) still go
@@ -30,7 +31,7 @@ import Foundation
 
 let desktopSealKeyBytes = 32
 let desktopSealHMACBytes = 32
-let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v2"
+let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v3"
 let desktopSealKCVPrefix = "browxai-desktop-seal-kcv-v1:"
 let desktopSealKeychainRecordVersion = 1
 let desktopSealKeychainService = "com.kalebtec.browxai.desktop-lists-seal"
@@ -40,20 +41,22 @@ let desktopSealUntrustedACLCode = "untrusted-keychain-acl"
 // MARK: - Canonical encoding & HMAC-SHA-256
 
 /// Canonical byte representation of `desktopListsGeneration`, `desktopAlwaysAllow`,
-/// `desktopPermaban`, `desktopApp` and `axTreeApps` covered by `desktopListsSeal`
-/// (RFC 0025 sections 2.3 and 3.1).
+/// `desktopPermaban`, `desktopApp`, `axTreeApps`, and normalized `settings` covered
+/// by `desktopListsSeal` (`browxai-desktop-lists-seal-v3`, RFC 0023 / RFC 0025).
 ///
 /// SECURITY: Preserves exact entry order, exact id case, `added`, `via`,
-/// `desktopApp`, `axTreeApps`, and absent-vs-empty distinction so editing any
-/// field, promoting `via: migrated` to `via: prompt`, moving a sealed allow into
-/// `axTreeApps`, altering `desktopApp`, deleting a ban, replaying an older
+/// `desktopApp`, `axTreeApps`, sorted `settings` entries with typed JSON literals,
+/// and absent-vs-empty distinction so editing any field, promoting `via: migrated`
+/// to `via: prompt`, moving a sealed allow into `axTreeApps` or `desktop.axEnhancedApps`,
+/// injecting or altering any `settings.*` entry, deleting a ban, replaying an older
 /// generation, or reordering entries invalidates the HMAC.
 func canonicalDesktopListsPayload(
     generation: UInt64,
     allow: [DesktopAlwaysAllowEntry]?,
     ban: [DesktopPermabanEntry]?,
     desktopApp: String? = nil,
-    axTreeApps: [String]? = nil
+    axTreeApps: [String]? = nil,
+    settings: [String: SettingValue]? = nil
 ) -> Data {
     var lines: [String] = [
         desktopSealDomainSeparator,
@@ -87,6 +90,15 @@ func canonicalDesktopListsPayload(
         }
     } else {
         lines.append("axTree:absent")
+    }
+    if let settings = settings {
+        let keys = settings.keys.sorted()
+        lines.append("settings:\(keys.count)")
+        for id in keys {
+            lines.append("\(id)\t\(jsonEncodeSettingValue(settings[id]!))")
+        }
+    } else {
+        lines.append("settings:absent")
     }
     return Data((lines.joined(separator: "\n") + "\n").utf8)
 }
@@ -122,13 +134,14 @@ func desktopSealKeyCheckValue(key: Data) -> String? {
 }
 
 /// Compute the Base64-encoded HMAC-SHA-256 seal over the canonical desktop
-/// permission payload, or nil when `key` is not 32 bytes or `generation < 1`.
+/// permission and settings payload, or nil when `key` is not 32 bytes or `generation < 1`.
 func computeDesktopListsSeal(
     generation: UInt64,
     allow: [DesktopAlwaysAllowEntry]?,
     ban: [DesktopPermabanEntry]?,
     desktopApp: String? = nil,
     axTreeApps: [String]? = nil,
+    settings: [String: SettingValue]? = nil,
     key: Data
 ) -> String? {
     guard key.count == desktopSealKeyBytes, generation >= 1, generation <= maxDesktopListsGeneration else {
@@ -136,7 +149,7 @@ func computeDesktopListsSeal(
     }
     let payload = canonicalDesktopListsPayload(
         generation: generation, allow: allow, ban: ban,
-        desktopApp: desktopApp, axTreeApps: axTreeApps)
+        desktopApp: desktopApp, axTreeApps: axTreeApps, settings: settings)
     let mac = HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: key))
     return Data(mac).base64EncodedString()
 }
@@ -340,11 +353,32 @@ enum DesktopSealVerification: Equatable {
     }
 }
 
-/// True when a version 2 settings object contains any desktop permission or seal key.
+/// True when handing off or sealing `spec` with `value` requires a verified HMAC seal.
+/// Purely operational settings (`widens == .none`, `gate == .none`, non-widening,
+/// non-secret-adjacent) and purely restrictive/strictest narrowing values (such as
+/// `credentials.requireMaskedInput = true`) do not widen posture and may still apply
+/// when the seal fails; every widening, secret-adjacent, fail-closed, or gated
+/// setting is dropped unless the seal is `.verified`.
+func settingRequiresVerifiedSeal(spec: SettingSpec, value: SettingValue) -> Bool {
+    if spec.kind.contains(.narrowing), let strict = strictestSettingValue(for: spec), value == strict {
+        return false
+    }
+    if spec.kind.contains(.widening) || spec.kind.contains(.secretAdjacent)
+        || spec.onInvalid == .failClosed || spec.widens != .none
+        || spec.emptyWidens || spec.gate != .none
+    {
+        return true
+    }
+    return false
+}
+
+/// True when a version 2 settings object contains any sealed desktop permission,
+/// seal metadata, or non-empty `settings` map.
 func hasV2SealedDesktopFields(_ settings: DaemonSettings) -> Bool {
     settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
         || settings.desktopApp != nil || settings.axTreeApps != nil
         || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
+        || !settings.settings.isEmpty
 }
 
 /// Verify `desktopListsSeal` and `desktopListsGeneration` against `settings` and
@@ -398,7 +432,8 @@ func verifyDesktopListsSeal(
             allow: settings.desktopAlwaysAllow,
             ban: settings.desktopPermaban,
             desktopApp: settings.desktopApp,
-            axTreeApps: settings.axTreeApps)
+            axTreeApps: settings.axTreeApps,
+            settings: settings.settings.isEmpty ? nil : settings.settings)
         let expected = Data(
             HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: record.key)))
         return constantTimeEqual(sealBytes, expected) ? .verified : .failed(.sealMismatch)
@@ -408,22 +443,25 @@ func verifyDesktopListsSeal(
 // MARK: - Sealing settings for write
 
 /// Strip any desktop allow (`desktopAlwaysAllow`, `desktopApp`, `axTreeApps`)
-/// from `migrated` that did not come from a verified prior on-disk file OR an
-/// explicit owner-authorized addition on this write call.
+/// or widening/sensitive `settings.*` entry from `migrated` that did not come
+/// from a verified prior on-disk file OR an explicit owner-authorized change
+/// on this write call.
 ///
 /// SECURITY: Ensures an unrelated save (e.g. adding a ban or toggling a
-/// setting with `authorizedAllowIds: []`) can never bless editor-tampered or
-/// unverified allows after seal mismatch, `key-missing`, `stale-generation`,
-/// or `replaceUntrusted`. Verified prior entries keep their verified `added`
-/// and `via` values unless the id is explicitly re-authorized on this call.
+/// setting with empty authorized sets) can never bless editor-tampered or
+/// unverified allows or widening settings after seal mismatch, `key-missing`,
+/// `stale-generation`, or `replaceUntrusted`. Verified prior entries keep their
+/// verified `added`, `via`, and setting values unless explicitly re-authorized.
 func sanitizeDesktopAllowsForSealedWrite(
     _ migrated: DaemonSettings,
     verifiedPriorAllows: [String: DesktopAlwaysAllowEntry],
     verifiedPriorDesktopApp: String?,
     verifiedPriorAxTree: Set<String>,
+    verifiedPriorSettings: [String: SettingValue] = [:],
     authorizedAllowIds: Set<String> = [],
     authorizedDesktopApp: String? = nil,
-    authorizedAxTreeApps: Set<String> = []
+    authorizedAxTreeApps: Set<String> = [],
+    authorizedSettingIds: Set<String> = []
 ) -> DaemonSettings {
     let authorizedAllowLower = Set(authorizedAllowIds.map { $0.lowercased() })
     let authorizedDesktopAppLower = authorizedDesktopApp?.lowercased()
@@ -466,6 +504,36 @@ func sanitizeDesktopAllowsForSealedWrite(
         out.axTreeApps = (keptAx.isEmpty && !axTree.isEmpty) ? nil : keptAx
     }
 
+    let finalAxTreeLower = Set((out.axTreeApps ?? []).map { $0.lowercased() })
+    if !out.settings.isEmpty {
+        var sanitizedSettings: [String: SettingValue] = [:]
+        for id in out.settings.keys.sorted() {
+            let val = out.settings[id]!
+            guard let spec = settingSpec(id: id) else { continue }
+            if settingRequiresVerifiedSeal(spec: spec, value: val) {
+                if authorizedSettingIds.contains(id) || verifiedPriorSettings[id] == val {
+                    sanitizedSettings[id] = val
+                } else if let priorVal = verifiedPriorSettings[id] {
+                    sanitizedSettings[id] = priorVal
+                }
+            } else {
+                sanitizedSettings[id] = val
+            }
+        }
+        if case .stringList(let enhanced) = sanitizedSettings["desktop.axEnhancedApps"] {
+            let keptEnhanced = enhanced.filter { entry in
+                let lower = entry.lowercased()
+                return finalAllowedLower.contains(lower) && finalAxTreeLower.contains(lower)
+            }
+            if keptEnhanced.isEmpty && !enhanced.isEmpty {
+                sanitizedSettings.removeValue(forKey: "desktop.axEnhancedApps")
+            } else {
+                sanitizedSettings["desktop.axEnhancedApps"] = .stringList(keptEnhanced)
+            }
+        }
+        out.settings = sanitizedSettings
+    }
+
     return out
 }
 
@@ -494,6 +562,7 @@ func sealDaemonSettings(
     let needsSeal =
         sealed.desktopAlwaysAllow != nil || sealed.desktopPermaban != nil
         || sealed.desktopApp != nil || sealed.axTreeApps != nil
+        || !sealed.settings.isEmpty
     if needsSeal {
         guard let tag = computeDesktopListsSeal(
             generation: generation,
@@ -501,6 +570,7 @@ func sealDaemonSettings(
             ban: sealed.desktopPermaban,
             desktopApp: sealed.desktopApp,
             axTreeApps: sealed.axTreeApps,
+            settings: sealed.settings.isEmpty ? nil : sealed.settings,
             key: key)
         else { return .failure(.invalidKeyLength) }
         sealed.desktopListsGeneration = generation

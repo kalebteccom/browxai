@@ -338,15 +338,29 @@ describe("settings-v2-handoff.json handoff goldens (RFC 0023 S3)", () => {
         expect(line).not.toMatch(/[\u2013\u2014]/);
       }
       if (c.expectedOutcome.startsWith("failClosed:")) {
-        // Every non-restriction widening env var MUST be absent after whole-file fail-closed.
+        // Every non-stricter widening env var MUST be absent after whole-file fail-closed;
+        // any widening env var preserved MUST be proven equal-or-stricter than default.
         for (const spec of REGISTRY.entries) {
           if (!spec.env || !spec.kind.includes("widening")) continue;
           if (spec.env === "BROWX_CAPABILITIES" || spec.env === "BROWX_DESKTOP_PERMABAN") continue;
-          const clearingWidens =
+          const kept = c.expectedEnv[spec.env];
+          if (kept === undefined) continue;
+          const isAllowedStricter =
             spec.emptyWidens ||
-            (spec.widens === "remove" && Array.isArray(spec.default) && spec.default.length === 0);
-          if (clearingWidens) continue;
-          expect(c.expectedEnv[spec.env], `${c.name}: ${spec.env} cleared`).toBeUndefined();
+            spec.widens === "remove" ||
+            (spec.widens === "up" &&
+              typeof spec.default === "number" &&
+              /^\d+$/.test(kept) &&
+              Number(kept) <= spec.default) ||
+            (spec.widens === "down" &&
+              typeof spec.default === "number" &&
+              /^\d+$/.test(kept) &&
+              Number(kept) >= spec.default) ||
+            (typeof spec.widens === "object" &&
+              typeof spec.default === "string" &&
+              spec.widens.order.indexOf(kept) >= 0 &&
+              spec.widens.order.indexOf(kept) <= spec.widens.order.indexOf(spec.default));
+          expect(isAllowedStricter, `${c.name}: ${spec.env}=${kept} must be <= default`).toBe(true);
         }
         expect(c.expectedEnv.BROWX_CAPABILITIES, c.name).toBe("read,navigation,action,human");
         expect(c.expectedEnv.BROWX_DESKTOP_APPS_SOURCE, c.name).toBeUndefined();

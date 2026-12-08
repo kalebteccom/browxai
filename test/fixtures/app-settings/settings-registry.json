@@ -453,6 +453,26 @@
         {
           "value": ["not a url"],
           "code": "invalid-origin"
+        },
+        {
+          "value": ["https://user@app.example.com"],
+          "code": "url-userinfo-not-allowed"
+        },
+        {
+          "value": ["https://app.example.com/foo"],
+          "code": "invalid-origin"
+        },
+        {
+          "value": ["https://app.example.com/"],
+          "code": "invalid-origin"
+        },
+        {
+          "value": ["https://app.example.com?q=1"],
+          "code": "invalid-origin"
+        },
+        {
+          "value": ["https://app.example.com#frag"],
+          "code": "invalid-origin"
         }
       ]
     },
@@ -1127,6 +1147,18 @@
         {
           "value": "relative",
           "code": "path-not-absolute"
+        },
+        {
+          "value": "~/foo/../Library/Application Support/Browxai",
+          "code": "path-app-support"
+        },
+        {
+          "value": "~/../other/work",
+          "code": "path-not-normalized"
+        },
+        {
+          "value": "/System/Volumes/Data",
+          "code": "path-too-broad"
         }
       ]
     },
@@ -1229,6 +1261,18 @@
         {
           "value": "profile",
           "code": "path-not-absolute"
+        },
+        {
+          "value": "~/foo/../Library/Application Support/Browxai",
+          "code": "path-app-support"
+        },
+        {
+          "value": "~/../other/work",
+          "code": "path-not-normalized"
+        },
+        {
+          "value": "/System/Volumes/Data",
+          "code": "path-too-broad"
         }
       ]
     },
