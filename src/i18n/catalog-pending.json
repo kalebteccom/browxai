@@ -77,7 +77,6 @@
   "settings.axTree.authReason": "RFC 0025 P7",
   "settings.axTree.disabled.notRunning": "RFC 0025 P7",
   "settings.axTree.disabled.unsupported": "RFC 0025 P7",
-  "prompt.desktop.alwaysUsed": "RFC 0025 P8",
   "prompt.desktop.alwaysUsed.action": "RFC 0025 P8",
   "agent.desktop.needsPerson": "RFC 0025 P3",
   "agent.desktop.self": "RFC 0025 P3",

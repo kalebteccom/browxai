@@ -160,26 +160,89 @@ export class DesktopPromptCooldown {
   }
 }
 
+function isValidRuntimeList(
+  platform: DesktopPlatform,
+  entries: readonly DesktopIdentity[],
+): boolean {
+  if (entries.length > MAX_LIVE_FILE_ALLOWS) return false;
+  const seen = new Set<string>();
+  for (const id of entries) {
+    if (id.platform !== platform || builtInBan(id)) return false;
+    const key = desktopIdentityKey(id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+/** Merge two identity lists preserving order and dropping canonical duplicates. */
+export function mergeDesktopIdentities(
+  base: readonly DesktopIdentity[],
+  extra: readonly DesktopIdentity[],
+): DesktopIdentity[] {
+  if (extra.length === 0) return [...base];
+  const out = [...base];
+  for (const id of extra) {
+    if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
+}
+
 /** Daemon-scoped desktop permission state: prompt cooldown plus live
- *  file-derived allows added when the app confirms `remember: "saved"`. */
+ *  file-derived allow and permaban sets updated from `remember: "saved"` and
+ *  inbound `desktop-lists` frames (RFC 0025 section 3.5). */
 export class DesktopPolicyRuntime {
   readonly cooldown: DesktopPromptCooldown;
   private readonly liveFileAllows = new Map<DesktopPlatform, DesktopIdentity[]>();
+  private readonly livePermabans = new Map<DesktopPlatform, DesktopIdentity[]>();
+  private readonly liveListsReplaced = new Set<DesktopPlatform>();
 
   constructor(now: () => number = Date.now) {
     this.cooldown = new DesktopPromptCooldown(now);
   }
 
-  /** Live file-derived allows for `platform`, added by `remember: "saved"`
-   *  answers during this daemon's lifetime. */
+  /** True once a verified `desktop-lists` frame has replaced the file-derived
+   *  sets for `platform`. Before then, startup file-sourced allows remain active
+   *  alongside any `remember: "saved"` additions. */
+  hasLiveLists(platform: DesktopPlatform): boolean {
+    return this.liveListsReplaced.has(platform);
+  }
+
+  /** Live file-derived allows for `platform`. */
   fileAllowsFor(platform: DesktopPlatform): readonly DesktopIdentity[] {
     return this.liveFileAllows.get(platform) ?? [];
   }
 
+  /** Live file-derived permabans for `platform` (additive on top of env
+   *  `BROWX_DESKTOP_PERMABAN` and the built-in Permaban seed). */
+  permabanFor(platform: DesktopPlatform): readonly DesktopIdentity[] {
+    return this.livePermabans.get(platform) ?? [];
+  }
+
+  /** Atomically replace the file-derived `alwaysAllow` and `permaban` sets for
+   *  `platform` from a validated `desktop-lists` frame. Rejects the entire
+   *  update if any entry is built-in banned, duplicates another entry in the
+   *  same list, belongs to another platform, or exceeds the 256-entry cap. */
+  replaceLiveLists(
+    platform: DesktopPlatform,
+    alwaysAllow: readonly DesktopIdentity[],
+    permaban: readonly DesktopIdentity[],
+  ): boolean {
+    if (!isValidRuntimeList(platform, alwaysAllow) || !isValidRuntimeList(platform, permaban)) {
+      return false;
+    }
+    this.liveFileAllows.set(platform, [...alwaysAllow]);
+    this.livePermabans.set(platform, [...permaban]);
+    this.liveListsReplaced.add(platform);
+    return true;
+  }
+
   /** Record a file-derived allow after the app confirmed `remember: "saved"`.
-   *  Never admits a built-in banned identity or exceeds the list cap. */
+   *  Never admits a built-in banned identity, a live-permabanned identity, or
+   *  more than the list cap. */
   addFileAllow(id: DesktopIdentity): boolean {
     if (builtInBan(id)) return false;
+    if (this.permabanFor(id.platform).some((b) => sameIdentity(b, id))) return false;
     const list = this.liveFileAllows.get(id.platform) ?? [];
     if (list.some((existing) => sameIdentity(existing, id))) return true;
     if (list.length >= MAX_LIVE_FILE_ALLOWS) return false;
@@ -187,4 +250,41 @@ export class DesktopPolicyRuntime {
     this.liveFileAllows.set(id.platform, list);
     return true;
   }
+}
+
+export interface EffectiveDesktopLists {
+  apps: DesktopIdentity[];
+  fileAllows: DesktopIdentity[];
+  permaban: DesktopIdentity[];
+}
+
+/** Combine startup env lists with live `DesktopPolicyRuntime` sets (RFC 0025
+ *  section 3.5):
+ *  - Env-only `BROWX_DESKTOP_APPS` entries remain read-only allows unless also
+ *    in the verified file/live allow set, and are never removed by a live update.
+ *  - Once a `desktop-lists` frame arrives, file-derived allows are replaced in
+ *    place so revoking an allow takes effect immediately on the next open.
+ *  - Startup `BROWX_DESKTOP_PERMABAN` ALWAYS remains enforced even when the
+ *    live `permaban` list is empty, and live permabans apply immediately. */
+export function resolveEffectiveDesktopLists(
+  platform: DesktopPlatform,
+  startupApps: readonly DesktopIdentity[],
+  startupFileAllows: readonly DesktopIdentity[],
+  startupPermaban: readonly DesktopIdentity[],
+  runtime?: DesktopPolicyRuntime,
+): EffectiveDesktopLists {
+  const livePermaban = runtime?.permabanFor(platform) ?? [];
+  const permaban = mergeDesktopIdentities(startupPermaban, livePermaban);
+  if (runtime?.hasLiveLists(platform)) {
+    const envOnlyApps = startupApps.filter(
+      (id) => !startupFileAllows.some((fileId) => sameIdentity(fileId, id)),
+    );
+    const fileAllows = [...runtime.fileAllowsFor(platform)];
+    const apps = mergeDesktopIdentities(envOnlyApps, fileAllows);
+    return { apps, fileAllows, permaban };
+  }
+  const liveFileAllows = runtime?.fileAllowsFor(platform) ?? [];
+  const fileAllows = mergeDesktopIdentities(startupFileAllows, liveFileAllows);
+  const apps = mergeDesktopIdentities(startupApps, fileAllows);
+  return { apps, fileAllows, permaban };
 }

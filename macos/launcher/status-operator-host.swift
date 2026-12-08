@@ -75,6 +75,8 @@ final class OperatorHost {
     private var book = OperatorRestartBook()
 
     weak var sink: OperatorPromptSink?
+    /// A saved-allow desktop open notice from the daemon, through `deliver`.
+    var onDesktopOpenNotice: ((OperatorDesktopOpenNotice) -> Void)?
     /// The new state, through `deliver`.
     var onState: ((OperatorHostState) -> Void)?
     /// A line for the app's log, through `deliver`. Never the token, never a path.
@@ -131,6 +133,13 @@ final class OperatorHost {
         server?.answer(id: id, OperatorUIAnswer(decision: answer.decision, value: answer.value, remember: answer.remember))
     }
 
+    /// Push verified file-derived desktop allow and permaban lists to the
+    /// connected daemon. Returns true when sent live, false if disconnected.
+    @discardableResult
+    func sendDesktopLists(_ lists: OperatorDesktopLists) -> Bool {
+        server?.sendDesktopLists(lists) ?? false
+    }
+
     /// Refuse what is open, remove the socket and the token, release the lock.
     /// No restart starts after this.
     func stop() {
@@ -176,6 +185,8 @@ final class OperatorHost {
             deliver { [weak self] in self?.sink?.present(request) }
         case .dismiss(let id, let cause):
             deliver { [weak self] in self?.sink?.dismiss(id: id, cause: cause) }
+        case .desktopOpenNotice(let notice):
+            deliver { [weak self] in self?.onDesktopOpenNotice?(notice) }
         case .event(let event):
             deliver { [weak self] in
                 guard let self = self else { return }

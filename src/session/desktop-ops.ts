@@ -60,6 +60,9 @@ export async function launchDesktopApp(
   const identity = identityArg(handle, raw);
   const verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
+  if (verdict.kind === "allow" && verdict.audit) {
+    log.info(`desktop launch ${identity} via always-allow (${verdict.category})`);
+  }
   if (verdict.kind === "confirm") {
     const releasePrompt = handle.guard.beginPrompt
       ? handle.guard.beginPrompt(identity)
@@ -89,6 +92,7 @@ export async function launchDesktopApp(
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);
+  handle.guard.notifySavedAllowOpen?.(identity, verdict);
   log.info("desktop: launch", { engine: handle.engine, app: identity, pid: app.pid });
   return app;
 }

@@ -64,6 +64,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// alerts that answer every prompt it sends (status-operator-host.swift).
     private var operatorHost: OperatorHost?
     private var approvals: PromptCoordinator?
+    private var desktopOpenNotices: DesktopOpenNoticeCoordinator?
     private var approvalsState: OperatorHostState?
 
     init(layout: Layout) {
@@ -165,13 +166,22 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let coordinator = PromptCoordinator(
             presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
             facts: appFacts,
-            persister: SealedDesktopAlwaysAllowWriter(facts: appFacts),
+            persister: SealedDesktopAlwaysAllowWriter(
+                facts: appFacts,
+                onListsWritten: { [weak host] lists in _ = host?.sendDesktopLists(lists) }),
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { [weak self] line in
                 self?.lastFeedback = ActionFeedback(message: line)
                 self?.renderCurrentState()
             })
+        let openNotices = DesktopOpenNoticeCoordinator(
+            facts: appFacts,
+            onNotice: { [weak self] line in
+                self?.lastFeedback = ActionFeedback(message: line)
+                self?.renderCurrentState()
+            })
         host.sink = coordinator
+        host.onDesktopOpenNotice = { [weak openNotices] notice in openNotices?.handle(notice) }
         host.onState = { [weak self] state in
             self?.approvalsState = state
             self?.renderCurrentState()
@@ -179,6 +189,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         host.onLog = { line in NSLog("%@", line) }
         operatorHost = host
         approvals = coordinator
+        desktopOpenNotices = openNotices
         approvalsState = host.start()
     }
 

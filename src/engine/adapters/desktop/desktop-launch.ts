@@ -75,7 +75,11 @@ import {
 import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
 import { builtInBan, permabanRefusal, personPermabanRefusal } from "./desktop-permaban.js";
-import type { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
+import {
+  mergeDesktopIdentities,
+  resolveEffectiveDesktopLists,
+  type DesktopPolicyRuntime,
+} from "./desktop-prompt-cooldown.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
@@ -221,18 +225,6 @@ function blockedTargetCheck(
   if (onDesktopList(permaban, target)) throw personPermabanRefusal(target, "open", listed);
 }
 
-function mergeIdentities(
-  base: readonly DesktopIdentity[],
-  extra: readonly DesktopIdentity[],
-): DesktopIdentity[] {
-  if (extra.length === 0) return [...base];
-  const out = [...base];
-  for (const id of extra) {
-    if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
-  }
-  return out;
-}
-
 /** Open a desktop session in the order the header lists. */
 export async function launchDesktopSession(
   kind: DesktopEngineKind,
@@ -253,11 +245,17 @@ export async function launchDesktopSession(
   humanIdleMsFrom(env);
   const quitOnClose = quitOnCloseFrom(env);
   const runtime = deps.runtime ?? opts.desktopRuntime;
-  const liveFileAllows = runtime?.fileAllowsFor(platform) ?? [];
-  const effectiveApps = mergeIdentities(apps, liveFileAllows);
-  const effectiveFileAllows = mergeIdentities(fileAllowsFromEnv, liveFileAllows);
+  const effective = resolveEffectiveDesktopLists(
+    platform,
+    apps,
+    fileAllowsFromEnv,
+    permaban,
+    runtime,
+  );
+  const effectiveApps = effective.apps;
+  const effectivePermaban = effective.permaban;
   const requestedId = opts.desktopApp?.id;
-  blockedTargetCheck(env, platform, effectiveApps, permaban, requestedId);
+  blockedTargetCheck(env, platform, effectiveApps, effectivePermaban, requestedId);
   // Re-evaluated dynamically on every verdict call (at open and on subsequent
   // desktop_app_launch / desktop_app_quit calls) so a channel reconnect that
   // drops `desktop-prompt-v2` immediately falls back to fail-closed.
@@ -268,18 +266,25 @@ export async function launchDesktopSession(
   if (requestedId === undefined && effectiveApps.length === 0) {
     throw notAllowlistedError(platform);
   }
-  const axTreeApps = axTreeAppsFrom(env, platform, effectiveApps);
-  const axEnhancedApps = axEnhancedAppsFrom(env, platform, effectiveApps, axTreeApps);
-  const wanted = desktopTargetFrom(env, platform, effectiveApps, { permaban, requestedId });
+  // Validate startup AX-tree env vars against the union of startup and live
+  // allows so revoking a file allow never breaks unrelated opens.
+  const axValidationApps = mergeDesktopIdentities(apps, effectiveApps);
+  const axTreeApps = axTreeAppsFrom(env, platform, axValidationApps);
+  const axEnhancedApps = axEnhancedAppsFrom(env, platform, axValidationApps, axTreeApps);
+  const wanted = desktopTargetFrom(env, platform, effectiveApps, {
+    permaban: effectivePermaban,
+    requestedId,
+  });
   const axTree = onDesktopList(axTreeApps, wanted);
   const axEnhanced = onDesktopList(axEnhancedApps, wanted);
-  const guard = new SessionDesktopGuard(platform, effectiveApps, limits, deps.now, {
+  const guard = new SessionDesktopGuard(platform, apps, limits, deps.now, {
     permaban,
-    fileAllows: effectiveFileAllows,
+    fileAllows: fileAllowsFromEnv,
     expires,
     appChannel: isAppChannel,
     highReachAlwaysAllow: deps.highReachAlwaysAllow,
     runtime,
+    onOpenNotice: (notice) => deps.operator?.sendDesktopOpenNotice?.(notice),
   });
   const identity = formatIdentity(wanted);
   const verdict = guard.verdict("open", identity);
@@ -364,6 +369,7 @@ export async function launchDesktopSession(
     }
     const openWarnings = [...persistWarnings, ...tree.warnings, ...enhanced.warnings];
     for (const warning of openWarnings) log.warn(`session.desktop: ${warning}`);
+    guard.notifySavedAllowOpen(identity, verdict);
     log.info("session.desktop: attached", {
       engine: kind,
       app: identity,

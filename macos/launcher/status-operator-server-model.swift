@@ -98,6 +98,8 @@ enum OperatorServerEffect: Equatable {
     case present(OperatorRequest)
     /// Take this request off the screen.
     case dismiss(id: String, cause: OperatorAbandonCause)
+    /// A validated saved-allow desktop open notice from the daemon (RFC 0025 P6).
+    case desktopOpenNotice(OperatorDesktopOpenNotice)
     case event(OperatorServerEvent)
 }
 
@@ -279,6 +281,9 @@ struct OperatorServerMachine {
             case "request": return handleRequest(f, now: now)
             case "resolved": return handleResolved(f)
             case "error": return handleError(f)
+            case "desktop-open-notice":
+                guard let notice = parseOperatorDesktopOpenNotice(f) else { return [] }
+                return [.desktopOpenNotice(notice)]
             // `view.started`, `view.stopped`, `frame` and the rest: the app never
             // sends `view.start`, so nothing of the live view is waiting here.
             default: return []
@@ -392,6 +397,17 @@ struct OperatorServerMachine {
             out += refusal(a.request)
         }
         return out + promote()
+    }
+
+    /// Push verified file-derived desktop allow and permaban lists to the
+    /// connected daemon (`desktop-lists`, RFC 0025 section 3.5). Returns
+    /// `sent: false` when the channel is not ready or the lists fail validation.
+    mutating func sendDesktopLists(_ lists: OperatorDesktopLists) -> (sent: Bool, effects: [OperatorServerEffect]) {
+        guard isReady,
+            let fields = operatorDesktopListsFields(lists),
+            let line = encodeOperatorFrame(fields)
+        else { return (false, []) }
+        return (true, [.send(line)])
     }
 
     /// Run the timers: the handshake deadline and every prompt's own, each

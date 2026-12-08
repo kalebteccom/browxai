@@ -33,6 +33,10 @@ let operatorMinTokenLength = 16
 let operatorMaxInputChars = 10_000
 /// Pending requests in all (`MAX_PENDING`).
 let operatorMaxPending = 32
+/// Maximum entries per list in a `desktop-lists` frame (`MAX_DESKTOP_LIST_ENTRIES`).
+let operatorMaxDesktopListEntries = 256
+/// Maximum UTF-16 length of one app identity on the wire (`MAX_DESKTOP_ID_CHARS`).
+let operatorMaxDesktopIdChars = 1_024
 
 /// Who a request is for, the way `classOf` in operator-frames.ts sorts it: an
 /// approval that may carry a grant is a confirm hook, any other approval is a
@@ -561,4 +565,129 @@ func operatorOutgoingAnswer(_ request: OperatorRequest, _ answer: OperatorUIAnsw
         let refusal = request.refusal
         return (operatorAnswerFields(id: request.id, OperatorUIAnswer(decision: refusal)), refusal)
     }
+}
+
+// MARK: - Desktop live sets and open notices (RFC 0025 Slice P6)
+
+/// File-derived desktop allow and permaban lists sent by the app to the daemon
+/// after each verified sealed write (`desktop-lists`, RFC 0025 section 3.5).
+struct OperatorDesktopLists: Equatable {
+    let alwaysAllow: [String]
+    let permaban: [String]
+}
+
+/// How a saved Permanent Allow permitted an open or launch (rows R4 and R5).
+enum OperatorDesktopOpenVia: String, CaseIterable, Equatable {
+    case alwaysAllow = "always-allow"
+    case alwaysAllowHighReach = "always-allow-high-reach"
+}
+
+/// Notification sent by the daemon on every R4 or R5 saved-allow open
+/// (`desktop-open-notice`, RFC 0025 section 3.5).
+struct OperatorDesktopOpenNotice: Equatable {
+    let app: String
+    let via: OperatorDesktopOpenVia
+}
+
+enum OperatorDesktopListsCheck: Equatable {
+    case ok(OperatorDesktopLists)
+    case invalid(code: String)
+}
+
+private let operatorDesktopListsAllowedKeys: Set<String> = ["v", "type", "alwaysAllow", "permaban"]
+private let operatorDesktopOpenNoticeAllowedKeys: Set<String> = ["v", "type", "app", "via"]
+
+/// True when `s` contains any ASCII control character (0x00-0x1f or 0x7f).
+func operatorHasControlChar(_ s: String) -> Bool {
+    s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+}
+
+private enum DesktopIdListCheck {
+    case ok([String])
+    case invalid(String)
+}
+
+private func operatorCheckDesktopIdList(_ raw: Any?) -> DesktopIdListCheck {
+    guard let array = raw as? [Any], array.count <= operatorMaxDesktopListEntries else {
+        return .invalid("invalid-desktop-lists")
+    }
+    var out: [String] = []
+    out.reserveCapacity(array.count)
+    var seen = Set<String>()
+    for item in array {
+        guard let s = item as? String,
+            !s.isEmpty,
+            operatorJSLength(s) <= operatorMaxDesktopIdChars,
+            !operatorHasControlChar(s),
+            s.trimmingCharacters(in: .whitespacesAndNewlines) == s,
+            isValidBundleId(s)
+        else { return .invalid("invalid-desktop-lists") }
+        if isBuiltInPermabanned(s) {
+            return .invalid(isBrowxaiSelfBundleId(s) ? "self-app" : "built-in-ban")
+        }
+        let key = s.lowercased()
+        guard seen.insert(key).inserted else { return .invalid("invalid-desktop-lists") }
+        out.append(s)
+    }
+    return .ok(out)
+}
+
+/// Strictly validate a `desktop-lists` frame for macOS: exact keys, version 1,
+/// bounded lists (<= 256), valid macOS bundle IDs (<= 1024 chars, no control
+/// chars or padding), no duplicates within a list, and no built-in Permaban
+/// seed or Browxai self-family entry in either list.
+func operatorCheckDesktopLists(_ frame: [String: Any]) -> OperatorDesktopListsCheck {
+    guard Set(frame.keys).isSubset(of: operatorDesktopListsAllowedKeys) else {
+        return .invalid(code: "invalid-desktop-lists")
+    }
+    if let v = frame["v"], operatorNumber(v) != Double(operatorProtocolVersion) {
+        return .invalid(code: "invalid-desktop-lists")
+    }
+    guard frame["type"] as? String == "desktop-lists" else {
+        return .invalid(code: "invalid-desktop-lists")
+    }
+    let allow: [String]
+    switch operatorCheckDesktopIdList(frame["alwaysAllow"]) {
+    case .invalid(let code): return .invalid(code: code)
+    case .ok(let list): allow = list
+    }
+    let ban: [String]
+    switch operatorCheckDesktopIdList(frame["permaban"]) {
+    case .invalid(let code): return .invalid(code: code)
+    case .ok(let list): ban = list
+    }
+    return .ok(OperatorDesktopLists(alwaysAllow: allow, permaban: ban))
+}
+
+/// Build validated `desktop-lists` wire fields, or nil if `lists` fails validation
+/// so an invalid frame never leaves the app.
+func operatorDesktopListsFields(_ lists: OperatorDesktopLists) -> [String: Any]? {
+    let fields: [String: Any] = [
+        "type": "desktop-lists",
+        "alwaysAllow": lists.alwaysAllow,
+        "permaban": lists.permaban,
+    ]
+    guard case .ok = operatorCheckDesktopLists(fields) else { return nil }
+    return fields
+}
+
+/// Strictly parse and validate an inbound `desktop-open-notice` frame on macOS.
+/// Rejects unknown keys, wrong version/type, control chars, padding, invalid
+/// bundle IDs, built-in permabanned apps, and unknown `via` values.
+func parseOperatorDesktopOpenNotice(_ frame: [String: Any]) -> OperatorDesktopOpenNotice? {
+    guard Set(frame.keys).isSubset(of: operatorDesktopOpenNoticeAllowedKeys) else { return nil }
+    if let v = frame["v"], operatorNumber(v) != Double(operatorProtocolVersion) { return nil }
+    guard frame["type"] as? String == "desktop-open-notice" else { return nil }
+    guard let app = frame["app"] as? String,
+        !app.isEmpty,
+        operatorJSLength(app) <= operatorMaxDesktopIdChars,
+        !operatorHasControlChar(app),
+        app.trimmingCharacters(in: .whitespacesAndNewlines) == app,
+        isValidBundleId(app),
+        !isBuiltInPermabanned(app)
+    else { return nil }
+    guard let rawVia = frame["via"] as? String,
+        let via = OperatorDesktopOpenVia(rawValue: rawVia)
+    else { return nil }
+    return OperatorDesktopOpenNotice(app: app, via: via)
 }
