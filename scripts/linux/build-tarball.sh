@@ -241,6 +241,12 @@ gates() {
     -o -name '.npmrc' -o -name '.netrc' -o -name 'id_rsa*' -o -name '*.pem' -o -name '*.key' -o -name 'credentials.json' \
     -o -name 'secrets.json' -o -name '*.storageState.json' -o -name '__tests__' -o -name '__fixtures__' -o -name 'node_modules' \))"
   [ -z "$bad" ] || die "forbidden files in dist: $bad"
+  # Secret-shaped files anywhere in app/ outside node_modules (dist/, package.json
+  # and any top-level file). Third-party packages keep their own files.
+  bad="$(find "$stage/app" -path "$stage/app/node_modules" -prune -o \( -name '.env' -o -name '.env.*' -o -name '.npmrc' \
+    -o -name '.netrc' -o -name 'id_rsa*' -o -name '*.pem' -o -name '*.key' -o -name 'credentials.json' -o -name 'secrets.json' \
+    -o -name '*.storageState.json' \) -print)"
+  [ -z "$bad" ] || die "secret-shaped files in app: $bad"
   node -e '
     const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).scripts || {};
     const banned = ["preinstall", "install", "postinstall", "preuninstall", "uninstall", "postuninstall"].filter((k) => k in s);

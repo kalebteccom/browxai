@@ -10,10 +10,11 @@ name: release
 #     `environment: release` with no repository secret: `publish` and
 #     `publish-plugins`, which do nothing but publish to the npm registry
 #     from the already-built artifact handed over by the `build` job, and
-#     `publish-linux-release`, which builds nothing and runs no repository
-#     script. It checks digests, attests the Linux release files built by
-#     `build-linux-artifact` and `stage-linux-installer`, and attaches them
-#     to the GitHub Release.
+#     `attest-linux-release`, which builds nothing, runs no repository
+#     script and holds `contents: read`. It checks digests and attests the
+#     Linux release files built by `build-linux-artifact` and
+#     `stage-linux-installer`. `publish-linux-release` attaches them to the
+#     GitHub Release with `contents: write` and no OIDC token.
 #   - `environment: release` gates the publish behind manual approval
 #     (configured in the GitHub Environment settings — see
 #     docs/ai-context/release-process/branch-protection.md).
@@ -345,20 +346,27 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Attests and publishes the Linux files. It runs after `publish` so a version
-  # that failed to reach the registry gets no orphan tarballs, and after `sbom` so
-  # the GitHub Release exists. No checkout and no repository script: it checks
-  # digests, attests and uploads. The attestation names this workflow and the tag,
-  # which is what `gh attestation verify` in scripts/install.sh pins.
-  publish-linux-release:
+  # Attests the Linux files. Two jobs so no job holds the OIDC token and write
+  # access to the Release together: this one signs (`id-token` and
+  # `attestations`, `contents: read`) and `publish-linux-release` uploads
+  # (`contents: write`, no OIDC). It runs after `publish` so a version that failed
+  # to reach the registry gets no orphan tarballs, and after `sbom` so the GitHub
+  # Release exists. No checkout and no repository script: it checks digests and
+  # attests. The attestation names this workflow and the tag, which is what
+  # `gh attestation verify` in scripts/install.sh pins. The files it attested go
+  # to the next job as an artifact, and the digest of their listing goes through a
+  # job output, which the artifact store cannot alter.
+  attest-linux-release:
     needs: [publish, sbom, build-linux-artifact, stage-linux-installer]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
-      contents: write # attaches the files to the tag's GitHub Release
+      contents: read
       id-token: write # mints the OIDC token Sigstore signs against
       attestations: write # stores the provenance attestations
+    outputs:
+      manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -393,6 +401,60 @@ jobs:
             want="$(cut -d' ' -f1 "browxai-${v}-linux-${arch}.tar.gz.sha256")"
             grep -q "^DEFAULT_SHA256_$(printf '%s' "${arch}" | tr a-z A-Z)=\"${want}\"\$" install.sh
           done
+      - name: Attest SLSA build provenance for the Linux release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-linux/*.tar.gz
+            release-linux/install.sh
+            release-linux/*.sbom.cdx.json
+      # The digest of every file's SHA-256 listing, taken after the checks above
+      # and the attestation. The upload job recomputes it from the artifact.
+      - name: Record the manifest digest
+        id: manifest
+        run: |
+          set -euo pipefail
+          echo "sha256=$(cd release-linux && LC_ALL=C sha256sum -- * | sha256sum | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - name: Hand the attested files to the upload job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-attested
+          path: release-linux/
+          retention-days: 1
+          if-no-files-found: error
+
+  # Attaches the attested Linux files to the GitHub Release. `contents: write`
+  # and nothing else: no OIDC token, no attestation access. It downloads the
+  # files the attest job handed over and uploads them only when the listing's
+  # SHA-256 equals the digest that job recorded, so the bytes uploaded are the
+  # bytes attested.
+  publish-linux-release:
+    needs: attest-linux-release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # attaches the files to the tag's GitHub Release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-attested
+          path: release-linux/
+      - name: Check the files are the ones that were attested
+        env:
+          EXPECTED_MANIFEST: ${{ needs.attest-linux-release.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          cd release-linux
+          actual="$(LC_ALL=C sha256sum -- * | sha256sum | cut -d' ' -f1)"
+          if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
+            echo "the files differ from the ones the attest job recorded" >&2
+            exit 1
+          fi
+          v="${GITHUB_REF_NAME#v}"
+          for f in "browxai-${v}-linux-x64.tar.gz" "browxai-${v}-linux-arm64.tar.gz" install.sh; do
+            sha256sum -c "${f}.sha256"
+          done
       # A published release keeps its assets: refuse to overwrite any of them.
       - name: Refuse to overwrite existing release assets
         env:
@@ -409,16 +471,8 @@ jobs:
             fi
           done
           exit "${clash}"
-      - name: Attest SLSA build provenance for the Linux release files
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            release-linux/*.tar.gz
-            release-linux/install.sh
-            release-linux/*.sbom.cdx.json
       - name: Attach the Linux release files to the GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: release-linux/*
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}

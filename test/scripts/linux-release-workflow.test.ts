@@ -32,7 +32,18 @@ function job(name: string): string {
     .join("\n");
 }
 
-const LINUX_JOBS = ["build-linux-artifact", "stage-linux-installer", "publish-linux-release"];
+const LINUX_JOBS = [
+  "build-linux-artifact",
+  "stage-linux-installer",
+  "attest-linux-release",
+  "publish-linux-release",
+];
+
+/** The `key: value` lines of a job's permissions block. */
+function permissions(text: string): string[] {
+  const block = text.slice(text.indexOf("    permissions:"), text.indexOf("    steps:"));
+  return (block.match(/^ {6}[a-z-]+: \S+/gm) ?? []).map((l) => l.trim().split(" #")[0]);
+}
 
 describe("release.yml Linux jobs", () => {
   it("keeps the workflow-level permissions empty and the tag trigger", () => {
@@ -52,18 +63,39 @@ describe("release.yml Linux jobs", () => {
     }
   });
 
-  it("gives the publish job exactly contents, id-token and attestations write, behind the release environment", () => {
-    const text = job("publish-linux-release");
+  it("gives the attest job read access, id-token and attestations write, behind the release environment", () => {
+    const text = job("attest-linux-release");
     expect(text).toContain("    environment: release\n");
-    const perms = text.slice(text.indexOf("    permissions:"), text.indexOf("    steps:"));
-    expect(perms.match(/^ {6}[a-z-]+: \S+/gm)?.map((l) => l.trim().split(" #")[0])).toEqual([
-      "contents: write",
-      "id-token: write",
-      "attestations: write",
-    ]);
+    expect(permissions(text)).toEqual(["contents: read", "id-token: write", "attestations: write"]);
   });
 
-  it("holds id-token write in exactly the two npm jobs and the Linux publish job", () => {
+  it("gives the upload job contents write and no OIDC token, behind the release environment", () => {
+    const text = job("publish-linux-release");
+    expect(text).toContain("    environment: release\n");
+    expect(permissions(text)).toEqual(["contents: write"]);
+    expect(text).not.toContain("id-token");
+    expect(text).not.toContain("attest-build-provenance");
+    expect(text).toMatch(/needs: attest-linux-release\n/);
+  });
+
+  it("uploads only the bytes the attest job recorded, checked by a digest it passes as a job output", () => {
+    expect(job("attest-linux-release")).toContain(
+      "manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
+    );
+    expect(job("attest-linux-release")).toContain("name: linux-attested");
+    const text = job("publish-linux-release");
+    expect(text).toContain("name: linux-attested");
+    expect(text).toContain(
+      "EXPECTED_MANIFEST: ${{ needs.attest-linux-release.outputs.manifest-sha256 }}",
+    );
+    expect(text).toContain("sha256sum -c");
+    // The manifest check comes before the upload step.
+    expect(text.indexOf("EXPECTED_MANIFEST")).toBeLessThan(
+      text.indexOf("softprops/action-gh-release"),
+    );
+  });
+
+  it("holds id-token write in exactly the two registry jobs and the Linux attest job", () => {
     const holders = yaml
       .split("\n")
       .map((l, i, all) => ({ l, i, all }))
@@ -75,7 +107,7 @@ describe("release.yml Linux jobs", () => {
         }
         return "";
       });
-    expect(holders.sort()).toEqual(["publish", "publish-linux-release", "publish-plugins"]);
+    expect(holders.sort()).toEqual(["attest-linux-release", "publish", "publish-plugins"]);
   });
 
   it("uses no repository secret anywhere", () => {
@@ -89,7 +121,7 @@ describe("release.yml Linux jobs", () => {
   });
 
   it("attests with the same pinned action as helpers.yml, over the tarballs, the installer and the SBOMs", () => {
-    const text = job("publish-linux-release");
+    const text = job("attest-linux-release");
     const pin = /uses: (actions\/attest-build-provenance@[0-9a-f]{40})/.exec(helpers)?.[1];
     expect(pin).toBeDefined();
     expect(text).toContain(`uses: ${pin}`);
@@ -105,7 +137,7 @@ describe("release.yml Linux jobs", () => {
   it("runs only for stable tags and after the registry publish and the release exist", () => {
     for (const name of LINUX_JOBS)
       expect(job(name), name).toContain("if: ${{ !contains(github.ref_name, '-') }}");
-    expect(job("publish-linux-release")).toMatch(
+    expect(job("attest-linux-release")).toMatch(
       /needs: \[publish, sbom, build-linux-artifact, stage-linux-installer\]/,
     );
     expect(job("build-linux-artifact")).toMatch(/needs: \[build, reproducibility\]/);
@@ -123,7 +155,7 @@ describe("release.yml Linux jobs", () => {
     const prefix = /^ARTIFACT_PREFIX="([^"]*)"$/m.exec(installer)?.[1];
     const ext = /^ARTIFACT_EXT="([^"]*)"$/m.exec(installer)?.[1];
     expect(`${prefix}.${ext}`).toBe("browxai.tar.gz");
-    const text = job("publish-linux-release");
+    const text = job("attest-linux-release");
     for (const arch of ["x64", "arm64"]) {
       expect(text).toContain(`"browxai-\${v}-linux-${arch}.tar.gz"`);
       expect(text).toContain(`"browxai-\${v}-linux-${arch}.tar.gz.sha256"`);
@@ -142,6 +174,7 @@ describe("release.yml Linux jobs", () => {
 
   it("refuses to overwrite release assets and leaves the sbom job's release step alone", () => {
     expect(job("publish-linux-release")).toContain("Refuse to overwrite existing release assets");
+    expect(job("publish-linux-release")).not.toContain("prerelease:");
     expect(job("sbom")).toContain("files: sbom.cdx.json");
     expect(job("sbom")).toContain("body_path: release-notes.md");
   });
