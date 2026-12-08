@@ -1,0 +1,278 @@
+// English desktop app permission prompt, Settings, notice, and agent refusal
+// copy (RFC 0025 section 5). Spread into EN in catalog-en.ts so the CLI,
+// daemon, and generated macOS .strings files share one catalog.
+
+export const DESKTOP_EN = {
+  // 1. Desktop App Permission Prompts
+  "prompt.desktop.ask.open.title": "Let AI use {appName}?",
+  "prompt.desktop.ask.launch.title": "Let AI open {appName}?",
+  "prompt.desktop.ask.open.body": "An AI wants to use {appName}.",
+  "prompt.desktop.ask.launch.body": "An AI wants to open {appName}.",
+  "prompt.desktop.signer.apple": "Made by Apple.",
+  "prompt.desktop.signer.identifiedDeveloper": "By {developerName}.",
+  "prompt.desktop.signer.unsigned": "Unsigned app (unverified developer).",
+  "prompt.desktop.actionLine.open": "Action: click, type, and read windows.",
+  "prompt.desktop.actionLine.launch": "Action: open this app.",
+  "prompt.desktop.risk.browser":
+    "{appName} is a browser. AI can see pages and your signed-in accounts.",
+  "prompt.desktop.risk.terminal":
+    "{appName} is a terminal. AI can run commands and reach any file.",
+  "prompt.desktop.risk.scriptEditor":
+    "{appName} runs automations. AI can write and run scripts as you.",
+  "prompt.desktop.risk.passwordManager":
+    "{appName} holds secrets. AI could see your passwords and private keys.",
+  "prompt.desktop.risk.systemTool":
+    "{appName} is a system tool. AI can view activity or change Mac settings.",
+  "prompt.desktop.risk.installer":
+    "{appName} manages software. AI can install, update, or remove apps.",
+  "prompt.desktop.risk.remoteAccess":
+    "{appName} connects to other computers. AI could control those devices.",
+  "prompt.desktop.risk.security":
+    "{appName} is a security tool. AI can view logs or change Mac accounts.",
+  "prompt.desktop.risk.fileManager":
+    "{appName} accesses your files. AI can open, move, or delete files.",
+  "prompt.desktop.risk.unsigned":
+    "{appName} isn't signed. Only allow it if you trust where it came from.",
+  "prompt.desktop.risk.unknown": "{appName} has broad access. AI may reach data outside this app.",
+  "prompt.desktop.risk.axTree": "Can also read and act on web pages inside {appName}.",
+  "prompt.desktop.risk.backgroundInput": "Can act inside {appName} in the background.",
+  "prompt.agentNameLine": 'Agent label (unverified): "{agentName}"',
+  "prompt.authLine": "Touch ID, Apple Watch, or Mac password confirms Allow.",
+  "prompt.desktop.always.label": "Always allow {appName}",
+  "prompt.desktop.always.help":
+    "Skip future prompts for {appName}. Remove anytime in {settingsPlace}.",
+  "prompt.desktop.always.helpHighReach":
+    "Stays on for {appName} until removed in {settingsPlace}. Alerts on use.",
+  "prompt.button.deny": "Deny",
+  "prompt.button.allow": "Allow",
+  "prompt.desktop.authReason.once.open": "let AI use {appName}",
+  "prompt.desktop.authReason.once.launch": "let AI open {appName}",
+  "prompt.desktop.authReason.always": "always allow {appName}",
+  "prompt.appNameFallback": "an unnamed app",
+  "prompt.desktop.category.browser": "a web browser",
+  "prompt.desktop.category.terminal": "a terminal",
+  "prompt.desktop.category.scriptEditor": "an automation app",
+  "prompt.desktop.category.passwordManager": "a password manager",
+  "prompt.desktop.category.systemTool": "a system tool",
+  "prompt.desktop.category.installer": "a software installer",
+  "prompt.desktop.category.remoteAccess": "a remote access app",
+  "prompt.desktop.category.security": "a security tool",
+  "prompt.desktop.category.fileManager": "a file manager",
+  "prompt.desktop.category.unsigned": "an unsigned app",
+  "prompt.desktop.category.unknown": "a broad-access app",
+
+  // 2. Other Confirmation, Scope & Human Prompts
+  "prompt.scope.navigate_off_allowlist.title": "Open a website outside your allowed sites?",
+  "prompt.scope.navigate_off_allowlist.lead":
+    "An AI agent wants to visit a website that isn't on your allowed sites list.",
+  "prompt.scope.byob_action.title": "Allow an action in your browser?",
+  "prompt.scope.byob_action.lead":
+    "An AI agent wants to act in your connected browser, where you may be signed in.",
+  "prompt.scope.native_device_app.title": "Allow an app on your phone?",
+  "prompt.scope.native_device_app.lead":
+    "An AI agent wants to open or install an app on your connected phone.",
+  "prompt.scope.native_desktop_app.title": "Allow a desktop app?",
+  "prompt.scope.native_desktop_app.lead": "An AI agent wants to use an app on your Mac.",
+  "prompt.scope.native_secret_type.title": "Allow filling in a saved password?",
+  "prompt.scope.native_secret_type.lead":
+    "An AI agent wants to type a saved password into a field. The password stays hidden.",
+  "prompt.scope.permission.title": "Allow a website permission?",
+  "prompt.scope.permission.lead": "A website is asking for a browser permission.",
+  "prompt.scope.notification.title": "Allow website notifications?",
+  "prompt.scope.notification.lead": "A website wants to show notifications.",
+  "prompt.scope.other.title": "Allow this AI action?",
+  "prompt.scope.other.lead": "Browxai paused this action until you choose Allow or Deny.",
+  "prompt.scope.authReason.native_desktop_app": "let an AI agent open a desktop app",
+  "prompt.scope.authReason.native_device_app": "let an AI agent open an app on your phone",
+  "prompt.scope.authReason.native_secret_type": "let an AI agent fill a saved password",
+  "prompt.scope.authReason.fallback": "let an AI agent continue",
+  "prompt.generic.onceOnly": "Allow applies only to this one request.",
+  "prompt.generic.truncated": "Some text was shortened to fit here.",
+  "prompt.generic.requestLine": 'Request (not verified): "{summary}"',
+  "prompt.generic.toolLine": "Action requested: {tool}",
+  "prompt.generic.checkLine": "Safety check: {check}",
+  "prompt.generic.appPhoneLine": "Phone app: {appName}",
+  "prompt.generic.appLine": "App: {appName}",
+  "prompt.generic.categoryLine": "App type: {category}",
+  "prompt.generic.emptyValue": "(none)",
+  "prompt.human.acknowledge.title": "An AI agent is waiting for you",
+  "prompt.human.acknowledge.lead": "Finish the step below, then click OK. Click Stop to cancel.",
+  "prompt.human.confirm.title": "An AI agent has a yes or no question",
+  "prompt.human.confirm.lead": "Your answer is sent back to the agent. Press Escape to cancel.",
+  "prompt.human.choose.title": "An AI agent wants you to pick an option",
+  "prompt.human.choose.lead": "Your choice is sent back to the agent. Click Cancel to skip.",
+  "prompt.human.input.title": "An AI agent wants you to type an answer",
+  "prompt.human.input.lead": "What you type is sent back to the agent. Click Cancel to skip.",
+  "prompt.human.input.secretHint": "Your text stays hidden as you type.",
+  "prompt.human.messageLine": 'Message from agent (not verified): "{message}"',
+  "prompt.human.choicesHeading": "Options from agent (not verified):",
+  "prompt.human.emptyChoice": "(empty)",
+  "prompt.human.omittedChoices.one": "{count} more option wasn't shown.",
+  "prompt.human.omittedChoices.other": "{count} more options weren't shown.",
+  "prompt.human.button.ok": "OK",
+  "prompt.human.button.abort": "Stop",
+  "prompt.human.button.no": "No",
+  "prompt.human.button.yes": "Yes",
+  "prompt.human.button.cancel": "Cancel",
+  "prompt.human.button.choose": "Choose",
+  "prompt.human.inputTooLong":
+    "Your answer was over {max} characters, so the question was cancelled.",
+  "prompt.human.abandon.expired": "An agent's question timed out before it was answered.",
+  "prompt.human.abandon.cancelled": "An agent cancelled its question.",
+  "prompt.human.abandon.disconnected": "An agent's question closed because Browxai disconnected.",
+  "prompt.auth.noun.open": "app access",
+  "prompt.auth.noun.launch": "app launch",
+  "prompt.auth.noun.request": "request",
+  "prompt.auth.cancelled": "You cancelled verification, so the {noun} was denied.",
+  "prompt.auth.failed": "Verification failed, so the {noun} was denied.",
+  "prompt.auth.unavailable":
+    "Your Mac couldn't check Touch ID or your password, so the {noun} was denied.",
+  "prompt.abandon.expired": "An approval prompt timed out and was denied.",
+  "prompt.abandon.cancelled": "An approval prompt was cancelled by the agent.",
+  "prompt.abandon.disconnected": "An approval prompt closed because Browxai disconnected.",
+
+  // 3. Settings: Always Allowed Apps, Blocked Apps, Feature & Web Page Reading Sheets
+  "settings.desktopApps.settingsPlace": "Settings > Desktop Apps",
+  "settings.desktopApps.allow.title": "Always Allowed Apps",
+  "settings.desktopApps.allow.subtitle":
+    "AI agents can open these apps without asking or needing Touch ID.",
+  "settings.desktopApps.allow.empty":
+    "No apps here yet. Browxai will ask you each time an agent wants to use an app.",
+  "settings.desktopApps.allow.row": "{appName} is always allowed.",
+  "settings.desktopApps.allow.envTag": "From environment",
+  "settings.desktopApps.allow.lastUsed": "Last used {date}",
+  "settings.desktopApps.allow.lastUsedNever": "Not used yet",
+  "settings.desktopApps.allow.conflictTag": "Blocked (overrides)",
+  "settings.desktopApps.allow.add.title": "Always allow {appName}?",
+  "settings.desktopApps.allow.add.body":
+    "AI agents will be able to use {appName} anytime without asking you first.",
+  "settings.desktopApps.allow.add.bodyHighReach":
+    "{appName} is {riskClass}. Stays allowed until removed; notifies on use.",
+  "settings.desktopApps.allow.add.conflictNote":
+    "{appName} is currently blocked, so it stays blocked until you unblock it.",
+  "settings.desktopApps.allow.add.authNote":
+    "Next, confirm with Touch ID, your Apple Watch, or your Mac password.",
+  "settings.desktopApps.allow.add.cancel": "Cancel",
+  "settings.desktopApps.allow.add.confirm": "Always Allow",
+  "settings.desktopApps.allow.remove.title": "Remove {appName}?",
+  "settings.desktopApps.allow.remove.body":
+    "Browxai will ask for your approval next time an agent wants to use {appName}.",
+  "settings.desktopApps.allow.remove.envStillActive":
+    "{appName} is also set by your environment, so that rule stays active.",
+  "settings.desktopApps.allow.remove.cancel": "Cancel",
+  "settings.desktopApps.allow.remove.confirm": "Remove",
+  "settings.desktopApps.allow.revokeAll.title": "Remove all always allowed apps?",
+  "settings.desktopApps.allow.revokeAll.body.one":
+    "This removes {count} saved app. Browxai will ask before an agent opens it again.",
+  "settings.desktopApps.allow.revokeAll.body.other":
+    "This removes {count} saved apps. Browxai will ask before an agent opens them again.",
+  "settings.desktopApps.allow.revokeAll.cancel": "Cancel",
+  "settings.desktopApps.allow.revokeAll.confirm": "Remove All",
+  "settings.desktopApps.ban.title": "Blocked Apps",
+  "settings.desktopApps.ban.subtitle":
+    "AI agents can never open these apps, and Browxai won't ask you.",
+  "settings.desktopApps.ban.empty":
+    "No apps blocked yet. Add any app you never want AI agents to touch.",
+  "settings.desktopApps.ban.row": "{appName} is blocked for AI agents.",
+  "settings.desktopApps.ban.envTag": "From environment",
+  "settings.desktopApps.ban.builtInLine":
+    "Browxai, System Settings, and Mac security dialogs are always blocked for safety.",
+  "settings.desktopApps.ban.add.title": "Block {appName}?",
+  "settings.desktopApps.ban.add.body":
+    "AI agents won't be able to open {appName}, and Browxai won't prompt you for it.",
+  "settings.desktopApps.ban.add.overridesAllow":
+    "{appName} is on Always Allowed. Blocking it takes priority right away.",
+  "settings.desktopApps.ban.add.cancel": "Cancel",
+  "settings.desktopApps.ban.add.confirm": "Block App",
+  "settings.desktopApps.ban.remove.title": "Unblock {appName}?",
+  "settings.desktopApps.ban.remove.body":
+    "AI agents can ask to use {appName} again. Browxai will still ask you first.",
+  "settings.desktopApps.ban.remove.authNote":
+    "Next, confirm with Touch ID, your Apple Watch, or your Mac password.",
+  "settings.desktopApps.ban.remove.cancel": "Cancel",
+  "settings.desktopApps.ban.remove.confirm": "Unblock",
+  "settings.desktopApps.authReason.allowAdd": "always allow {appName}",
+  "settings.desktopApps.authReason.banRemove": "unblock {appName}",
+  "settings.desktopApps.authReason.confirmMigrated": "confirm {appName}",
+  "settings.desktopApps.sealBroken.title": "Saved app permissions were paused",
+  "settings.desktopApps.sealBroken.body":
+    "Browxai couldn't verify your saved Always Allowed list. Blocked apps still apply.",
+  "settings.desktopApps.sealBroken.button": "Review",
+  "settings.desktopApps.liveLater": "Saved. This change takes effect the next time Browxai starts.",
+  "settings.capability.turnOn.title": "Turn on {featureName}?",
+  "settings.capability.turnOff.title": "Turn off {featureName}?",
+  "settings.capability.tier.default":
+    "On by default. Turning it off limits what connected AI agents can do.",
+  "settings.capability.tier.standard":
+    "Off by default. Connected agents gain the tools below inside Browxai's workspace.",
+  "settings.capability.tier.highReach":
+    "Broad access. Any connected agent can use this. Turn it off when you're done.",
+  "settings.capability.tier.humanGate":
+    "This skips a confirmation prompt that normally asks you first.",
+  "settings.capability.saveRestart.none":
+    "Browxai will save this setting and restart in the background.",
+  "settings.capability.saveRestart.active.one":
+    "Browxai will save this setting and restart. {count} active task will close.",
+  "settings.capability.saveRestart.active.other":
+    "Browxai will save this setting and restart. {count} active tasks will close.",
+  "settings.capability.authNote":
+    "Next, macOS asks for Touch ID, your Apple Watch, or your Mac password.",
+  "settings.capability.authReason": "turn on {featureNames} in Settings",
+  "settings.capability.auth.cancelled":
+    "You cancelled verification, so {featureNames} stayed off. Nothing changed.",
+  "settings.capability.auth.failed":
+    "Verification failed, so {featureNames} stayed off. Nothing changed.",
+  "settings.capability.auth.unavailable":
+    "Touch ID and password checks are unavailable, so {featureNames} stayed off.",
+  "settings.capability.button.cancel": "Cancel",
+  "settings.capability.button.turnOnRestart": "Turn on and restart",
+  "settings.capability.button.turnOffRestart": "Turn off & restart",
+  "settings.axTree.row.label": "Read web pages",
+  "settings.axTree.row.onHint": "AI agents can read web pages shown inside {appName}.",
+  "settings.axTree.sheet.title": "Read pages in {appName}?",
+  "settings.axTree.sheet.offTitle": "Stop reading {appName}?",
+  "settings.axTree.sheet.reach":
+    "AI can read and act on any website open in {appName} without extra site checks.",
+  "settings.axTree.sheet.caveat":
+    "While active, other Mac accessibility apps can also read pages in {appName}.",
+  "settings.axTree.sheet.passwordNote":
+    "Password fields stay hidden only when {appName} marks them as password fields.",
+  "settings.axTree.sheet.learnMore": "What this shares",
+  "settings.axTree.authReason": "read pages in {appName}",
+  "settings.axTree.disabled.notRunning": "Desktop controls aren't running right now.",
+  "settings.axTree.disabled.unsupported":
+    "This version of Browxai doesn't support reading web pages inside desktop apps.",
+
+  // 4. Passive Notices
+  "prompt.desktop.persistFailed":
+    "Allowed {appName} once, but couldn't save it. Next time will ask.",
+  "prompt.desktop.persistSaved": "{appName} was added to Always Allowed Apps.",
+  "prompt.desktop.alwaysUsed": "An AI agent opened {appName} using your Always Allowed setting.",
+  "prompt.desktop.alwaysUsed.action": "Open Settings",
+  "prompt.desktop.cooldown": "Paused requests for {appName} for {minutes} min after 3 denials.",
+  "prompt.desktop.banned": "Blocked an AI agent from opening {appName}.",
+  "prompt.desktop.self": "Blocked an AI agent from opening Browxai itself.",
+
+  // 5. Agent-Visible Refusal & Warning Text
+  "agent.desktop.needsPerson":
+    '"{identity}" requires live approval ({code}). Open the Browxai app to approve it, or configure it in the desktop apps environment setting.',
+  "agent.desktop.self":
+    '"{identity}" is Browxai itself, so {verb} was refused ({code}). Agents can never control Browxai\'s own windows.',
+  "agent.desktop.highReach":
+    '"{identity}" requires your direct approval before an agent can use it ({code}).',
+  "agent.desktop.notAllowlisted":
+    "No desktop app was specified and no default app is set ({code}). Specify which app to open.",
+  "agent.desktop.permabanned":
+    '"{identity}" is on the blocked apps list, so {verb} was refused without prompting ({code}).',
+  "agent.desktop.persistFailed":
+    '"{identity}" opened for this request, but Always Allow could not be saved. The next open will ask again.',
+  "agent.desktop.promptBusy":
+    'Another desktop app approval prompt is already waiting ({code}). Wait for it to finish before requesting "{identity}".',
+  "agent.desktop.cooldown":
+    'Requests for "{identity}" are paused for {minutes} minutes after three recent denials ({code}).',
+  "agent.desktop.noTarget":
+    "No target desktop app was specified and no default app is configured ({code}). Pass an app to open.",
+} as const satisfies Readonly<Record<string, string>>;
+
+/** Every desktop prompt, Settings, notice, and agent refusal key. */
+export type DesktopMessageKey = keyof typeof DESKTOP_EN;

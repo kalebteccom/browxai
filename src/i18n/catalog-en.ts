@@ -10,7 +10,9 @@
 //                its `doctor.fix.*` instructions, and the doctor's summary lines
 //   menu.*       the no-argument menu
 //   setup.*      the setup wizard
-//   prompt.*     answer hints shared by every prompt
+//   prompt.*     CLI answer hints plus desktop app, scope, and human prompts
+//   settings.*   desktop app Settings lists, capability, and web page sheets
+//   agent.*      agent-visible desktop refusal and warning text
 //   errors.*     first-run error texts
 //   init.*       `browxai init` lines
 //   runtime.*    `browxai runtime install` lines
@@ -19,6 +21,8 @@
 //
 // Keys no code reads yet are listed in src/i18n/catalog-pending.json with the
 // slice that will read them.
+
+import { DESKTOP_EN } from "./catalog-desktop-en.js";
 
 export const EN = {
   "ui.banner.tagline": "Drives web pages and native apps for AI agents.",
@@ -248,6 +252,8 @@ export const EN = {
   "installer.provenance-unchecked":
     "Provenance not checked: no verifier is installed. Only the SHA-256 matched.",
   "installer.path-line": "Add this line to your shell profile: {line}",
+
+  ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
 
 /** Every key the CLI catalogs carry. */
