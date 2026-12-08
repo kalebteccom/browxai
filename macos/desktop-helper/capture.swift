@@ -14,7 +14,7 @@ func captureWindowPng(windowId: String) throws -> WireCapture {
     guard CGPreflightScreenCaptureAccess() else {
         throw HelperError(
             code: "macos-app-no-screen-recording",
-            message: "the desktop helper has no Screen Recording permission. Run `browxai desktop permissions` and grant it in System Settings."
+            message: "Browxai Desktop Helper needs Screen Recording permission. Allow Screen Recording for Browxai Desktop Helper in Browxai, Permissions. (permission.screen-recording-missing)"
         )
     }
 

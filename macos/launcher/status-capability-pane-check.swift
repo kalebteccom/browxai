@@ -151,8 +151,8 @@ extension StatusModelCheck {
         check(unknown.sources[2].value == "Browxai could not ask the daemon", "pane: live unknown source")
         check(allRows(unknown).first { $0.name == "read" }.map { $0.detail == "Browxai could not ask the daemon." && $0.state == .unknown } == true, "pane: daemonUnknown reason on a row")
         check(allRows(unknown).first { $0.name == "eval" }?.detail == "Off by default.", "pane: off by default")
-        check(unknown.saved.headline == "No saved config" && unknown.saved.button == nil, "pane: no saved config, no button")
-        check(unknown.desktop.notes == ["These apps are reachable only while native-desktop is on.", "No app is listed in the settings file."], "pane: desktop notes")
+        check(unknown.saved.headline == "No saved config" && unknown.saved.detail == "No saved capability list turns anything off." && unknown.saved.button == nil, "pane: no saved config, no button, no ceiling or filename")
+        check(unknown.desktop.notes == ["These apps are reachable only while native-desktop is on.", "No apps added yet. Add one to let agents use it."], "pane: desktop notes")
 
         let stopped = buildCapabilityPane(paneFiles(live: .stopped), busy: false, home: paneHome)
         check(stopped.sources[2].value == "The daemon is stopped", "pane: stopped source")
