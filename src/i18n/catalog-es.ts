@@ -249,6 +249,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "El servidor de browxai dejó de responder allí. Inícialo de nuevo con {command}. ({code})",
   "errors.shell.connect-failed":
     "No se pudo conectar con el servidor de browxai. Ejecuta browxai doctor para revisarlo. ({code})",
+  "errors.socket.unsafe":
+    "Se rechazó la conexión al servidor de browxai porque su socket no superó la comprobación de seguridad. Ejecuta browxai doctor --verbose para ver los detalles. ({code})",
   "errors.tools.no-socket":
     "No hay ningún servidor conectado, así que se listan todas las herramientas de esta instalación. Pasa --socket <path> para consultar un servidor en marcha.",
   "errors.tools.local-fallback": "Mostrando todas las herramientas de esta instalación.",

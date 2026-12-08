@@ -29,6 +29,7 @@ import {
   isSetupCompleted,
   noSocketMessage,
   socketPathOf,
+  unsafeSocketMessage,
 } from "./shell-connect.js";
 import { EXIT } from "./shell-result.js";
 
@@ -157,7 +158,8 @@ async function waitForDaemon(
       return { link: await connect(path) };
     } catch (err) {
       if (err instanceof SocketGuardError) {
-        return { code: EXIT.unreachable, message: `browxai bridge: ${err.message}\n` };
+        const msg = unsafeSocketMessage(err, { lang: io.lang, verbose: opts.verbose });
+        return { code: EXIT.unreachable, message: `browxai bridge: ${msg}\n` };
       }
       lastErrno = errnoOf(err);
       last = lastErrno === "ENOENT" ? "nothing is there" : (lastErrno ?? "it did not open");
@@ -220,6 +222,7 @@ async function relay(
   first: DaemonLink,
   io: BridgeIo,
   starter: AgentStarter | undefined,
+  verbose: boolean,
 ): Promise<number> {
   const connect = io.connect ?? openDaemonLink;
   const bridge = new BridgeRelay({
@@ -233,7 +236,8 @@ async function relay(
         link = await connect(path);
       } catch (err) {
         if (err instanceof SocketGuardError) {
-          throw new RelayFatalError(`browxai bridge: ${err.message}`);
+          const msg = unsafeSocketMessage(err, { lang: io.lang, verbose });
+          throw new RelayFatalError(`browxai bridge: ${msg}`);
         }
         // The daemon is not back. With `--start` the launcher is asked once per loss.
         await starter?.ask();
@@ -309,5 +313,5 @@ export async function runBridge(rest: string[], io: BridgeIo = processBridgeIo()
   }
   starter?.reset();
   log.info("bridge: connected to the daemon", { socket: path });
-  return relay(path, first.link, io, starter);
+  return relay(path, first.link, io, starter, parsed.value.verbose);
 }

@@ -48,8 +48,8 @@ export function capabilityDisabledHint(
     const label = CAPABILITY_LABELS[requiredCapability] ?? requiredCapability;
     if (narrowed) {
       return (
-        `Turn on ${label} in Browxai, Capabilities, or remove the saved capability list there ` +
-        "so it stays on after a restart. (settings.saved-list-narrows)"
+        `Turn on ${label} in Browxai, Capabilities, or add "${requiredCapability}" to your saved ` +
+        "capability list and restart Browxai. (settings.saved-list-narrows)"
       );
     }
     return `Turn on ${label} in Browxai, Capabilities.`;

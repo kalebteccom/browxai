@@ -76,6 +76,17 @@ export function appNotRunningMessage(opts: {
   return opts.verbose && opts.detail ? `${base}\n  details: ${opts.detail}` : base;
 }
 
+/** Plain-language message when a socket fails the owner/mode/symlink safety check.
+ *  Keeps the raw socket path and uid behind `--verbose`. */
+export function unsafeSocketMessage(
+  err: SocketGuardError,
+  opts: { readonly lang?: Lang; readonly verbose?: boolean } = {},
+): string {
+  const { t } = createTranslator(opts.lang ?? DEFAULT_LANG);
+  const base = t("errors.socket.unsafe", { code: "service.not-answering" });
+  return opts.verbose ? `${base}\n  details: ${err.message}` : base;
+}
+
 /** What a command prints when no socket path was given and no app socket exists. */
 export function noSocketMessage(opts: ConnectErrorOptions = {}): string {
   if (opts.appInstalled) {
@@ -110,7 +121,11 @@ export async function connectDaemon(
       handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
     });
   } catch (err) {
-    if (err instanceof SocketGuardError) throw new DaemonUnreachableError(err.message);
+    if (err instanceof SocketGuardError) {
+      throw new DaemonUnreachableError(
+        unsafeSocketMessage(err, { lang: opts.lang, verbose: opts.verbose }),
+      );
+    }
     const errno = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
     const why = err instanceof Error ? err.message : String(err);
     const findingCode: "service.not-running" | "service.not-answering" =

@@ -11,13 +11,15 @@ describe("capabilityDisabledHint", () => {
     );
   });
 
-  it("includes the settings.saved-list-narrows finding code when a saved list narrows it", () => {
+  it("includes the settings.saved-list-narrows finding code and never suggests removing the saved list", () => {
     const appHint = capabilityDisabledHint("native-desktop", {
       runningInApp: true,
       whyOff: { cause: "saved-config", detail: "narrowed" },
     });
     expect(appHint).toContain("Browxai, Capabilities");
+    expect(appHint).toContain('add "native-desktop" to your saved capability list');
     expect(appHint).toContain("settings.saved-list-narrows");
+    expect(appHint).not.toContain("remove the saved capability list");
     expect(appHint).not.toContain("BROWX_CAPABILITIES");
 
     const cliHint = capabilityDisabledHint("native-desktop", {

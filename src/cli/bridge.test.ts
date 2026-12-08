@@ -502,13 +502,31 @@ describe.skipIf(process.platform === "win32")("browxai bridge against a daemon",
     expect(await exit).toBe(0);
   });
 
-  it("exits 3 at once, with the reason, when the path is not a socket of this user", async () => {
+  it("exits 3 at once and redacts SocketGuardError path and uid unless --verbose is passed", async () => {
     const file = join(dir, "plain-file");
     writeFileSync(file, "");
-    const p = fakeProcess();
-    expect(await runBridge(["--socket", file], p.io)).toBe(3);
-    expect(p.err()).toContain("refusing to connect");
-    expect(p.err()).toContain("is not a socket");
-    expect(p.messages()).toEqual([]);
+
+    const quiet = fakeProcess();
+    expect(await runBridge(["--socket", file], quiet.io)).toBe(3);
+    expect(quiet.err()).toContain("socket failed the safety check");
+    expect(quiet.err()).toContain("service.not-answering");
+    expect(quiet.err()).not.toContain(file);
+    expect(quiet.err()).not.toContain("refusing to connect");
+    expect(quiet.err()).not.toContain("uid");
+    expect(quiet.messages()).toEqual([]);
+
+    const spanish = fakeProcess({ lang: "es" });
+    expect(await runBridge(["--socket", file], spanish.io)).toBe(3);
+    expect(spanish.err()).toContain("comprobación de seguridad");
+    expect(spanish.err()).toContain("service.not-answering");
+    expect(spanish.err()).not.toContain(file);
+
+    const verbose = fakeProcess();
+    expect(await runBridge(["--socket", file, "--verbose"], verbose.io)).toBe(3);
+    expect(verbose.err()).toContain("socket failed the safety check");
+    expect(verbose.err()).toContain("refusing to connect");
+    expect(verbose.err()).toContain("is not a socket");
+    expect(verbose.err()).toContain(file);
+    expect(verbose.messages()).toEqual([]);
   });
 });

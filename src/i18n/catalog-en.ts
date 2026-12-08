@@ -250,6 +250,8 @@ export const EN = {
     "The browxai server stopped answering there. Start it again with {command}. ({code})",
   "errors.shell.connect-failed":
     "Could not connect to the browxai server. Run browxai doctor to check it. ({code})",
+  "errors.socket.unsafe":
+    "Refused to connect to the browxai server because its socket failed the safety check. Run browxai doctor --verbose for details. ({code})",
   "errors.tools.no-socket":
     "No server connected, so this lists every tool in this install. Pass --socket <path> to ask a running server.",
   "errors.tools.local-fallback": "Showing every tool in this install.",
