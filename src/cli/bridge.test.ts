@@ -83,12 +83,17 @@ describe("browxai bridge: arguments and the socket path", () => {
     }
   });
 
-  it("exits 3 and names --socket and BROWX_SOCKET when it has no socket path", async () => {
+  it("exits 3 with a clean one-line next step when it has no socket path", async () => {
     const p = fakeProcess();
     expect(await runBridge([], p.io)).toBe(3);
-    expect(p.err()).toContain("--socket PATH");
-    expect(p.err()).toContain("BROWX_SOCKET");
+    expect(p.err()).toContain("browxai serve --socket <path>");
+    expect(p.err()).toContain("service.not-running");
+    expect(p.err()).not.toContain("BROWX_SOCKET");
     expect(p.messages()).toEqual([]);
+
+    const verbose = fakeProcess();
+    expect(await runBridge(["--verbose"], verbose.io)).toBe(3);
+    expect(verbose.err()).toContain("BROWX_SOCKET");
   });
 
   it("exits 3 for an endpoint with an empty path", async () => {
@@ -144,7 +149,7 @@ describe("browxai bridge: settings it ignores", () => {
 });
 
 describe("browxai bridge: waiting for the daemon", () => {
-  it("tries every 250 ms until the time runs out, then exits 3 with the path and the next step", async () => {
+  it("tries every 250 ms until the time runs out, then exits 3 with the next step and finding code", async () => {
     let attempts = 0;
     const p = fakeProcess({
       connect: () => {
@@ -155,10 +160,22 @@ describe("browxai bridge: waiting for the daemon", () => {
     const code = await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "1000"], p.io);
     expect(code).toBe(3);
     expect(attempts).toBe(5);
-    expect(p.err()).toContain("no daemon answered on /tmp/b.sock within 1000 ms (ECONNREFUSED)");
+    expect(p.err()).toContain("No browxai server answered.");
     expect(p.err()).toContain("browxai serve --socket /tmp/b.sock");
-    expect(p.err()).toContain("login-item status");
+    expect(p.err()).toContain("service.not-running");
+    expect(p.err()).not.toContain("ECONNREFUSED");
+    expect(p.err()).not.toContain("login-item status");
     expect(p.messages()).toEqual([]);
+  });
+
+  it("keeps the errno and wait details for --verbose", async () => {
+    const p = fakeProcess({
+      connect: () => Promise.reject(refused("ECONNREFUSED")),
+    });
+    expect(
+      await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "1000", "--verbose"], p.io),
+    ).toBe(3);
+    expect(p.err()).toContain("socket /tmp/b.sock, waited 1000 ms (ECONNREFUSED)");
   });
 
   it("tries once with --connect-timeout 0", async () => {
@@ -169,7 +186,9 @@ describe("browxai bridge: waiting for the daemon", () => {
         return Promise.reject(refused("ENOENT"));
       },
     });
-    expect(await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "0"], p.io)).toBe(3);
+    expect(
+      await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "0", "--verbose"], p.io),
+    ).toBe(3);
     expect(attempts).toBe(1);
     expect(p.err()).toContain("(nothing is there)");
   });
@@ -184,7 +203,64 @@ describe("browxai bridge: waiting for the daemon", () => {
     });
     expect(await runBridge(["--socket", "/tmp/b.sock"], p.io)).toBe(0);
     expect(attempts).toBe(2);
-    expect(p.err()).not.toContain("no daemon answered");
+    expect(p.err()).not.toContain("No browxai server answered");
+  });
+
+  it("uses the pre-setup app wording inside Browxai.app before setup completes", async () => {
+    const launcher = fakeLauncher();
+    const p = fakeProcess({
+      ...launcher,
+      setupCompleted: () => false,
+      connect: () => Promise.reject(refused("ENOENT")),
+    });
+    expect(await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "0"], p.io)).toBe(3);
+    expect(p.err()).toContain("Browxai isn't running yet. Open Browxai to finish setting it up.");
+    expect(p.err()).not.toContain("ENOENT");
+    expect(p.err()).not.toContain("login-item status");
+    expect(p.err()).not.toContain("service.not-running");
+  });
+
+  it("uses the post-setup app wording with finding code and hides internals unless --verbose", async () => {
+    const launcher = fakeLauncher();
+    const p = fakeProcess({
+      ...launcher,
+      setupCompleted: () => true,
+      connect: () => Promise.reject(refused("ECONNREFUSED")),
+    });
+    expect(await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "0"], p.io)).toBe(3);
+    expect(p.err()).toContain(
+      "Browxai isn't running. Open Browxai and start the background service. (service.not-running)",
+    );
+    expect(p.err()).not.toContain("ECONNREFUSED");
+    expect(p.err()).not.toContain("login-item status");
+
+    const verbose = fakeProcess({
+      ...launcher,
+      setupCompleted: () => true,
+      connect: () => Promise.reject(refused("ECONNREFUSED")),
+    });
+    expect(
+      await runBridge(
+        ["--socket", "/tmp/b.sock", "--connect-timeout", "0", "--verbose"],
+        verbose.io,
+      ),
+    ).toBe(3);
+    expect(verbose.err()).toContain("ECONNREFUSED");
+    expect(verbose.err()).toContain("login-item status");
+  });
+
+  it("prints Spanish app errors when lang is es", async () => {
+    const launcher = fakeLauncher();
+    const p = fakeProcess({
+      ...launcher,
+      lang: "es",
+      setupCompleted: () => false,
+      connect: () => Promise.reject(refused("ENOENT")),
+    });
+    expect(await runBridge(["--socket", "/tmp/b.sock", "--connect-timeout", "0"], p.io)).toBe(3);
+    expect(p.err()).toContain(
+      "Browxai aún no está en marcha. Abre Browxai para terminar de configurarlo.",
+    );
   });
 });
 
@@ -243,7 +319,7 @@ describe("browxai bridge --start", () => {
     expect(attempts).toBe(5);
     expect(launcher.calls).toEqual([`${LAUNCHER} login-item start`]);
     expect(p.err()).toContain("asked the app's login agent to start (started: launchd was asked");
-    expect(p.err()).toContain("no daemon answered on /tmp/b.sock within 1000 ms");
+    expect(p.err()).toContain("Browxai isn't running yet. Open Browxai to finish setting it up.");
   });
 
   it("passes on what the launcher says when the agent is not registered", async () => {

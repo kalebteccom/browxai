@@ -47,7 +47,12 @@ describe("parseCallArgs", () => {
       timeoutMs: 2500,
       out: "shot.png",
       force: true,
+      verbose: false,
     });
+  });
+
+  it("takes --verbose as a switch", () => {
+    expect(okCall(["snapshot", "--verbose"]).verbose).toBe(true);
   });
 
   it("accepts --flag=value, and the flags before the tool name", () => {
@@ -127,15 +132,17 @@ describe("parseCallArgs", () => {
 });
 
 describe("parseToolsArgs", () => {
-  it("takes an optional name, --socket and --json", () => {
+  it("takes an optional name, --socket, --json and --verbose", () => {
     expect(parseToolsArgs([], {})).toEqual({
       ok: true,
-      value: { name: undefined, socket: undefined, json: false },
+      value: { name: undefined, socket: undefined, json: false, verbose: false },
     });
-    expect(parseToolsArgs(["click", "--json", "--socket", "/tmp/b.sock"], {})).toEqual({
-      ok: true,
-      value: { name: "click", socket: "/tmp/b.sock", json: true },
-    });
+    expect(parseToolsArgs(["click", "--json", "--verbose", "--socket", "/tmp/b.sock"], {})).toEqual(
+      {
+        ok: true,
+        value: { name: "click", socket: "/tmp/b.sock", json: true, verbose: true },
+      },
+    );
   });
 
   it("falls back to BROWX_SOCKET", () => {
@@ -161,11 +168,13 @@ describe("parseBridgeArgs", () => {
     expect(DEFAULT_CONNECT_TIMEOUT_MS).toBe(15_000);
     expect(parseBridgeArgs(["--socket", "/tmp/b.sock"], {})).toEqual({
       ok: true,
-      value: { socket: "/tmp/b.sock", connectTimeoutMs: 15_000, start: false },
+      value: { socket: "/tmp/b.sock", connectTimeoutMs: 15_000, start: false, verbose: false },
     });
-    expect(parseBridgeArgs(["--socket=/tmp/b.sock", "--connect-timeout", "0"], {})).toEqual({
+    expect(
+      parseBridgeArgs(["--socket=/tmp/b.sock", "--connect-timeout", "0", "--verbose"], {}),
+    ).toEqual({
       ok: true,
-      value: { socket: "/tmp/b.sock", connectTimeoutMs: 0, start: false },
+      value: { socket: "/tmp/b.sock", connectTimeoutMs: 0, start: false, verbose: true },
     });
   });
 

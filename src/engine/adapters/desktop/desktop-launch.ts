@@ -33,6 +33,7 @@ import { isConfirmDenial, type ConfirmDecision } from "../../../policy/confirm.j
 import { confirmDesktopOpen, desktopOpenWhy } from "../../../policy/desktop-open-confirm.js";
 import type { OperatorChannel } from "../../../helper/operator-channel.js";
 import { resolveConfirmHooks } from "../../../util/capabilities.js";
+import { isRunningInMacosApp } from "../../../util/app-context.js";
 import { log } from "../../../util/logging.js";
 import {
   DESKTOP_PLATFORM_OF,
@@ -110,6 +111,8 @@ export interface DesktopLaunchDeps {
   appChannel?: boolean;
   /** Override P8 high-reach always-allow activation (default false until P8). Tests only. */
   highReachAlwaysAllow?: boolean;
+  /** Override app-context detection for user-facing error hints. Defaults to `isRunningInMacosApp()`. */
+  runningInApp?: boolean;
 }
 
 const OS_NAME: Readonly<Record<DesktopPlatform, string>> = {
@@ -173,20 +176,25 @@ function modeCheck(kind: DesktopEngineKind, opts: SessionOptions): void {
   }
 }
 
-function helloCheck(kind: DesktopEngineKind, platform: DesktopPlatform, hello: DesktopHello): void {
+function helloCheck(platform: DesktopPlatform, hello: DesktopHello, runningInApp: boolean): void {
   if (hello.stopped) {
     throw new DesktopError(
       DESKTOP_CODES.stopped,
-      "the operator pressed Stop on the desktop helper. Desktop sessions refuse until the " +
-        "operator restarts the helper.",
+      runningInApp
+        ? "You stopped the desktop helper. Start it again in Browxai to use desktop apps. (helper.not-running)"
+        : "You stopped the desktop helper. Restart the helper to use desktop apps. (helper.not-running)",
     );
   }
   if (platform === "macos" && hello.permissions.accessibility !== true) {
     throw new DesktopError(
       DESKTOP_CODES.macosNotTrusted,
-      `the desktop helper has no Accessibility permission, so the ${kind} engine cannot read or ` +
-        "act on any app. The operator runs `browxai desktop permissions` and grants it in System " +
-        "Settings. browxai never grants it on its own.",
+      runningInApp
+        ? "Browxai Desktop Helper needs Accessibility permission to use desktop apps. " +
+            "Allow Accessibility for Browxai Desktop Helper in Browxai, Permissions. " +
+            "(permission.accessibility-missing)"
+        : "Browxai Desktop Helper needs Accessibility permission to use desktop apps. " +
+            "Allow it in System Settings, Privacy and Security, Accessibility, or run " +
+            "browxai desktop permissions to check. (permission.accessibility-missing)",
     );
   }
 }
@@ -318,9 +326,10 @@ export async function launchDesktopSession(
     }
   }
   const driver = await (deps.connect ?? missingHelper)(kind);
+  const runningInApp = deps.runningInApp ?? isRunningInMacosApp();
   try {
     const hello = await driver.hello();
-    helloCheck(kind, platform, hello);
+    helloCheck(platform, hello, runningInApp);
     const running = (await driver.apps()).filter((a) => {
       try {
         return sameIdentity(parseIdentity(platform, a.identity), wanted);

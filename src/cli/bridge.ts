@@ -11,6 +11,8 @@
 
 import type { Readable, Writable } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
 import { connectOwnSocket, SocketGuardError } from "../transport/socket-guard.js";
 import { MAX_SOCKET_MESSAGE_BYTES, SocketTransport } from "../transport/socket-transport.js";
 import { log } from "../util/logging.js";
@@ -22,13 +24,19 @@ import {
   type LauncherRunner,
 } from "./bridge-start.js";
 import { parseBridgeArgs, SOCKET_ENV } from "./shell-args.js";
-import { NO_SOCKET, socketPathOf } from "./shell-connect.js";
+import {
+  appNotRunningMessage,
+  isSetupCompleted,
+  noSocketMessage,
+  socketPathOf,
+} from "./shell-connect.js";
 import { EXIT } from "./shell-result.js";
 
 /** Printed for `browxai bridge --help` (exit 0, from `cli.ts`) and to standard error
  *  when the arguments are wrong (exit 2). */
 export const BRIDGE_USAGE =
   "usage: browxai bridge [--socket PATH] [--connect-timeout MS] [--start]\n" +
+  "                      [--verbose]\n" +
   "  An MCP server on standard input and output that relays every message to a\n" +
   "  running `browxai serve --socket` daemon. Use it as the command of an MCP\n" +
   "  client's server entry, so the client drives the daemon's sessions and\n" +
@@ -46,6 +54,7 @@ export const BRIDGE_USAGE =
   "                        agent. It starts an agent that is registered and\n" +
   "                        allowed to run, and registers nothing. Anywhere\n" +
   "                        else it is a usage error.\n" +
+  "  --verbose             show socket paths and raw errors when connecting fails\n" +
   "\n" +
   "  If the daemon stops, open calls get an error and the bridge connects again\n" +
   "  when it is back. Sessions of a restarted daemon are gone.\n" +
@@ -82,9 +91,13 @@ export interface BridgeIo {
   readonly appLauncher?: () => string | undefined;
   /** Run the launcher. Used by `--start` only. */
   readonly runLauncher?: LauncherRunner;
+  /** Language for human-facing error lines. Defaults to English. */
+  readonly lang?: Lang;
+  /** True when this user's setup record carries `completedOnce`. */
+  readonly setupCompleted?: () => boolean;
 }
 
-function processBridgeIo(): BridgeIo {
+export function processBridgeIo(lang?: Lang): BridgeIo {
   return {
     env: process.env,
     stdin: process.stdin,
@@ -94,6 +107,8 @@ function processBridgeIo(): BridgeIo {
       process.once("SIGTERM", stop);
       process.once("SIGINT", stop);
     },
+    ...(lang !== undefined ? { lang } : {}),
+    setupCompleted: () => isSetupCompleted(),
   };
 }
 
@@ -128,11 +143,13 @@ async function waitForDaemon(
   io: BridgeIo,
   stopped: () => boolean,
   starter: AgentStarter | undefined,
+  opts: { readonly launcher: string | undefined; readonly verbose: boolean },
 ): Promise<FirstLink> {
   const connect = io.connect ?? openDaemonLink;
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = io.now ?? Date.now;
   const deadline = now() + timeoutMs;
+  let lastErrno: string | undefined;
   let last = "nothing is there";
   // cap: ends at `deadline`; every pass that fails waits CONNECT_RETRY_MS.
   for (;;) {
@@ -142,7 +159,8 @@ async function waitForDaemon(
       if (err instanceof SocketGuardError) {
         return { code: EXIT.unreachable, message: `browxai bridge: ${err.message}\n` };
       }
-      last = errnoOf(err) === "ENOENT" ? "nothing is there" : (errnoOf(err) ?? "it did not open");
+      lastErrno = errnoOf(err);
+      last = lastErrno === "ENOENT" ? "nothing is there" : (lastErrno ?? "it did not open");
     }
     if (stopped()) return { code: EXIT.ok };
     await starter?.ask();
@@ -150,13 +168,31 @@ async function waitForDaemon(
     await sleep(CONNECT_RETRY_MS);
     if (stopped()) return { code: EXIT.ok };
   }
-  return {
-    code: EXIT.unreachable,
-    message:
-      `browxai bridge: no daemon answered on ${path} within ${timeoutMs} ms (${last}). ` +
-      "With the Browxai app, check its login agent with the launcher's `login-item status` command. " +
-      `With an npm install, start one with \`browxai serve --socket ${path}\`.\n`,
-  };
+  const findingCode: "service.not-running" | "service.not-answering" =
+    lastErrno === undefined || lastErrno === "ENOENT" || lastErrno === "ECONNREFUSED"
+      ? "service.not-running"
+      : "service.not-answering";
+  const lang = io.lang ?? DEFAULT_LANG;
+  if (opts.launcher !== undefined) {
+    const detail = `socket ${path}, waited ${timeoutMs} ms (${last}); check "${opts.launcher}" login-item status`;
+    const body = appNotRunningMessage({
+      lang,
+      setupCompleted: io.setupCompleted?.(),
+      findingCode,
+      verbose: opts.verbose,
+      detail,
+    });
+    return { code: EXIT.unreachable, message: `browxai bridge: ${body}\n` };
+  }
+  const { t } = createTranslator(lang);
+  const base = t("errors.bridge.no-daemon", {
+    command: `browxai serve --socket ${path}`,
+    code: findingCode,
+  });
+  const detail = opts.verbose
+    ? `\n  details: socket ${path}, waited ${timeoutMs} ms (${last})`
+    : "";
+  return { code: EXIT.unreachable, message: `browxai bridge: ${base}${detail}\n` };
 }
 
 const START_OUTSIDE_APP =
@@ -230,9 +266,9 @@ export async function runBridge(rest: string[], io: BridgeIo = processBridgeIo()
     io.stderr(`browxai bridge: ${parsed.message}\n${BRIDGE_USAGE}`);
     return EXIT.usage;
   }
+  const launcher = (io.appLauncher ?? runningAppLauncher)();
   let starter: AgentStarter | undefined;
   if (parsed.value.start) {
-    const launcher = (io.appLauncher ?? runningAppLauncher)();
     if (launcher === undefined) {
       io.stderr(`browxai bridge: ${START_OUTSIDE_APP}\n${BRIDGE_USAGE}`);
       return EXIT.usage;
@@ -240,7 +276,13 @@ export async function runBridge(rest: string[], io: BridgeIo = processBridgeIo()
     starter = agentStarter(launcher, io.stderr, io.runLauncher);
   }
   if (parsed.value.socket === undefined) {
-    io.stderr(`browxai bridge: ${NO_SOCKET}\n`);
+    const message = noSocketMessage({
+      lang: io.lang,
+      verbose: parsed.value.verbose,
+      appInstalled: launcher !== undefined,
+      setupCompleted: launcher !== undefined ? io.setupCompleted?.() : undefined,
+    });
+    io.stderr(`browxai bridge: ${message}\n`);
     return EXIT.unreachable;
   }
   let path: string;
@@ -259,6 +301,7 @@ export async function runBridge(rest: string[], io: BridgeIo = processBridgeIo()
     io,
     () => stopped,
     starter,
+    { launcher, verbose: parsed.value.verbose },
   );
   if (!("link" in first)) {
     if (first.message !== undefined) io.stderr(first.message);

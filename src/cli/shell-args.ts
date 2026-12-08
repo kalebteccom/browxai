@@ -86,11 +86,12 @@ export interface CallArgs {
   readonly timeoutMs: number;
   readonly out: string | undefined;
   readonly force: boolean;
+  readonly verbose: boolean;
 }
 
 const CALL_FLAGS: FlagSpec = {
   values: ["--socket", "--session", "--args-file", "--max-chars", "--timeout", "--out"],
-  bools: ["--force"],
+  bools: ["--force", "--verbose"],
 };
 
 function parseMaxChars(raw: string | undefined): Parsed<number> {
@@ -149,6 +150,7 @@ export function parseCallArgs(
       timeoutMs: timeoutMs.value,
       out: values.get("--out"),
       force: bools.has("--force"),
+      verbose: bools.has("--verbose"),
     },
   };
 }
@@ -157,9 +159,10 @@ export interface ToolsArgs {
   readonly name: string | undefined;
   readonly socket: string | undefined;
   readonly json: boolean;
+  readonly verbose: boolean;
 }
 
-const TOOLS_FLAGS: FlagSpec = { values: ["--socket"], bools: ["--json"] };
+const TOOLS_FLAGS: FlagSpec = { values: ["--socket"], bools: ["--json", "--verbose"] };
 
 /** Parse the arguments after `tools`. */
 export function parseToolsArgs(
@@ -178,6 +181,7 @@ export function parseToolsArgs(
       name,
       socket: clean(values.get("--socket")) ?? clean(env[SOCKET_ENV]),
       json: bools.has("--json"),
+      verbose: bools.has("--verbose"),
     },
   };
 }
@@ -192,9 +196,13 @@ export interface BridgeArgs {
   readonly connectTimeoutMs: number;
   /** Ask the Browxai app's launcher to start its login agent when no daemon answers. */
   readonly start: boolean;
+  readonly verbose: boolean;
 }
 
-const BRIDGE_FLAGS: FlagSpec = { values: ["--socket", "--connect-timeout"], bools: ["--start"] };
+const BRIDGE_FLAGS: FlagSpec = {
+  values: ["--socket", "--connect-timeout"],
+  bools: ["--start", "--verbose"],
+};
 
 /** Parse the arguments after `bridge`. */
 export function parseBridgeArgs(
@@ -217,6 +225,7 @@ export function parseBridgeArgs(
       connectTimeoutMs:
         raw === undefined ? DEFAULT_CONNECT_TIMEOUT_MS : Math.min(Number(raw), MAX_TIMEOUT_MS),
       start: bools.has("--start"),
+      verbose: bools.has("--verbose"),
     },
   };
 }

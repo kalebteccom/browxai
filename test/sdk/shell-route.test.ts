@@ -74,7 +74,11 @@ interface Doc {
 }
 
 /** A fake process: its environment, what it prints, and what standard input holds. */
-function fakeIo(env: Record<string, string | undefined> = {}, stdin = "") {
+function fakeIo(
+  env: Record<string, string | undefined> = {},
+  stdin = "",
+  over: Partial<ShellIo> = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
   const io: ShellIo = {
@@ -85,13 +89,19 @@ function fakeIo(env: Record<string, string | undefined> = {}, stdin = "") {
       readStdin: () => Promise.resolve(stdin),
       readFile: (path) => readFileSync(path, "utf8"),
     },
+    ...over,
   };
   return { io, out: () => out.join(""), err: () => err.join("") };
 }
 
 /** Run `browxai call` and return the exit code, the parsed document and the raw streams. */
-async function call(args: string[], env: Record<string, string | undefined> = {}, stdin = "") {
-  const fake = fakeIo(env, stdin);
+async function call(
+  args: string[],
+  env: Record<string, string | undefined> = {},
+  stdin = "",
+  over: Partial<ShellIo> = {},
+) {
+  const fake = fakeIo(env, stdin, over);
   const code = await runCall(args, fake.io);
   const raw = fake.out();
   const doc = raw === "" ? undefined : (JSON.parse(raw) as Doc);
@@ -250,12 +260,38 @@ skipIfWindows("browxai call: usage and unreachable daemons", () => {
     expect(err).not.toContain(value);
   });
 
-  it("exits 3 when no socket path is given, and does not look for one", async () => {
+  it("exits 3 with a clean next command when no socket path is given and no app socket exists", async () => {
     const { code, raw, err } = await call(["list_sessions"]);
     expect(code).toBe(3);
     expect(raw).toBe("");
     expect(err).toContain("--socket");
-    expect(err).toContain("BROWX_SOCKET");
+    expect(err).toContain("browxai serve --socket");
+    expect(err).toContain("service.not-running");
+    expect(err).not.toContain("BROWX_SOCKET");
+
+    const verbose = await call(["list_sessions", "--verbose"]);
+    expect(verbose.code).toBe(3);
+    expect(verbose.err).toContain("BROWX_SOCKET");
+  });
+
+  it("uses the Browxai app socket by default when present and says so on stderr", async () => {
+    const { code, doc, err } = await call(["list_sessions"], {}, "", {
+      appSocket: () => socketPath,
+    });
+    expect(code).toBe(0);
+    expect(doc?.isError).toBe(false);
+    expect(err).toContain("Using the Browxai app service.");
+    expect(err).not.toContain(socketPath);
+  });
+
+  it("exits 3 with pre-setup app wording when the app is installed and not running", async () => {
+    const { code, raw, err } = await call(["list_sessions"], {}, "", {
+      appInstalled: () => true,
+      setupCompleted: () => false,
+    });
+    expect(code).toBe(3);
+    expect(raw).toBe("");
+    expect(err).toContain("Browxai isn't running yet. Open Browxai to finish setting it up.");
   });
 
   it("exits 3 when nothing is at the socket path", async () => {

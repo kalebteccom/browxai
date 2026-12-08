@@ -238,6 +238,21 @@ export const EN = {
   "setup.done.next": "Try next:",
 
   "errors.not-running": "Browxai isn't running yet. Open Browxai to finish setting it up.",
+  "errors.app-not-running":
+    "Browxai isn't running. Open Browxai and start the background service. ({code})",
+  "errors.bridge.no-daemon": "No browxai server answered. Start one with {command}. ({code})",
+  "errors.shell.no-socket":
+    "No browxai server is connected. Start one with browxai serve --socket <path>, then pass --socket <path>. ({code})",
+  "errors.shell.using-app-socket": "Using the Browxai app service.",
+  "errors.shell.socket-missing":
+    "No browxai server is listening there. Start one with {command}. ({code})",
+  "errors.shell.socket-refused":
+    "The browxai server stopped answering there. Start it again with {command}. ({code})",
+  "errors.shell.connect-failed":
+    "Could not connect to the browxai server. Run browxai doctor to check it. ({code})",
+  "errors.tools.no-socket":
+    "No server connected, so this lists every tool in this install. Pass --socket <path> to ask a running server.",
+  "errors.tools.local-fallback": "Showing every tool in this install.",
 
   "doctor.path-hidden": "(path shown with --verbose)",
   "doctor.macos-app.no-daemon":

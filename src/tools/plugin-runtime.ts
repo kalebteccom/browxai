@@ -10,9 +10,11 @@ import type {
   PluginToolResponse,
 } from "../plugin/types.js";
 import { RUNTIME_API_VERSION } from "../plugin/manifest.js";
-import { capabilitiesWith, capabilityOffReason, type Capability } from "../util/capabilities.js";
+import { capabilityOffReason, type Capability } from "../util/capabilities.js";
+import { isRunningInMacosApp } from "../util/app-context.js";
 import { log } from "../util/logging.js";
 import type { ToolHost, ToolResponse } from "./host.js";
+import { capabilityDisabledHint } from "./capability-hint.js";
 import { activeSecretRegistries, maskToolResponse } from "./host-egress-mask.js";
 import { docsUrl } from "../util/docs-links.js";
 import { errorResult, jsonResult, type TextResponse } from "./json-result.js";
@@ -28,6 +30,8 @@ export interface PluginRuntimeDeps {
   /** Told the capability each plugin tool declared, so the default `toolList: "enabled"`
    *  listing can leave out the plugin tools the server cannot run. */
   notePluginTool?: (toolName: string, capability: Capability | undefined) => void;
+  /** Override app-context detection for capability hints. Defaults to `isRunningInMacosApp()`. */
+  runningInApp?: boolean;
 }
 
 /** The capability each plugin-info MCP tool gates under (both `read` — they are
@@ -89,6 +93,7 @@ export async function wirePluginRuntime(
   const liveRegistries = () =>
     caps.enabled.has("secrets") ? activeSecretRegistries(true, host.registry.list()) : [];
   const { server, noteMetrics, noteDiagnostics, notePluginTool } = deps;
+  const runningInApp = deps.runningInApp ?? isRunningInMacosApp();
 
   let pluginRecords: ReadonlyArray<PluginRecord> = [];
 
@@ -127,10 +132,7 @@ export async function wirePluginRuntime(
       requiredCapability: cap,
       activeCapabilities: [...caps.enabled],
       ...(whyOff ? { whyOff } : {}),
-      hint:
-        "Add the capability to `BROWX_CAPABILITIES` and restart the browxai server. The variable replaces the default set, so keep the defaults in it, e.g. " +
-        `\`BROWX_CAPABILITIES=${capabilitiesWith(cap)}\`. ` +
-        '`set_config` cannot enable it: capabilities are read once at server start, and a saved list can only narrow them. If it stays off after a restart, run `reset_config` to clear a saved list that omits it, then check `get_config({scope:"resolved"}).capabilities`.',
+      hint: capabilityDisabledHint(cap, { runningInApp, whyOff }),
     });
   };
 
