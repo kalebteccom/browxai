@@ -1,0 +1,44 @@
+#!/bin/sh
+# bin/browxai of the Linux release tarball. It finds its own version directory
+# through any symlink chain (the installer links ~/.local/bin/browxai ->
+# ../current/bin/browxai -> versions/<v>/bin/browxai), then execs the bundled
+# Node on app/dist/cli.js. exec keeps stdin, stdout, stderr, the PID, signals
+# and the exit code intact for MCP stdio servers.
+
+self="$0"
+hops=0
+while [ -L "$self" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then
+    echo "browxai: too many symlinks while resolving $0" >&2
+    exit 127
+  fi
+  dir="$(cd -P -- "$(dirname -- "$self")" && pwd -P)" || exit 127
+  target="$(readlink "$self")" || exit 127
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$dir/$target" ;;
+  esac
+done
+
+root="$(cd -P -- "$(dirname -- "$self")/.." && pwd -P)" || exit 127
+
+if [ ! -x "$root/node/bin/node" ]; then
+  echo "browxai: the bundled Node is missing from $root" >&2
+  exit 127
+fi
+if [ ! -f "$root/app/dist/cli.js" ]; then
+  echo "browxai: app/dist/cli.js is missing from $root" >&2
+  exit 127
+fi
+
+install_dir="$root"
+parent="$(dirname -- "$root")"
+if [ "$(basename -- "$parent")" = "versions" ]; then
+  install_dir="$(dirname -- "$parent")"
+fi
+
+BROWX_INSTALL_KIND=linux-tarball
+BROWX_INSTALL_DIR="$install_dir"
+export BROWX_INSTALL_KIND BROWX_INSTALL_DIR
+exec "$root/node/bin/node" "$root/app/dist/cli.js" "$@"
