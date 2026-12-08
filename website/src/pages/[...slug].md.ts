@@ -20,7 +20,7 @@ import { agentOnlyPages, transformText } from "../../scripts/doc-pipeline.mjs";
 const DOCS_ROOT = join(process.cwd(), "..", "docs");
 
 // Pages that are not part of the markdown surface.
-const SKIP = new Set(["index", "404"]);
+const SKIP = new Set(["index", "es", "es/index", "404"]);
 
 // The tool reference is one file in docs/ and several pages on the site. Its
 // plaintext twin stays the whole file, so the per-section pages get none.

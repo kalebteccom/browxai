@@ -15,15 +15,32 @@ import Shot from "../../components/Shot.astro";
   <a href="/getting-started/">Docs</a>
   <a href="/security/threat-model/">Security</a>
   <a href="https://github.com/kalebteccom/browxai">GitHub</a>
+  <a href="/es/" lang="es">
+    Español
+  </a>
 </nav>
 
 <div class="browx-hero not-content">
   <div class="browx-hero-copy">
     <div class="browx-wordmark">brow<span class="x">x</span>ai</div>
     <div class="browx-lede">
-      One MCP tool surface to read, find and drive web pages and native mobile apps.
+      One MCP tool surface to read, find and drive web pages and native apps.
     </div>
-    <InstallCommand command="npm install -g browxai" />
+    <div class="browx-cta">
+      <a
+        href="/getting-started/#personal-mac-download-the-app"
+        class="browx-btn browx-btn--primary"
+      >
+        Personal Mac: download the app
+      </a>
+      <a
+        href="/getting-started/#server-vm-linux-or-windows-the-command-line"
+        class="browx-btn browx-btn--ghost"
+      >
+        Server, VM, Linux or Windows: CLI
+      </a>
+    </div>
+    <InstallCommand command="brew install --cask kalebteccom/tap/browxai" />
     <a href="/getting-started/" class="browx-hero-link">Get started</a>
   </div>
 

@@ -1,0 +1,4 @@
+{
+  "search.label": "Buscar en la documentación",
+  "pagefind.zero_results": "Sin resultados para [SEARCH_TERM]. Prueba con el nombre de una herramienta como click, o una variable de entorno como BROWX_WORKSPACE."
+}
