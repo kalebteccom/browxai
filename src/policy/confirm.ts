@@ -18,7 +18,11 @@
 import { blockedByPattern, isOriginAllowed, type OriginPolicy } from "./origin.js";
 import type { ConfirmHook } from "../util/capabilities.js";
 import type { BrowxBridge } from "../helper/bridge.js";
-import type { OperatorGrant, OperatorPrompt } from "../helper/operator-channel.js";
+import type {
+  OperatorGrant,
+  OperatorPrompt,
+  OperatorRemember,
+} from "../helper/operator-channel.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
@@ -165,6 +169,21 @@ export interface ConfirmDecision {
   reason: string;
   /** True iff a human confirmation was sought. */
   asked: boolean;
+  /** Result of the app's "Always allow" write on a rememberable desktop prompt. */
+  remember?: OperatorRemember;
+}
+
+/** True when a failed ConfirmDecision came from an explicit operator denial or
+ *  an invalid answer (RFC 0025 section 3.6), as opposed to a timeout, dropped
+ *  channel or missing hook. */
+export function isConfirmDenial(decision: ConfirmDecision): boolean {
+  if (decision.ok || !decision.asked) return false;
+  return (
+    decision.reason === "human-declined" ||
+    decision.reason.startsWith("invalid-answer:") ||
+    decision.reason.startsWith("native_desktop_app: the operator denied ") ||
+    decision.reason.startsWith("native_desktop_app: invalid-answer:")
+  );
 }
 
 /**
@@ -287,6 +306,10 @@ interface PersonOnlyHold {
 export interface PersonOnlyFacts {
   /** The app's built-in high-reach category. Absent when it has none. */
   category?: string;
+  /** True when the prompt may offer "Always allow" (RFC 0025 section 3.6). */
+  rememberable?: boolean;
+  /** Expiry window in days for a high-reach "Always allow" (after P8). */
+  expiryDays?: number;
 }
 
 const DEVICE_HOLD: PersonOnlyHold = {
@@ -508,11 +531,30 @@ async function askHuman(
       sig.data && typeof sig.data === "object" && "value" in (sig.data as Record<string, unknown>)
         ? (sig.data as { value: unknown }).value
         : sig.data;
+    if (sig.remember !== undefined) {
+      const validRemember =
+        value === true &&
+        operator.kind === "approval" &&
+        operator.rememberable === true &&
+        (sig.remember === "saved" || sig.remember === "failed");
+      if (!validRemember) {
+        return {
+          ok: false,
+          reason: "invalid-answer: unexpected remember value",
+          asked: true,
+        };
+      }
+    }
     if (value !== true) return { ok: false, reason: "human-declined", asked: true };
     if (sig.grant && operator.kind === "approval" && operator.grantable) {
       applyGrant(ctx, operator.grantable, sig.grant);
     }
-    return { ok: true, reason: "human-approved", asked: true };
+    return {
+      ok: true,
+      reason: "human-approved",
+      asked: true,
+      ...(sig.remember !== undefined ? { remember: sig.remember } : {}),
+    };
   } catch (e) {
     if (bound) return { ok: false, reason: bound.failure(e), asked: true };
     return {

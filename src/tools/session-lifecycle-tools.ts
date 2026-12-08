@@ -91,7 +91,10 @@ function buildOpenSessionResultFields(
       }
     : {};
   const replayField = hars && hars.length ? { harsReplay: hars.length, fulfils: harsFulfils } : {};
-  return { ...harField, ...replayField, ...buildOpenSessionVideoField(e.video) };
+  const openWarnings = e.session.desktop?.()?.openWarnings;
+  const warningsField =
+    openWarnings && openWarnings.length > 0 ? { warnings: [...openWarnings] } : {};
+  return { ...harField, ...replayField, ...buildOpenSessionVideoField(e.video), ...warningsField };
 }
 
 /** The URL a freshly-opened session landed on. Read through the target port, so

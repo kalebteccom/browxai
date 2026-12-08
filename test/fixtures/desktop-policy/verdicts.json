@@ -1,0 +1,329 @@
+{
+  "comment": "RFC 0025 section 1.3 verdict table v2 goldens: every row R1 to R9 across verbs (open, launch, quit), appChannel (true, false), P8 (highReachAlwaysAllow), expiry clock boundaries, unsigned apps, cooldown, and approvedForSession.",
+  "nowMs": 1700000000000,
+  "cases": [
+    {
+      "name": "R1 built-in Browxai self family (open, appChannel, listed)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.kalebtec.browxai.updater",
+      "apps": ["com.kalebtec.browxai.updater"],
+      "fileAllows": ["com.kalebtec.browxai.updater"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-self", "list": "built-in" }
+    },
+    {
+      "name": "R1 built-in Browxai self family (quit, no channel)",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "com.kalebtec.browxai",
+      "apps": ["com.kalebtec.browxai"],
+      "appChannel": false,
+      "expect": { "kind": "refuse", "code": "desktop-app-self", "list": "built-in" }
+    },
+    {
+      "name": "R2 built-in non-self permaban (open, appChannel, listed)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.apple.systempreferences",
+      "apps": ["com.apple.systempreferences"],
+      "fileAllows": ["com.apple.systempreferences"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "built-in" }
+    },
+    {
+      "name": "R2 built-in non-self beats person permaban (built-in wins)",
+      "verb": "launch",
+      "platform": "macos",
+      "id": "com.apple.SecurityAgent",
+      "apps": [],
+      "permaban": ["com.apple.SecurityAgent"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "built-in" }
+    },
+    {
+      "name": "R3 person permaban beats file Permanent Allow (open, appChannel)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.bank",
+      "apps": ["com.example.bank"],
+      "fileAllows": ["com.example.bank"],
+      "permaban": ["COM.EXAMPLE.BANK"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R3 person permaban beats env Permanent Allow (launch, no channel)",
+      "verb": "launch",
+      "platform": "macos",
+      "id": "com.example.bank",
+      "apps": ["com.example.bank"],
+      "permaban": ["com.example.bank"],
+      "appChannel": false,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R3 person permaban refuses quit even if approvedForSession",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "com.example.bank",
+      "apps": ["com.example.bank"],
+      "permaban": ["com.example.bank"],
+      "approvedForSession": "com.example.bank",
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R4 file Permanent Allow, not high-reach (open, appChannel)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": ["com.example.notes"],
+      "fileAllows": ["com.example.notes"],
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R4 file Permanent Allow, not high-reach (open, no channel)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": ["com.example.notes"],
+      "fileAllows": ["com.example.notes"],
+      "appChannel": false,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R4 normal file entry never expires even with past timestamp",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": ["com.example.notes"],
+      "fileAllows": ["com.example.notes"],
+      "expires": { "com.example.notes": 1600000000000 },
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R5 file Permanent Allow, high-reach, unexpired, pre-P8 prompts with box hidden",
+      "verb": "open",
+      "platform": "macos",
+      "id": "company.thebrowser.Browser",
+      "apps": ["company.thebrowser.Browser"],
+      "fileAllows": ["company.thebrowser.Browser"],
+      "expires": { "company.thebrowser.Browser": 1700000001000 },
+      "appChannel": true,
+      "highReachAlwaysAllow": false,
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": false }
+    },
+    {
+      "name": "R5 file Permanent Allow, high-reach, unexpired, post-P8 allows with audit",
+      "verb": "open",
+      "platform": "macos",
+      "id": "company.thebrowser.Browser",
+      "apps": ["company.thebrowser.Browser"],
+      "fileAllows": ["company.thebrowser.Browser"],
+      "expires": { "company.thebrowser.Browser": 1700000001000 },
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "expect": { "kind": "allow", "audit": true, "category": "browser" }
+    },
+    {
+      "name": "R5 file Permanent Allow, high-reach, no expiry, post-P8 allows with audit (no channel)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.apple.Terminal",
+      "apps": ["com.apple.Terminal"],
+      "fileAllows": ["com.apple.Terminal"],
+      "appChannel": false,
+      "highReachAlwaysAllow": true,
+      "expect": { "kind": "allow", "audit": true, "category": "terminal" }
+    },
+    {
+      "name": "R5 expired at exact boundary falls through to R8 (appChannel, pre-P8)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "company.thebrowser.Browser",
+      "apps": ["company.thebrowser.Browser"],
+      "fileAllows": ["company.thebrowser.Browser"],
+      "expires": { "company.thebrowser.Browser": 1700000000000 },
+      "appChannel": true,
+      "highReachAlwaysAllow": false,
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": false, "expired": true }
+    },
+    {
+      "name": "R5 expired past boundary falls through to R8 (appChannel, post-P8 offers box)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "company.thebrowser.Browser",
+      "apps": ["company.thebrowser.Browser"],
+      "fileAllows": ["company.thebrowser.Browser"],
+      "expires": { "company.thebrowser.Browser": 1699999999000 },
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "expect": {
+        "kind": "confirm",
+        "category": "browser",
+        "rememberable": true,
+        "expiryDays": 30,
+        "expired": true
+      }
+    },
+    {
+      "name": "R5 expired high-reach quit is refused when not approvedForSession",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "company.thebrowser.Browser",
+      "apps": ["company.thebrowser.Browser"],
+      "fileAllows": ["company.thebrowser.Browser"],
+      "expires": { "company.thebrowser.Browser": 1699999999000 },
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-not-allowlisted" }
+    },
+    {
+      "name": "R6 env Permanent Allow, not high-reach (open, no channel)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.mail",
+      "apps": ["com.example.mail"],
+      "appChannel": false,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R6 env Permanent Allow, not high-reach (launch, appChannel)",
+      "verb": "launch",
+      "platform": "macos",
+      "id": "com.example.mail",
+      "apps": ["com.example.mail"],
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R7 env Permanent Allow, high-reach, box hidden even after P8",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.apple.Terminal",
+      "apps": ["com.apple.Terminal"],
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "expect": { "kind": "confirm", "category": "terminal", "rememberable": false }
+    },
+    {
+      "name": "R7 env Permanent Allow, high-reach, quit allowed",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "com.apple.Terminal",
+      "apps": ["com.apple.Terminal"],
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R8 unlisted high-reach, appChannel, pre-P8 prompts with box hidden",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.google.Chrome",
+      "apps": [],
+      "appChannel": true,
+      "highReachAlwaysAllow": false,
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": false }
+    },
+    {
+      "name": "R8 unlisted high-reach, appChannel, post-P8 prompts with box offered",
+      "verb": "launch",
+      "platform": "macos",
+      "id": "com.google.Chrome",
+      "apps": [],
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": true, "expiryDays": 30 }
+    },
+    {
+      "name": "R8 unlisted high-reach, appChannel, post-P8, unsigned hides box",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.google.Chrome",
+      "apps": [],
+      "appChannel": true,
+      "highReachAlwaysAllow": true,
+      "unsigned": true,
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": false }
+    },
+    {
+      "name": "R8 unlisted high-reach, no appChannel fails closed with desktop-app-high-reach",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.google.Chrome",
+      "apps": ["com.example.mail"],
+      "appChannel": false,
+      "expect": { "kind": "refuse", "code": "desktop-app-high-reach" }
+    },
+    {
+      "name": "R9 unlisted normal app, empty allowlist, appChannel offers box",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": [],
+      "appChannel": true,
+      "expect": { "kind": "confirm", "rememberable": true }
+    },
+    {
+      "name": "R9 unlisted normal app, appChannel, unsigned hides box",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": [],
+      "appChannel": true,
+      "unsigned": true,
+      "expect": { "kind": "confirm", "rememberable": false }
+    },
+    {
+      "name": "R9 unlisted normal app, appChannel, inCooldown hides box",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": [],
+      "appChannel": true,
+      "inCooldown": true,
+      "expect": { "kind": "confirm", "rememberable": false }
+    },
+    {
+      "name": "R9 unlisted normal app, empty allowlist, no appChannel fails closed",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": [],
+      "appChannel": false,
+      "expect": { "kind": "refuse", "code": "desktop-app-not-allowlisted" }
+    },
+    {
+      "name": "R9 unlisted normal app, non-empty allowlist, no appChannel prompts without box",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": ["com.example.mail"],
+      "appChannel": false,
+      "expect": { "kind": "confirm", "rememberable": false }
+    },
+    {
+      "name": "R9 unlisted normal app quit allowed for approvedForSession",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "com.example.notes",
+      "apps": [],
+      "approvedForSession": "COM.EXAMPLE.NOTES",
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R9 unlisted normal app quit refused for another app",
+      "verb": "quit",
+      "platform": "macos",
+      "id": "com.example.other",
+      "apps": [],
+      "approvedForSession": "com.example.notes",
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-not-allowlisted" }
+    }
+  ]
+}

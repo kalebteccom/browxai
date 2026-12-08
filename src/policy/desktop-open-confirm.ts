@@ -116,8 +116,28 @@ export async function confirmDesktopOpen(
       mask: (v) => v,
       prompt: desktopOpenPrompt(ask),
     });
-    // `answer.grant` is never read: an approval covers this one open.
-    if (answer.decision === "approve") return { ok: true, reason: "human-approved", asked: true };
+    // `answer.grant` is never read: `approve_actions` never answers this hook.
+    // Defense in depth: reject invalid `remember` values even from custom
+    // OperatorChannel implementations (RFC 0025 section 3.6: an invalid answer is a deny).
+    if (answer.remember !== undefined) {
+      const validRemember =
+        answer.decision === "approve" &&
+        ask.rememberable === true &&
+        (answer.remember === "saved" || answer.remember === "failed");
+      if (!validRemember) {
+        return refused(
+          `invalid-answer: unexpected remember value on ${TOOL} for "${ask.identity}", so the session did not open.`,
+        );
+      }
+    }
+    if (answer.decision === "approve") {
+      return {
+        ok: true,
+        reason: "human-approved",
+        asked: true,
+        ...(answer.remember !== undefined ? { remember: answer.remember } : {}),
+      };
+    }
     return refused(
       `the operator denied ${TOOL} on "${ask.identity}" (${ask.why}), so the session did not open.`,
     );

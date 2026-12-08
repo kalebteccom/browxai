@@ -1,12 +1,12 @@
 {
   "version": 1,
   "counts": {
-    "total": 109,
-    "settable": 80,
+    "total": 112,
+    "settable": 81,
     "hardLine": 12,
     "notApp": 8,
-    "notASetting": 9,
-    "envVars": 105,
+    "notASetting": 11,
+    "envVars": 108,
     "configKeys": 17
   },
   "topLevelFileKeys": ["capabilities", "desktopApps", "desktopApp", "axTreeApps"],
@@ -133,6 +133,22 @@
     }
   ],
   "gateTransitions": [
+    {
+      "label": "desktopPermaban removing a ban widens with owner gate",
+      "id": "desktop.permaban",
+      "before": ["com.example.bank"],
+      "after": [],
+      "widens": true,
+      "gate": "owner"
+    },
+    {
+      "label": "desktopPermaban adding a ban narrows",
+      "id": "desktop.permaban",
+      "before": [],
+      "after": ["com.example.bank"],
+      "widens": false,
+      "gate": "none"
+    },
     {
       "label": "allowedOrigins non-empty to empty widens",
       "id": "sites.allowedOrigins",

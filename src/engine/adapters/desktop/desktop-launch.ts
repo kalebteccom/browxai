@@ -29,7 +29,7 @@
 // every step.
 
 import type { SessionOptions } from "../../../session/types.js";
-import type { ConfirmDecision } from "../../../policy/confirm.js";
+import { isConfirmDenial, type ConfirmDecision } from "../../../policy/confirm.js";
 import { confirmDesktopOpen, desktopOpenWhy } from "../../../policy/desktop-open-confirm.js";
 import type { OperatorChannel } from "../../../helper/operator-channel.js";
 import { resolveConfirmHooks } from "../../../util/capabilities.js";
@@ -54,7 +54,10 @@ import {
   APP_ENV,
   axEnhancedAppsFrom,
   axTreeAppsFrom,
+  desktopAppsExpiresFrom,
   desktopAppsFrom,
+  desktopAppsSourceFrom,
+  desktopPermabanFrom,
   desktopTargetFrom,
   humanIdleMsFrom,
   notAllowlistedError,
@@ -71,7 +74,8 @@ import {
 } from "./desktop-identity.js";
 import { DESKTOP_LEASES, SessionWindowLock, type DesktopLeaseTable } from "./desktop-lease.js";
 import { desktopLimitsFrom } from "./desktop-limits.js";
-import { builtInBan, permabanRefusal } from "./desktop-permaban.js";
+import { builtInBan, permabanRefusal, personPermabanRefusal } from "./desktop-permaban.js";
+import type { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
@@ -80,7 +84,12 @@ export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDrive
 export type DesktopOpenConfirm = (
   identity: string,
   why: string,
-  facts: { sessionId: string; category?: string },
+  facts: {
+    sessionId: string;
+    category?: string;
+    rememberable?: boolean;
+    expiryDays?: number;
+  },
 ) => Promise<ConfirmDecision>;
 
 export interface DesktopLaunchDeps {
@@ -94,6 +103,13 @@ export interface DesktopLaunchDeps {
   operator?: OperatorChannel | null;
   leases?: DesktopLeaseTable;
   now?: () => number;
+  /** Per-daemon desktop prompt cooldown and live file-derived allow set. */
+  runtime?: DesktopPolicyRuntime;
+  /** Override verdict table v2 app-channel activation. Defaults to
+   *  `operator?.desktopPromptV2?.() === true`. Tests only. */
+  appChannel?: boolean;
+  /** Override P8 high-reach always-allow activation (default false until P8). Tests only. */
+  highReachAlwaysAllow?: boolean;
 }
 
 const OS_NAME: Readonly<Record<DesktopPlatform, string>> = {
@@ -176,15 +192,18 @@ function helloCheck(kind: DesktopEngineKind, platform: DesktopPlatform, hello: D
 }
 
 /** Step 3a: the target the session would open on, when it is on the built-in
- *  block list, refuses with the block list's own code before the allowlist is
- *  read. The target is BROWX_DESKTOP_APP, else the only listed app. A
- *  BROWX_DESKTOP_APP that does not parse is left to `desktopTargetFrom`. */
+ *  or person block list, refuses with the block list's own code before the
+ *  allowlist is read. The target is an explicit `requestedId`, else
+ *  BROWX_DESKTOP_APP, else the only listed app. A target that does not parse
+ *  is left to `desktopTargetFrom`. */
 function blockedTargetCheck(
   env: NodeJS.ProcessEnv,
   platform: DesktopPlatform,
   apps: readonly DesktopIdentity[],
+  permaban: readonly DesktopIdentity[],
+  requestedId?: string,
 ): void {
-  const raw = env[APP_ENV]?.trim();
+  const raw = requestedId?.trim() || env[APP_ENV]?.trim();
   let target: DesktopIdentity | undefined = apps.length === 1 ? apps[0] : undefined;
   if (raw) {
     try {
@@ -193,8 +212,23 @@ function blockedTargetCheck(
       return;
     }
   }
-  const ban = target ? builtInBan(target) : undefined;
-  if (target && ban) throw permabanRefusal(ban, target, "open", onDesktopList(apps, target));
+  if (!target) return;
+  const listed = onDesktopList(apps, target);
+  const ban = builtInBan(target);
+  if (ban) throw permabanRefusal(ban, target, "open", listed);
+  if (onDesktopList(permaban, target)) throw personPermabanRefusal(target, "open", listed);
+}
+
+function mergeIdentities(
+  base: readonly DesktopIdentity[],
+  extra: readonly DesktopIdentity[],
+): DesktopIdentity[] {
+  if (extra.length === 0) return [...base];
+  const out = [...base];
+  for (const id of extra) {
+    if (!out.some((seen) => sameIdentity(seen, id))) out.push(id);
+  }
+  return out;
 }
 
 /** Open a desktop session in the order the header lists. */
@@ -207,33 +241,75 @@ export async function launchDesktopSession(
   const platform = osCheck(kind, deps.hostPlatform ?? process.platform);
   modeCheck(kind, opts);
   const apps = desktopAppsFrom(env, platform);
+  const permaban = desktopPermabanFrom(env, platform);
+  const fileAllowsFromEnv = desktopAppsSourceFrom(env, platform, apps);
+  const expires = desktopAppsExpiresFrom(env, platform);
   const limits = desktopLimitsFrom(env);
   // Read only to refuse a bad value at open. The input and snapshot paths that
   // use them ship with the helper, and they read them again there.
   treeCeilingFrom(env);
   humanIdleMsFrom(env);
   const quitOnClose = quitOnCloseFrom(env);
-  blockedTargetCheck(env, platform, apps);
-  if (apps.length === 0) throw notAllowlistedError(platform);
-  const axTreeApps = axTreeAppsFrom(env, platform, apps);
-  const axEnhancedApps = axEnhancedAppsFrom(env, platform, apps, axTreeApps);
-  const wanted = desktopTargetFrom(env, platform, apps);
+  const runtime = deps.runtime ?? opts.desktopRuntime;
+  const liveFileAllows = runtime?.fileAllowsFor(platform) ?? [];
+  const effectiveApps = mergeIdentities(apps, liveFileAllows);
+  const effectiveFileAllows = mergeIdentities(fileAllowsFromEnv, liveFileAllows);
+  const requestedId = opts.desktopApp?.id;
+  blockedTargetCheck(env, platform, effectiveApps, permaban, requestedId);
+  const appChannel = deps.appChannel ?? deps.operator?.desktopPromptV2?.() === true;
+  if (requestedId === undefined && effectiveApps.length === 0) {
+    throw notAllowlistedError(platform);
+  }
+  const axTreeApps = axTreeAppsFrom(env, platform, effectiveApps);
+  const axEnhancedApps = axEnhancedAppsFrom(env, platform, effectiveApps, axTreeApps);
+  const wanted = desktopTargetFrom(env, platform, effectiveApps, { permaban, requestedId });
   const axTree = onDesktopList(axTreeApps, wanted);
   const axEnhanced = onDesktopList(axEnhancedApps, wanted);
-  const guard = new SessionDesktopGuard(platform, apps, limits, deps.now);
+  const guard = new SessionDesktopGuard(platform, effectiveApps, limits, deps.now, {
+    permaban,
+    fileAllows: effectiveFileAllows,
+    expires,
+    appChannel,
+    highReachAlwaysAllow: deps.highReachAlwaysAllow,
+    runtime,
+  });
   const identity = formatIdentity(wanted);
   const verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
+  if (verdict.kind === "allow" && verdict.audit) {
+    log.info(`desktop open ${identity} via always-allow (${verdict.category})`);
+  }
+  const persistWarnings: string[] = [];
   if (verdict.kind === "confirm") {
-    // The category is the app policy's, the same fact `desktop_app_launch` asks with.
-    const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
-    // No release reads a background input setting yet, so it is never named.
-    const why = desktopOpenWhy(verdict.why, { axTree, axEnhanced, backgroundAx: false });
-    const answer = await ask(identity, why, {
-      sessionId: opts.sessionId ?? "default",
-      ...(verdict.category ? { category: verdict.category } : {}),
-    });
-    if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
+    const releasePrompt = runtime ? runtime.cooldown.beginPrompt(wanted) : () => undefined;
+    let answer: ConfirmDecision;
+    try {
+      // The category is the app policy's, the same fact `desktop_app_launch` asks with.
+      const ask = deps.confirm ?? openConfirm(env, deps.operator ?? null);
+      // No release reads a background input setting yet, so it is never named.
+      const why = desktopOpenWhy(verdict.why, { axTree, axEnhanced, backgroundAx: false });
+      answer = await ask(identity, why, {
+        sessionId: opts.sessionId ?? "default",
+        ...(verdict.category ? { category: verdict.category } : {}),
+        ...(verdict.rememberable ? { rememberable: true } : {}),
+        ...(verdict.expiryDays !== undefined ? { expiryDays: verdict.expiryDays } : {}),
+      });
+    } finally {
+      releasePrompt();
+    }
+    if (!answer.ok) {
+      if (isConfirmDenial(answer)) runtime?.cooldown.recordDenial(wanted);
+      throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
+    }
+    runtime?.cooldown.recordApproval(wanted);
+    guard.setApprovedForSession(wanted);
+    if (answer.remember === "saved") {
+      guard.addLiveFileAllow(identity);
+    } else if (answer.remember === "failed") {
+      persistWarnings.push(
+        `Could not save "Always allow" for "${identity}". This open succeeded, and the next open will ask again.`,
+      );
+    }
   }
   const driver = await (deps.connect ?? missingHelper)(kind);
   try {
@@ -277,7 +353,7 @@ export async function launchDesktopSession(
       release();
       throw err;
     }
-    const openWarnings = [...tree.warnings, ...enhanced.warnings];
+    const openWarnings = [...persistWarnings, ...tree.warnings, ...enhanced.warnings];
     for (const warning of openWarnings) log.warn(`session.desktop: ${warning}`);
     log.info("session.desktop: attached", {
       engine: kind,

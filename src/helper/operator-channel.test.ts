@@ -695,3 +695,53 @@ describe("operator-channel combined with self-approval or human-gate-override", 
     expect(logged.join("")).toContain("operator-channel is on together with self-approval");
   });
 });
+
+describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", () => {
+  it("desktopPromptV2 stays false when ready omits desktop-prompt-v2", async () => {
+    const ch = open();
+    await until(() => ch.connected?.() === true);
+    expect(ch.desktopPromptV2?.()).toBe(false);
+  });
+
+  it("desktopPromptV2 turns on when ready advertises desktop-prompt-v2 and clears on close", async () => {
+    const v2Daemon = await startFakeDaemon({ readyFeatures: ["desktop-prompt-v2"] });
+    const ch = openOperatorChannel(ON, {
+      BROWX_OPERATOR_SOCKET: v2Daemon.socketPath,
+      BROWX_OPERATOR_TOKEN: v2Daemon.token,
+    })!;
+    try {
+      await until(() => ch.connected?.() === true);
+      expect(ch.desktopPromptV2?.()).toBe(true);
+
+      const pending = ch.ask({
+        session: "s",
+        timeoutMs: 2_000,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open com.example.notes",
+          app: "com.example.notes",
+          rememberable: true,
+        },
+      });
+      const req = await v2Daemon.nextRequest();
+      expect(req.rememberable).toBe(true);
+      // Invalid remember value is rejected with error code invalid-answer, leaving the request pending.
+      v2Daemon.answer(req.id, { decision: "approve", remember: "bogus" });
+      await until(() =>
+        v2Daemon.frames.some((f) => f.type === "error" && f.code === "invalid-answer"),
+      );
+      // Valid remember: "saved" settles the request cleanly.
+      v2Daemon.answer(req.id, { decision: "approve", remember: "saved" });
+      await expect(pending).resolves.toEqual({ decision: "approve", remember: "saved" });
+
+      ch.close();
+      expect(ch.desktopPromptV2?.()).toBe(false);
+    } finally {
+      ch.close();
+      await v2Daemon.close();
+    }
+  });
+});

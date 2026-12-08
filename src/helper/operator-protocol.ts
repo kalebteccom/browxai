@@ -29,6 +29,10 @@ export type OperatorGrantScope = "session" | "workspace";
 
 export type OperatorDecision = "approve" | "deny" | "done" | "abort";
 
+/** Result of the app's "Always allow" write on a rememberable desktop prompt
+ *  (RFC 0025 section 3.6). */
+export type OperatorRemember = "saved" | "failed";
+
 export interface OperatorGrant {
   scope: OperatorGrantScope;
   ttlSeconds: number;
@@ -171,10 +175,18 @@ export interface AnswerRules {
   choiceCount?: number;
   /** The confirm scope a grant may extend. Absent when the request cannot carry one. */
   grantable?: ConfirmHook;
+  /** True when an `approve` may carry `remember: "saved" | "failed"` (RFC 0025 section 3.6). */
+  rememberable?: boolean;
 }
 
 export type AnswerCheck =
-  | { ok: true; decision: OperatorDecision; value?: unknown; grant?: OperatorGrant }
+  | {
+      ok: true;
+      decision: OperatorDecision;
+      value?: unknown;
+      grant?: OperatorGrant;
+      remember?: OperatorRemember;
+    }
   | { ok: false; code: "invalid-answer" | "grant-not-allowed" };
 
 const MAX_INPUT_CHARS = 10_000;
@@ -227,9 +239,25 @@ function checkGrant(
   return { ok: true, grant: { scope, ttlSeconds } };
 }
 
+function checkRemember(
+  decision: OperatorDecision,
+  rules: AnswerRules,
+  raw: unknown,
+): { ok: true; remember?: OperatorRemember } | { ok: false; code: "invalid-answer" } {
+  if (raw === undefined) return { ok: true };
+  // RFC 0025 section 3.6: reject `remember` on a deny, on a request that did
+  // not offer `rememberable`, and on any value outside `"saved" | "failed"`.
+  if (decision !== "approve" || rules.rememberable !== true) {
+    return { ok: false, code: "invalid-answer" };
+  }
+  if (raw !== "saved" && raw !== "failed") return { ok: false, code: "invalid-answer" };
+  return { ok: true, remember: raw };
+}
+
 /** Validate one `answer` frame against the request it names. A grant rides only
- *  on an `approve` of a request that declared a grantable scope. Anything else
- *  is rejected whole, leaving the request pending. */
+ *  on an `approve` of a request that declared a grantable scope, and `remember`
+ *  rides only on an `approve` of a request that declared `rememberable`.
+ *  Anything else is rejected whole, leaving the request pending. */
 export function checkAnswer(rules: AnswerRules, frame: Record<string, unknown>): AnswerCheck {
   const { decision } = frame;
   if (
@@ -243,9 +271,24 @@ export function checkAnswer(rules: AnswerRules, frame: Record<string, unknown>):
   if (!rules.answers.includes(decision)) return { ok: false, code: "invalid-answer" };
   const value = checkValue(decision, rules, frame.value);
   if (!value.ok) return { ok: false, code: "invalid-answer" };
-  if (frame.grant === undefined) return { ok: true, decision, value: value.value };
+  const remember = checkRemember(decision, rules, frame.remember);
+  if (!remember.ok) return remember;
+  if (frame.grant === undefined) {
+    return {
+      ok: true,
+      decision,
+      value: value.value,
+      ...(remember.remember !== undefined ? { remember: remember.remember } : {}),
+    };
+  }
   if (decision !== "approve") return { ok: false, code: "grant-not-allowed" };
   const grant = checkGrant(rules, frame.grant);
   if (!grant.ok) return grant;
-  return { ok: true, decision, value: value.value, grant: grant.grant };
+  return {
+    ok: true,
+    decision,
+    value: value.value,
+    grant: grant.grant,
+    ...(remember.remember !== undefined ? { remember: remember.remember } : {}),
+  };
 }

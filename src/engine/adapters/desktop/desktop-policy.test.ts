@@ -4,8 +4,14 @@
 
 import { describe, expect, it } from "vitest";
 import type { DesktopPlatform } from "../../desktop-types.js";
-import { BROWXAI_SELF_BUNDLE_IDS, desktopAppVerdict, isBrowxaiSelf } from "./desktop-app-policy.js";
-import { desktopAppsFrom } from "./desktop-config.js";
+import {
+  BROWXAI_SELF_BUNDLE_IDS,
+  DESKTOP_HIGH_REACH_EXPIRY_DAYS,
+  desktopAppVerdict,
+  isBrowxaiSelf,
+  isDesktopRememberable,
+} from "./desktop-app-policy.js";
+import { desktopAppsExpiresFrom, desktopAppsFrom, desktopPermabanFrom } from "./desktop-config.js";
 import { DEFAULT_TREE_BUDGET, effectiveTreeBudget, treeCeilingFrom } from "./desktop-budget.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
 import {
@@ -241,6 +247,188 @@ describe("desktopAppVerdict: the built-in block list (desktop-app-permabanned)",
     const guard = new SessionDesktopGuard("macos", listed, DEFAULT_DESKTOP_LIMITS);
     expect(guard.listed("com.apple.systempreferences")).toBe(false);
     expect(guard.listed("com.example.mail")).toBe(true);
+  });
+});
+
+describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and rememberable", () => {
+  const mac = (raw: string) => parseIdentity("macos", raw);
+
+  it("person permaban overrides Permanent Allow (file or env) and high-reach with no prompt", () => {
+    const apps = desktopAppsFrom(
+      { BROWX_DESKTOP_APPS: "com.example.bank,com.apple.Terminal" },
+      "macos",
+    );
+    const permaban = desktopPermabanFrom(
+      { BROWX_DESKTOP_PERMABAN: "COM.EXAMPLE.BANK,com.apple.Terminal" },
+      "macos",
+    );
+    for (const appChannel of [false, true]) {
+      for (const verb of ["open", "launch", "quit"] as const) {
+        const bank = desktopAppVerdict(verb, mac("com.example.bank"), apps, "macos", {
+          permaban,
+          fileAllows: apps,
+          appChannel,
+        });
+        expect(bank).toMatchObject({
+          kind: "refuse",
+          code: "desktop-app-permabanned",
+          detail: { identity: "com.example.bank", list: "person", listed: true },
+        });
+        expect(bank.kind === "refuse" && bank.error).not.toContain("com.example.bank");
+
+        const term = desktopAppVerdict(verb, mac("com.apple.Terminal"), apps, "macos", {
+          permaban,
+          appChannel,
+        });
+        expect(term).toMatchObject({
+          kind: "refuse",
+          code: "desktop-app-permabanned",
+          detail: { identity: "com.apple.Terminal", list: "person", listed: true },
+        });
+      }
+    }
+  });
+
+  it("built-in permaban is strictly additive: omitting it from BROWX_DESKTOP_PERMABAN never unbans it", () => {
+    const apps = desktopAppsFrom({ BROWX_DESKTOP_APPS: "com.apple.systempreferences" }, "macos");
+    const v = desktopAppVerdict("open", mac("com.apple.systempreferences"), apps, "macos", {
+      permaban: [],
+      fileAllows: apps,
+      appChannel: true,
+    });
+    expect(v).toMatchObject({
+      kind: "refuse",
+      code: "desktop-app-permabanned",
+      detail: { list: "built-in", listed: true },
+    });
+  });
+
+  it("isDesktopRememberable obeys every RFC 0025 rule (channel, unsigned, cooldown, R7, R8, R9)", () => {
+    expect(isDesktopRememberable({ appChannel: false, source: "none" })).toBe(false);
+    expect(isDesktopRememberable({ appChannel: true, source: "none" })).toBe(true);
+    expect(isDesktopRememberable({ appChannel: true, source: "none", unsigned: true })).toBe(false);
+    expect(isDesktopRememberable({ appChannel: true, source: "none", inCooldown: true })).toBe(
+      false,
+    );
+    // R7: env-listed high-reach hides the box before and after P8.
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "env",
+        category: "browser",
+        highReachAlwaysAllow: false,
+      }),
+    ).toBe(false);
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "env",
+        category: "browser",
+        highReachAlwaysAllow: true,
+      }),
+    ).toBe(false);
+    // R8: unlisted/expired high-reach hides the box until P8, offers it after P8 unless unsigned/cooldown.
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "none",
+        category: "browser",
+        highReachAlwaysAllow: false,
+      }),
+    ).toBe(false);
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "none",
+        category: "browser",
+        highReachAlwaysAllow: true,
+      }),
+    ).toBe(true);
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "none",
+        category: "browser",
+        highReachAlwaysAllow: true,
+        unsigned: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("R5 high-reach file allow respects expiry boundary and P8 gate", () => {
+    const apps = desktopAppsFrom({ BROWX_DESKTOP_APPS: "company.thebrowser.Browser" }, "macos");
+    const expires = desktopAppsExpiresFrom(
+      { BROWX_DESKTOP_APPS_EXPIRES: "company.thebrowser.Browser=1000" },
+      "macos",
+    );
+    expect(DESKTOP_HIGH_REACH_EXPIRY_DAYS).toBe(30);
+
+    // Before expiry, pre-P8: prompts without rememberable.
+    expect(
+      desktopAppVerdict("open", mac("company.thebrowser.Browser"), apps, "macos", {
+        fileAllows: apps,
+        expires,
+        nowMs: 999_999,
+        appChannel: true,
+        highReachAlwaysAllow: false,
+      }),
+    ).toMatchObject({ kind: "confirm", category: "browser" });
+
+    // Before expiry, post-P8: allows with audit flag.
+    expect(
+      desktopAppVerdict("open", mac("company.thebrowser.Browser"), apps, "macos", {
+        fileAllows: apps,
+        expires,
+        nowMs: 999_999,
+        appChannel: true,
+        highReachAlwaysAllow: true,
+      }),
+    ).toEqual({
+      kind: "allow",
+      identity: "company.thebrowser.Browser",
+      audit: true,
+      category: "browser",
+    });
+
+    // At exact expiry timestamp (nowMs === 1_000_000): treated as expired, falls through to R8.
+    expect(
+      desktopAppVerdict("open", mac("company.thebrowser.Browser"), apps, "macos", {
+        fileAllows: apps,
+        expires,
+        nowMs: 1_000_000,
+        appChannel: true,
+        highReachAlwaysAllow: true,
+      }),
+    ).toMatchObject({
+      kind: "confirm",
+      category: "browser",
+      rememberable: true,
+      expiryDays: 30,
+      expired: true,
+    });
+  });
+
+  it("SessionDesktopGuard.listed excludes person-permabanned and expired file high-reach entries", () => {
+    let now = 999_000;
+    const apps = desktopAppsFrom(
+      { BROWX_DESKTOP_APPS: "com.example.bank,company.thebrowser.Browser,com.example.mail" },
+      "macos",
+    );
+    const permaban = desktopPermabanFrom({ BROWX_DESKTOP_PERMABAN: "com.example.bank" }, "macos");
+    const expires = desktopAppsExpiresFrom(
+      { BROWX_DESKTOP_APPS_EXPIRES: "company.thebrowser.Browser=1000" },
+      "macos",
+    );
+    const guard = new SessionDesktopGuard("macos", apps, DEFAULT_DESKTOP_LIMITS, () => now, {
+      permaban,
+      fileAllows: apps,
+      expires,
+    });
+    expect(guard.listed("com.example.bank")).toBe(false);
+    expect(guard.listed("com.example.mail")).toBe(true);
+    expect(guard.listed("company.thebrowser.Browser")).toBe(true);
+    now = 1_000_000;
+    expect(guard.listed("company.thebrowser.Browser")).toBe(false);
   });
 });
 

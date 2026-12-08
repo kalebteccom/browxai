@@ -31,6 +31,11 @@ export type OperatorPrompt =
       /** The app's built-in high-reach category (`terminal`, `browser`, ...),
        *  from browxai's own table. Trusted like `app`. */
       category?: string;
+      /** True when a `native_desktop_app` prompt may offer "Always allow"
+       *  (RFC 0025 section 3.6). Only emitted on the wire when true. */
+      rememberable?: boolean;
+      /** Expiry window in days for a high-reach "Always allow" (after P8). */
+      expiryDays?: number;
     }
   | {
       kind: "human";
@@ -114,13 +119,21 @@ export function requestFrame(
       summary: clean(p.summary, MAX_SUMMARY_CHARS),
       ...(p.app ? { app: shorten(ask.mask(p.app), MAX_APP_CHARS) } : {}),
       ...(p.category ? { category: shorten(p.category, MAX_NAME_CHARS) } : {}),
+      ...(p.rememberable === true ? { rememberable: true } : {}),
+      ...(p.rememberable === true && p.expiryDays !== undefined
+        ? { expiryDays: p.expiryDays }
+        : {}),
       untrusted: ["summary", "session"],
       answers,
       ...(p.grantable ? { grantScopes: ["session", "workspace"] } : {}),
     };
     return {
       frame: { ...frame, ...flags() },
-      rules: { answers, ...(p.grantable ? { grantable: p.grantable } : {}) },
+      rules: {
+        answers,
+        ...(p.grantable ? { grantable: p.grantable } : {}),
+        ...(p.rememberable === true ? { rememberable: true } : {}),
+      },
     };
   }
   const answers = ["done", "abort"] as const;

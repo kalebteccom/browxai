@@ -7,6 +7,7 @@ import { log } from "../../../util/logging.js";
 import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
+import { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
 import { launchDesktopSession, missingHelper, type DesktopLaunchDeps } from "./desktop-launch.js";
 import { defaultDesktop, fakeHelper, type FakeDesktop } from "./__fixtures__/fake-helper.js";
 
@@ -802,6 +803,281 @@ describe("step 10: the web accessibility tree (RFC 0021 section 4)", () => {
         prompted: false,
       });
       await handle.close();
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+});
+
+describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown", () => {
+  const NOTES = "com.example.notes";
+  const BANK = "com.example.bank";
+  const ARC = "company.thebrowser.Browser";
+
+  function macDesktop() {
+    const desktop = defaultDesktop({
+      apps: [
+        { identity: NOTES, pid: 401, name: "Notes", frontmost: true },
+        { identity: BANK, pid: 402, name: "Bank", frontmost: false },
+        { identity: ARC, pid: 403, name: "Arc", frontmost: false },
+      ],
+    });
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    return desktop;
+  }
+
+  function v2Operator(
+    answer: () => Promise<{ decision: "approve" | "deny"; remember?: "saved" | "failed" }>,
+    v2 = true,
+  ) {
+    const asks: unknown[] = [];
+    return {
+      asks,
+      ask: vi.fn(async (req: unknown) => {
+        asks.push(req);
+        return answer();
+      }),
+      connected: () => true,
+      desktopPromptV2: () => v2,
+      close: () => undefined,
+    };
+  }
+
+  it("BROWX_DESKTOP_PERMABAN overrides BROWX_DESKTOP_APPS and refuses with no prompt", async () => {
+    const { connect } = connector(macDesktop());
+    const confirm = vi.fn(async () => ({ ok: true, reason: "human-approved", asked: true }));
+    const open = launchDesktopSession(
+      "macos-app",
+      {},
+      deps({
+        env: { BROWX_DESKTOP_APPS: BANK, BROWX_DESKTOP_PERMABAN: BANK },
+        hostPlatform: "darwin",
+        connect,
+        confirm,
+      }),
+    );
+    await expect(open).rejects.toMatchObject({
+      code: "desktop-app-permabanned",
+      detail: { identity: BANK, list: "person", listed: true },
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("malformed BROWX_DESKTOP_PERMABAN, SOURCE or EXPIRES fails closed with desktop-setting-invalid", async () => {
+    const { connect } = connector(macDesktop());
+    for (const env of [
+      { BROWX_DESKTOP_APPS: NOTES, BROWX_DESKTOP_PERMABAN: "not-a-bundle" },
+      { BROWX_DESKTOP_APPS: NOTES, BROWX_DESKTOP_APPS_SOURCE: BANK },
+      { BROWX_DESKTOP_APPS: NOTES, BROWX_DESKTOP_APPS_EXPIRES: "com.example.notes=notanumber" },
+    ]) {
+      await expect(
+        launchDesktopSession("macos-app", {}, deps({ env, hostPlatform: "darwin", connect })),
+      ).rejects.toMatchObject({ code: "desktop-setting-invalid" });
+    }
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("keeps pre-P5 fail-closed behavior when operator does not advertise desktopPromptV2", async () => {
+    const { connect } = connector(macDesktop());
+    const op = v2Operator(async () => ({ decision: "approve" }), false);
+    // Empty allowlist with explicit app.id still refuses desktop-app-not-allowlisted pre-P5.
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: NOTES } },
+        deps({ env: {}, hostPlatform: "darwin", connect, operator: op }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-not-allowlisted" });
+    // Unlisted high-reach app still refuses desktop-app-high-reach pre-P5.
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: ARC } },
+        deps({ env: { BROWX_DESKTOP_APPS: NOTES }, hostPlatform: "darwin", connect, operator: op }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-high-reach" });
+    expect(op.asks).toHaveLength(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("verdict table v2 behind desktopPromptV2: remember saved adds live allow, remember failed warns", async () => {
+    const runtime = new DesktopPolicyRuntime();
+    const leases = new DesktopLeaseTable();
+
+    // 1. Open unlisted normal app with empty BROWX_DESKTOP_APPS and remember: "failed" -> opens with warning.
+    const opFail = v2Operator(async () => ({ decision: "approve", remember: "failed" }), true);
+    const first = connector(macDesktop());
+    const h1 = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "s1", desktopApp: { id: NOTES } },
+      deps({
+        env: {},
+        hostPlatform: "darwin",
+        connect: first.connect,
+        operator: opFail,
+        runtime,
+        leases,
+      }),
+    );
+    expect(opFail.asks).toHaveLength(1);
+    expect(h1.openWarnings).toEqual([
+      expect.stringContaining('Could not save "Always allow" for "com.example.notes"'),
+    ]);
+    // Approved session may quit the app it was approved for.
+    expect(h1.guard.verdict("quit", NOTES)).toEqual({ kind: "allow", identity: NOTES });
+    await h1.close();
+
+    // 2. Next open still prompts because the write failed; now answer remember: "saved".
+    const opSave = v2Operator(async () => ({ decision: "approve", remember: "saved" }), true);
+    const second = connector(macDesktop());
+    const h2 = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "s2", desktopApp: { id: NOTES } },
+      deps({
+        env: {},
+        hostPlatform: "darwin",
+        connect: second.connect,
+        operator: opSave,
+        runtime,
+        leases,
+      }),
+    );
+    expect(opSave.asks).toHaveLength(1);
+    expect(h2.openWarnings).toEqual([]);
+    await h2.close();
+
+    // 3. Third open skips the prompt because "saved" added it to live file allows!
+    const opSkip = v2Operator(async () => ({ decision: "deny" }), true);
+    const third = connector(macDesktop());
+    const h3 = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "s3", desktopApp: { id: NOTES } },
+      deps({
+        env: {},
+        hostPlatform: "darwin",
+        connect: third.connect,
+        operator: opSkip,
+        runtime,
+        leases,
+      }),
+    );
+    expect(opSkip.asks).toHaveLength(0);
+    await h3.close();
+  });
+
+  it("refuses a concurrent second desktop prompt with desktop-app-prompt-busy", async () => {
+    const runtime = new DesktopPolicyRuntime();
+    let releaseFirst!: () => void;
+    const firstAskStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let resolveAnswer!: (v: { decision: "deny" }) => void;
+    const op = {
+      ask: vi.fn(
+        () =>
+          new Promise<{ decision: "deny" }>((resolve) => {
+            resolveAnswer = resolve;
+            releaseFirst();
+          }),
+      ),
+      connected: () => true,
+      desktopPromptV2: () => true,
+      close: () => undefined,
+    };
+
+    const p1 = launchDesktopSession(
+      "macos-app",
+      { desktopApp: { id: NOTES } },
+      deps({ env: {}, hostPlatform: "darwin", operator: op, runtime }),
+    );
+    await firstAskStarted;
+
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: ARC } },
+        deps({ env: {}, hostPlatform: "darwin", operator: op, runtime }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-prompt-busy" });
+
+    resolveAnswer({ decision: "deny" });
+    await expect(p1).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+  });
+
+  it("engages desktop-app-prompt-cooldown after 3 denials within 10 minutes with no prompt", async () => {
+    let now = 1_000_000;
+    const runtime = new DesktopPolicyRuntime(() => now);
+    const op = v2Operator(async () => ({ decision: "deny" }), true);
+
+    for (let i = 0; i < 3; i++) {
+      now += 10_000;
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: NOTES } },
+          deps({ env: {}, hostPlatform: "darwin", operator: op, runtime, now: () => now }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+    }
+    expect(op.asks).toHaveLength(3);
+
+    // 4th attempt is refused immediately with desktop-app-prompt-cooldown and does not ask the operator.
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: NOTES } },
+        deps({ env: {}, hostPlatform: "darwin", operator: op, runtime, now: () => now }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-prompt-cooldown" });
+    expect(op.asks).toHaveLength(3);
+  });
+
+  it("enforces high-reach file allow expiry and writes an audit line on R5 allow", async () => {
+    let now = 1_700_000_000_000;
+    const env = {
+      BROWX_DESKTOP_APPS: ARC,
+      BROWX_DESKTOP_APPS_SOURCE: ARC,
+      BROWX_DESKTOP_APPS_EXPIRES: `${ARC}=1700000100`,
+    };
+    const op = v2Operator(async () => ({ decision: "deny" }), true);
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      const { connect } = connector(macDesktop());
+      const handle = await launchDesktopSession(
+        "macos-app",
+        {},
+        deps({
+          env,
+          hostPlatform: "darwin",
+          connect,
+          operator: op,
+          now: () => now,
+          highReachAlwaysAllow: true,
+        }),
+      );
+      expect(op.asks).toHaveLength(0);
+      expect(infoSpy).toHaveBeenCalledWith(`desktop open ${ARC} via always-allow (browser)`);
+      await handle.close();
+
+      // Advance past expiry: must prompt again (and here op denies).
+      now = 1_700_000_100_000;
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          {},
+          deps({
+            env,
+            hostPlatform: "darwin",
+            connect,
+            operator: op,
+            now: () => now,
+            highReachAlwaysAllow: true,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+      expect(op.asks).toHaveLength(1);
     } finally {
       infoSpy.mockRestore();
     }

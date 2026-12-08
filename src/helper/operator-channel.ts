@@ -60,9 +60,15 @@ import {
   type AnswerRules,
   type OperatorDecision,
   type OperatorGrant,
+  type OperatorRemember,
 } from "./operator-protocol.js";
 
-export type { OperatorDecision, OperatorGrant, HumanKind } from "./operator-protocol.js";
+export type {
+  OperatorDecision,
+  OperatorGrant,
+  OperatorRemember,
+  HumanKind,
+} from "./operator-protocol.js";
 export { operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
 export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
@@ -71,6 +77,7 @@ export interface OperatorAnswer {
   decision: OperatorDecision;
   value?: unknown;
   grant?: OperatorGrant;
+  remember?: OperatorRemember;
 }
 
 /** The seam the bridge routes through. `ask` rejects on timeout (message ends
@@ -80,6 +87,10 @@ export interface OperatorChannel {
   /** True while the daemon is connected and past the handshake. A caller uses
    *  it only to say why a request ended; it changes no answer. */
   connected?(): boolean;
+  /** True only when the connected app channel advertised RFC 0025 P5
+   *  owner-authenticated desktop prompts (`desktop-prompt-v2`). Default-prompt
+   *  verdicts (R8/R9 without an allowlist entry) stay closed when false. */
+  desktopPromptV2?(): boolean;
   /** Where sessions register their frame source. Present only with `live-view`
    *  on. The server's session registry wires it; no tool reaches it. */
   readonly liveView?: LiveViewRegistry;
@@ -122,6 +133,7 @@ class OperatorLink implements OperatorChannel {
   #handshake: NodeJS.Timeout | null = null;
   #backoff = BACKOFF_START_MS;
   #lastUnsafe = "";
+  #features = new Set<string>();
   readonly #pending = new Map<string, Pending>();
   readonly #pageAsks = new Map<string, Promise<OperatorAnswer>>();
   readonly #views: ViewHub | null;
@@ -151,6 +163,10 @@ class OperatorLink implements OperatorChannel {
 
   connected(): boolean {
     return this.#state === "ready";
+  }
+
+  desktopPromptV2(): boolean {
+    return this.#state === "ready" && this.#features.has("desktop-prompt-v2");
   }
 
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
@@ -257,6 +273,7 @@ class OperatorLink implements OperatorChannel {
   close(): void {
     if (this.#state === "closed") return;
     this.#state = "closed";
+    this.#features.clear();
     this.#views?.stopAll("channel-closed");
     this.#clearTimers();
     this.#sock?.destroy();
@@ -311,6 +328,7 @@ class OperatorLink implements OperatorChannel {
       // none until the daemon asks again.
       this.#views?.stopAll("channel-down");
       if (this.#state === "closed") return;
+      this.#features.clear();
       this.#state = "down";
       this.#scheduleRetry();
     });
@@ -414,6 +432,12 @@ class OperatorLink implements OperatorChannel {
   #onReady(sock: Socket, f: Record<string, unknown>): void {
     if (f.type !== "ready") return void sock.destroy();
     this.#clearHandshake();
+    this.#features.clear();
+    if (Array.isArray(f.features)) {
+      for (const feat of f.features) {
+        if (typeof feat === "string") this.#features.add(feat);
+      }
+    }
     this.#state = "ready";
     this.#backoff = BACKOFF_START_MS;
     log.info("operator channel connected");
@@ -434,6 +458,7 @@ class OperatorLink implements OperatorChannel {
         decision: check.decision,
         ...(check.value !== undefined ? { value: check.value } : {}),
         ...(check.grant ? { grant: check.grant } : {}),
+        ...(check.remember !== undefined ? { remember: check.remember } : {}),
       },
     });
   }

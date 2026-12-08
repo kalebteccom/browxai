@@ -90,6 +90,14 @@ export function sameIdentity(a: DesktopIdentity, b: DesktopIdentity): boolean {
   return a.value === b.value;
 }
 
+/** Canonical map key matching `sameIdentity`: bundle ids and Windows paths are
+ *  lowercased, everything else stays exact. Two identities have the same key
+ *  iff `sameIdentity(a, b)` is true. */
+export function desktopIdentityKey(id: DesktopIdentity): string {
+  const normalized = id.form === "bundle" || id.form === "path" ? id.value.toLowerCase() : id.value;
+  return `${id.platform}:${id.form}:${normalized}`;
+}
+
 /** The last path segment of a `path:` or `exe:` identity, lowercased: what the
  *  high-reach list matches on, since the same terminal can be installed in more
  *  than one place. */

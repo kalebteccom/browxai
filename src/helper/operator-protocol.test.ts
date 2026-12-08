@@ -11,6 +11,7 @@ import {
   takeOperatorEnv,
   type AnswerRules,
 } from "./operator-protocol.js";
+import { requestFrame } from "./operator-frames.js";
 
 describe("takeOperatorEnv", () => {
   it.each([
@@ -264,5 +265,101 @@ describe("checkAnswer", () => {
         grant: { scope: "workspace", ttlSeconds: 86_400 },
       }),
     ).toMatchObject({ ok: true });
+  });
+});
+
+describe("rememberable requests and remember answer validation (RFC 0025 section 3.6)", () => {
+  const rememberableRules: AnswerRules = { answers: ["approve", "deny"], rememberable: true };
+  const plainRules: AnswerRules = { answers: ["approve", "deny"] };
+
+  it("requestFrame sets rememberable on frame and rules only when offered", () => {
+    const offered = requestFrame(
+      "req_rem",
+      {
+        session: "s",
+        timeoutMs: 90_000,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open com.example.notes",
+          app: "com.example.notes",
+          rememberable: true,
+        },
+      },
+      0,
+    );
+    expect(offered.frame.rememberable).toBe(true);
+    expect(offered.rules.rememberable).toBe(true);
+    expect(offered.frame.grantScopes).toBeUndefined();
+
+    const notOffered = requestFrame(
+      "req_plain",
+      {
+        session: "s",
+        timeoutMs: 90_000,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open com.apple.Terminal",
+          app: "com.apple.Terminal",
+          category: "terminal",
+        },
+      },
+      0,
+    );
+    expect(notOffered.frame.rememberable).toBeUndefined();
+    expect(notOffered.rules.rememberable).toBeUndefined();
+  });
+
+  it("accepts approve with saved, failed, or omitted remember on a rememberable request", () => {
+    expect(checkAnswer(rememberableRules, { decision: "approve", remember: "saved" })).toEqual({
+      ok: true,
+      decision: "approve",
+      value: undefined,
+      remember: "saved",
+    });
+    expect(checkAnswer(rememberableRules, { decision: "approve", remember: "failed" })).toEqual({
+      ok: true,
+      decision: "approve",
+      value: undefined,
+      remember: "failed",
+    });
+    expect(checkAnswer(rememberableRules, { decision: "approve" })).toEqual({
+      ok: true,
+      decision: "approve",
+      value: undefined,
+    });
+  });
+
+  it("rejects remember on a deny, on a non-rememberable request, and on unknown values", () => {
+    // On a deny
+    expect(checkAnswer(rememberableRules, { decision: "deny", remember: "saved" })).toEqual({
+      ok: false,
+      code: "invalid-answer",
+    });
+    expect(checkAnswer(rememberableRules, { decision: "deny", remember: "failed" })).toEqual({
+      ok: false,
+      code: "invalid-answer",
+    });
+    // On a request that did not offer rememberable
+    expect(checkAnswer(plainRules, { decision: "approve", remember: "saved" })).toEqual({
+      ok: false,
+      code: "invalid-answer",
+    });
+    expect(checkAnswer(plainRules, { decision: "approve", remember: "failed" })).toEqual({
+      ok: false,
+      code: "invalid-answer",
+    });
+    // On values outside "saved" | "failed"
+    for (const bad of ["yes", "always", "", true, false, null, 1, {}]) {
+      expect(checkAnswer(rememberableRules, { decision: "approve", remember: bad })).toEqual({
+        ok: false,
+        code: "invalid-answer",
+      });
+    }
   });
 });

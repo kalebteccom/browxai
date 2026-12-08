@@ -21,7 +21,7 @@ import {
   lockableWindowId,
   unlockableWindowError,
 } from "../engine/adapters/desktop/desktop-fence.js";
-import type { ConfirmDecision } from "../policy/confirm.js";
+import { isConfirmDenial, type ConfirmDecision } from "../policy/confirm.js";
 import { log } from "../util/logging.js";
 
 /** Asks a person about one app. `facts.category` is the app's built-in
@@ -29,7 +29,7 @@ import { log } from "../util/logging.js";
 export type DesktopConfirm = (
   identity: string,
   why: string,
-  facts: { category?: string },
+  facts: { category?: string; rememberable?: boolean; expiryDays?: number },
 ) => Promise<ConfirmDecision>;
 
 /** The allowlist form of `raw`, or a refusal naming the argument. */
@@ -61,12 +61,31 @@ export async function launchDesktopApp(
   const verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   if (verdict.kind === "confirm") {
-    const answer = await confirm(
-      identity,
-      verdict.why,
-      verdict.category ? { category: verdict.category } : {},
-    );
-    if (!answer.ok) throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
+    const releasePrompt = handle.guard.beginPrompt
+      ? handle.guard.beginPrompt(identity)
+      : () => undefined;
+    let answer: ConfirmDecision;
+    try {
+      answer = await confirm(identity, verdict.why, {
+        ...(verdict.category ? { category: verdict.category } : {}),
+        ...(verdict.rememberable ? { rememberable: true } : {}),
+        ...(verdict.expiryDays !== undefined ? { expiryDays: verdict.expiryDays } : {}),
+      });
+    } finally {
+      releasePrompt();
+    }
+    if (!answer.ok) {
+      if (isConfirmDenial(answer)) handle.guard.recordDenial?.(identity);
+      throw new DesktopError(DESKTOP_EXTRA_CODES.needsPerson, answer.reason);
+    }
+    handle.guard.recordApproval?.(identity);
+    if (answer.remember === "saved") {
+      handle.guard.addLiveFileAllow?.(identity);
+    } else if (answer.remember === "failed") {
+      log.warn(
+        `desktop: launch: could not save "Always allow" for "${identity}"; this launch succeeded and the next one will ask again.`,
+      );
+    }
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);

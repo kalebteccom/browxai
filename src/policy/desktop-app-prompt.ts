@@ -12,11 +12,15 @@ export interface DesktopAppAsk {
   identity: string;
   why: string;
   category?: string;
+  /** True when the prompt may offer "Always allow" (RFC 0025 section 3.6). */
+  rememberable?: boolean;
+  /** High-reach expiry length in days when offering "Always allow" (after P8). */
+  expiryDays?: number;
 }
 
-/** The approval the operator sees. `app` and `category` are trusted facts; the
- *  summary is listed as untrusted on the wire. No `grantable`: a person answers
- *  every call. */
+/** The approval the operator sees. `app`, `category` and `rememberable` are
+ *  trusted facts; the summary is listed as untrusted on the wire. No
+ *  `grantable`: `approve_actions` never answers `native_desktop_app`. */
 export function desktopAppPrompt(tool: string, ask: DesktopAppAsk): OperatorPrompt {
   return {
     kind: "approval",
@@ -25,5 +29,9 @@ export function desktopAppPrompt(tool: string, ask: DesktopAppAsk): OperatorProm
     summary: `${tool} "${ask.identity}" on this desktop (${ask.why})`,
     app: ask.identity,
     ...(ask.category ? { category: ask.category } : {}),
+    ...(ask.rememberable === true ? { rememberable: true } : {}),
+    ...(ask.rememberable === true && ask.expiryDays !== undefined
+      ? { expiryDays: ask.expiryDays }
+      : {}),
   };
 }
