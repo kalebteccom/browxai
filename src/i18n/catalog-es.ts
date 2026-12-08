@@ -130,6 +130,23 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "doctor.fix-run.done": "Corregido",
   "doctor.fix-run.failed":
     "No se pudo corregir. Ejecuta browxai doctor --verbose para ver los detalles.",
+  "doctor.fix-run.no-terminal":
+    "Ejecuta browxai doctor --fix en una terminal, o indica un código de hallazgo.",
+  "doctor.fix-run.unknown-code": "Código de hallazgo desconocido: {code}.",
+  "doctor.fix-run.not-needed": "No hay nada que corregir para {code}.",
+  "doctor.fix-run.not-auto":
+    "Este hallazgo no se puede corregir automáticamente. Siguiente paso: {fix}",
+  "doctor.fix-run.nothing": "No hay hallazgos corregibles en este equipo.",
+  "doctor.fix-run.skipped": "Omitido.",
+  "doctor.fix-run.confirm-write": "¿Actualizar la entrada de {client}?",
+  "doctor.fix-run.confirm-replace":
+    "¿Reemplazar el enlace existente de browxai por esta instalación?",
+  "doctor.fix-run.export-path":
+    "Añade esta línea a tu shell para ejecutar browxai por su nombre: {line}",
+  "doctor.fix-run.hash-refresh":
+    "Ejecuta hash -r en las terminales abiertas para que usen el comando browxai actualizado.",
+  "doctor.fix-run.confirm-required":
+    "Esta corrección actualiza un archivo y necesita confirmación en una terminal.",
 
   "menu.setup": "Configurar browxai",
   "menu.check": "Revisar este equipo",

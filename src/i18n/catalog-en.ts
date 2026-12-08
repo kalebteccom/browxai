@@ -140,6 +140,19 @@ export const EN = {
   "doctor.fix-run.confirm": "Fix this now?",
   "doctor.fix-run.done": "Fixed",
   "doctor.fix-run.failed": "Couldn't fix it. Run browxai doctor --verbose for details.",
+  "doctor.fix-run.no-terminal": "Run browxai doctor --fix in a terminal, or pass a finding code.",
+  "doctor.fix-run.unknown-code": "Unknown finding code: {code}.",
+  "doctor.fix-run.not-needed": "Nothing to fix for {code}.",
+  "doctor.fix-run.not-auto": "This finding can't be fixed automatically. Next: {fix}",
+  "doctor.fix-run.nothing": "No fixable findings on this machine.",
+  "doctor.fix-run.skipped": "Skipped.",
+  "doctor.fix-run.confirm-write": "Update the entry for {client}?",
+  "doctor.fix-run.confirm-replace": "Replace the existing browxai link with this install?",
+  "doctor.fix-run.export-path": "Add this line to your shell to run browxai by name: {line}",
+  "doctor.fix-run.hash-refresh":
+    "Run hash -r in open shells so they pick up the updated browxai command.",
+  "doctor.fix-run.confirm-required":
+    "This fix updates a file and needs confirmation in a terminal.",
 
   "menu.setup": "Set up browxai",
   "menu.check": "Check this machine",

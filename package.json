@@ -55,7 +55,7 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "prepublishOnly": "node scripts/audit-package-contents.mjs && pnpm typecheck && pnpm test && pnpm build",
-    "build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js && pnpm --filter './packages/plugins/*' build && pnpm build:player && pnpm build:upgrading",
+    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs => fs.copyFileSync('src/doctor/findings.json', 'dist/doctor/findings.json'))\" && chmod +x dist/cli.js && pnpm --filter './packages/plugins/*' build && pnpm build:player && pnpm build:upgrading",
     "build:player": "tsx scripts/build-replay-player.ts",
     "build:upgrading": "node scripts/upgrading-notes.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
