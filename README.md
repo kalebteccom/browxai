@@ -77,6 +77,27 @@ Browsers that browxai launches itself (a managed profile, an incognito session, 
 
 ## Install
 
+Choose how you want to run browxai:
+
+- **Personal Mac:** download the signed **Browxai** app below.
+- **Server, VM, Linux or Windows** (or CLI-only on a Mac): use the [command line path](#server-vm-linux-or-windows-the-command-line).
+
+### Personal Mac: download the app
+
+`Browxai.app` is signed and notarized for macOS 13 or newer. It bundles Node, runs the background service as a login agent, asks you in the menu bar before actions that need approval, and connects Claude Code, Codex, Cursor and Claude Desktop from the app.
+
+Install with Homebrew (also links `browxai` onto your `PATH`):
+
+```bash
+brew install --cask kalebteccom/tap/browxai
+```
+
+Or download `browxai-<version>-macos-arm64.zip` and its `.sha256` file from the [latest GitHub Release](https://github.com/kalebteccom/browxai/releases/latest), verify the checksum with `shasum -a 256 -c browxai-<version>-macos-arm64.zip.sha256`, drag `Browxai.app` into `/Applications`, and open it. Update later with `brew upgrade --cask browxai` (or a newer release zip). Full walkthrough on [browxai.com/getting-started](https://browxai.com/getting-started/#personal-mac-download-the-app) ([Español](https://browxai.com/es/getting-started/#mac-personal-descarga-la-app)).
+
+Prefer the command line on your Mac? Follow the section below.
+
+### Server, VM, Linux or Windows: the command line
+
 Needs Node 22 or later.
 
 ```bash

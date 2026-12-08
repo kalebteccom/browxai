@@ -53,8 +53,12 @@ nav.sidebar > button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  :is(starlight-theme-select, starlight-lang-select) select:not([data-x]) {
+    min-width: 44px;
+    min-height: 44px;
   }
   /* A details toggle in the page body: 44px tall, marker kept (a flex summary drops it). */
   .sl-markdown-content details > summary {
@@ -78,28 +82,58 @@ nav.sidebar > button {
   overflow-wrap: anywhere;
 }
 
-/* Header between 50rem and 72rem at large text: the first column is sized from
-   the sidebar width in rem, so it grows with the root font and pushes the theme
-   control off screen. Cap it at 36vw (the 16px sidebar is narrower than that). */
+/* Theme and language selects: Starlight draws them with no edge. A 1px gray-3
+   border reaches 3:1 on both canvases, and 0.375rem inline padding leaves a
+   clear gap between adjacent selects. The :not() lifts the rule over
+   Starlight's scoped selector. */
+:is(starlight-theme-select, starlight-lang-select) label:not([data-x]) {
+  --sl-inline-padding: 0.375rem;
+}
+:is(starlight-theme-select, starlight-lang-select) select:not([data-x]) {
+  border: 1px solid var(--sl-color-gray-3);
+  border-radius: 0.5rem;
+}
+
+/* Header between 50rem and 72rem: cap rem-scaled chrome so the title, search
+   button and right group (social, theme and language selects) stay inside
+   844px at 150% text without clipping the site name. Below 64rem the title
+   column sizes to its content; from 64rem up it keeps sidebar alignment capped
+   at 28vw. */
 @media (min-width: 50rem) and (max-width: 71.9375rem) {
+  :root {
+    --sl-nav-gap: min(1rem, 16px);
+    --sl-nav-pad-x: min(1.5rem, 24px);
+  }
+  .site-title img {
+    height: min(2rem, 32px);
+  }
+  header.header .right-group,
+  header.header .social-icons {
+    gap: var(--sl-nav-gap);
+  }
+  header.header :is(starlight-theme-select, starlight-lang-select) label:not([data-x]) {
+    --sl-inline-padding: min(0.375rem, 6px);
+  }
+  header.header .header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  header.header .header > :nth-child(2) {
+    min-width: 0;
+  }
+}
+@media (min-width: 64rem) and (max-width: 71.9375rem) {
   header.header > .header {
     grid-template-columns:
       minmax(
         min(
           calc(var(--__sidebar-width) + max(0rem, var(--__main-column-fr) - var(--sl-nav-gap))),
-          36vw
+          28vw
         ),
         auto
       )
-      1fr auto;
+      minmax(0, 1fr)
+      auto;
   }
-}
-
-/* Theme select: Starlight draws it with no edge. A 1px gray-3 border reaches 3:1
-   on both canvases. The :not() lifts the rule over Starlight's scoped selector. */
-starlight-theme-select select:not([data-x]) {
-  border: 1px solid var(--sl-color-gray-3);
-  border-radius: 0.5rem;
 }
 
 /* Header below 50rem: the gaps and side padding stop growing with the root font size

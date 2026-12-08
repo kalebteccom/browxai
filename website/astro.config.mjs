@@ -40,6 +40,17 @@ export default defineConfig({
       title: "browxai",
       description:
         "browxai is an MCP server that lets an AI agent drive a web page or a native app with the same tools.",
+      defaultLocale: "root",
+      locales: {
+        root: {
+          label: "English",
+          lang: "en",
+        },
+        es: {
+          label: "Español",
+          lang: "es",
+        },
+      },
       // Fail the build on broken internal links or heading anchors, so dead
       // links can never ship. This is the build-time "error boundary" for a
       // static docs site.
@@ -164,8 +175,13 @@ export default defineConfig({
       sidebar: [
         {
           label: "Start here",
+          translations: { es: "Empieza aquí" },
           items: [
-            { label: "Getting started", slug: "getting-started" },
+            {
+              label: "Getting started",
+              translations: { es: "Primeros pasos" },
+              slug: "getting-started",
+            },
             { label: "Troubleshooting", slug: "guides/troubleshooting" },
           ],
         },

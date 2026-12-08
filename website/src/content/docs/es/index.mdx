@@ -1,0 +1,141 @@
+---
+title: Controla páginas web y apps nativas con las mismas herramientas
+description: browxai es un servidor MCP que permite a un agente de IA controlar páginas web y apps nativas con las mismas herramientas.
+template: splash
+tableOfContents: false
+editUrl: false
+lastUpdated: false
+---
+
+import InstallCommand from "../../../components/InstallCommand.astro";
+import ProjectFacts from "../../../components/ProjectFacts.astro";
+import Shot from "../../../components/Shot.astro";
+
+<nav class="browx-topnav not-content" aria-label="Sitio">
+  <a href="/es/getting-started/">Primeros pasos</a>
+  <a href="/security/threat-model/">Seguridad</a>
+  <a href="https://github.com/kalebteccom/browxai">GitHub</a>
+  <a href="/" lang="en">
+    English
+  </a>
+</nav>
+
+<div class="browx-hero not-content">
+  <div class="browx-hero-copy">
+    <div class="browx-wordmark">brow<span class="x">x</span>ai</div>
+    <div class="browx-lede">
+      Una sola superficie MCP para leer, buscar y controlar páginas web y apps nativas.
+    </div>
+    <div class="browx-cta">
+      <a
+        href="/es/getting-started/#mac-personal-descarga-la-app"
+        class="browx-btn browx-btn--primary"
+      >
+        Mac personal: descarga la app
+      </a>
+      <a
+        href="/es/getting-started/#servidor-vm-linux-o-windows-línea-de-comandos"
+        class="browx-btn browx-btn--ghost"
+      >
+        Servidor, VM, Linux o Windows: CLI
+      </a>
+    </div>
+    <InstallCommand command="brew install --cask kalebteccom/tap/browxai" />
+    <a href="/es/getting-started/" class="browx-hero-link">Primeros pasos</a>
+  </div>
+
+  <div class="browx-window" aria-hidden="true">
+    <div class="browx-window-bar">
+      <span class="browx-window-dots"><i></i><i></i><i></i></span>
+      <span class="browx-window-title">agent <span class="dot">·</span> snapshot()</span>
+    </div>
+    <div class="browx-snap">
+      <div class="browx-snap-note"># una página que un agente puede leer</div>
+      <div class="row">
+        <span class="t-role">form</span>
+        <span class="t-str">"Iniciar sesión"</span>
+        <span class="t-acc">[ref=e3]</span>
+      </div>
+      <div class="row indent">
+        <span class="t-role">textbox</span>
+        <span class="t-str">"Correo"</span>
+        <span class="t-acc">[ref=e4]</span>
+      </div>
+      <div class="row indent">
+        <span class="t-role">textbox</span>
+        <span class="t-str">"Contraseña"</span>
+        <span class="t-acc">[ref=e5]</span>
+      </div>
+      <div class="row indent">
+        <span class="t-role">button</span>
+        <span class="t-str">"Continuar"</span>
+        <span class="t-acc">[ref=e6]</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="browx-shots not-content">
+  <span class="browx-shot-step">Leer</span>
+  <Shot
+    name="snapshot"
+    alt={{
+      wide: "Una aplicación de ejemplo en ancho de escritorio, ejecutada con browxai y anotada con referencias del snapshot: e4 para el enlace Projects, e7 para el botón Account, e10 para el campo de búsqueda y e13 para el primer botón Open.",
+      narrow:
+        "La misma aplicación de ejemplo a 390 px de ancho en diseño móvil, ejecutada con browxai y anotada con referencias del snapshot: e10 para el campo de búsqueda y e13 para el primer botón Open.",
+    }}
+    caption={{
+      wide: "Toma un snapshot de la página y obtén referencias estables para tu agente.",
+      narrow: "La misma app a 390 px, con referencias en diseño móvil.",
+    }}
+  />
+  <span class="browx-shot-step">Buscar</span>
+  <Shot
+    name="marks"
+    alt={{
+      wide: "La aplicación de ejemplo en ancho de escritorio, ejecutada con browxai, con recuadros numerados sobre ocho elementos, cada número asociado a una referencia. La marca 3 es e7, el botón Account, y la marca 8 es e13, el primer botón Open.",
+      narrow:
+        "La aplicación de ejemplo a 390 px de ancho en diseño móvil, ejecutada con browxai, con recuadros numerados sobre seis elementos, cada número asociado a una referencia. La marca 6 es e13, el primer botón Open.",
+    }}
+    caption={{
+      wide: "Superpón marcas numeradas sobre los candidatos y haz clic por número.",
+      narrow: "Marcas numeradas a 390 px: elige un candidato y haz clic.",
+    }}
+  />
+  <span class="browx-shot-step">Actuar</span>
+  <Shot
+    name="act-diff"
+    alt={{
+      wide: "La aplicación de ejemplo en ancho de escritorio, ejecutada con browxai, con el menú Account abierto tras un clic y el diff que devolvió browxai: aria-expanded de false a true y 6 nodos añadidos.",
+      narrow:
+        "La aplicación de ejemplo a 390 px de ancho en diseño móvil, ejecutada con browxai, con el menú Account abierto tras un clic y el diff que devolvió browxai: aria-expanded de false a true y 6 nodos añadidos.",
+    }}
+    caption={{
+      wide: "Haz clic una vez y recibe el diff exacto del DOM.",
+      narrow: "Un clic a 390 px, un diff del DOM de vuelta.",
+    }}
+  />
+</div>
+
+<div class="browx-section not-content">
+  <h2 class="browx-section-title">Qué obtienes</h2>
+
+<div class="browx-grid">
+  <div class="browx-card">
+    <span class="browx-card-mark">Nativo</span>
+    <h3>Apps nativas, las mismas herramientas</h3>
+    <div class="browx-card-text">
+      Activa <code>native-device</code> para controlar apps en un <a href="/concepts/overview/#native-apps-desktop-apps-and-sessions">emulador de Android o en el Simulador de iOS</a>.
+    </div>
+  </div>
+  <div class="browx-card">
+    <span class="browx-card-mark">Capacidades</span>
+    <h3>Cuatro activas, el resto desactivadas</h3>
+    <div class="browx-card-text">
+      Cuatro capacidades base vienen activas; todo lo demás queda desactivado detrás de <a href="/concepts/capabilities-and-safety/">controles verificados</a>.
+    </div>
+  </div>
+</div>
+</div>
+
+<ProjectFacts />
