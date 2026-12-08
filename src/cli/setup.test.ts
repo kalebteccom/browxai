@@ -190,15 +190,98 @@ describe("runSetup: --yes, --json, and --lang", () => {
     expect(h.getRecord()?.drafts).toBeUndefined();
   });
 
-  it("emits valid NDJSON events with zero prompts for --json alone and --yes --json", async () => {
+  it("emits valid NDJSON plan with zero writes and zero prompts for --json alone, and writes for --json --yes", async () => {
     const prompter = scriptedPrompter({}); // throws if ANY prompt is called
-    const h = baseHarness({ prompter });
-    await expect(runSetup(["--json"], h.deps)).resolves.toBe(0);
-    const lines = h.stdout.text().trim().split("\n");
+    const writeLink = vi.fn();
+    const writeFallbackLink = vi.fn();
+    const appendProfile = vi.fn();
+    const applyUser = vi.fn();
+    const runCommand = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runInteractive = vi.fn(() => ({ status: 0 }));
+    const runSmokeCheck = vi.fn(async () => ({ ok: true, message: "✓ first snapshot in 10 ms" }));
+    const hPlan = baseHarness({
+      prompter,
+      clientSystem: fakeClientSystem(["cursor"]),
+      planUser: () => ({
+        kind: "add",
+        path: "/tmp/fake-home/.cursor/mcp.json",
+        before: "",
+        after: '{"mcpServers":{"browxai":{"command":"browxai","args":[]}}}\n',
+      }),
+      evaluateLink: () => ({
+        decision: {
+          result: "link",
+          reason: "link-home-directory",
+          dir: "/tmp/fake-home/.local/bin",
+        },
+        entries: [],
+      }),
+      writeLink,
+      writeFallbackLink,
+      appendProfile,
+      applyUser,
+      runCommand,
+      runInteractive,
+      runSmokeCheck,
+      snapshot: {
+        facts: {
+          platform: "linux",
+          "command.onPath": false,
+          "browser.available": false,
+          "clients.connected": [],
+          "capabilities.effective": ["read", "navigation", "action", "human"],
+          "consent.recordedVersion": null,
+          "consent.currentVersion": 1,
+        },
+      },
+    });
+    await expect(runSetup(["--json"], hPlan.deps)).resolves.toBe(0);
+    const lines = hPlan.stdout.text().trim().split("\n");
     expect(lines.length).toBeGreaterThan(5);
-    const events = lines.map((l) => JSON.parse(l) as { event: string; title?: string });
+    const events = lines.map((l) => JSON.parse(l) as { event: string });
     expect(events.filter((e) => e.event === "step").length).toBe(6);
     expect(prompter.calls).toEqual([]);
+    expect(hPlan.updates).toEqual([]);
+    expect(hPlan.getRecord()).toBeNull();
+    expect(writeLink).not.toHaveBeenCalled();
+    expect(writeFallbackLink).not.toHaveBeenCalled();
+    expect(appendProfile).not.toHaveBeenCalled();
+    expect(applyUser).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(runInteractive).not.toHaveBeenCalled();
+    expect(runSmokeCheck).not.toHaveBeenCalled();
+
+    // Now with `--json --yes`: mutating handlers and setup record writes run.
+    const writeLinkYes = vi.fn(() => ({
+      ok: true as const,
+      outcome: "created" as const,
+      path: "/tmp/fake-home/.local/bin/browxai",
+    }));
+    const applyUserYes = vi.fn();
+    const hYes = baseHarness({
+      prompter,
+      clientSystem: fakeClientSystem(["cursor"]),
+      planUser: () => ({
+        kind: "add",
+        path: "/tmp/fake-home/.cursor/mcp.json",
+        before: "",
+        after: '{"mcpServers":{"browxai":{"command":"browxai","args":[]}}}\n',
+      }),
+      evaluateLink: () => ({
+        decision: {
+          result: "link",
+          reason: "link-home-directory",
+          dir: "/tmp/fake-home/.local/bin",
+        },
+        entries: [],
+      }),
+      writeLink: writeLinkYes,
+      applyUser: applyUserYes,
+    });
+    await expect(runSetup(["--json", "--yes"], hYes.deps)).resolves.toBe(0);
+    expect(writeLinkYes).toHaveBeenCalledOnce();
+    expect(applyUserYes).toHaveBeenCalledOnce();
+    expect(hYes.getRecord()?.completedOnce?.by).toBe("cli");
   });
 
   it("renders Spanish throughout with --lang es and records language", async () => {
@@ -395,13 +478,15 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
     expect(h.stdout.text()).toContain(EN["setup.app-offer.open"]);
   });
 
-  it("offers Homebrew install only on explicit yes and never under --yes", async () => {
+  it("offers Homebrew install via runInteractive on explicit yes, handles failure, and never runs under --yes", async () => {
     const runYes = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runInteractiveYes = vi.fn(() => ({ status: 0 }));
     const hAuto = baseHarness({
       platform: "darwin",
       env: { PATH: "/opt/homebrew/bin:/usr/bin", NO_COLOR: "1" },
       lookupBinary: (p) => (p.endsWith("/brew") ? p : undefined),
       runCommand: runYes,
+      runInteractive: runInteractiveYes,
       snapshot: {
         detectedDevice: "personal",
         facts: {
@@ -417,8 +502,10 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
     });
     await expect(runSetup(["--yes"], hAuto.deps)).resolves.toBe(0);
     expect(runYes).not.toHaveBeenCalledWith("brew", expect.anything());
+    expect(runInteractiveYes).not.toHaveBeenCalled();
 
-    const runInteractive = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runOpen = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runBrewOk = vi.fn(() => ({ status: 0 }));
     const prompter = scriptedPrompter({
       choose: [{ kind: "value", value: 0 }], // personal
       yesNo: [{ kind: "value", value: true }], // install with brew
@@ -428,7 +515,8 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       stdinIsTTY: true,
       env: { PATH: "/opt/homebrew/bin:/usr/bin", NO_COLOR: "1" },
       lookupBinary: (p) => (p.endsWith("/brew") ? p : undefined),
-      runCommand: runInteractive,
+      runCommand: runOpen,
+      runInteractive: runBrewOk,
       probeMacosApp: () => "/Applications/Browxai.app",
       prompter,
       snapshot: {
@@ -445,12 +533,49 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       },
     });
     await expect(runSetup([], hManual.deps)).resolves.toBe(0);
-    expect(runInteractive).toHaveBeenCalledWith("brew", [
+    expect(runBrewOk).toHaveBeenCalledWith("brew", [
       "install",
       "--cask",
       "kalebteccom/tap/browxai",
     ]);
-    expect(runInteractive).toHaveBeenCalledWith("/usr/bin/open", ["-b", MACOS_APP_BUNDLE_ID]);
+    expect(runOpen).not.toHaveBeenCalledWith("brew", expect.anything());
+    expect(runOpen).toHaveBeenCalledWith("/usr/bin/open", ["-b", MACOS_APP_BUNDLE_ID]);
+
+    // Non-zero brew exit prints friendly failure copy and continues in CLI without calling open.
+    const runOpenFail = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runBrewFail = vi.fn(() => ({ status: 1 }));
+    const prompterFail = scriptedPrompter({
+      choose: [{ kind: "value", value: 0 }], // personal
+      yesNo: [
+        { kind: "value", value: true }, // install with brew
+        { kind: "value", value: true }, // consent confirm
+      ],
+    });
+    const hFail = baseHarness({
+      platform: "darwin",
+      stdinIsTTY: true,
+      env: { PATH: "/opt/homebrew/bin:/usr/bin", NO_COLOR: "1" },
+      lookupBinary: (p) => (p.endsWith("/brew") ? p : undefined),
+      runCommand: runOpenFail,
+      runInteractive: runBrewFail,
+      prompter: prompterFail,
+      snapshot: {
+        detectedDevice: "personal",
+        facts: {
+          platform: "macos",
+          "command.onPath": true,
+          "browser.available": true,
+          "clients.connected": [],
+          "capabilities.effective": ["read", "navigation", "action", "human"],
+          "consent.recordedVersion": null,
+          "consent.currentVersion": 1,
+        },
+      },
+    });
+    await expect(runSetup([], hFail.deps)).resolves.toBe(0);
+    expect(runBrewFail).toHaveBeenCalledOnce();
+    expect(runOpenFail).not.toHaveBeenCalled();
+    expect(hFail.stdout.text()).toContain(EN["setup.app-offer.install-failed"]);
   });
 
   it("handles shadowed command without writing anything", async () => {
@@ -719,26 +844,18 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
     expect(hNone.getRecord()?.skipped?.clients).toBeDefined();
   });
 
-  it("fails closed when the Linux installer --dry-run exits non-zero without prompting to run it", async () => {
-    const run = vi.fn((file: string, args: readonly string[]) => {
-      if (file === "curl") return { status: 0, stdout: "", stderr: "" };
-      if (file === "sh" && args.includes("--dry-run")) {
-        return { status: 1, stdout: "", stderr: "dry-run check failed" };
-      }
-      return { status: 0, stdout: "", stderr: "" };
-    });
+  it("prints the documented Linux installer hint and spawns zero processes on a temporary npx server run", async () => {
+    const run = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
+    const runInteractive = vi.fn(() => ({ status: 0 }));
     const prompter = scriptedPrompter({
       choose: [{ kind: "value", value: 1 }], // server
-      yesNo: [
-        { kind: "value", value: true }, // installer-offer yes
-        // NOTE: no second yesNo for installer-run; if asked, scriptedPrompter throws!
-        { kind: "value", value: true }, // consent confirm yes
-      ],
+      yesNo: [{ kind: "value", value: true }], // consent confirm yes
     });
     const h = baseHarness({
       stdinIsTTY: true,
       prompter,
       runCommand: run,
+      runInteractive,
       snapshot: {
         detectedDevice: "server",
         distCli: "/tmp/.npm/_npx/abc123/node_modules/browxai/dist/cli.js",
@@ -755,11 +872,10 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
     });
 
     await expect(runSetup([], h.deps)).resolves.toBe(0);
-    const shCalls = run.mock.calls.filter(([file]) => file === "sh");
-    expect(shCalls).toHaveLength(1);
-    expect(shCalls[0]![1]).toContain("--dry-run");
-    expect(prompter.calls.some((c) => c.includes(EN["setup.command.installer-run"]))).toBe(false);
-    expect(h.stdout.text()).toContain(EN["doctor.fix-run.failed"]);
+    expect(run).not.toHaveBeenCalled();
+    expect(runInteractive).not.toHaveBeenCalled();
+    expect(h.stdout.text()).toContain("install.sh");
+    expect(h.stdout.text()).toContain("https://browxai.com/getting-started/");
   });
 
   it("prints ASCII banner in tty mode and never in plain mode", async () => {

@@ -116,6 +116,9 @@ export function appendToShellProfile(
     if (!st.isFile()) {
       return { ok: false, reason: "profile is not a regular file", path: profilePath };
     }
+    if (st.nlink > 1) {
+      return { ok: false, reason: "profile has multiple hard links", path: profilePath };
+    }
     if (uid !== undefined && st.uid !== uid) {
       return { ok: false, reason: "profile is owned by another user", path: profilePath };
     }

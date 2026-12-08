@@ -56,8 +56,13 @@ export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LivePro
     run: opts.run,
   });
   const installedApp =
-    macosApp?.app ??
-    findInstalledMacosApp({ platform: opts.platform, home: opts.home, run: opts.run });
+    (macosApp?.signatureValid === true ? macosApp.app : undefined) ??
+    findInstalledMacosApp({
+      platform: opts.platform,
+      home: opts.home,
+      env: opts.env,
+      run: opts.run,
+    });
 
   let workspaceWritable = false;
   let workspaceRoot: string | undefined;

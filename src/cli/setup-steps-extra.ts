@@ -149,6 +149,13 @@ export async function stepClients(
   }
   if (writable.length === 0) return "next";
 
+  if (rt.dryRun) {
+    for (const { id } of writable) {
+      out.emit({ kind: "note", text: CLIENT_LABELS[id] });
+    }
+    return "next";
+  }
+
   if (!rt.nonInteractive) {
     const show = await rt.prompter.yesNo(i18n.t("setup.clients.show-changes"), false, canBack);
     if (show.kind === "back") return "back";
@@ -300,7 +307,7 @@ export async function stepCheck(rt: SetupRuntime, state: MutableSetupState): Pro
     }
   }
 
-  if (state.facts["browser.available"] === true) {
+  if (!rt.dryRun && state.facts["browser.available"] === true) {
     const smoke = await rt.runSmokeCheck();
     out.emit({
       kind: smoke.ok ? "ok" : "warn",

@@ -55,11 +55,13 @@ import { probeLiveSetupState } from "./setup-probe.js";
 import { appendToShellProfile } from "./setup-profile.js";
 import { createReadlinePrompter, type SetupPrompter } from "./setup-prompt.js";
 import {
+  runInteractiveCommand,
   stepAppOffer,
   stepCommand,
   stepDevice,
   stepService,
   toWizardContext,
+  type InteractiveCommandRunner,
   type MutableSetupState,
   type PermissionsProbeResult,
   type ServiceProbeResult,
@@ -111,6 +113,7 @@ export interface SetupDeps {
   readonly writeRecord?: (update: SetupRecordUpdate) => SetupRecord;
   readonly clientSystem?: ClientSystem;
   readonly runCommand?: CommandRunner;
+  readonly runInteractive?: InteractiveCommandRunner;
   readonly lookupBinary?: ExecutableLookup;
   readonly evaluateLink?: SetupRuntime["evaluateLink"];
   readonly writeLink?: typeof writeCommandLink;
@@ -179,6 +182,7 @@ export async function runSetup(
   const i18n = createTranslator(lang);
   const stdinIsTTY = deps.stdinIsTTY ?? process.stdin.isTTY === true;
   const nonInteractive = opts.yes || opts.json;
+  const dryRun = opts.json && !opts.yes;
 
   if (!nonInteractive && !stdinIsTTY) {
     stderr.write(`${i18n.t("setup.no-terminal", { command: `${SHORT_COMMAND} setup` })}\n`);
@@ -261,6 +265,10 @@ export async function runSetup(
     ((update: SetupRecordUpdate) => writeSetupRecord(recordPath, update, now()));
   const saveRecord = (patch: Omit<SetupRecordUpdate, "by" | "at">): void => {
     const update: SetupRecordUpdate = { by: "cli", at: setupStamp(now()), ...patch };
+    if (dryRun) {
+      state.record = mergeSetupRecord(state.record, update);
+      return;
+    }
     try {
       state.record = writeRec(update);
     } catch (e) {
@@ -287,6 +295,7 @@ export async function runSetup(
   const rt: SetupRuntime = {
     opts,
     nonInteractive,
+    dryRun,
     lang,
     i18n,
     out,
@@ -303,6 +312,7 @@ export async function runSetup(
     registry: loadFindingsRegistry(),
     clientSystem,
     run,
+    runInteractive: deps.runInteractive ?? runInteractiveCommand,
     lookupBinary,
     evaluateLink: deps.evaluateLink ?? evaluateCommandLink,
     writeLink: deps.writeLink ?? writeCommandLink,
@@ -315,7 +325,8 @@ export async function runSetup(
         return runSmoke({ distCli, channel: ch.channel, lang, verbose: opts.verbose });
       }),
     probeBrowser: deps.probeBrowser ?? (() => findInstalledChrome() !== undefined),
-    probeMacosApp: deps.probeMacosApp ?? (() => findInstalledMacosApp({ platform, home, run })),
+    probeMacosApp:
+      deps.probeMacosApp ?? (() => findInstalledMacosApp({ platform, home, env, run })),
     probeService:
       deps.probeService ??
       (async (bundle) => {
@@ -421,5 +432,6 @@ export async function runSetup(
     `${SHORT_COMMAND} chrome start`,
   ];
   for (const cmd of nextCommands) out.emit({ kind: "note", text: cmd });
+  if (dryRun) return 0;
   return open.length === 0 ? 0 : 1;
 }

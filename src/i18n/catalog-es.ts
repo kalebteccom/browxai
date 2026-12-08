@@ -186,6 +186,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "La app Browxai ejecuta browxai en segundo plano y te pregunta antes de algunas acciones.",
   "setup.app-offer.open": "Abre Browxai para terminar la configuración.",
   "setup.app-offer.install-confirm": "¿Instalar Browxai con Homebrew?",
+  "setup.app-offer.install-failed":
+    "La instalación con Homebrew no terminó. Continuando en la línea de comandos.",
   "setup.app-offer.download-confirm": "¿Abrir la página de descarga de Browxai?",
   "setup.app-offer.download": "Abriendo la página de descarga.",
   "setup.app-offer.continue-cli": "Seguir en la línea de comandos",
@@ -201,9 +203,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "setup.command.profile-added": "Se añadió la línea de PATH al perfil de tu shell.",
   "setup.command.replace-confirm": "¿Reemplazar la instalación anterior de browxai por esta?",
   "setup.command.shadowed": "Otro browxai tiene prioridad en tu PATH. No se cambió nada.",
-  "setup.command.installer-offer":
-    "¿Descargar e inspeccionar el instalador de Linux desde la página oficial de lanzamientos?",
-  "setup.command.installer-run": "¿Ejecutar el instalador ahora?",
+  "setup.command.installer-hint":
+    "Para una instalación permanente en servidor, inspecciona el instalador oficial de Linux en {url} o consulta {docs}.",
   "setup.browser.title": "Navegador",
   "setup.browser.found": "Chrome está instalado",
   "setup.browser.missing": "Chrome no está instalado",

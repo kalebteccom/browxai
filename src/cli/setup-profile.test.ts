@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -76,6 +84,14 @@ describe("appendToShellProfile", () => {
     const sub = join(dir, "subdir");
     mkdirSync(sub);
     expect(appendToShellProfile(sub, exportLine).ok).toBe(false);
+
+    const hardlink = join(dir, ".hardlink-zshrc");
+    linkSync(real, hardlink);
+    const hardRes = appendToShellProfile(hardlink, exportLine);
+    expect(hardRes.ok).toBe(false);
+    if (!hardRes.ok) expect(hardRes.reason).toContain("hard links");
+    expect(readFileSync(real, "utf8")).toBe("");
+    rmSync(hardlink);
 
     expect(appendToShellProfile(real, exportLine, 999999).ok).toBe(false);
     expect(readFileSync(real, "utf8")).toBe("");

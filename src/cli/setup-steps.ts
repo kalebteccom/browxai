@@ -1,9 +1,7 @@
 // Step handlers for `browxai setup` (part 1: device, app-offer, service, command).
-// See RFC 0024 sections 2.2, 4, 9, and 15.2 (#12).
+// See RFC 0024 sections 2.2, 4, and 9.
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import type { DoctorFacts } from "../doctor/findings-from.js";
 import type { FindingsRegistry, Platform } from "../doctor/findings-registry.js";
 import type { Lang } from "../i18n/locale.js";
@@ -12,7 +10,7 @@ import type { CommandLinkOutcome } from "../setup/command-link.js";
 import type { writeCommandLink } from "../setup/command-link-write.js";
 import type { SetupRecordUpdate } from "../setup/setup-record-merge.js";
 import type { DeviceKind, SetupRecord } from "../setup/setup-record-schema.js";
-import { REPO_URL } from "../util/docs-links.js";
+import { docsUrl, REPO_URL } from "../util/docs-links.js";
 import type { ClientConfigSnapshot } from "./doctor-clients.js";
 import type { CommandLinkProbeParams, writeFallbackCommandLink } from "./doctor-command-link.js";
 import { CURRENT_CONSENT_VERSION } from "./doctor-findings.js";
@@ -34,6 +32,17 @@ const BREW_CASK = "kalebteccom/tap/browxai";
 export const LINUX_INSTALLER_URL = `${REPO_URL}/releases/latest/download/install.sh`;
 
 export type StepOutcome = "next" | "back" | "leave" | "handoff";
+
+/** Runs a long-running interactive command directly (no shell, no timeout, inherited stdio). */
+export type InteractiveCommandRunner = (
+  file: string,
+  args: readonly string[],
+) => { readonly status: number | null };
+
+export const runInteractiveCommand: InteractiveCommandRunner = (file, args) => {
+  const r = spawnSync(file, [...args], { stdio: "inherit" });
+  return { status: r.status };
+};
 
 export interface MutableSetupState {
   record: SetupRecord | null;
@@ -64,6 +73,8 @@ export interface PermissionsProbeResult {
 export interface SetupRuntime {
   readonly opts: SetupOpts;
   readonly nonInteractive: boolean;
+  /** True for `--json` without `--yes`: emit structured plan with zero writes. */
+  readonly dryRun: boolean;
   readonly lang: Lang;
   readonly i18n: Translator;
   readonly out: Output;
@@ -80,6 +91,7 @@ export interface SetupRuntime {
   readonly registry: FindingsRegistry;
   readonly clientSystem: ClientSystem;
   readonly run: CommandRunner;
+  readonly runInteractive: InteractiveCommandRunner;
   readonly lookupBinary: ExecutableLookup;
   readonly evaluateLink: (params: CommandLinkProbeParams) => CommandLinkOutcome;
   readonly writeLink: typeof writeCommandLink;
@@ -196,16 +208,19 @@ export async function stepAppOffer(
     if (install.kind === "back") return "back";
     if (install.kind === "leave") return "leave";
     if (install.value) {
-      const res = rt.run("brew", ["install", "--cask", BREW_CASK]);
-      if (res.status === 0) {
-        const installed = rt.probeMacosApp();
-        if (installed) {
-          state.appBundle = installed;
-          state.facts["app.installed"] = true;
-          rt.run(OPEN_BIN, ["-b", MACOS_APP_BUNDLE_ID]);
-          out.emit({ kind: "ok", text: i18n.t("setup.app-offer.open") });
-          return "handoff";
-        }
+      const res = rt.runInteractive("brew", ["install", "--cask", BREW_CASK]);
+      if (res.status !== 0) {
+        out.emit({ kind: "warn", text: i18n.t("setup.app-offer.install-failed") });
+        state.choseCliOverApp = true;
+        return "next";
+      }
+      const installed = rt.probeMacosApp();
+      if (installed) {
+        state.appBundle = installed;
+        state.facts["app.installed"] = true;
+        rt.run(OPEN_BIN, ["-b", MACOS_APP_BUNDLE_ID]);
+        out.emit({ kind: "ok", text: i18n.t("setup.app-offer.open") });
+        return "handoff";
       }
     }
     state.choseCliOverApp = true;
@@ -250,6 +265,11 @@ export async function stepService(
 
   if (isReady()) {
     out.emit({ kind: "ok", text: i18n.t("setup.service.started") });
+    return "next";
+  }
+
+  if (rt.dryRun) {
+    out.emit({ kind: "warn", text: i18n.t("doctor.service.not-running.body") });
     return "next";
   }
 
@@ -306,49 +326,16 @@ function linkTarget(rt: SetupRuntime, state: MutableSetupState): string {
   return rt.distCli;
 }
 
-async function offerLinuxInstaller(
-  rt: SetupRuntime,
-  canBack: boolean,
-): Promise<StepOutcome | "declined"> {
-  const { i18n, out } = rt;
-  if (rt.nonInteractive || rt.env.CI || rt.doctorPlatform !== "linux") return "declined";
-  const ask = await rt.prompter.yesNo(i18n.t("setup.command.installer-offer"), false, canBack);
-  if (ask.kind === "back") return "back";
-  if (ask.kind === "leave") return "leave";
-  if (!ask.value) return "declined";
-
-  const dir = mkdtempSync(join(tmpdir(), "browxai-installer-"));
-  const scriptPath = join(dir, "install.sh");
-  try {
-    out.emit({ kind: "note", text: LINUX_INSTALLER_URL });
-    const dl = rt.run("curl", [
-      "--proto",
-      "=https",
-      "--proto-redir",
-      "=https",
-      "--tlsv1.2",
-      "-fsSLo",
-      scriptPath,
-      LINUX_INSTALLER_URL,
-    ]);
-    if (dl.status !== 0) return "declined";
-    const dry = rt.run("sh", [scriptPath, "--dry-run"]);
-    if (dry.status !== 0) {
-      out.emit({ kind: "warn", text: i18n.t("doctor.fix-run.failed") });
-      if (dry.stderr.trim()) out.emit({ kind: "detail", text: dry.stderr.trim() });
-      return "declined";
-    }
-    for (const line of dry.stdout.split(/\r?\n/).filter((l) => l.trim() !== "")) {
-      out.emit({ kind: "note", text: line.trim() });
-    }
-    const runAsk = await rt.prompter.yesNo(i18n.t("setup.command.installer-run"), false, canBack);
-    if (runAsk.kind === "back") return "back";
-    if (runAsk.kind === "leave") return "leave";
-    if (runAsk.value) rt.run("sh", [scriptPath]);
-    return "next";
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+/** Print the documented Linux installer URL and docs link; never downloads or runs scripts. */
+function printLinuxInstallerHint(rt: SetupRuntime): void {
+  if (rt.doctorPlatform !== "linux") return;
+  rt.out.emit({
+    kind: "note",
+    text: rt.i18n.t("setup.command.installer-hint", {
+      url: LINUX_INSTALLER_URL,
+      docs: docsUrl.gettingStartedConnect,
+    }),
+  });
 }
 
 /** Step: Command on your PATH (`command`). */
@@ -364,8 +351,7 @@ export async function stepCommand(
   }
 
   if (state.deviceKind === "server" && isTemporaryRun(rt.distCli)) {
-    const inst = await offerLinuxInstaller(rt, canBack);
-    if (inst === "back" || inst === "leave") return inst;
+    printLinuxInstallerHint(rt);
   }
 
   const target = linkTarget(rt, state);
@@ -394,6 +380,18 @@ export async function stepCommand(
       next: i18n.t("doctor.fix.command-shadowed"),
     });
     out.emit({ kind: "detail", text: i18n.t("detail.location", { path: decision.dir }) });
+    return "next";
+  }
+
+  if (rt.dryRun) {
+    if (decision.result === "noSafeDirectory") {
+      out.emit({
+        kind: "note",
+        text: i18n.t("setup.command.paste", { line: decision.exportLine }),
+      });
+    } else {
+      out.emit({ kind: "warn", text: i18n.t("doctor.command.not-on-path.body") });
+    }
     return "next";
   }
 

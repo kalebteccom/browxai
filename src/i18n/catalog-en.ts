@@ -191,6 +191,8 @@ export const EN = {
     "The Browxai app runs browxai in the background and asks you before some actions.",
   "setup.app-offer.open": "Open Browxai to finish setting up.",
   "setup.app-offer.install-confirm": "Install Browxai with Homebrew?",
+  "setup.app-offer.install-failed":
+    "Homebrew install didn't finish. Continuing in the command line.",
   "setup.app-offer.download-confirm": "Open the Browxai download page?",
   "setup.app-offer.download": "Opening the download page.",
   "setup.app-offer.continue-cli": "Continue in the command line",
@@ -206,9 +208,8 @@ export const EN = {
   "setup.command.profile-added": "Added the PATH line to your shell profile.",
   "setup.command.replace-confirm": "Replace the older browxai install with this one?",
   "setup.command.shadowed": "Another browxai comes first on your PATH. Nothing was changed.",
-  "setup.command.installer-offer":
-    "Download and inspect the Linux installer from the official release page?",
-  "setup.command.installer-run": "Run the installer now?",
+  "setup.command.installer-hint":
+    "For a permanent server install, inspect the official Linux installer at {url} or see {docs}.",
   "setup.browser.title": "Browser",
   "setup.browser.found": "Chrome is installed",
   "setup.browser.missing": "Chrome isn't installed",

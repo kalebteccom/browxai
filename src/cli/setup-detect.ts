@@ -1,15 +1,15 @@
 // Machine detection for `browxai setup` (RFC 0024 sections 2.1 and 4):
-// personal vs server default, installed Browxai.app lookup on macOS, Homebrew
+// personal vs server default, verified Browxai.app lookup on macOS, Homebrew
 // availability, and temporary (npx) run check. All probes are injectable so
 // unit tests stay pure and platform-independent.
 
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { DeviceKind } from "../setup/setup-record-schema.js";
+import { macosAppFacts } from "./doctor-macos-app.js";
 import { inNpxCache } from "./init-entries.js";
 import {
   MACOS_APP_BUNDLE_ID,
-  plistString,
   runCommand,
   runningAppBundle,
   type CommandRunner,
@@ -17,7 +17,8 @@ import {
 import { realExecutable, type ExecutableLookup } from "./short-command.js";
 
 const LAUNCHCTL = "/bin/launchctl";
-const MDFIND = "/usr/bin/mdfind";
+/** An Apple Developer ID team identifier: ten uppercase letters or digits. */
+const APPLE_TEAM_ID = /^[A-Z0-9]{10}$/;
 
 export interface DeviceDetectInput {
   readonly platform: NodeJS.Platform;
@@ -49,43 +50,58 @@ export function detectDeviceKind(input: DeviceDetectInput): DeviceKind {
 export interface MacosAppDetectInput {
   readonly platform: NodeJS.Platform;
   readonly home: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execPath?: string;
+  /** Optional Apple Team ID pin (defaults to `BROWXAI_EXPECT_TEAM_ID` when set). */
+  readonly expectedTeam?: string;
   readonly exists?: (path: string) => boolean;
   readonly run?: CommandRunner;
 }
 
-function isBrowxaiBundle(
+/**
+ * Verify that `candidate` is a strictly signed Browxai.app bundle using the
+ * same `doctor-macos-app` check (`plutil`, `codesign -dv --verbose=4`, and
+ * `codesign --verify --strict`): pinned bundle id, hardened runtime, non-adhoc
+ * Developer ID team, and optional team ID match.
+ */
+export function verifySignedMacosApp(
   candidate: string,
-  exists: (path: string) => boolean,
-  run: CommandRunner,
+  opts: { readonly run: CommandRunner; readonly expectedTeam?: string },
 ): boolean {
-  if (!candidate.endsWith(".app") || !exists(candidate)) return false;
-  return plistString(run, candidate, "CFBundleIdentifier") === MACOS_APP_BUNDLE_ID;
+  if (!candidate.endsWith(".app")) return false;
+  const facts = macosAppFacts({
+    platform: "darwin",
+    execPath: `${candidate}/Contents/Resources/node/bin/node`,
+    run: opts.run,
+  });
+  if (!facts || facts.app !== candidate) return false;
+  if (facts.signatureValid !== true) return false;
+  if (facts.identifier !== MACOS_APP_BUNDLE_ID || facts.adhoc !== false) return false;
+  if (!facts.team || !APPLE_TEAM_ID.test(facts.team)) return false;
+  const pinnedTeam = opts.expectedTeam?.trim();
+  if (pinnedTeam && facts.team !== pinnedTeam) return false;
+  return true;
 }
 
 /**
- * Find an installed Browxai.app bundle on macOS: the bundle this process runs
- * from, standard Applications folders, or Launch Services via `mdfind`.
- * Returns undefined off macOS or when no matching bundle is installed.
+ * Find a verified, signed Browxai.app bundle on macOS: the bundle this process
+ * runs from, `/Applications/Browxai.app`, or `~/Applications/Browxai.app`.
+ * Never trusts `CFBundleIdentifier` alone or unverified Spotlight (`mdfind`)
+ * locations; every candidate must pass strict signature + team verification.
  */
 export function findInstalledMacosApp(input: MacosAppDetectInput): string | undefined {
   if (input.platform !== "darwin") return undefined;
   const run = input.run ?? runCommand;
   const exists = input.exists ?? existsSync;
+  const expectedTeam = input.expectedTeam ?? input.env?.BROWXAI_EXPECT_TEAM_ID?.trim() ?? undefined;
 
   const running = runningAppBundle({ platform: input.platform, execPath: input.execPath, run });
-  if (running) return running;
+  if (running && verifySignedMacosApp(running, { run, expectedTeam })) return running;
 
   const candidates = ["/Applications/Browxai.app", join(input.home, "Applications", "Browxai.app")];
   for (const candidate of candidates) {
-    if (isBrowxaiBundle(candidate, exists, run)) return candidate;
-  }
-
-  const found = run(MDFIND, [`kMDItemCFBundleIdentifier == '${MACOS_APP_BUNDLE_ID}'`]);
-  if (found.status === 0) {
-    for (const raw of found.stdout.split(/\r?\n/)) {
-      const candidate = raw.trim();
-      if (candidate && isBrowxaiBundle(candidate, exists, run)) return candidate;
+    if (exists(candidate) && verifySignedMacosApp(candidate, { run, expectedTeam })) {
+      return candidate;
     }
   }
   return undefined;

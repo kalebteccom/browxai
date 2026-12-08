@@ -127,6 +127,9 @@ export interface MacosAppFacts {
   app?: string;
   launcher?: string;
   signatureValid?: boolean;
+  identifier?: string;
+  team?: string;
+  adhoc?: boolean;
   loginAgent?: LoginAgentState;
 }
 
@@ -210,6 +213,9 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
     app,
     launcher: login.launcher,
     signatureValid,
+    identifier: sig.identifier,
+    team: sig.team,
+    adhoc: sig.adhoc,
     loginAgent: login.probe?.state,
     row: row(detail, fixes.length > 0 ? fixes.join(" ") : undefined),
   };
