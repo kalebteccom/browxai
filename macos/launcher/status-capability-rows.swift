@@ -191,7 +191,7 @@ enum DesktopEntryVerdict: Equatable {
 }
 
 func desktopEntryVerdict(_ bundleId: String) -> DesktopEntryVerdict {
-    if isBrowxaiSelfBundleId(bundleId) { return .refuse }
+    if isBuiltInPermabanned(bundleId) { return .refuse }
     if let category = desktopHighReachCategory(bundleId) { return .confirmEveryOpen(category: category) }
     return .allow
 }

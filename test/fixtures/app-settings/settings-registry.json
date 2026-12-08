@@ -9,7 +9,13 @@
     "envVars": 108,
     "configKeys": 17
   },
-  "topLevelFileKeys": ["capabilities", "desktopApps", "desktopApp", "axTreeApps"],
+  "topLevelFileKeys": [
+    "capabilities",
+    "desktopAlwaysAllow",
+    "desktopPermaban",
+    "desktopApp",
+    "axTreeApps"
+  ],
   "hardLineEnvVars": [
     {
       "env": "BROWX_CONFIG_READONLY",
@@ -133,6 +139,22 @@
     }
   ],
   "gateTransitions": [
+    {
+      "label": "desktopAlwaysAllow adding an app widens with owner gate",
+      "id": "desktop.apps",
+      "before": [],
+      "after": ["com.example.notes"],
+      "widens": true,
+      "gate": "owner"
+    },
+    {
+      "label": "desktopAlwaysAllow removing an app narrows",
+      "id": "desktop.apps",
+      "before": ["com.example.notes"],
+      "after": [],
+      "widens": false,
+      "gate": "none"
+    },
     {
       "label": "desktopPermaban removing a ban widens with owner gate",
       "id": "desktop.permaban",
@@ -1327,6 +1349,18 @@
           "code": "self-bundle-id"
         },
         {
+          "value": "com.kalebtec.browxai.updater",
+          "code": "self-bundle-id"
+        },
+        {
+          "value": "com.apple.systempreferences",
+          "code": "built-in-ban"
+        },
+        {
+          "value": "com.apple.settings.PrivacySecurity.extension",
+          "code": "built-in-ban"
+        },
+        {
           "value": "com.example.*",
           "code": "invalid-bundle-id"
         }
@@ -1347,6 +1381,10 @@
         {
           "value": ["com.kalebtec.browxai"],
           "code": "self-bundle-id"
+        },
+        {
+          "value": ["com.apple.SecurityAgent"],
+          "code": "built-in-ban"
         },
         {
           "value": ["com.example.a", "COM.EXAMPLE.A"],

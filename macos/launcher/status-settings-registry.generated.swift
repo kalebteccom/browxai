@@ -48,7 +48,7 @@ enum SettingHardLineRule: String, CaseIterable, Equatable {
 }
 
 enum SettingTopLevelFileKey: String, CaseIterable, Equatable {
-    case capabilities, desktopApps, desktopApp, axTreeApps
+    case capabilities, desktopApps, desktopAlwaysAllow, desktopPermaban, desktopApp, axTreeApps
 }
 
 enum SettingPane: String, CaseIterable, Equatable {
@@ -423,16 +423,16 @@ private func settingSpecsPart2() -> [SettingSpec] {
         title: "Attach lease TTL (ms)", keywords: ["attach", "lease", "ttl", "idle"],
         exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
-        id: "desktop.apps", env: "BROWX_DESKTOP_APPS", configKey: nil, fileKey: .desktopApps,
+        id: "desktop.apps", env: "BROWX_DESKTOP_APPS", configKey: nil, fileKey: .desktopAlwaysAllow,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
         defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
-        gate: .sheet, ownerValues: [],
+        gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "app-list",
         title: "Allowed desktop apps", keywords: ["desktop", "apps", "bundle", "allowlist"],
-        exportable: true, status: .settable, hardLine: nil),
+        exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
-        id: "desktop.permaban", env: "BROWX_DESKTOP_PERMABAN", configKey: nil, fileKey: nil,
+        id: "desktop.permaban", env: "BROWX_DESKTOP_PERMABAN", configKey: nil, fileKey: .desktopPermaban,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
         defaultValue: .stringList([]), widens: .remove, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],

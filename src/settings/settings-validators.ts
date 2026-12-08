@@ -12,13 +12,17 @@ import { parseScopeEntry } from "../util/secret-scope.js";
 import { TOOL_LIST_MODES } from "../util/tool-list.js";
 import { TOOL_PROFILES } from "../util/tool-profile.js";
 import { IMPLEMENTED_ENGINES } from "../engine/select.js";
-import { BROWXAI_SELF_BUNDLE_IDS } from "../engine/adapters/desktop/desktop-app-policy.js";
+import { builtInBan } from "../engine/adapters/desktop/desktop-permaban.js";
 
 /** Maximum length for any single setting string value or list item (env spawn safety). */
 export const MAX_SETTING_STRING_LENGTH = 4096;
 
 /** Maximum number of items in any setting list or map. */
 export const MAX_SETTING_LIST_ITEMS = 64;
+
+/** Maximum entries per desktop permission list and max id length (RFC 0025 section 3.2). */
+export const MAX_DESKTOP_LIST_ENTRIES = 256;
+export const MAX_DESKTOP_ID_LENGTH = 1024;
 
 /** Closed set of named validators referenced by `src/settings/registry.json`. */
 export const SETTING_VALIDATORS = [
@@ -90,7 +94,6 @@ const CAPABILITY_GATED_SCHEMES = new Set<string>([
   "moz-extension",
 ]);
 const BUNDLE_ID_RE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
-const SELF_BUNDLE_IDS = new Set<string>(BROWXAI_SELF_BUNDLE_IDS.map((id) => id.toLowerCase()));
 const ANDROID_PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$/;
 const EMULATOR_SERIAL_RE = /^emulator-\d+$/;
 const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
@@ -194,9 +197,10 @@ function checkNavigateScheme(item: string): string | null {
 }
 
 function checkBundleId(item: string): string | null {
-  if (item.length > MAX_SETTING_STRING_LENGTH) return "string-too-long";
+  if (item.length > MAX_DESKTOP_ID_LENGTH) return "string-too-long";
   if (!BUNDLE_ID_RE.test(item)) return "invalid-bundle-id";
-  if (SELF_BUNDLE_IDS.has(item.toLowerCase())) return "self-bundle-id";
+  const ban = builtInBan({ platform: "macos", form: "bundle", value: item });
+  if (ban) return ban.self ? "self-bundle-id" : "built-in-ban";
   return null;
 }
 
@@ -407,7 +411,7 @@ export function validateSettingValue(
     case "macos-bundle-id-list":
       return checkStringArray(value, checkBundleId, {
         caseInsensitiveUnique: true,
-        maxItems: MAX_SETTING_LIST_ITEMS,
+        maxItems: MAX_DESKTOP_LIST_ENTRIES,
       });
     case "ios-target":
       return checkEnum(value, IOS_TARGETS, "invalid-ios-target");

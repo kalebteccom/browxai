@@ -49,6 +49,8 @@ export const HARD_LINE_RULES = ["H1", "H2", "H3", "H4", "H5", "H6", "H7"] as con
 export const TOP_LEVEL_FILE_KEYS = [
   "capabilities",
   "desktopApps",
+  "desktopAlwaysAllow",
+  "desktopPermaban",
   "desktopApp",
   "axTreeApps",
 ] as const;
