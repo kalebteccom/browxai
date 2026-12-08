@@ -656,6 +656,7 @@ func prepareCapabilityChange(
         if id.isEmpty { return refuse("Type a bundle id, such as com.example.App, or pick a running app. Nothing was changed.") }
         guard isValidBundleId(id) else { return refuse(DaemonSettingsError.invalidBundleId(id).message + " Nothing was changed.") }
         if isBrowxaiSelfBundleId(id) { return refuse(DaemonSettingsError.selfApp(id).message + " Nothing was changed.") }
+        if isBuiltInPermabanned(id) { return refuse(DaemonSettingsError.builtInBan(id).message + " Nothing was changed.") }
         let settings: DaemonSettings
         let expected: Data?
         switch currentSettings(files) {

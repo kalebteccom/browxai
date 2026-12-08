@@ -80,14 +80,42 @@ func capabilityTier(_ name: String) -> CapabilityTier? {
 
 // MARK: - Bundle ids
 
-/// Browxai's own app and its desktop helper. A desktop session never targets them
-/// (`desktop-app-self` in desktop-app-policy.ts), so the pane refuses to list them.
+/// Browxai's own app and its desktop helper. Pinned to test/fixtures/app-settings/bundle-ids.json.
 let browxaiSelfBundleIds: [String] = [pinnedAppBundleID, desktopHelperExpectedBundleID]
 
+/// One entry in the built-in macOS Permaban seed (RFC 0025 section 2.1).
+/// Pinned to test/fixtures/desktop-permabans/seed.json.
+struct BuiltInPermabanEntry: Equatable {
+    let key: String
+    /// Matches the key itself and every id starting with `key + "."`, without case.
+    let family: Bool
+    /// Browxai's own process family: refused as `self-app` (`desktop-app-self`).
+    let isSelf: Bool
+    let name: String?
+}
+
+/// Built-in macOS block list in seed.json order. Compiled in, never removable.
+let desktopBuiltInPermabanMacos: [BuiltInPermabanEntry] = [
+    BuiltInPermabanEntry(key: "com.kalebtec.browxai", family: true, isSelf: true, name: "Browxai"),
+    BuiltInPermabanEntry(key: "com.apple.systempreferences", family: false, isSelf: false, name: "System Settings"),
+    BuiltInPermabanEntry(key: "com.apple.settings", family: true, isSelf: false, name: "System Settings"),
+    BuiltInPermabanEntry(key: "com.apple.preference", family: true, isSelf: false, name: "System Settings"),
+    BuiltInPermabanEntry(key: "com.apple.SecurityAgent", family: false, isSelf: false, name: nil),
+    BuiltInPermabanEntry(key: "com.apple.LocalAuthentication.UIAgent", family: false, isSelf: false, name: nil),
+    BuiltInPermabanEntry(key: "com.apple.UserNotificationCenter", family: false, isSelf: false, name: nil),
+    BuiltInPermabanEntry(key: "com.apple.CoreServicesUIAgent", family: false, isSelf: false, name: nil),
+    BuiltInPermabanEntry(key: "com.apple.loginwindow", family: false, isSelf: false, name: nil),
+]
+
+/// Maximum length of a desktop app identity in the settings file (RFC 0025 section 3.2).
+let maxDesktopIdLength = 1024
+
 /// The TypeScript `BUNDLE_ID` rule in desktop-identity.ts: at least two dot-separated
-/// labels of ASCII letters, digits and dashes. The string is taken as it is; the
-/// daemon trims surrounding space, the settings file must not carry any.
+/// labels of ASCII letters, digits and dashes, at most `maxDesktopIdLength` characters.
+/// The string is taken as it is; the daemon trims surrounding space, the settings file
+/// must not carry any.
 func isValidBundleId(_ raw: String) -> Bool {
+    guard !raw.isEmpty, raw.count <= maxDesktopIdLength else { return false }
     let labels = raw.split(separator: ".", omittingEmptySubsequences: false)
     guard labels.count >= 2 else { return false }
     for label in labels {
@@ -106,8 +134,25 @@ func sameBundleId(_ a: String, _ b: String) -> Bool {
     a.lowercased() == b.lowercased()
 }
 
+/// The built-in macOS Permaban seed entry `id` matches, or nil.
+/// SECURITY: Family entries match `root` or `root + "."` (case-insensitive),
+/// never a bare prefix like `com.kalebtec.browxaiX`.
+func builtInPermabanMatch(_ id: String) -> BuiltInPermabanEntry? {
+    let lower = id.lowercased()
+    return desktopBuiltInPermabanMacos.first { entry in
+        let root = entry.key.lowercased()
+        return lower == root || (entry.family && lower.hasPrefix(root + "."))
+    }
+}
+
+/// True for any bundle id in Browxai's own family (`com.kalebtec.browxai` and children).
 func isBrowxaiSelfBundleId(_ id: String) -> Bool {
-    browxaiSelfBundleIds.contains(where: { sameBundleId($0, id) })
+    builtInPermabanMatch(id)?.isSelf == true
+}
+
+/// True for any bundle id on the built-in macOS Permaban seed, Browxai's family included.
+func isBuiltInPermabanned(_ id: String) -> Bool {
+    builtInPermabanMatch(id) != nil
 }
 
 /// The macOS high-reach table in desktop-high-reach.ts, in its category order.
@@ -241,6 +286,75 @@ func isStrictJSON(_ data: Data, maxDepth: Int = 256) -> Bool {
     return i == bytes.count
 }
 
+/// True when any JSON object in strict RFC 8259 bytes contains two members with
+/// the same decoded key name. Used by `parseDaemonSettings` so a duplicate key
+/// cannot hide a conflicting list or version behind `JSONSerialization`.
+func hasDuplicateJSONObjectKeys(_ data: Data, maxDepth: Int = 256) -> Bool {
+    let bytes = [UInt8](data)
+    var i = 0
+    func skipSpace() {
+        while i < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 }
+    }
+    func decodeString() -> String? {
+        let start = i
+        guard start < bytes.count, bytes[start] == 0x22 else { return nil }
+        i += 1
+        while i < bytes.count {
+            if bytes[i] == 0x5C { i += 2; continue }
+            if bytes[i] == 0x22 {
+                i += 1
+                return try? JSONSerialization.jsonObject(
+                    with: Data(bytes[start..<i]), options: [.fragmentsAllowed]) as? String
+            }
+            i += 1
+        }
+        return nil
+    }
+    func scanValue(_ depth: Int) -> Bool {
+        skipSpace()
+        guard i < bytes.count, depth <= maxDepth else { return true }
+        switch bytes[i] {
+        case 0x7B:
+            i += 1
+            skipSpace()
+            if i < bytes.count, bytes[i] == 0x7D { i += 1; return false }
+            var seen = Set<String>()
+            while true {
+                skipSpace()
+                guard let key = decodeString() else { return true }
+                if !seen.insert(key).inserted { return true }
+                skipSpace()
+                guard i < bytes.count, bytes[i] == 0x3A else { return true }
+                i += 1
+                if scanValue(depth + 1) { return true }
+                skipSpace()
+                guard i < bytes.count else { return true }
+                if bytes[i] == 0x7D { i += 1; return false }
+                guard bytes[i] == 0x2C else { return true }
+                i += 1
+            }
+        case 0x5B:
+            i += 1
+            skipSpace()
+            if i < bytes.count, bytes[i] == 0x5D { i += 1; return false }
+            while true {
+                if scanValue(depth + 1) { return true }
+                skipSpace()
+                guard i < bytes.count else { return true }
+                if bytes[i] == 0x5D { i += 1; return false }
+                guard bytes[i] == 0x2C else { return true }
+                i += 1
+            }
+        case 0x22:
+            return decodeString() == nil
+        default:
+            while i < bytes.count, ![0x2C, 0x7D, 0x5D, 0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 }
+            return false
+        }
+    }
+    return scanValue(0)
+}
+
 /// JSONSerialization hands back booleans as NSNumber; this tells them apart.
 func isJSONBool(_ value: Any) -> Bool {
     guard let n = value as? NSNumber else { return false }
@@ -269,14 +383,115 @@ let daemonSettingsFileName = "daemon-settings.json"
 /// Relative to the home directory. `Browxai` is the launcher's `appSupportDirName`.
 let daemonSettingsRelativePath = "Library/Application Support/Browxai/" + daemonSettingsFileName
 let daemonSettingsVersion = 1
+let daemonSettingsVersionV2 = 2
 let maxDesktopApps = 64
+/// Per-list entry cap for `desktopAlwaysAllow` and `desktopPermaban` (RFC 0025 section 3.2).
+let maxDesktopListEntries = 256
+
+/// How a `desktopAlwaysAllow` entry was added (RFC 0025 section 3.1).
+enum DesktopAllowVia: String, CaseIterable, Equatable {
+    case prompt
+    case settings
+    case migrated
+}
+
+/// One Permanent Allow entry in a version 2 settings file (RFC 0025 section 3.1).
+/// No expiry field exists (owner ruling 2026-12-07).
+struct DesktopAlwaysAllowEntry: Equatable {
+    let id: String
+    /// Strict UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    let added: String
+    let via: DesktopAllowVia
+}
+
+/// One person Permaban entry in a version 2 settings file (RFC 0025 section 3.1).
+struct DesktopPermabanEntry: Equatable {
+    let id: String
+    /// Strict UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    let added: String
+}
+
+/// Strict UTC ISO-8601 timestamp check (`YYYY-MM-DDTHH:MM:SSZ`, ASCII only).
+func isValidDesktopTimestamp(_ raw: String) -> Bool {
+    let b = Array(raw.utf8)
+    guard b.count == 20, b[4] == 0x2D, b[7] == 0x2D, b[10] == 0x54,
+        b[13] == 0x3A, b[16] == 0x3A, b[19] == 0x5A
+    else { return false }
+    func digits(_ start: Int, _ len: Int) -> Int? {
+        var acc = 0
+        for k in start..<(start + len) {
+            let c = b[k]
+            guard c >= 0x30 && c <= 0x39 else { return nil }
+            acc = acc * 10 + Int(c - 0x30)
+        }
+        return acc
+    }
+    guard let year = digits(0, 4), let month = digits(5, 2), let day = digits(8, 2),
+        let hour = digits(11, 2), let minute = digits(14, 2), let second = digits(17, 2)
+    else { return false }
+    guard year >= 1970, month >= 1 && month <= 12,
+        hour >= 0 && hour <= 23, minute >= 0 && minute <= 59, second >= 0 && second <= 59
+    else { return false }
+    let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+    let monthDays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return day >= 1 && day <= monthDays[month - 1]
+}
+
+/// Format `date` as strict UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`).
+func formatDesktopTimestamp(_ date: Date) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+    return String(
+        format: "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        c.year ?? 1970, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
+}
 
 /// What the file asks the launcher to set. A nil field sets nothing.
 struct DaemonSettings: Equatable {
+    var version: Int = daemonSettingsVersion
     var capabilities: [String]?
+    /// Legacy version 1 desktop allowlist. Mutually exclusive with `desktopAlwaysAllow`.
     var desktopApps: [String]?
     var desktopApp: String?
     var axTreeApps: [String]?
+    /// Version 2 Permanent Allow list (RFC 0025 section 3.1).
+    var desktopAlwaysAllow: [DesktopAlwaysAllowEntry]?
+    /// Version 2 person Permaban list (RFC 0025 section 3.1).
+    var desktopPermaban: [DesktopPermabanEntry]?
+    /// Version 2 HMAC-SHA-256 base64 seal over the canonical form of both lists.
+    var desktopListsSeal: String?
+
+    /// Effective allowed bundle ids regardless of file version.
+    var allowedDesktopIds: [String] {
+        if let entries = desktopAlwaysAllow { return entries.map(\.id) }
+        return desktopApps ?? []
+    }
+
+    /// Effective person permaban bundle ids.
+    var permabannedDesktopIds: [String] {
+        (desktopPermaban ?? []).map(\.id)
+    }
+
+    init(
+        version: Int = daemonSettingsVersion,
+        capabilities: [String]? = nil,
+        desktopApps: [String]? = nil,
+        desktopApp: String? = nil,
+        axTreeApps: [String]? = nil,
+        desktopAlwaysAllow: [DesktopAlwaysAllowEntry]? = nil,
+        desktopPermaban: [DesktopPermabanEntry]? = nil,
+        desktopListsSeal: String? = nil
+    ) {
+        self.version = version
+        self.capabilities = capabilities
+        self.desktopApps = desktopApps
+        self.desktopApp = desktopApp
+        self.axTreeApps = axTreeApps
+        self.desktopAlwaysAllow = desktopAlwaysAllow
+        self.desktopPermaban = desktopPermaban
+        self.desktopListsSeal = desktopListsSeal
+    }
 }
 
 enum DaemonSettingsError: Error, Equatable {
@@ -296,6 +511,14 @@ enum DaemonSettingsError: Error, Equatable {
     case invalidBundleId(String)
     case duplicateApp(String)
     case selfApp(String)
+    /// A built-in Permaban seed entry (e.g. System Settings, SecurityAgent) in a
+    /// person list (RFC 0025 section 3.2).
+    case builtInBan(String)
+    /// Incompatible desktop app keys (e.g. both `desktopApps` and `desktopAlwaysAllow`,
+    /// or legacy `desktopApps` inside a version 2 file; RFC 0025 section 3.1).
+    case invalidFile
+    /// A malformed v2 entry or unknown entry key (`expires` included; RFC 0025 section 3.2).
+    case invalidEntry(String)
     case tooManyApps(Int)
     case defaultNotListed(String)
     case noDefaultApp
@@ -317,6 +540,9 @@ enum DaemonSettingsError: Error, Equatable {
         case .invalidBundleId: return "invalid-bundle-id"
         case .duplicateApp: return "duplicate-app"
         case .selfApp: return "self-app"
+        case .builtInBan: return "built-in-ban"
+        case .invalidFile: return "invalid-file"
+        case .invalidEntry: return "invalid-entry"
         case .tooManyApps: return "too-many-apps"
         case .defaultNotListed: return "default-not-listed"
         case .noDefaultApp: return "no-default-app"
@@ -329,11 +555,11 @@ enum DaemonSettingsError: Error, Equatable {
         switch self {
         case .unknownKey(let s), .wrongType(let s), .unknownCapability(let s), .capabilityNotOffered(let s), .retiredCapability(let s),
             .duplicateCapability(let s), .invalidBundleId(let s), .duplicateApp(let s), .selfApp(let s),
-            .defaultNotListed(let s), .axTreeAppNotListed(let s):
+            .builtInBan(let s), .invalidEntry(let s), .defaultNotListed(let s), .axTreeAppNotListed(let s):
             return s
         case .tooManyApps(let n):
             return String(n)
-        case .invalidJSON, .rootNotObject, .unsupportedVersion, .emptyCapabilities, .noDefaultApp:
+        case .invalidJSON, .rootNotObject, .unsupportedVersion, .emptyCapabilities, .noDefaultApp, .invalidFile:
             return nil
         }
     }
@@ -353,7 +579,12 @@ enum DaemonSettingsError: Error, Equatable {
         case .invalidBundleId(let id): return "\(id) is not a bundle id."
         case .duplicateApp(let id): return "\(id) is listed twice."
         case .selfApp: return "Browxai cannot control itself."
-        case .tooManyApps(let n): return "\(n) apps are listed, and at most \(maxDesktopApps) are allowed."
+        case .builtInBan(let id): return "\(id) is on Browxai's built-in block list and cannot be listed."
+        case .invalidFile: return "The Browxai settings file mixes incompatible desktop app list keys."
+        case .invalidEntry(let k): return "An entry in the Browxai settings file is not valid (\(k))."
+        case .tooManyApps(let n):
+            let cap = n > maxDesktopListEntries ? maxDesktopListEntries : maxDesktopApps
+            return "\(n) apps are listed, and at most \(cap) are allowed."
         case .defaultNotListed(let id): return "The default app \(id) is not on the app list."
         case .noDefaultApp: return "Pick the app sessions open on by default."
         case .axTreeAppNotListed(let id): return "The web accessibility tree app \(id) is not on the app list."
@@ -367,6 +598,7 @@ enum DesktopEntryValidation: Equatable {
     case notBundleId
     case duplicate
     case selfApp
+    case builtInBan
 }
 
 /// Validate each entry in order. A later entry equal to an earlier one, without
@@ -375,30 +607,110 @@ func validateDesktopEntries(_ entries: [String]) -> [DesktopEntryValidation] {
     var seen: [String] = []
     return entries.map { entry in
         guard isValidBundleId(entry) else { return .notBundleId }
-        if isBrowxaiSelfBundleId(entry) { return .selfApp }
+        if let ban = builtInPermabanMatch(entry) {
+            return ban.isSelf ? .selfApp : .builtInBan
+        }
         if seen.contains(where: { sameBundleId($0, entry) }) { return .duplicate }
         seen.append(entry)
         return .valid
     }
 }
 
-private let daemonSettingsKeys: Set<String> = [
+private let daemonSettingsV1Keys: Set<String> = [
     "version", "capabilities", "desktopApps", "desktopApp", "axTreeApps",
 ]
 
-/// Parse and validate the settings file. The launcher runs the same check before it
-/// uses the file, so the daemon never sees a value this refuses.
+private let daemonSettingsV2Keys: Set<String> = [
+    "version", "capabilities", "desktopApps", "desktopApp", "axTreeApps",
+    "desktopAlwaysAllow", "desktopPermaban", "desktopListsSeal",
+]
+
+private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via"]
+private let desktopPermabanEntryKeys: Set<String> = ["id", "added"]
+
+private func validateSingleDesktopId(_ id: String) -> DaemonSettingsError? {
+    guard isValidBundleId(id) else { return .invalidBundleId(id) }
+    if let ban = builtInPermabanMatch(id) {
+        return ban.isSelf ? .selfApp(id) : .builtInBan(id)
+    }
+    return nil
+}
+
+private func parseAlwaysAllowList(_ raw: Any) -> Result<[DesktopAlwaysAllowEntry], DaemonSettingsError> {
+    guard let list = raw as? [Any] else { return .failure(.wrongType("desktopAlwaysAllow")) }
+    if list.count > maxDesktopListEntries { return .failure(.tooManyApps(list.count)) }
+    var out: [DesktopAlwaysAllowEntry] = []
+    var seen: [String] = []
+    for item in list {
+        guard let obj = item as? [String: Any] else { return .failure(.wrongType("desktopAlwaysAllow")) }
+        if let unknown = obj.keys.sorted().first(where: { !desktopAlwaysAllowEntryKeys.contains($0) }) {
+            return .failure(.invalidEntry(unknown))
+        }
+        guard let id = obj["id"].flatMap(jsonString) else { return .failure(.invalidEntry("id")) }
+        if let idErr = validateSingleDesktopId(id) { return .failure(idErr) }
+        if seen.contains(where: { sameBundleId($0, id) }) { return .failure(.duplicateApp(id)) }
+        guard let added = obj["added"].flatMap(jsonString), isValidDesktopTimestamp(added) else {
+            return .failure(.invalidEntry("added"))
+        }
+        guard let viaRaw = obj["via"].flatMap(jsonString), let via = DesktopAllowVia(rawValue: viaRaw) else {
+            return .failure(.invalidEntry("via"))
+        }
+        seen.append(id)
+        out.append(DesktopAlwaysAllowEntry(id: id, added: added, via: via))
+    }
+    return .success(out)
+}
+
+private func parsePermabanList(_ raw: Any) -> Result<[DesktopPermabanEntry], DaemonSettingsError> {
+    guard let list = raw as? [Any] else { return .failure(.wrongType("desktopPermaban")) }
+    if list.count > maxDesktopListEntries { return .failure(.tooManyApps(list.count)) }
+    var out: [DesktopPermabanEntry] = []
+    var seen: [String] = []
+    for item in list {
+        guard let obj = item as? [String: Any] else { return .failure(.wrongType("desktopPermaban")) }
+        if let unknown = obj.keys.sorted().first(where: { !desktopPermabanEntryKeys.contains($0) }) {
+            return .failure(.invalidEntry(unknown))
+        }
+        guard let id = obj["id"].flatMap(jsonString) else { return .failure(.invalidEntry("id")) }
+        if let idErr = validateSingleDesktopId(id) { return .failure(idErr) }
+        if seen.contains(where: { sameBundleId($0, id) }) { return .failure(.duplicateApp(id)) }
+        guard let added = obj["added"].flatMap(jsonString), isValidDesktopTimestamp(added) else {
+            return .failure(.invalidEntry("added"))
+        }
+        seen.append(id)
+        out.append(DesktopPermabanEntry(id: id, added: added))
+    }
+    return .success(out)
+}
+
+/// Parse and validate the settings file (version 1 or version 2). The launcher
+/// runs the same check before it uses the file, so the daemon never sees a value
+/// this refuses.
 func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsError> {
-    guard let value = parseJSONValue(data) else { return .failure(.invalidJSON) }
+    guard let value = parseJSONValue(data), !hasDuplicateJSONObjectKeys(data) else { return .failure(.invalidJSON) }
     guard let root = value as? [String: Any] else { return .failure(.rootNotObject) }
-    if let unknown = root.keys.sorted().first(where: { !daemonSettingsKeys.contains($0) }) {
+    if let unknown = root.keys.sorted().first(where: { !daemonSettingsV2Keys.contains($0) }) {
         return .failure(.unknownKey(unknown))
     }
-    guard let version = root["version"] as? NSNumber, !isJSONBool(version),
-        version.doubleValue == Double(daemonSettingsVersion)
+    guard let versionNum = root["version"] as? NSNumber, !isJSONBool(versionNum),
+        versionNum.doubleValue == Double(daemonSettingsVersion) || versionNum.doubleValue == Double(daemonSettingsVersionV2)
     else { return .failure(.unsupportedVersion) }
+    let version = versionNum.intValue
 
-    var settings = DaemonSettings()
+    // SECURITY (RFC 0025 section 3.1): never read both `desktopApps` and
+    // `desktopAlwaysAllow`, and never allow unsealed legacy `desktopApps` in v2.
+    if root["desktopApps"] != nil && root["desktopAlwaysAllow"] != nil {
+        return .failure(.invalidFile)
+    }
+    if version == daemonSettingsVersion {
+        if let v2Only = root.keys.sorted().first(where: { !daemonSettingsV1Keys.contains($0) }) {
+            return .failure(.unknownKey(v2Only))
+        }
+    } else if root["desktopApps"] != nil {
+        return .failure(.invalidFile)
+    }
+
+    var settings = DaemonSettings(version: version)
     if let raw = root["capabilities"] {
         guard let list = jsonStringList(raw) else { return .failure(.wrongType("capabilities")) }
         if list.isEmpty { return .failure(.emptyCapabilities) }
@@ -411,30 +723,56 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
         }
         settings.capabilities = list
     }
-    if let raw = root["desktopApps"] {
-        guard let list = jsonStringList(raw) else { return .failure(.wrongType("desktopApps")) }
-        for (entry, state) in zip(list, validateDesktopEntries(list)) {
-            switch state {
-            case .valid: continue
-            case .notBundleId: return .failure(.invalidBundleId(entry))
-            case .selfApp: return .failure(.selfApp(entry))
-            case .duplicate: return .failure(.duplicateApp(entry))
+
+    if version == daemonSettingsVersion {
+        if let raw = root["desktopApps"] {
+            guard let list = jsonStringList(raw) else { return .failure(.wrongType("desktopApps")) }
+            for (entry, state) in zip(list, validateDesktopEntries(list)) {
+                switch state {
+                case .valid: continue
+                case .notBundleId: return .failure(.invalidBundleId(entry))
+                case .selfApp: return .failure(.selfApp(entry))
+                case .builtInBan: return .failure(.builtInBan(entry))
+                case .duplicate: return .failure(.duplicateApp(entry))
+                }
+            }
+            if list.count > maxDesktopApps { return .failure(.tooManyApps(list.count)) }
+            settings.desktopApps = list
+        }
+    } else {
+        if let raw = root["desktopAlwaysAllow"] {
+            switch parseAlwaysAllowList(raw) {
+            case .failure(let error): return .failure(error)
+            case .success(let entries): settings.desktopAlwaysAllow = entries
             }
         }
-        if list.count > maxDesktopApps { return .failure(.tooManyApps(list.count)) }
-        settings.desktopApps = list
+        if let raw = root["desktopPermaban"] {
+            switch parsePermabanList(raw) {
+            case .failure(let error): return .failure(error)
+            case .success(let entries): settings.desktopPermaban = entries
+            }
+        }
+        if let raw = root["desktopListsSeal"] {
+            guard let seal = jsonString(raw) else { return .failure(.wrongType("desktopListsSeal")) }
+            settings.desktopListsSeal = seal
+        }
     }
+
+    let allowedIds = settings.allowedDesktopIds
+    let bannedIds = settings.permabannedDesktopIds
     if let raw = root["desktopApp"] {
         guard let app = jsonString(raw) else { return .failure(.wrongType("desktopApp")) }
-        guard isValidBundleId(app) else { return .failure(.invalidBundleId(app)) }
-        if isBrowxaiSelfBundleId(app) { return .failure(.selfApp(app)) }
-        guard (settings.desktopApps ?? []).contains(where: { sameBundleId($0, app) }) else {
+        if let idErr = validateSingleDesktopId(app) { return .failure(idErr) }
+        guard allowedIds.contains(where: { sameBundleId($0, app) }),
+            !bannedIds.contains(where: { sameBundleId($0, app) })
+        else {
             return .failure(.defaultNotListed(app))
         }
         settings.desktopApp = app
-    } else if (settings.desktopApps?.count ?? 0) > 1 {
+    } else if version == daemonSettingsVersion && (settings.desktopApps?.count ?? 0) > 1 {
         return .failure(.noDefaultApp)
     }
+
     if let raw = root["axTreeApps"] {
         guard let list = jsonStringList(raw) else { return .failure(.wrongType("axTreeApps")) }
         for (entry, state) in zip(list, validateDesktopEntries(list)) {
@@ -442,11 +780,12 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
             case .valid: continue
             case .notBundleId: return .failure(.invalidBundleId(entry))
             case .selfApp: return .failure(.selfApp(entry))
+            case .builtInBan: return .failure(.builtInBan(entry))
             case .duplicate: return .failure(.duplicateApp(entry))
             }
         }
         for entry in list {
-            guard (settings.desktopApps ?? []).contains(where: { sameBundleId($0, entry) }) else {
+            guard allowedIds.contains(where: { sameBundleId($0, entry) }) else {
                 return .failure(.axTreeAppNotListed(entry))
             }
         }

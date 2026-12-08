@@ -185,7 +185,7 @@ enum SettingHardLineRule: String, CaseIterable, Equatable {
 }
 
 enum SettingTopLevelFileKey: String, CaseIterable, Equatable {
-    case capabilities, desktopApps, desktopApp, axTreeApps
+    case capabilities, desktopApps, desktopAlwaysAllow, desktopPermaban, desktopApp, axTreeApps
 }
 
 enum SettingPane: String, CaseIterable, Equatable {

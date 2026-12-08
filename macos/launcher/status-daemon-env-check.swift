@@ -26,12 +26,12 @@ extension StatusModelCheck {
     ]
 
     static func checkHandoffDecision() {
-        check(daemonSettingsHandoff(.absent) == .noFile, "handoff: no file passes the environment on")
+        check(daemonSettingsHandoff(.absent) == .noFile(), "handoff: no file passes the environment on")
         check(daemonSettingsHandoff(.unreadable("x")) == .failClosed(code: "unreadable"), "handoff: unreadable fails closed")
         check(daemonSettingsHandoff(.invalid(.capabilityNotOffered("live-view"))) == .failClosed(code: "capability-not-offered"), "handoff: invalid fails closed with its code")
         check(daemonSettingsHandoff(.invalid(.invalidJSON)) == .failClosed(code: "invalid-json"), "handoff: invalid JSON fails closed")
         let ok = DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A"], desktopApp: nil)
-        check(daemonSettingsHandoff(.valid(ok)) == .apply(ok), "handoff: valid settings apply")
+        check(daemonSettingsHandoff(.valid(ok)) == .apply(ok, seal: .legacyUnmigratedV1), "handoff: valid settings apply")
 
         // Settings that never come out of the parser are refused again here.
         for name in ["operator-channel", "live-view", "credentials", "captcha", "native-secrets", "nope"] {
@@ -55,16 +55,16 @@ extension StatusModelCheck {
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: nil, desktopApp: "com.example.B"))) == .failClosed(code: "default-not-listed"), "handoff: a default without a list fails closed")
         check(daemonSettingsHandoff(.invalid(.axTreeAppNotListed("com.example.B"))) == .failClosed(code: "ax-tree-app-not-listed"), "handoff: invalid axTreeApps fails closed with its code")
         let withTree = DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["COM.EXAMPLE.A"])
-        check(daemonSettingsHandoff(.valid(withTree)) == .apply(withTree), "handoff: axTreeApps on the list applies without regard to case")
+        check(daemonSettingsHandoff(.valid(withTree)) == .apply(withTree, seal: .legacyUnmigratedV1), "handoff: axTreeApps on the list applies without regard to case")
         let emptyTree = DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: [])
-        check(daemonSettingsHandoff(.valid(emptyTree)) == .apply(emptyTree), "handoff: empty axTreeApps applies")
+        check(daemonSettingsHandoff(.valid(emptyTree)) == .apply(emptyTree, seal: .legacyUnmigratedV1), "handoff: empty axTreeApps applies")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["com.example.B"]))) == .failClosed(code: "ax-tree-app-not-listed"), "handoff: axTreeApps off the list fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: nil, desktopApp: nil, axTreeApps: ["com.example.A"]))) == .failClosed(code: "ax-tree-app-not-listed"), "handoff: axTreeApps without a list fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["bad id"]))) == .failClosed(code: "invalid-bundle-id"), "handoff: a bad axTreeApps bundle id fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["com.kalebtec.browxai"]))) == .failClosed(code: "invalid-bundle-id"), "handoff: self app in axTreeApps fails closed")
         check(daemonSettingsHandoff(.valid(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["com.example.A", "COM.EXAMPLE.A"]))) == .failClosed(code: "invalid-bundle-id"), "handoff: duplicate axTreeApps fails closed")
 
-        check(daemonSettingsHandoffLogLine(.noFile) == nil && daemonSettingsHandoffLogLine(.apply(ok)) == nil, "handoff: nothing logged when the file is used or absent")
+        check(daemonSettingsHandoffLogLine(.noFile()) == nil && daemonSettingsHandoffLogLine(.apply(ok)) == nil, "handoff: nothing logged when the file is used or absent")
         let line = daemonSettingsHandoffLogLine(.failClosed(code: "self-app")) ?? ""
         check(line.contains("(self-app)") && line.contains("default capabilities and no desktop app") && line.contains("daemon-settings.json"), "handoff: the log line names the code, the file and the outcome")
         check(!line.contains("/Users/") && !line.contains("\u{2014}"), "handoff: the log line has no home path and no em dash")
@@ -72,47 +72,51 @@ extension StatusModelCheck {
 
     static func checkHandoffEnvironment() {
         let base = handoffBase
-        check(applyDaemonSettingsHandoff(.noFile, to: base) == base, "handoff env: no file changes nothing")
+        check(applyDaemonSettingsHandoff(.noFile(), to: base) == base, "handoff env: no file changes nothing")
 
+        // RFC 0025 section 3.5: BROWX_DESKTOP_APPS unions file allows with inherited env allows,
+        // and BROWX_DESKTOP_APPS_SOURCE names only the file-sourced allows.
         let full = applyDaemonSettingsHandoff(.apply(DaemonSettings(
             capabilities: ["read", "navigation", "action", "human", "native-desktop"],
             desktopApps: ["com.example.A", "com.example.B"], desktopApp: "com.example.B",
-            axTreeApps: ["com.example.A"])), to: base)
+            axTreeApps: ["com.example.A"]), seal: .legacyUnmigratedV1), to: base)
         check(full["BROWX_CAPABILITIES"] == "read,navigation,action,human,native-desktop", "handoff env: the file's capabilities replace the inherited ones")
-        check(full["BROWX_DESKTOP_APPS"] == "com.example.A,com.example.B" && full["BROWX_DESKTOP_APP"] == "com.example.B" && full["BROWX_DESKTOP_AX_TREE_APPS"] == "com.example.A", "handoff env: the file's apps, default and axTreeApps replace the inherited ones")
+        check(full["BROWX_DESKTOP_APPS"] == "com.example.A,com.example.B,com.example.Z,com.example.Y", "handoff env: file apps union with inherited apps")
+        check(full["BROWX_DESKTOP_APPS_SOURCE"] == "com.example.A,com.example.B", "handoff env: source lists only file-sourced allows")
+        check(full["BROWX_DESKTOP_APP"] == "com.example.B" && full["BROWX_DESKTOP_AX_TREE_APPS"] == "com.example.A", "handoff env: the file's default and axTreeApps replace the inherited ones")
         check(!(full["BROWX_CAPABILITIES"] ?? "").contains("self-approval"), "handoff env: an inherited capability the file's list leaves out does not survive it")
         var others = full
         var baseOthers = base
-        for key in ["BROWX_CAPABILITIES", "BROWX_DESKTOP_APPS", "BROWX_DESKTOP_APP", "BROWX_DESKTOP_AX_TREE_APPS"] {
+        for key in ["BROWX_CAPABILITIES", "BROWX_DESKTOP_APPS", "BROWX_DESKTOP_APPS_SOURCE", "BROWX_DESKTOP_PERMABAN", "BROWX_DESKTOP_APP", "BROWX_DESKTOP_AX_TREE_APPS"] {
             others.removeValue(forKey: key)
             baseOthers.removeValue(forKey: key)
         }
         check(others == baseOthers, "handoff env: every other variable stays as it was")
-        check(Set(full.keys).subtracting(base.keys).isEmpty, "handoff env: no variable is added beyond the four")
+        check(Set(full.keys).subtracting(base.keys) == Set(["BROWX_DESKTOP_APPS_SOURCE"]), "handoff env: only the documented handoff variables are added")
 
         let capsOnly = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: ["read", "eval"], desktopApps: nil, desktopApp: nil)), to: base)
-        check(capsOnly["BROWX_CAPABILITIES"] == "read,eval" && capsOnly["BROWX_DESKTOP_APPS"] == base["BROWX_DESKTOP_APPS"] && capsOnly["BROWX_DESKTOP_APP"] == base["BROWX_DESKTOP_APP"] && capsOnly["BROWX_DESKTOP_AX_TREE_APPS"] == base["BROWX_DESKTOP_AX_TREE_APPS"], "handoff env: a file without apps leaves the inherited desktop variables alone")
+        check(capsOnly["BROWX_CAPABILITIES"] == "read,eval" && capsOnly["BROWX_DESKTOP_APPS"] == base["BROWX_DESKTOP_APPS"] && capsOnly["BROWX_DESKTOP_APP"] == base["BROWX_DESKTOP_APP"] && capsOnly["BROWX_DESKTOP_AX_TREE_APPS"] == base["BROWX_DESKTOP_AX_TREE_APPS"] && capsOnly["BROWX_DESKTOP_APPS_SOURCE"] == nil, "handoff env: a file without apps leaves the inherited desktop variables alone")
 
-        let appsOnly = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil)), to: base)
+        let appsOnly = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil), seal: .legacyUnmigratedV1), to: base)
         check(appsOnly["BROWX_CAPABILITIES"] == base["BROWX_CAPABILITIES"], "handoff env: a file without capabilities leaves the inherited list alone")
-        check(appsOnly["BROWX_DESKTOP_APPS"] == "com.example.A" && appsOnly["BROWX_DESKTOP_APP"] == nil && appsOnly["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: the file's list drops an inherited default and inherited axTreeApps it does not name")
+        check(appsOnly["BROWX_DESKTOP_APPS"] == "com.example.A,com.example.Z,com.example.Y" && appsOnly["BROWX_DESKTOP_APPS_SOURCE"] == "com.example.A", "handoff env: file list unions with inherited env")
 
-        let emptyTreeWithApps = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: [])), to: base)
-        check(emptyTreeWithApps["BROWX_DESKTOP_APPS"] == "com.example.A" && emptyTreeWithApps["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: an empty axTreeApps list removes inherited BROWX_DESKTOP_AX_TREE_APPS")
+        let emptyTreeWithApps = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: []), seal: .legacyUnmigratedV1), to: base)
+        check(emptyTreeWithApps["BROWX_DESKTOP_APPS"] == "com.example.A,com.example.Z,com.example.Y" && emptyTreeWithApps["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: an empty axTreeApps list removes inherited BROWX_DESKTOP_AX_TREE_APPS")
 
         let emptyTreeOnly = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: nil, desktopApp: nil, axTreeApps: [])), to: base)
         check(emptyTreeOnly["BROWX_DESKTOP_APPS"] == base["BROWX_DESKTOP_APPS"] && emptyTreeOnly["BROWX_DESKTOP_APP"] == base["BROWX_DESKTOP_APP"] && emptyTreeOnly["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: an empty axTreeApps list without desktopApps clears only BROWX_DESKTOP_AX_TREE_APPS")
 
         let noApps = applyDaemonSettingsHandoff(.apply(DaemonSettings(capabilities: nil, desktopApps: [], desktopApp: nil)), to: base)
-        check(noApps["BROWX_DESKTOP_APPS"] == nil && noApps["BROWX_DESKTOP_APP"] == nil && noApps["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: an empty list in the file clears all three desktop variables")
+        check(noApps["BROWX_DESKTOP_APPS"] == base["BROWX_DESKTOP_APPS"] && noApps["BROWX_DESKTOP_APPS_SOURCE"] == nil, "handoff env: empty file allow list keeps inherited env apps as env-only")
 
         let closed = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: base)
         check(closed["BROWX_CAPABILITIES"] == "read,navigation,action,human", "handoff env: fail closed starts the default set")
-        check(closed["BROWX_DESKTOP_APPS"] == nil && closed["BROWX_DESKTOP_APP"] == nil && closed["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: fail closed leaves no desktop app or axTreeApps")
+        check(closed["BROWX_DESKTOP_APPS"] == nil && closed["BROWX_DESKTOP_APPS_SOURCE"] == nil && closed["BROWX_DESKTOP_APP"] == nil && closed["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: fail closed leaves no desktop allows or axTreeApps")
         check(closed["BROWX_WORKSPACE"] == base["BROWX_WORKSPACE"] && closed["BROWX_CONFIG_READONLY"] == "1" && closed["PATH"] == base["PATH"], "handoff env: fail closed keeps the other variables")
         let closedEmpty = applyDaemonSettingsHandoff(.failClosed(code: "unreadable"), to: ["PATH": "/usr/bin"])
         check(closedEmpty == ["PATH": "/usr/bin", "BROWX_CAPABILITIES": "read,navigation,action,human"], "handoff env: fail closed with nothing inherited")
-        check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")
+        check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppsSourceEnvKey == "BROWX_DESKTOP_APPS_SOURCE" && desktopPermabanEnvKey == "BROWX_DESKTOP_PERMABAN" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")
     }
 
     /// Every case in the settings golden: an accepted file hands over exactly what it
@@ -137,12 +141,11 @@ extension StatusModelCheck {
                     check(Set(caps).isSubset(of: offered), "handoff golden: \(name) passes only offered capabilities")
                 }
                 if let apps = c["desktopApps"] as? [String] {
-                    check(env["BROWX_DESKTOP_APPS"] == (apps.isEmpty ? nil : apps.joined(separator: ",")), "handoff golden: \(name) passes its apps")
+                    let expectedUnion = unionDesktopLists(apps, splitEnvDesktopList(handoffBase["BROWX_DESKTOP_APPS"]))
+                    check(env["BROWX_DESKTOP_APPS"] == (expectedUnion.isEmpty ? nil : expectedUnion.joined(separator: ",")), "handoff golden: \(name) unions its apps")
                 }
                 if let treeApps = c["axTreeApps"] as? [String] {
                     check(env["BROWX_DESKTOP_AX_TREE_APPS"] == (treeApps.isEmpty ? nil : treeApps.joined(separator: ",")), "handoff golden: \(name) passes its axTreeApps")
-                } else if c["desktopApps"] is [String] {
-                    check(env["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff golden: \(name) clears inherited axTreeApps")
                 } else {
                     check(env["BROWX_DESKTOP_AX_TREE_APPS"] == handoffBase["BROWX_DESKTOP_AX_TREE_APPS"], "handoff golden: \(name) keeps inherited axTreeApps")
                 }
@@ -165,12 +168,12 @@ extension StatusModelCheck {
         let dir = home + "/Library/Application Support/Browxai"
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let path = daemonSettingsPath(home: home)
-        check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .noFile, "handoff disk: no file")
+        check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .noFile(), "handoff disk: no file")
 
         let settings = DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A"], desktopApp: nil, axTreeApps: ["com.example.A"])
         if case .success(let data) = encodeDaemonSettings(settings) {
             fm.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600])
-            check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .apply(settings), "handoff disk: what the pane writes is what the launcher applies")
+            check(daemonSettingsHandoff(readDaemonSettings(home: home)) == .apply(settings, seal: .legacyUnmigratedV1), "handoff disk: what the pane writes is what the launcher applies")
         } else {
             check(false, "handoff disk: encode")
         }

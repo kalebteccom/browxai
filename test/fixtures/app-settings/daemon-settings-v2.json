@@ -1,0 +1,389 @@
+{
+  "version": 2,
+  "maxDesktopListEntries": 256,
+  "maxDesktopIdLength": 1024,
+  "domainSeparator": "browxai-desktop-lists-seal-v1",
+  "testKeyBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "sealVectors": [
+    {
+      "name": "empty allow and empty ban",
+      "desktopAlwaysAllow": [],
+      "desktopPermaban": [],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:0\nban:0\n",
+      "seal": "3rmnqXxowF+abbuzejNsHGNfybsPW9Xm1qVRQjYK6qI="
+    },
+    {
+      "name": "notes and browser allow with bank ban",
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "prompt" },
+        { "id": "company.thebrowser.Browser", "added": "2026-12-08T10:05:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:2\ncom.example.notes\t2026-12-08T10:02:00Z\tprompt\ncompany.thebrowser.Browser\t2026-12-08T10:05:00Z\tprompt\nban:1\ncom.example.bank\t2026-12-08T10:07:00Z\n",
+      "seal": "mmvRyTug29tZsDkax39Afz5Mkg70RrYqiDv9EvyjLkk="
+    },
+    {
+      "name": "reordered allows produce a distinct seal",
+      "desktopAlwaysAllow": [
+        { "id": "company.thebrowser.Browser", "added": "2026-12-08T10:05:00Z", "via": "prompt" },
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:2\ncompany.thebrowser.Browser\t2026-12-08T10:05:00Z\tprompt\ncom.example.notes\t2026-12-08T10:02:00Z\tprompt\nban:1\ncom.example.bank\t2026-12-08T10:07:00Z\n",
+      "seal": "u9ozP9oePjO5n6mfaINXZDfqoSnZrFRsr7SlmKbeciA="
+    },
+    {
+      "name": "migrated notes and safari with absent ban",
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T12:00:00Z", "via": "migrated" },
+        { "id": "com.apple.Safari", "added": "2026-12-08T12:00:00Z", "via": "migrated" }
+      ],
+      "desktopPermaban": null,
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:2\ncom.example.notes\t2026-12-08T12:00:00Z\tmigrated\ncom.apple.Safari\t2026-12-08T12:00:00Z\tmigrated\nban:absent\n",
+      "seal": "371+1OlSa0EWHRF4LV4UZmbUwDR/Tw6HIYKHJ+yY5jw="
+    },
+    {
+      "name": "conflict allow and ban with case variation",
+      "desktopAlwaysAllow": [
+        { "id": "com.example.bank", "added": "2026-12-08T10:02:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "COM.EXAMPLE.BANK", "added": "2026-12-08T10:07:00Z" }],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:1\ncom.example.bank\t2026-12-08T10:02:00Z\tprompt\nban:1\nCOM.EXAMPLE.BANK\t2026-12-08T10:07:00Z\n",
+      "seal": "v2hvDE4yfolxhYm06Xr78eKAP9Nn4UuxhDZZju+6Lfo="
+    },
+    {
+      "name": "ban only with absent allow",
+      "desktopAlwaysAllow": null,
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:absent\nban:1\ncom.example.bank\t2026-12-08T10:07:00Z\n",
+      "seal": "5AsgORAxp7LAVTCTebk6nHvaFV6+D1ZEWjedhqvWcC8="
+    },
+    {
+      "name": "settings high-reach terminal and notes",
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "settings" },
+        { "id": "com.apple.Terminal", "added": "2026-12-08T10:05:00Z", "via": "settings" }
+      ],
+      "desktopPermaban": [],
+      "canonical": "browxai-desktop-lists-seal-v1\nallow:2\ncom.example.notes\t2026-12-08T10:02:00Z\tsettings\ncom.apple.Terminal\t2026-12-08T10:05:00Z\tsettings\nban:0\n",
+      "seal": "c4wsoWe0yVLimR1hPWG7oBf7/pap3iQp4AdhiEQlja8="
+    }
+  ],
+  "parserCases": [
+    {
+      "name": "v2 version only",
+      "text": "{\"version\": 2}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": null,
+      "desktopPermaban": null,
+      "desktopListsSeal": null,
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "v2 two allows with no desktopApp and one permaban",
+      "text": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsSeal\": \"mmvRyTug29tZsDkax39Afz5Mkg70RrYqiDv9EvyjLkk=\"}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": ["read", "navigation", "action", "human", "native-desktop"],
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "prompt" },
+        { "id": "company.thebrowser.Browser", "added": "2026-12-08T10:05:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+      "desktopListsSeal": "mmvRyTug29tZsDkax39Afz5Mkg70RrYqiDv9EvyjLkk=",
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "v2 empty lists with seal",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [], \"desktopPermaban\": [], \"desktopListsSeal\": \"3rmnqXxowF+abbuzejNsHGNfybsPW9Xm1qVRQjYK6qI=\"}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": [],
+      "desktopPermaban": [],
+      "desktopListsSeal": "3rmnqXxowF+abbuzejNsHGNfybsPW9Xm1qVRQjYK6qI=",
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "v2 conflict on both lists is accepted by parser",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"COM.EXAMPLE.BANK\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsSeal\": \"v2hvDE4yfolxhYm06Xr78eKAP9Nn4UuxhDZZju+6Lfo=\"}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": [
+        { "id": "com.example.bank", "added": "2026-12-08T10:02:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "COM.EXAMPLE.BANK", "added": "2026-12-08T10:07:00Z" }],
+      "desktopListsSeal": "v2hvDE4yfolxhYm06Xr78eKAP9Nn4UuxhDZZju+6Lfo=",
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "v2 with desktopApp and axTreeApps on allow list",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"settings\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"migrated\"}], \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"COMPANY.THEBROWSER.BROWSER\"]}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "settings" },
+        { "id": "company.thebrowser.Browser", "added": "2026-12-08T10:05:00Z", "via": "migrated" }
+      ],
+      "desktopPermaban": null,
+      "desktopListsSeal": null,
+      "desktopApp": "com.example.notes",
+      "axTreeApps": ["COMPANY.THEBROWSER.BROWSER"]
+    },
+    {
+      "name": "v2 missing seal still parses so bans apply at handoff",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}]}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T10:02:00Z", "via": "prompt" }
+      ],
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2026-12-08T10:07:00Z" }],
+      "desktopListsSeal": null,
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "v2 leap year timestamp accepted",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2028-02-29T23:59:59Z\"}]}",
+      "accepted": true,
+      "version": 2,
+      "capabilities": null,
+      "desktopAlwaysAllow": null,
+      "desktopPermaban": [{ "id": "com.example.bank", "added": "2028-02-29T23:59:59Z" }],
+      "desktopListsSeal": null,
+      "desktopApp": null,
+      "axTreeApps": null
+    },
+    {
+      "name": "version 3 refused",
+      "text": "{\"version\": 3}",
+      "accepted": false,
+      "error": "unsupported-version"
+    },
+    {
+      "name": "both desktopApps and desktopAlwaysAllow in v2 refused",
+      "text": "{\"version\": 2, \"desktopApps\": [\"com.example.a\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.b\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "invalid-file"
+    },
+    {
+      "name": "both desktopApps and desktopAlwaysAllow in v1 refused",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.example.a\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.b\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "invalid-file"
+    },
+    {
+      "name": "legacy desktopApps alone in v2 refused",
+      "text": "{\"version\": 2, \"desktopApps\": [\"com.example.a\"]}",
+      "accepted": false,
+      "error": "invalid-file"
+    },
+    {
+      "name": "v2 desktopAlwaysAllow key inside v1 refused",
+      "text": "{\"version\": 1, \"desktopAlwaysAllow\": []}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "desktopAlwaysAllow"
+    },
+    {
+      "name": "v2 desktopPermaban key inside v1 refused",
+      "text": "{\"version\": 1, \"desktopPermaban\": []}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "desktopPermaban"
+    },
+    {
+      "name": "v2 desktopListsSeal key inside v1 refused",
+      "text": "{\"version\": 1, \"desktopListsSeal\": \"abc\"}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "desktopListsSeal"
+    },
+    {
+      "name": "unknown expires key on allow entry refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\", \"expires\": \"2027-01-08T10:02:00Z\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "expires"
+    },
+    {
+      "name": "unknown via key on permaban entry refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\", \"via\": \"settings\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "via"
+    },
+    {
+      "name": "missing via on allow entry refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "via"
+    },
+    {
+      "name": "invalid via value refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"auto\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "via"
+    },
+    {
+      "name": "non-UTC timestamp refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00+00:00\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "added"
+    },
+    {
+      "name": "non-leap Feb 29 timestamp refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-02-29T10:02:00Z\"}]}",
+      "accepted": false,
+      "error": "invalid-entry",
+      "detail": "added"
+    },
+    {
+      "name": "Browxai self family in allow refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.kalebtec.browxai.updater\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "self-app",
+      "detail": "com.kalebtec.browxai.updater"
+    },
+    {
+      "name": "Browxai self family in permaban refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.kalebtec.browxai.desktop-helper\", \"added\": \"2026-12-08T10:07:00Z\"}]}",
+      "accepted": false,
+      "error": "self-app",
+      "detail": "com.kalebtec.browxai.desktop-helper"
+    },
+    {
+      "name": "built-in System Settings in allow refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.apple.systempreferences\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "built-in-ban",
+      "detail": "com.apple.systempreferences"
+    },
+    {
+      "name": "built-in settings family in allow refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.apple.settings.PrivacySecurity.extension\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "built-in-ban",
+      "detail": "com.apple.settings.PrivacySecurity.extension"
+    },
+    {
+      "name": "built-in SecurityAgent in permaban refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.apple.SecurityAgent\", \"added\": \"2026-12-08T10:07:00Z\"}]}",
+      "accepted": false,
+      "error": "built-in-ban",
+      "detail": "com.apple.SecurityAgent"
+    },
+    {
+      "name": "built-in preference family in permaban refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.apple.preference.security\", \"added\": \"2026-12-08T10:07:00Z\"}]}",
+      "accepted": false,
+      "error": "built-in-ban",
+      "detail": "com.apple.preference.security"
+    },
+    {
+      "name": "built-in ban in v1 desktopApps refused",
+      "text": "{\"version\": 1, \"desktopApps\": [\"com.apple.loginwindow\"]}",
+      "accepted": false,
+      "error": "built-in-ban",
+      "detail": "com.apple.loginwindow"
+    },
+    {
+      "name": "invalid wildcard bundle id in allow refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.*\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": "com.example.*"
+    },
+    {
+      "name": "leading space bundle id refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \" com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}]}",
+      "accepted": false,
+      "error": "invalid-bundle-id",
+      "detail": " com.example.bank"
+    },
+    {
+      "name": "duplicate allow case-insensitive refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"COM.EXAMPLE.NOTES\", \"added\": \"2026-12-08T10:03:00Z\", \"via\": \"settings\"}]}",
+      "accepted": false,
+      "error": "duplicate-app",
+      "detail": "COM.EXAMPLE.NOTES"
+    },
+    {
+      "name": "duplicate permaban case-insensitive refused",
+      "text": "{\"version\": 2, \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\"}, {\"id\": \"COM.EXAMPLE.BANK\", \"added\": \"2026-12-08T10:03:00Z\"}]}",
+      "accepted": false,
+      "error": "duplicate-app",
+      "detail": "COM.EXAMPLE.BANK"
+    },
+    {
+      "name": "desktopApp on permaban refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopApp\": \"com.example.bank\"}",
+      "accepted": false,
+      "error": "default-not-listed",
+      "detail": "com.example.bank"
+    },
+    {
+      "name": "axTreeApps off desktopAlwaysAllow refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"axTreeApps\": [\"com.example.other\"]}",
+      "accepted": false,
+      "error": "ax-tree-app-not-listed",
+      "detail": "com.example.other"
+    },
+    {
+      "name": "desktopListsSeal wrong type refused",
+      "text": "{\"version\": 2, \"desktopListsSeal\": 42}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "desktopListsSeal"
+    },
+    {
+      "name": "duplicate top-level JSON key refused",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}]}",
+      "accepted": false,
+      "error": "invalid-json"
+    }
+  ],
+  "migrationCases": [
+    {
+      "name": "v1 normal and high-reach apps migrate to v2 with via migrated",
+      "addedTimestamp": "2026-12-08T12:00:00Z",
+      "v1Text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"com.example.notes\", \"com.apple.Safari\"], \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"com.apple.Safari\"]}",
+      "expectedAlwaysAllow": [
+        { "id": "com.example.notes", "added": "2026-12-08T12:00:00Z", "via": "migrated" },
+        { "id": "com.apple.Safari", "added": "2026-12-08T12:00:00Z", "via": "migrated" }
+      ],
+      "expectedDesktopApp": "com.example.notes",
+      "expectedAxTreeApps": ["com.apple.Safari"],
+      "expectedSeal": "371+1OlSa0EWHRF4LV4UZmbUwDR/Tw6HIYKHJ+yY5jw="
+    },
+    {
+      "name": "v1 empty desktopApps migrates to empty desktopAlwaysAllow",
+      "addedTimestamp": "2026-12-08T12:00:00Z",
+      "v1Text": "{\"version\": 1, \"desktopApps\": []}",
+      "expectedAlwaysAllow": [],
+      "expectedDesktopApp": null,
+      "expectedAxTreeApps": null
+    },
+    {
+      "name": "v1 capabilities only migrates with nil desktopAlwaysAllow",
+      "addedTimestamp": "2026-12-08T12:00:00Z",
+      "v1Text": "{\"version\": 1, \"capabilities\": [\"read\", \"native-desktop\"]}",
+      "expectedAlwaysAllow": null,
+      "expectedDesktopApp": null,
+      "expectedAxTreeApps": null
+    }
+  ]
+}
