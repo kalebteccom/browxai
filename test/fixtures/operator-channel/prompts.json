@@ -138,13 +138,38 @@
       "request": "desktop app open, an app off the list",
       "buttons": ["Deny", "Allow"],
       "accessory": "none",
-      "ownerAuthentication": false,
+      "ownerAuthentication": true,
       "outcomes": [
         {
-          "name": "Allow",
+          "name": "Allow, authenticated",
           "press": 1,
+          "authentication": "authenticated",
           "answer": {
             "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication failed",
+          "press": 1,
+          "authentication": "failed",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Allow, authentication unavailable",
+          "press": 1,
+          "authentication": "unavailable",
+          "answer": {
+            "decision": "deny"
           }
         },
         {
@@ -230,8 +255,8 @@
           }
         }
       ],
-      "authenticationReason": "let an agent open an app on a connected phone",
-      "informativeIncludes": ["App on the phone: com.apple.Preferences"]
+      "authenticationReason": "let an AI agent open an app on your phone",
+      "informativeIncludes": ["Phone app: com.apple.Preferences"]
     },
     {
       "request": "secret fill, person only",
@@ -293,7 +318,7 @@
           }
         }
       ],
-      "authenticationReason": "let an agent type a stored secret into an app"
+      "authenticationReason": "let an AI agent fill a saved password"
     },
     {
       "request": "page permission",
@@ -443,13 +468,23 @@
       "request": "desktop app launch with no app",
       "buttons": ["Deny", "Allow"],
       "accessory": "none",
-      "ownerAuthentication": false,
+      "ownerAuthentication": true,
+      "authenticationReason": "let an AI agent open a desktop app",
       "outcomes": [
         {
-          "name": "Allow",
+          "name": "Allow, authenticated",
           "press": 1,
+          "authentication": "authenticated",
           "answer": {
             "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow, authentication cancelled",
+          "press": 1,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
           }
         },
         {
@@ -538,7 +573,7 @@
     },
     {
       "request": "await_human acknowledge",
-      "buttons": ["OK", "Abort"],
+      "buttons": ["OK", "Stop"],
       "accessory": "none",
       "ownerAuthentication": false,
       "outcomes": [
@@ -910,7 +945,7 @@
       "buttons": ["OK", "Cancel"],
       "accessory": "secret-text",
       "ownerAuthentication": false,
-      "informativeIncludes": ["The text is hidden as you type."],
+      "informativeIncludes": ["Your text stays hidden as you type."],
       "outcomes": [
         {
           "name": "OK with text",
@@ -983,6 +1018,77 @@
           "press": "abandoned",
           "answer": {
             "decision": "abort"
+          }
+        }
+      ]
+    },
+    {
+      "request": "desktop app open, rememberable",
+      "buttons": ["Deny", "Allow"],
+      "accessory": "always-allow",
+      "ownerAuthentication": true,
+      "signedFixture": true,
+      "outcomes": [
+        {
+          "name": "Allow once (box clear), authenticated",
+          "press": 1,
+          "rememberAlways": false,
+          "authentication": "authenticated",
+          "answer": {
+            "decision": "approve"
+          }
+        },
+        {
+          "name": "Allow always (box checked), authenticated, saved",
+          "press": 1,
+          "rememberAlways": true,
+          "authentication": "authenticated",
+          "persist": "saved",
+          "answer": {
+            "decision": "approve",
+            "remember": "saved"
+          }
+        },
+        {
+          "name": "Allow always (box checked), authenticated, persist failed",
+          "press": 1,
+          "rememberAlways": true,
+          "authentication": "authenticated",
+          "persist": "failed",
+          "answer": {
+            "decision": "approve",
+            "remember": "failed"
+          }
+        },
+        {
+          "name": "Allow always (box checked), authentication cancelled",
+          "press": 1,
+          "rememberAlways": true,
+          "authentication": "cancelled",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Deny with box checked",
+          "press": 0,
+          "rememberAlways": true,
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "Escape",
+          "press": "escape",
+          "answer": {
+            "decision": "deny"
+          }
+        },
+        {
+          "name": "abandoned",
+          "press": "abandoned",
+          "answer": {
+            "decision": "deny"
           }
         }
       ]

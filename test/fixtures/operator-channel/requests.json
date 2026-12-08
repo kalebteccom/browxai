@@ -900,6 +900,47 @@
         "daemonTimeoutMs": 300000,
         "shownWhenOnlyDesktopAppOpens": false
       }
+    },
+    {
+      "name": "desktop app open, rememberable",
+      "id": "req_00000000000000000000000000000022",
+      "createdAt": 1790000000000,
+      "ask": {
+        "session": "notes",
+        "timeoutMs": 90000,
+        "prompt": {
+          "kind": "approval",
+          "scope": "native_desktop_app",
+          "tool": "open_session",
+          "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+          "app": "com.example.Notes",
+          "rememberable": true
+        }
+      },
+      "class": "page",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_00000000000000000000000000000022",
+        "session": "notes",
+        "createdAt": 1790000000000,
+        "expiresAt": 1790000090000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "open_session \"com.example.Notes\" on this desktop (not on BROWX_DESKTOP_APPS)",
+        "app": "com.example.Notes",
+        "rememberable": true,
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "app": {
+        "kind": "approval",
+        "grantAllowed": false,
+        "refusal": "deny",
+        "daemonTimeoutMs": 90000,
+        "shownWhenOnlyDesktopAppOpens": true
+      }
     }
   ]
 }

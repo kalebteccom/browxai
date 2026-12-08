@@ -125,9 +125,10 @@ final class OperatorHost {
     }
 
     /// The person's answer to the prompt on screen. Never with a grant: an
-    /// Allow from this app covers one request.
+    /// Allow from this app covers one request (plus an optional `remember`
+    /// result on a rememberable desktop prompt after sealed persistence).
     func answer(id: String, _ answer: OperatorUIAnswer) {
-        server?.answer(id: id, OperatorUIAnswer(decision: answer.decision, value: answer.value))
+        server?.answer(id: id, OperatorUIAnswer(decision: answer.decision, value: answer.value, remember: answer.remember))
     }
 
     /// Refuse what is open, remove the socket and the token, release the lock.

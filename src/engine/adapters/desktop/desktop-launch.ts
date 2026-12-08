@@ -90,6 +90,8 @@ export type DesktopOpenConfirm = (
     category?: string;
     rememberable?: boolean;
     expiryDays?: number;
+    axTree?: boolean;
+    backgroundAx?: boolean;
   },
 ) => Promise<ConfirmDecision>;
 
@@ -307,6 +309,7 @@ export async function launchDesktopSession(
         ...(verdict.category ? { category: verdict.category } : {}),
         ...(verdict.rememberable ? { rememberable: true } : {}),
         ...(verdict.expiryDays !== undefined ? { expiryDays: verdict.expiryDays } : {}),
+        ...(axTree ? { axTree: true } : {}),
       });
     } finally {
       releasePrompt();

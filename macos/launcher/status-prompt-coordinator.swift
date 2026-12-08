@@ -1,11 +1,14 @@
-// Runs the prompt flow (status-prompt-flow-model.swift) against three seams: the
-// alert presenter, the owner authenticator and the installed-app name lookup.
-// It is the operator host's prompt sink, so prompts and dismissals arrive here
-// one at a time on the owner's queue (the main queue in the app), and answers go
-// back to the server, which checks each one before it is sent.
+// Runs the prompt flow (status-prompt-flow-model.swift) against four seams:
+// the alert presenter, the owner authenticator, the installed-app facts lookup
+// (name + code-signing verification off the main queue), and the sealed
+// Always-Allow writer (with cancellation support). It is the operator host's
+// prompt sink, so prompts and dismissals arrive here one at a time on the
+// owner's queue (the main queue in the app), and answers go back to the server,
+// which checks each one before it is sent.
 //
-// No AppKit here. status-prompt-alert.swift holds the NSAlert presenter and the
-// LaunchServices name lookup; the self-check uses fakes.
+// No AppKit here. status-prompt-alert.swift holds the NSAlert presenter and
+// status-desktop-app-facts-io.swift holds LaunchServices + Security.framework
+// + sealed settings persistence; the self-check uses fakes.
 
 import Foundation
 
@@ -19,31 +22,56 @@ protocol PromptPresenter: AnyObject {
     func abort()
 }
 
-/// The name an installed app's bundle gives for a bundle id, or nil.
-protocol ApprovalAppNames: AnyObject {
-    func installedName(bundleID: String) -> String?
+/// No-op fail-closed Always-Allow writer used only when a caller does not wire
+/// a real persistence store. Always reports `.failed` (or `.cancelled`).
+final class UnavailableDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
+    func persistAlwaysAllow(
+        bundleID: String,
+        cancel: PersistCancellationToken,
+        completion: @escaping (DesktopAlwaysAllowPersistResult) -> Void
+    ) {
+        completion(cancel.isCancelled ? .cancelled : .failed)
+    }
 }
 
 final class PromptCoordinator: OperatorPromptSink {
     private var flow: PromptFlow
     private let presenter: PromptPresenter
-    private let authenticator: OwnerAuthenticator
+    private let authenticator: DesktopOwnerAuthenticator
+    private let facts: DesktopAppFactsProvider
+    private let factsTimeout: TimeInterval
+    private let persister: DesktopAlwaysAllowWriter
     private let answer: (String, OperatorUIAnswer) -> Void
     private let onNotice: (String) -> Void
+    private var persistTokens: [String: PersistCancellationToken] = [:]
+    private var cancelledFactsIds: Set<String> = []
 
     init(
-        presenter: PromptPresenter, authenticator: OwnerAuthenticator, names: ApprovalAppNames,
-        answer: @escaping (String, OperatorUIAnswer) -> Void, onNotice: @escaping (String) -> Void
+        presenter: PromptPresenter,
+        authenticator: DesktopOwnerAuthenticator,
+        facts: DesktopAppFactsProvider,
+        factsTimeout: TimeInterval = desktopAppFactsTimeoutSeconds,
+        persister: DesktopAlwaysAllowWriter = UnavailableDesktopAlwaysAllowWriter(),
+        strings: AppStrings = .mainBundle,
+        alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+        answer: @escaping (String, OperatorUIAnswer) -> Void,
+        onNotice: @escaping (String) -> Void
     ) {
         self.presenter = presenter
         self.authenticator = authenticator
+        self.facts = facts
+        self.factsTimeout = factsTimeout
+        self.persister = persister
         self.answer = answer
         self.onNotice = onNotice
-        flow = PromptFlow { [weak names] request in
-            // Only a well-formed bundle id is looked up.
-            let installed = approvalIsShowable(request) ? names?.installedName(bundleID: request.app) : nil
-            return buildPromptContent(request, installedName: installed)
-        }
+        flow = PromptFlow(
+            strings: strings,
+            alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+            asyncContent: { request, appFacts in
+                buildPromptContent(
+                    request, facts: appFacts, strings: strings,
+                    alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
+            })
     }
 
     var phase: PromptFlow.Phase { flow.phase }
@@ -55,6 +83,15 @@ final class PromptCoordinator: OperatorPromptSink {
     private func run(_ effects: [PromptUIEffect]) {
         for effect in effects {
             switch effect {
+            case .resolveAppFacts(let id, let bundleID):
+                cancelledFactsIds.remove(id)
+                facts.resolveAppFacts(bundleID: bundleID, timeout: factsTimeout) { [weak self] appFacts in
+                    guard let self = self else { return }
+                    if self.cancelledFactsIds.remove(id) != nil { return }
+                    self.run(self.flow.factsResolved(id: id, appFacts))
+                }
+            case .cancelAppFacts(let id):
+                cancelledFactsIds.insert(id)
             case .show(let id, let content):
                 presenter.show(content) { [weak self] ret in
                     guard let self = self else { return }
@@ -69,9 +106,20 @@ final class PromptCoordinator: OperatorPromptSink {
                 }
             case .cancelAuthentication:
                 authenticator.cancel()
+            case .persistAlwaysAllow(let id, let bundleID):
+                let token = PersistCancellationToken()
+                persistTokens[id] = token
+                persister.persistAlwaysAllow(bundleID: bundleID, cancel: token) { [weak self] result in
+                    guard let self = self else { return }
+                    self.persistTokens.removeValue(forKey: id)
+                    self.run(self.flow.persistenceFinished(id: id, result))
+                }
+            case .cancelPersistence(let id):
+                persistTokens[id]?.cancel()
             case .answer(let id, let ui):
-                // The app never sends a grant: an Allow covers one request.
-                answer(id, OperatorUIAnswer(decision: ui.decision, value: ui.value))
+                // The app never sends a grant: an Allow covers one request
+                // (plus an optional `remember` result after sealed persistence).
+                answer(id, OperatorUIAnswer(decision: ui.decision, value: ui.value, remember: ui.remember))
             case .notice(let line):
                 onNotice(line)
             }

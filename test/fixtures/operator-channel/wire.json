@@ -566,6 +566,56 @@
         "decision": "deny",
         "code": "bad-app"
       }
+    },
+    {
+      "name": "a desktop approval with rememberable true",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 91000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "app": "com.example.Notes",
+        "rememberable": true,
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "request",
+        "kind": "approval",
+        "grantAllowed": false,
+        "app": "com.example.Notes",
+        "rememberable": true
+      }
+    },
+    {
+      "name": "a desktop approval with non-boolean rememberable",
+      "frame": {
+        "v": 1,
+        "type": "request",
+        "id": "req_w",
+        "session": "default",
+        "createdAt": 1000,
+        "expiresAt": 91000,
+        "kind": "approval",
+        "scope": "native_desktop_app",
+        "tool": "open_session",
+        "summary": "s",
+        "app": "com.example.Notes",
+        "rememberable": "yes",
+        "untrusted": ["summary", "session"],
+        "answers": ["approve", "deny"]
+      },
+      "expect": {
+        "parse": "refuse",
+        "decision": "deny",
+        "code": "bad-rememberable"
+      }
     }
   ]
 }

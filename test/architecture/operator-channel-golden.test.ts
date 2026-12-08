@@ -238,11 +238,10 @@ describe("operator channel golden files", () => {
         c.createdAt,
       );
       if (c.frame.kind === "approval") expect(p.buttons, p.request).toEqual(["Deny", "Allow"]);
-      // Owner authentication: the person-only scopes, and a desktop app open
-      // only when browxai names a high-reach category.
+      // Owner authentication: every person-only scope, including every
+      // `native_desktop_app` prompt (RFC 0025 section 1.3 & Slice P5).
       expect(p.ownerAuthentication, p.request).toBe(
-        limits.personOnlyScopes.includes(String(c.frame.scope)) &&
-          (c.frame.scope !== "native_desktop_app" || c.frame.category !== undefined),
+        limits.personOnlyScopes.includes(String(c.frame.scope)),
       );
       expect(p.outcomes.length, p.request).toBeGreaterThan(1);
       for (const o of p.outcomes) {
