@@ -1,12 +1,19 @@
 // `browxai doctor` output. The default is a short summary, one line per area with
-// a tick or a cross, failures first, each with its next step. `--verbose` prints
-// every row, including the opt-in engine rows.
+// a tick or a cross, failures first, each with its next step and finding code.
+// `--verbose` prints every row, including the opt-in engine rows and full paths.
 
 import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator, type Translator } from "../i18n/translate.js";
 import { docsUrl } from "../util/docs-links.js";
 import type { Check } from "./doctor.js";
+import {
+  isFirstRunSoftened,
+  SEVERITY_RANK,
+  shouldShowPreSetupLead,
+  type ResolvedFinding,
+} from "./doctor-findings.js";
 import { SHORT_COMMAND } from "./short-command.js";
+import { paint } from "./ui/style.js";
 
 /** Row names grouped into the areas the summary shows, in display order. */
 const AREAS: ReadonlyArray<readonly [label: string, rows: readonly string[]]> = [
@@ -16,7 +23,7 @@ const AREAS: ReadonlyArray<readonly [label: string, rows: readonly string[]]> = 
   ["runtime", ["runtime"]],
   ["workspace", ["workspace"]],
   ["browser", ["chrome", "chromium", "chromium-sandbox"]],
-  ["capabilities", ["capabilities", "byob-attach"]],
+  ["capabilities", ["capabilities", "byob-attach", "capabilities-saved"]],
   ["attach", ["cdp-attach"]],
   ["settings", ["test-attrs", "confirm-hooks", "origins", "tool-list", "tool-profile"]],
   ["plugins", ["plugins"]],
@@ -25,12 +32,12 @@ const AREAS: ReadonlyArray<readonly [label: string, rows: readonly string[]]> = 
   ["android-device", ["android-device", "android-pinch"]],
 ];
 
-type State = "fail" | "warn" | "ok";
+type State = "fail" | "warn" | "setup" | "ok";
 
 interface Area {
   label: string;
   state: State;
-  /** Rows that explain the state: the failing or warning ones. */
+  /** Rows that explain the state: the failing, warning, or setup rows. */
   shown: Check[];
 }
 
@@ -63,12 +70,12 @@ export function summarize(checks: readonly Check[]): Area[] {
   return areas;
 }
 
-const GLYPH: Record<State, string> = { fail: "✗", warn: "⚠", ok: "✓" };
-const RANK: Record<State, number> = { fail: 0, warn: 1, ok: 2 };
+const GLYPH: Record<State, string> = { fail: "✗", warn: "⚠", setup: "−", ok: "✓" };
+const RANK: Record<State, number> = { fail: 0, warn: 1, setup: 2, ok: 3 };
 
 export interface DoctorOutput {
   text: string;
-  /** False when any row failed. Warnings and informational rows never fail doctor. */
+  /** False when any non-softened row or post-setup blocking finding failed. */
   allOk: boolean;
 }
 
@@ -80,6 +87,12 @@ export interface DoctorFormatOptions {
   command?: string;
   /** The language of the catalog lines. English when absent. */
   lang?: Lang;
+  /** Resolved findings from `findingsFrom(registry, facts, "cli")`. */
+  findings?: readonly ResolvedFinding[];
+  /** Whether first-run setup has completed once. Defaults to true when omitted. */
+  completedOnce?: boolean;
+  /** Enable ANSI dim styling for finding codes (TTY only). */
+  colour?: boolean;
 }
 
 /** The command a person runs `init` with: the short one when it is on PATH. */
@@ -89,14 +102,56 @@ function initCommand(command: string): string {
     : "npx browxai init <dir>";
 }
 
+function isRowSoftened(
+  row: Check,
+  byCode: ReadonlyMap<string, ResolvedFinding>,
+  completedOnce: boolean,
+): boolean {
+  if (completedOnce || !row.findingCode) return false;
+  const finding = byCode.get(row.findingCode);
+  return finding !== undefined && isFirstRunSoftened(finding, completedOnce);
+}
+
+/** Compute exit health: non-softened check failures or non-softened blocking findings fail. */
+export function computeDoctorOk(
+  checks: readonly Check[],
+  findings: readonly ResolvedFinding[],
+  completedOnce: boolean,
+): boolean {
+  const byCode = new Map(findings.map((f) => [f.code, f]));
+  const checksOk = checks.every((c) => c.ok || isRowSoftened(c, byCode, completedOnce));
+  if (!checksOk) return false;
+  const blockingFinding = findings.some(
+    (f) => f.severity === "blocking" && !isFirstRunSoftened(f, completedOnce),
+  );
+  return !blockingFinding;
+}
+
 export function formatDoctor(checks: readonly Check[], opts: DoctorFormatOptions): DoctorOutput {
-  const allOk = checks.every((c) => c.ok);
+  const findings = opts.findings ?? [];
+  const hasFindingsInput = opts.findings !== undefined;
+  const completedOnce = opts.completedOnce ?? true;
+  const colour = opts.colour ?? false;
+  const allOk = hasFindingsInput
+    ? computeDoctorOk(checks, findings, completedOnce)
+    : checks.every((c) => c.ok);
   const i18n = createTranslator(opts.lang ?? DEFAULT_LANG);
   const command = opts.command ?? "npx -y browxai";
+  const preSetup = shouldShowPreSetupLead(findings, completedOnce);
   return {
     text: opts.verbose
-      ? verbose(checks, opts.version, allOk)
-      : brief(checks, { version: opts.version, allOk, command, i18n }),
+      ? verbose(checks, { version: opts.version, allOk, findings, preSetup, i18n, colour })
+      : brief(checks, {
+          version: opts.version,
+          allOk,
+          command,
+          i18n,
+          findings,
+          hasFindingsInput,
+          completedOnce,
+          preSetup,
+          colour,
+        }),
     allOk,
   };
 }
@@ -118,13 +173,47 @@ export function hidePaths(text: string, word: string): string {
   });
 }
 
-function verbose(checks: readonly Check[], version: string, allOk: boolean): string {
-  let out = `browxai doctor (v${version}): environment and connectivity\n\n`;
+interface VerboseContext {
+  version: string;
+  allOk: boolean;
+  findings: readonly ResolvedFinding[];
+  preSetup: boolean;
+  i18n: Translator;
+  colour: boolean;
+}
+
+function codeSuffix(code: string | undefined, colour: boolean): string {
+  return code ? `  ${paint(code, "dim", colour)}` : "";
+}
+
+function verbose(checks: readonly Check[], ctx: VerboseContext): string {
+  const { version, allOk, findings, preSetup, i18n, colour } = ctx;
+  let out = preSetup
+    ? `${i18n.t("doctor.lead.not-set-up", { command: `${SHORT_COMMAND} setup` })}\n\n`
+    : "";
+  out += `browxai doctor (v${version}): environment and connectivity\n\n`;
+  const attachedCodes = new Set<string>();
   for (const c of checks) {
+    if (c.findingCode) attachedCodes.add(c.findingCode);
     const glyph = c.info ? "−" : c.warn ? "⚠" : c.ok ? "✓" : "✗";
     out += `  ${glyph} ${c.name.padEnd(12)} ${c.detail}\n`;
-    if ((!c.ok || c.warn) && c.fix) out += `    fix: ${c.fix}\n`;
+    if ((!c.ok || c.warn) && c.fix) {
+      out += `    fix: ${c.fix}${codeSuffix(c.findingCode, colour)}\n`;
+    } else if (c.findingCode) {
+      const f = findings.find((x) => x.code === c.findingCode);
+      if (f?.fix) out += `    fix: ${f.fix}${codeSuffix(f.code, colour)}\n`;
+    }
     if (c.info && c.enable) out += `    enable with: ${c.enable}\n`;
+  }
+  const extra = findings.filter((f) => !attachedCodes.has(f.code));
+  if (extra.length > 0) {
+    out += "\n";
+    for (const f of extra) {
+      const glyph = f.severity === "blocking" ? "✗" : f.severity === "attention" ? "⚠" : "−";
+      out += `  ${glyph} ${f.area.padEnd(12)} ${f.title}. ${f.body}\n`;
+      if (f.fix) out += `    fix: ${f.fix}${codeSuffix(f.code, colour)}\n`;
+      for (const detail of f.verboseDetails ?? []) out += `    detail: ${detail}\n`;
+    }
   }
   out += `\n${
     allOk
@@ -139,45 +228,158 @@ interface BriefContext {
   allOk: boolean;
   command: string;
   i18n: Translator;
+  findings: readonly ResolvedFinding[];
+  hasFindingsInput: boolean;
+  completedOnce: boolean;
+  preSetup: boolean;
+  colour: boolean;
 }
 
-function brief(checks: readonly Check[], ctx: BriefContext): string {
-  const { version, allOk, i18n } = ctx;
-  const hidden = i18n.t("doctor.path-hidden");
-  const one = (detail: string): string => hidePaths(oneLine(detail), hidden);
-  const areas = summarize(checks)
+function findingState(finding: ResolvedFinding, completedOnce: boolean): State {
+  if (isFirstRunSoftened(finding, completedOnce)) return "setup";
+  if (finding.severity === "blocking") return "fail";
+  if (finding.severity === "attention") return "warn";
+  return "setup";
+}
+
+function findingHeadline(
+  finding: ResolvedFinding,
+  completedOnce: boolean,
+  i18n: Translator,
+): string {
+  if (isFirstRunSoftened(finding, completedOnce)) {
+    return `${i18n.t("doctor.first-run.row")}: ${finding.title}`;
+  }
+  return `${finding.title}. ${finding.body}`;
+}
+
+function buildDisplayAreas(checks: readonly Check[], ctx: BriefContext): Area[] {
+  const byCode = new Map(ctx.findings.map((f) => [f.code, f]));
+  const attachedCodes = new Set<string>();
+  const base = summarize(checks).map((area): Area => {
+    for (const r of area.shown) {
+      if (r.findingCode) attachedCodes.add(r.findingCode);
+    }
+    if (
+      (area.state === "fail" || area.state === "warn") &&
+      area.shown.length > 0 &&
+      area.shown.every((r) => isRowSoftened(r, byCode, ctx.completedOnce))
+    ) {
+      return { ...area, state: "setup" };
+    }
+    return area;
+  });
+
+  const extra = [...ctx.findings]
+    .filter((f) => !attachedCodes.has(f.code))
+    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+
+  for (const finding of extra) {
+    const state = findingState(finding, ctx.completedOnce);
+    const row: Check = {
+      name: finding.area,
+      ok: state !== "fail",
+      ...(state === "warn" ? { warn: true } : {}),
+      ...(state === "setup" ? { info: true } : {}),
+      detail: findingHeadline(finding, ctx.completedOnce, ctx.i18n),
+      fix: finding.fix,
+      findingCode: finding.code,
+    };
+    base.push({ label: finding.area, state, shown: [row] });
+  }
+
+  return base
     .map((a, i) => ({ a, i }))
     .sort((x, y) => RANK[x.a.state] - RANK[y.a.state] || x.i - y.i)
     .map(({ a }) => a);
-  const width = Math.max(...areas.map((a) => a.label.length)) + 2;
-  let out = `browxai doctor (v${version})\n\n`;
+}
+
+function brief(checks: readonly Check[], ctx: BriefContext): string {
+  const { version, i18n, colour, preSetup } = ctx;
+  const byCode = new Map(ctx.findings.map((f) => [f.code, f]));
+  const hidden = i18n.t("doctor.path-hidden");
+  const nextWord = i18n.t("ui.next");
+  const one = (detail: string): string => hidePaths(oneLine(detail), hidden);
+  const areas = buildDisplayAreas(checks, ctx);
+  const width = Math.max(0, ...areas.map((a) => a.label.length)) + 2;
+
+  let out = preSetup
+    ? `${i18n.t("doctor.lead.not-set-up", { command: `${SHORT_COMMAND} setup` })}\n\n`
+    : "";
+  out += `browxai doctor (v${version})\n\n`;
+
   for (const a of areas) {
     if (a.state === "ok") {
       out += `  ${GLYPH[a.state]} ${a.label}\n`;
       continue;
     }
-    out += `  ${GLYPH[a.state]} ${a.label.padEnd(width)}`;
-    out += `${one(a.shown[0]!.detail)}\n`;
+    const first = a.shown[0]!;
+    const firstFinding = first.findingCode ? byCode.get(first.findingCode) : undefined;
+    const firstText = firstFinding
+      ? findingHeadline(firstFinding, ctx.completedOnce, i18n)
+      : one(first.detail);
+    out += `  ${GLYPH[a.state]} ${a.label.padEnd(width)}${firstText}\n`;
+
     for (const [n, row] of a.shown.entries()) {
-      if (n > 0) out += `    ${row.name}: ${one(row.detail)}\n`;
-      if (row.fix) out += `    next: ${hidePaths(row.fix, hidden)}\n`;
+      const finding = row.findingCode ? byCode.get(row.findingCode) : undefined;
+      if (n > 0) {
+        const text = finding ? findingHeadline(finding, ctx.completedOnce, i18n) : one(row.detail);
+        out += `    ${row.name}: ${text}\n`;
+      }
+      const fixText = finding ? finding.fix : row.fix ? hidePaths(row.fix, hidden) : undefined;
+      if (fixText) {
+        out += `    ${nextWord} ${fixText}${codeSuffix(row.findingCode, colour)}\n`;
+      }
     }
   }
-  const failed = areas.filter((a) => a.state === "fail").length;
+
   out += "\n";
+  out += formatBriefFooter(areas, ctx);
+  return out;
+}
+
+function formatBriefFooter(areas: readonly Area[], ctx: BriefContext): string {
+  const { allOk, i18n, findings, hasFindingsInput, completedOnce, preSetup } = ctx;
+  const failed = areas.filter((a) => a.state === "fail").length;
+
+  if (hasFindingsInput) {
+    const actionable = findings.filter(
+      (f) => f.severity === "blocking" || f.severity === "attention",
+    );
+    const nonSoftenedActionable = actionable.filter((f) => !isFirstRunSoftened(f, completedOnce));
+    if (allOk && preSetup) {
+      const count = findings.length;
+      const summary = count > 0 ? `${i18n.tn("doctor.attention", count)}. ` : "";
+      return `${summary}${i18n.t("doctor.summary.other-client", { init: initCommand(ctx.command), url: docsUrl.gettingStartedConnect })}\n`;
+    }
+    if (allOk && nonSoftenedActionable.length > 0) {
+      return (
+        `${i18n.tn("doctor.attention", nonSoftenedActionable.length)}. ${i18n.t("doctor.summary.connect", { command: ctx.command })}\n` +
+        `${i18n.t("doctor.summary.other-client", { init: initCommand(ctx.command), url: docsUrl.gettingStartedConnect })}\n`
+      );
+    }
+    if (!allOk) {
+      const attentionCount = Math.max(failed, nonSoftenedActionable.length);
+      return (
+        `${i18n.tn("doctor.attention", attentionCount)}.\n` +
+        `Common errors: ${docsUrl.troubleshooting}. Every row: \`browxai doctor --verbose\`.\n`
+      );
+    }
+  }
+
   if (allOk) {
     const lead = areas.some((a) => a.state === "warn")
       ? "Nothing failed, but read the ⚠ above."
-      : "All good.";
-    out +=
+      : i18n.t("doctor.all-good");
+    return (
       `${lead} ${i18n.t("doctor.summary.connect", { command: ctx.command })}\n` +
-      `${i18n.t("doctor.summary.other-client", { init: initCommand(ctx.command), url: docsUrl.gettingStartedConnect })}\n`;
-  } else {
-    out +=
-      `${failed} ${failed === 1 ? "area needs" : "areas need"} a fix. Fix ${failed === 1 ? "it" : "them"}, then run \`browxai doctor\` again.\n` +
-      `Common errors: ${docsUrl.troubleshooting}. Every row: \`browxai doctor --verbose\`.\n`;
+      `${i18n.t("doctor.summary.other-client", { init: initCommand(ctx.command), url: docsUrl.gettingStartedConnect })}\n`
+    );
   }
-  return out;
+  return (
+    `${failed} ${failed === 1 ? "area needs" : "areas need"} a fix. Fix ${failed === 1 ? "it" : "them"}, then run \`browxai doctor\` again.\n` +
+    `Common errors: ${docsUrl.troubleshooting}. Every row: \`browxai doctor --verbose\`.\n`
+  );
 }
 
 /** A row detail on one line. */

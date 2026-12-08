@@ -7,6 +7,9 @@
 // refuses the whole file. Codes are stable: never renamed, and a retired code moves
 // to `retired` with its replacement.
 
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DETECTORS } from "./findings-from.js";
 
 export const SEVERITIES = ["blocking", "attention", "info"] as const;
@@ -265,4 +268,21 @@ export function parseFindingsRegistry(text: string): FindingsRegistry {
   const problems = validateFindingsRegistry(raw);
   if (problems.length > 0) throw new FindingsRegistryError(problems);
   return raw as FindingsRegistry;
+}
+
+let cachedDefaultRegistry: FindingsRegistry | undefined;
+
+/** Load and validate the checked-in `findings.json` registry. Looks beside the
+ *  running module first (`src/doctor/` or `dist/doctor/`) and falls back to the
+ *  repo's `src/doctor/findings.json` when running compiled output without assets. */
+export function loadFindingsRegistry(path?: string): FindingsRegistry {
+  if (path !== undefined) {
+    return parseFindingsRegistry(readFileSync(path, "utf8"));
+  }
+  if (cachedDefaultRegistry !== undefined) return cachedDefaultRegistry;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const adjacent = join(here, "findings.json");
+  const resolved = existsSync(adjacent) ? adjacent : join(here, "../../src/doctor/findings.json");
+  cachedDefaultRegistry = parseFindingsRegistry(readFileSync(resolved, "utf8"));
+  return cachedDefaultRegistry;
 }

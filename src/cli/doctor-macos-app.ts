@@ -53,21 +53,66 @@ function verify(run: CommandRunner, app: string): Verification {
   return { state: "failed", reason: line ? line.slice(0, 120) : `codesign exited ${r.status}` };
 }
 
+/** Structured login-item registration state reported by the app's launcher. */
+export type LoginAgentState =
+  "registered" | "not-registered" | "needs-approval" | "not-found" | "unknown";
+
+interface LoginAgentProbe {
+  readonly state: LoginAgentState;
+  readonly detail: string;
+}
+
 /** Whether the login agent is registered, asked of the launcher's `login-item status`.
  *  Undefined when the launcher does not answer, so an app without the command shows nothing. */
-function loginAgent(run: CommandRunner, app: string): string | undefined {
+function loginAgent(
+  run: CommandRunner,
+  app: string,
+): {
+  launcher?: string;
+  probe?: LoginAgentProbe;
+} {
   const launcher = appLauncherOf(run, app);
-  if (!launcher) return undefined;
+  if (!launcher) return {};
   const r = run(launcher, ["login-item", "status"]);
-  if (r.status !== 0) return undefined;
+  if (r.status !== 0 && r.stdout.trim() === "") return { launcher };
+  // Note: the launcher exits 2 when status is not-registered / requires-approval / not-found
+  // and prints the status line on stdout. Keep original behaviour when status !== 0 for
+  // unrecognized output so older tests that return status 1 with empty stdout show nothing.
   const status = firstLine(r.stdout).toLowerCase();
-  if (/not\s*registered/.test(status)) return "login agent not registered";
-  if (/not\s*found/.test(status)) return "login agent not found in the app";
-  if (/requires?\s*approval/.test(status)) {
-    return "login agent waits for approval in System Settings, Login Items";
+  if (/not\s*registered/.test(status)) {
+    return {
+      launcher,
+      probe: { state: "not-registered", detail: "login agent not registered" },
+    };
   }
-  if (/enabled|registered/.test(status)) return "login agent registered";
-  return "login agent status unknown";
+  if (/not\s*found/.test(status)) {
+    return {
+      launcher,
+      probe: { state: "not-found", detail: "login agent not found in the app" },
+    };
+  }
+  if (/requires?\s*approval/.test(status)) {
+    return {
+      launcher,
+      probe: {
+        state: "needs-approval",
+        detail: "login agent waits for approval in System Settings, Login Items",
+      },
+    };
+  }
+  if (r.status === 0 && /enabled|registered/.test(status)) {
+    return {
+      launcher,
+      probe: { state: "registered", detail: "login agent registered" },
+    };
+  }
+  if (r.status === 0) {
+    return {
+      launcher,
+      probe: { state: "unknown", detail: "login agent status unknown" },
+    };
+  }
+  return { launcher };
 }
 
 function row(detail: string, fix?: string): Check {
@@ -80,6 +125,9 @@ function row(detail: string, fix?: string): Check {
 export interface MacosAppFacts {
   row: Check;
   app?: string;
+  launcher?: string;
+  signatureValid?: boolean;
+  loginAgent?: LoginAgentState;
 }
 
 /**
@@ -107,6 +155,7 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
     if (/not signed at all/i.test(text)) {
       return {
         app,
+        signatureValid: false,
         row: row(
           `${where}: not signed`,
           "install the release build of the app. An unsigned app has no stable identity, so macOS asks for permissions again after an update.",
@@ -134,7 +183,7 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
         ? `signature does not verify (${verified.reason})`
         : "signature check did not run",
   ];
-  if (login) parts.push(login);
+  if (login.probe) parts.push(login.probe.detail);
   const detail = `${where}: ${parts.join(", ")}`;
 
   const fixes: string[] = [];
@@ -151,5 +200,17 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
       "the release build has the hardened runtime on, and Apple's notarization requires it. Install the release build.",
     );
   }
-  return { app, row: row(detail, fixes.length > 0 ? fixes.join(" ") : undefined) };
+  const signatureValid =
+    verified.state === "ok" && Boolean(sig.team) && sig.runtime
+      ? true
+      : verified.state === "failed" || !sig.team || !sig.runtime
+        ? false
+        : undefined;
+  return {
+    app,
+    launcher: login.launcher,
+    signatureValid,
+    loginAgent: login.probe?.state,
+    row: row(detail, fixes.length > 0 ? fixes.join(" ") : undefined),
+  };
 }

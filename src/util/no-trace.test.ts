@@ -112,12 +112,17 @@ describe("no-trace contract — static source guard", () => {
     // person's own setup record into the per-user setup directory (mode 0700, file 0600),
     // never the workspace: the workspace refuses tool paths at or under that directory
     // (util/workspace.ts), and the daemon never imports this module (architecture test).
+    // cli/doctor-command-link.ts runs only in `browxai doctor --fix command.not-on-path`
+    // and creates the user's own `~/.local/bin` fallback directory (mode 0755) when no
+    // eligible PATH directory exists, before handing off to setup/command-link-write.ts.
+    // It never runs in the server and never writes a workspace artifact.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
       "cli/init-user-config.ts",
       "cli/shell-out.ts",
       "cli/runtime-agent.ts",
+      "cli/doctor-command-link.ts",
       "engine/adapters/desktop/helper-installer.ts",
       "setup/command-link-write.ts",
       "setup/setup-record-file.ts",

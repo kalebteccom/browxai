@@ -10,12 +10,14 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { DoctorFacts } from "../doctor/findings-from.js";
+import { loadFindingsRegistry } from "../doctor/findings-registry.js";
+import type { SetupRecordRead } from "../setup/setup-record-file.js";
 import type { Capability } from "../util/capabilities.js";
 import { confirmHookRows } from "./doctor-confirm-hooks.js";
 import { resolveConfig } from "../util/config.js";
 import { resolveOriginPolicy, describePolicy } from "../policy/origin.js";
 import { resolveWorkspace } from "../util/workspace.js";
-import { PACKAGE_VERSION } from "../util/version.js";
 import { ConfigStore } from "../util/config-store.js";
 import { pluginChecks } from "./doctor-plugins.js";
 import { probeCdp } from "./doctor-cdp.js";
@@ -24,7 +26,7 @@ import { capabilitiesRow, savedCapabilitiesRow } from "./doctor-capabilities.js"
 import { toolListRow } from "./doctor-tool-list.js";
 import { toolProfileRow } from "./doctor-tool-profile.js";
 import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
-import { macosAppCheck } from "./doctor-macos-daemon.js";
+import { macosAppCheckDetailed } from "./doctor-macos-daemon.js";
 import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
 import { androidDeviceChecks, androidPinchChecks } from "./doctor-android-device.js";
@@ -46,13 +48,27 @@ import {
   type EngineKind,
 } from "../engine/index.js";
 import { docsUrl } from "../util/docs-links.js";
-import { formatDoctor } from "./doctor-summary.js";
-import { appWrapperOf, runningAppBundle } from "./macos-app.js";
+import { resolveCliLang } from "./cli-lang.js";
+import { findInstalledChrome } from "./chrome-launch.js";
+import { DOCTOR_USAGE, parseDoctorArgs } from "./doctor-args.js";
+import type { ClientConfigSnapshot } from "./doctor-clients.js";
+import { collectDoctorState, probeCommandPath } from "./doctor-facts.js";
+import type { RunDoctorFixOptions } from "./doctor-fix.js";
+import { finishDoctor } from "./doctor-report.js";
+import type { ClientSystem } from "./init-clients.js";
+import { appWrapperOf, runningAppBundle, type CommandRunner } from "./macos-app.js";
 import { runtimeLauncherFor } from "./runtime-layout.js";
-import { commandOnPath, realExecutable, realPaths, SHORT_COMMAND } from "./short-command.js";
+import {
+  realExecutable,
+  realPaths,
+  SHORT_COMMAND,
+  type ExecutableLookup,
+} from "./short-command.js";
 import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
 import { isBundledChannel } from "../session/chromium-launch-posture.js";
+
+export { DOCTOR_USAGE, parseDoctorArgs, type DoctorOpts } from "./doctor-args.js";
 
 export interface Check {
   name: string;
@@ -67,14 +83,9 @@ export interface Check {
   /** Warning row: ok, so it never fails doctor, but printed with ⚠ and its
    *  `fix` line. */
   warn?: boolean;
+  /** Stable finding code from `src/doctor/findings.json` when this row raised one. */
+  findingCode?: string;
 }
-
-/** Printed to stdout for `--help` (exit 0, from `cli.ts`) and to stderr when
- *  the arguments are wrong (exit 2). */
-export const DOCTOR_USAGE =
-  "usage: browxai doctor [--verbose] [--json]\n" +
-  "  --verbose   print every check, including the opt-in engines (on macOS, also where browxai runs from)\n" +
-  "  --json      print every check as one JSON document: { version, ok, checks }. Same exit code\n";
 
 /** Seams a test or the command registration can set. */
 export interface DoctorDeps {
@@ -83,6 +94,32 @@ export interface DoctorDeps {
   lang?: Lang;
   /** Whether the first `browxai` on PATH is one of `own`. */
   onPath?: (own: readonly string[]) => boolean;
+  /** Override setup record reading in tests. */
+  readRecord?: () => SetupRecordRead;
+  /** Override client config inspection in tests. */
+  clientSystem?: ClientSystem;
+  /** Override stdin TTY detection for `--fix` tests. */
+  stdinIsTTY?: boolean;
+  /** Override colour/dim output detection. */
+  colour?: boolean;
+  /** Override fix action dependencies in tests. */
+  fixDeps?: Partial<RunDoctorFixOptions["context"]>;
+  /** Override external command runner for probes. */
+  runCommand?: CommandRunner;
+  /** Override binary lookup on PATH. */
+  lookupBinary?: ExecutableLookup;
+  /** Deterministic test override: bypasses live probes with supplied checks and facts. */
+  snapshot?: {
+    readonly checks: readonly Check[];
+    readonly facts: DoctorFacts;
+    readonly completedOnce: boolean;
+    readonly clients?: ClientConfigSnapshot;
+    readonly providerName?: string;
+    readonly detailsByCode?: Record<string, string[]>;
+    readonly appBundle?: string;
+    readonly appLauncher?: string;
+    readonly command?: string;
+  };
 }
 
 export async function runDoctor(
@@ -94,8 +131,40 @@ export async function runDoctor(
     process.stderr.write(DOCTOR_USAGE);
     return 2;
   }
-  const lang = deps.lang ?? DEFAULT_LANG;
+  const lang =
+    opts.lang !== undefined
+      ? resolveCliLang({ flag: opts.lang, env: process.env, readRecord: deps.readRecord }).lang
+      : (deps.lang ?? DEFAULT_LANG);
   const { t } = createTranslator(lang);
+  const __dirname = dirname(fileURLToPath(import.meta.url));
+  const distCli = resolve(__dirname, "../cli.js");
+  const launcher = runtimeLauncherFor(distCli, process.env);
+  const registry = loadFindingsRegistry();
+
+  if (deps.snapshot) {
+    return finishDoctor({
+      opts,
+      lang,
+      distCli,
+      launcher,
+      registry,
+      checks: deps.snapshot.checks.map((c) => ({ ...c })),
+      facts: deps.snapshot.facts,
+      completedOnce: deps.snapshot.completedOnce,
+      clients: deps.snapshot.clients ?? { connected: [], stale: [], ownServer: [], entries: [] },
+      providerName: deps.snapshot.providerName,
+      detailsByCode: deps.snapshot.detailsByCode,
+      appBundle: deps.snapshot.appBundle,
+      appLauncher: deps.snapshot.appLauncher,
+      own: realPaths([distCli, launcher]),
+      commandOnPath: deps.snapshot.facts["command.onPath"] === true,
+      command: deps.snapshot.command ?? "browxai",
+      stdinIsTTY: deps.stdinIsTTY,
+      colour: deps.colour,
+      fixDeps: deps.fixDeps,
+    });
+  }
+
   /** A path, shown only under `--verbose`. */
   const where = (path: string): string =>
     opts.verbose ? ` ${t("detail.location", { path })}` : "";
@@ -104,7 +173,8 @@ export async function runDoctor(
   // 0. Node version. package.json `engines` is >=22; npm only warns on a
   // mismatch, so doctor is where an older Node gets named.
   const nodeVersion = process.versions.node;
-  if (Number(nodeVersion.split(".")[0]) >= 22) {
+  const nodeMajor = Number(nodeVersion.split(".")[0]);
+  if (nodeMajor >= 22) {
     checks.push({ name: "node", ok: true, detail: `v${nodeVersion}` });
   } else {
     checks.push({
@@ -118,10 +188,9 @@ export async function runDoctor(
   // 1. dist/cli.js built? The age only means something in a source checkout,
   // where a stale build is a real failure mode. An installed package ships
   // dist/ and no src/, and doctor is already running from it, so it gets no row.
-  const __dirname = dirname(fileURLToPath(import.meta.url));
-  const distCli = resolve(__dirname, "../cli.js");
   const isSourceCheckout = existsSync(resolve(__dirname, "../../src/cli.ts"));
-  if (existsSync(distCli)) {
+  const distCliExists = existsSync(distCli);
+  if (distCliExists) {
     if (isSourceCheckout) {
       const age = Math.floor((Date.now() - statSync(distCli).mtimeMs) / 86_400_000);
       checks.push({ name: "build", ok: true, detail: `dist/cli.js exists (${age}d old)` });
@@ -138,18 +207,22 @@ export async function runDoctor(
   // 1b. macOS only: does browxai run from the signed Browxai app, and what does its
   // signature say, and does the app's daemon answer on its socket? No row elsewhere.
   // Informational: it warns, it never fails doctor.
-  const macosApp = await macosAppCheck({ verbose: opts.verbose, lang });
-  if (macosApp) checks.push(macosApp);
+  const macosApp = await macosAppCheckDetailed({ verbose: opts.verbose, lang });
+  if (macosApp) checks.push(macosApp.row);
 
   // 1c. Whether browxai runs from a runtime directory that updates it, and what
   // that runtime's updater last found. Reads local files only.
   checks.push(runtimeRow());
 
   // 2. $BROWX_WORKSPACE writable?
+  let workspaceWritable = false;
+  let workspaceRoot: string | undefined;
   try {
     const ws = resolveWorkspace();
+    workspaceRoot = ws.root;
     const probe = ws.sub("doctor-probe");
     if (existsSync(probe)) {
+      workspaceWritable = true;
       checks.push({ name: "workspace", ok: true, detail: `${ws.root} (writable)` });
     } else {
       checks.push({
@@ -255,8 +328,12 @@ export async function runDoctor(
   // 8a2/8a3 follow with the opt-in firefox + webkit binary probes. All are
   // per-engine availability probes — see src/cli/doctor-engines.ts.
   const channel = configuredChannel();
-  checks.push(chromeCheck(undefined, channel));
-  checks.push(await chromiumCheck(isBundledChannel(channel)));
+  const installedChrome = findInstalledChrome();
+  checks.push(chromeCheck(() => installedChrome, channel));
+  const bundledChromium = await chromiumCheck(isBundledChannel(channel));
+  checks.push(bundledChromium);
+  const browserAvailable =
+    installedChrome !== undefined || (bundledChromium.ok && bundledChromium.enable === undefined);
   // 8a1. Whether those launches run with Chromium's OS sandbox on this host.
   checks.push(chromiumSandboxRow());
   checks.push(await firefoxCheck());
@@ -351,12 +428,11 @@ export async function runDoctor(
 
   // 8d. The desktop-app engines (RFC 0016 section 11). Rows only when
   // native-desktop is on or a desktop kind is selected. They never fail doctor.
-  checks.push(
-    ...(await desktopChecks({
-      capabilityOn: enabledCapabilities.has("native-desktop"),
-      selectedEngine,
-    })),
-  );
+  const desktopRows = await desktopChecks({
+    capabilityOn: enabledCapabilities.has("native-desktop"),
+    selectedEngine,
+  });
+  checks.push(...desktopRows);
 
   // 9. Plugins — declaration / install drift / lock health / manifest
   // sanity. Pure inspection of the same files the runtime's resolution
@@ -387,54 +463,64 @@ export async function runDoctor(
     });
   }
 
-  // Print + exit.
-  const { text, allOk } = formatDoctor(checks, {
-    verbose: opts.verbose,
-    version: PACKAGE_VERSION,
-    command: entryCommand(distCli, deps.onPath),
-    lang,
-  });
-  // `--json` is what `browxai runtime` compares between two versions, row by row.
-  process.stdout.write(
-    opts.json
-      ? JSON.stringify({ version: PACKAGE_VERSION, ok: allOk, checks }, null, 2) + "\n"
-      : text,
-  );
-  return allOk ? 0 : 1;
-}
-
-/**
- * The command a client entry should name, for the closing suggestion: `browxai`
- * when the first one on PATH is this install (`browxai bridge` from the app),
- * else `npx -y browxai`.
- */
-function entryCommand(distCli: string, onPath?: (own: readonly string[]) => boolean): string {
-  const app = runningAppBundle();
-  const launcher = runtimeLauncherFor(distCli, process.env);
+  // Collect structured facts + findings from the shared registry, then print or fix.
+  const app = macosApp?.app ?? runningAppBundle();
   const own = realPaths([distCli, launcher, app === undefined ? undefined : appWrapperOf(app)]);
-  const found =
-    onPath?.(own) ??
-    commandOnPath({
-      pathValue: process.env.PATH,
-      platform: process.platform,
-      own,
-      lookup: realExecutable,
-    });
-  if (!found) return "npx -y browxai";
-  return app === undefined ? SHORT_COMMAND : `${SHORT_COMMAND} bridge`;
-}
+  const commandPath =
+    deps.onPath !== undefined
+      ? { onPath: deps.onPath(own), shadowed: false }
+      : probeCommandPath({
+          pathValue: process.env.PATH,
+          platform: process.platform,
+          own,
+          lookup: deps.lookupBinary ?? realExecutable,
+        });
+  const installKind = app !== undefined ? "app" : launcher !== undefined ? "runtime" : "npm";
+  const state = collectDoctorState({
+    platform: process.platform,
+    nodeMajor,
+    distCliExists,
+    installKind,
+    macosApp,
+    workspaceWritable,
+    browserAvailable,
+    enabledCapabilities,
+    savedListNarrows: narrowed !== null,
+    desktopRows,
+    commandPath,
+    env: process.env,
+    clientSystem: deps.clientSystem,
+    readRecord: deps.readRecord,
+    run: deps.runCommand,
+    lookupBinary: deps.lookupBinary,
+  });
 
-interface DoctorOpts {
-  verbose: boolean;
-  json: boolean;
-}
+  const command = !commandPath.onPath
+    ? "npx -y browxai"
+    : app === undefined
+      ? SHORT_COMMAND
+      : `${SHORT_COMMAND} bridge`;
 
-function parseDoctorArgs(args: readonly string[]): DoctorOpts | null {
-  const opts: DoctorOpts = { verbose: false, json: false };
-  for (const a of args) {
-    if (a === "--verbose" && !opts.verbose) opts.verbose = true;
-    else if (a === "--json" && !opts.json) opts.json = true;
-    else return null;
-  }
-  return opts;
+  return finishDoctor({
+    opts,
+    lang,
+    distCli,
+    launcher,
+    registry,
+    checks,
+    facts: state.facts,
+    completedOnce: state.completedOnce,
+    clients: state.clients,
+    providerName: state.providerName,
+    detailsByCode: state.detailsByCode,
+    appBundle: app,
+    appLauncher: macosApp?.launcher,
+    workspace: workspaceRoot,
+    own,
+    commandOnPath: commandPath.onPath === true,
+    command,
+    stdinIsTTY: deps.stdinIsTTY,
+    colour: deps.colour,
+    fixDeps: deps.fixDeps,
+  });
 }

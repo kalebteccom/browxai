@@ -10,7 +10,7 @@ import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
 import { connectOwnSocket, SocketGuardError } from "../transport/socket-guard.js";
 import type { Check } from "./doctor.js";
-import { macosAppFacts, type MacosAppOptions } from "./doctor-macos-app.js";
+import { macosAppFacts, type LoginAgentState, type MacosAppOptions } from "./doctor-macos-app.js";
 import { appLauncherOf, appSocketPath, runCommand } from "./macos-app.js";
 
 /** How long the probe waits for the socket to accept a connection. */
@@ -64,31 +64,68 @@ export interface MacosAppCheckOptions extends MacosAppOptions {
   lang?: Lang;
 }
 
+export interface MacosAppCheckDetail {
+  row: Check;
+  app?: string;
+  launcher?: string;
+  signatureValid?: boolean;
+  loginAgent?: LoginAgentState;
+  daemonReachable?: boolean;
+}
+
+/**
+ * The whole `macos-app` row plus the structured facts gathered while probing it,
+ * so the doctor findings evaluator never re-runs `codesign` or the socket probe.
+ */
+export async function macosAppCheckDetailed(
+  opts: MacosAppCheckOptions = {},
+): Promise<MacosAppCheckDetail | undefined> {
+  const facts = macosAppFacts(opts);
+  if (!facts) return undefined;
+  if (!facts.app) return { row: facts.row };
+  const { row, app } = facts;
+  const socket = appSocketPath(opts.env, opts.home);
+  const found = await (opts.probe ?? probeDaemon)(socket);
+  const launcher = facts.launcher ?? appLauncherOf(opts.run ?? runCommand, app);
+  if (found.reachable) {
+    return {
+      app,
+      launcher,
+      signatureValid: facts.signatureValid,
+      loginAgent: facts.loginAgent,
+      daemonReachable: true,
+      row: { ...row, detail: `${row.detail}, daemon reachable` },
+    };
+  }
+
+  // The socket and the launcher are internal paths, so the default next step is
+  // a plain sentence and `--verbose` names them.
+  const next = opts.verbose
+    ? verboseNext(socket, launcher, found.refused)
+    : createTranslator(opts.lang ?? DEFAULT_LANG).t("doctor.macos-app.no-daemon");
+  return {
+    app,
+    launcher,
+    signatureValid: facts.signatureValid,
+    loginAgent: facts.loginAgent,
+    daemonReachable: false,
+    row: {
+      name: row.name,
+      ok: true,
+      warn: true,
+      detail: `${row.detail}, no daemon on the socket`,
+      fix: row.fix ? `${row.fix} ${next}` : next,
+    },
+  };
+}
+
 /**
  * The whole `macos-app` row. Outside the app it is the row of `macosAppRow` unchanged,
  * and nothing is probed. Inside the app the detail gains `daemon reachable` or
  * `no daemon on the socket`, and the second one carries a next step.
  */
 export async function macosAppCheck(opts: MacosAppCheckOptions = {}): Promise<Check | undefined> {
-  const facts = macosAppFacts(opts);
-  if (!facts?.app) return facts?.row;
-  const { row, app } = facts;
-  const socket = appSocketPath(opts.env, opts.home);
-  const found = await (opts.probe ?? probeDaemon)(socket);
-  if (found.reachable) return { ...row, detail: `${row.detail}, daemon reachable` };
-
-  // The socket and the launcher are internal paths, so the default next step is
-  // a plain sentence and `--verbose` names them.
-  const next = opts.verbose
-    ? verboseNext(socket, appLauncherOf(opts.run ?? runCommand, app), found.refused)
-    : createTranslator(opts.lang ?? DEFAULT_LANG).t("doctor.macos-app.no-daemon");
-  return {
-    name: row.name,
-    ok: true,
-    warn: true,
-    detail: `${row.detail}, no daemon on the socket`,
-    fix: row.fix ? `${row.fix} ${next}` : next,
-  };
+  return (await macosAppCheckDetailed(opts))?.row;
 }
 
 /** The `--verbose` next step: the socket, the launcher command, and why the
