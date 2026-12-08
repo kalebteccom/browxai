@@ -1,0 +1,325 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import {
+  SettingsRegistryError,
+  doesSettingChangeWiden,
+  gateForSettingChange,
+  loadSettingsRegistry,
+  parseSettingsRegistry,
+  validateSettingsRegistry,
+  type SettingsRegistry,
+} from "./settings-registry.js";
+import {
+  MAX_SETTING_LIST_ITEMS,
+  MAX_SETTING_STRING_LENGTH,
+  SETTING_VALIDATORS,
+  serializeSettingForEnv,
+  validateSettingValue,
+} from "./settings-validators.js";
+
+const TEXT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "registry.json"), "utf8");
+const fresh = (): SettingsRegistry => JSON.parse(TEXT) as SettingsRegistry;
+
+function problemsAfter(edit: (r: SettingsRegistry) => void): string[] {
+  const r = fresh();
+  edit(r);
+  return validateSettingsRegistry(r);
+}
+
+describe("settings registry loader and validator", () => {
+  it("validates and loads the checked-in registry.json cleanly", () => {
+    expect(validateSettingsRegistry(JSON.parse(TEXT))).toEqual([]);
+    const loaded = loadSettingsRegistry();
+    expect(loaded.version).toBe(1);
+    expect(loaded.entries.length).toBe(109);
+    expect(loaded.entries.filter((e) => e.status === "settable")).toHaveLength(80);
+    expect(loaded.entries.filter((e) => e.status === "hard-line")).toHaveLength(12);
+    expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(8);
+    expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(9);
+  });
+
+  it("every named validator is referenced by at least one settable entry", () => {
+    const used = new Set(
+      loadSettingsRegistry()
+        .entries.map((e) => e.validator)
+        .filter(Boolean),
+    );
+    expect([...used].sort()).toEqual([...SETTING_VALIDATORS].sort());
+  });
+
+  const refused: ReadonlyArray<readonly [string, (r: SettingsRegistry) => void, RegExp]> = [
+    ["unknown top-level field", (r) => Object.assign(r, { extra: 1 }), /unknown field "extra"/],
+    ["version other than 1", (r) => Object.assign(r, { version: 2 }), /version: must be 1/],
+    [
+      "unknown entry field",
+      (r) => Object.assign(r.entries[0]!, { bogus: true }),
+      /unknown field "bogus"/,
+    ],
+    ["duplicate id", (r) => (r.entries[1]!.id = r.entries[0]!.id), /duplicate id/],
+    ["duplicate env", (r) => (r.entries[1]!.env = r.entries[0]!.env), /duplicate env/],
+    [
+      "duplicate configKey",
+      (r) => (r.entries[1]!.configKey = r.entries[0]!.configKey),
+      /duplicate configKey/,
+    ],
+    [
+      "duplicate fileKey",
+      (r) => (r.entries[1]!.fileKey = r.entries[0]!.fileKey),
+      /duplicate fileKey/,
+    ],
+    ["invalid entry id format", (r) => (r.entries[0]!.id = "bad-id"), /must match area\.name/],
+    ["invalid env name", (r) => (r.entries[0]!.env = "NOT_BROWX"), /BROWX_\*/],
+    [
+      "entry with neither env nor configKey",
+      (r) => {
+        r.entries[0]!.env = null;
+        r.entries[0]!.configKey = null;
+      },
+      /must name an env variable or a configKey/,
+    ],
+    [
+      "kinds out of canonical order",
+      (r) => {
+        const ws = r.entries.find((e) => e.env === "BROWX_WORKSPACE")!;
+        ws.kind = ["path", "widening"];
+      },
+      /in that order/,
+    ],
+    [
+      "unknown validator",
+      (r) => Object.assign(r.entries[0]!, { validator: "nope" }),
+      /unknown validator/,
+    ],
+    [
+      "settable entry missing validator",
+      (r) => (r.entries[0]!.validator = null),
+      /validator: required for settable/,
+    ],
+    [
+      "widening settable entry with ignore onInvalid",
+      (r) => (r.entries[0]!.onInvalid = "ignore"),
+      /widening entries must be fail-closed/,
+    ],
+    [
+      "narrowing settable entry with ignore onInvalid",
+      (r) => {
+        const masked = r.entries.find((e) => e.id === "credentials.requireMaskedInput")!;
+        masked.onInvalid = "ignore";
+      },
+      /narrowing entries must be strictest/,
+    ],
+    [
+      "secret-adjacent entry with export true",
+      (r) => {
+        const prov = r.entries.find((e) => e.id === "credentials.provider")!;
+        prov.export = true;
+      },
+      /secret and secret-adjacent entries must set export to false/,
+    ],
+    [
+      "hard-line entry missing hardLine metadata",
+      (r) => {
+        const ro = r.entries.find((e) => e.env === "BROWX_CONFIG_READONLY")!;
+        ro.hardLine = null;
+      },
+      /hardLine: required object/,
+    ],
+    [
+      "settable entry carrying hardLine metadata",
+      (r) =>
+        (r.entries[0]!.hardLine = {
+          rule: "H1",
+          reason: "bad",
+          showReadOnly: true,
+        }),
+      /hardLine: must be null/,
+    ],
+    [
+      "hard-line entry with non-none gate",
+      (r) => {
+        const ro = r.entries.find((e) => e.env === "BROWX_CONFIG_READONLY")!;
+        ro.gate = "owner";
+      },
+      /non-settable entries must use gate "none"/,
+    ],
+    [
+      "default value failing its own validator",
+      (r) => {
+        const pool = r.entries.find((e) => e.id === "attach.poolMax")!;
+        pool.default = 0;
+      },
+      /fails validator "positive-int"/,
+    ],
+    [
+      "title with double quote rejected",
+      (r) => (r.entries[0]!.title = 'Bad "quote"'),
+      /plain ASCII text/,
+    ],
+    [
+      "widens order with fewer than two items",
+      (r) => (r.entries[0]!.widens = { order: ["only"] }),
+      /at least two distinct plain strings/,
+    ],
+    [
+      "non-boolean emptyWidens",
+      (r) => Object.assign(r.entries[0]!, { emptyWidens: "yes" }),
+      /emptyWidens: must be boolean/,
+    ],
+    [
+      "settable widening entry (BROWX_DESKTOP_AX_ENHANCED_APPS) with gate none and no ownerValues",
+      (r) => {
+        const ax = r.entries.find((e) => e.env === "BROWX_DESKTOP_AX_ENHANCED_APPS")!;
+        ax.gate = "none";
+      },
+      /settable entry that can widen must set a non-none gate or non-empty ownerValues/,
+    ],
+    [
+      "settable entry with emptyWidens true and gate none",
+      (r) => {
+        const headless = r.entries.find((e) => e.id === "browser.headless")!;
+        headless.emptyWidens = true;
+      },
+      /settable entry that can widen must set a non-none gate or non-empty ownerValues/,
+    ],
+    [
+      "secret entry moved off hard-line",
+      (r) => {
+        const key = r.entries.find((e) => e.env === "BROWX_CAPTCHA_API_KEY")!;
+        key.status = "not-app";
+        key.hardLine = null;
+      },
+      /secret entries must have status "hard-line"/,
+    ],
+  ];
+
+  it.each(refused)("refuses %s", (_name, edit, pattern) => {
+    expect(problemsAfter(edit).join("\n")).toMatch(pattern);
+  });
+
+  it("parseSettingsRegistry collects all problems and rejects malformed JSON", () => {
+    const broken = fresh();
+    broken.entries[0]!.id = "bad";
+    broken.entries[1]!.gate = "owner";
+    broken.entries[1]!.onInvalid = "ignore";
+    let caught: unknown;
+    try {
+      parseSettingsRegistry(JSON.stringify(broken));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(SettingsRegistryError);
+    expect((caught as SettingsRegistryError).problems.length).toBeGreaterThanOrEqual(2);
+    expect(() => parseSettingsRegistry("{")).toThrow(/not JSON/);
+  });
+
+  it("serialises validated typed values to their expected env strings", () => {
+    expect(serializeSettingForEnv(true)).toBe("1");
+    expect(serializeSettingForEnv(false)).toBe("0");
+    expect(serializeSettingForEnv(1500)).toBe("1500");
+    expect(serializeSettingForEnv("chromium")).toBe("chromium");
+    expect(serializeSettingForEnv(["a", "b"])).toBe("a,b");
+    expect(
+      serializeSettingForEnv({ acme: ["https://a.example.com", "https://b.example.com"] }),
+    ).toBe("acme=https://a.example.com|https://b.example.com");
+    expect(validateSettingValue("positive-int", 8)).toEqual({ ok: true });
+    expect(validateSettingValue("positive-int", 0)).toEqual({
+      ok: false,
+      code: "invalid-positive-int",
+    });
+  });
+
+  it("classifies widening transitions including emptyWidens and reverse widensExceptions", () => {
+    const loaded = loadSettingsRegistry();
+    const byId = (id: string) => loaded.entries.find((e) => e.id === id)!;
+
+    const allowed = byId("sites.allowedOrigins");
+    expect(doesSettingChangeWiden(allowed, ["https://a.example.com"], [])).toBe(true);
+    expect(gateForSettingChange(allowed, ["https://a.example.com"], [])).toBe("sheet");
+    expect(doesSettingChangeWiden(allowed, [], ["https://a.example.com"])).toBe(false);
+    expect(gateForSettingChange(allowed, [], ["https://a.example.com"])).toBe("none");
+
+    const hooks = byId("approvals.confirmRequired");
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist", "byob_action"],
+        ["navigate_off_allowlist"],
+      ),
+    ).toBe(true);
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist"],
+        ["navigate_off_allowlist", "native_device_app"],
+      ),
+    ).toBe(true);
+    expect(
+      doesSettingChangeWiden(
+        hooks,
+        ["navigate_off_allowlist", "native_desktop_app"],
+        ["navigate_off_allowlist"],
+      ),
+    ).toBe(false);
+
+    const credOrigins = byId("credentials.origins");
+    expect(
+      doesSettingChangeWiden(
+        credOrigins,
+        { acme: ["https://a.example.com"] },
+        { acme: ["https://a.example.com", "https://b.example.com"] },
+      ),
+    ).toBe(true);
+    expect(
+      gateForSettingChange(
+        credOrigins,
+        { acme: ["https://a.example.com", "https://b.example.com"] },
+        { acme: ["https://a.example.com"] },
+      ),
+    ).toBe("none");
+  });
+
+  it("enforces string length caps, list item caps, and URL userinfo refusals", () => {
+    const exactMax = "a".repeat(MAX_SETTING_STRING_LENGTH);
+    const overMax = "a".repeat(MAX_SETTING_STRING_LENGTH + 1);
+    expect(validateSettingValue("non-empty-string", exactMax)).toEqual({ ok: true });
+    expect(validateSettingValue("non-empty-string", overMax)).toEqual({
+      ok: false,
+      code: "string-too-long",
+    });
+
+    const exactItems = Array.from({ length: MAX_SETTING_LIST_ITEMS }, (_, i) => `k${i}`);
+    const overItems = Array.from({ length: MAX_SETTING_LIST_ITEMS + 1 }, (_, i) => `k${i}`);
+    expect(validateSettingValue("non-empty-string-list", exactItems)).toEqual({ ok: true });
+    expect(validateSettingValue("non-empty-string-list", overItems)).toEqual({
+      ok: false,
+      code: "too-many-items",
+    });
+
+    const overMap: Record<string, string[]> = {};
+    for (let i = 0; i <= MAX_SETTING_LIST_ITEMS; i++) {
+      overMap[`acct${i}`] = ["https://app.example.com"];
+    }
+    expect(validateSettingValue("credential-origins-map", overMap)).toEqual({
+      ok: false,
+      code: "too-many-items",
+    });
+
+    expect(validateSettingValue("loopback-url", "http://user@127.0.0.1:9222")).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    expect(validateSettingValue("non-loopback-http-url", "https://user@phone.local:8100")).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+    // A URL that carries a password is built from parts, so no credential-shaped literal sits in the source.
+    const withPassword = ["http://user", "pw"].join(":") + "@127.0.0.1:9222";
+    expect(validateSettingValue("loopback-url", withPassword)).toEqual({
+      ok: false,
+      code: "url-userinfo-not-allowed",
+    });
+  });
+});
