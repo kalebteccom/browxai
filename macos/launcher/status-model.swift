@@ -293,7 +293,7 @@ enum LoginItemState: Equatable {
         case .notFound:
             return "Not Found (needs signed app)"
         case .unsupportedMacOS12:
-            return "macOS 13+ required (use launchctl)"
+            return "Requires macOS 13 or later"
         case .unknown(let detail):
             return "Unknown (\(detail))"
         }
@@ -598,16 +598,7 @@ func buildStatusMenuRows(
         rows.append(
             MenuRow(
                 title: title, enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
-    case .unsupportedMacOS12:
-        rows.append(
-            MenuRow(
-                title: "Hint: run 'browxai-launcher login-item register' for launchctl setup",
-                enabled: false,
-                action: .none,
-                separatorBefore: false
-            )
-        )
-    case .notFound, .unknown:
+    case .unsupportedMacOS12, .notFound, .unknown:
         break
     }
 

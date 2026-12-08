@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
@@ -27,6 +28,7 @@ import { createClientServer, type ClientHandlers } from "../../src/cli/serve-cli
 import { listenPrivate } from "../../src/cli/serve-socket.js";
 import { startServeForTests } from "../../src/cli/serve.js";
 import { runCall } from "../../src/cli/shell-call.js";
+import { detectAppSocket } from "../../src/cli/shell-connect.js";
 import type { ShellIo } from "../../src/cli/shell-io.js";
 import { runTools } from "../../src/cli/shell-tools.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -74,7 +76,11 @@ interface Doc {
 }
 
 /** A fake process: its environment, what it prints, and what standard input holds. */
-function fakeIo(env: Record<string, string | undefined> = {}, stdin = "") {
+function fakeIo(
+  env: Record<string, string | undefined> = {},
+  stdin = "",
+  over: Partial<ShellIo> = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
   const io: ShellIo = {
@@ -85,13 +91,19 @@ function fakeIo(env: Record<string, string | undefined> = {}, stdin = "") {
       readStdin: () => Promise.resolve(stdin),
       readFile: (path) => readFileSync(path, "utf8"),
     },
+    ...over,
   };
   return { io, out: () => out.join(""), err: () => err.join("") };
 }
 
 /** Run `browxai call` and return the exit code, the parsed document and the raw streams. */
-async function call(args: string[], env: Record<string, string | undefined> = {}, stdin = "") {
-  const fake = fakeIo(env, stdin);
+async function call(
+  args: string[],
+  env: Record<string, string | undefined> = {},
+  stdin = "",
+  over: Partial<ShellIo> = {},
+) {
+  const fake = fakeIo(env, stdin, over);
   const code = await runCall(args, fake.io);
   const raw = fake.out();
   const doc = raw === "" ? undefined : (JSON.parse(raw) as Doc);
@@ -250,12 +262,103 @@ skipIfWindows("browxai call: usage and unreachable daemons", () => {
     expect(err).not.toContain(value);
   });
 
-  it("exits 3 when no socket path is given, and does not look for one", async () => {
+  it("exits 3 with a clean next command when no socket path is given and no app socket exists", async () => {
     const { code, raw, err } = await call(["list_sessions"]);
     expect(code).toBe(3);
     expect(raw).toBe("");
     expect(err).toContain("--socket");
-    expect(err).toContain("BROWX_SOCKET");
+    expect(err).toContain("browxai serve --socket");
+    expect(err).toContain("service.not-running");
+    expect(err).not.toContain("BROWX_SOCKET");
+
+    const verbose = await call(["list_sessions", "--verbose"]);
+    expect(verbose.code).toBe(3);
+    expect(verbose.err).toContain("BROWX_SOCKET");
+  });
+
+  it("uses the Browxai app socket by default when present and says so on stderr", async () => {
+    const { code, doc, err } = await call(["list_sessions"], {}, "", {
+      appSocket: () => socketPath,
+    });
+    expect(code).toBe(0);
+    expect(doc?.isError).toBe(false);
+    expect(err).toContain("Using the Browxai app service.");
+    expect(err).not.toContain(socketPath);
+
+    const toolsFake = fakeIo({}, "", { appSocket: () => socketPath });
+    expect(await runTools(["--json"], toolsFake.io)).toBe(0);
+    expect(toolsFake.err()).toContain("Using the Browxai app service.");
+    expect(toolsFake.err()).not.toContain(socketPath);
+    const listed = JSON.parse(toolsFake.out()) as { source: string };
+    expect(listed.source).toBe("daemon");
+  });
+
+  it("refuses a symlink or non-socket at the app socket path and redacts SocketGuardError unless --verbose", async () => {
+    // 1. detectAppSocket rejects a symlink to a real socket and a plain file.
+    const fakeHome = mkdtempSync(join(tmpdir(), "browx-app-home-"));
+    try {
+      const runDir = join(fakeHome, "Library", "Application Support", "Browxai", "run");
+      mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      const appSock = join(runDir, "browxai.sock");
+      symlinkSync(socketPath, appSock);
+      expect(detectAppSocket("darwin", fakeHome)).toBeUndefined();
+      rmSync(appSock);
+      writeFileSync(appSock, "");
+      expect(detectAppSocket("darwin", fakeHome)).toBeUndefined();
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
+
+    // 2. Even if appSocket supplies a symlink or plain file, the socket guard refuses it
+    //    before connecting, redacting the path/uid by default and showing details under --verbose.
+    const linkPath = join(workspace, "app-link.sock");
+    symlinkSync(socketPath, linkPath);
+    const quiet = await call(["list_sessions"], {}, "", { appSocket: () => linkPath });
+    expect(quiet.code).toBe(3);
+    expect(quiet.raw).toBe("");
+    expect(quiet.err).toContain("Using the Browxai app service.");
+    expect(quiet.err).toContain("socket failed the safety check");
+    expect(quiet.err).toContain("service.not-answering");
+    expect(quiet.err).not.toContain(linkPath);
+    expect(quiet.err).not.toContain("refusing to connect");
+    expect(quiet.err).not.toContain("uid");
+
+    const verbose = await call(["list_sessions", "--verbose"], {}, "", {
+      appSocket: () => linkPath,
+    });
+    expect(verbose.code).toBe(3);
+    expect(verbose.raw).toBe("");
+    expect(verbose.err).toContain("socket failed the safety check");
+    expect(verbose.err).toContain("refusing to connect");
+    expect(verbose.err).toContain("symbolic link");
+    expect(verbose.err).toContain(linkPath);
+
+    // 3. Same guard + redaction applies to `browxai tools` on a plain file.
+    const plainFile = join(workspace, "not-a-socket");
+    writeFileSync(plainFile, "");
+    const toolsQuiet = fakeIo({}, "", { appSocket: () => plainFile });
+    expect(await runTools([], toolsQuiet.io)).toBe(3);
+    expect(toolsQuiet.out()).toBe("");
+    expect(toolsQuiet.err()).toContain("socket failed the safety check");
+    expect(toolsQuiet.err()).toContain("service.not-answering");
+    expect(toolsQuiet.err()).not.toContain(plainFile);
+    expect(toolsQuiet.err()).not.toContain("refusing to connect");
+
+    const toolsVerbose = fakeIo({}, "", { appSocket: () => plainFile });
+    expect(await runTools(["--verbose"], toolsVerbose.io)).toBe(3);
+    expect(toolsVerbose.err()).toContain("refusing to connect");
+    expect(toolsVerbose.err()).toContain("is not a socket");
+    expect(toolsVerbose.err()).toContain(plainFile);
+  });
+
+  it("exits 3 with pre-setup app wording when the app is installed and not running", async () => {
+    const { code, raw, err } = await call(["list_sessions"], {}, "", {
+      appInstalled: () => true,
+      setupCompleted: () => false,
+    });
+    expect(code).toBe(3);
+    expect(raw).toBe("");
+    expect(err).toContain("Browxai isn't running yet. Open Browxai to finish setting it up.");
   });
 
   it("exits 3 when nothing is at the socket path", async () => {

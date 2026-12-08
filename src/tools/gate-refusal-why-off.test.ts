@@ -6,7 +6,10 @@ import "./tool-metadata.js";
 import { buildHost, type HostDeps } from "./host-build.js";
 import { DEFAULT_CAPABILITIES, type CapabilitySources } from "../util/capabilities.js";
 
-function gateOf(sources?: CapabilitySources): ReturnType<typeof buildHost>["gateCheck"] {
+function gateOf(
+  sources?: CapabilitySources,
+  runningInApp = false,
+): ReturnType<typeof buildHost>["gateCheck"] {
   return buildHost({
     server: { registerTool: () => undefined },
     toolHandlers: {},
@@ -18,6 +21,7 @@ function gateOf(sources?: CapabilitySources): ReturnType<typeof buildHost>["gate
     diagnostics: { enabled: false },
     pluginRecords: () => [],
     startOptions: { headless: true },
+    runningInApp,
   } as unknown as HostDeps).gateCheck;
 }
 
@@ -37,6 +41,8 @@ describe("gate refusal whyOff", () => {
     expect(body.requiredCapability).toBe("native-desktop");
     expect(body.reason).toBe("engine needs it");
     expect(typeof body.hint).toBe("string");
+    expect(body.hint).toContain("BROWX_CAPABILITIES");
+    expect(body.hint).toContain("settings.saved-list-narrows");
     expect(body.error).toBe(
       'tool "open_session" is disabled: its capability "native-desktop" is not enabled on this server',
     );
@@ -50,5 +56,10 @@ describe("gate refusal whyOff", () => {
     const body = bodyOf(gateOf()("open_session", ["native-desktop"]));
     expect(body.requiredCapability).toBe("native-desktop");
     expect("whyOff" in body).toBe(false);
+  });
+
+  it("uses an app-aware hint pointing to Browxai, Capabilities when running inside Browxai.app", () => {
+    const body = bodyOf(gateOf(undefined, true)("open_session", ["native-desktop"]));
+    expect(body.hint).toBe("Turn on desktop apps in Browxai, Capabilities.");
   });
 });

@@ -23,13 +23,18 @@ browxai serve --socket /tmp/browxai/daemon.sock
 
 The socket is created owner-only, and any process running as your user can
 connect to it, the commands an agent runs included. Keep it in a directory only
-your user can enter. There is no default path and nothing is searched for, so the
-commands need the path every time, as `--socket PATH` or as an environment
-variable the agent sets once:
+your user can enter. Pass the path as `--socket PATH` or set it once in the
+environment:
 
 ```bash
 export BROWX_SOCKET=/tmp/browxai/daemon.sock
 ```
+
+On macOS, when neither `--socket` nor `BROWX_SOCKET` is set and the running
+`Browxai.app` daemon socket exists and passes the owner-only non-symlink socket
+check, `browxai tools` and `browxai call` connect to it by default and print a
+notice on standard error. Pass `--verbose` to show socket paths and raw error
+details when connecting fails.
 
 ## List the tools
 
@@ -38,10 +43,11 @@ browxai tools
 browxai tools click
 ```
 
-With a socket, `browxai tools` prints one line per tool the daemon lists: the
+With a socket (or the running `Browxai.app` daemon socket on macOS),
+`browxai tools` prints one line per tool the daemon lists: the
 name, the capability it needs and a one-line description. The daemon's
 `toolList` and `toolProfile` settings and its plugin tools apply, so the list
-matches what that daemon runs. With no socket it lists every tool the install
+matches what that daemon runs. With no server it lists every tool the install
 registers and says so on standard error. `browxai tools click` prints that
 tool's full description and input schema, with no daemon needed. `--json` prints
 the same as one JSON document.

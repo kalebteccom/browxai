@@ -299,31 +299,72 @@ describe("step 7: the helper", () => {
     },
   );
 
-  it("a stopped helper refuses", async () => {
+  it("a stopped helper refuses in second person with the helper.not-running code", async () => {
     const desktop = defaultDesktop();
     desktop.hello.stopped = true;
     const { connect } = connector(desktop);
-    await expect(launchDesktopSession("linux-app", {}, deps({ connect }))).rejects.toThrow(
-      /^desktop-stopped-by-operator: /,
-    );
+    const err = await launchDesktopSession("linux-app", {}, deps({ connect, runningInApp: false }))
+      .then(() => undefined)
+      .catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/^desktop-stopped-by-operator: /);
+    expect(err?.message).toContain("You stopped the desktop helper.");
+    expect(err?.message).toContain("helper.not-running");
+    expect(err?.message).not.toContain("the operator");
   });
 
-  it("macOS without Accessibility refuses with macos-app-not-trusted", async () => {
+  it("macOS without Accessibility refuses with macos-app-not-trusted and CLI guidance outside the app", async () => {
     const desktop = defaultDesktop({
       apps: [{ identity: "com.example.mail", pid: 7, name: "Mail", frontmost: true }],
     });
     desktop.hello.platform = "macos";
     desktop.hello.permissions = { accessibility: false, screenRecording: true };
     const { connect, helper } = connector(desktop);
-    await expect(
-      launchDesktopSession(
-        "macos-app",
-        {},
-        deps({ env: { BROWX_DESKTOP_APPS: "com.example.mail" }, hostPlatform: "darwin", connect }),
-      ),
-    ).rejects.toThrow(/^macos-app-not-trusted: /);
+    const err = await launchDesktopSession(
+      "macos-app",
+      {},
+      deps({
+        env: { BROWX_DESKTOP_APPS: "com.example.mail" },
+        hostPlatform: "darwin",
+        connect,
+        runningInApp: false,
+      }),
+    )
+      .then(() => undefined)
+      .catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/^macos-app-not-trusted: /);
+    expect(err?.message).toContain("System Settings");
+    expect(err?.message).toContain("browxai desktop permissions");
+    expect(err?.message).toContain("permission.accessibility-missing");
+    expect(err?.message).not.toContain("the operator");
     // The connection is closed on the way out.
     expect(helper.methods()).toEqual(["hello", "close"]);
+  });
+
+  it("macOS without Accessibility points at Browxai, Permissions when running inside the app", async () => {
+    const desktop = defaultDesktop({
+      apps: [{ identity: "com.example.mail", pid: 7, name: "Mail", frontmost: true }],
+    });
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: false, screenRecording: true };
+    const { connect } = connector(desktop);
+    const err = await launchDesktopSession(
+      "macos-app",
+      {},
+      deps({
+        env: { BROWX_DESKTOP_APPS: "com.example.mail" },
+        hostPlatform: "darwin",
+        connect,
+        runningInApp: true,
+      }),
+    )
+      .then(() => undefined)
+      .catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/^macos-app-not-trusted: /);
+    expect(err?.message).toContain(
+      "Allow Accessibility for Browxai Desktop Helper in Browxai, Permissions.",
+    );
+    expect(err?.message).toContain("permission.accessibility-missing");
+    expect(err?.message).not.toContain("the operator");
   });
 });
 

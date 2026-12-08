@@ -236,6 +236,24 @@ export const ES: Readonly<Record<MessageKey, string>> = {
 
   "errors.not-running":
     "Browxai aún no está en marcha. Abre Browxai para terminar de configurarlo.",
+  "errors.app-not-running":
+    "Browxai no está en marcha. Abre Browxai e inicia el servicio en segundo plano. ({code})",
+  "errors.bridge.no-daemon":
+    "Ningún servidor de browxai respondió. Inicia uno con {command}. ({code})",
+  "errors.shell.no-socket":
+    "No hay ningún servidor de browxai conectado. Inicia uno con browxai serve --socket <path> y pasa --socket <path>. ({code})",
+  "errors.shell.using-app-socket": "Usando el servicio de la app Browxai.",
+  "errors.shell.socket-missing":
+    "No hay ningún servidor de browxai escuchando allí. Inicia uno con {command}. ({code})",
+  "errors.shell.socket-refused":
+    "El servidor de browxai dejó de responder allí. Inícialo de nuevo con {command}. ({code})",
+  "errors.shell.connect-failed":
+    "No se pudo conectar con el servidor de browxai. Ejecuta browxai doctor para revisarlo. ({code})",
+  "errors.socket.unsafe":
+    "Se rechazó la conexión al servidor de browxai porque su socket no superó la comprobación de seguridad. Ejecuta browxai doctor --verbose para ver los detalles. ({code})",
+  "errors.tools.no-socket":
+    "No hay ningún servidor conectado, así que se listan todas las herramientas de esta instalación. Pasa --socket <path> para consultar un servidor en marcha.",
+  "errors.tools.local-fallback": "Mostrando todas las herramientas de esta instalación.",
 
   "doctor.path-hidden": "(la ruta aparece con --verbose)",
   "doctor.macos-app.no-daemon":
