@@ -77,6 +77,9 @@ final class OperatorHost {
     weak var sink: OperatorPromptSink?
     /// A saved-allow desktop open notice from the daemon, through `deliver`.
     var onDesktopOpenNotice: ((OperatorDesktopOpenNotice) -> Void)?
+    /// Called through `deliver` on every handshake completion (`ready`),
+    /// including reconnects, so the app can resend verified desktop lists.
+    var onReady: (() -> Void)?
     /// The new state, through `deliver`.
     var onState: ((OperatorHostState) -> Void)?
     /// A line for the app's log, through `deliver`. Never the token, never a path.
@@ -140,6 +143,12 @@ final class OperatorHost {
         server?.sendDesktopLists(lists) ?? false
     }
 
+    /// True when the daemon rejected a `desktop-lists` frame or a push happened
+    /// while disconnected.
+    var desktopListsOutOfSync: Bool {
+        server?.desktopListsOutOfSync ?? false
+    }
+
     /// Refuse what is open, remove the socket and the token, release the lock.
     /// No restart starts after this.
     func stop() {
@@ -188,12 +197,19 @@ final class OperatorHost {
         case .desktopOpenNotice(let notice):
             deliver { [weak self] in self?.onDesktopOpenNotice?(notice) }
         case .event(let event):
+            if case .desktopListsRejected(let code) = event {
+                log("operator channel: daemon rejected desktop-lists (\(code))")
+            }
             deliver { [weak self] in
                 guard let self = self else { return }
                 let next = operatorHostState(after: event, from: self.state)
-                guard next != self.state else { return }
-                self.state = next
-                self.onState?(next)
+                if next != self.state {
+                    self.state = next
+                    self.onState?(next)
+                }
+                if event == .ready {
+                    self.onReady?()
+                }
             }
             scheduleRestart(.event(event))
         case .peerRefused(let why):

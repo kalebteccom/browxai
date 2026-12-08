@@ -24,6 +24,8 @@ extension StatusModelCheck {
         checkDesktopPassiveNotices()
         checkDesktopUsageSafeIO()
         checkDesktopOpenNoticeCoordinator()
+        checkLiveDesktopListsFilteringAndSync()
+        checkDesktopUsageWriteCoalescing()
     }
 
     static func checkDesktopUsagePureModel() {
@@ -300,5 +302,215 @@ extension StatusModelCheck {
             writer.persistAlwaysAllowSync(bundleID: "com.example.Unsigned") == .failed,
             "sealed writer: refuses unsigned app")
         check(pushed.count == 1, "sealed writer: failed write never emits desktop-lists")
+    }
+
+    static func checkLiveDesktopListsFilteringAndSync() {
+        let stamp = "2026-12-08T10:00:00Z"
+
+        // 1. liveDesktopAlwaysAllowIds excludes migrated high-reach and legacy v1 high-reach.
+        let v2Mixed = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [
+                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: stamp, via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.Mail", added: stamp, via: .migrated),
+                DesktopAlwaysAllowEntry(id: "com.apple.Terminal", added: stamp, via: .migrated),
+                DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: stamp, via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.apple.finder", added: stamp, via: .settings),
+            ],
+            desktopPermaban: [DesktopPermabanEntry(id: "com.example.Bank", added: stamp)])
+        check(
+            liveDesktopAlwaysAllowIds(for: v2Mixed) == [
+                "com.example.Notes",
+                "com.example.Mail",
+                "company.thebrowser.Browser",
+                "com.apple.finder",
+            ],
+            "live lists filter: excludes migrated high-reach Terminal, keeps normal migrated + explicit high-reach")
+
+        let legacyV1 = DaemonSettings(
+            version: daemonSettingsVersion,
+            desktopApps: ["com.example.Notes", "com.apple.Terminal", "company.thebrowser.Browser"])
+        check(
+            liveDesktopAlwaysAllowIds(for: legacyV1) == ["com.example.Notes"],
+            "live lists filter: legacy v1 desktopApps excludes high-reach apps")
+
+        // 2. buildLiveDesktopListsPayload & reconnect sync on real temp directory + keychain.
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent(
+            "browxai-sync-check-\(UUID().uuidString)", isDirectory: true)
+        let appSupport = tempRoot.appendingPathComponent("Library/Application Support", isDirectory: true)
+        try? fm.createDirectory(at: appSupport, withIntermediateDirectories: true, attributes: nil)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let fixedKey = Data(repeating: 0x33, count: desktopSealKeyBytes)
+        let kc = InMemoryDesktopSealKeychainStore(.missing)
+        let now = Date(timeIntervalSince1970: 1_765_202_000)
+
+        // Write a sealed v2 file containing normal Notes, migrated high-reach Terminal, and permaban Bank.
+        let sealedWrite = writeSealedDaemonSettings(
+            v2Mixed,
+            expected: nil,
+            authorizedAllowIds: [
+                "com.example.Notes", "com.example.Mail", "com.apple.Terminal",
+                "company.thebrowser.Browser", "com.apple.finder",
+            ],
+            keychain: kc,
+            home: tempRoot.path,
+            now: now,
+            generateKey: { fixedKey })
+        guard case .written = sealedWrite else {
+            check(false, "reconnect sync: writeSealedDaemonSettings failed: \(sealedWrite)")
+            return
+        }
+
+        // Verified file -> reconnect sync sends filtered allows (NO migrated Terminal!) + bans.
+        var machine = opReadyMachine()
+        var syncedLists: [OperatorDesktopLists] = []
+        let okVerified = syncVerifiedLiveDesktopLists(home: tempRoot.path, keychain: kc) { lists in
+            syncedLists.append(lists)
+            return machine.sendDesktopLists(lists).sent
+        }
+        check(okVerified && syncedLists.count == 1, "reconnect sync: sends verified lists on ready")
+        check(
+            syncedLists.first?.alwaysAllow == [
+                "com.example.Notes",
+                "com.example.Mail",
+                "company.thebrowser.Browser",
+                "com.apple.finder",
+            ],
+            "reconnect sync: verified payload excludes migrated high-reach Terminal")
+        check(
+            syncedLists.first?.permaban == ["com.example.Bank"],
+            "reconnect sync: verified payload includes permabans")
+
+        // Tamper with the file on disk (broken seal) -> reconnect sync sends empty allows + bans (file + mirrored)!
+        let settingsFile = daemonSettingsPath(home: tempRoot.path)
+        if let raw = try? String(contentsOfFile: settingsFile, encoding: .utf8) {
+            let tampered = raw.replacingOccurrences(of: "com.example.Notes", with: "com.example.Tampered")
+            try? Data(tampered.utf8).write(to: URL(fileURLWithPath: settingsFile))
+        }
+        // Reconnect machine: drop and reconnect to ready.
+        _ = machine.disconnected(now: 20)
+        machine = opReadyMachine()
+        var brokenSent: [OperatorDesktopLists] = []
+        let okBroken = syncVerifiedLiveDesktopLists(home: tempRoot.path, keychain: kc) { lists in
+            brokenSent.append(lists)
+            return machine.sendDesktopLists(lists).sent
+        }
+        check(okBroken && brokenSent.count == 1, "reconnect sync: broken seal still syncs fail-closed")
+        check(
+            brokenSent.first == OperatorDesktopLists(alwaysAllow: [], permaban: ["com.example.Bank"]),
+            "reconnect sync: broken seal sends empty allows and keeps bans")
+
+        // Locked keychain -> empty allows + file bans.
+        let lockedPayload = buildLiveDesktopListsPayload(
+            settingsState: .valid(v2Mixed), keychain: .locked)
+        check(
+            lockedPayload == OperatorDesktopLists(alwaysAllow: [], permaban: ["com.example.Bank"]),
+            "reconnect sync: locked keychain drops allows and keeps file bans")
+
+        // Absent file with mirrored keychain bans -> empty allows + mirrored bans.
+        let absentWithMirror = buildLiveDesktopListsPayload(
+            settingsState: .absent,
+            keychain: .present(DesktopSealKeychainRecord(
+                key: fixedKey, generation: 2, lastGoodPermaban: ["com.example.Mirrored"])))
+        check(
+            absentWithMirror == OperatorDesktopLists(alwaysAllow: [], permaban: ["com.example.Mirrored"]),
+            "reconnect sync: absent file preserves mirrored keychain bans")
+
+        // Legacy unmigrated v1 file (no keychain key) -> nil (never pushes unverified allows).
+        check(
+            buildLiveDesktopListsPayload(settingsState: .valid(legacyV1), keychain: .missing) == nil,
+            "reconnect sync: unmigrated v1 file returns nil")
+    }
+
+    static func checkDesktopUsageWriteCoalescing() {
+        // 1. Pure coalescer checks.
+        let t0 = Date(timeIntervalSince1970: 1_765_205_000)
+        var coalescer = DesktopUsageWriteCoalescer(minInterval: desktopUsageWriteIntervalSeconds)
+        check(coalescer.recordAndShouldFlush(bundleID: "com.example.Notes", at: t0), "coalescer: first open flushes")
+        // Rapid opens within 60s coalesce to 0 additional disk writes while updating in-memory map immediately.
+        let t10 = t0.addingTimeInterval(10)
+        let t59 = t0.addingTimeInterval(59)
+        check(!coalescer.recordAndShouldFlush(bundleID: "COM.EXAMPLE.NOTES", at: t10), "coalescer: +10s same app (different case) coalesced")
+        check(!coalescer.recordAndShouldFlush(bundleID: "com.example.Notes", at: t59), "coalescer: +59s same app coalesced")
+        check(
+            coalescer.usage.apps["com.example.notes"] == formatDesktopTimestamp(t59),
+            "coalescer: in-memory usage updates immediately to +59s")
+        // Different app writes immediately!
+        let t20 = t0.addingTimeInterval(20)
+        check(coalescer.recordAndShouldFlush(bundleID: "com.example.Mail", at: t20), "coalescer: different app flushes immediately")
+        // Same app at >= 60s flushes again!
+        let t60 = t0.addingTimeInterval(60)
+        check(coalescer.recordAndShouldFlush(bundleID: "com.example.Notes", at: t60), "coalescer: +60s same app flushes to disk")
+        check(
+            coalescer.usage.apps["com.example.notes"] == formatDesktopTimestamp(t60),
+            "coalescer: in-memory usage updated to +60s")
+        // Invalid/banned ID never flushes.
+        check(!coalescer.recordAndShouldFlush(bundleID: "com.kalebtec.browxai", at: t60), "coalescer: refuses Browxai self")
+
+        // 2. Coordinator IO throttling test with injected clock and disk-write counter.
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent(
+            "browxai-coalesce-io-\(UUID().uuidString)", isDirectory: true)
+        let appSupport = tempRoot.appendingPathComponent("Library/Application Support", isDirectory: true)
+        try? fm.createDirectory(at: appSupport, withIntermediateDirectories: true, attributes: nil)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        var clock = t0
+        var diskWrites: [(String, Date)] = []
+        let facts = UsageTestFactsProvider([
+            "com.example.notes": DesktopAppFacts(displayName: "Notes", signer: .apple),
+            "com.example.mail": DesktopAppFacts(displayName: "Mail", signer: .apple),
+        ])
+        let coord = DesktopOpenNoticeCoordinator(
+            facts: facts,
+            now: { clock },
+            home: tempRoot.path,
+            minWriteInterval: 60,
+            recordUsage: { id, stamp in
+                diskWrites.append((id, stamp))
+                return writeDesktopAppUsage(recording: id, at: stamp, home: tempRoot.path)
+            },
+            deliver: { $0() },
+            onNotice: { _ in })
+
+        // Rapid opens of Notes within 60s coalesce to 1 disk write; Mail writes immediately.
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
+        coord.drain()
+        clock = t0.addingTimeInterval(5)
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
+        coord.drain()
+        clock = t0.addingTimeInterval(30)
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
+        coord.drain()
+        check(diskWrites.count == 1, "usage coordinator: 3 rapid opens within 60s coalesce to 1 disk write")
+        check(
+            coord.snapshotUsage().apps["com.example.notes"] == formatDesktopTimestamp(t0.addingTimeInterval(30)),
+            "usage coordinator: in-memory usage tracks latest open at +30s")
+
+        // Open of a different app (Mail) at +40s writes immediately -> 2 disk writes total.
+        clock = t0.addingTimeInterval(40)
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.mail", via: .alwaysAllow))
+        coord.drain()
+        check(diskWrites.count == 2, "usage coordinator: different app writes immediately")
+
+        // Another open of Notes at +59s still coalesces (still 2 disk writes, in-memory updates to +59s).
+        clock = t0.addingTimeInterval(59)
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
+        coord.drain()
+        check(diskWrites.count == 2, "usage coordinator: +59s repeat still coalesced")
+        check(
+            coord.snapshotUsage().apps["com.example.notes"] == formatDesktopTimestamp(t0.addingTimeInterval(59)),
+            "usage coordinator: in-memory usage tracks +59s")
+
+        // Open of Notes at +60s flushes to disk -> 3 disk writes total, on-disk file updated!
+        clock = t0.addingTimeInterval(60)
+        coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
+        coord.drain()
+        check(diskWrites.count == 3, "usage coordinator: open at >= 60s flushes to disk")
+        check(
+            readDesktopAppUsage(home: tempRoot.path)?.apps["com.example.notes"] == formatDesktopTimestamp(t0.addingTimeInterval(60)),
+            "usage coordinator: on-disk usage file reflects flushed +60s timestamp")
     }
 }

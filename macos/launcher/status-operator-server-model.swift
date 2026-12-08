@@ -87,6 +87,9 @@ enum OperatorServerEvent: Equatable {
     case peerLeft
     /// A request the app refused without showing it.
     case refused(id: String, code: String)
+    /// The daemon rejected a `desktop-lists` frame with a stable error code
+    /// (`self-app`, `built-in-ban`, `invalid-desktop-lists`). Never carries a bundle ID.
+    case desktopListsRejected(code: String)
 }
 
 enum OperatorServerEffect: Equatable {
@@ -132,6 +135,13 @@ struct OperatorServerMachine {
     private var answered: [String: OperatorDecision] = [:]
     private var answeredOrder: [String] = []
     private static let answeredMemory = 64
+    private static let desktopListsErrorCodes: Set<String> = [
+        "self-app", "built-in-ban", "invalid-desktop-lists",
+    ]
+    /// True when the daemon rejected a `desktop-lists` update or a send was
+    /// attempted while disconnected; cleared once a valid `desktop-lists` frame
+    /// is sent on a ready connection.
+    private(set) var desktopListsOutOfSync = false
 
     init(
         token: String,
@@ -360,11 +370,17 @@ struct OperatorServerMachine {
         return []
     }
 
-    /// browxai rejected an answer the app sent (it should not, since the app
-    /// checks each one first). The request is still open there, so it gets its
-    /// refusal once.
+    /// browxai rejected an answer or `desktop-lists` frame the app sent.
+    /// For an answer, the request is still open there, so it gets its refusal
+    /// once. For `desktop-lists`, mark the live sets out of sync and emit a
+    /// value-free event so the next verified change or reconnect resends.
     private mutating func handleError(_ f: [String: Any]) -> [OperatorServerEffect] {
-        guard let id = f["id"] as? String, let code = f["code"] as? String,
+        guard let code = f["code"] as? String else { return [] }
+        if Self.desktopListsErrorCodes.contains(code) {
+            desktopListsOutOfSync = true
+            return [.event(.desktopListsRejected(code: code))]
+        }
+        guard let id = f["id"] as? String,
             code == "invalid-answer" || code == "grant-not-allowed",
             let sent = answered.removeValue(forKey: id)
         else { return [] }
@@ -406,7 +422,11 @@ struct OperatorServerMachine {
         guard isReady,
             let fields = operatorDesktopListsFields(lists),
             let line = encodeOperatorFrame(fields)
-        else { return (false, []) }
+        else {
+            desktopListsOutOfSync = true
+            return (false, [])
+        }
+        desktopListsOutOfSync = false
         return (true, [.send(line)])
     }
 

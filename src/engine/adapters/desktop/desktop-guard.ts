@@ -158,19 +158,7 @@ export class SessionDesktopGuard implements DesktopGuard {
   }
 
   notifySavedAllowOpen(identity: string, verdict: DesktopAppVerdict): void {
-    if (!this.onOpenNotice || verdict.kind !== "allow") return;
-    if (verdict.audit === true) {
-      this.onOpenNotice({ app: identity, via: "always-allow-high-reach" });
-      return;
-    }
-    try {
-      const id = parseIdentity(this.platform, identity);
-      const lists = this.effectiveLists();
-      if (onDesktopList(lists.fileAllows, id) && !onDesktopList(lists.permaban, id)) {
-        this.onOpenNotice({ app: identity, via: "always-allow" });
-      }
-    } catch {
-      // Unparseable identity: emit nothing.
-    }
+    if (!this.onOpenNotice || verdict.kind !== "allow" || !verdict.openNoticeVia) return;
+    this.onOpenNotice({ app: identity, via: verdict.openNoticeVia });
   }
 }

@@ -363,6 +363,12 @@ final class OperatorServer {
         }
     }
 
+    /// True when the daemon rejected a `desktop-lists` frame or a push failed
+    /// while disconnected.
+    var desktopListsOutOfSync: Bool {
+        queue.sync { machine.desktopListsOutOfSync }
+    }
+
     /// Run the timers now. The real clock schedules this itself; a test with a
     /// fake clock calls it after moving the clock.
     func tick() {

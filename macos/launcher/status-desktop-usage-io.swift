@@ -162,8 +162,37 @@ func writeDesktopAppUsage(
     return .written(updated)
 }
 
+/// Read and verify the current settings file and keychain seal, returning the
+/// safe `OperatorDesktopLists` payload to push on connect/reconnect (or nil
+/// for an unmigrated v1 file without a seal key).
+func readVerifiedLiveDesktopLists(
+    home: String = NSHomeDirectory(),
+    keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore()
+) -> OperatorDesktopLists? {
+    buildLiveDesktopListsPayload(
+        settingsState: readDaemonSettings(home: home),
+        keychain: keychain.read())
+}
+
+/// Read, verify, and push live desktop permission lists through `send`.
+/// Returns true if sent (or if no frame is needed for legacy v1), false if
+/// `send` reported that the frame could not be sent right now.
+@discardableResult
+func syncVerifiedLiveDesktopLists(
+    home: String = NSHomeDirectory(),
+    keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
+    send: (OperatorDesktopLists) -> Bool
+) -> Bool {
+    guard let lists = readVerifiedLiveDesktopLists(home: home, keychain: keychain) else {
+        return true
+    }
+    return send(lists)
+}
+
 /// Handles inbound `desktop-open-notice` frames off the main thread:
-/// 1. Records last-used timestamp in `desktop-app-usage.json`.
+/// 1. Updates in-memory last-used timestamps immediately and coalesces atomic
+///    disk writes to `desktop-app-usage.json` to at most once per app ID per
+///    `minWriteInterval` seconds (default 60s).
 /// 2. For high-reach saved allows (R5), resolves installed bundle display name
 ///    and delivers the localized, sanitized passive notice to `onNotice`.
 final class DesktopOpenNoticeCoordinator {
@@ -173,6 +202,7 @@ final class DesktopOpenNoticeCoordinator {
     private let now: () -> Date
     private let recordUsage: (String, Date) -> DesktopUsageWriteResult
     private let ioQueue = DispatchQueue(label: "com.kalebtec.browxai.desktop-usage", qos: .utility)
+    private var coalescer: DesktopUsageWriteCoalescer
     private let deliver: (@escaping () -> Void) -> Void
     private let onNotice: (String) -> Void
 
@@ -182,6 +212,7 @@ final class DesktopOpenNoticeCoordinator {
         strings: AppStrings = .mainBundle,
         now: @escaping () -> Date = Date.init,
         home: String = NSHomeDirectory(),
+        minWriteInterval: TimeInterval = desktopUsageWriteIntervalSeconds,
         recordUsage: ((String, Date) -> DesktopUsageWriteResult)? = nil,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
         onNotice: @escaping (String) -> Void
@@ -190,6 +221,9 @@ final class DesktopOpenNoticeCoordinator {
         self.factsTimeout = factsTimeout
         self.strings = strings
         self.now = now
+        self.coalescer = DesktopUsageWriteCoalescer(
+            initial: readDesktopAppUsage(home: home),
+            minInterval: minWriteInterval)
         self.recordUsage = recordUsage ?? { bundleID, stamp in
             writeDesktopAppUsage(recording: bundleID, at: stamp, home: home)
         }
@@ -200,9 +234,11 @@ final class DesktopOpenNoticeCoordinator {
     func handle(_ notice: OperatorDesktopOpenNotice) {
         guard isValidBundleId(notice.app), !isBuiltInPermabanned(notice.app) else { return }
         let stamp = now()
-        let writer = recordUsage
-        ioQueue.async {
-            _ = writer(notice.app, stamp)
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.coalescer.recordAndShouldFlush(bundleID: notice.app, at: stamp) {
+                _ = self.recordUsage(notice.app, stamp)
+            }
         }
         guard desktopOpenNeedsPassiveNotice(notice) else { return }
         facts.resolveAppFacts(bundleID: notice.app, timeout: factsTimeout) { [weak self] appFacts in
@@ -211,6 +247,11 @@ final class DesktopOpenNoticeCoordinator {
             else { return }
             self.deliver { self.onNotice(line) }
         }
+    }
+
+    /// Snapshot of the latest in-memory usage table (including coalesced opens).
+    func snapshotUsage() -> DesktopAppUsage {
+        ioQueue.sync { coalescer.usage }
     }
 
     /// Tests: wait for pending usage writes to finish.

@@ -352,16 +352,17 @@ extension StatusModelCheck {
         check(opClosed(down) == .shutdown && down.last == .close && !s.hasConnection, "shutdown: the connection closes")
         check(s.received(opLine(opRequestFields(.approval, id: "s3")), now: 2).isEmpty, "shutdown: nothing is read after")
 
-        // RFC 0025 Slice P6: outbound `desktop-lists` and inbound `desktop-open-notice`.
+        // RFC 0025 Slice P6: outbound `desktop-lists`, rejection handling, and inbound `desktop-open-notice`.
         var disconnected = OperatorServerMachine(token: opToken, support: .everyKind)
+        check(!disconnected.desktopListsOutOfSync, "desktop-lists: starts in sync")
         let notReadySend = disconnected.sendDesktopLists(
             OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
-        check(!notReadySend.sent && notReadySend.effects.isEmpty, "desktop-lists: returns sent=false when disconnected")
+        check(!notReadySend.sent && notReadySend.effects.isEmpty && disconnected.desktopListsOutOfSync, "desktop-lists: returns sent=false and marks out-of-sync when disconnected")
 
         var live = opReadyMachine()
         let okSend = live.sendDesktopLists(
             OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: ["com.example.bank"]))
-        check(okSend.sent && opSent(okSend.effects).count == 1, "desktop-lists: valid lists sent when ready")
+        check(okSend.sent && opSent(okSend.effects).count == 1 && !live.desktopListsOutOfSync, "desktop-lists: valid lists sent when ready and clears out-of-sync")
         if let sentFrame = opSent(okSend.effects).first {
             check(
                 sentFrame["type"] as? String == "desktop-lists"
@@ -371,10 +372,27 @@ extension StatusModelCheck {
         }
         let selfSend = live.sendDesktopLists(
             OperatorDesktopLists(alwaysAllow: ["com.kalebtec.browxai"], permaban: []))
-        check(!selfSend.sent && selfSend.effects.isEmpty, "desktop-lists: Browxai self refused and never sent")
+        check(!selfSend.sent && selfSend.effects.isEmpty && live.desktopListsOutOfSync, "desktop-lists: Browxai self refused and never sent")
         let builtInSend = live.sendDesktopLists(
             OperatorDesktopLists(alwaysAllow: ["com.apple.systempreferences"], permaban: []))
-        check(!builtInSend.sent && builtInSend.effects.isEmpty, "desktop-lists: built-in ban refused and never sent")
+        check(!builtInSend.sent && builtInSend.effects.isEmpty && live.desktopListsOutOfSync, "desktop-lists: built-in ban refused and never sent")
+
+        // Daemon `error` replies for desktop-lists mark desktopListsOutOfSync and emit value-free event.
+        for code in ["self-app", "built-in-ban", "invalid-desktop-lists"] {
+            let resync = live.sendDesktopLists(
+                OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
+            check(resync.sent && !live.desktopListsOutOfSync, "desktop-lists: valid resend clears out-of-sync before \(code)")
+            let errEffects = live.received(opLine(["type": "error", "code": code]), now: 9)
+            check(
+                errEffects == [.event(.desktopListsRejected(code: code))] && live.desktopListsOutOfSync,
+                "desktop-lists: daemon error \(code) emits desktopListsRejected and marks out-of-sync")
+            check(
+                operatorHostState(after: .desktopListsRejected(code: code), from: .ready) == .ready,
+                "desktop-lists: rejection keeps host state ready")
+        }
+        let afterErrorResend = live.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
+        check(afterErrorResend.sent && !live.desktopListsOutOfSync, "desktop-lists: next valid send clears desktopListsOutOfSync")
 
         let r4Effects = live.received(
             opLine(["type": "desktop-open-notice", "app": "com.example.notes", "via": "always-allow"]),

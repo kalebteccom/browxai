@@ -314,8 +314,8 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         }
         onListsWritten?(
             OperatorDesktopLists(
-                alwaysAllow: reread.allowedDesktopIds,
-                permaban: reread.permabannedDesktopIds))
+                alwaysAllow: liveDesktopAlwaysAllowIds(for: reread),
+                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban)))
         return .saved
     }
 }

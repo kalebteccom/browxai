@@ -38,7 +38,7 @@ func operatorHostState(after event: OperatorServerEvent, from state: OperatorHos
     switch event {
     case .ready: return .ready
     case .closed, .peerLeft, .peerLeftAfterWelcome: return .waiting
-    case .connected, .refused: return state
+    case .connected, .refused, .desktopListsRejected: return state
     }
 }
 

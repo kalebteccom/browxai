@@ -351,6 +351,19 @@ export async function launchDesktopSession(
       );
     }
     const app = running[0]!;
+    // Re-check live policy immediately before claiming the lease so a live
+    // permaban or allow revocation arriving during async connect/hello/apps
+    // aborts fail-closed without attaching.
+    const preLeaseVerdict = guard.verdict("open", identity);
+    if (preLeaseVerdict.kind === "refuse") {
+      throw refusalFrom(preLeaseVerdict.code, preLeaseVerdict.error, preLeaseVerdict.detail);
+    }
+    if (verdict.kind === "allow" && preLeaseVerdict.kind !== "allow") {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.needsPerson,
+        `Standing allow for "${identity}" was revoked before attach; a person must approve opening it.`,
+      );
+    }
     const release = (deps.leases ?? DESKTOP_LEASES).claim(
       app.pid,
       opts.sessionId ?? "default",

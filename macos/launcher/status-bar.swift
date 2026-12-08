@@ -168,7 +168,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             facts: appFacts,
             persister: SealedDesktopAlwaysAllowWriter(
                 facts: appFacts,
-                onListsWritten: { [weak host] lists in _ = host?.sendDesktopLists(lists) }),
+                onListsWritten: { [weak host] lists in
+                    guard let host = host else { return }
+                    if !host.sendDesktopLists(lists) {
+                        NSLog("operator channel: desktop-lists not sent live; will sync on next ready")
+                    }
+                }),
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
             onNotice: { [weak self] line in
                 self?.lastFeedback = ActionFeedback(message: line)
@@ -182,6 +187,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             })
         host.sink = coordinator
         host.onDesktopOpenNotice = { [weak openNotices] notice in openNotices?.handle(notice) }
+        host.onReady = { [weak self, weak host] in
+            guard let self = self else { return }
+            self.probeQueue.async {
+                guard let host = host else { return }
+                let synced = syncVerifiedLiveDesktopLists { lists in host.sendDesktopLists(lists) }
+                if !synced {
+                    NSLog("operator channel: verified desktop-lists sync did not send on ready")
+                }
+            }
+        }
         host.onState = { [weak self] state in
             self?.approvalsState = state
             self?.renderCurrentState()

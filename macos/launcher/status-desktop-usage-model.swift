@@ -23,6 +23,9 @@ let desktopUsageVersion = 1
 let desktopUsageMaxEntries = 256
 /// Tight upper bound on the usage file size (64 KiB).
 let desktopUsageMaxBytes = 64 * 1024
+/// Minimum interval between atomic disk flushes per canonical app ID, so a
+/// looping agent cannot drive unbounded `fsync` writes.
+let desktopUsageWriteIntervalSeconds: TimeInterval = 60
 
 func desktopUsagePath(home: String) -> String {
     home + "/" + desktopUsageRelativePath
@@ -171,4 +174,107 @@ func buildDesktopOpenPassiveNotice(
         safeName = cleaned
     }
     return strings.text("prompt.desktop.alwaysUsed", ["appName": safeName])
+}
+
+// MARK: - Live desktop-lists filtering and reconnect sync (RFC 0025 P6)
+
+/// File-sourced allows eligible for live `desktop-lists.alwaysAllow` (matches
+/// `fileSourceAllowIds(for:)` in status-daemon-env-model.swift):
+/// excludes high-reach entries with `via: .migrated` and legacy v1 `desktopApps`
+/// high-reach entries so they stay R7 (ask every open, box hidden) until
+/// explicitly confirmed in Settings with owner authentication (RFC 0025 section 3.1).
+func liveDesktopAlwaysAllowIds(for settings: DaemonSettings) -> [String] {
+    if let entries = settings.desktopAlwaysAllow {
+        return entries.compactMap { entry in
+            if entry.via == .migrated && desktopHighReachCategory(entry.id) != nil {
+                return nil
+            }
+            return entry.id
+        }
+    }
+    if let legacy = settings.desktopApps {
+        return legacy.filter { desktopHighReachCategory($0) == nil }
+    }
+    return []
+}
+
+/// Build the verified `OperatorDesktopLists` frame payload to send to the daemon
+/// on connect/reconnect or after a sealed write (RFC 0025 sections 3.4 and 3.5).
+/// - Verified v2 seal: sends filtered `liveDesktopAlwaysAllowIds(for:)` and
+///   the union of file bans + keychain `mirroredPermaban`.
+/// - Broken/stale/locked seal or absent/unreadable/invalid file: sends empty
+///   `alwaysAllow: []` and all valid file/mirrored bans (fail closed; never
+///   pushes unverified allows).
+/// - Legacy unmigrated v1 file (no keychain key yet): returns nil so unverified
+///   v1 allows are never pushed over `desktop-lists` and the startup v1 handoff
+///   is preserved untouched.
+func buildLiveDesktopListsPayload(
+    settingsState: DaemonSettingsState,
+    keychain: DesktopSealKeychainRead
+) -> OperatorDesktopLists? {
+    let mirrored = keychain.mirroredPermaban
+    switch settingsState {
+    case .valid(let settings):
+        let seal = verifyDesktopListsSeal(settings: settings, keychain: keychain)
+        if seal == .legacyUnmigratedV1 { return nil }
+        let allows: [String]
+        if seal == .verified {
+            allows = liveDesktopAlwaysAllowIds(for: settings).filter {
+                isValidBundleId($0) && !isBuiltInPermabanned($0)
+            }
+        } else {
+            allows = []
+        }
+        let bans = unionDesktopLists(settings.permabannedDesktopIds, mirrored).filter {
+            isValidBundleId($0) && !isBuiltInPermabanned($0)
+        }
+        return OperatorDesktopLists(alwaysAllow: allows, permaban: bans)
+    case .absent, .unreadable, .invalid:
+        let bans = unionDesktopLists(mirrored, []).filter {
+            isValidBundleId($0) && !isBuiltInPermabanned($0)
+        }
+        return OperatorDesktopLists(alwaysAllow: [], permaban: bans)
+    }
+}
+
+// MARK: - Per-app disk write coalescing
+
+/// Tracks in-memory desktop app usage and throttles atomic disk flushes to at
+/// most one write per canonical app ID per `minInterval` seconds (default 60s).
+struct DesktopUsageWriteCoalescer {
+    let minInterval: TimeInterval
+    private(set) var usage: DesktopAppUsage
+    private var lastDiskWriteByApp: [String: Date] = [:]
+
+    init(
+        initial: DesktopAppUsage? = nil,
+        minInterval: TimeInterval = desktopUsageWriteIntervalSeconds
+    ) {
+        self.minInterval = minInterval
+        self.usage = initial ?? DesktopAppUsage()
+    }
+
+    /// Record an open for `bundleID` at `date`. Updates the in-memory `usage`
+    /// map immediately and returns `true` iff a disk flush should run now
+    /// (first write for this app ID, or `>= minInterval` seconds since its last
+    /// disk flush). Returns `false` for invalid/banned IDs or throttled repeats.
+    mutating func recordAndShouldFlush(bundleID: String, at date: Date) -> Bool {
+        guard let updated = recordDesktopAppUse(usage, bundleID: bundleID, at: date) else {
+            return false
+        }
+        usage = updated
+        let key = bundleID.lowercased()
+        if let last = lastDiskWriteByApp[key] {
+            let elapsed = date.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < minInterval {
+                return false
+            }
+        }
+        lastDiskWriteByApp[key] = date
+        if lastDiskWriteByApp.count > desktopUsageMaxEntries {
+            let liveKeys = Set(usage.apps.keys)
+            lastDiskWriteByApp = lastDiskWriteByApp.filter { liveKeys.contains($0.key) }
+        }
+        return true
+    }
 }

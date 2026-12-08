@@ -89,6 +89,12 @@ export async function launchDesktopApp(
         `desktop: launch: could not save "Always allow" for "${identity}"; this launch succeeded and the next one will ask again.`,
       );
     }
+    // Re-check live policy after awaiting the prompt so a live permaban
+    // arriving while the prompt was open still refuses fail-closed.
+    const postConfirm = handle.guard.verdict("launch", identity);
+    if (postConfirm.kind === "refuse") {
+      throw refusalFrom(postConfirm.code, postConfirm.error, postConfirm.detail);
+    }
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);
