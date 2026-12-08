@@ -113,7 +113,9 @@ extension StatusModelCheck {
         let closed = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: base)
         check(closed["BROWX_CAPABILITIES"] == "read,navigation,action,human", "handoff env: fail closed starts the default set")
         check(closed["BROWX_DESKTOP_APPS"] == nil && closed["BROWX_DESKTOP_APPS_SOURCE"] == nil && closed["BROWX_DESKTOP_APP"] == nil && closed["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: fail closed leaves no desktop allows or axTreeApps")
-        check(closed["BROWX_WORKSPACE"] == base["BROWX_WORKSPACE"] && closed["BROWX_CONFIG_READONLY"] == "1" && closed["PATH"] == base["PATH"], "handoff env: fail closed keeps the other variables")
+        // RFC 0023 section 2.4: widening variables (such as BROWX_WORKSPACE) are cleared on
+        // whole-file fail-closed, while narrowing and operational variables stay intact.
+        check(closed["BROWX_WORKSPACE"] == nil && closed["BROWX_CONFIG_READONLY"] == "1" && closed["BROWX_DESKTOP_QUIT_ON_CLOSE"] == "1" && closed["PATH"] == base["PATH"], "handoff env: fail closed clears widening vars and keeps operational/narrowing vars")
         let closedEmpty = applyDaemonSettingsHandoff(.failClosed(code: "unreadable"), to: ["PATH": "/usr/bin"])
         check(closedEmpty == ["PATH": "/usr/bin", "BROWX_CAPABILITIES": "read,navigation,action,human"], "handoff env: fail closed with nothing inherited")
         check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppsSourceEnvKey == "BROWX_DESKTOP_APPS_SOURCE" && desktopPermabanEnvKey == "BROWX_DESKTOP_PERMABAN" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")

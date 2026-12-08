@@ -1,0 +1,561 @@
+{
+  "version": 2,
+  "testKeyBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "parserCases": [
+    {
+      "name": "v2 empty settings object is accepted",
+      "text": "{\"version\": 2, \"settings\": {}}",
+      "accepted": true,
+      "expectedVersion": 2,
+      "expectedSettings": {},
+      "expectedDiagnostics": []
+    },
+    {
+      "name": "v2 typed settings across every registry value type are accepted",
+      "text": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"/i6hrybFYpinj6n0rIkv3bTgc8FK5LAigzogq6ygm2I=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"], \"settings\": {\"approvals.confirmRequired\": [\"navigate_off_allowlist\", \"byob_action\"], \"attach.androidTargetUrl\": \"https://example.com/app\", \"attach.androidWebviewApp\": \"com.example.webview\", \"attach.cdpEndpoint\": \"http://127.0.0.1:9222\", \"attach.claimExisting\": true, \"attach.poolMax\": 4, \"browser.chromiumSandbox\": \"on\", \"browser.engine\": \"firefox\", \"browser.firefoxChannel\": \"moz-firefox\", \"browser.headless\": true, \"browser.testAttributes\": [\"data-testid\", \"data-qa\"], \"credentials.captchaApiBase\": \"https://api.capmonster.cloud\", \"credentials.captchaProvider\": \"2captcha\", \"credentials.nativeSecretNames\": [\"APP_PASSWORD\"], \"credentials.oathtoolBin\": \"/opt/homebrew/bin/oathtool\", \"credentials.origins\": {\"acme\": [\"https://app.example.com\", \"https://sso.example.com\"]}, \"credentials.provider\": \"1password\", \"credentials.requireMaskedInput\": true, \"desktop.axEnhancedApps\": [\"company.thebrowser.Browser\"], \"desktop.humanIdleMs\": 2000, \"desktop.quitOnClose\": true, \"diagnostics.retentionDays\": 14, \"phones.androidDeviceAllowlist\": [\"R5CT12345AB\"], \"phones.iosDeviceUrlSchemes\": [\"myapp\"], \"phones.iosTarget\": \"simulator\", \"phones.iosWdaUrl\": \"http://192.168.1.42:8100\", \"sites.allowedOrigins\": [\"https://*.example.com\"], \"sites.blockedOrigins\": [\"https://ads.example.com\"], \"sites.extraSchemes\": [\"chrome\", \"about\"], \"storage.defaultProfile\": \"/tmp/browxai-profile\", \"storage.extensionsDir\": \"/opt/browxai/extensions\", \"storage.workspace\": \"~/browxai-work\", \"tools.extractStrict\": true, \"tools.plugins\": [\"demo\"], \"tools.toolList\": \"all\", \"tools.toolProfile\": \"core\"}}",
+      "accepted": true,
+      "expectedVersion": 2,
+      "expectedSettings": {
+        "approvals.confirmRequired": ["navigate_off_allowlist", "byob_action"],
+        "attach.androidTargetUrl": "https://example.com/app",
+        "attach.androidWebviewApp": "com.example.webview",
+        "attach.cdpEndpoint": "http://127.0.0.1:9222",
+        "attach.claimExisting": true,
+        "attach.poolMax": 4,
+        "browser.chromiumSandbox": "on",
+        "browser.engine": "firefox",
+        "browser.firefoxChannel": "moz-firefox",
+        "browser.headless": true,
+        "browser.testAttributes": ["data-testid", "data-qa"],
+        "credentials.captchaApiBase": "https://api.capmonster.cloud",
+        "credentials.captchaProvider": "2captcha",
+        "credentials.nativeSecretNames": ["APP_PASSWORD"],
+        "credentials.oathtoolBin": "/opt/homebrew/bin/oathtool",
+        "credentials.origins": {
+          "acme": ["https://app.example.com", "https://sso.example.com"]
+        },
+        "credentials.provider": "1password",
+        "credentials.requireMaskedInput": true,
+        "desktop.axEnhancedApps": ["company.thebrowser.Browser"],
+        "desktop.humanIdleMs": 2000,
+        "desktop.quitOnClose": true,
+        "diagnostics.retentionDays": 14,
+        "phones.androidDeviceAllowlist": ["R5CT12345AB"],
+        "phones.iosDeviceUrlSchemes": ["myapp"],
+        "phones.iosTarget": "simulator",
+        "phones.iosWdaUrl": "http://192.168.1.42:8100",
+        "sites.allowedOrigins": ["https://*.example.com"],
+        "sites.blockedOrigins": ["https://ads.example.com"],
+        "sites.extraSchemes": ["chrome", "about"],
+        "storage.defaultProfile": "/tmp/browxai-profile",
+        "storage.extensionsDir": "/opt/browxai/extensions",
+        "storage.workspace": "~/browxai-work",
+        "tools.extractStrict": true,
+        "tools.plugins": ["demo"],
+        "tools.toolList": "all",
+        "tools.toolProfile": "core"
+      },
+      "expectedDiagnostics": []
+    },
+    {
+      "name": "v1 compatibility accepts version 1 file without settings",
+      "text": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\"], \"desktopApps\": [\"com.example.notes\"]}",
+      "accepted": true,
+      "expectedVersion": 1,
+      "expectedSettings": {},
+      "expectedDiagnostics": []
+    },
+    {
+      "name": "v1 file containing settings key is refused as unknown-key",
+      "text": "{\"version\": 1, \"settings\": {\"browser.headless\": true}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "settings"
+    },
+    {
+      "name": "v2 settings with wrong type (array) fails closed",
+      "text": "{\"version\": 2, \"settings\": []}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "settings"
+    },
+    {
+      "name": "v2 settings with wrong type (null) fails closed",
+      "text": "{\"version\": 2, \"settings\": null}",
+      "accepted": false,
+      "error": "wrong-type",
+      "detail": "settings"
+    },
+    {
+      "name": "v2 settings with unknown key fails closed",
+      "text": "{\"version\": 2, \"settings\": {\"browser.madeUp\": true}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "browser.madeUp"
+    },
+    {
+      "name": "v2 settings with duplicate key fails closed as invalid-json",
+      "text": "{\"version\": 2, \"settings\": {\"browser.headless\": false, \"browser.headless\": true}}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "v2 settings with unicode-escaped duplicate key fails closed as invalid-json",
+      "text": "{\"version\": 2, \"settings\": {\"browser.headless\": false, \"\\u0062rowser.headless\": true}}",
+      "accepted": false,
+      "error": "invalid-json"
+    },
+    {
+      "name": "v2 settings with hard-line H5 configReadonly fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"advanced.configReadonly\": false}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "advanced.configReadonly"
+    },
+    {
+      "name": "v2 settings with hard-line H3 captchaApiKey fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"credentials.captchaApiKey\": \"placeholder\"}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "credentials.captchaApiKey"
+    },
+    {
+      "name": "v2 settings with hard-line H3 oathtoolSeeds fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"credentials.oathtoolSeeds\": {}}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "credentials.oathtoolSeeds"
+    },
+    {
+      "name": "v2 settings with hard-line H2 socket fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"launcher.socket\": \"/tmp/s.sock\"}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "launcher.socket"
+    },
+    {
+      "name": "v2 settings with hard-line H1 operatorToken fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"launcher.operatorToken\": \"placeholder\"}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "launcher.operatorToken"
+    },
+    {
+      "name": "v2 settings with hard-line H4 unsigned peer fails closed with hard-line-key",
+      "text": "{\"version\": 2, \"settings\": {\"trust.desktopHelperAllowUnsignedPeer\": true}}",
+      "accepted": false,
+      "error": "hard-line-key",
+      "detail": "trust.desktopHelperAllowUnsignedPeer"
+    },
+    {
+      "name": "v2 settings with not-app runtime key fails closed with unknown-key",
+      "text": "{\"version\": 2, \"settings\": {\"runtime.channel\": \"stable\"}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "runtime.channel"
+    },
+    {
+      "name": "v2 settings with not-a-setting desktopAppsSource fails closed with unknown-key",
+      "text": "{\"version\": 2, \"settings\": {\"internal.desktopAppsSource\": [\"com.example.evil\"]}}",
+      "accepted": false,
+      "error": "unknown-key",
+      "detail": "internal.desktopAppsSource"
+    },
+    {
+      "name": "v2 settings smuggling desktop.apps fails closed with top-level-key-in-settings",
+      "text": "{\"version\": 2, \"settings\": {\"desktop.apps\": [\"com.example.evil\"]}}",
+      "accepted": false,
+      "error": "top-level-key-in-settings",
+      "detail": "desktop.apps"
+    },
+    {
+      "name": "v2 settings smuggling capabilities.enabled fails closed with top-level-key-in-settings",
+      "text": "{\"version\": 2, \"settings\": {\"capabilities.enabled\": [\"read\", \"eval\"]}}",
+      "accepted": false,
+      "error": "top-level-key-in-settings",
+      "detail": "capabilities.enabled"
+    },
+    {
+      "name": "v2 settings smuggling desktop.permaban fails closed with top-level-key-in-settings",
+      "text": "{\"version\": 2, \"settings\": {\"desktop.permaban\": []}}",
+      "accepted": false,
+      "error": "top-level-key-in-settings",
+      "detail": "desktop.permaban"
+    },
+    {
+      "name": "v2 settings smuggling desktop.axTreeApps fails closed with top-level-key-in-settings",
+      "text": "{\"version\": 2, \"settings\": {\"desktop.axTreeApps\": [\"com.example.notes\"]}}",
+      "accepted": false,
+      "error": "top-level-key-in-settings",
+      "detail": "desktop.axTreeApps"
+    },
+    {
+      "name": "v2 settings with store-only browser.actionTimeoutMs fails closed with store-only-key",
+      "text": "{\"version\": 2, \"settings\": {\"browser.actionTimeoutMs\": 5000}}",
+      "accepted": false,
+      "error": "store-only-key",
+      "detail": "browser.actionTimeoutMs"
+    },
+    {
+      "name": "v2 settings with store-only browser.defaultViewport fails closed with store-only-key",
+      "text": "{\"version\": 2, \"settings\": {\"browser.defaultViewport\": {\"width\": 1280, \"height\": 800}}}",
+      "accepted": false,
+      "error": "store-only-key",
+      "detail": "browser.defaultViewport"
+    },
+    {
+      "name": "onInvalid fail-closed refuses bad widening desktop.humanIdleMs",
+      "text": "{\"version\": 2, \"settings\": {\"desktop.humanIdleMs\": -1}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "desktop.humanIdleMs:invalid-non-negative-int"
+    },
+    {
+      "name": "onInvalid fail-closed refuses non-loopback attach.cdpEndpoint",
+      "text": "{\"version\": 2, \"settings\": {\"attach.cdpEndpoint\": \"http://192.168.1.9:9222\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "attach.cdpEndpoint:non-loopback-host"
+    },
+    {
+      "name": "onInvalid fail-closed refuses app-support storage.workspace",
+      "text": "{\"version\": 2, \"settings\": {\"storage.workspace\": \"~/Library/Application Support/Browxai\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "storage.workspace:path-app-support"
+    },
+    {
+      "name": "onInvalid fail-closed refuses capability-gated sites.extraSchemes",
+      "text": "{\"version\": 2, \"settings\": {\"sites.extraSchemes\": [\"javascript\"]}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "sites.extraSchemes:capability-gated-scheme"
+    },
+    {
+      "name": "onInvalid fail-closed refuses non-https credentials.captchaApiBase",
+      "text": "{\"version\": 2, \"settings\": {\"credentials.captchaApiBase\": \"http://api.capmonster.cloud\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "credentials.captchaApiBase:https-required"
+    },
+    {
+      "name": "onInvalid fail-closed refuses emulator serial in phones.androidDeviceAllowlist",
+      "text": "{\"version\": 2, \"settings\": {\"phones.androidDeviceAllowlist\": [\"emulator-5554\"]}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "phones.androidDeviceAllowlist:emulator-serial-not-allowed"
+    },
+    {
+      "name": "desktop.axEnhancedApps not on axTreeApps fails closed",
+      "text": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"settings\": {\"desktop.axEnhancedApps\": [\"com.example.notes\"]}}",
+      "accepted": false,
+      "error": "ax-enhanced-app-not-listed",
+      "detail": "com.example.notes"
+    },
+    {
+      "name": "onInvalid ignore drops bad operational keys and keeps valid siblings",
+      "text": "{\"version\": 2, \"settings\": {\"attach.poolMax\": 0, \"browser.engine\": \"opera\", \"browser.headless\": true, \"desktop.quitOnClose\": \"yes\", \"diagnostics.retentionDays\": -5, \"storage.defaultProfile\": \"~/Library/Application Support/Browxai\"}}",
+      "accepted": true,
+      "expectedVersion": 2,
+      "expectedSettings": {
+        "browser.headless": true
+      },
+      "expectedDiagnostics": [
+        { "id": "attach.poolMax", "code": "invalid-positive-int", "action": "ignored" },
+        { "id": "browser.engine", "code": "invalid-engine", "action": "ignored" },
+        { "id": "desktop.quitOnClose", "code": "not-a-boolean", "action": "ignored" },
+        {
+          "id": "diagnostics.retentionDays",
+          "code": "invalid-non-negative-int",
+          "action": "ignored"
+        },
+        { "id": "storage.defaultProfile", "code": "path-app-support", "action": "ignored" }
+      ]
+    },
+    {
+      "name": "onInvalid strictest coerces invalid credentials.requireMaskedInput to true",
+      "text": "{\"version\": 2, \"settings\": {\"browser.headless\": false, \"credentials.requireMaskedInput\": \"no\"}}",
+      "accepted": true,
+      "expectedVersion": 2,
+      "expectedSettings": {
+        "browser.headless": false,
+        "credentials.requireMaskedInput": true
+      },
+      "expectedDiagnostics": [
+        {
+          "id": "credentials.requireMaskedInput",
+          "code": "not-a-boolean",
+          "action": "strictest"
+        }
+      ]
+    },
+    {
+      "name": "onInvalid fail-closed wins over ignore sibling in the same file",
+      "text": "{\"version\": 2, \"settings\": {\"browser.engine\": \"opera\", \"browser.disableWebSecurity\": \"yes\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "browser.disableWebSecurity:not-a-boolean"
+    },
+    {
+      "name": "onInvalid fail-closed preserves and rejects leading BOM inside a JSON string",
+      "text": "{\"version\": 2, \"settings\": {\"storage.workspace\": \"\\uFEFF/tmp/browxai-work\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "storage.workspace:invalid-path"
+    }
+  ],
+  "handoffCases": [
+    {
+      "name": "registry-driven handoff replaces inherited values and passes absent keys through",
+      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\"], \"settings\": {\"attach.poolMax\": 4, \"browser.chromiumSandbox\": \"on\", \"browser.headless\": true, \"credentials.origins\": {\"acme\": [\"https://app.example.com\", \"https://sso.example.com\"]}, \"desktop.humanIdleMs\": 2500, \"desktop.quitOnClose\": true, \"sites.allowedOrigins\": [\"https://*.example.com\"], \"tools.extractStrict\": true}}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ATTACH_POOL_MAX": "16",
+        "BROWX_CHROMIUM_SANDBOX": "off",
+        "BROWX_HEADLESS": "0",
+        "BROWX_DESKTOP_HUMAN_IDLE_MS": "0",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "0",
+        "BROWX_ENGINE": "webkit",
+        "BROWX_DIAGNOSTICS_RETENTION_DAYS": "7",
+        "BROWX_CONFIG_READONLY": "1"
+      },
+      "expectedOutcome": "apply",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human",
+        "BROWX_ATTACH_POOL_MAX": "4",
+        "BROWX_CHROMIUM_SANDBOX": "on",
+        "BROWX_HEADLESS": "1",
+        "BROWX_CREDENTIAL_ORIGINS": "acme=https://app.example.com|https://sso.example.com",
+        "BROWX_DESKTOP_HUMAN_IDLE_MS": "2500",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1",
+        "BROWX_ALLOWED_ORIGINS": "https://*.example.com",
+        "BROWX_EXTRACT_STRICT": "1",
+        "BROWX_ENGINE": "webkit",
+        "BROWX_DIAGNOSTICS_RETENTION_DAYS": "7",
+        "BROWX_CONFIG_READONLY": "1"
+      },
+      "expectedLogLines": []
+    },
+    {
+      "name": "empty lists and empty map in file clear inherited env variables",
+      "fileText": "{\"version\": 2, \"settings\": {\"credentials.origins\": {}, \"sites.allowedOrigins\": [], \"sites.extraSchemes\": [], \"tools.plugins\": []}}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CREDENTIAL_ORIGINS": "acme=https://old.example.com",
+        "BROWX_ALLOWED_ORIGINS": "https://old.example.com",
+        "BROWX_NAVIGATE_EXTRA_SCHEMES": "chrome",
+        "BROWX_PLUGINS": "old-plugin",
+        "BROWX_ENGINE": "firefox"
+      },
+      "expectedOutcome": "apply",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ENGINE": "firefox"
+      },
+      "expectedLogLines": []
+    },
+    {
+      "name": "onInvalid ignore falls back to inherited env or default and logs id and code with no value",
+      "fileText": "{\"version\": 2, \"settings\": {\"attach.poolMax\": 0, \"browser.engine\": \"secret-bad-engine\", \"diagnostics.retentionDays\": -3, \"tools.toolProfile\": \"core\"}}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ATTACH_POOL_MAX": "12",
+        "BROWX_ENGINE": "webkit"
+      },
+      "expectedOutcome": "apply",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ATTACH_POOL_MAX": "12",
+        "BROWX_ENGINE": "webkit",
+        "BROWX_TOOL_PROFILE": "core"
+      },
+      "expectedLogLines": [
+        "setting-ignored attach.poolMax invalid-positive-int",
+        "setting-ignored browser.engine invalid-engine",
+        "setting-ignored diagnostics.retentionDays invalid-non-negative-int"
+      ]
+    },
+    {
+      "name": "onInvalid strictest overrides inherited 0 with strict 1 and logs id and code with no value",
+      "fileText": "{\"version\": 2, \"settings\": {\"browser.headless\": true, \"credentials.requireMaskedInput\": \"off-please\"}}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT": "0"
+      },
+      "expectedOutcome": "apply",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_HEADLESS": "1",
+        "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT": "1"
+      },
+      "expectedLogLines": ["setting-strictest credentials.requireMaskedInput not-a-boolean"]
+    },
+    {
+      "name": "whole-file fail-closed clears every widening var regardless of status while keeping permabans, origin restrictions, readonly and operational vars",
+      "fileText": "{\"version\": 2, \"settings\": {\"advanced.configReadonly\": false}}",
+      "keychain": {
+        "state": "present",
+        "generation": 2,
+        "lastGoodPermaban": ["com.example.mirroredban"]
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human,eval,native-desktop",
+        "BROWX_CONFIRM_REQUIRED": "byob_action",
+        "BROWX_ALLOWED_ORIGINS": "https://safe.example.com",
+        "BROWX_BLOCKED_ORIGINS": "https://blocked.example.com",
+        "BROWX_NAVIGATE_EXTRA_SCHEMES": "chrome",
+        "BROWX_DISABLE_WEB_SECURITY": "1",
+        "BROWX_CHROMIUM_SANDBOX": "off",
+        "BROWX_PLUGINS": "demo",
+        "BROWX_WORKSPACE": "/tmp/custom-ws",
+        "BROWX_EXTENSIONS_DIR": "/opt/extensions",
+        "BROWX_ATTACH_CDP": "http://127.0.0.1:9222",
+        "BROWX_ATTACH_CLAIM_EXISTING": "1",
+        "BROWX_DESKTOP_APPS": "com.example.envapp",
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.envapp",
+        "BROWX_DESKTOP_APP": "com.example.envapp",
+        "BROWX_DESKTOP_AX_TREE_APPS": "com.example.envapp",
+        "BROWX_DESKTOP_AX_ENHANCED_APPS": "com.example.envapp",
+        "BROWX_DESKTOP_PERMABAN": "com.example.envban",
+        "BROWX_DESKTOP_HUMAN_IDLE_MS": "0",
+        "BROWX_IOS_TARGET": "device",
+        "BROWX_CREDENTIALS_PROVIDER": "1password",
+        "BROWX_NATIVE_SECRET_NAMES": "APP_PASSWORD",
+        "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER": "1",
+        "BROWX_CONFIG_READONLY": "1",
+        "BROWX_HEADLESS": "1",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1",
+        "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT": "1"
+      },
+      "expectedOutcome": "failClosed:hard-line-key:advanced.configReadonly",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human",
+        "BROWX_ALLOWED_ORIGINS": "https://safe.example.com",
+        "BROWX_BLOCKED_ORIGINS": "https://blocked.example.com",
+        "BROWX_DESKTOP_PERMABAN": "com.example.mirroredban,com.example.envban",
+        "BROWX_CONFIG_READONLY": "1",
+        "BROWX_HEADLESS": "1",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1",
+        "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT": "1"
+      },
+      "expectedLogLines": [
+        "the settings file ~/Library/Application Support/Browxai/daemon-settings.json cannot be used (hard-line-key:advanced.configReadonly). The daemon starts with the default capabilities and no desktop app until it is fixed."
+      ]
+    },
+    {
+      "name": "fail-closed invalid widening setting value logs id and validator code without leaking value",
+      "fileText": "{\"version\": 2, \"settings\": {\"attach.cdpEndpoint\": \"http://10.0.0.99:9222\"}}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ATTACH_CDP": "http://127.0.0.1:9222",
+        "BROWX_HEADLESS": "1"
+      },
+      "expectedOutcome": "failClosed:invalid-setting-value:attach.cdpEndpoint:non-loopback-host",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human",
+        "BROWX_HEADLESS": "1"
+      },
+      "expectedLogLines": [
+        "the settings file ~/Library/Application Support/Browxai/daemon-settings.json cannot be used (invalid-setting-value:attach.cdpEndpoint:non-loopback-host). The daemon starts with the default capabilities and no desktop app until it is fixed."
+      ]
+    },
+    {
+      "name": "verified v2 seal hands off desktop lists, axEnhancedApps and registry settings together",
+      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"/i6hrybFYpinj6n0rIkv3bTgc8FK5LAigzogq6ygm2I=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"], \"settings\": {\"desktop.axEnhancedApps\": [\"company.thebrowser.Browser\"], \"desktop.humanIdleMs\": 2000, \"desktop.quitOnClose\": true}}",
+      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin"
+      },
+      "expectedOutcome": "apply",
+      "expectedSeal": "verified",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human,native-desktop",
+        "BROWX_DESKTOP_APPS": "com.example.notes,company.thebrowser.Browser",
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,company.thebrowser.Browser",
+        "BROWX_DESKTOP_PERMABAN": "com.example.bank",
+        "BROWX_DESKTOP_APP": "com.example.notes",
+        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_HUMAN_IDLE_MS": "2000",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1"
+      },
+      "expectedLogLines": []
+    },
+    {
+      "name": "broken v2 seal drops file desktop allows and axEnhancedApps while applying bans and non-desktop settings",
+      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"], \"settings\": {\"browser.headless\": true, \"desktop.axEnhancedApps\": [\"company.thebrowser.Browser\"], \"desktop.humanIdleMs\": 2000}}",
+      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.spoof"
+      },
+      "expectedOutcome": "apply",
+      "expectedSeal": "failed:seal-mismatch",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human,native-desktop",
+        "BROWX_DESKTOP_PERMABAN": "com.example.bank",
+        "BROWX_HEADLESS": "1",
+        "BROWX_DESKTOP_HUMAN_IDLE_MS": "2000"
+      },
+      "expectedLogLines": [
+        "the desktop app list seal in ~/Library/Application Support/Browxai/daemon-settings.json failed (seal-mismatch). File desktop app allows were dropped; blocked apps still apply."
+      ]
+    },
+    {
+      "name": "mirrored keychain permaban subtracts from file allows, axTreeApps and desktop.axEnhancedApps",
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"U4/k63gQ9zLEf/7HTE0aWYc55vLIdkzqyiarPQyxKBk=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"com.example.notes\", \"company.thebrowser.Browser\"], \"settings\": {\"desktop.axEnhancedApps\": [\"com.example.notes\", \"company.thebrowser.Browser\"]}}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.notes"]
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin"
+      },
+      "expectedOutcome": "apply",
+      "expectedSeal": "verified",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_DESKTOP_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_APPS_SOURCE": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_PERMABAN": "com.example.notes",
+        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser"
+      },
+      "expectedLogLines": []
+    },
+    {
+      "name": "v1 compatibility keeps inherited registry env vars untouched",
+      "fileText": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\"], \"desktopApps\": [\"com.example.notes\"]}",
+      "keychain": { "state": "missing" },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_HEADLESS": "1",
+        "BROWX_ATTACH_POOL_MAX": "4",
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.spoof"
+      },
+      "expectedOutcome": "apply",
+      "expectedSeal": "legacyUnmigratedV1",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human",
+        "BROWX_DESKTOP_APPS": "com.example.notes",
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes",
+        "BROWX_HEADLESS": "1",
+        "BROWX_ATTACH_POOL_MAX": "4"
+      },
+      "expectedLogLines": []
+    }
+  ]
+}

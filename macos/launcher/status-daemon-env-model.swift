@@ -1,13 +1,16 @@
-// Pure model for the launcher handoff (RFC 0020 option B; RFC 0025 sections
-// 3.4, 3.5 and 6): how `browxai-launcher run` turns the app-owned settings file
-// and the keychain seal record into the daemon's environment. No file or
-// Keychain access; main.swift reads both and calls in here.
+// Pure model for the launcher handoff (RFC 0020 option B; RFC 0023 sections
+// 2.3 and 2.4; RFC 0025 sections 3.4, 3.5 and 6): how `browxai-launcher run`
+// turns the app-owned settings file and the keychain seal record into the
+// daemon's environment. No file or Keychain access; main.swift reads both and
+// calls in here.
 //
 // Rules this file encodes:
-// - Only six variables change: BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
-//   BROWX_DESKTOP_APPS_SOURCE, BROWX_DESKTOP_PERMABAN, BROWX_DESKTOP_APP and
-//   BROWX_DESKTOP_AX_TREE_APPS. Everything else the launcher passes stays as it was.
-// - Capabilities replace the inherited variable (RFC 0020 Q3).
+// - Top-level keys (`capabilities`, `desktopApps`/`desktopAlwaysAllow`,
+//   `desktopPermaban`, `desktopApp`, `axTreeApps`) plus every settable
+//   env-backed entry under version 2 `"settings"` are handed off from the
+//   generated settings registry (`status-settings-registry.generated.swift`).
+// - A registry setting set in the file replaces the inherited variable (RFC 0020 Q3);
+//   a key left out passes the inherited variable on unchanged.
 // - Desktop Permanent Allow and Permaban union the file's lists with the
 //   inherited env lists (RFC 0025 section 3.5), so env lists keep working as
 //   read-only seeds and a ban from either source wins.
@@ -16,14 +19,17 @@
 //   High-reach migrated entries (`via: migrated`) and legacy v1 `desktopApps`
 //   high-reach entries are omitted from BROWX_DESKTOP_APPS_SOURCE so they keep
 //   R7 behavior (ask every open, box hidden) until confirmed in Settings.
-// - SECURITY (RFC 0025 section 3.4):
-//   * Whole file invalid or unreadable: default capabilities, no desktop allows
-//     (`BROWX_DESKTOP_APPS`, `_SOURCE`, `_APP`, `_AX_TREE_APPS` all cleared),
-//     while inherited and keychain-mirrored permabans STILL apply.
+// - SECURITY (RFC 0023 section 2.4 & RFC 0025 section 3.4):
+//   * Whole file invalid or unreadable: default capabilities, every posture-widening
+//     env variable cleared regardless of registry status (including inherited values,
+//     except restriction lists whose empty default would widen such as permabans
+//     and origin allow/block lists), `BROWX_DESKTOP_APP` and `_SOURCE` cleared,
+//     while inherited and keychain-mirrored permabans STILL apply and operational
+//     entries fall back to inherited or default.
 //   * Seal missing, malformed, mismatched, key missing, keychain locked/unreadable,
 //     or unsealed v1 downgrade while a keychain key exists: zero file allows
-//     (and file `desktopApp`/`axTreeApps` are not applied), while file bans,
-//     keychain-mirrored last-good bans, and inherited env bans ALL apply.
+//     (and file `desktopApp`/`axTreeApps`/`desktop.axEnhancedApps` are not applied),
+//     while file bans, keychain-mirrored last-good bans, and inherited env bans ALL apply.
 
 import Foundation
 
@@ -71,6 +77,21 @@ enum DaemonSettingsHandoff: Equatable {
     case failClosed(code: String, mirroredPermaban: [String] = [])
 }
 
+private func handoffFailureCode(for error: DaemonSettingsError) -> String {
+    switch error {
+    case .hardLineKey(let id):
+        return "hard-line-key:\(id)"
+    case .topLevelKeyInSettings(let id):
+        return "top-level-key-in-settings:\(id)"
+    case .storeOnlyKey(let id):
+        return "store-only-key:\(id)"
+    case .invalidSettingValue(let id, let reason):
+        return "invalid-setting-value:\(id):\(reason)"
+    default:
+        return error.code
+    }
+}
+
 func daemonSettingsHandoff(
     _ state: DaemonSettingsState,
     keychain: DesktopSealKeychainRead = .missing
@@ -82,7 +103,7 @@ func daemonSettingsHandoff(
     case .unreadable:
         return .failClosed(code: "unreadable", mirroredPermaban: mirrored)
     case .invalid(let error):
-        return .failClosed(code: error.code, mirroredPermaban: mirrored)
+        return .failClosed(code: handoffFailureCode(for: error), mirroredPermaban: mirrored)
     case .valid(let settings):
         // Parsed settings only hold offered names and valid ids. Checked again so
         // a future parser change cannot widen what the daemon receives.
@@ -97,7 +118,8 @@ func daemonSettingsHandoff(
         }
         if settings.version == daemonSettingsVersion
             && (settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
-                || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil)
+                || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
+                || !settings.settings.isEmpty)
         {
             return .failClosed(code: "invalid-file", mirroredPermaban: mirrored)
         }
@@ -146,8 +168,61 @@ func daemonSettingsHandoff(
                 return .failClosed(code: "ax-tree-app-not-listed", mirroredPermaban: mirrored)
             }
         }
-        let seal = verifyDesktopListsSeal(settings: settings, keychain: keychain)
-        return .apply(settings, seal: seal, mirroredPermaban: mirrored)
+
+        // Defensively re-validate version 2 registry settings (RFC 0023 sections 2.3 and 2.4).
+        var sanitized = settings
+        for id in settings.settings.keys.sorted() {
+            guard let spec = settingSpec(id: id) else {
+                return .failClosed(code: "unknown-key", mirroredPermaban: mirrored)
+            }
+            if spec.status == .hardLine {
+                return .failClosed(code: "hard-line-key:\(id)", mirroredPermaban: mirrored)
+            }
+            guard spec.status == .settable else {
+                return .failClosed(code: "unknown-key", mirroredPermaban: mirrored)
+            }
+            if spec.fileKey != nil {
+                return .failClosed(code: "top-level-key-in-settings:\(id)", mirroredPermaban: mirrored)
+            }
+            if spec.env == nil {
+                return .failClosed(code: "store-only-key:\(id)", mirroredPermaban: mirrored)
+            }
+            guard let validator = spec.validator, let onInvalid = spec.onInvalid else {
+                return .failClosed(code: "unknown-key", mirroredPermaban: mirrored)
+            }
+            let value = settings.settings[id]!
+            if let reason = validateSettingValue(validator: validator, value: value) {
+                switch onInvalid {
+                case .failClosed:
+                    return .failClosed(
+                        code: "invalid-setting-value:\(id):\(reason)", mirroredPermaban: mirrored)
+                case .ignore:
+                    sanitized.settings.removeValue(forKey: id)
+                    sanitized.settingDiagnostics.append(
+                        SettingDiagnostic(id: id, code: reason, action: .ignored))
+                case .strictest:
+                    guard let strict = strictestSettingValue(for: spec) else {
+                        return .failClosed(
+                            code: "invalid-setting-value:\(id):\(reason)", mirroredPermaban: mirrored)
+                    }
+                    sanitized.settings[id] = strict
+                    sanitized.settingDiagnostics.append(
+                        SettingDiagnostic(id: id, code: reason, action: .strictest))
+                }
+            }
+        }
+        if case .stringList(let enhanced) = sanitized.settings["desktop.axEnhancedApps"] {
+            let treeIds = sanitized.axTreeApps ?? []
+            if enhanced.contains(where: { entry in
+                !allowedIds.contains(where: { sameBundleId($0, entry) })
+                    || !treeIds.contains(where: { sameBundleId($0, entry) })
+            }) {
+                return .failClosed(code: "ax-enhanced-app-not-listed", mirroredPermaban: mirrored)
+            }
+        }
+
+        let seal = verifyDesktopListsSeal(settings: sanitized, keychain: keychain)
+        return .apply(sanitized, seal: seal, mirroredPermaban: mirrored)
     }
 }
 
@@ -205,8 +280,9 @@ func applyDaemonSettingsHandoff(
         } else {
             out[desktopPermabanEnvKey] = effectiveBans.joined(separator: ",")
         }
+        let bannedLower = Set(effectiveBans.map { $0.lowercased() })
+        var effectiveAxTreeLower = Set<String>()
         if seal.allowsFileDesktopAllows {
-            let bannedLower = Set(effectiveBans.map { $0.lowercased() })
             // SECURITY: Subtract effective bans (including keychain-mirrored bans)
             // from file-sourced allows so a mirrored ban never enters BROWX_DESKTOP_APPS
             // or BROWX_DESKTOP_APPS_SOURCE from the settings file.
@@ -230,6 +306,7 @@ func applyDaemonSettingsHandoff(
                     let lower = $0.lowercased()
                     return unionLower.contains(lower) && !bannedLower.contains(lower)
                 }
+                effectiveAxTreeLower = Set(allowedTree.map { $0.lowercased() })
                 if allowedTree.isEmpty {
                     out.removeValue(forKey: desktopAxTreeAppsEnvKey)
                 } else {
@@ -238,15 +315,56 @@ func applyDaemonSettingsHandoff(
             }
         } else {
             // SECURITY (RFC 0025 section 3.4): Seal or generation check failed.
-            // Drop all file allows (and file desktopApp/axTreeApps that depend on
-            // them). Keep inherited env allows as env-only (no BROWX_DESKTOP_APPS_SOURCE),
-            // and enforce file bans + keychain mirrored last-good bans + env bans above.
+            // Drop all file allows (and file desktopApp/axTreeApps/axEnhancedApps that
+            // depend on them). Keep inherited env allows as env-only (no
+            // BROWX_DESKTOP_APPS_SOURCE), and enforce file bans + keychain mirrored
+            // last-good bans + env bans above.
+        }
+
+        // Registry-driven handoff for version 2 `"settings"` entries (RFC 0023 section 2.3).
+        for id in settings.settings.keys.sorted() {
+            guard let spec = settingSpec(id: id),
+                spec.status == .settable,
+                spec.fileKey == nil,
+                let env = spec.env,
+                let value = settings.settings[id]
+            else { continue }
+            if id == "desktop.axEnhancedApps" {
+                guard seal.allowsFileDesktopAllows else { continue }
+                if case .stringList(let enhanced) = value {
+                    let allowedEnhanced = enhanced.filter { entry in
+                        let lower = entry.lowercased()
+                        return effectiveAxTreeLower.contains(lower) && !bannedLower.contains(lower)
+                    }
+                    if allowedEnhanced.isEmpty {
+                        out.removeValue(forKey: env)
+                    } else {
+                        out[env] = allowedEnhanced.joined(separator: ",")
+                    }
+                }
+                continue
+            }
+            let serialized = serializeSettingValueForEnv(value)
+            if serialized.isEmpty {
+                out.removeValue(forKey: env)
+            } else {
+                out[env] = serialized
+            }
         }
     case .failClosed(_, let mirrored):
         out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")
-        out.removeValue(forKey: desktopAppsEnvKey)
         out.removeValue(forKey: desktopAppEnvKey)
-        out.removeValue(forKey: desktopAxTreeAppsEnvKey)
+        // SECURITY (RFC 0023 section 2.4): Clear every posture-widening entry regardless
+        // of status (including inherited values), except restriction lists whose empty
+        // default would widen (permabans and origin allow/block lists).
+        for spec in settingSpecs where spec.kind.contains(.widening) {
+            guard let env = spec.env else { continue }
+            if env == capabilitiesEnvKey || env == desktopPermabanEnvKey { continue }
+            let clearingWidens =
+                spec.emptyWidens || (spec.widens == .remove && spec.defaultValue == .stringList([]))
+            if clearingWidens { continue }
+            out.removeValue(forKey: env)
+        }
         // SECURITY (RFC 0025 section 3.4): Never clear inherited or keychain
         // mirrored permabans when the settings file fails closed.
         let effectiveBans = unionDesktopLists(mirrored, inheritedBans)
@@ -257,20 +375,40 @@ func applyDaemonSettingsHandoff(
     return out
 }
 
+/// All lines the launcher writes to its log for one handoff. Each line names only
+/// stable codes and static registry ids, never a capability, bundle id, key, seal,
+/// path, origin, or user value (RFC 0023 section 2.4).
+func daemonSettingsHandoffLogLines(_ handoff: DaemonSettingsHandoff) -> [String] {
+    switch handoff {
+    case .noFile:
+        return []
+    case .apply(let settings, let seal, _):
+        var lines: [String] = []
+        if case .failed(let reason) = seal {
+            lines.append(
+                "the desktop app list seal in ~/\(daemonSettingsRelativePath) failed (\(reason.rawValue)). "
+                    + "File desktop app allows were dropped; blocked apps still apply.")
+        }
+        for diag in settings.settingDiagnostics {
+            switch diag.action {
+            case .ignored:
+                lines.append("setting-ignored \(diag.id) \(diag.code)")
+            case .strictest:
+                lines.append("setting-strictest \(diag.id) \(diag.code)")
+            }
+        }
+        return lines
+    case .failClosed(let code, _):
+        return [
+            "the settings file ~/\(daemonSettingsRelativePath) cannot be used (\(code)). "
+                + "The daemon starts with the default capabilities and no desktop app until it is fixed."
+        ]
+    }
+}
+
 /// The line the launcher writes to its log, or nil when nothing needs saying. It
 /// names the reason code and the file, never a capability, bundle id, key or seal.
 func daemonSettingsHandoffLogLine(_ handoff: DaemonSettingsHandoff) -> String? {
-    switch handoff {
-    case .noFile:
-        return nil
-    case .apply(_, let seal, _):
-        if case .failed(let reason) = seal {
-            return "the desktop app list seal in ~/\(daemonSettingsRelativePath) failed (\(reason.rawValue)). "
-                + "File desktop app allows were dropped; blocked apps still apply."
-        }
-        return nil
-    case .failClosed(let code, _):
-        return "the settings file ~/\(daemonSettingsRelativePath) cannot be used (\(code)). "
-            + "The daemon starts with the default capabilities and no desktop app until it is fixed."
-    }
+    let lines = daemonSettingsHandoffLogLines(handoff)
+    return lines.isEmpty ? nil : lines.joined(separator: "\n")
 }

@@ -184,12 +184,56 @@ func desktopHighReachCategory(_ bundleId: String) -> String? {
 
 // MARK: - JSON helpers
 
+private enum StrictDecodedJSONValue: Decodable {
+    case object([String: StrictDecodedJSONValue])
+    case array([StrictDecodedJSONValue])
+    case string(String)
+    case bool(Bool)
+    case int(Int64)
+    case number(Double)
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let i = try? container.decode(Int64.self) {
+            self = .int(i)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let a = try? container.decode([StrictDecodedJSONValue].self) {
+            self = .array(a)
+        } else if let o = try? container.decode([String: StrictDecodedJSONValue].self) {
+            self = .object(o)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "invalid JSON")
+        }
+    }
+
+    var foundationValue: Any {
+        switch self {
+        case .object(let o): return o.mapValues(\.foundationValue)
+        case .array(let a): return a.map(\.foundationValue)
+        case .string(let s): return s
+        case .bool(let b): return NSNumber(value: b)
+        case .int(let i): return NSNumber(value: i)
+        case .number(let n): return NSNumber(value: n)
+        case .null: return NSNull()
+        }
+    }
+}
+
 /// JSON as the daemon's JSON.parse accepts it. JSONSerialization alone is looser
-/// (it takes a trailing comma), so the bytes pass a strict RFC 8259 syntax check
-/// first. That check also refuses a byte order mark, as JSON.parse does.
+/// (it takes a trailing comma and silently strips leading U+FEFF BOMs from decoded
+/// strings), so the bytes pass a strict RFC 8259 syntax check first and decode via
+/// JSONDecoder to preserve every Unicode scalar verbatim.
 func parseJSONValue(_ data: Data) -> Any? {
     guard isStrictJSON(data) else { return nil }
-    return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    return (try? JSONDecoder().decode(StrictDecodedJSONValue.self, from: data))?.foundationValue
 }
 
 /// RFC 8259 syntax only: one value with optional whitespace around it. Nesting
@@ -303,8 +347,7 @@ func hasDuplicateJSONObjectKeys(_ data: Data, maxDepth: Int = 256) -> Bool {
             if bytes[i] == 0x5C { i += 2; continue }
             if bytes[i] == 0x22 {
                 i += 1
-                return try? JSONSerialization.jsonObject(
-                    with: Data(bytes[start..<i]), options: [.fragmentsAllowed]) as? String
+                return try? JSONDecoder().decode(String.self, from: Data(bytes[start..<i]))
             }
             i += 1
         }
@@ -465,6 +508,10 @@ struct DaemonSettings: Equatable {
     var desktopListsGeneration: UInt64?
     /// Version 2 HMAC-SHA-256 base64 seal over the canonical desktop permission payload.
     var desktopListsSeal: String?
+    /// Version 2 registry-driven settings keyed by registry `id` (RFC 0023 section 2.1).
+    var settings: [String: SettingValue] = [:]
+    /// Diagnostics recorded for `onInvalid: ignore` or `onInvalid: strictest` entries during parse.
+    var settingDiagnostics: [SettingDiagnostic] = []
 
     /// Effective allowed bundle ids regardless of file version.
     var allowedDesktopIds: [String] {
@@ -486,7 +533,9 @@ struct DaemonSettings: Equatable {
         desktopAlwaysAllow: [DesktopAlwaysAllowEntry]? = nil,
         desktopPermaban: [DesktopPermabanEntry]? = nil,
         desktopListsGeneration: UInt64? = nil,
-        desktopListsSeal: String? = nil
+        desktopListsSeal: String? = nil,
+        settings: [String: SettingValue] = [:],
+        settingDiagnostics: [SettingDiagnostic] = []
     ) {
         self.version = version
         self.capabilities = capabilities
@@ -497,6 +546,8 @@ struct DaemonSettings: Equatable {
         self.desktopPermaban = desktopPermaban
         self.desktopListsGeneration = desktopListsGeneration
         self.desktopListsSeal = desktopListsSeal
+        self.settings = settings
+        self.settingDiagnostics = settingDiagnostics
     }
 }
 
@@ -529,6 +580,16 @@ enum DaemonSettingsError: Error, Equatable {
     case defaultNotListed(String)
     case noDefaultApp
     case axTreeAppNotListed(String)
+    /// A screen-reader accessibility app not listed on both allowed desktop apps and `axTreeApps`.
+    case axEnhancedAppNotListed(String)
+    /// A hard-line registry key named inside `"settings"` (RFC 0023 section 2.3).
+    case hardLineKey(String)
+    /// A top-level file key (e.g. `capabilities.enabled`, `desktop.apps`) smuggled inside `"settings"`.
+    case topLevelKeyInSettings(String)
+    /// A config-store-only setting (no env var) named inside `"settings"` (RFC 0023 section 2.1).
+    case storeOnlyKey(String)
+    /// A `fail-closed` registry setting value that failed its validator. Names only `id` and `reason` code.
+    case invalidSettingValue(id: String, reason: String)
 
     /// Stable code, as the golden file spells it.
     var code: String {
@@ -553,6 +614,11 @@ enum DaemonSettingsError: Error, Equatable {
         case .defaultNotListed: return "default-not-listed"
         case .noDefaultApp: return "no-default-app"
         case .axTreeAppNotListed: return "ax-tree-app-not-listed"
+        case .axEnhancedAppNotListed: return "ax-enhanced-app-not-listed"
+        case .hardLineKey: return "hard-line-key"
+        case .topLevelKeyInSettings: return "top-level-key-in-settings"
+        case .storeOnlyKey: return "store-only-key"
+        case .invalidSettingValue: return "invalid-setting-value"
         }
     }
 
@@ -561,8 +627,11 @@ enum DaemonSettingsError: Error, Equatable {
         switch self {
         case .unknownKey(let s), .wrongType(let s), .unknownCapability(let s), .capabilityNotOffered(let s), .retiredCapability(let s),
             .duplicateCapability(let s), .invalidBundleId(let s), .duplicateApp(let s), .selfApp(let s),
-            .builtInBan(let s), .invalidEntry(let s), .defaultNotListed(let s), .axTreeAppNotListed(let s):
+            .builtInBan(let s), .invalidEntry(let s), .defaultNotListed(let s), .axTreeAppNotListed(let s),
+            .axEnhancedAppNotListed(let s), .hardLineKey(let s), .topLevelKeyInSettings(let s), .storeOnlyKey(let s):
             return s
+        case .invalidSettingValue(let id, let reason):
+            return "\(id):\(reason)"
         case .tooManyApps(let n):
             return String(n)
         case .invalidJSON, .rootNotObject, .unsupportedVersion, .emptyCapabilities, .noDefaultApp, .invalidFile:
@@ -594,6 +663,11 @@ enum DaemonSettingsError: Error, Equatable {
         case .defaultNotListed(let id): return "The default app \(id) is not on the app list."
         case .noDefaultApp: return "Pick the app sessions open on by default."
         case .axTreeAppNotListed(let id): return "The web accessibility tree app \(id) is not on the app list."
+        case .axEnhancedAppNotListed(let id): return "The enhanced accessibility app \(id) must be listed on both the app list and web accessibility tree list."
+        case .hardLineKey(let id): return "\(id) cannot be set in the Browxai settings file."
+        case .topLevelKeyInSettings(let id): return "\(id) belongs at the top level of the Browxai settings file."
+        case .storeOnlyKey(let id): return "\(id) is stored in config.json, not in the Browxai settings file."
+        case .invalidSettingValue(let id, let reason): return "The value for \(id) in the Browxai settings file is not valid (\(reason))."
         }
     }
 }
@@ -629,6 +703,7 @@ private let daemonSettingsV1Keys: Set<String> = [
 private let daemonSettingsV2Keys: Set<String> = [
     "version", "capabilities", "desktopApps", "desktopApp", "axTreeApps",
     "desktopAlwaysAllow", "desktopPermaban", "desktopListsGeneration", "desktopListsSeal",
+    "settings",
 ]
 
 private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via"]
@@ -772,6 +847,49 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
             guard let seal = jsonString(raw) else { return .failure(.wrongType("desktopListsSeal")) }
             settings.desktopListsSeal = seal
         }
+        if let raw = root["settings"] {
+            guard let obj = raw as? [String: Any] else { return .failure(.wrongType("settings")) }
+            for key in obj.keys.sorted() {
+                guard let spec = settingSpec(id: key) else {
+                    return .failure(.unknownKey(key))
+                }
+                if spec.status == .hardLine {
+                    return .failure(.hardLineKey(key))
+                }
+                guard spec.status == .settable else {
+                    return .failure(.unknownKey(key))
+                }
+                if spec.fileKey != nil {
+                    return .failure(.topLevelKeyInSettings(key))
+                }
+                if spec.env == nil {
+                    return .failure(.storeOnlyKey(key))
+                }
+                guard let validator = spec.validator, let onInvalid = spec.onInvalid else {
+                    return .failure(.unknownKey(key))
+                }
+                let rawValue = obj[key]!
+                switch validateSettingJSONValue(validator: validator, raw: rawValue) {
+                case .valid(let decoded):
+                    settings.settings[key] = decoded
+                case .invalid(let code):
+                    switch onInvalid {
+                    case .failClosed:
+                        return .failure(.invalidSettingValue(id: key, reason: code))
+                    case .ignore:
+                        settings.settingDiagnostics.append(
+                            SettingDiagnostic(id: key, code: code, action: .ignored))
+                    case .strictest:
+                        guard let strict = strictestSettingValue(for: spec) else {
+                            return .failure(.invalidSettingValue(id: key, reason: code))
+                        }
+                        settings.settings[key] = strict
+                        settings.settingDiagnostics.append(
+                            SettingDiagnostic(id: key, code: code, action: .strictest))
+                    }
+                }
+            }
+        }
     }
 
     let allowedIds = settings.allowedDesktopIds
@@ -806,6 +924,17 @@ func parseDaemonSettings(_ data: Data) -> Result<DaemonSettings, DaemonSettingsE
             }
         }
         settings.axTreeApps = list
+    }
+
+    if case .stringList(let enhanced) = settings.settings["desktop.axEnhancedApps"] {
+        let treeIds = settings.axTreeApps ?? []
+        for entry in enhanced {
+            guard allowedIds.contains(where: { sameBundleId($0, entry) }),
+                treeIds.contains(where: { sameBundleId($0, entry) })
+            else {
+                return .failure(.axEnhancedAppNotListed(entry))
+            }
+        }
     }
     return .success(settings)
 }
