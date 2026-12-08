@@ -1186,6 +1186,24 @@ private func settingSpecsPart9() -> [SettingSpec] {
         pane: nil, control: nil,
         title: "Launcher handoff of desktop app allow expiry timestamps", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
+    SettingSpec(
+        id: "internal.installKind", env: "BROWX_INSTALL_KIND", configKey: nil, fileKey: nil,
+        kind: [.operational], type: .string, validator: nil,
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: nil, restart: nil,
+        pane: nil, control: nil,
+        title: "Install kind set by the Linux release wrapper (linux-tarball)", keywords: [],
+        exportable: false, status: .notASetting, hardLine: nil),
+    SettingSpec(
+        id: "internal.installDir", env: "BROWX_INSTALL_DIR", configKey: nil, fileKey: nil,
+        kind: [.path], type: .path, validator: nil,
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: nil, restart: nil,
+        pane: nil, control: nil,
+        title: "Install directory set by the Linux release wrapper", keywords: [],
+        exportable: false, status: .notASetting, hardLine: nil),
     ]
 }
 
