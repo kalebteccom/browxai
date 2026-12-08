@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,8 @@ import {
 import { mergeSetupRecord, type SetupRecordUpdate } from "../setup/setup-record-merge.js";
 import type { SetupRecord } from "../setup/setup-record-schema.js";
 import type { ClientSystem } from "./init-clients.js";
-import { MACOS_APP_BUNDLE_ID } from "./macos-app.js";
+import { BROWXAI_CODESIGN_REQUIREMENT } from "./setup-detect.js";
+import { probeWorkspaceReadOnly } from "./setup-probe.js";
 import type { PromptAction, SetupPrompter } from "./setup-prompt.js";
 import { runSetup, SETUP_USAGE, type SetupDeps } from "./setup.js";
 import { resetStdoutLockForTests } from "./ui/stdio-guard.js";
@@ -445,7 +446,8 @@ describe("runSetup: Back, Leave, Resume, and Review", () => {
 });
 
 describe("runSetup: macOS app offer, handoff, service, command link, and permissions", () => {
-  it("hands off to installed Browxai.app and exits 0 on macOS personal", async () => {
+  it("hands off to verified Browxai.app by exact path (never -b) and exits 0 on macOS personal", async () => {
+    const app = "/Applications/Browxai.app";
     const run = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
     const prompter = scriptedPrompter({
       choose: [
@@ -460,7 +462,7 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       runCommand: run,
       snapshot: {
         detectedDevice: "personal",
-        appBundle: "/Applications/Browxai.app",
+        appBundle: app,
         facts: {
           platform: "macos",
           "app.installed": true,
@@ -474,7 +476,14 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       },
     });
     await expect(runSetup([], h.deps)).resolves.toBe(0);
-    expect(run).toHaveBeenCalledWith("/usr/bin/open", ["-b", MACOS_APP_BUNDLE_ID]);
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", [
+      "--verify",
+      "--strict",
+      `-R=${BROWXAI_CODESIGN_REQUIREMENT}`,
+      app,
+    ]);
+    expect(run).toHaveBeenCalledWith("/usr/bin/open", [app]);
+    expect(run).not.toHaveBeenCalledWith("/usr/bin/open", ["-b", expect.anything()]);
     expect(h.stdout.text()).toContain(EN["setup.app-offer.open"]);
   });
 
@@ -539,7 +548,8 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       "kalebteccom/tap/browxai",
     ]);
     expect(runOpen).not.toHaveBeenCalledWith("brew", expect.anything());
-    expect(runOpen).toHaveBeenCalledWith("/usr/bin/open", ["-b", MACOS_APP_BUNDLE_ID]);
+    expect(runOpen).toHaveBeenCalledWith("/usr/bin/open", ["/Applications/Browxai.app"]);
+    expect(runOpen).not.toHaveBeenCalledWith("/usr/bin/open", ["-b", expect.anything()]);
 
     // Non-zero brew exit prints friendly failure copy and continues in CLI without calling open.
     const runOpenFail = vi.fn(() => ({ status: 0, stdout: "", stderr: "" }));
@@ -720,6 +730,12 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       },
     });
     await expect(runSetup([], h.deps)).resolves.toBe(0);
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", [
+      "--verify",
+      "--strict",
+      `-R=${BROWXAI_CODESIGN_REQUIREMENT}`,
+      "/Applications/Browxai.app",
+    ]);
     expect(run).toHaveBeenCalledWith("/Applications/Browxai.app/Contents/MacOS/Browxai", [
       "login-item",
       "register",
@@ -729,6 +745,53 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
       "start",
     ]);
     expect(h.stdout.text()).toContain(EN["setup.service.started"]);
+  });
+
+  it("refuses to execute launcher in stepService when TOCTOU re-verification fails", async () => {
+    const run = vi.fn((file: string) => {
+      if (file === "/usr/bin/codesign") {
+        return { status: 3, stdout: "", stderr: "requirement failed" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    });
+    const prompter = scriptedPrompter({
+      choose: [
+        { kind: "value", value: 0 }, // personal
+        { kind: "value", value: 1 }, // Continue in CLI
+      ],
+      yesNo: [
+        { kind: "value", value: true }, // start service
+        { kind: "value", value: true }, // consent
+      ],
+    });
+    const launcher = "/Applications/Browxai.app/Contents/MacOS/Browxai";
+    const h = baseHarness({
+      platform: "darwin",
+      stdinIsTTY: true,
+      prompter,
+      runCommand: run,
+      snapshot: {
+        detectedDevice: "personal",
+        appBundle: "/Applications/Browxai.app",
+        appLauncher: launcher,
+        facts: {
+          platform: "macos",
+          "app.installed": true,
+          "service.registered": false,
+          "service.running": false,
+          "service.answering": false,
+          "command.onPath": true,
+          "browser.available": true,
+          "clients.connected": [],
+          "capabilities.effective": ["read", "navigation", "action", "human"],
+          "consent.recordedVersion": null,
+          "consent.currentVersion": 1,
+        },
+      },
+    });
+    await expect(runSetup([], h.deps)).resolves.toBe(1);
+    expect(run).not.toHaveBeenCalledWith(launcher, expect.anything());
+    expect(h.stdout.text()).toContain(EN["doctor.install.app-signature-invalid.body"]);
   });
 
   it("replaces an older browxai link after confirmation and prints hash -r hint", async () => {
@@ -893,6 +956,54 @@ describe("runSetup: macOS app offer, handoff, service, command link, and permiss
 });
 
 describe("runSetup: real setup-record filesystem persistence & resume", () => {
+  it("creates zero directories on live --json dry-run even when target workspace does not exist", async () => {
+    const root = makeTempDir();
+    const missingWs = join(root, "does-not-exist", "nested-ws");
+    const missingCfg = join(root, "does-not-exist-cfg");
+    const env: NodeJS.ProcessEnv = {
+      BROWX_WORKSPACE: missingWs,
+      XDG_CONFIG_HOME: missingCfg,
+      HOME: root,
+      LANG: "en_US.UTF-8",
+      NO_COLOR: "1",
+      PATH: "/usr/bin",
+    };
+
+    const probed = probeWorkspaceReadOnly(env, root);
+    expect(probed).toEqual({ root: missingWs, writable: true });
+    expect(existsSync(missingWs)).toBe(false);
+    expect(existsSync(join(root, "does-not-exist"))).toBe(false);
+
+    const out = bufferStream(false);
+    const err = bufferStream(false);
+    await expect(
+      runSetup(["--json"], {
+        platform: "linux",
+        env,
+        home: root,
+        version: "0.28.1",
+        stdinIsTTY: false,
+        stderrIsTTY: false,
+        stdout: out,
+        stderr: err,
+        clientSystem: fakeClientSystem(),
+        evaluateLink: () => alreadyLinkedOutcome(),
+        runCommand: vi.fn(() => ({ status: 0, stdout: "", stderr: "" })),
+        lookupBinary: () => undefined,
+      }),
+    ).resolves.toBe(0);
+
+    expect(existsSync(missingWs)).toBe(false);
+    expect(existsSync(join(root, "does-not-exist"))).toBe(false);
+    expect(existsSync(missingCfg)).toBe(false);
+    const events = out
+      .text()
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { event: string });
+    expect(events.some((e) => e.event === "step")).toBe(true);
+  });
+
   it("writes a 0600 setup record in XDG_CONFIG_HOME and resumes from it cleanly", async () => {
     const root = makeTempDir();
     const env = {

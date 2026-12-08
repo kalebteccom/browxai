@@ -1,8 +1,10 @@
 // Live machine state probing for `browxai setup`: collects doctor facts,
-// installed macOS app bundle, client configs, workspace writability, and
-// default device kind without writing to disk.
+// verified macOS app bundle, client configs, workspace writability, and
+// default device kind. Under `dryRun` (`--json` without `--yes`), performs
+// zero directory creation or filesystem writes.
 
-import { existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { DoctorFacts } from "../doctor/findings-from.js";
 import type { Lang } from "../i18n/locale.js";
 import { isBundledChannel } from "../session/chromium-launch-posture.js";
@@ -18,7 +20,7 @@ import { collectDoctorState, probeCommandPath } from "./doctor-facts.js";
 import { macosAppCheckDetailed } from "./doctor-macos-daemon.js";
 import type { ClientSystem } from "./init-clients.js";
 import { appWrapperOf, type CommandRunner } from "./macos-app.js";
-import { detectDeviceKind, findInstalledMacosApp } from "./setup-detect.js";
+import { detectDeviceKind, findInstalledMacosApp, verifySignedMacosApp } from "./setup-detect.js";
 import { realPaths, type ExecutableLookup } from "./short-command.js";
 
 export interface LiveProbeInput {
@@ -29,6 +31,8 @@ export interface LiveProbeInput {
   readonly launcher: string | undefined;
   readonly lang: Lang;
   readonly verbose: boolean;
+  /** When true (`--json` without `--yes`), never calls `mkdirSync` or creates dirs. */
+  readonly dryRun?: boolean;
   readonly clientSystem: ClientSystem;
   readonly readRecord: () => SetupRecordRead;
   readonly run: CommandRunner;
@@ -45,7 +49,37 @@ export interface LiveProbeResult {
   readonly workspace?: string;
 }
 
-/** Collect current system facts for `browxai setup` (read-only). */
+/**
+ * Strictly read-only workspace writability probe (zero `mkdirSync`): resolves
+ * the workspace path and walks up to the nearest existing ancestor directory,
+ * checking `W_OK` on it.
+ */
+export function probeWorkspaceReadOnly(
+  env: NodeJS.ProcessEnv,
+  home: string,
+): { readonly root: string; readonly writable: boolean } {
+  const raw = env.BROWX_WORKSPACE?.trim();
+  const root = raw ? resolve(raw.replace(/^~(?=$|\/)/, home)) : join(home, ".browxai");
+  let current = root;
+  // cap: walks up path segments until an existing directory or filesystem root.
+  for (;;) {
+    try {
+      const st = statSync(current);
+      if (!st.isDirectory()) return { root, writable: false };
+      accessSync(current, fsConstants.W_OK);
+      return { root, writable: true };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+        return { root, writable: false };
+      }
+      const parent = dirname(current);
+      if (parent === current) return { root, writable: false };
+      current = parent;
+    }
+  }
+}
+
+/** Collect current system facts for `browxai setup`. */
 export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LiveProbeResult> {
   const macosApp = await macosAppCheckDetailed({
     platform: opts.platform,
@@ -55,8 +89,13 @@ export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LivePro
     lang: opts.lang,
     run: opts.run,
   });
+  const expectedTeam = opts.env.BROWXAI_EXPECT_TEAM_ID?.trim() || undefined;
+  const verifiedRunning =
+    macosApp?.app && verifySignedMacosApp(macosApp.app, { run: opts.run, expectedTeam })
+      ? macosApp.app
+      : undefined;
   const installedApp =
-    (macosApp?.signatureValid === true ? macosApp.app : undefined) ??
+    verifiedRunning ??
     findInstalledMacosApp({
       platform: opts.platform,
       home: opts.home,
@@ -66,12 +105,18 @@ export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LivePro
 
   let workspaceWritable = false;
   let workspaceRoot: string | undefined;
-  try {
-    const ws = resolveWorkspace();
-    workspaceRoot = ws.root;
-    workspaceWritable = existsSync(ws.sub("setup-probe"));
-  } catch {
-    workspaceWritable = false;
+  if (opts.dryRun) {
+    const probed = probeWorkspaceReadOnly(opts.env, opts.home);
+    workspaceRoot = probed.root;
+    workspaceWritable = probed.writable;
+  } else {
+    try {
+      const ws = resolveWorkspace(opts.env);
+      workspaceRoot = ws.root;
+      workspaceWritable = existsSync(ws.sub("setup-probe"));
+    } catch {
+      workspaceWritable = false;
+    }
   }
 
   const enabledCapabilities = capabilitiesRow().enabled;
@@ -102,7 +147,7 @@ export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LivePro
     nodeMajor: Number(process.versions.node.split(".")[0]),
     distCliExists: existsSync(opts.distCli),
     installKind,
-    macosApp,
+    macosApp: verifiedRunning ? macosApp : undefined,
     workspaceWritable,
     browserAvailable,
     enabledCapabilities,
@@ -130,7 +175,7 @@ export async function probeLiveSetupState(opts: LiveProbeInput): Promise<LivePro
     record,
     detectedDevice,
     appBundle: installedApp,
-    appLauncher: macosApp?.launcher,
+    appLauncher: verifiedRunning ? macosApp?.launcher : undefined,
     clients: collected.clients,
     workspace: workspaceRoot,
   };

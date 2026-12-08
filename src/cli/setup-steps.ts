@@ -18,9 +18,9 @@ import { MACOS_SETTINGS_URLS, OFFICIAL_DOWNLOAD_URL } from "./doctor-fix.js";
 import type { ClientId, ClientSystem } from "./init-clients.js";
 import type { SmokeResult } from "./init-smoke.js";
 import type { planUserConfig, UserConfigPlan } from "./init-user-config.js";
-import { appWrapperOf, MACOS_APP_BUNDLE_ID, type CommandRunner } from "./macos-app.js";
+import { appWrapperOf, type CommandRunner } from "./macos-app.js";
 import type { SetupOpts } from "./setup-args.js";
-import { isBrewAvailable, isTemporaryRun } from "./setup-detect.js";
+import { isBrewAvailable, isTemporaryRun, verifySignedMacosApp } from "./setup-detect.js";
 import { evaluateStep, formatDoneLabel, type WizardContext } from "./setup-model.js";
 import { shellProfilePath, type ProfileAppendResult } from "./setup-profile.js";
 import type { SetupPrompter } from "./setup-prompt.js";
@@ -191,7 +191,13 @@ export async function stepAppOffer(
     if (choice.kind === "back") return "back";
     if (choice.kind === "leave") return "leave";
     if (choice.value === 0) {
-      rt.run(OPEN_BIN, ["-b", MACOS_APP_BUNDLE_ID]);
+      const expectedTeam = rt.env.BROWXAI_EXPECT_TEAM_ID?.trim() || undefined;
+      if (!verifySignedMacosApp(state.appBundle, { run: rt.run, expectedTeam })) {
+        out.emit({ kind: "warn", text: i18n.t("doctor.install.app-signature-invalid.body") });
+        state.choseCliOverApp = true;
+        return "next";
+      }
+      rt.run(OPEN_BIN, [state.appBundle]);
       out.emit({ kind: "ok", text: i18n.t("setup.app-offer.open") });
       return "handoff";
     }
@@ -215,10 +221,11 @@ export async function stepAppOffer(
         return "next";
       }
       const installed = rt.probeMacosApp();
-      if (installed) {
+      const expectedTeam = rt.env.BROWXAI_EXPECT_TEAM_ID?.trim() || undefined;
+      if (installed && verifySignedMacosApp(installed, { run: rt.run, expectedTeam })) {
         state.appBundle = installed;
         state.facts["app.installed"] = true;
-        rt.run(OPEN_BIN, ["-b", MACOS_APP_BUNDLE_ID]);
+        rt.run(OPEN_BIN, [installed]);
         out.emit({ kind: "ok", text: i18n.t("setup.app-offer.open") });
         return "handoff";
       }
@@ -285,6 +292,11 @@ export async function stepService(
   }
 
   if (state.appLauncher) {
+    const expectedTeam = rt.env.BROWXAI_EXPECT_TEAM_ID?.trim() || undefined;
+    if (!verifySignedMacosApp(appBundle, { run: rt.run, expectedTeam })) {
+      out.emit({ kind: "warn", text: i18n.t("doctor.install.app-signature-invalid.body") });
+      return "next";
+    }
     if (state.facts["service.registered"] !== true) {
       rt.run(state.appLauncher, ["login-item", "register"]);
     }

@@ -234,6 +234,7 @@ export async function runSetup(
         launcher,
         lang,
         verbose: opts.verbose,
+        dryRun,
         clientSystem,
         readRecord: readRec,
         run,

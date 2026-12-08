@@ -6,7 +6,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { DeviceKind } from "../setup/setup-record-schema.js";
-import { macosAppFacts } from "./doctor-macos-app.js";
 import { inNpxCache } from "./init-entries.js";
 import {
   MACOS_APP_BUNDLE_ID,
@@ -17,8 +16,15 @@ import {
 import { realExecutable, type ExecutableLookup } from "./short-command.js";
 
 const LAUNCHCTL = "/bin/launchctl";
-/** An Apple Developer ID team identifier: ten uppercase letters or digits. */
-const APPLE_TEAM_ID = /^[A-Z0-9]{10}$/;
+const CODESIGN = "/usr/bin/codesign";
+
+/** Pinned Apple Developer ID Team ID for Kalebtec (cannot be widened by env). */
+export const KALEBTEC_APPLE_TEAM_ID = "FPXHC732KA";
+
+/** Designated code requirement verified directly by macOS `codesign -R=...`. */
+export const BROWXAI_CODESIGN_REQUIREMENT =
+  `anchor apple generic and identifier "${MACOS_APP_BUNDLE_ID}" ` +
+  `and certificate leaf[subject.OU] = "${KALEBTEC_APPLE_TEAM_ID}"`;
 
 export interface DeviceDetectInput {
   readonly platform: NodeJS.Platform;
@@ -52,48 +58,48 @@ export interface MacosAppDetectInput {
   readonly home: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execPath?: string;
-  /** Optional Apple Team ID pin (defaults to `BROWXAI_EXPECT_TEAM_ID` when set). */
+  /** Optional team ID check. Any value other than `KALEBTEC_APPLE_TEAM_ID` is rejected. */
   readonly expectedTeam?: string;
   readonly exists?: (path: string) => boolean;
   readonly run?: CommandRunner;
 }
 
 /**
- * Verify that `candidate` is a strictly signed Browxai.app bundle using the
- * same `doctor-macos-app` check (`plutil`, `codesign -dv --verbose=4`, and
- * `codesign --verify --strict`): pinned bundle id, hardened runtime, non-adhoc
- * Developer ID team, and optional team ID match.
+ * Verify that `candidate` is a signed Kalebtec Browxai.app bundle using macOS
+ * `codesign --verify --strict -R=...` directly (no `codesign -dv` text parsing
+ * and no bundle execution). `expectedTeam` may never widen or replace
+ * `KALEBTEC_APPLE_TEAM_ID`; passing any other value returns false.
  */
 export function verifySignedMacosApp(
   candidate: string,
   opts: { readonly run: CommandRunner; readonly expectedTeam?: string },
 ): boolean {
   if (!candidate.endsWith(".app")) return false;
-  const facts = macosAppFacts({
-    platform: "darwin",
-    execPath: `${candidate}/Contents/Resources/node/bin/node`,
-    run: opts.run,
-  });
-  if (!facts || facts.app !== candidate) return false;
-  if (facts.signatureValid !== true) return false;
-  if (facts.identifier !== MACOS_APP_BUNDLE_ID || facts.adhoc !== false) return false;
-  if (!facts.team || !APPLE_TEAM_ID.test(facts.team)) return false;
   const pinnedTeam = opts.expectedTeam?.trim();
-  if (pinnedTeam && facts.team !== pinnedTeam) return false;
-  return true;
+  if (pinnedTeam && pinnedTeam !== KALEBTEC_APPLE_TEAM_ID) return false;
+  const res = opts.run(CODESIGN, [
+    "--verify",
+    "--strict",
+    `-R=${BROWXAI_CODESIGN_REQUIREMENT}`,
+    candidate,
+  ]);
+  return res.status === 0;
 }
 
 /**
- * Find a verified, signed Browxai.app bundle on macOS: the bundle this process
- * runs from, `/Applications/Browxai.app`, or `~/Applications/Browxai.app`.
- * Never trusts `CFBundleIdentifier` alone or unverified Spotlight (`mdfind`)
- * locations; every candidate must pass strict signature + team verification.
+ * Find a verified, signed Kalebtec Browxai.app bundle on macOS: the bundle
+ * this process runs from, `/Applications/Browxai.app`, or
+ * `~/Applications/Browxai.app`. Never executes the bundle, never uses `mdfind`,
+ * and rejects any `expectedTeam` / `BROWXAI_EXPECT_TEAM_ID` that differs from
+ * `KALEBTEC_APPLE_TEAM_ID`.
  */
 export function findInstalledMacosApp(input: MacosAppDetectInput): string | undefined {
   if (input.platform !== "darwin") return undefined;
   const run = input.run ?? runCommand;
   const exists = input.exists ?? existsSync;
-  const expectedTeam = input.expectedTeam ?? input.env?.BROWXAI_EXPECT_TEAM_ID?.trim() ?? undefined;
+  const envTeam = input.env?.BROWXAI_EXPECT_TEAM_ID?.trim();
+  const expectedTeam = input.expectedTeam ?? (envTeam || undefined);
+  if (expectedTeam && expectedTeam.trim() !== KALEBTEC_APPLE_TEAM_ID) return undefined;
 
   const running = runningAppBundle({ platform: input.platform, execPath: input.execPath, run });
   if (running && verifySignedMacosApp(running, { run, expectedTeam })) return running;

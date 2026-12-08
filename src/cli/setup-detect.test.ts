@@ -1,60 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
-import { MACOS_APP_BUNDLE_ID, type CommandRunner } from "./macos-app.js";
+import type { CommandRunner } from "./macos-app.js";
 import {
+  BROWXAI_CODESIGN_REQUIREMENT,
   detectDeviceKind,
   findInstalledMacosApp,
   isBrewAvailable,
   isTemporaryRun,
+  KALEBTEC_APPLE_TEAM_ID,
   verifySignedMacosApp,
 } from "./setup-detect.js";
 
-function signedCodesignRunner(opts: {
-  appPath: string;
-  bundleId?: string;
-  identifier?: string;
-  team?: string;
-  adhoc?: boolean;
-  runtime?: boolean;
-  verifyStatus?: number;
-  dvStatus?: number;
-}): CommandRunner {
-  const bundleId = opts.bundleId ?? MACOS_APP_BUNDLE_ID;
-  const identifier = opts.identifier ?? MACOS_APP_BUNDLE_ID;
-  const team = opts.team ?? "ABCDE12345";
-  const flags = opts.adhoc
-    ? "flags=0x2(adhoc)"
-    : opts.runtime === false
-      ? "flags=0x0(none)"
-      : "flags=0x10000(runtime)";
-  const dvOutput = [
-    `Identifier=${identifier}`,
-    `CodeDirectory v=20500 size=1234 ${flags}`,
-    ...(opts.adhoc ? ["Signature=adhoc", "TeamIdentifier=not set"] : [`TeamIdentifier=${team}`]),
-  ].join("\n");
-
+function requirementRunner(allowedApps: ReadonlySet<string>): CommandRunner {
   return (file, args) => {
-    if (file === "/usr/bin/plutil" && args.includes(`${opts.appPath}/Contents/Info.plist`)) {
-      if (args.includes("CFBundleIdentifier")) {
-        return { status: 0, stdout: `${bundleId}\n`, stderr: "" };
-      }
-      if (args.includes("CFBundleExecutable")) {
-        return { status: 0, stdout: "Browxai\n", stderr: "" };
-      }
+    if (
+      file === "/usr/bin/codesign" &&
+      args[0] === "--verify" &&
+      args[1] === "--strict" &&
+      args[2] === `-R=${BROWXAI_CODESIGN_REQUIREMENT}` &&
+      allowedApps.has(args[3] ?? "")
+    ) {
+      return { status: 0, stdout: "", stderr: "" };
     }
-    if (file === "/usr/bin/codesign" && args.includes("-dv") && args.includes(opts.appPath)) {
-      if (opts.dvStatus && opts.dvStatus !== 0) {
-        return {
-          status: opts.dvStatus,
-          stdout: "",
-          stderr: `${opts.appPath}: code object is not signed at all\n`,
-        };
-      }
-      return { status: 0, stdout: "", stderr: `${dvOutput}\n` };
-    }
-    if (file === "/usr/bin/codesign" && args.includes("--verify") && args.includes(opts.appPath)) {
-      return { status: opts.verifyStatus ?? 0, stdout: "", stderr: "" };
-    }
-    return { status: 1, stdout: "", stderr: "" };
+    return {
+      status: 3,
+      stdout: "",
+      stderr: "test-requirement: code failed to satisfy requirement",
+    };
   };
 }
 
@@ -89,49 +60,74 @@ describe("detectDeviceKind", () => {
 });
 
 describe("findInstalledMacosApp & verifySignedMacosApp", () => {
+  it("pins KALEBTEC_APPLE_TEAM_ID and embeds it in the codesign requirement", () => {
+    expect(KALEBTEC_APPLE_TEAM_ID).toBe("FPXHC732KA");
+    expect(BROWXAI_CODESIGN_REQUIREMENT).toContain('identifier "com.kalebtec.browxai"');
+    expect(BROWXAI_CODESIGN_REQUIREMENT).toContain('certificate leaf[subject.OU] = "FPXHC732KA"');
+  });
+
   it("returns undefined off macOS", () => {
     expect(findInstalledMacosApp({ platform: "linux", home: "/home/u" })).toBeUndefined();
     expect(findInstalledMacosApp({ platform: "win32", home: "C:\\u" })).toBeUndefined();
   });
 
-  it("accepts a strictly signed Browxai.app in /Applications and never calls mdfind", () => {
-    const base = signedCodesignRunner({ appPath: "/Applications/Browxai.app", team: "ABCDE12345" });
+  it("accepts a bundle that satisfies codesign --verify --strict -R=... without running mdfind or bundle binaries", () => {
+    const app = "/Applications/Browxai.app";
+    const base = requirementRunner(new Set([app]));
     const run = vi.fn<CommandRunner>((file, args) => base(file, args));
     const found = findInstalledMacosApp({
       platform: "darwin",
       home: "/tmp/home",
       execPath: "/usr/local/bin/node",
-      expectedTeam: "ABCDE12345",
-      exists: (p) => p === "/Applications/Browxai.app",
+      exists: (p) => p === app,
       run,
     });
-    expect(found).toBe("/Applications/Browxai.app");
+    expect(found).toBe(app);
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", [
+      "--verify",
+      "--strict",
+      `-R=${BROWXAI_CODESIGN_REQUIREMENT}`,
+      app,
+    ]);
     expect(run.mock.calls.some(([f]) => f.includes("mdfind"))).toBe(false);
+    expect(run.mock.calls.some(([f]) => f.startsWith(app))).toBe(false);
   });
 
-  it("rejects unsigned, ad-hoc, unverified, wrong-identifier, and wrong-team fake bundles", () => {
+  it("rejects any unsigned, ad-hoc, wrong-id, or wrong-team bundle and never executes it", () => {
     const app = "/Applications/Browxai.app";
-    const cases = [
-      signedCodesignRunner({ appPath: app, dvStatus: 1 }), // unsigned
-      signedCodesignRunner({ appPath: app, adhoc: true }), // ad-hoc (no team)
-      signedCodesignRunner({ appPath: app, runtime: false }), // missing hardened runtime
-      signedCodesignRunner({ appPath: app, verifyStatus: 1 }), // codesign --verify failed
-      signedCodesignRunner({ appPath: app, identifier: "com.evil.spoof" }), // wrong signing id
-      signedCodesignRunner({ appPath: app, team: "WRONG99999" }), // wrong team vs expectedTeam
-    ];
-    for (const run of cases) {
-      expect(verifySignedMacosApp(app, { run, expectedTeam: "ABCDE12345" })).toBe(false);
-      expect(
-        findInstalledMacosApp({
-          platform: "darwin",
-          home: "/tmp/home",
-          execPath: "/usr/local/bin/node",
-          expectedTeam: "ABCDE12345",
-          exists: (p) => p === app,
-          run,
-        }),
-      ).toBeUndefined();
-    }
+    const failRun = vi.fn<CommandRunner>(() => ({
+      status: 3,
+      stdout: "",
+      stderr: "test-requirement: code failed to satisfy specified code requirement(s)",
+    }));
+    expect(verifySignedMacosApp(app, { run: failRun })).toBe(false);
+    expect(
+      findInstalledMacosApp({
+        platform: "darwin",
+        home: "/tmp/home",
+        execPath: "/usr/local/bin/node",
+        exists: (p) => p === app,
+        run: failRun,
+      }),
+    ).toBeUndefined();
+    expect(failRun.mock.calls.some(([f]) => f.startsWith(app))).toBe(false);
+  });
+
+  it("never lets BROWXAI_EXPECT_TEAM_ID or expectedTeam widen or replace FPXHC732KA", () => {
+    const app = "/Applications/Browxai.app";
+    const okRun = vi.fn<CommandRunner>(requirementRunner(new Set([app])));
+    expect(verifySignedMacosApp(app, { run: okRun, expectedTeam: "OTHER12345" })).toBe(false);
+    expect(
+      findInstalledMacosApp({
+        platform: "darwin",
+        home: "/tmp/home",
+        env: { BROWXAI_EXPECT_TEAM_ID: "OTHER12345" },
+        execPath: "/usr/local/bin/node",
+        exists: (p) => p === app,
+        run: okRun,
+      }),
+    ).toBeUndefined();
+    expect(okRun).not.toHaveBeenCalled();
   });
 });
 
