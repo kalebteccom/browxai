@@ -258,6 +258,28 @@ extension StatusModelCheck {
         check(
             validateSettingJSONValue(validator: "workspace-path", raw: safeDir) == .valid(.string(safeDir)),
             "s3 path: safe on-disk directory accepted")
+
+        // 17-hop dangling symlink chain must fail closed with path-not-normalized.
+        let chainDir = tmpDir + "/chain"
+        try? fm.createDirectory(atPath: chainDir, withIntermediateDirectories: true)
+        for i in 0..<17 {
+            let target = i == 16 ? "\(chainDir)/nonexistent-leaf" : "\(chainDir)/hop-\(i + 1)"
+            symlink(target, "\(chainDir)/hop-\(i)")
+        }
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "\(chainDir)/hop-0")
+                == .invalid(code: "path-not-normalized"),
+            "s3 path: 17-hop dangling symlink chain fails closed")
+
+        // Symlink loop must fail closed with path-not-normalized.
+        let loopA = tmpDir + "/loop-a"
+        let loopB = tmpDir + "/loop-b"
+        symlink(loopB, loopA)
+        symlink(loopA, loopB)
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: loopA)
+                == .invalid(code: "path-not-normalized"),
+            "s3 path: symlink loop fails closed")
     }
 
     static func checkSettingsV2ParserGolden() {

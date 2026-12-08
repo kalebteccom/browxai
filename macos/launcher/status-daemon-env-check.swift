@@ -146,6 +146,25 @@ extension StatusModelCheck {
         ]
         let closedWider = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: widerBase)
         check(closedWider["BROWX_CONFIRM_REQUIRED"] == nil && closedWider["BROWX_CHROMIUM_SANDBOX"] == nil && closedWider["BROWX_DESKTOP_HUMAN_IDLE_MS"] == nil, "handoff env: fail closed clears wider confirm hooks, sandbox=off, and lower idle pause")
+
+        // Round-2 Finding 1: non-empty inherited origin allowlists/blocklists survive
+        // whole-file fail-closed unconditionally (including trailing slashes, paths, and >64 items).
+        let slashAndPathBlock = "https://bank.example.com/,https://x.com/login"
+        let sixtyFiveBlocks = (0..<65).map { "https://blocked-\($0).example.com" }.joined(separator: ",")
+        let blockPathEnv: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_BLOCKED_ORIGINS": slashAndPathBlock,
+            "BROWX_ALLOWED_ORIGINS": "https://safe.example.com/",
+        ]
+        let closedBlockPath = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: blockPathEnv)
+        check(closedBlockPath["BROWX_BLOCKED_ORIGINS"] == slashAndPathBlock, "handoff env: fail closed keeps blocklist with trailing slash and path")
+        check(closedBlockPath["BROWX_ALLOWED_ORIGINS"] == "https://safe.example.com/", "handoff env: fail closed keeps allowlist with trailing slash")
+        let block65Env: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_BLOCKED_ORIGINS": sixtyFiveBlocks,
+        ]
+        let closedBlock65 = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: block65Env)
+        check(closedBlock65["BROWX_BLOCKED_ORIGINS"] == sixtyFiveBlocks, "handoff env: fail closed keeps 65-entry blocklist")
         let closedEmpty = applyDaemonSettingsHandoff(.failClosed(code: "unreadable"), to: ["PATH": "/usr/bin"])
         check(closedEmpty == ["PATH": "/usr/bin", "BROWX_CAPABILITIES": "read,navigation,action,human"], "handoff env: fail closed with nothing inherited")
         check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppsSourceEnvKey == "BROWX_DESKTOP_APPS_SOURCE" && desktopPermabanEnvKey == "BROWX_DESKTOP_PERMABAN" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")

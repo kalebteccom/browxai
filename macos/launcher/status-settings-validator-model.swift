@@ -364,27 +364,46 @@ private func readPosixSymlinkTarget(_ path: String) -> String? {
     return String(cString: buf)
 }
 
+private enum DiskPathResolution {
+    case resolved(String)
+    case notFound
+    case symlinkLoop
+}
+
 /// Resolve an absolute path (or its nearest existing ancestor) via `realpath`,
 /// also following dangling symlinks up to 16 hops so symlinks targeting
 /// Application Support are blocked even when their leaf does not exist yet.
-private func resolveOnDiskDirPath(_ absPath: String) -> String? {
+/// Exceeding 16 hops or hitting a symlink loop fails CLOSED with `.symlinkLoop`.
+private func resolveOnDiskDirPath(_ absPath: String) -> DiskPathResolution {
     var current = absPath
+    var visitedLinks = Set<String>()
     for _ in 0..<16 {
         var tail: [String] = []
         var probe = current
         var followedDangling = false
         for _ in 0..<256 {
-            if let real = resolveRealPath(probe) {
-                if tail.isEmpty { return real }
+            var realBuf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            errno = 0
+            if Darwin.realpath(probe, &realBuf) != nil {
+                let real = String(cString: realBuf)
+                if tail.isEmpty { return .resolved(real) }
                 let joined = (real == "/" ? "" : real) + "/" + tail.reversed().joined(separator: "/")
                 let norm = normalizePosixSegments(
                     joined.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init))
-                return "/" + norm.joined(separator: "/")
+                return .resolved("/" + norm.joined(separator: "/"))
+            }
+            if errno == ELOOP {
+                return .symlinkLoop
             }
             var st = stat()
-            if lstat(probe, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK,
-                let target = readPosixSymlinkTarget(probe)
-            {
+            errno = 0
+            if lstat(probe, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+                if !visitedLinks.insert(probe).inserted {
+                    return .symlinkLoop
+                }
+                guard let target = readPosixSymlinkTarget(probe) else {
+                    return .symlinkLoop
+                }
                 let parent = (probe as NSString).deletingLastPathComponent
                 let resolvedTarget: String
                 if target.hasPrefix("/") {
@@ -400,16 +419,18 @@ private func resolveOnDiskDirPath(_ absPath: String) -> String? {
                 current = "/" + norm.joined(separator: "/")
                 followedDangling = true
                 break
+            } else if errno == ELOOP {
+                return .symlinkLoop
             }
             let parent = (probe as NSString).deletingLastPathComponent
-            if parent == probe || parent.isEmpty { return nil }
+            if parent == probe || parent.isEmpty { return .notFound }
             let base = (probe as NSString).lastPathComponent
             if !base.isEmpty && base != "/" { tail.append(base) }
             probe = parent
         }
-        if !followedDangling { return nil }
+        if !followedDangling { return .notFound }
     }
-    return nil
+    return .symlinkLoop
 }
 
 private func validatePathValue(_ raw: Any, mode: String) -> SettingValidationResult {
@@ -478,7 +499,10 @@ private func validatePathValue(_ raw: Any, mode: String) -> SettingValidationRes
         return .invalid(code: "path-not-normalized")
     }
 
-    if let resolved = resolveOnDiskDirPath(expandedAbs) {
+    switch resolveOnDiskDirPath(expandedAbs) {
+    case .symlinkLoop:
+        return .invalid(code: "path-not-normalized")
+    case .resolved(let resolved):
         let resolvedSegs = normalizePosixSegments(
             resolved.drop(while: { $0 == "/" })
                 .split(separator: "/", omittingEmptySubsequences: false)
@@ -486,6 +510,8 @@ private func validatePathValue(_ raw: Any, mode: String) -> SettingValidationRes
         if let resolvedErr = checkNormalizedDirSegments(resolvedSegs.map { $0.lowercased() }) {
             return .invalid(code: resolvedErr)
         }
+    case .notFound:
+        break
     }
     return .valid(.string(cleanReturnPath))
 }

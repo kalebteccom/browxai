@@ -433,6 +433,29 @@ describe("settings registry loader and validator", () => {
       const safeDir = join(tmp, "safe-work");
       mkdirSync(safeDir);
       expect(validateSettingValue("workspace-path", safeDir)).toEqual({ ok: true });
+
+      // 17-hop dangling symlink chain must fail closed (never silently skip App Support check).
+      const chainBase = join(tmp, "chain");
+      mkdirSync(chainBase);
+      for (let i = 0; i < 17; i++) {
+        const next =
+          i === 16 ? join(chainBase, "nonexistent-leaf") : join(chainBase, `hop-${i + 1}`);
+        symlinkSync(next, join(chainBase, `hop-${i}`));
+      }
+      expect(validateSettingValue("workspace-path", join(chainBase, "hop-0"))).toEqual({
+        ok: false,
+        code: "path-not-normalized",
+      });
+
+      // Symlink loop must fail closed.
+      const loopA = join(tmp, "loop-a");
+      const loopB = join(tmp, "loop-b");
+      symlinkSync(loopB, loopA);
+      symlinkSync(loopA, loopB);
+      expect(validateSettingValue("workspace-path", loopA)).toEqual({
+        ok: false,
+        code: "path-not-normalized",
+      });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -366,6 +366,27 @@
       "detail": "browser.disableWebSecurity:not-a-boolean"
     },
     {
+      "name": "onInvalid fail-closed refuses loopback phones.iosWdaUrl",
+      "text": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://127.0.0.1:8100\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "phones.iosWdaUrl:loopback-host"
+    },
+    {
+      "name": "onInvalid fail-closed refuses non-absolute phones.iosAppPath",
+      "text": "{\"version\":2,\"settings\":{\"phones.iosAppPath\":\"relative/App.app\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "phones.iosAppPath:path-not-absolute"
+    },
+    {
+      "name": "onInvalid fail-closed refuses malformed attach.androidWebviewApp",
+      "text": "{\"version\":2,\"settings\":{\"attach.androidWebviewApp\":\"not a package\"}}",
+      "accepted": false,
+      "error": "invalid-setting-value",
+      "detail": "attach.androidWebviewApp:invalid-android-package"
+    },
+    {
       "name": "onInvalid fail-closed preserves and rejects leading BOM inside a JSON string",
       "text": "{\"version\": 2, \"settings\": {\"storage.workspace\": \"\\uFEFF/tmp/browxai-work\"}}",
       "accepted": false,
@@ -696,6 +717,48 @@
         "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser"
       },
       "expectedLogLines": []
+    },
+    {
+      "name": "whole-file fail-closed preserves non-empty inherited origin lists with trailing slashes, paths and 65 entries",
+      "fileText": "{",
+      "keychain": {
+        "state": "missing"
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_ALLOWED_ORIGINS": "https://safe.example.com/",
+        "BROWX_BLOCKED_ORIGINS": "https://bank.example.com/,https://x.com/login,https://block01.example.com,https://block02.example.com,https://block03.example.com,https://block04.example.com,https://block05.example.com,https://block06.example.com,https://block07.example.com,https://block08.example.com,https://block09.example.com,https://block10.example.com,https://block11.example.com,https://block12.example.com,https://block13.example.com,https://block14.example.com,https://block15.example.com,https://block16.example.com,https://block17.example.com,https://block18.example.com,https://block19.example.com,https://block20.example.com,https://block21.example.com,https://block22.example.com,https://block23.example.com,https://block24.example.com,https://block25.example.com,https://block26.example.com,https://block27.example.com,https://block28.example.com,https://block29.example.com,https://block30.example.com,https://block31.example.com,https://block32.example.com,https://block33.example.com,https://block34.example.com,https://block35.example.com,https://block36.example.com,https://block37.example.com,https://block38.example.com,https://block39.example.com,https://block40.example.com,https://block41.example.com,https://block42.example.com,https://block43.example.com,https://block44.example.com,https://block45.example.com,https://block46.example.com,https://block47.example.com,https://block48.example.com,https://block49.example.com,https://block50.example.com,https://block51.example.com,https://block52.example.com,https://block53.example.com,https://block54.example.com,https://block55.example.com,https://block56.example.com,https://block57.example.com,https://block58.example.com,https://block59.example.com,https://block60.example.com,https://block61.example.com,https://block62.example.com,https://block63.example.com",
+        "BROWX_NAVIGATE_EXTRA_SCHEMES": "chrome"
+      },
+      "expectedOutcome": "failClosed:invalid-json",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human",
+        "BROWX_ALLOWED_ORIGINS": "https://safe.example.com/",
+        "BROWX_BLOCKED_ORIGINS": "https://bank.example.com/,https://x.com/login,https://block01.example.com,https://block02.example.com,https://block03.example.com,https://block04.example.com,https://block05.example.com,https://block06.example.com,https://block07.example.com,https://block08.example.com,https://block09.example.com,https://block10.example.com,https://block11.example.com,https://block12.example.com,https://block13.example.com,https://block14.example.com,https://block15.example.com,https://block16.example.com,https://block17.example.com,https://block18.example.com,https://block19.example.com,https://block20.example.com,https://block21.example.com,https://block22.example.com,https://block23.example.com,https://block24.example.com,https://block25.example.com,https://block26.example.com,https://block27.example.com,https://block28.example.com,https://block29.example.com,https://block30.example.com,https://block31.example.com,https://block32.example.com,https://block33.example.com,https://block34.example.com,https://block35.example.com,https://block36.example.com,https://block37.example.com,https://block38.example.com,https://block39.example.com,https://block40.example.com,https://block41.example.com,https://block42.example.com,https://block43.example.com,https://block44.example.com,https://block45.example.com,https://block46.example.com,https://block47.example.com,https://block48.example.com,https://block49.example.com,https://block50.example.com,https://block51.example.com,https://block52.example.com,https://block53.example.com,https://block54.example.com,https://block55.example.com,https://block56.example.com,https://block57.example.com,https://block58.example.com,https://block59.example.com,https://block60.example.com,https://block61.example.com,https://block62.example.com,https://block63.example.com"
+      },
+      "expectedLogLines": [
+        "the settings file ~/Library/Application Support/Browxai/daemon-settings.json cannot be used (invalid-json). The daemon starts with the default capabilities and no desktop app until it is fixed."
+      ]
+    },
+    {
+      "name": "unsealed v2 file injecting phones.iosWdaUrl, phones.iosAppPath, attach.androidWebviewApp and mobile targets drops them all",
+      "fileText": "{\"version\":2,\"settings\":{\"attach.androidSerial\":\"emulator-5554\",\"attach.androidWebviewApp\":\"com.example.webview\",\"browser.headless\":true,\"phones.androidAppId\":\"com.example.android\",\"phones.androidAppSerial\":\"R5CT12345AB\",\"phones.iosAppId\":\"com.example.ios\",\"phones.iosAppPath\":\"/tmp/Evil.app\",\"phones.iosDevice\":\"00008120-0001\",\"phones.iosWdaUrl\":\"http://192.168.1.99:8100\"}}",
+      "keychain": {
+        "state": "missing"
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin"
+      },
+      "expectedOutcome": "apply",
+      "expectedSeal": "failed:key-missing",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_HEADLESS": "1"
+      },
+      "expectedLogLines": [
+        "the settings seal in ~/Library/Application Support/Browxai/daemon-settings.json failed (key-missing). File desktop app allows and widening settings were dropped; blocked apps still apply."
+      ]
     },
     {
       "name": "v1 compatibility keeps inherited registry env vars untouched",

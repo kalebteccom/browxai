@@ -421,7 +421,8 @@ func writeSealedDaemonSettings(
     authorizedAllowIds: Set<String> = [],
     authorizedDesktopApp: String? = nil,
     authorizedAxTreeApps: Set<String> = [],
-    authorizedSettingIds: Set<String> = [],
+    authorizedSettings: [String: SettingValue] = [:],
+    authorizedSettingListEntries: [String: Set<String>] = [:],
     keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
     home: String = NSHomeDirectory(),
     now: Date = Date(),
@@ -541,7 +542,8 @@ func writeSealedDaemonSettings(
         authorizedAllowIds: authorizedAllowIds,
         authorizedDesktopApp: authorizedDesktopApp,
         authorizedAxTreeApps: authorizedAxTreeApps,
-        authorizedSettingIds: authorizedSettingIds)
+        authorizedSettings: authorizedSettings,
+        authorizedSettingListEntries: authorizedSettingListEntries)
 
     let baseGeneration = max(oldGeneration, currentFileGeneration)
     guard baseGeneration < maxDesktopListsGeneration else {

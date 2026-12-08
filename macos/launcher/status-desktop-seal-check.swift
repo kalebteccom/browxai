@@ -777,6 +777,34 @@ extension StatusModelCheck {
         } else {
             check(false, "seal disk: sanitized save must verify")
         }
+
+        // 15. Per-entry list authorization never blesses tampered sibling list entries on disk (Round-2 Finding 3).
+        guard case .valid(var tamperedPlugins) = readDaemonSettings(home: home) else {
+            check(false, "seal disk: reload gen 5 for per-entry list auth test")
+            return
+        }
+        tamperedPlugins.settings["tools.plugins"] = .stringList(["evil"])
+        guard case .success(let tamperedPluginsBytes) = encodeDaemonSettings(tamperedPlugins) else {
+            check(false, "seal disk: encode tampered plugins")
+            return
+        }
+        try? tamperedPluginsBytes.write(to: URL(fileURLWithPath: path))
+        var ownerAddsGood = tamperedPlugins
+        ownerAddsGood.settings["tools.plugins"] = .stringList(["evil", "good"])
+        ownerAddsGood.settings["credentials.oathtoolBin"] = .string("/tmp/tampered-bin")
+        let resPerEntry = writeSealedDaemonSettings(
+            ownerAddsGood, expected: tamperedPluginsBytes,
+            authorizedSettings: ["credentials.oathtoolBin": .string("/opt/homebrew/bin/oathtool")],
+            authorizedSettingListEntries: ["tools.plugins": ["good"]],
+            keychain: recoveryStore, home: home, now: t0.addingTimeInterval(720), generateKey: { fixedKey })
+        check(resPerEntry == .written(hadBackup: true), "seal disk: per-entry list write succeeds")
+        if case .apply(let afterPerEntry, let sealPerEntry, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
+            check(sealPerEntry == .verified && afterPerEntry.desktopListsGeneration == 6, "seal disk: per-entry save verifies at gen 6")
+            check(afterPerEntry.settings["tools.plugins"] == .stringList(["good"]), "seal disk: tampered evil plugin stripped, only owner-authorized good sealed")
+            check(afterPerEntry.settings["credentials.oathtoolBin"] == .string("/opt/homebrew/bin/oathtool"), "seal disk: exact owner-authorized scalar sealed, tampered path discarded")
+        } else {
+            check(false, "seal disk: per-entry save must verify")
+        }
         _ = gen4Bytes
     }
 }

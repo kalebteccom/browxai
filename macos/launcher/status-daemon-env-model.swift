@@ -265,23 +265,28 @@ private func parseStrictWholeEnvInt(_ raw: String) -> Int? {
 /// so whole-file `.failClosed` clears it back to the daemon's default.
 func isInheritedValueEqualOrStricterThanDefault(spec: SettingSpec, rawEnvValue: String) -> Bool {
     if spec.emptyWidens {
-        let items = splitEnvDesktopList(rawEnvValue)
-        guard !items.isEmpty, let validator = spec.validator else { return false }
-        if case .valid = validateSettingJSONValue(validator: validator, raw: items) {
-            return true
-        }
-        return false
+        // SECURITY: Preserve ANY non-empty inherited allowlist on fail-closed
+        // unconditionally (even with trailing slashes, paths, or >64 entries);
+        // let the daemon's own parser enforce syntax so a broken settings file
+        // can never lift an operator's origin allowlist.
+        return !splitEnvDesktopList(rawEnvValue).isEmpty
     }
 
     switch spec.widens {
     case .remove:
         guard case .stringList(let defaultList) = spec.defaultValue else { return false }
         let items = splitEnvDesktopList(rawEnvValue)
+        if defaultList.isEmpty {
+            // SECURITY: Preserve ANY non-empty inherited blocklist / permaban
+            // on fail-closed unconditionally so a broken settings file can never
+            // clear an operator's blocklist (even with trailing slashes, paths,
+            // or >64 entries accepted by the daemon's own parser).
+            return !items.isEmpty
+        }
         guard !items.isEmpty, let validator = spec.validator else { return false }
         guard case .valid = validateSettingJSONValue(validator: validator, raw: items) else {
             return false
         }
-        if defaultList.isEmpty { return true }
         let inheritedSet = Set(items)
         let defaultSet = Set(defaultList)
         let exceptions = Set(spec.widensExceptions)

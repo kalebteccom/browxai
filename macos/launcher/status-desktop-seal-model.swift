@@ -353,17 +353,39 @@ enum DesktopSealVerification: Equatable {
     }
 }
 
+/// Settable app- and device-target identifiers that select which mobile
+/// application binary or connected handset a session targets even when
+/// `kind` is `operational`.
+private let sealedTargetSettingIds: Set<String> = [
+    "phones.iosAppId",
+    "phones.androidAppId",
+    "phones.iosDevice",
+    "phones.androidAppSerial",
+    "attach.androidSerial",
+]
+
 /// True when handing off or sealing `spec` with `value` requires a verified HMAC seal.
-/// Purely operational settings (`widens == .none`, `gate == .none`, non-widening,
-/// non-secret-adjacent) and purely restrictive/strictest narrowing values (such as
+/// Purely operational settings (`type` not path/url/map/structured list, `widens == .none`,
+/// `gate == .none`, non-widening, non-path, non-secret-adjacent, non-app-target) and
+/// purely restrictive/strictest narrowing values (such as
 /// `credentials.requireMaskedInput = true`) do not widen posture and may still apply
-/// when the seal fails; every widening, secret-adjacent, fail-closed, or gated
-/// setting is dropped unless the seal is `.verified`.
+/// when the seal fails; every widening, secret-adjacent, path, URL, map, structured list,
+/// app-target, fail-closed, or gated setting is dropped unless the seal is `.verified`.
 func settingRequiresVerifiedSeal(spec: SettingSpec, value: SettingValue) -> Bool {
     if spec.kind.contains(.narrowing), let strict = strictestSettingValue(for: spec), value == strict {
         return false
     }
-    if spec.kind.contains(.widening) || spec.kind.contains(.secretAdjacent)
+    switch spec.type {
+    case .path, .url, .map, .bundleIdList, .originList, .schemeList, .nameList:
+        return true
+    case .bool, .int, .string, .enum, .list:
+        break
+    }
+    if sealedTargetSettingIds.contains(spec.id) {
+        return true
+    }
+    if spec.kind.contains(.widening) || spec.kind.contains(.path)
+        || spec.kind.contains(.secretAdjacent) || spec.kind.contains(.secret)
         || spec.onInvalid == .failClosed || spec.widens != .none
         || spec.emptyWidens || spec.gate != .none
     {
@@ -447,11 +469,14 @@ func verifyDesktopListsSeal(
 /// from a verified prior on-disk file OR an explicit owner-authorized change
 /// on this write call.
 ///
-/// SECURITY: Ensures an unrelated save (e.g. adding a ban or toggling a
-/// setting with empty authorized sets) can never bless editor-tampered or
-/// unverified allows or widening settings after seal mismatch, `key-missing`,
-/// `stale-generation`, or `replaceUntrusted`. Verified prior entries keep their
-/// verified `added`, `via`, and setting values unless explicitly re-authorized.
+/// SECURITY: Ensures an unrelated save (or adding one entry to a list setting)
+/// can never bless editor-tampered or unverified allows or widening settings after
+/// seal mismatch, `key-missing`, `stale-generation`, or `replaceUntrusted`:
+/// - `authorizedSettings`: exact owner-authorized value for a setting id (taken
+///   directly, never blending untrusted disk entries).
+/// - `authorizedSettingListEntries`: per-entry authorization for list settings
+///   (merges ONLY verified prior entries + explicitly authorized entries, so a
+///   tampered list entry on disk is stripped even when the owner adds a new entry).
 func sanitizeDesktopAllowsForSealedWrite(
     _ migrated: DaemonSettings,
     verifiedPriorAllows: [String: DesktopAlwaysAllowEntry],
@@ -461,7 +486,8 @@ func sanitizeDesktopAllowsForSealedWrite(
     authorizedAllowIds: Set<String> = [],
     authorizedDesktopApp: String? = nil,
     authorizedAxTreeApps: Set<String> = [],
-    authorizedSettingIds: Set<String> = []
+    authorizedSettings: [String: SettingValue] = [:],
+    authorizedSettingListEntries: [String: Set<String>] = [:]
 ) -> DaemonSettings {
     let authorizedAllowLower = Set(authorizedAllowIds.map { $0.lowercased() })
     let authorizedDesktopAppLower = authorizedDesktopApp?.lowercased()
@@ -505,13 +531,54 @@ func sanitizeDesktopAllowsForSealedWrite(
     }
 
     let finalAxTreeLower = Set((out.axTreeApps ?? []).map { $0.lowercased() })
-    if !out.settings.isEmpty {
+    let allSettingIds = Set(out.settings.keys)
+        .union(authorizedSettings.keys)
+        .union(authorizedSettingListEntries.keys)
+        .sorted()
+    if !allSettingIds.isEmpty {
         var sanitizedSettings: [String: SettingValue] = [:]
-        for id in out.settings.keys.sorted() {
-            let val = out.settings[id]!
+        for id in allSettingIds {
             guard let spec = settingSpec(id: id) else { continue }
+            if let exactAuthorized = authorizedSettings[id] {
+                sanitizedSettings[id] = exactAuthorized
+                continue
+            }
+            if let authorizedItems = authorizedSettingListEntries[id] {
+                let caseInsensitive = spec.type == .bundleIdList
+                let norm: (String) -> String = { caseInsensitive ? $0.lowercased() : $0 }
+                let authorizedNorm = Set(authorizedItems.map(norm))
+                var priorNorm = Set<String>()
+                if case .stringList(let priorList) = verifiedPriorSettings[id] {
+                    priorNorm = Set(priorList.map(norm))
+                }
+                if case .stringList(let candidate) = out.settings[id] {
+                    let kept = candidate.filter { item in
+                        let k = norm(item)
+                        return authorizedNorm.contains(k) || priorNorm.contains(k)
+                    }
+                    if !kept.isEmpty || candidate.isEmpty {
+                        sanitizedSettings[id] = .stringList(kept)
+                    } else if let priorVal = verifiedPriorSettings[id] {
+                        sanitizedSettings[id] = priorVal
+                    }
+                } else if !authorizedItems.isEmpty {
+                    var merged: [String] = []
+                    var seen = Set<String>()
+                    if case .stringList(let priorList) = verifiedPriorSettings[id] {
+                        for item in priorList where seen.insert(norm(item)).inserted {
+                            merged.append(item)
+                        }
+                    }
+                    for item in authorizedItems.sorted() where seen.insert(norm(item)).inserted {
+                        merged.append(item)
+                    }
+                    sanitizedSettings[id] = .stringList(merged)
+                }
+                continue
+            }
+            guard let val = out.settings[id] else { continue }
             if settingRequiresVerifiedSeal(spec: spec, value: val) {
-                if authorizedSettingIds.contains(id) || verifiedPriorSettings[id] == val {
+                if verifiedPriorSettings[id] == val {
                     sanitizedSettings[id] = val
                 } else if let priorVal = verifiedPriorSettings[id] {
                     sanitizedSettings[id] = priorVal

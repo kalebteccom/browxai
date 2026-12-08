@@ -260,12 +260,17 @@ function checkNormalizedDirSegments(rawLower: readonly string[]): string | null 
   return null;
 }
 
+type DiskPathResolution =
+  { kind: "resolved"; path: string } | { kind: "not-found" } | { kind: "symlink-loop" };
+
 /** Resolve an absolute path (or its nearest existing ancestor) through `realpathSync`,
  *  also following dangling symlinks up to 16 hops so a symlink pointing into
- *  Application Support is caught even when its leaf target does not exist yet. */
-function resolveOnDiskDirPath(absPath: string): string | null {
+ *  Application Support is caught even when its leaf target does not exist yet.
+ *  Exceeding 16 hops or hitting a symlink loop fails CLOSED with `symlink-loop`. */
+function resolveOnDiskDirPath(absPath: string): DiskPathResolution {
   let current = absPath;
-  // cap: 16 symlink hops to prevent symlink loops.
+  const visitedLinks = new Set<string>();
+  // cap: 16 symlink hops to prevent symlink loops (exceeding fails closed).
   for (let hops = 0; hops < 16; hops++) {
     const tail: string[] = [];
     let probe = current;
@@ -274,32 +279,40 @@ function resolveOnDiskDirPath(absPath: string): string | null {
     for (let step = 0; step < 256; step++) {
       try {
         const real = realpathSync(probe);
-        if (tail.length === 0) return real;
-        return resolvePosixPath(real, ...tail.reverse());
-      } catch {
+        const resolved = tail.length === 0 ? real : resolvePosixPath(real, ...tail.reverse());
+        return { kind: "resolved", path: resolved };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+          return { kind: "symlink-loop" };
+        }
         // Check whether `probe` itself is a dangling symlink before climbing to its parent.
         try {
           const st = lstatSync(probe);
           if (st.isSymbolicLink()) {
+            if (visitedLinks.has(probe)) return { kind: "symlink-loop" };
+            visitedLinks.add(probe);
             const target = readlinkSync(probe);
             const joined = resolvePosixPath(dirname(probe), target);
             current = tail.length === 0 ? joined : resolvePosixPath(joined, ...tail.reverse());
             followedDangling = true;
             break;
           }
-        } catch {
+        } catch (lstatErr) {
+          if ((lstatErr as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+            return { kind: "symlink-loop" };
+          }
           // Does not exist on disk yet; walk up to parent.
         }
         const parent = dirname(probe);
-        if (parent === probe) return null;
+        if (parent === probe) return { kind: "not-found" };
         const base = probe.slice(parent.endsWith("/") ? parent.length : parent.length + 1);
         if (base) tail.push(base);
         probe = parent;
       }
     }
-    if (!followedDangling) return null;
+    if (!followedDangling) return { kind: "not-found" };
   }
-  return null;
+  return { kind: "symlink-loop" };
 }
 
 /** Normalize a validated workspace/profile directory path lexically (resolving `.`
@@ -383,9 +396,10 @@ function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
   if (lexicalErr !== null) return fail(lexicalErr);
   if (escapesTilde) return fail("path-not-normalized");
 
-  const resolved = resolveOnDiskDirPath(expandedAbs);
-  if (resolved !== null) {
-    const resolvedSegs = normalizePosixSegments(resolved.replace(/^\/+/, "").split("/"));
+  const resolution = resolveOnDiskDirPath(expandedAbs);
+  if (resolution.kind === "symlink-loop") return fail("path-not-normalized");
+  if (resolution.kind === "resolved") {
+    const resolvedSegs = normalizePosixSegments(resolution.path.replace(/^\/+/, "").split("/"));
     const resolvedErr = checkNormalizedDirSegments(resolvedSegs.map((s) => s.toLowerCase()));
     if (resolvedErr !== null) return fail(resolvedErr);
   }
