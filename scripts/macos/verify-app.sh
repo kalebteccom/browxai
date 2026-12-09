@@ -67,9 +67,24 @@ run_with_timeout() {
   perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"
 }
 
-# The top-level entitlement keys of one file, one per line. Empty when it has none.
+# The architectures of one Mach-O file, sorted and space separated.
+archs_of() {
+  local out
+  out="$(lipo -archs "$1" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//'
+}
+
+# The top-level entitlement keys of one file (optionally for one Mach-O slice),
+# one per line. Empty when it has none.
 entitlement_keys() {
-  codesign -d --entitlements - --xml "$1" 2>/dev/null | plutil -p - 2>/dev/null | sed -n 's/^  "\(.*\)" => .*/\1/p'
+  local f="$1"
+  local arch="${2:-}"
+  if [ -n "$arch" ]; then
+    codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null | plutil -p - 2>/dev/null | sed -n 's/^  "\(.*\)" => .*/\1/p'
+  else
+    codesign -d --entitlements - --xml "$f" 2>/dev/null | plutil -p - 2>/dev/null | sed -n 's/^  "\(.*\)" => .*/\1/p'
+  fi
 }
 
 [ "$(uname -s)" = "Darwin" ] || {
@@ -85,7 +100,7 @@ APP="${1%/}"
   echo "verify-app: $APP is not a directory" >&2
   exit 1
 }
-for tool in codesign spctl plutil file perl; do
+for tool in codesign spctl plutil file lipo perl; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "verify-app: $tool not found on PATH" >&2
     exit 1
@@ -103,6 +118,31 @@ MAIN="$APP/Contents/MacOS/$EXEC_NAME"
 }
 NODE_BIN="$APP/$NODE_REL"
 printf 'bundle id: %s\nversion:   %s\n' "$BUNDLE_ID" "$VERSION"
+
+step "Architectures"
+MAIN_ARCHS="$(archs_of "$MAIN" || true)"
+if [ -z "$MAIN_ARCHS" ]; then
+  fail "lipo cannot read the main executable's architectures"
+else
+  printf 'architectures: %s\n' "$MAIN_ARCHS"
+  ok "launcher architectures: $MAIN_ARCHS"
+  if [ -f "$NODE_BIN" ]; then
+    node_archs="$(archs_of "$NODE_BIN" || true)"
+    if [ "$node_archs" = "$MAIN_ARCHS" ]; then
+      ok "bundled node architectures match launcher ($node_archs)"
+    else
+      fail "bundled node architectures '${node_archs:-<unreadable>}' differ from launcher '$MAIN_ARCHS'"
+    fi
+  fi
+  if [ -f "$APP/$DESKTOP_HELPER_BIN_REL" ]; then
+    dh_archs="$(archs_of "$APP/$DESKTOP_HELPER_BIN_REL" || true)"
+    if [ "$dh_archs" = "$MAIN_ARCHS" ]; then
+      ok "desktop helper architectures match launcher ($dh_archs)"
+    else
+      fail "desktop helper architectures '${dh_archs:-<unreadable>}' differ from launcher '$MAIN_ARCHS'"
+    fi
+  fi
+fi
 
 ICON_NAME="$(plutil -extract CFBundleIconFile raw -o - "$INFO" 2>/dev/null || true)"
 if [ -n "$ICON_NAME" ]; then
@@ -141,14 +181,21 @@ while IFS= read -r f; do
   file -b "$f" | grep -q 'Mach-O' || continue
   checked=$((checked + 1))
   rel="${f#"$APP"/}"
-  d="$(codesign -dv --verbose=4 "$f" 2>&1)" || {
-    fail "$rel: not signed"
+  f_archs="$(archs_of "$f" || true)"
+  if [ -z "$f_archs" ]; then
+    fail "$rel: lipo cannot read architectures"
     continue
-  }
-  printf '%s\n' "$d" | grep -q 'flags=.*runtime' || fail "$rel: hardened runtime flag missing"
-  printf '%s\n' "$d" | grep -q '^Timestamp=' || fail "$rel: no secure timestamp"
-  t="$(printf '%s\n' "$d" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
-  [ "$t" = "$team" ] || fail "$rel: team '$t' differs from the app's '$team'"
+  fi
+  for arch in $f_archs; do
+    d="$(codesign -dv --arch="$arch" --verbose=4 "$f" 2>&1)" || {
+      fail "$rel ($arch): not signed"
+      continue
+    }
+    printf '%s\n' "$d" | grep -q 'flags=.*runtime' || fail "$rel ($arch): hardened runtime flag missing"
+    printf '%s\n' "$d" | grep -q '^Timestamp=' || fail "$rel ($arch): no secure timestamp"
+    t="$(printf '%s\n' "$d" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+    [ "$t" = "$team" ] || fail "$rel ($arch): team '$t' differs from the app's '$team'"
+  done
   codesign --verify --strict "$f" >/dev/null 2>&1 || fail "$rel: strict verification failed"
 done < <(find "$APP" -type f)
 ok "$checked Mach-O file(s) checked"
@@ -193,22 +240,30 @@ ent_bad=0
 while IFS= read -r f; do
   file -b "$f" | grep -q 'Mach-O' || continue
   rel="${f#"$APP"/}"
-  keys="$(entitlement_keys "$f")"
-  if [ "$f" = "$NODE_BIN" ]; then
-    printf '%s carries: %s\n' "$rel" "$(printf '%s' "$keys" | tr '\n' ' ')"
-    printf '%s\n' "$keys" | grep -qx "$JIT_KEY" || {
-      fail "$rel: $JIT_KEY is missing, and a hardened node cannot run V8's JIT without it"
-      ent_bad=1
-    }
-    extra="$(printf '%s\n' "$keys" | grep -v '^$' | grep -vx "$JIT_KEY" || true)"
-    if [ -n "$extra" ]; then
-      fail "$rel: carries entitlement(s) beyond allow-jit: $(printf '%s' "$extra" | tr '\n' ' '). RFC 0012 allows widening only with a recorded reason, and then this script changes with it."
+  f_archs="$(archs_of "$f" || true)"
+  if [ -z "$f_archs" ]; then
+    fail "$rel: lipo cannot read architectures for entitlement check"
+    ent_bad=1
+    continue
+  fi
+  for arch in $f_archs; do
+    keys="$(entitlement_keys "$f" "$arch")"
+    if [ "$f" = "$NODE_BIN" ]; then
+      printf '%s (%s) carries: %s\n' "$rel" "$arch" "$(printf '%s' "$keys" | tr '\n' ' ')"
+      printf '%s\n' "$keys" | grep -qx "$JIT_KEY" || {
+        fail "$rel ($arch): $JIT_KEY is missing, and a hardened node cannot run V8's JIT without it"
+        ent_bad=1
+      }
+      extra="$(printf '%s\n' "$keys" | grep -v '^$' | grep -vx "$JIT_KEY" || true)"
+      if [ -n "$extra" ]; then
+        fail "$rel ($arch): carries entitlement(s) beyond allow-jit: $(printf '%s' "$extra" | tr '\n' ' '). RFC 0012 allows widening only with a recorded reason, and then this script changes with it."
+        ent_bad=1
+      fi
+    elif [ -n "$keys" ]; then
+      fail "$rel ($arch): carries entitlement(s) and only the node binary may: $(printf '%s' "$keys" | tr '\n' ' ')"
       ent_bad=1
     fi
-  elif [ -n "$keys" ]; then
-    fail "$rel: carries entitlement(s) and only the node binary may: $(printf '%s' "$keys" | tr '\n' ' ')"
-    ent_bad=1
-  fi
+  done
 done < <(find "$APP" -type f)
 [ -e "$NODE_BIN" ] || echo "note: no node binary at $NODE_REL (a plain test app has none)"
 [ "$ent_bad" -eq 0 ] && ok "entitlements match the rules"
@@ -279,8 +334,15 @@ else
   [ "$dhid" = "$DESKTOP_HELPER_ID" ] && ok "desktop helper identifier is $dhid" || fail "desktop helper identifier is '$dhid', expected '$DESKTOP_HELPER_ID'"
   [ -n "$dhteam" ] && [ "$dhteam" = "$team" ] && ok "desktop helper team equals the app's team" || fail "desktop helper team '$dhteam' differs from the app's '$team'"
   printf '%s\n' "$dhd" | grep -q 'flags=.*runtime' && ok "desktop helper hardened runtime flag is set" || fail "desktop helper hardened runtime flag is missing"
-  dh_ents="$(entitlement_keys "$DH_BIN")"
-  [ -z "$dh_ents" ] && ok "desktop helper carries no entitlements" || fail "desktop helper carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
+  dh_ent_bad=0
+  for arch in $(archs_of "$DH_BIN" || true); do
+    dh_ents="$(entitlement_keys "$DH_BIN" "$arch")"
+    if [ -n "$dh_ents" ]; then
+      fail "desktop helper ($arch) carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
+      dh_ent_bad=1
+    fi
+  done
+  [ "$dh_ent_bad" -eq 0 ] && ok "desktop helper carries no entitlements"
   codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
   codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
   if [ -n "${BROWXAI_HELPER_DR_BASELINE:-}" ]; then
