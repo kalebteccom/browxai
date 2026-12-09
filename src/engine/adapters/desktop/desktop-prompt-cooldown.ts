@@ -14,6 +14,7 @@
 // Per-server (daemon) instance: never a module global, so multiple servers in
 // one process (tests, in-process SDK transports) stay isolated.
 
+import { isValidDesktopSignerTeamId } from "../../../helper/operator-desktop-frames.js";
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import {
@@ -194,6 +195,7 @@ export function mergeDesktopIdentities(
 export class DesktopPolicyRuntime {
   readonly cooldown: DesktopPromptCooldown;
   private readonly liveFileAllows = new Map<DesktopPlatform, DesktopIdentity[]>();
+  private readonly liveFileAllowTeams = new Map<DesktopPlatform, Map<string, string>>();
   private readonly livePermabans = new Map<DesktopPlatform, DesktopIdentity[]>();
   private readonly liveListsReplaced = new Set<DesktopPlatform>();
 
@@ -213,25 +215,53 @@ export class DesktopPolicyRuntime {
     return this.liveFileAllows.get(platform) ?? [];
   }
 
+  /** Live signer `teamId` bindings keyed by `desktopIdentityKey(id)` for `platform`. */
+  fileAllowTeamsFor(platform: DesktopPlatform): ReadonlyMap<string, string> {
+    return this.liveFileAllowTeams.get(platform) ?? new Map();
+  }
+
   /** Live file-derived permabans for `platform` (additive on top of env
    *  `BROWX_DESKTOP_PERMABAN` and the built-in Permaban seed). */
   permabanFor(platform: DesktopPlatform): readonly DesktopIdentity[] {
     return this.livePermabans.get(platform) ?? [];
   }
 
-  /** Atomically replace the file-derived `alwaysAllow` and `permaban` sets for
-   *  `platform` from a validated `desktop-lists` frame. Rejects the entire
-   *  update if any entry is built-in banned, duplicates another entry in the
-   *  same list, belongs to another platform, or exceeds the 256-entry cap. */
+  /** Atomically replace the file-derived `alwaysAllow`, `permaban`, and
+   *  optional signer `alwaysAllowTeams` sets for `platform` from a validated
+   *  `desktop-lists` frame. Rejects the entire update if any entry is built-in
+   *  banned, duplicates another entry in the same list, belongs to another
+   *  platform, carries an invalid or orphan team binding, or exceeds the 256-entry cap. */
   replaceLiveLists(
     platform: DesktopPlatform,
     alwaysAllow: readonly DesktopIdentity[],
     permaban: readonly DesktopIdentity[],
+    alwaysAllowTeams?: ReadonlyMap<string, string>,
   ): boolean {
     if (!isValidRuntimeList(platform, alwaysAllow) || !isValidRuntimeList(platform, permaban)) {
       return false;
     }
+    const nextTeams = new Map<string, string>();
+    const allowKeys = new Set(alwaysAllow.map((id) => desktopIdentityKey(id)));
+    if (alwaysAllowTeams !== undefined) {
+      if (alwaysAllowTeams.size > MAX_LIVE_FILE_ALLOWS) return false;
+      for (const [key, teamId] of alwaysAllowTeams) {
+        if (!allowKeys.has(key) || !isValidDesktopSignerTeamId(teamId)) return false;
+        nextTeams.set(key, teamId);
+      }
+    } else {
+      // A desktop-lists frame omitting `alwaysAllowTeams` must never silently
+      // clear existing team bindings for entries retained in `alwaysAllow`.
+      const priorTeams = this.liveFileAllowTeams.get(platform);
+      if (priorTeams) {
+        for (const [key, teamId] of priorTeams) {
+          if (allowKeys.has(key) && isValidDesktopSignerTeamId(teamId)) {
+            nextTeams.set(key, teamId);
+          }
+        }
+      }
+    }
     this.liveFileAllows.set(platform, [...alwaysAllow]);
+    this.liveFileAllowTeams.set(platform, nextTeams);
     this.livePermabans.set(platform, [...permaban]);
     this.liveListsReplaced.add(platform);
     return true;
@@ -239,15 +269,27 @@ export class DesktopPolicyRuntime {
 
   /** Record a file-derived allow after the app confirmed `remember: "saved"`.
    *  Never admits a built-in banned identity, a live-permabanned identity, or
-   *  more than the list cap. */
-  addFileAllow(id: DesktopIdentity): boolean {
+   *  more than the list cap. On macOS, refuses to create an unbound allow
+   *  without a valid signer `teamId` (relying on the verified `desktop-lists`
+   *  frame carrying `alwaysAllowTeams`). */
+  addFileAllow(id: DesktopIdentity, teamId?: string): boolean {
     if (builtInBan(id)) return false;
     if (this.permabanFor(id.platform).some((b) => sameIdentity(b, id))) return false;
+    if (id.platform === "macos") {
+      if (!teamId || !isValidDesktopSignerTeamId(teamId)) return false;
+    }
     const list = this.liveFileAllows.get(id.platform) ?? [];
-    if (list.some((existing) => sameIdentity(existing, id))) return true;
-    if (list.length >= MAX_LIVE_FILE_ALLOWS) return false;
-    list.push(id);
-    this.liveFileAllows.set(id.platform, list);
+    const existing = list.some((entry) => sameIdentity(entry, id));
+    if (!existing) {
+      if (list.length >= MAX_LIVE_FILE_ALLOWS) return false;
+      list.push(id);
+      this.liveFileAllows.set(id.platform, list);
+    }
+    if (teamId && isValidDesktopSignerTeamId(teamId)) {
+      const teams = this.liveFileAllowTeams.get(id.platform) ?? new Map<string, string>();
+      teams.set(desktopIdentityKey(id), teamId);
+      this.liveFileAllowTeams.set(id.platform, teams);
+    }
     return true;
   }
 }
@@ -255,15 +297,17 @@ export class DesktopPolicyRuntime {
 export interface EffectiveDesktopLists {
   apps: DesktopIdentity[];
   fileAllows: DesktopIdentity[];
+  fileAllowTeams: Map<string, string>;
   permaban: DesktopIdentity[];
 }
 
 /** Combine startup env lists with live `DesktopPolicyRuntime` sets (RFC 0025
- *  section 3.5):
+ *  section 3.5 & P7):
  *  - Env-only `BROWX_DESKTOP_APPS` entries remain read-only allows unless also
  *    in the verified file/live allow set, and are never removed by a live update.
- *  - Once a `desktop-lists` frame arrives, file-derived allows are replaced in
- *    place so revoking an allow takes effect immediately on the next open.
+ *  - Once a `desktop-lists` frame arrives, file-derived allows and their signer
+ *    team bindings are replaced in place so revoking an allow takes effect
+ *    immediately on the next open.
  *  - Startup `BROWX_DESKTOP_PERMABAN` ALWAYS remains enforced even when the
  *    live `permaban` list is empty, and live permabans apply immediately. */
 export function resolveEffectiveDesktopLists(
@@ -272,6 +316,7 @@ export function resolveEffectiveDesktopLists(
   startupFileAllows: readonly DesktopIdentity[],
   startupPermaban: readonly DesktopIdentity[],
   runtime?: DesktopPolicyRuntime,
+  startupFileAllowTeams?: ReadonlyMap<string, string>,
 ): EffectiveDesktopLists {
   const livePermaban = runtime?.permabanFor(platform) ?? [];
   const permaban = mergeDesktopIdentities(startupPermaban, livePermaban);
@@ -280,11 +325,18 @@ export function resolveEffectiveDesktopLists(
       (id) => !startupFileAllows.some((fileId) => sameIdentity(fileId, id)),
     );
     const fileAllows = [...runtime.fileAllowsFor(platform)];
+    const fileAllowTeams = new Map(runtime.fileAllowTeamsFor(platform));
     const apps = mergeDesktopIdentities(envOnlyApps, fileAllows);
-    return { apps, fileAllows, permaban };
+    return { apps, fileAllows, fileAllowTeams, permaban };
   }
   const liveFileAllows = runtime?.fileAllowsFor(platform) ?? [];
   const fileAllows = mergeDesktopIdentities(startupFileAllows, liveFileAllows);
+  const fileAllowTeams = new Map(startupFileAllowTeams ?? []);
+  if (runtime) {
+    for (const [k, v] of runtime.fileAllowTeamsFor(platform)) {
+      fileAllowTeams.set(k, v);
+    }
+  }
   const apps = mergeDesktopIdentities(startupApps, fileAllows);
-  return { apps, fileAllows, permaban };
+  return { apps, fileAllows, fileAllowTeams, permaban };
 }

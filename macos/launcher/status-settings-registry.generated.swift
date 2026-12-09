@@ -1178,6 +1178,15 @@ private func settingSpecsPart9() -> [SettingSpec] {
         title: "Launcher handoff of file-sourced allowed desktop apps", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
     SettingSpec(
+        id: "internal.desktopAppsTeams", env: "BROWX_DESKTOP_APPS_TEAMS", configKey: nil, fileKey: nil,
+        kind: [.operational], type: .list, validator: nil,
+        defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: .failClosed, restart: .daemon,
+        pane: nil, control: nil,
+        title: "Launcher handoff of verified signer team IDs for allowed desktop apps", keywords: [],
+        exportable: false, status: .notASetting, hardLine: nil),
+    SettingSpec(
         id: "internal.desktopAppsExpires", env: "BROWX_DESKTOP_APPS_EXPIRES", configKey: nil, fileKey: nil,
         kind: [.operational], type: .list, validator: nil,
         defaultValue: .none, widens: .none, widensExceptions: [], emptyWidens: false,

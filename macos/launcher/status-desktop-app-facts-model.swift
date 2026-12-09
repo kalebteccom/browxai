@@ -41,6 +41,20 @@ enum DesktopAppSigner: Equatable {
         case .unsigned: return false
         }
     }
+
+    /// Canonical signer binding stored on `desktopAlwaysAllow` entries (RFC 0025 P7):
+    /// `"apple"` for Apple platform-signed apps, the exact 10-character uppercase Apple
+    /// Team ID for Identified Developer / Mac App Store apps, or nil for unsigned apps.
+    var boundTeamId: String? {
+        switch self {
+        case .apple:
+            return desktopSignerApple
+        case .identifiedDeveloper(_, let teamID):
+            return isAppleTeamID(teamID) ? teamID : nil
+        case .unsigned:
+            return nil
+        }
+    }
 }
 
 /// Verified metadata for an installed macOS app, resolved from its bundle ID.
@@ -54,11 +68,20 @@ struct DesktopAppFacts: Equatable {
     /// Optional resolved bundle path used only to load the app icon in AppKit.
     /// Never displayed in prompt text.
     let bundlePath: String?
+    /// Optional `LSApplicationCategoryType` UTI from the bundle's Info.plist
+    /// (used for structural high-reach classification, e.g. developer tools).
+    let appCategoryType: String?
 
-    init(displayName: String? = nil, signer: DesktopAppSigner = .unsigned, bundlePath: String? = nil) {
+    init(
+        displayName: String? = nil,
+        signer: DesktopAppSigner = .unsigned,
+        bundlePath: String? = nil,
+        appCategoryType: String? = nil
+    ) {
         self.displayName = displayName
         self.signer = signer
         self.bundlePath = bundlePath
+        self.appCategoryType = appCategoryType
     }
 }
 
@@ -254,30 +277,41 @@ enum DesktopAlwaysAllowPrepareError: Error, Equatable {
     case builtInBan
     case permabanned
     case highReachNotRememberable
+    case unverifiedSigner
     case tooManyEntries
 }
 
 /// Pure transformation that builds the next version 2 `DaemonSettings` holding
-/// `bundleID` in `desktopAlwaysAllow` (`via: .prompt`), preserving existing
-/// capabilities, permabans, default app, `axTreeApps`, and prior allows.
+/// `bundleID` in `desktopAlwaysAllow` (`via: .prompt` or `.settings`), bound to
+/// the verified signer `teamId`, preserving existing capabilities, permabans,
+/// default app, `axTreeApps`, and prior allows.
 ///
 /// SECURITY:
 /// - Refuses invalid bundle IDs and built-in Permaban entries (Browxai family,
 ///   System Settings, SecurityAgent, etc.).
-/// - Refuses any bundle ID already on the person's `desktopPermaban` list.
+/// - Refuses any bundle ID already on the person's `desktopPermaban` list when
+///   `allowConflictingBan` is false (prompt path refuses; Settings picker shows
+///   explicit conflict note while keeping the ban in force).
 /// - Refuses high-reach apps unless `allowHighReach` is explicitly enabled
-///   (false in Slice P5; Slice P8 enables high-reach "Always allow" later).
+///   (false in Slice P5/P7; Slice P8 enables high-reach "Always allow" later).
+/// - Refuses unsigned or malformed signer `teamId` values (`unverifiedSigner`).
 /// - Never removes or weakens any existing `desktopPermaban` entry.
 /// - Enforces the 256-entry cap (`maxDesktopListEntries`).
 func prepareAlwaysAllowSettingsWrite(
     current: DaemonSettings?,
     bundleID: String,
+    teamId: String?,
+    via: DesktopAllowVia = .prompt,
     now: Date = Date(),
-    allowHighReach: Bool = false
+    allowHighReach: Bool = false,
+    allowConflictingBan: Bool = false
 ) -> Result<DaemonSettings, DesktopAlwaysAllowPrepareError> {
     guard isValidBundleId(bundleID) else { return .failure(.invalidBundleId) }
     guard !isBuiltInPermabanned(bundleID) else { return .failure(.builtInBan) }
-    if let existing = current,
+    guard let validTeam = teamId, isValidDesktopSignerTeamId(validTeam) else {
+        return .failure(.unverifiedSigner)
+    }
+    if !allowConflictingBan, let existing = current,
         existing.permabannedDesktopIds.contains(where: { sameBundleId($0, bundleID) })
     {
         return .failure(.permabanned)
@@ -295,15 +329,17 @@ func prepareAlwaysAllowSettingsWrite(
     }
     var entries = next.desktopAlwaysAllow ?? []
     if let idx = entries.firstIndex(where: { sameBundleId($0.id, bundleID) }) {
-        // Promote a migrated entry to an explicit owner-authenticated prompt allow.
-        if entries[idx].via == .migrated {
-            entries[idx] = DesktopAlwaysAllowEntry(id: entries[idx].id, added: timestamp, via: .prompt)
+        // Promote a migrated entry or refresh signer binding on explicit authorization.
+        if entries[idx].via == .migrated || entries[idx].teamId != validTeam {
+            entries[idx] = DesktopAlwaysAllowEntry(
+                id: entries[idx].id, added: timestamp, via: via, teamId: validTeam)
         }
     } else {
         guard entries.count < maxDesktopListEntries else {
             return .failure(.tooManyEntries)
         }
-        entries.append(DesktopAlwaysAllowEntry(id: bundleID, added: timestamp, via: .prompt))
+        entries.append(
+            DesktopAlwaysAllowEntry(id: bundleID, added: timestamp, via: via, teamId: validTeam))
     }
     next.desktopAlwaysAllow = entries
     return .success(next)

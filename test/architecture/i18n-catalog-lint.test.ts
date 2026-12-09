@@ -440,8 +440,8 @@ describe("CLI catalogs: copy rules", () => {
 });
 
 describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
-  it("contains all 199 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
-    expect(DESKTOP_KEYS.length).toBe(199);
+  it("contains all 208 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
+    expect(DESKTOP_KEYS.length).toBe(208);
     expect(Object.keys(DESKTOP_ES).sort()).toEqual([...DESKTOP_KEYS].sort());
   });
 

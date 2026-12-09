@@ -399,16 +399,17 @@ extension StatusModelCheck {
         let devFacts = DesktopAppFacts(
             displayName: "Notes", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
 
-        // Shipping default until P7: desktopAlwaysAllowOfferEnabled MUST be false so no
-        // unrevocable Always Allow entry can be created before Settings > Desktop Apps ships!
-        check(!desktopAlwaysAllowOfferEnabled, "rememberable: shipping default desktopAlwaysAllowOfferEnabled is false until P7")
-        check(!approvalCanRemember(normalRem, facts: sampleAppleFacts), "rememberable: default shipping config hides checkbox for Apple app")
-        check(!approvalCanRemember(normalRem, facts: devFacts), "rememberable: default shipping config hides checkbox for Developer ID app")
-        let shippingDefaultAlert = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback)
+        // Shipping default in P7: desktopAlwaysAllowOfferEnabled is true now that
+        // Settings > Desktop Apps revocation UI ships! Also verify explicit false override stays fail-closed.
+        check(desktopAlwaysAllowOfferEnabled, "rememberable: shipping default desktopAlwaysAllowOfferEnabled is true in P7")
+        check(approvalCanRemember(normalRem, facts: sampleAppleFacts), "rememberable: default shipping config offers checkbox for Apple app")
+        check(approvalCanRemember(normalRem, facts: devFacts), "rememberable: default shipping config offers checkbox for Developer ID app")
+        check(!approvalCanRemember(normalRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: false), "rememberable: explicit disable hides checkbox for Apple app")
+        let disabledAlert = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback, alwaysAllowOfferEnabled: false)
         check(
-            !shippingDefaultAlert.canRemember && shippingDefaultAlert.alwaysLabel == nil
-                && promptContent(fromApproval: shippingDefaultAlert).accessory == .none,
-            "rememberable: default shipping build renders no Always allow checkbox")
+            !disabledAlert.canRemember && disabledAlert.alwaysLabel == nil
+                && promptContent(fromApproval: disabledAlert).accessory == .none,
+            "rememberable: explicit alwaysAllowOfferEnabled=false renders no Always allow checkbox")
 
         // When enabled (P7+ / explicit test flag): signed (Apple or Identified Developer) +
         // non-high-reach + non-permaban + daemon offered rememberable.

@@ -70,6 +70,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var approvals: PromptCoordinator?
     private var desktopOpenNotices: DesktopOpenNoticeCoordinator?
     private var approvalsState: OperatorHostState?
+    /// Settings > Desktop Apps two-list state (RFC 0025 Slice P7).
+    private let desktopAppFacts = LaunchServicesDesktopAppFacts()
+    private var desktopListsInput: DesktopListsPaneInput?
+    private var allowSearchQuery = ""
+    private var banSearchQuery = ""
+    private var lastDesktopListsNotice: String?
 
     init(layout: Layout) {
         self.layout = layout
@@ -109,6 +115,18 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             if pane == .capabilities { self?.refreshCapabilities() }
             if pane == .settings { self?.updateRunner?.refresh() }
             if pane == .advanced { self?.refreshAdvanced() }
+        }
+        companion.onAllowSearchChange = { [weak self] query in
+            guard let self = self else { return }
+            self.allowSearchQuery = query
+            self.desktopListsInput?.allowSearch = query
+            self.updateCompanion()
+        }
+        companion.onBanSearchChange = { [weak self] query in
+            guard let self = self else { return }
+            self.banSearchQuery = query
+            self.desktopListsInput?.banSearch = query
+            self.updateCompanion()
         }
         onboarding.onAction = { [weak self] action in self?.perform(action) }
         onboarding.onFinished = {
@@ -167,16 +185,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             paths: OperatorPaths.forHome(NSHomeDirectory()), expectation: expectation,
             inspector: OperatorSystemPeerInspector(expectation: expectation),
             daemon: LaunchdOperatorDaemonControl(label: validatedCurrentAgentLabel()))
-        let appFacts = LaunchServicesDesktopAppFacts()
+        let appFacts = desktopAppFacts
         let coordinator = PromptCoordinator(
             presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
             facts: appFacts,
             persister: SealedDesktopAlwaysAllowWriter(
                 facts: appFacts,
-                onListsWritten: { [weak host] lists in
+                onListsWritten: { [weak self, weak host] lists in
                     guard let host = host else { return }
                     if !host.sendDesktopLists(lists) {
                         NSLog("operator channel: desktop-lists not sent live; will sync on next ready")
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        if self?.companionPane == .capabilities { self?.refreshCapabilities() }
                     }
                 }),
             answer: { [weak host] id, answer in host?.answer(id: id, answer) },
@@ -546,6 +567,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             capabilities: capabilityFiles.map {
                 buildCapabilityPane($0, busy: pendingAction != nil, report: lastCapabilityReport)
             },
+            desktopLists: desktopListsInput.map { input in
+                var current = input
+                current.allowSearch = allowSearchQuery
+                current.banSearch = banSearchQuery
+                current.busy = pendingAction != nil
+                current.liveChannelConnected = (approvalsState == .ready)
+                current.liveOutOfSync = operatorHost?.desktopListsOutOfSync ?? false
+                current.lastNotice = lastDesktopListsNotice
+                return buildDesktopListsPane(current)
+            },
             advanced: advancedInput.map { buildAdvancedPane($0) })
     }
 
@@ -585,15 +616,31 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
         let node = layout.node
         let cli = layout.cli
+        let facts = desktopAppFacts
+        let liveConnected = (approvalsState == .ready)
+        let liveOutOfSync = operatorHost?.desktopListsOutOfSync ?? false
+        let allowSearch = allowSearchQuery
+        let banSearch = banSearchQuery
+        let lastNotice = lastDesktopListsNotice
         probeQueue.async { [weak self] in
             let live = afterRestart
                 ? probeLiveCapabilitiesAfterRestart(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
                 : probeLiveCapabilities(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
-            let files = readCapabilityPaneFiles(environment: ProcessInfo.processInfo.environment, live: live)
+            let env = ProcessInfo.processInfo.environment
+            let files = readCapabilityPaneFiles(environment: env, live: live)
+            let listsInput = readDesktopListsPaneInput(
+                environment: env,
+                facts: facts,
+                liveChannelConnected: liveConnected,
+                liveOutOfSync: liveOutOfSync,
+                allowSearch: allowSearch,
+                banSearch: banSearch,
+                lastNotice: lastNotice)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isReadingCapabilities = false
                 self.capabilityFiles = files
+                self.desktopListsInput = listsInput
                 self.capabilityDaemon = daemon
                 self.updateCompanion()
             }
@@ -604,6 +651,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch action {
         case .reload:
             lastCapabilityReport = nil
+            lastDesktopListsNotice = nil
             refreshCapabilities()
         case .toggle(let name, let on):
             confirmAndRunCapabilityChange(.toggle(name, on: on))
@@ -622,6 +670,140 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunCapabilityChange(.removeDesktopApp(id))
         case .makeDefaultDesktopApp(let id):
             confirmAndRunCapabilityChange(.makeDefaultDesktopApp(id))
+        case .addAlwaysAllowApp:
+            pickAndRunDesktopListsAdd(isAllow: true)
+        case .removeAlwaysAllowApp(let id):
+            let facts = desktopListsInput?.appFacts[id.lowercased()]
+            confirmAndRunDesktopListsMutation(.removeAllow(bundleId: id, facts: facts))
+        case .revokeAllAlwaysAllowApps:
+            confirmAndRunDesktopListsMutation(.revokeAllAllows)
+        case .addPermabanApp:
+            pickAndRunDesktopListsAdd(isAllow: false)
+        case .removePermabanApp(let id):
+            let facts = desktopListsInput?.appFacts[id.lowercased()]
+            confirmAndRunDesktopListsMutation(.removeBan(bundleId: id, facts: facts))
+        case .reviewSealState:
+            lastDesktopListsNotice = nil
+            refreshCapabilities()
+        }
+    }
+
+    private func pickAndRunDesktopListsAdd(isAllow: Bool) {
+        guard pendingAction == nil, let input = desktopListsInput else { return }
+        let existingAllows: [String]
+        let unboundAllows: [String]
+        let existingBans: [String]
+        if case .valid(let parsed) = daemonSettingsState(input.settingsFile) {
+            existingAllows = parsed.allowedDesktopIds
+            if let v2 = parsed.desktopAlwaysAllow {
+                unboundAllows = v2.filter { $0.teamId == nil }.map(\.id)
+            } else {
+                unboundAllows = parsed.desktopApps ?? []
+            }
+            existingBans = parsed.permabannedDesktopIds
+        } else {
+            existingAllows = []
+            unboundAllows = []
+            existingBans = []
+        }
+        probeQueue.async { [weak self] in
+            let installed = discoverInstalledMacosApps()
+            let filtered = isAllow
+                ? filterInstalledAppsForAllowPicker(
+                    candidates: installed, existingFileAllows: existingAllows,
+                    unboundFileAllows: unboundAllows, allowHighReach: input.allowHighReach)
+                : filterInstalledAppsForBanPicker(
+                    candidates: installed, existingFileBans: existingBans)
+            DispatchQueue.main.async {
+                guard let self = self, self.pendingAction == nil else { return }
+                let strings = AppStrings.mainBundle
+                let title = isAllow
+                    ? strings.text("settings.desktopApps.allow.title")
+                    : strings.text("settings.desktopApps.ban.title")
+                let body = isAllow
+                    ? strings.text("settings.desktopApps.allow.subtitle")
+                    : strings.text("settings.desktopApps.ban.subtitle")
+                let confirmLabel = isAllow
+                    ? strings.text("settings.desktopApps.allow.add.confirm")
+                    : strings.text("settings.desktopApps.ban.add.confirm")
+                let cancelLabel = isAllow
+                    ? strings.text("settings.desktopApps.allow.add.cancel")
+                    : strings.text("settings.desktopApps.ban.add.cancel")
+                guard let chosen = promptForInstalledAppPicker(
+                    title: title, body: body, confirmLabel: confirmLabel, cancelLabel: cancelLabel,
+                    candidates: filtered, strings: strings)
+                else { return }
+                self.confirmAndRunDesktopListsMutation(isAllow ? .addAllow(chosen) : .addBan(chosen))
+            }
+        }
+    }
+
+    private func confirmAndRunDesktopListsMutation(_ mutation: DesktopListsMutation) {
+        guard pendingAction == nil else { return }
+        let strings = AppStrings.mainBundle
+        guard let input = desktopListsInput else {
+            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.reading"))
+            renderCurrentState()
+            return
+        }
+        switch prepareDesktopListsChange(mutation, input: input, strings: strings) {
+        case .failure:
+            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.applyFailed"))
+            renderCurrentState()
+        case .success(let prepared):
+            runDesktopListsChangeGate(
+                prepared,
+                confirm: runDesktopListsConfirmation,
+                authenticator: ownerAuthenticator,
+                strings: strings,
+                authenticating: { [weak self] in
+                    guard let self = self else { return }
+                    self.pendingAction = .capabilityAuthentication
+                    self.lastFeedback = nil
+                    self.renderCurrentState()
+                }
+            ) { [weak self] outcome in
+                guard let self = self else { return }
+                if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
+                switch outcome {
+                case .cancelled:
+                    self.renderCurrentState()
+                case .refused(let line):
+                    self.lastFeedback = ActionFeedback(message: line)
+                    self.renderCurrentState()
+                case .proceed(let authProof):
+                    self.runDesktopListsWrite(prepared, authProof: authProof)
+                }
+            }
+        }
+    }
+
+    private func runDesktopListsWrite(_ prepared: PreparedDesktopListsChange, authProof: OwnerAuthProof?) {
+        let host = operatorHost
+        let facts = desktopAppFacts
+        let strings = AppStrings.mainBundle
+        var savedNotice: String? = nil
+        runAsyncAction(.capabilityWrite, then: { [weak self] in
+            self?.lastDesktopListsNotice = savedNotice
+            self?.refreshCapabilities()
+        }) {
+            let outcome = performDesktopListsWrite(
+                prepared, authProof: authProof, facts: facts, strings: strings
+            ) { lists in
+                host?.sendDesktopLists(lists) ?? false
+            }
+            switch outcome {
+            case .refused(let message):
+                return message
+            case .saved(let liveSynced):
+                if !liveSynced {
+                    let later = strings.text("settings.desktopApps.liveLater")
+                    savedNotice = later
+                    return later
+                }
+                savedNotice = nil
+                return strings.text("settings.desktopApps.saved")
+            }
         }
     }
 

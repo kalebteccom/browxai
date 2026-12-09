@@ -32,9 +32,14 @@ const V2_TOP_KEYS = new Set([
   "desktopListsSeal",
   "settings",
 ]);
-const ALLOW_ENTRY_KEYS = new Set(["id", "added", "via"]);
+const ALLOW_ENTRY_KEYS = new Set(["id", "added", "via", "teamId"]);
 const BAN_ENTRY_KEYS = new Set(["id", "added"]);
 const ALLOW_VIA = new Set(["prompt", "settings", "migrated"]);
+const TEAM_ID_RE = /^[A-Z0-9]{10}$/;
+
+function isValidTeamId(value: unknown): value is string {
+  return typeof value === "string" && (value === "apple" || TEAM_ID_RE.test(value));
+}
 const NOT_OFFERED_CAPABILITIES = new Set([
   "credentials",
   "captcha",
@@ -100,6 +105,7 @@ interface ParsedSettingsDoc {
     id: string;
     added: string;
     via: "prompt" | "settings" | "migrated";
+    teamId?: string;
   }>;
   desktopPermaban?: Array<{ id: string; added: string }>;
   desktopApp?: string;
@@ -130,15 +136,24 @@ function validateDesktopEntryList(
 ):
   | {
       ok: true;
-      entries: Array<{ id: string; added: string; via?: "prompt" | "settings" | "migrated" }>;
+      entries: Array<{
+        id: string;
+        added: string;
+        via?: "prompt" | "settings" | "migrated";
+        teamId?: string;
+      }>;
     }
   | { ok: false; code: string } {
   if (!Array.isArray(raw)) return { ok: false, code: "wrong-type" };
   if (raw.length > 256) return { ok: false, code: "too-many-apps" };
   const allowedKeys = kind === "desktopAlwaysAllow" ? ALLOW_ENTRY_KEYS : BAN_ENTRY_KEYS;
   const ids: string[] = [];
-  const entries: Array<{ id: string; added: string; via?: "prompt" | "settings" | "migrated" }> =
-    [];
+  const entries: Array<{
+    id: string;
+    added: string;
+    via?: "prompt" | "settings" | "migrated";
+    teamId?: string;
+  }> = [];
   for (const item of raw) {
     if (!isObj(item)) return { ok: false, code: "wrong-type" };
     for (const k of Object.keys(item)) {
@@ -149,14 +164,27 @@ function validateDesktopEntryList(
       return { ok: false, code: "invalid-entry" };
     }
     let via: "prompt" | "settings" | "migrated" | undefined;
+    let teamId: string | undefined;
     if (kind === "desktopAlwaysAllow") {
       if (!isStr(item.via) || !ALLOW_VIA.has(item.via)) {
         return { ok: false, code: "invalid-entry" };
       }
       via = item.via as "prompt" | "settings" | "migrated";
+      if (item.teamId !== undefined) {
+        if (!isValidTeamId(item.teamId)) return { ok: false, code: "invalid-entry" };
+        teamId = item.teamId;
+      }
+      if ((via === "prompt" || via === "settings") && teamId === undefined) {
+        return { ok: false, code: "invalid-entry" };
+      }
     }
     ids.push(item.id);
-    entries.push({ id: item.id, added: item.added, ...(via ? { via } : {}) });
+    entries.push({
+      id: item.id,
+      added: item.added,
+      ...(via ? { via } : {}),
+      ...(teamId ? { teamId } : {}),
+    });
   }
   const idCheck = validateSettingValue("macos-bundle-id-list", ids);
   if (!idCheck.ok) return { ok: false, code: idCheck.code };

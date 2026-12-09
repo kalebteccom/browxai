@@ -12,7 +12,7 @@ import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { defaultDesktop, fakeHelper, type FakeDesktop } from "./__fixtures__/fake-helper.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
-import { parseIdentity } from "./desktop-identity.js";
+import { desktopIdentityKey, parseIdentity } from "./desktop-identity.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
 import { DEFAULT_DESKTOP_LIMITS } from "./desktop-limits.js";
 import { launchDesktopSession, type DesktopLaunchDeps } from "./desktop-launch.js";
@@ -178,6 +178,7 @@ describe("live sets and desktop-open-notice end to end", () => {
     const env: NodeJS.ProcessEnv = {
       BROWX_DESKTOP_APPS: `${ENV_APP},${NOTES}`,
       BROWX_DESKTOP_APPS_SOURCE: NOTES,
+      BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=ABCDE12345`,
       BROWX_DESKTOP_PERMABAN: ENV_BAN,
       BROWX_DESKTOP_AX_TREE_APPS: NOTES,
     };
@@ -190,6 +191,7 @@ describe("live sets and desktop-open-notice end to end", () => {
       runtime,
       leases,
       highReachAlwaysAllow: true,
+      verifySigner: async () => ({ ok: true }),
     });
 
     // 1. Before any desktop-lists frame: R4 open of NOTES succeeds with no prompt and sends R4 notice.
@@ -215,11 +217,12 @@ describe("live sets and desktop-open-notice end to end", () => {
       noticesBeforeEnv,
     );
 
-    // 3. Push live desktop-lists: revoke NOTES, add MAIL and ARC (high-reach), permaban BANK.
+    // 3. Push live desktop-lists: revoke NOTES, add MAIL and ARC (high-reach) with bound teams, permaban BANK.
     daemon.send({
       type: "desktop-lists",
       alwaysAllow: [MAIL, ARC],
       permaban: [BANK],
+      alwaysAllowTeams: { [MAIL]: "ABCDE12345", [ARC]: "BCDEF23456" },
     });
     await vi.waitFor(() => expect(runtime.hasLiveLists("macos")).toBe(true));
 
@@ -340,8 +343,17 @@ describe("live sets and desktop-open-notice end to end", () => {
     const env: NodeJS.ProcessEnv = {
       BROWX_DESKTOP_APPS: `${TERMINAL},${NOTES}`,
       BROWX_DESKTOP_APPS_SOURCE: NOTES,
+      BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=ABCDE12345`,
     };
-    expect(runtime.replaceLiveLists("macos", [parseIdentity("macos", NOTES)], [])).toBe(true);
+    const notesId = parseIdentity("macos", NOTES);
+    expect(
+      runtime.replaceLiveLists(
+        "macos",
+        [notesId],
+        [],
+        new Map([[desktopIdentityKey(notesId), "ABCDE12345"]]),
+      ),
+    ).toBe(true);
 
     // Notes opens via R4 with no prompt and emits R4 notice.
     const hNotes = await launchDesktopSession(
@@ -355,6 +367,7 @@ describe("live sets and desktop-open-notice end to end", () => {
         runtime,
         leases: new DesktopLeaseTable(),
         highReachAlwaysAllow: true,
+        verifySigner: async () => ({ ok: true }),
       },
     );
     expect(asks).toHaveLength(0);
@@ -402,12 +415,17 @@ describe("live sets and desktop-open-notice end to end", () => {
         "macos-app",
         { desktopApp: { id: NOTES } },
         {
-          env: { BROWX_DESKTOP_APPS: NOTES, BROWX_DESKTOP_APPS_SOURCE: NOTES },
+          env: {
+            BROWX_DESKTOP_APPS: NOTES,
+            BROWX_DESKTOP_APPS_SOURCE: NOTES,
+            BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=ABCDE12345`,
+          },
           hostPlatform: "darwin",
           connect: delayedBanConnect,
           operator: opBan,
           runtime: runtimeBan,
           leases: leasesBan,
+          verifySigner: async () => ({ ok: true }),
         },
       ),
     ).rejects.toMatchObject({ code: "desktop-app-permabanned" });
@@ -431,12 +449,17 @@ describe("live sets and desktop-open-notice end to end", () => {
         "macos-app",
         { desktopApp: { id: NOTES } },
         {
-          env: { BROWX_DESKTOP_APPS: NOTES, BROWX_DESKTOP_APPS_SOURCE: NOTES },
+          env: {
+            BROWX_DESKTOP_APPS: NOTES,
+            BROWX_DESKTOP_APPS_SOURCE: NOTES,
+            BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=ABCDE12345`,
+          },
           hostPlatform: "darwin",
           connect: delayedRevokeConnect,
           operator: opRevoke,
           runtime: runtimeRevoke,
           leases: leasesRevoke,
+          verifySigner: async () => ({ ok: true }),
         },
       ),
     ).rejects.toMatchObject({ code: "desktop-app-needs-person" });

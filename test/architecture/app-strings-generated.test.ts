@@ -38,7 +38,7 @@ describe("generated macOS Localizable.strings", () => {
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
-    expect(personDesktopKeys.length).toBe(190);
+    expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 
     for (const k of [...doctorKeys, ...personDesktopKeys]) {
