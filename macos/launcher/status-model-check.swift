@@ -72,6 +72,8 @@
 //     macos/launcher/status-desktop-seal-model.swift macos/launcher/status-desktop-seal-io.swift \
 //     macos/launcher/status-desktop-seal-check.swift \
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
+//     macos/launcher/status-effective-record-model.swift macos/launcher/status-effective-record-io.swift \
+//     macos/launcher/status-advanced-model.swift macos/launcher/status-effective-advanced-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
 //     macos/launcher/status-update-verify-model.swift macos/launcher/status-update-verify-check.swift \
@@ -902,8 +904,8 @@ enum StatusModelCheck {
 
         // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
         check(
-            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "MCP Clients", "Settings"],
-            "companion: five sidebar panes")
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "MCP Clients", "Settings", "Advanced"],
+            "companion: six sidebar panes including Advanced")
         check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
         check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
         check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")
@@ -1622,6 +1624,8 @@ enum StatusModelCheck {
         checkSettingsRegistry()
         // Version 2 registry-driven parser, validators, onInvalid rules and handoff goldens (status-settings-v2-check.swift)
         checkSettingsV2AndHandoff()
+        // Effective settings record (daemon-effective.json), safe W1-W4 IO, and read-only Advanced pane (status-effective-advanced-check.swift)
+        checkEffectiveRecordAndAdvancedPane()
         // The generated macOS .strings catalogs (status-strings-check.swift)
         checkAppStrings()
         // The setup record: goldens, the JSON reader, the writer and the chain rule (status-setup-record-check.swift)

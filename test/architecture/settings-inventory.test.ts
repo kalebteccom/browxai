@@ -10,11 +10,11 @@
 // 2. Registry parity: every ConfigLayer key appears once, every envLayer() var
 //    carries its configKey, policy widening directions match config-ceiling.ts
 //    and STRICTER_WHEN_ABSENT, and validator goldens agree with real TS readers.
-// 3. Self-service isolation: no src/ file names daemon-effective.json; only
-//    src/util/workspace.ts names daemon-settings.json (to protect it); settable
-//    configKeys stay within envLayer() plus the three operational store keys;
-//    no tool module mentions a registry id; no runtime src/ module imports
-//    src/settings/.
+// 3. Self-service isolation: only src/util/workspace.ts names daemon-settings.json
+//    or daemon-effective.json (solely in PROTECTED_FILES so no tool resolves to
+//    them, and never reads/opens them); settable configKeys stay within envLayer()
+//    plus the three operational store keys; no tool module mentions a registry id;
+//    no runtime src/ module imports src/settings/.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -507,7 +507,7 @@ describe("settings registry parity", () => {
 describe("settings self-service isolation", () => {
   const registry = loadSettingsRegistry();
 
-  it("no src/ file names daemon-effective.json and only workspace.ts protects daemon-settings.json", () => {
+  it("only workspace.ts names daemon-settings.json and daemon-effective.json (solely to protect them)", () => {
     const allSrc = walkFiles(join(ROOT, "src")).filter((f) => !f.endsWith(".test.ts"));
     const namingEffective = allSrc
       .filter((f) => /daemon-effective\.json/.test(readFileSync(f, "utf8")))
@@ -515,8 +515,103 @@ describe("settings self-service isolation", () => {
     const namingSettings = allSrc
       .filter((f) => /daemon-settings\.json/.test(readFileSync(f, "utf8")))
       .map(rel);
-    expect(namingEffective).toEqual([]);
+    expect(namingEffective).toEqual(["src/util/workspace.ts"]);
     expect(namingSettings).toEqual(["src/util/workspace.ts"]);
+
+    // Confirm workspace.ts lists both files strictly inside PROTECTED_FILES and never reads/writes them.
+    const wsSource = readFileSync(join(ROOT, "src/util/workspace.ts"), "utf8");
+    const protectedBlock = /const PROTECTED_FILES = \[([\s\S]*?)\];/.exec(wsSource)?.[1] ?? "";
+    expect(protectedBlock).toContain('"daemon-settings.json"');
+    expect(protectedBlock).toContain('"daemon-effective.json"');
+    const outsideProtected = wsSource.replace(protectedBlock, "");
+    expect(outsideProtected).not.toMatch(/daemon-effective\.json/);
+    expect(outsideProtected).not.toMatch(/daemon-settings\.json/);
+  });
+
+  it("enforces secret/secret-adjacent export=false and hard-line showReadOnly invariants for S6", () => {
+    const secretOrAdjacent = registry.entries.filter(
+      (e) => e.kind.includes("secret") || e.kind.includes("secret-adjacent"),
+    );
+    expect(secretOrAdjacent.length).toBeGreaterThan(0);
+    for (const entry of secretOrAdjacent) {
+      expect(entry.export, `${entry.id} must never be exportable`).toBe(false);
+    }
+
+    const hardLines = registry.entries.filter((e) => e.status === "hard-line");
+    expect(hardLines.length).toBe(GOLDEN.counts.hardLine);
+    for (const entry of hardLines) {
+      expect(entry.hardLine, entry.id).not.toBeNull();
+      expect(typeof entry.hardLine?.showReadOnly, entry.id).toBe("boolean");
+      expect((entry.hardLine?.reason ?? "").length, entry.id).toBeGreaterThan(0);
+      if (entry.hardLine?.rule === "H1" && entry.kind.includes("secret")) {
+        expect(entry.hardLine.showReadOnly, `${entry.id} H1 token must never show`).toBe(false);
+      }
+      if (entry.hardLine?.showReadOnly) {
+        expect(entry.title.length, `${entry.id} title`).toBeGreaterThan(0);
+      }
+    }
+
+    for (const entry of registry.entries.filter((e) => e.status === "settable")) {
+      expect(entry.title.length, `${entry.id} title`).toBeGreaterThan(0);
+    }
+
+    // Default-deny naming guard: every env name matching TOKEN/KEY/SECRET/SEED/PASS/AUTH
+    // must carry `secret` or `secret-adjacent`, except explicitly allowlisted boolean policy toggles.
+    const sensitiveNameRe = /TOKEN|KEY|SECRET|SEED|PASS|AUTH/i;
+    const nonSecretBooleanPolicyAllowlist = new Set(["BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT"]);
+    const sensitiveNameMatches = registry.entries.filter(
+      (e) => e.env !== null && sensitiveNameRe.test(e.env),
+    );
+    expect(sensitiveNameMatches.length).toBeGreaterThan(0);
+    for (const entry of sensitiveNameMatches) {
+      if (nonSecretBooleanPolicyAllowlist.has(entry.env!)) {
+        expect(entry.type, `${entry.env} allowlisted policy flag must be bool`).toBe("bool");
+        expect(entry.kind, `${entry.env} allowlisted policy flag must be narrowing`).toContain(
+          "narrowing",
+        );
+        continue;
+      }
+      const tagged = entry.kind.includes("secret") || entry.kind.includes("secret-adjacent");
+      expect(
+        tagged,
+        `${entry.id} (${entry.env}) matches sensitive env pattern and must be tagged secret or secret-adjacent`,
+      ).toBe(true);
+    }
+  });
+
+  it("wires S6 effective record and Advanced pane Swift files in build-app.sh, main.swift, and status-model-check.swift", () => {
+    const buildApp = readFileSync(join(ROOT, "scripts/macos/build-app.sh"), "utf8");
+    const required =
+      /for f in ([^;]*); do\n\s+\[ -f "\$MACOS_DIR\/\$f" \]/.exec(buildApp)?.[1] ?? "";
+    const sources = /LAUNCHER_SOURCES=\(\n([\s\S]*?)\n\)/.exec(buildApp)?.[1] ?? "";
+    for (const file of [
+      "status-effective-record-model.swift",
+      "status-effective-record-io.swift",
+      "status-advanced-model.swift",
+    ]) {
+      expect(required.split(/\s+/), `build-app.sh precondition ${file}`).toContain(
+        `launcher/${file}`,
+      );
+      expect(sources, `build-app.sh LAUNCHER_SOURCES ${file}`).toContain(`launcher/${file}`);
+    }
+
+    const mainSwift = readFileSync(join(ROOT, "macos/launcher/main.swift"), "utf8");
+    expect(mainSwift).toContain("buildDaemonEffectiveRecord(");
+    expect(mainSwift).toContain("writeDaemonEffectiveRecord(");
+
+    const checkSwift = readFileSync(join(ROOT, "macos/launcher/status-model-check.swift"), "utf8");
+    const command = /\/\/ Run on macOS:\n([\s\S]*?)\n\nimport/.exec(checkSwift)?.[1] ?? "";
+    for (const file of [
+      "status-effective-record-model.swift",
+      "status-effective-record-io.swift",
+      "status-advanced-model.swift",
+      "status-effective-advanced-check.swift",
+    ]) {
+      expect(command, `status-model-check.swift header ${file}`).toContain(
+        `macos/launcher/${file}`,
+      );
+    }
+    expect(checkSwift).toMatch(/\n\s+checkEffectiveRecordAndAdvancedPane\(\)\n/);
   });
 
   it("no settable entry has a configKey outside envLayer() plus the three operational store keys", () => {

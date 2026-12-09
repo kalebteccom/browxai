@@ -11,6 +11,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
     case capabilities
     case mcpClients
     case settings
+    case advanced
 
     var title: String {
         switch self {
@@ -19,6 +20,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         case .capabilities: return "Capabilities"
         case .mcpClients: return "MCP Clients"
         case .settings: return "Settings"
+        case .advanced: return "Advanced"
         }
     }
 
@@ -30,6 +32,7 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         case .capabilities: return "switch.2"
         case .mcpClients: return "link"
         case .settings: return "gearshape"
+        case .advanced: return "list.bullet.rectangle"
         }
     }
 }
