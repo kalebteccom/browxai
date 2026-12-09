@@ -31,18 +31,26 @@ describe("macOS universal app default", () => {
     expect(script).toContain('codesign -d --arch="$arch" --entitlements - --xml "$f"');
   });
 
-  it("maps universal zips cleanly in release-app.sh and documents universal zips in docs", () => {
+  it("maps universal zips cleanly in release-app.sh and documents split-arch zips in docs", () => {
     const release = readRepo("scripts/macos/release-app.sh");
     expect(release).toContain('"arm64 x86_64") ARCH="universal" ;;');
 
-    expect(readRepo("RELEASING.md")).toContain("universal (`arm64` and `x86_64`)");
-    expect(readRepo("README.md")).toContain("browxai-<version>-macos-universal.zip");
-    expect(readRepo("website/src/content/docs/getting-started.md")).toContain(
-      "browxai-<version>-macos-universal.zip",
-    );
-    expect(readRepo("website/src/content/docs/es/getting-started.md")).toContain(
-      "browxai-<version>-macos-universal.zip",
-    );
+    const releasing = readRepo("RELEASING.md");
+    expect(releasing).toContain("BROWXAI_ARCHS=arm64 scripts/macos/build-app.sh");
+    expect(releasing).toContain("BROWXAI_ARCHS=x86_64 scripts/macos/build-app.sh");
+    expect(releasing).toContain("browxai-X.Y.Z-macos-arm64.zip");
+    expect(releasing).toContain("browxai-X.Y.Z-macos-x64.zip");
+
+    for (const doc of [
+      "README.md",
+      "website/src/content/docs/getting-started.md",
+      "website/src/content/docs/es/getting-started.md",
+    ]) {
+      const content = readRepo(doc);
+      expect(content).toContain("browxai-<version>-macos-arm64.zip");
+      expect(content).toContain("browxai-<version>-macos-x64.zip");
+      expect(content).toContain("uname -m");
+    }
   });
 
   it.skipIf(process.platform === "win32")(
