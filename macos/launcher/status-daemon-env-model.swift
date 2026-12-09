@@ -40,6 +40,7 @@ import Foundation
 let capabilitiesEnvKey = "BROWX_CAPABILITIES"
 let desktopAppsEnvKey = "BROWX_DESKTOP_APPS"
 let desktopAppsSourceEnvKey = "BROWX_DESKTOP_APPS_SOURCE"
+let desktopAppsTeamsEnvKey = "BROWX_DESKTOP_APPS_TEAMS"
 let desktopPermabanEnvKey = "BROWX_DESKTOP_PERMABAN"
 let desktopAppEnvKey = "BROWX_DESKTOP_APP"
 let desktopAxTreeAppsEnvKey = "BROWX_DESKTOP_AX_TREE_APPS"
@@ -145,6 +146,14 @@ func daemonSettingsHandoff(
             {
                 return .failClosed(code: "invalid-bundle-id", mirroredPermaban: mirrored)
             }
+            if allow.contains(where: { entry in
+                if let team = entry.teamId {
+                    return !isValidDesktopSignerTeamId(team)
+                }
+                return entry.via == .prompt || entry.via == .settings
+            }) {
+                return .failClosed(code: "invalid-entry", mirroredPermaban: mirrored)
+            }
         }
         if let ban = settings.desktopPermaban {
             let ids = ban.map(\.id)
@@ -249,6 +258,21 @@ private func fileSourceAllowIds(for settings: DaemonSettings) -> [String] {
     return []
 }
 
+/// Signer `teamId` pairs (`id=teamId`) for verified file-sourced allows eligible
+/// for R4/R5 (`BROWX_DESKTOP_APPS_TEAMS`, RFC 0025 P7).
+private func fileSourceAllowTeams(for settings: DaemonSettings) -> [(id: String, teamId: String)] {
+    guard let entries = settings.desktopAlwaysAllow else { return [] }
+    return entries.compactMap { entry in
+        if entry.via == .migrated && desktopHighReachCategory(entry.id) != nil {
+            return nil
+        }
+        guard let teamId = entry.teamId, isValidDesktopSignerTeamId(teamId) else {
+            return nil
+        }
+        return (entry.id, teamId)
+    }
+}
+
 /// Parse a strict non-negative decimal integer from an inherited env string.
 private func parseStrictWholeEnvInt(_ raw: String) -> Int? {
     let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -331,9 +355,11 @@ func applyDaemonSettingsHandoff(
     to environment: [String: String]
 ) -> [String: String] {
     var out = environment
-    // SECURITY: Never trust an inherited BROWX_DESKTOP_APPS_SOURCE; only the
-    // launcher populates it from verified file-sourced allows.
+    // SECURITY: Never trust an inherited BROWX_DESKTOP_APPS_SOURCE or
+    // BROWX_DESKTOP_APPS_TEAMS; only the launcher populates them from verified
+    // file-sourced allows.
     out.removeValue(forKey: desktopAppsSourceEnvKey)
+    out.removeValue(forKey: desktopAppsTeamsEnvKey)
 
     let inheritedApps = splitEnvDesktopList(environment[desktopAppsEnvKey])
     let inheritedBans = splitEnvDesktopList(environment[desktopPermabanEnvKey])
@@ -376,6 +402,12 @@ func applyDaemonSettingsHandoff(
             if !sourceAllows.isEmpty {
                 out[desktopAppsSourceEnvKey] = sourceAllows.joined(separator: ",")
             }
+            let teamPairs = fileSourceAllowTeams(for: settings)
+                .filter { !bannedLower.contains($0.id.lowercased()) }
+                .map { "\($0.id)=\($0.teamId)" }
+            if !teamPairs.isEmpty {
+                out[desktopAppsTeamsEnvKey] = teamPairs.joined(separator: ",")
+            }
             if let app = settings.desktopApp, !bannedLower.contains(app.lowercased()) {
                 out[desktopAppEnvKey] = app
             }
@@ -402,7 +434,7 @@ func applyDaemonSettingsHandoff(
 
         // Registry-driven handoff for version 2 `"settings"` entries (RFC 0023 section 2.3).
         // SECURITY: Every widening, secret-adjacent, fail-closed, or gated setting
-        // requires a `.verified` HMAC seal (`browxai-desktop-lists-seal-v3`); purely
+        // requires a `.verified` HMAC seal (`browxai-desktop-lists-seal-v4`); purely
         // operational settings and strictest narrowing values still apply if the seal fails.
         for id in settings.settings.keys.sorted() {
             guard let spec = settingSpec(id: id),

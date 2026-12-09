@@ -260,8 +260,12 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         if cancel.isCancelled { return .cancelled }
         guard isValidBundleId(bundleID), !isBuiltInPermabanned(bundleID) else { return .failed }
         if !allowHighReach, desktopHighReachCategory(bundleID) != nil { return .failed }
-        // TOCTOU defense: re-verify the installed bundle's signature right before persisting.
-        guard facts.appFacts(bundleID: bundleID).signer.isRememberable else { return .failed }
+        // TOCTOU defense: re-verify the installed bundle's signature right before persisting
+        // and bind its verified signer teamId onto the sealed entry (RFC 0025 P7).
+        let verifiedFacts = facts.appFacts(bundleID: bundleID)
+        guard verifiedFacts.signer.isRememberable,
+            let teamId = verifiedFacts.signer.boundTeamId
+        else { return .failed }
         // Defense against ban bypass: refuse any app mirrored as permabanned in the keychain.
         if keychain.read().mirroredPermaban.contains(where: { sameBundleId($0, bundleID) }) {
             return .failed
@@ -286,7 +290,8 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
 
         let stamp = now()
         guard case .success(let next) = prepareAlwaysAllowSettingsWrite(
-            current: current, bundleID: bundleID, now: stamp, allowHighReach: allowHighReach)
+            current: current, bundleID: bundleID, teamId: teamId, via: .prompt,
+            now: stamp, allowHighReach: allowHighReach)
         else { return .failed }
 
         // Final cancellation check immediately before mutating keychain or disk.
@@ -303,19 +308,22 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         guard case .written = writeResult else { return .failed }
 
         // RFC 0025 section 3.6 step 3: re-read, re-parse, verify seal against
-        // keychain, and verify the newly authorized entry is present on disk.
+        // keychain, and verify the newly authorized entry and its teamId are present on disk.
         guard case .valid(let reread) = readDaemonSettings(home: home) else { return .failed }
         let rereadKeychain = keychain.read()
         guard verifyDesktopListsSeal(settings: reread, keychain: rereadKeychain) == .verified else {
             return .failed
         }
-        guard reread.desktopAlwaysAllow?.contains(where: { sameBundleId($0.id, bundleID) }) == true else {
+        guard reread.desktopAlwaysAllow?.contains(where: {
+            sameBundleId($0.id, bundleID) && $0.teamId == teamId
+        }) == true else {
             return .failed
         }
         onListsWritten?(
             OperatorDesktopLists(
                 alwaysAllow: liveDesktopAlwaysAllowIds(for: reread),
-                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban)))
+                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban),
+                alwaysAllowTeams: liveDesktopAlwaysAllowTeams(for: reread)))
         return .saved
     }
 }

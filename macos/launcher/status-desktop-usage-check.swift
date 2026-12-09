@@ -295,7 +295,12 @@ extension StatusModelCheck {
             writer.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .saved,
             "sealed writer: persists Notes cleanly")
         check(
-            pushed == [OperatorDesktopLists(alwaysAllow: ["com.example.Notes"], permaban: [])],
+            pushed == [
+                OperatorDesktopLists(
+                    alwaysAllow: ["com.example.Notes"],
+                    permaban: [],
+                    alwaysAllowTeams: ["com.example.Notes": "apple"]),
+            ],
             "sealed writer: emits OperatorDesktopLists after verified sealed write")
         // Unsigned app fails and must NOT emit onListsWritten.
         check(
@@ -311,11 +316,11 @@ extension StatusModelCheck {
         let v2Mixed = DaemonSettings(
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: stamp, via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: stamp, via: .prompt, teamId: "ABCDE12345"),
                 DesktopAlwaysAllowEntry(id: "com.example.Mail", added: stamp, via: .migrated),
                 DesktopAlwaysAllowEntry(id: "com.apple.Terminal", added: stamp, via: .migrated),
-                DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: stamp, via: .prompt),
-                DesktopAlwaysAllowEntry(id: "com.apple.finder", added: stamp, via: .settings),
+                DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: stamp, via: .prompt, teamId: "ABCDE12345"),
+                DesktopAlwaysAllowEntry(id: "com.apple.finder", added: stamp, via: .settings, teamId: "apple"),
             ],
             desktopPermaban: [DesktopPermabanEntry(id: "com.example.Bank", added: stamp)])
         check(

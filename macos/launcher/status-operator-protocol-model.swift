@@ -570,10 +570,23 @@ func operatorOutgoingAnswer(_ request: OperatorRequest, _ answer: OperatorUIAnsw
 // MARK: - Desktop live sets and open notices (RFC 0025 Slice P6)
 
 /// File-derived desktop allow and permaban lists sent by the app to the daemon
-/// after each verified sealed write (`desktop-lists`, RFC 0025 section 3.5).
+/// after each verified sealed write (`desktop-lists`, RFC 0025 section 3.5 & P7).
 struct OperatorDesktopLists: Equatable {
     let alwaysAllow: [String]
     let permaban: [String]
+    /// Optional signer `teamId` bindings (`id -> "apple" | [A-Z0-9]{10}`) for
+    /// entries in `alwaysAllow` so the daemon re-verifies signers on R4 opens.
+    let alwaysAllowTeams: [String: String]
+
+    init(
+        alwaysAllow: [String],
+        permaban: [String],
+        alwaysAllowTeams: [String: String] = [:]
+    ) {
+        self.alwaysAllow = alwaysAllow
+        self.permaban = permaban
+        self.alwaysAllowTeams = alwaysAllowTeams
+    }
 }
 
 /// How a saved Permanent Allow permitted an open or launch (rows R4 and R5).
@@ -594,7 +607,9 @@ enum OperatorDesktopListsCheck: Equatable {
     case invalid(code: String)
 }
 
-private let operatorDesktopListsAllowedKeys: Set<String> = ["v", "type", "alwaysAllow", "permaban"]
+private let operatorDesktopListsAllowedKeys: Set<String> = [
+    "v", "type", "alwaysAllow", "permaban", "alwaysAllowTeams",
+]
 private let operatorDesktopOpenNoticeAllowedKeys: Set<String> = ["v", "type", "app", "via"]
 
 /// True when `s` contains any ASCII control character (0x00-0x1f or 0x7f).
@@ -656,17 +671,46 @@ func operatorCheckDesktopLists(_ frame: [String: Any]) -> OperatorDesktopListsCh
     case .invalid(let code): return .invalid(code: code)
     case .ok(let list): ban = list
     }
-    return .ok(OperatorDesktopLists(alwaysAllow: allow, permaban: ban))
+    var teams: [String: String] = [:]
+    if let rawTeams = frame["alwaysAllowTeams"] {
+        guard let dict = rawTeams as? [String: Any], dict.count <= operatorMaxDesktopListEntries else {
+            return .invalid(code: "invalid-desktop-lists")
+        }
+        let allowLower = Set(allow.map { $0.lowercased() })
+        var seenTeamKeys = Set<String>()
+        for (rawId, rawTeam) in dict {
+            guard !rawId.isEmpty,
+                operatorJSLength(rawId) <= operatorMaxDesktopIdChars,
+                !operatorHasControlChar(rawId),
+                rawId.trimmingCharacters(in: .whitespacesAndNewlines) == rawId,
+                isValidBundleId(rawId)
+            else { return .invalid(code: "invalid-desktop-lists") }
+            if isBuiltInPermabanned(rawId) {
+                return .invalid(code: isBrowxaiSelfBundleId(rawId) ? "self-app" : "built-in-ban")
+            }
+            let lower = rawId.lowercased()
+            guard allowLower.contains(lower),
+                seenTeamKeys.insert(lower).inserted,
+                let team = rawTeam as? String,
+                isValidDesktopSignerTeamId(team)
+            else { return .invalid(code: "invalid-desktop-lists") }
+            teams[rawId] = team
+        }
+    }
+    return .ok(OperatorDesktopLists(alwaysAllow: allow, permaban: ban, alwaysAllowTeams: teams))
 }
 
 /// Build validated `desktop-lists` wire fields, or nil if `lists` fails validation
 /// so an invalid frame never leaves the app.
 func operatorDesktopListsFields(_ lists: OperatorDesktopLists) -> [String: Any]? {
-    let fields: [String: Any] = [
+    var fields: [String: Any] = [
         "type": "desktop-lists",
         "alwaysAllow": lists.alwaysAllow,
         "permaban": lists.permaban,
     ]
+    if !lists.alwaysAllowTeams.isEmpty {
+        fields["alwaysAllowTeams"] = lists.alwaysAllowTeams
+    }
     guard case .ok = operatorCheckDesktopLists(fields) else { return nil }
     return fields
 }

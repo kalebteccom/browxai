@@ -58,8 +58,26 @@ export async function launchDesktopApp(
   confirm: DesktopConfirm,
 ): Promise<DesktopApp> {
   const identity = identityArg(handle, raw);
-  const verdict = handle.guard.verdict("launch", identity);
+  let verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
+  // RFC 0025 P7: Re-verify macOS code signature and bound signer teamId before
+  // permitting a silent R4/R5 launch. Fail closed to an interactive prompt.
+  if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const signerCheck = await handle.guard.verifySavedAllowSigner("launch", identity);
+    if (!signerCheck.ok) {
+      log.warn("desktop-allow-signer-mismatch", {
+        platform: handle.platform,
+        verb: "launch",
+        reason: signerCheck.reason,
+      });
+      verdict = {
+        kind: "confirm",
+        identity,
+        why: "saved signer verification failed, so every launch asks a person",
+        ...(verdict.category ? { category: verdict.category } : {}),
+      };
+    }
+  }
   if (verdict.kind === "allow" && verdict.audit) {
     log.info(`desktop launch ${identity} via always-allow (${verdict.category})`);
   }

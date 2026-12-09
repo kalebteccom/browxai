@@ -194,8 +194,11 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private var lastMcpCards: [McpClientCard] = []
     private var manualExpanded: Bool?
     var onSelectPane: ((CompanionPane) -> Void)?
+    var onAllowSearchChange: ((String) -> Void)?
+    var onBanSearchChange: ((String) -> Void)?
     private var lastSettings: CompanionSettings?
     private var lastCapabilities: CapabilityPane?
+    private var lastDesktopLists: DesktopListsPane?
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -273,7 +276,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     func update(
         overview: CompanionOverview, cards: [PermissionCard],
         snippets: [McpSnippet], mcpCards: [McpClientCard], settings: CompanionSettings,
-        capabilities: CapabilityPane?
+        capabilities: CapabilityPane?, desktopLists: DesktopListsPane? = nil
     ) {
         lastOverview = overview
         lastCards = cards
@@ -281,8 +284,17 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         lastMcpCards = mcpCards
         lastSettings = settings
         lastCapabilities = capabilities
+        lastDesktopLists = desktopLists
         content.setStatus(overview.popover.feedback)
         renderSelectedPane()
+    }
+
+    @objc private func allowSearchChanged(_ sender: NSSearchField) {
+        onAllowSearchChange?(sender.stringValue)
+    }
+
+    @objc private func banSearchChanged(_ sender: NSSearchField) {
+        onBanSearchChange?(sender.stringValue)
     }
 
     @objc private func buttonClicked(_ sender: Any) {
@@ -763,25 +775,196 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         ], width: width))
 
         stack.addArrangedSubview(sectionTitle("DESKTOP APPS"))
-        let desktop = pane.desktop
-        stack.addArrangedSubview(fixedWidth(wrapped(desktop.intro, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
-        for note in desktop.notes {
-            stack.addArrangedSubview(fixedWidth(wrapped(note, size: 12, color: .labelColor, width: width, lines: 3), width))
+        if let lists = lastDesktopLists {
+            fillDesktopLists(stack, lists, reload: pane.reload, width: width)
+        } else {
+            let desktop = pane.desktop
+            stack.addArrangedSubview(fixedWidth(wrapped(desktop.intro, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+            for note in desktop.notes {
+                stack.addArrangedSubview(fixedWidth(wrapped(note, size: 12, color: .labelColor, width: width, lines: 3), width))
+            }
+            if !desktop.rows.isEmpty {
+                stack.addArrangedSubview(groupedCard(desktop.rows.map { row in
+                    capabilityRow(
+                        state: row.state, title: row.bundleId, detail: row.detail,
+                        trailing: row.buttons.map { smallButton($0) }, width: rowWidth)
+                }, width: width))
+            }
+            let actions = NSStackView(views: [button(desktop.addButton), button(pane.reload)])
+            actions.orientation = .horizontal
+            actions.spacing = 8
+            stack.addArrangedSubview(actions)
         }
-        if !desktop.rows.isEmpty {
-            stack.addArrangedSubview(groupedCard(desktop.rows.map { row in
-                capabilityRow(
-                    state: row.state, title: row.bundleId, detail: row.detail,
-                    trailing: row.buttons.map { smallButton($0) }, width: rowWidth)
-            }, width: width))
-        }
-        let actions = NSStackView(views: [button(desktop.addButton), button(pane.reload)])
-        actions.orientation = .horizontal
-        actions.spacing = 8
-        stack.addArrangedSubview(actions)
 
         for line in pane.footer {
             stack.addArrangedSubview(fixedWidth(wrapped(line, size: 11, color: .secondaryLabelColor, width: width, lines: 4), width))
         }
+    }
+
+    private func desktopAppIconView(path: String?) -> NSImageView {
+        let iconView = NSImageView()
+        let img: NSImage
+        if let p = path, !p.isEmpty {
+            img = NSWorkspace.shared.icon(forFile: p)
+        } else {
+            img = NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+        }
+        img.size = NSSize(width: 24, height: 24)
+        iconView.image = img
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        iconView.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        return iconView
+    }
+
+    private func desktopListSearchField(value: String, action: Selector, width: CGFloat) -> NSSearchField {
+        let field = NSSearchField()
+        field.stringValue = value
+        field.placeholderString = "Search"
+        field.sendsWholeSearchString = true
+        field.target = self
+        field.action = action
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: min(220, width)).isActive = true
+        return field
+    }
+
+    private func desktopListsRowView(
+        iconPath: String?,
+        title: String,
+        subtitleLines: [String],
+        trailing: [NSView],
+        width: CGFloat
+    ) -> NSView {
+        let textWidth = max(140, width - 44 - CGFloat(trailing.count) * 90)
+        let titleLabel = makeLabel(title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        var textViews: [NSView] = [titleLabel]
+        for line in subtitleLines where !line.isEmpty {
+            textViews.append(wrapped(line, size: 11, color: .secondaryLabelColor, width: textWidth, lines: 2))
+        }
+        let texts = NSStackView(views: textViews)
+        texts.orientation = .vertical
+        texts.alignment = .leading
+        texts.spacing = 1
+        let row = NSStackView(views: [desktopAppIconView(path: iconPath), texts, spacerView()] + trailing)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return fixedWidth(row, width)
+    }
+
+    private func fillDesktopLists(
+        _ stack: NSStackView,
+        _ lists: DesktopListsPane,
+        reload: CompanionButton,
+        width: CGFloat
+    ) {
+        let rowWidth = width - 28
+
+        if let banner = lists.sealBanner {
+            let reviewBtn = smallButton(
+                CompanionButton(title: banner.buttonTitle, action: banner.action, enabled: true))
+            stack.addArrangedSubview(groupedCard([
+                capabilityRow(
+                    state: .warning, title: banner.title, detail: banner.body,
+                    trailing: [reviewBtn], width: rowWidth),
+            ], width: width))
+        }
+
+        if let notice = lists.liveNotice {
+            let row = NSStackView(views: [
+                stateDot(.warning),
+                wrapped(notice, size: 12, color: .labelColor, width: rowWidth - 20, lines: 3),
+            ])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 10
+            stack.addArrangedSubview(groupedCard([fixedWidth(row, rowWidth)], width: width))
+        }
+
+        // Permanent Allow list
+        let allowHeader = NSStackView(views: [
+            makeLabel(lists.allowTitle, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
+            spacerView(),
+            desktopListSearchField(value: lists.allowSearch, action: #selector(allowSearchChanged(_:)), width: width),
+        ])
+        allowHeader.orientation = .horizontal
+        allowHeader.alignment = .centerY
+        stack.addArrangedSubview(fixedWidth(allowHeader, width))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(lists.allowSubtitle, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        if lists.allowRows.isEmpty {
+            let emptyText = lists.totalAllowCount == 0
+                ? lists.allowEmptyText
+                : "No matching apps."
+            stack.addArrangedSubview(groupedCard([
+                fixedWidth(wrapped(emptyText, size: 12, color: .secondaryLabelColor, width: rowWidth, lines: 3), rowWidth),
+            ], width: width))
+        } else {
+            stack.addArrangedSubview(groupedCard(lists.allowRows.map { row in
+                var meta: [String] = []
+                if let signer = row.signerLine { meta.append(signer) }
+                if let envTag = row.envTag { meta.append(envTag) }
+                if let conflictTag = row.conflictTag { meta.append(conflictTag) }
+                meta.append(row.lastUsedText)
+                return desktopListsRowView(
+                    iconPath: row.iconPath,
+                    title: row.displayName,
+                    subtitleLines: [meta.joined(separator: "  |  ")],
+                    trailing: row.removeButton.map { [smallButton($0)] } ?? [],
+                    width: rowWidth)
+            }, width: width))
+        }
+
+        let allowActions = NSStackView(views: [
+            button(lists.addAllowButton),
+            button(lists.revokeAllButton),
+            button(reload),
+        ])
+        allowActions.orientation = .horizontal
+        allowActions.spacing = 8
+        stack.addArrangedSubview(allowActions)
+
+        // Permaban list
+        let banHeader = NSStackView(views: [
+            makeLabel(lists.banTitle, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
+            spacerView(),
+            desktopListSearchField(value: lists.banSearch, action: #selector(banSearchChanged(_:)), width: width),
+        ])
+        banHeader.orientation = .horizontal
+        banHeader.alignment = .centerY
+        stack.addArrangedSubview(fixedWidth(banHeader, width))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(lists.banSubtitle, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        if lists.banRows.isEmpty {
+            let emptyText = lists.totalBanCount == 0
+                ? lists.banEmptyText
+                : "No matching apps."
+            stack.addArrangedSubview(groupedCard([
+                fixedWidth(wrapped(emptyText, size: 12, color: .secondaryLabelColor, width: rowWidth, lines: 3), rowWidth),
+            ], width: width))
+        } else {
+            stack.addArrangedSubview(groupedCard(lists.banRows.map { row in
+                var meta: [String] = [row.detail]
+                if let envTag = row.envTag { meta.append(envTag) }
+                return desktopListsRowView(
+                    iconPath: row.iconPath,
+                    title: row.displayName,
+                    subtitleLines: [meta.joined(separator: "  |  ")],
+                    trailing: row.removeButton.map { [smallButton($0)] } ?? [],
+                    width: rowWidth)
+            }, width: width))
+        }
+
+        let banActions = NSStackView(views: [button(lists.addBanButton)])
+        banActions.orientation = .horizontal
+        banActions.spacing = 8
+        stack.addArrangedSubview(banActions)
+
+        // Built-in bans: ONE summary line with no rows and no controls (RFC 0025 section 8).
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(lists.builtInBanSummary, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
     }
 }

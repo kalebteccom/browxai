@@ -477,7 +477,7 @@ extension StatusModelCheck {
         let badEnhanced = DaemonSettings(
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T10:02:00Z", via: .prompt)
+                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T10:02:00Z", via: .prompt, teamId: "ABCDE12345")
             ],
             settings: ["desktop.axEnhancedApps": .stringList(["com.example.notes"])])
         check(

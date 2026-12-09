@@ -9,7 +9,8 @@
       },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp",
-        "BROWX_DESKTOP_APPS_SOURCE": "com.example.envapp"
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.envapp",
+        "BROWX_DESKTOP_APPS_TEAMS": "com.example.envapp=apple"
       },
       "expectedOutcome": "noFile",
       "expectedEnv": {
@@ -120,7 +121,7 @@
     },
     {
       "name": "v2 verified seal unions allows and bans with inherited env",
-      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"fkc+lbxl5k1pVB9vXWxu3lQLXxn7DKU9EZTKq+wMB4s=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -136,7 +137,8 @@
         "BROWX_CAPABILITIES": "read,navigation,action,human,native-desktop",
         "BROWX_DESKTOP_APPS": "com.example.notes,company.thebrowser.Browser,com.example.envapp",
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,company.thebrowser.Browser",
-        "BROWX_DESKTOP_PERMABAN": "com.example.bank,com.example.envban"
+        "BROWX_DESKTOP_PERMABAN": "com.example.bank,com.example.envban",
+        "BROWX_DESKTOP_APPS_TEAMS": "com.example.notes=ABCDE12345,company.thebrowser.Browser=ABCDE12345"
       },
       "verdictChecks": [
         {
@@ -166,7 +168,7 @@
     },
     {
       "name": "v2 verified seal with desktopApp and axTreeApps hands them off cleanly",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"QKYoKQHojxdDbzPgA2w7YDcz5Pp7dvC63JiorkxCdm4=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"8DWYrCjE2x8YoEn9HCs/kLPUbPXS+ofY9TKnu2NmF4Y=\",\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -180,7 +182,8 @@
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,company.thebrowser.Browser",
         "BROWX_DESKTOP_PERMABAN": "com.example.bank",
         "BROWX_DESKTOP_APP": "com.example.notes",
-        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser"
+        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_APPS_TEAMS": "com.example.notes=ABCDE12345,company.thebrowser.Browser=ABCDE12345"
       },
       "verdictChecks": [
         {
@@ -201,7 +204,7 @@
     },
     {
       "name": "v2 verified migrated high-reach stays R7 while migrated normal is R4",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}, {\"id\": \"com.apple.Safari\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YBx8NXiFV55k9QOfo4Xy8SkIXEKcoZyu+F6Q2akJpxw=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T12:00:00Z\",\"via\":\"migrated\"},{\"id\":\"com.apple.Safari\",\"added\":\"2026-12-08T12:00:00Z\",\"via\":\"migrated\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"nIMdhMlKtIVrJpu9tA9uuZizp2eWf0GvdMqR0ZFZKfA=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -228,7 +231,7 @@
     },
     {
       "name": "v2 verified settings high-reach gets R5 in BROWX_DESKTOP_APPS_SOURCE",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"settings\"}, {\"id\": \"com.apple.Terminal\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"settings\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"ov2f6/KQEzn3CRmvA2KY8HnpnpM/0XQr+cAc3UPqpgg=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}],\"desktopPermaban\":[],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"3O8pJYo7xsdgHwAOhyoHVNgjrev+oO4NCLMr6vxFNbs=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -239,7 +242,8 @@
       "expectedSeal": "verified",
       "expectedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.notes,com.apple.Terminal",
-        "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,com.apple.Terminal"
+        "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,com.apple.Terminal",
+        "BROWX_DESKTOP_APPS_TEAMS": "com.example.notes=ABCDE12345,com.apple.Terminal=apple"
       },
       "verdictChecks": [
         {
@@ -260,7 +264,7 @@
     },
     {
       "name": "v2 conflict on both lists honors permaban and subtracts banned id from file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"COM.EXAMPLE.BANK\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"UYSL6ueo10lfUV9Ix0gc7J1UqjcOqA75lyD+vFYfPKY=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"COM.EXAMPLE.BANK\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"ygqIaMuy1CiyTG2Spd/Bbmwr9hLWyB48ny/uxu9C2gU=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -282,7 +286,7 @@
     },
     {
       "name": "v2 verified file still unions mirrored ban and subtracts it from file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"kfuslmAFXy8ZaYpT6mo2+tA7B320SryR1rUNdCYuJFs=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"xG9kjU4aO/mOd/B3ewq6U3TyBKAMs3sL6xgxiFfWA0o=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -294,7 +298,8 @@
       "expectedEnv": {
         "BROWX_DESKTOP_APPS": "company.thebrowser.Browser",
         "BROWX_DESKTOP_APPS_SOURCE": "company.thebrowser.Browser",
-        "BROWX_DESKTOP_PERMABAN": "com.example.notes"
+        "BROWX_DESKTOP_PERMABAN": "com.example.notes",
+        "BROWX_DESKTOP_APPS_TEAMS": "company.thebrowser.Browser=ABCDE12345"
       },
       "verdictChecks": [
         {
@@ -311,7 +316,7 @@
     },
     {
       "name": "replay of older sealed file with lower generation fails closed as stale-generation",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"fkc+lbxl5k1pVB9vXWxu3lQLXxn7DKU9EZTKq+wMB4s=\"}",
       "keychain": {
         "state": "present",
         "generation": 2,
@@ -342,7 +347,7 @@
     },
     {
       "name": "replay of older sealed backup without a later ban fails closed and restores the later ban",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"kfuslmAFXy8ZaYpT6mo2+tA7B320SryR1rUNdCYuJFs=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"xG9kjU4aO/mOd/B3ewq6U3TyBKAMs3sL6xgxiFfWA0o=\"}",
       "keychain": {
         "state": "present",
         "generation": 3,
@@ -368,7 +373,7 @@
     },
     {
       "name": "v2 tampered axTreeApps on otherwise sealed allow list fails seal and drops file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"JoABWOAcuz7USi59RYV4i7yWbXPzuz5E586on27yzqg=\",\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -399,7 +404,7 @@
     },
     {
       "name": "v2 tampered desktopApp on otherwise sealed allow list fails seal and drops file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"desktopApp\": \"com.example.notes\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"b96beZwarFKnfzSgFnMnPE6dgq5fU2HoyV7xqtsJrkI=\",\"desktopApp\":\"com.example.notes\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -425,7 +430,7 @@
     },
     {
       "name": "v2 tampered allow entry fails seal, drops file allows, keeps file and mirrored bans",
-      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.evil\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"desktopApp\": \"com.example.evil\", \"axTreeApps\": [\"com.example.evil\"]}",
+      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.evil\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"a+VN/PKUN9Dkl2qwXY3iWj5Ln+Vv55ZmWRybNOEkXuw=\",\"desktopApp\":\"com.example.evil\",\"axTreeApps\":[\"com.example.evil\"]}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -471,7 +476,7 @@
     },
     {
       "name": "v2 missing generation fails closed and keeps file and mirrored bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsSeal\":\"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -497,7 +502,7 @@
     },
     {
       "name": "v2 missing seal drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -523,7 +528,7 @@
     },
     {
       "name": "v2 malformed seal drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"not-valid-base64!\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"not-valid-base64!\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -549,7 +554,7 @@
     },
     {
       "name": "v2 missing keychain key drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"HCmEk9QWS383VmZuA3gSFURrMZEzCkR5KM8+FsVU8E8=\"}",
       "keychain": {
         "state": "missing"
       },
@@ -573,7 +578,7 @@
     },
     {
       "name": "v2 locked keychain drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"HCmEk9QWS383VmZuA3gSFURrMZEzCkR5KM8+FsVU8E8=\"}",
       "keychain": {
         "state": "locked"
       },
@@ -597,7 +602,7 @@
     },
     {
       "name": "v2 untrusted keychain ACL fails closed on allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"HCmEk9QWS383VmZuA3gSFURrMZEzCkR5KM8+FsVU8E8=\"}",
       "keychain": {
         "state": "unreadable",
         "reason": "untrusted-keychain-acl"

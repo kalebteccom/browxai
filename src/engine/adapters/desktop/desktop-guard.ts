@@ -25,10 +25,15 @@ import {
   type DesktopPolicyRuntime,
   type EffectiveDesktopLists,
 } from "./desktop-prompt-cooldown.js";
+import {
+  verifyMacosDesktopAppSigner,
+  type MacosDesktopSignerVerifier,
+} from "./desktop-signer-verify.js";
 
 export interface SessionDesktopGuardOptions {
   permaban?: readonly DesktopIdentity[];
   fileAllows?: readonly DesktopIdentity[];
+  fileAllowTeams?: ReadonlyMap<string, string>;
   expires?: ReadonlyMap<string, number>;
   /** Boolean or live getter (re-evaluated on every verdict call so a channel
    *  that reconnects without `desktop-prompt-v2` falls back to fail-closed). */
@@ -38,6 +43,8 @@ export interface SessionDesktopGuardOptions {
   runtime?: DesktopPolicyRuntime;
   /** Callback delivering `desktop-open-notice` frames for R4/R5 saved allows. */
   onOpenNotice?: (notice: OperatorDesktopOpenNotice) => void;
+  /** Override macOS signer verification for R4 opens (tests only). */
+  verifySigner?: MacosDesktopSignerVerifier;
 }
 
 export class SessionDesktopGuard implements DesktopGuard {
@@ -45,12 +52,14 @@ export class SessionDesktopGuard implements DesktopGuard {
   private readonly now: () => number;
   private readonly startupPermaban: readonly DesktopIdentity[];
   private readonly initialFileAllows: readonly DesktopIdentity[];
+  private readonly initialFileAllowTeams?: ReadonlyMap<string, string>;
   private readonly expires?: ReadonlyMap<string, number>;
   private readonly isAppChannel: () => boolean;
   private readonly highReachAlwaysAllow: boolean;
   private approvedForSession?: DesktopIdentity;
   private readonly runtime?: DesktopPolicyRuntime;
   private readonly onOpenNotice?: (notice: OperatorDesktopOpenNotice) => void;
+  private readonly verifySigner: MacosDesktopSignerVerifier;
 
   constructor(
     private readonly platform: DesktopPlatform,
@@ -63,6 +72,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.limiter = new DesktopRateLimiter(limits, this.now);
     this.startupPermaban = options.permaban ?? [];
     this.initialFileAllows = options.fileAllows ?? [];
+    this.initialFileAllowTeams = options.fileAllowTeams;
     this.expires = options.expires;
     const ch = options.appChannel;
     this.isAppChannel = typeof ch === "function" ? ch : () => ch === true;
@@ -70,6 +80,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.approvedForSession = options.approvedForSession;
     this.runtime = options.runtime;
     this.onOpenNotice = options.onOpenNotice;
+    this.verifySigner = options.verifySigner ?? verifyMacosDesktopAppSigner;
   }
 
   /** Record the identity this session was explicitly approved for at open, so
@@ -85,6 +96,7 @@ export class SessionDesktopGuard implements DesktopGuard {
       this.initialFileAllows,
       this.startupPermaban,
       this.runtime,
+      this.initialFileAllowTeams,
     );
   }
 
@@ -160,5 +172,22 @@ export class SessionDesktopGuard implements DesktopGuard {
   notifySavedAllowOpen(identity: string, verdict: DesktopAppVerdict): void {
     if (!this.onOpenNotice || verdict.kind !== "allow" || !verdict.openNoticeVia) return;
     this.onOpenNotice({ app: identity, via: verdict.openNoticeVia });
+  }
+
+  async verifySavedAllowSigner(
+    verb: DesktopAppVerb,
+    identity: string,
+    pid?: number,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (this.platform !== "macos" || verb === "quit") return { ok: true };
+    const id = parseIdentity(this.platform, identity);
+    const lists = this.effectiveLists();
+    const expectedTeamId = lists.fileAllowTeams.get(desktopIdentityKey(id));
+    if (!expectedTeamId) return { ok: true };
+    return this.verifySigner({
+      bundleId: formatIdentity(id),
+      expectedTeamId,
+      ...(pid !== undefined ? { pid } : {}),
+    });
   }
 }

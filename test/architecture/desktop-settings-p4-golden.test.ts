@@ -23,6 +23,7 @@ import {
   axTreeAppsFrom,
   desktopAppsFrom,
   desktopAppsSourceFrom,
+  desktopAppsTeamsFrom,
   desktopPermabanFrom,
   desktopTargetFrom,
 } from "../../src/engine/adapters/desktop/desktop-config.js";
@@ -42,6 +43,7 @@ interface AlwaysAllowEntry {
   id: string;
   added: string;
   via: "prompt" | "settings" | "migrated";
+  teamId?: string;
 }
 
 interface PermabanEntry {
@@ -160,7 +162,7 @@ function canonicalPayload(
     lines.push("allow:absent");
   } else {
     lines.push(`allow:${allow.length}`);
-    for (const e of allow) lines.push(`${e.id}\t${e.added}\t${e.via}`);
+    for (const e of allow) lines.push(`${e.id}\t${e.added}\t${e.via}\t${e.teamId ?? ""}`);
   }
   if (ban === null) {
     lines.push("ban:absent");
@@ -234,9 +236,19 @@ describe("daemon-settings-v2.json (RFC 0025 P4)", () => {
     const withSettings = v2.sealVectors.find(
       (x) => x.name === "normalized settings map is covered by the v3 seal",
     );
+    const swappedTeam = v2.sealVectors.find(
+      (x) => x.name === "swapping teamId produces a distinct seal",
+    );
     expect(
-      new Set([base?.seal, gen2?.seal, reordered?.seal, withAx?.seal, withSettings?.seal]).size,
-    ).toBe(5);
+      new Set([
+        base?.seal,
+        gen2?.seal,
+        reordered?.seal,
+        withAx?.seal,
+        withSettings?.seal,
+        swappedTeam?.seal,
+      ]).size,
+    ).toBe(6);
   });
 
   const accepted = v2.parserCases.filter((c) => c.accepted);
@@ -386,6 +398,8 @@ describe("daemon-settings-handoff.json (RFC 0025 P4)", () => {
       expect(caps.warnings).toEqual([]);
       const apps = desktopAppsFrom(env, "macos");
       const fileAllows = desktopAppsSourceFrom(env, "macos", apps);
+      const fileAllowTeams = desktopAppsTeamsFrom(env, "macos", fileAllows);
+      expect(fileAllowTeams.size).toBeLessThanOrEqual(fileAllows.length);
       const permaban = desktopPermabanFrom(env, "macos");
       const axTree = axTreeAppsFrom(env, "macos", apps);
       expect(axTree.length).toBeGreaterThanOrEqual(0);

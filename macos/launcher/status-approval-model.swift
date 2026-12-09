@@ -42,11 +42,10 @@ import Foundation
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
 
-/// Gates the "Always allow" checkbox on desktop prompts until Slice P7 ships
-/// `Settings > Desktop Apps` so no unrevocable Permanent Allow entry can be
-/// created before revocation UI exists (RFC 0025 section 10.2). Slice P7 flips
-/// this constant to `true`.
-let desktopAlwaysAllowOfferEnabled = false
+/// Enables the "Always allow" checkbox on desktop prompts now that Slice P7
+/// ships `Settings > Desktop Apps` revocation UI and signer `teamId` binding
+/// (RFC 0025 section 10.2). High-reach apps remain non-rememberable until P8.
+let desktopAlwaysAllowOfferEnabled = true
 
 /// What the approval asks to do with the app, read from the frame's `tool`.
 enum ApprovalVerb: Equatable {

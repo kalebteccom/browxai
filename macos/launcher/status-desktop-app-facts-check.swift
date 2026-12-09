@@ -143,31 +143,40 @@ extension StatusModelCheck {
     static func checkPrepareAlwaysAllowModel() {
         let now = Date(timeIntervalSince1970: 1_796_724_120)
         // Fresh file (nil current).
-        if case .success(let fresh) = prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", now: now) {
+        if case .success(let fresh) = prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: "ABCDE12345", now: now) {
             check(
                 fresh.version == daemonSettingsVersionV2
                     && fresh.desktopAlwaysAllow == [
-                        DesktopAlwaysAllowEntry(id: "com.example.Notes", added: formatDesktopTimestamp(now), via: .prompt)
+                        DesktopAlwaysAllowEntry(id: "com.example.Notes", added: formatDesktopTimestamp(now), via: .prompt, teamId: "ABCDE12345")
                     ],
-                "prepare always-allow: creates v2 entry with via=prompt")
+                "prepare always-allow: creates v2 entry with via=prompt and teamId")
         } else {
             check(false, "prepare always-allow: fresh file succeeds")
         }
+
+        // Refuses missing or malformed teamId.
+        check(
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: nil, now: now) == .failure(.unverifiedSigner),
+            "prepare always-allow: refuses nil teamId")
+        check(
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: "bad-team", now: now) == .failure(.unverifiedSigner),
+            "prepare always-allow: refuses malformed teamId")
 
         // Migrates v1 settings and preserves capabilities + existing allows.
         let v1 = DaemonSettings(
             version: daemonSettingsVersion,
             capabilities: ["read", "navigation", "action", "human", "native-desktop"],
             desktopApps: ["com.example.Calc"])
-        if case .success(let migrated) = prepareAlwaysAllowSettingsWrite(current: v1, bundleID: "com.example.Notes", now: now) {
+        if case .success(let migrated) = prepareAlwaysAllowSettingsWrite(current: v1, bundleID: "com.example.Notes", teamId: "apple", now: now) {
             check(
                 migrated.version == daemonSettingsVersionV2
                     && migrated.desktopApps == nil
                     && migrated.capabilities == v1.capabilities
                     && migrated.desktopAlwaysAllow?.map(\.id) == ["com.example.Calc", "com.example.Notes"]
                     && migrated.desktopAlwaysAllow?[0].via == .migrated
-                    && migrated.desktopAlwaysAllow?[1].via == .prompt,
-                "prepare always-allow: migrates v1 and appends new prompt entry")
+                    && migrated.desktopAlwaysAllow?[1].via == .prompt
+                    && migrated.desktopAlwaysAllow?[1].teamId == "apple",
+                "prepare always-allow: migrates v1 and appends new prompt entry with teamId")
         } else {
             check(false, "prepare always-allow: v1 migration succeeds")
         }
@@ -177,45 +186,45 @@ extension StatusModelCheck {
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [],
             desktopPermaban: [DesktopPermabanEntry(id: "com.example.Bank", added: "2026-12-08T00:00:00Z")])
-        if case .success(let keptBan) = prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.Notes", now: now) {
+        if case .success(let keptBan) = prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.Notes", teamId: "apple", now: now) {
             check(keptBan.permabannedDesktopIds == ["com.example.Bank"], "prepare always-allow: keeps existing permaban")
         } else {
             check(false, "prepare always-allow: preserves bans")
         }
         check(
-            prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.bank", now: now) == .failure(.permabanned),
+            prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.bank", teamId: "apple", now: now) == .failure(.permabanned),
             "prepare always-allow: refuses user-permabanned app (case-insensitive)")
 
-        // Refuses invalid bundle ID, Browxai self, built-in permaban, and high-reach in P5.
+        // Refuses invalid bundle ID, Browxai self, built-in permaban, and high-reach in P5/P7.
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "not-a-bundle-id", now: now) == .failure(.invalidBundleId),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "not-a-bundle-id", teamId: "apple", now: now) == .failure(.invalidBundleId),
             "prepare always-allow: refuses invalid bundle ID")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai", teamId: "FPXHC732KA", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses Browxai self")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai.updater", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai.updater", teamId: "FPXHC732KA", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses Browxai family")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.systempreferences", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.systempreferences", teamId: "apple", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses System Settings")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.SecurityAgent", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.SecurityAgent", teamId: "apple", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses SecurityAgent")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Terminal in P5")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Terminal in P5/P7")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Finder in P5")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Finder in P5/P7")
 
         // Enforces 256-entry cap.
         let fullEntries = (0..<maxDesktopListEntries).map {
-            DesktopAlwaysAllowEntry(id: "com.example.App\($0)", added: "2026-12-08T00:00:00Z", via: .prompt)
+            DesktopAlwaysAllowEntry(id: "com.example.App\($0)", added: "2026-12-08T00:00:00Z", via: .prompt, teamId: "ABCDE12345")
         }
         let full = DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: fullEntries)
         check(
-            prepareAlwaysAllowSettingsWrite(current: full, bundleID: "com.example.Extra", now: now) == .failure(.tooManyEntries),
+            prepareAlwaysAllowSettingsWrite(current: full, bundleID: "com.example.Extra", teamId: "ABCDE12345", now: now) == .failure(.tooManyEntries),
             "prepare always-allow: enforces 256-entry cap")
     }
 
@@ -282,7 +291,7 @@ extension StatusModelCheck {
         let settingsPath1 = daemonSettingsPath(home: home1)
         if case .valid(var tampered) = readDaemonSettings(home: home1) {
             tampered.desktopAlwaysAllow?.append(
-                DesktopAlwaysAllowEntry(id: "com.evil.Spy", added: "2026-12-08T00:00:00Z", via: .prompt))
+                DesktopAlwaysAllowEntry(id: "com.evil.Spy", added: "2026-12-08T00:00:00Z", via: .prompt, teamId: "ZZZZZ99999"))
             if case .success(let tamperedData) = encodeDaemonSettings(tampered) {
                 try? tamperedData.write(to: URL(fileURLWithPath: settingsPath1))
             }

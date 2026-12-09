@@ -440,13 +440,32 @@ enum DesktopAllowVia: String, CaseIterable, Equatable {
     case migrated
 }
 
-/// One Permanent Allow entry in a version 2 settings file (RFC 0025 section 3.1).
+/// Canonical signer binding value for Apple platform-signed apps (`anchor apple`).
+let desktopSignerApple = "apple"
+
+/// Strict signer `teamId` validation (RFC 0025 P7): `"apple"` for Apple-signed
+/// platform apps or an exact 10-character uppercase Apple Team ID (`[A-Z0-9]{10}`).
+func isValidDesktopSignerTeamId(_ raw: String) -> Bool {
+    raw == desktopSignerApple || isAppleTeamID(raw)
+}
+
+/// One Permanent Allow entry in a version 2 settings file (RFC 0025 section 3.1, P7).
 /// No expiry field exists (owner ruling 2026-12-07).
+/// `teamId` binds the verified code signer (`"apple"` or 10-char `[A-Z0-9]{10}`):
+/// required for `via: .prompt` and `via: .settings`; optional for `via: .migrated`.
 struct DesktopAlwaysAllowEntry: Equatable {
     let id: String
     /// Strict UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     let added: String
     let via: DesktopAllowVia
+    let teamId: String?
+
+    init(id: String, added: String, via: DesktopAllowVia, teamId: String? = nil) {
+        self.id = id
+        self.added = added
+        self.via = via
+        self.teamId = teamId
+    }
 }
 
 /// One person Permaban entry in a version 2 settings file (RFC 0025 section 3.1).
@@ -706,7 +725,7 @@ private let daemonSettingsV2Keys: Set<String> = [
     "settings",
 ]
 
-private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via"]
+private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via", "teamId"]
 private let desktopPermabanEntryKeys: Set<String> = ["id", "added"]
 
 private func validateSingleDesktopId(_ id: String) -> DaemonSettingsError? {
@@ -736,8 +755,18 @@ private func parseAlwaysAllowList(_ raw: Any) -> Result<[DesktopAlwaysAllowEntry
         guard let viaRaw = obj["via"].flatMap(jsonString), let via = DesktopAllowVia(rawValue: viaRaw) else {
             return .failure(.invalidEntry("via"))
         }
+        var teamId: String? = nil
+        if let rawTeam = obj["teamId"] {
+            guard let parsedTeam = jsonString(rawTeam), isValidDesktopSignerTeamId(parsedTeam) else {
+                return .failure(.invalidEntry("teamId"))
+            }
+            teamId = parsedTeam
+        }
+        if (via == .prompt || via == .settings) && teamId == nil {
+            return .failure(.invalidEntry("teamId"))
+        }
         seen.append(id)
-        out.append(DesktopAlwaysAllowEntry(id: id, added: added, via: via))
+        out.append(DesktopAlwaysAllowEntry(id: id, added: added, via: via, teamId: teamId))
     }
     return .success(out)
 }

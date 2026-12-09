@@ -385,6 +385,14 @@ export interface DesktopGuard {
   /** Emit a `desktop-open-notice` frame on the operator channel when a saved
    *  file allow (row R4 or R5) permits an open or launch (RFC 0025 section 3.5). */
   notifySavedAllowOpen?(identity: string, verdict: DesktopAppVerdict): void;
+  /** Re-verify a macOS app's code signature against its recorded signer `teamId`
+   *  before permitting a silent R4 open or launch (RFC 0025 P7). Returns
+   *  `{ ok: true }` when no team binding applies or verification succeeds. */
+  verifySavedAllowSigner?(
+    verb: DesktopAppVerb,
+    identity: string,
+    pid?: number,
+  ): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 
 /** The app process a session is bound to. */

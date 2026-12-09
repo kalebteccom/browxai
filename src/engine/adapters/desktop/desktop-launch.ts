@@ -58,6 +58,7 @@ import {
   desktopAppsExpiresFrom,
   desktopAppsFrom,
   desktopAppsSourceFrom,
+  desktopAppsTeamsFrom,
   desktopPermabanFrom,
   desktopTargetFrom,
   humanIdleMsFrom,
@@ -81,6 +82,7 @@ import {
   resolveEffectiveDesktopLists,
   type DesktopPolicyRuntime,
 } from "./desktop-prompt-cooldown.js";
+import type { MacosDesktopSignerVerifier } from "./desktop-signer-verify.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
@@ -119,6 +121,8 @@ export interface DesktopLaunchDeps {
   highReachAlwaysAllow?: boolean;
   /** Override app-context detection for user-facing error hints. Defaults to `isRunningInMacosApp()`. */
   runningInApp?: boolean;
+  /** Override macOS signer verification for R4 opens (tests only). */
+  verifySigner?: MacosDesktopSignerVerifier;
 }
 
 const OS_NAME: Readonly<Record<DesktopPlatform, string>> = {
@@ -245,6 +249,7 @@ export async function launchDesktopSession(
   const apps = desktopAppsFrom(env, platform);
   const permaban = desktopPermabanFrom(env, platform);
   const fileAllowsFromEnv = desktopAppsSourceFrom(env, platform, apps);
+  const fileAllowTeamsFromEnv = desktopAppsTeamsFrom(env, platform, fileAllowsFromEnv);
   const expires = desktopAppsExpiresFrom(env, platform);
   const limits = desktopLimitsFrom(env);
   // Read only to refuse a bad value at open. The input and snapshot paths that
@@ -259,6 +264,7 @@ export async function launchDesktopSession(
     fileAllowsFromEnv,
     permaban,
     runtime,
+    fileAllowTeamsFromEnv,
   );
   const effectiveApps = effective.apps;
   const effectivePermaban = effective.permaban;
@@ -288,15 +294,36 @@ export async function launchDesktopSession(
   const guard = new SessionDesktopGuard(platform, apps, limits, deps.now, {
     permaban,
     fileAllows: fileAllowsFromEnv,
+    fileAllowTeams: fileAllowTeamsFromEnv,
     expires,
     appChannel: isAppChannel,
     highReachAlwaysAllow: deps.highReachAlwaysAllow,
     runtime,
     onOpenNotice: (notice) => deps.operator?.sendDesktopOpenNotice?.(notice),
+    verifySigner: deps.verifySigner,
   });
   const identity = formatIdentity(wanted);
-  const verdict = guard.verdict("open", identity);
+  let verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
+  // RFC 0025 P7: Re-verify the macOS code signature and bound signer teamId
+  // before permitting a silent R4/R5 open. Fail closed to an interactive
+  // prompt (no rememberable, no silent open notice) on any mismatch or error.
+  if (verdict.kind === "allow" && verdict.openNoticeVia) {
+    const signerCheck = await guard.verifySavedAllowSigner("open", identity);
+    if (!signerCheck.ok) {
+      log.warn("desktop-allow-signer-mismatch", {
+        platform,
+        verb: "open",
+        reason: signerCheck.reason,
+      });
+      verdict = {
+        kind: "confirm",
+        identity,
+        why: "saved signer verification failed, so every session open asks a person",
+        ...(verdict.category ? { category: verdict.category } : {}),
+      };
+    }
+  }
   if (verdict.kind === "allow" && verdict.audit) {
     log.info(`desktop open ${identity} via always-allow (${verdict.category})`);
   }
@@ -372,6 +399,22 @@ export async function launchDesktopSession(
         DESKTOP_EXTRA_CODES.needsPerson,
         `Standing allow for "${identity}" was revoked before attach; a person must approve opening it.`,
       );
+    }
+    // Re-verify the running process's exact bundle signature before claiming
+    // the lease on a silent R4/R5 open, blocking a rogue running binary swap.
+    if (verdict.kind === "allow" && verdict.openNoticeVia) {
+      const pidSignerCheck = await guard.verifySavedAllowSigner("open", identity, app.pid);
+      if (!pidSignerCheck.ok) {
+        log.warn("desktop-allow-signer-mismatch", {
+          platform,
+          verb: "open",
+          reason: pidSignerCheck.reason,
+        });
+        throw new DesktopError(
+          DESKTOP_EXTRA_CODES.needsPerson,
+          `Running process for "${identity}" failed saved signer verification; a person must approve opening it.`,
+        );
+      }
     }
     const release = (deps.leases ?? DESKTOP_LEASES).claim(
       app.pid,

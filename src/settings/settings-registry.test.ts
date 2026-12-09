@@ -36,11 +36,11 @@ describe("settings registry loader and validator", () => {
     expect(validateSettingsRegistry(JSON.parse(TEXT))).toEqual([]);
     const loaded = loadSettingsRegistry();
     expect(loaded.version).toBe(1);
-    expect(loaded.entries.length).toBe(114);
+    expect(loaded.entries.length).toBe(115);
     expect(loaded.entries.filter((e) => e.status === "settable")).toHaveLength(81);
     expect(loaded.entries.filter((e) => e.status === "hard-line")).toHaveLength(12);
     expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(8);
-    expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(13);
+    expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(14);
   });
 
   it("every named validator is referenced by at least one settable entry", () => {
