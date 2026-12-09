@@ -7,8 +7,6 @@
 import AppKit
 import Foundation
 
-let statusPopoverWidth: CGFloat = 320
-
 /// Anything a row can hand to its controller when clicked or flipped.
 protocol RowActionCarrying: AnyObject {
     var rowAction: MenuRow.Action { get }
@@ -113,7 +111,8 @@ final class StatusPopoverViewController: NSViewController {
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 10
-        root.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 12, right: 16)
+        root.edgeInsets = NSEdgeInsets(
+            top: 14, left: statusPopoverHorizontalInset, bottom: 12, right: statusPopoverHorizontalInset)
         root.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(root)
         NSLayoutConstraint.activate([
@@ -132,8 +131,20 @@ final class StatusPopoverViewController: NSViewController {
             root.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
-        let inner = statusPopoverWidth - 32
+        let inner = statusPopoverWidth - statusPopoverHorizontalInset * 2
 
+        if let finishSetup = model.finishSetupLine, !finishSetup.isEmpty {
+            let setupRow = PopoverRow(
+                title: finishSetup,
+                detail: "Pick up where you left off",
+                state: .off,
+                actionTitle: "Continue",
+                action: .resumeOnboarding,
+                actionEnabled: true
+            )
+            root.addArrangedSubview(makeRow(setupRow, width: inner))
+            root.addArrangedSubview(makeSeparator(width: inner))
+        }
         root.addArrangedSubview(makeHeader(model, width: inner))
         root.addArrangedSubview(makeSeparator(width: inner))
         for row in model.rows {
@@ -167,9 +178,10 @@ final class StatusPopoverViewController: NSViewController {
         root.addArrangedSubview(makeFooter(model, width: inner))
 
         view.layoutSubtreeIfNeeded()
-        let height = root.fittingSize.height
-        preferredContentSize = NSSize(width: statusPopoverWidth, height: height)
-        view.setFrameSize(NSSize(width: statusPopoverWidth, height: height))
+        let height = ceil(root.fittingSize.height)
+        let size = NSSize(width: statusPopoverWidth, height: height)
+        preferredContentSize = size
+        view.setFrameSize(size)
     }
 
     // MARK: - Pieces
@@ -221,24 +233,31 @@ final class StatusPopoverViewController: NSViewController {
     private func makeFooter(_ model: PopoverModel, width: CGFloat) -> NSView {
         let version = makeLabel(
             model.footer, font: .systemFont(ofSize: 11), color: .tertiaryLabelColor)
-        let quit = ActionButton(
-            title: "Quit", target: self, action: #selector(rowButtonClicked(_:)))
-        quit.rowAction = .quit
-        quit.bezelStyle = .rounded
-        quit.controlSize = .small
-        quit.setContentHuggingPriority(.required, for: .horizontal)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        version.toolTip = model.footer.isEmpty ? nil : model.footer
+        version.cell?.truncatesLastVisibleLine = true
+        version.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        version.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let open = ActionButton(
             title: "Open Browxai", target: self, action: #selector(rowButtonClicked(_:)))
         open.rowAction = .openCompanion
         open.bezelStyle = .rounded
         open.controlSize = .small
         open.setContentHuggingPriority(.required, for: .horizontal)
-        let stack = NSStackView(views: [version, spacer, open, quit])
+        open.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let quit = ActionButton(
+            title: "Quit", target: self, action: #selector(rowButtonClicked(_:)))
+        quit.rowAction = .quit
+        quit.bezelStyle = .rounded
+        quit.controlSize = .small
+        quit.setContentHuggingPriority(.required, for: .horizontal)
+        quit.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stack = NSStackView(views: [version, open, quit])
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 8
+        stack.spacing = statusPopoverFooterSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.widthAnchor.constraint(equalToConstant: width).isActive = true
         return stack
@@ -253,5 +272,335 @@ final class StatusPopoverViewController: NSViewController {
 
     @objc private func rowButtonClicked(_ sender: Any) {
         if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+    }
+}
+
+/// Borderless menu bar panel that can become key (for Escape and keyboard navigation)
+/// without becoming the main window.
+private final class StatusMenuPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Native `.menu` frosted glass backdrop with rounded corners and a dynamic 1px
+/// separator border that tracks Light Mode and Dark Mode automatically.
+private final class StatusPanelBackgroundView: NSVisualEffectView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        super.updateLayer()
+        applyAppearanceBorder()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceBorder()
+    }
+
+    func applyAppearanceBorder() {
+        guard let layer = layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+}
+
+private func makeRoundedPanelMaskImage(cornerRadius: CGFloat) -> NSImage {
+    let edge = cornerRadius * 2 + 2
+    let size = NSSize(width: edge, height: edge)
+    let image = NSImage(size: size, flipped: false) { rect in
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        return true
+    }
+    image.capInsets = NSEdgeInsets(
+        top: cornerRadius, left: cornerRadius, bottom: cornerRadius, right: cornerRadius)
+    image.resizingMode = .stretch
+    return image
+}
+
+/// Owns the borderless `.menu`-material status bar panel, its anchoring/resizing
+/// geometry, and its click-outside/focus dismissal monitors and observers.
+///
+/// Security and privacy: the global monitor watches mouse-down events only (no
+/// global key monitoring, no CGEventTap, no Input Monitoring permission) and
+/// logs zero event contents. Escape is handled exclusively via the local monitor.
+/// The panel runs at `.floating` level so modal approval alerts (`.modalPanel`)
+/// and system dialogs always sit above it.
+final class StatusMenuPanelController {
+    var onAction: ((MenuRow.Action) -> Void)? {
+        get { contentViewController.onAction }
+        set { contentViewController.onAction = newValue }
+    }
+    var onDidClose: (() -> Void)?
+    private(set) var isShown = false
+
+    private let panel: StatusMenuPanel
+    private let backgroundView: StatusPanelBackgroundView
+    private let contentViewController = StatusPopoverViewController()
+    private weak var anchorButton: NSStatusBarButton?
+    private var globalMouseMonitor: Any?
+    private var localEventMonitor: Any?
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+
+    init() {
+        let initialRect = NSRect(x: 0, y: 0, width: statusPopoverWidth, height: 200)
+        panel = StatusMenuPanel(
+            contentRect: initialRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        // `.floating` (3) sits above normal app windows (0) and strictly below
+        // `.modalPanel` (8), approval alerts, Touch ID prompts, and system menus.
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
+        panel.setAccessibilityRole(.popover)
+        panel.setAccessibilityLabel("Browxai")
+
+        backgroundView = StatusPanelBackgroundView(frame: initialRect)
+        backgroundView.material = .menu
+        backgroundView.blendingMode = .behindWindow
+        backgroundView.state = .active
+        backgroundView.maskImage = makeRoundedPanelMaskImage(cornerRadius: statusPopoverCornerRadius)
+        backgroundView.wantsLayer = true
+        backgroundView.layer?.cornerRadius = statusPopoverCornerRadius
+        backgroundView.layer?.masksToBounds = true
+        backgroundView.layer?.borderWidth = 1
+        backgroundView.autoresizingMask = [.width, .height]
+        backgroundView.applyAppearanceBorder()
+
+        let contentView = contentViewController.view
+        contentView.frame = backgroundView.bounds
+        contentView.autoresizingMask = [.width, .height]
+        backgroundView.addSubview(contentView)
+        panel.contentView = backgroundView
+    }
+
+    deinit {
+        removeDismissalMonitors()
+    }
+
+    func update(_ model: PopoverModel) {
+        contentViewController.update(model)
+        applyCurrentContentSize()
+    }
+
+    func show(relativeTo button: NSStatusBarButton) {
+        anchorButton = button
+        let size = currentPanelSize()
+        let frame = computeAnchoredFrame(for: button, size: size)
+        panel.setFrame(frame, display: true)
+        syncSubviewFrames(to: frame.size)
+        backgroundView.applyAppearanceBorder()
+        isShown = true
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.invalidateShadow()
+        installDismissalMonitors()
+    }
+
+    /// Idempotent close: tears down all monitors and observers, hides the panel,
+    /// and notifies `onDidClose` once per open session.
+    func close() {
+        removeDismissalMonitors()
+        panel.orderOut(nil)
+        anchorButton = nil
+        guard isShown else { return }
+        isShown = false
+        onDidClose?()
+    }
+
+    // MARK: - Sizing and positioning
+
+    private func currentPanelSize() -> CGSize {
+        let preferred = contentViewController.preferredContentSize
+        return CGSize(
+            width: max(statusPopoverWidth, preferred.width),
+            height: max(1, preferred.height)
+        )
+    }
+
+    private func anchorScreenFrame(for button: NSStatusBarButton) -> CGRect? {
+        guard let window = button.window else { return nil }
+        let inWindow = button.convert(button.bounds, to: nil)
+        return window.convertToScreen(inWindow)
+    }
+
+    private func computeAnchoredFrame(for button: NSStatusBarButton, size: CGSize) -> CGRect {
+        let visibleFrame =
+            button.window?.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let anchorRect =
+            anchorScreenFrame(for: button)
+            ?? CGRect(x: visibleFrame.maxX - 32, y: visibleFrame.maxY, width: 24, height: 24)
+        return popoverPanelFrame(
+            anchorRect: anchorRect,
+            panelSize: size,
+            visibleFrame: visibleFrame
+        )
+    }
+
+    private func applyCurrentContentSize() {
+        let size = currentPanelSize()
+        guard isShown else {
+            panel.setContentSize(size)
+            syncSubviewFrames(to: size)
+            return
+        }
+        let nextFrame: CGRect
+        if let button = anchorButton, button.window != nil {
+            nextFrame = computeAnchoredFrame(for: button, size: size)
+        } else {
+            let visibleFrame =
+                panel.screen?.visibleFrame
+                ?? NSScreen.main?.visibleFrame
+                ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            nextFrame = popoverResizedPanelFrame(
+                currentFrame: panel.frame,
+                newSize: size,
+                visibleFrame: visibleFrame
+            )
+        }
+        panel.setFrame(nextFrame, display: true)
+        syncSubviewFrames(to: nextFrame.size)
+        panel.invalidateShadow()
+    }
+
+    private func syncSubviewFrames(to size: CGSize) {
+        let bounds = NSRect(origin: .zero, size: size)
+        backgroundView.frame = bounds
+        contentViewController.view.frame = bounds
+    }
+
+    // MARK: - Monitors and observers
+
+    private func installDismissalMonitors() {
+        removeDismissalMonitors()
+
+        // Global monitor: mouse-down ONLY (no key events, no CGEventTap, no Input Monitoring).
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            guard let self = self, self.isShown else { return }
+            let anchorFrame = self.anchorButton.flatMap { self.anchorScreenFrame(for: $0) }
+            if shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: NSEvent.mouseLocation,
+                panelFrame: self.panel.frame,
+                anchorFrame: anchorFrame,
+                modalActive: NSApp.modalWindow != nil
+            ) {
+                self.close()
+            }
+        }
+
+        // Local monitor: Escape key and clicks inside other Browxai windows.
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self = self, self.isShown else { return event }
+            let isKeyDown = event.type == .keyDown
+            let keyCode: UInt16 = isKeyDown ? event.keyCode : 0
+            let decision = popoverLocalEventDecision(
+                isKeyDown: isKeyDown,
+                keyCode: keyCode,
+                isTargetPanelWindow: event.window === self.panel,
+                isTargetAnchorWindow: self.anchorButton?.window != nil
+                    && event.window === self.anchorButton?.window,
+                modalActive: NSApp.modalWindow != nil
+            )
+            switch decision {
+            case .passThrough:
+                return event
+            case .dismissAndPassThrough:
+                self.close()
+                return event
+            case .dismissAndConsume:
+                self.close()
+                return nil
+            }
+        }
+
+        let center = NotificationCenter.default
+        notificationObservers.append(
+            center.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: NSApp,
+                queue: .main
+            ) { [weak self] _ in
+                self?.close()
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self = self, self.isShown else { return }
+                let becameKey = note.object as? NSWindow
+                if shouldDismissPanelOnWindowDidBecomeKey(isPanelWindow: becameKey === self.panel) {
+                    self.close()
+                }
+            }
+        )
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        workspaceObservers.append(
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self = self, self.isShown else { return }
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                    return
+                }
+                if shouldDismissPanelOnActivatedApplication(
+                    activatedPID: app.processIdentifier,
+                    ownPID: ownPID
+                ) {
+                    self.close()
+                }
+            }
+        )
+        workspaceObservers.append(
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.close()
+            }
+        )
+    }
+
+    private func removeDismissalMonitors() {
+        if let monitor = globalMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalMouseMonitor = nil
+        }
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+        let center = NotificationCenter.default
+        for observer in notificationObservers {
+            center.removeObserver(observer)
+        }
+        notificationObservers.removeAll()
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
     }
 }

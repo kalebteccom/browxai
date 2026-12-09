@@ -130,7 +130,8 @@ Usage: browxai [subcommand]
                                 refuses with a hint either way).
   BROWX_TOOL_PROFILE=core       make tools/list report a short set of ${CORE_TOOLS.length} core tools,
                                 your plugin tools and tool_catalog, which names the
-                                rest (default: full). Every tool stays callable by name.
+                                rest (default: full; agy-compact compacts each tool
+                                under 1,100 B). Every tool stays callable by name.
   BROWX_CHROMIUM_SANDBOX=on     Chromium's OS sandbox for the browsers browxai launches:
                                 auto (default) turns it on when the host supports it
                                 and falls back to --no-sandbox with a warning, on

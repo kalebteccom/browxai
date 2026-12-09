@@ -275,28 +275,105 @@ func performStopDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval =
     return "Stop recorded (helper still answering; it was not started with --managed)"
 }
 
+/// Stop and restart the nested desktop helper so newly granted Screen Recording takes effect.
+/// If the running helper was started outside `--managed` and does not stop, clears the Stop
+/// marker before returning so future daemon launches are not blocked by a stale Stop marker.
+func performRestartDesktopHelper(
+    appBundleURL: URL,
+    socketPath: String,
+    pollTimeoutSec: TimeInterval = 5.0,
+    strings: AppStrings = .mainBundle
+) -> String {
+    let markerPath = desktopHelperStopMarkerPath(socketPath: socketPath)
+    return restartDesktopHelperWithSeams(
+        stopMarkerPath: markerPath,
+        writeStopMarker: { writeDesktopHelperStopMarker(at: $0) },
+        clearStopMarker: { clearDesktopHelperStopMarker(at: $0) },
+        waitForStop: {
+            let deadline = CFAbsoluteTimeGetCurrent() + pollTimeoutSec
+            while CFAbsoluteTimeGetCurrent() < deadline {
+                if case .notRunning = probeDesktopHelperHello(socketPath: socketPath, timeoutSec: 0.75) {
+                    return true
+                }
+                usleep(200_000)
+            }
+            return false
+        },
+        startHelper: {
+            performStartDesktopHelper(
+                appBundleURL: appBundleURL,
+                socketPath: socketPath,
+                pollTimeoutSec: pollTimeoutSec
+            )
+        },
+        strings: strings
+    )
+}
+
 // MARK: - Permissions request & System Settings panes
 
-func performRequestHelperPermissions(socketPath: String, timeoutSec: TimeInterval = 2.0) -> String {
+enum HelperPermissionRequestOutcome: Equatable {
+    case ok(HelperPermissionsResult)
+    case notRunning
+    case error(String)
+}
+
+/// Send `requestPermissions` with an optional strictly allowlisted `kind` (`accessibility` or
+/// `screenRecording`), returning the parsed permission flags so the wizard can update per-row state.
+func requestHelperPermissionsDetailed(
+    socketPath: String,
+    kind: AppWizardPermissionKind? = nil,
+    timeoutSec: TimeInterval = 2.0
+) -> HelperPermissionRequestOutcome {
+    guard let requestLine = helperRequestPermissionsLine(kind: kind?.rawValue) else {
+        return .error("invalid permission kind")
+    }
     let call = sendDesktopHelperRPC(
         socketPath: socketPath,
-        requestLine: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"requestPermissions\",\"params\":{}}\n",
+        requestLine: requestLine,
         timeoutSec: timeoutSec
     )
     switch call {
     case .notRunning:
-        return "Helper is not running (start helper first)"
+        return .notRunning
     case .failed(let reason):
-        return "Permission request failed: \(reason)"
+        return .error(reason)
     case .response(let data):
         switch parseHelperPermissionsResponse(data) {
         case .ok(let perms):
+            return .ok(perms)
+        case .error(let reason):
+            return .error(reason)
+        }
+    }
+}
+
+func performRequestHelperPermissions(
+    socketPath: String,
+    kind: AppWizardPermissionKind? = nil,
+    timeoutSec: TimeInterval = 2.0,
+    strings: AppStrings = .mainBundle
+) -> String {
+    switch requestHelperPermissionsDetailed(socketPath: socketPath, kind: kind, timeoutSec: timeoutSec) {
+    case .notRunning:
+        return strings.text("wizard.permissions.helper-not-running")
+    case .error(let reason):
+        return strings.text("wizard.permissions.request-failed", ["reason": reason])
+    case .ok(let perms):
+        switch kind {
+        case .accessibility?:
+            return perms.accessibility
+                ? strings.text("wizard.permissions.accessibility-allowed")
+                : strings.text("wizard.permissions.accessibility-prompted")
+        case .screenRecording?:
+            return perms.screenRecording
+                ? strings.text("wizard.permissions.screen-recording-allowed")
+                : strings.text("wizard.permissions.screen-recording-prompted")
+        case nil:
             if perms.accessibility && perms.screenRecording {
                 return "Accessibility and Screen Recording granted"
             }
             return "Prompt sent (finish granting in System Settings)"
-        case .error(let reason):
-            return "Permission request error: \(reason)"
         }
     }
 }

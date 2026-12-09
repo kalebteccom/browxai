@@ -574,13 +574,18 @@ func prepareCapabilityChange(
             guard let t = capabilityTier(c), t.offeredInPane else { return false }
             return !t.turningOnNeedsOwnerAuthentication || fileList.contains(c)
         }
-        var next = ceiling.filter(keeps)
-        if on { next.insert(name) } else { next.remove(name) }
-        if settingsChanges && next.isEmpty {
+        let nextList = capabilityToggleNextList(
+            name: name,
+            on: on,
+            settingsFile: settings.capabilities,
+            inherited: files.inheritedCapabilities,
+            settingsFileUnusable: daemonSettingsUnusable(files)
+        )
+        if settingsChanges && nextList.isEmpty {
             return refuse(DaemonSettingsError.emptyCapabilities.message + " Nothing was changed.")
         }
         var updated = settings
-        updated.capabilities = tableOrdered(next)
+        updated.capabilities = nextList
         guard let base = capabilityConfirmation(
             on ? .turnOn(name) : .turnOff(name), openSessions: nil, configDisplayPath: configLabel, restartsDaemon: restarts)
         else { return refuse("\(name) is set in the environment only. Nothing was changed.") }

@@ -339,6 +339,23 @@ func probeDesktopHelperHello(socketPath: String, timeoutSec: TimeInterval = 1.0)
     }
 }
 
+/// Probe whether the running daemon answers an MCP `initialize` handshake on its Unix socket.
+func probeDaemonSocketAnswering(socketPath: String, timeoutSec: TimeInterval = 1.5) -> Bool {
+    let requestLine =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"browxai-app-probe\",\"version\":\"1.0\"}}}\n"
+    let call = sendDesktopHelperRPC(
+        socketPath: socketPath,
+        requestLine: requestLine,
+        timeoutSec: timeoutSec
+    )
+    switch call {
+    case .response(let data):
+        return parseDaemonInitializeResponse(data)
+    case .notRunning, .failed:
+        return false
+    }
+}
+
 // MARK: - Code signature & local bundle metadata
 
 func readOwnTeamID() -> String? {

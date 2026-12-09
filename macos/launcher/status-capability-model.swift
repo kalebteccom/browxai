@@ -1066,7 +1066,7 @@ let configListKeys: [String] = [
 /// `TOOL_LIST_MODES`, `TOOL_PROFILES` and `CHROMIUM_SANDBOX_MODES`, in that key order.
 let configModeKeys: [(key: String, modes: [String])] = [
     ("toolList", ["all", "enabled"]),
-    ("toolProfile", ["full", "core"]),
+    ("toolProfile", ["full", "core", "agy-compact"]),
     ("chromiumSandbox", ["auto", "on", "off"]),
 ]
 

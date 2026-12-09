@@ -276,7 +276,7 @@ extension StatusModelCheck {
         let input = sectionInput(sectionModel(.available(version: "0.27.0")))
         let settings = buildCompanionSettings(snap, macOSVersion: "14", homeDirectory: "/Users/t", updates: input)
         check(settings.updates == buildUpdateSection(input), "settings: the Updates section is the model's")
-        check(settings.buttons.map { $0.title } == ["Show welcome", "All release notes", "Copy diagnostics", "Quit Browxai"], "settings: the other buttons stay")
+        check(settings.buttons.map { $0.title } == ["Set up again", "All release notes", "Copy diagnostics", "Quit Browxai"], "settings: the other buttons stay")
         check(settings.buttons[1].action == .openReleaseNotes(tag: nil), "settings: All release notes opens the list")
     }
 

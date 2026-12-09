@@ -92,7 +92,7 @@ Install with Homebrew (also links `browxai` onto your `PATH`):
 brew install --cask kalebteccom/tap/browxai
 ```
 
-Or download `browxai-<version>-macos-arm64.zip` and its `.sha256` file from the [latest GitHub Release](https://github.com/kalebteccom/browxai/releases/latest), verify the checksum with `shasum -a 256 -c browxai-<version>-macos-arm64.zip.sha256`, drag `Browxai.app` into `/Applications`, and open it. Update later with `brew upgrade --cask browxai` (or a newer release zip). Full walkthrough on [browxai.com/getting-started](https://browxai.com/getting-started/#personal-mac-download-the-app) ([Español](https://browxai.com/es/getting-started/#mac-personal-descarga-la-app)).
+Or download `browxai-<version>-macos-universal.zip` (Apple Silicon and Intel) and its `.sha256` file from the [latest GitHub Release](https://github.com/kalebteccom/browxai/releases/latest), verify the checksum with `shasum -a 256 -c browxai-<version>-macos-universal.zip.sha256`, drag `Browxai.app` into `/Applications`, and open it. Update later with `brew upgrade --cask browxai` (or a newer release zip). Full walkthrough on [browxai.com/getting-started](https://browxai.com/getting-started/#personal-mac-download-the-app) ([Español](https://browxai.com/es/getting-started/#mac-personal-descarga-la-app)).
 
 Prefer the command line on your Mac? Follow the section below.
 

@@ -360,5 +360,75 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.dry-run.replace": "Se reemplazaría el enlace de browxai en {dir}",
   "installer.next-step": "Ejecuta {command}",
 
+  "wizard.example.window-title": "Ejemplo de aviso de aprobación",
+  "wizard.example.badge": "Ejemplo",
+  "wizard.example.note": "Solo es un ejemplo. No se envía ni se guarda nada.",
+  "wizard.example.close": "Cerrar ejemplo",
+  "wizard.consent.settings-changed":
+    "El archivo de ajustes de Browxai cambió mientras revisabas este paso. No se cambió nada. Inténtalo de nuevo.",
+  "wizard.consent.cannot-update":
+    "No se puede actualizar de forma segura el archivo de ajustes de Browxai. No se cambió nada.",
+  "wizard.consent.cannot-check":
+    "No se pudieron comprobar los ajustes propuestos de Browxai. No se cambió nada.",
+  "wizard.consent.invalid-value":
+    "Los ajustes propuestos de Browxai contienen un valor no válido. No se cambió nada.",
+  "wizard.consent.cancelled": "No se cambió nada.",
+  "wizard.consent.desktop-still-off":
+    "Las apps de escritorio siguen desactivadas en Browxai. Revisa tus ajustes guardados e inténtalo de nuevo.",
+  "wizard.consent.desktop-still-on":
+    "Las apps de escritorio siguen activadas en Browxai. Revisa tus ajustes guardados e inténtalo de nuevo.",
+  "wizard.consent.confirm-on.title": "¿Activar apps de escritorio?",
+  "wizard.consent.confirm-on.body":
+    "Los agentes conectados a Browxai podrán pedir permiso para leer o controlar apps del Mac. Browxai seguirá preguntando antes de abrir una app, y el siguiente paso te guía con Accesibilidad y Grabación de pantalla.",
+  "wizard.consent.confirm-on.confirm": "Activar",
+  "wizard.consent.confirm-off.title": "¿Desactivar apps de escritorio?",
+  "wizard.consent.confirm-off.body":
+    "Los agentes conectados a Browxai solo usarán navegadores hasta que vuelvas a activar las apps de escritorio.",
+  "wizard.consent.confirm-off.confirm": "Desactivar",
+  "wizard.consent.confirm.cancel": "Cancelar",
+  "wizard.permissions.restart-unmanaged":
+    "Browxai no pudo reiniciar el asistente de escritorio porque se inició fuera de la app. Cierra esa copia e inícialo desde Browxai.",
+  "wizard.permissions.stop-failed":
+    "No se pudo detener el asistente de escritorio ahora. Inténtalo de nuevo.",
+  "wizard.permissions.helper-not-running":
+    "El asistente de escritorio aún no está en marcha. Inícialo primero.",
+  "wizard.permissions.request-failed": "Error al pedir permiso: {reason}",
+  "wizard.permissions.accessibility-allowed": "Accesibilidad permitida",
+  "wizard.permissions.accessibility-prompted":
+    "Aviso enviado para Accesibilidad. Termina de permitirlo en Ajustes del Sistema.",
+  "wizard.permissions.screen-recording-allowed": "Grabación de pantalla permitida",
+  "wizard.permissions.screen-recording-prompted":
+    "Aviso enviado para Grabación de pantalla. Termina de permitirlo en Ajustes del Sistema.",
+  "wizard.command.move-to-applications":
+    "Mueve Browxai.app a Aplicaciones antes de instalar la herramienta de línea de comandos.",
+  "wizard.command.signed-required":
+    "Solo la copia firmada de Browxai.app puede instalar la herramienta de línea de comandos.",
+  "wizard.command.untrusted-app-folder":
+    "Browxai.app está en una carpeta que otros usuarios pueden cambiar, así que no se instaló.",
+  "wizard.command.cannot-install-copy":
+    "Esta copia de Browxai.app no puede instalar la herramienta de línea de comandos.",
+  "wizard.command.install-failed": "No se pudo instalar la herramienta de línea de comandos.",
+  "wizard.command.shadowed":
+    "Ya existe otro browxai en esa carpeta, así que Browxai lo dejó igual.",
+  "wizard.command.folder-changed":
+    "La carpeta de destino cambió durante la instalación. Inténtalo de nuevo.",
+  "wizard.command.folder-unsafe":
+    "No es seguro escribir en esa carpeta ahora, así que Browxai la dejó igual.",
+  "wizard.command.folder-failed":
+    "No se pudo instalar la herramienta de línea de comandos en esa carpeta.",
+  "wizard.command.installed": "Se instaló browxai {location}.",
+  "wizard.command.replaced":
+    "Se reemplazó el enlace anterior {location}. Si una terminal abierta usa la copia anterior, ejecuta hash -r.",
+  "wizard.command.already-installed": "browxai ya está instalado {location}.",
+  "wizard.command.paste-export-hint":
+    "Pega la línea export de arriba en Terminal para usarlo ahora mismo.",
+  "wizard.command.record-failed":
+    "Browxai no pudo actualizar su registro de desinstalación, así que quitarla después podría omitir este enlace.",
+  "wizard.command.replace-confirm.title": "¿Reemplazar el enlace anterior?",
+  "wizard.command.replace-confirm.body":
+    "Browxai puede reemplazar el enlace anterior para que apunte a esta app.",
+  "wizard.command.replace-confirm.confirm": "Reemplazar enlace",
+  "wizard.command.installing": "Instalando...",
+
   ...DESKTOP_ES,
 };

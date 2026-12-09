@@ -23,9 +23,10 @@
 # Optional environment
 #   BROWXAI_SOURCE_DIR    the source, as above. Default: this checkout.
 #   BROWXAI_ARCHS         architectures to build, space separated: arm64, x86_64, or
-#                         both (or the word universal). Default: arm64. The launcher
-#                         and the node binary always get the same list, because
-#                         release-app.sh requires it.
+#                         both (or the word universal). Default: universal (arm64 and
+#                         x86_64). Set BROWXAI_ARCHS=arm64 for a faster local dev build.
+#                         The launcher, node binary, and desktop helper always get the
+#                         same list, because release-app.sh requires it.
 #   BROWXAI_NODE_KEYRING  a GnuPG keyring file with the Node.js release keys. When set,
 #                         SHASUMS256.txt is also checked against its published
 #                         signature with gpgv. Without it, only the SHA-256 check runs.
@@ -119,7 +120,7 @@ ICON_SCRIPT="$SCRIPT_DIR/make-icon.sh"
 ICON_SOURCE="$REPO_ROOT/brand/browxai-glass-aurora-1024.png"
 [ -x "$ICON_SCRIPT" ] || die "missing executable $ICON_SCRIPT"
 [ -f "$ICON_SOURCE" ] || die "missing icon source $ICON_SOURCE"
-for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-helper-freshness-model.swift launcher/status-helper-freshness-io.swift launcher/status-start-agent-model.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-capability-model.swift launcher/status-capability-rows.swift launcher/status-capability-io.swift launcher/status-capability-write-model.swift launcher/status-capability-write-io.swift launcher/status-capability-pane-model.swift launcher/status-capability-pane-io.swift launcher/status-capability-toggle-model.swift launcher/status-capability-toggle-io.swift launcher/status-capability-pane.swift launcher/status-desktop-seal-model.swift launcher/status-desktop-seal-io.swift launcher/status-daemon-env-model.swift launcher/status-owner-auth-model.swift launcher/status-owner-auth.swift launcher/status-update-version-model.swift launcher/status-update-release-model.swift launcher/status-update-verify-model.swift launcher/status-update-schedule-model.swift launcher/status-update-state-model.swift launcher/status-update-machine-model.swift launcher/status-update-fetch-model.swift launcher/status-update-scheduler-model.swift launcher/status-update-state-io.swift launcher/status-update-session-io.swift launcher/status-update-coordinator.swift launcher/status-update-runner.swift launcher/status-update-notes-model.swift launcher/status-update-section-model.swift launcher/status-update-section.swift launcher/status-app-menu-model.swift launcher/status-operator-protocol-model.swift launcher/status-operator-server-model.swift launcher/status-operator-access-model.swift launcher/status-operator-io.swift launcher/status-operator-handoff-model.swift launcher/status-operator-handoff-io.swift launcher/status-operator-host-model.swift launcher/status-operator-host.swift launcher/status-strings-model.swift launcher/status-desktop-app-facts-model.swift launcher/status-desktop-app-facts-io.swift launcher/status-approval-model.swift launcher/status-prompt-model.swift launcher/status-prompt-flow-model.swift launcher/status-prompt-coordinator.swift launcher/status-prompt-alert.swift launcher/status-doctor-findings.generated.swift launcher/status-settings-registry.generated.swift launcher/status-settings-validator-model.swift launcher/status-desktop-usage-model.swift launcher/status-desktop-usage-io.swift launcher/status-desktop-lists-pane-model.swift launcher/status-desktop-lists-pane-io.swift launcher/status-desktop-lists-pane.swift launcher/status-advanced-model.swift launcher/status-effective-record-io.swift launcher/status-effective-record-model.swift launcher/status-wizard-model.swift launcher/en.lproj/Localizable.strings launcher/es.lproj/Localizable.strings launcher/status-setup-record-model.swift launcher/status-setup-record-io.swift launcher/status-first-run-model.swift launcher/status-health-model.swift launcher/status-bar.swift launcher/main.swift \
+for f in launcher/status-model.swift launcher/status-probes.swift launcher/status-actions.swift launcher/status-helper-freshness-model.swift launcher/status-helper-freshness-io.swift launcher/status-start-agent-model.swift launcher/status-icon.swift launcher/status-popover-model.swift launcher/status-popover.swift launcher/status-companion-model.swift launcher/status-companion.swift launcher/status-onboarding-model.swift launcher/status-onboarding.swift launcher/status-mcp-model.swift launcher/status-mcp-config.swift launcher/status-mcp-runner.swift launcher/status-mcp-json-model.swift launcher/status-mcp-json-io.swift launcher/status-capability-model.swift launcher/status-capability-rows.swift launcher/status-capability-io.swift launcher/status-capability-write-model.swift launcher/status-capability-write-io.swift launcher/status-capability-pane-model.swift launcher/status-capability-pane-io.swift launcher/status-capability-toggle-model.swift launcher/status-capability-toggle-io.swift launcher/status-capability-pane.swift launcher/status-desktop-seal-model.swift launcher/status-desktop-seal-io.swift launcher/status-daemon-env-model.swift launcher/status-owner-auth-model.swift launcher/status-owner-auth.swift launcher/status-update-version-model.swift launcher/status-update-release-model.swift launcher/status-update-verify-model.swift launcher/status-update-schedule-model.swift launcher/status-update-state-model.swift launcher/status-update-machine-model.swift launcher/status-update-fetch-model.swift launcher/status-update-scheduler-model.swift launcher/status-update-state-io.swift launcher/status-update-session-io.swift launcher/status-update-coordinator.swift launcher/status-update-runner.swift launcher/status-update-notes-model.swift launcher/status-update-section-model.swift launcher/status-update-section.swift launcher/status-app-menu-model.swift launcher/status-operator-protocol-model.swift launcher/status-operator-server-model.swift launcher/status-operator-access-model.swift launcher/status-operator-io.swift launcher/status-operator-handoff-model.swift launcher/status-operator-handoff-io.swift launcher/status-operator-host-model.swift launcher/status-operator-host.swift launcher/status-strings-model.swift launcher/status-desktop-app-facts-model.swift launcher/status-desktop-app-facts-io.swift launcher/status-approval-model.swift launcher/status-prompt-model.swift launcher/status-prompt-flow-model.swift launcher/status-prompt-coordinator.swift launcher/status-prompt-alert.swift launcher/status-doctor-findings.generated.swift launcher/status-settings-registry.generated.swift launcher/status-settings-validator-model.swift launcher/status-desktop-usage-model.swift launcher/status-desktop-usage-io.swift launcher/status-desktop-lists-pane-model.swift launcher/status-desktop-lists-pane-io.swift launcher/status-desktop-lists-pane.swift launcher/status-advanced-model.swift launcher/status-effective-record-io.swift launcher/status-effective-record-model.swift launcher/status-wizard-model.swift launcher/status-wizard-io.swift launcher/status-command-link-model.swift launcher/status-command-link-io.swift launcher/en.lproj/Localizable.strings launcher/es.lproj/Localizable.strings launcher/status-setup-record-model.swift launcher/status-setup-record-io.swift launcher/status-first-run-model.swift launcher/status-health-model.swift launcher/status-bar.swift launcher/main.swift \
   Info.plist.in launchagent.plist.in node-version.txt wrappers/browxai wrappers/browxai-cloud \
   desktop-helper/Info.plist.in desktop-helper/agent.plist.in \
   desktop-helper/protocol.swift desktop-helper/peer-auth.swift desktop-helper/accessibility.swift desktop-helper/capture.swift desktop-helper/ax-action-model.swift desktop-helper/ax-read-model.swift desktop-helper/ax-secure-model.swift desktop-helper/input.swift desktop-helper/lifecycle.swift desktop-helper/serve-model.swift desktop-helper/ax-tree-journal.swift desktop-helper/ax-tree.swift desktop-helper/human-idle-model.swift desktop-helper/ax-path-model.swift desktop-helper/ax-toggle-model.swift desktop-helper/main.swift; do
@@ -151,13 +152,13 @@ printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$
 BUNDLE_VERSION="${VERSION%%[-+]*}"
 
 # Architectures.
-ARCH_REQ="${BROWXAI_ARCHS:-arm64}"
+ARCH_REQ="${BROWXAI_ARCHS:-universal}"
 [ "$ARCH_REQ" != "universal" ] || ARCH_REQ="arm64 x86_64"
 ARCH_LIST=""
 for a in $ARCH_REQ; do
   case "$a" in
     arm64 | x86_64) ;;
-    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, or both." ;;
+    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, both, or universal." ;;
   esac
   case " $ARCH_LIST " in
     *" $a "*) die "BROWXAI_ARCHS lists $a twice" ;;
@@ -389,9 +390,12 @@ LAUNCHER_SOURCES=(
   "$MACOS_DIR/launcher/status-settings-validator-model.swift"
   "$MACOS_DIR/launcher/status-setup-record-model.swift"
   "$MACOS_DIR/launcher/status-setup-record-io.swift"
+  "$MACOS_DIR/launcher/status-command-link-model.swift"
+  "$MACOS_DIR/launcher/status-command-link-io.swift"
   "$MACOS_DIR/launcher/status-first-run-model.swift"
   "$MACOS_DIR/launcher/status-health-model.swift"
   "$MACOS_DIR/launcher/status-wizard-model.swift"
+  "$MACOS_DIR/launcher/status-wizard-io.swift"
   "$MACOS_DIR/launcher/status-bar.swift"
   "$MACOS_DIR/launcher/main.swift"
 )

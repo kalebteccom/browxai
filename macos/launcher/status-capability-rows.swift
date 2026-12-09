@@ -104,6 +104,36 @@ func capabilityCeiling(_ inputs: CapabilityRowInputs) -> (names: [String], sourc
     return (defaultCapabilityNames, .defaults)
 }
 
+/// Shared base-list computation for toggling one capability (`file -> BROWX_CAPABILITIES -> defaults`).
+/// Filters out non-pane capabilities and any inherited human-gate capability not already in the file,
+/// applies `on` for `name`, and returns the result in canonical `capabilityTierTable` order.
+/// Used by both `prepareCapabilityChange` (Capabilities pane) and `evaluateWizardDesktopAppsToggle` (App wizard).
+func capabilityToggleNextList(
+    name: String,
+    on: Bool,
+    settingsFile: [String]?,
+    inherited: [String]?,
+    settingsFileUnusable: Bool = false
+) -> [String] {
+    let inputs = CapabilityRowInputs(
+        settingsFile: settingsFile,
+        inherited: inherited,
+        settingsFileUnusable: settingsFileUnusable,
+        saved: SavedCapabilityLists(),
+        live: .stopped
+    )
+    let (ceilingNames, _) = capabilityCeiling(inputs)
+    let ceiling = Set(ceilingNames)
+    let fileList = settingsFile ?? []
+    func keeps(_ c: String) -> Bool {
+        guard let t = capabilityTier(c), t.offeredInPane else { return false }
+        return !t.turningOnNeedsOwnerAuthentication || fileList.contains(c)
+    }
+    var next = ceiling.filter(keeps)
+    if on { next.insert(name) } else { next.remove(name) }
+    return capabilityTierTable.map { $0.name }.filter { next.contains($0) }
+}
+
 func buildCapabilityRows(_ inputs: CapabilityRowInputs) -> [CapabilityRow] {
     let (ceilingList, source) = capabilityCeiling(inputs)
     let ceiling = Set(ceilingList)

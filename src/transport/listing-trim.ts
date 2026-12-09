@@ -26,6 +26,9 @@ import type {
   TransportSendOptions,
 } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage, RequestId } from "@modelcontextprotocol/sdk/types.js";
+import { compactToolDescriptor } from "../util/tool-compact.js";
+import type { ToolListing } from "../util/tool-list.js";
+import { isCompactProfile, isCoreSetProfile } from "../util/tool-profile.js";
 
 const DRAFT_07 = "http://json-schema.org/draft-07/schema#";
 const DIALECT_SENSITIVE_KEYS = ["definitions", "$ref", "additionalItems", "dependencies"];
@@ -40,8 +43,16 @@ function isDialectSensitive(node: unknown): boolean {
   return Object.values(obj).some(isDialectSensitive);
 }
 
-/** Decides whether a tool name appears in the listing. */
-export type ToolListFilter = (name: string) => boolean;
+/** Decides whether a tool entry appears in the listing. */
+export type ToolListFilter = (name: string, tool?: unknown) => boolean;
+
+/** Optional wire-level transforms applied to each kept `tools/list` entry. */
+export interface ToolListingTrimOptions {
+  /** Compact each tool descriptor for tight client byte caps (`agy-compact`). */
+  readonly compact?: boolean;
+  /** Strip `_meta` from compacted entries (used when projecting a daemon listing). */
+  readonly stripMeta?: boolean;
+}
 
 function toolName(tool: unknown): string | undefined {
   if (tool === null || typeof tool !== "object") return undefined;
@@ -80,6 +91,7 @@ function trimTool(tool: unknown): unknown {
 export function trimToolListing(
   message: JSONRPCMessage,
   isListed?: ToolListFilter,
+  opts?: ToolListingTrimOptions,
 ): JSONRPCMessage {
   if (!("result" in message)) return message;
   const result = message.result as { tools?: unknown } | undefined | null;
@@ -87,10 +99,13 @@ export function trimToolListing(
   const tools = isListed
     ? result.tools.filter((tool) => {
         const name = toolName(tool);
-        return name === undefined || isListed(name);
+        return name === undefined || isListed(name, tool);
       })
     : result.tools;
-  return { ...message, result: { ...result, tools: tools.map(trimTool) } };
+  const transform = opts?.compact
+    ? (tool: unknown) => compactToolDescriptor(trimTool(tool), { stripMeta: opts.stripMeta })
+    : trimTool;
+  return { ...message, result: { ...result, tools: tools.map(transform) } };
 }
 
 /** Wraps a transport and trims the response to each incoming `tools/list` request. */
@@ -105,6 +120,7 @@ export class ListingTrimTransport implements Transport {
   constructor(
     private readonly _inner: Transport,
     private readonly _isListed?: ToolListFilter,
+    private readonly _opts?: ToolListingTrimOptions,
   ) {
     _inner.onmessage = (message, extra) => {
       if ("method" in message && message.method === "tools/list" && "id" in message) {
@@ -134,7 +150,7 @@ export class ListingTrimTransport implements Transport {
 
   public send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
     if ("id" in message && message.id !== undefined && this._listingIds.delete(message.id)) {
-      return this._inner.send(trimToolListing(message, this._isListed), options);
+      return this._inner.send(trimToolListing(message, this._isListed, this._opts), options);
     }
     return this._inner.send(message, options);
   }
@@ -142,6 +158,18 @@ export class ListingTrimTransport implements Transport {
 
 /** The stdio transport `createServer().start()` connects, with the listing trim on.
  *  `isListed` filters the listing by tool name; omit it to list every tool. */
-export function createListingTrimStdioTransport(isListed?: ToolListFilter): Transport {
-  return new ListingTrimTransport(new StdioServerTransport(), isListed);
+export function createListingTrimStdioTransport(
+  isListed?: ToolListFilter,
+  opts?: ToolListingTrimOptions,
+): Transport {
+  return new ListingTrimTransport(new StdioServerTransport(), isListed, opts);
+}
+
+/** Wrap `inner` (or a new stdio transport when omitted) with the filter and compaction
+ *  implied by `listing`. */
+export function listingTransportFor(listing: ToolListing, inner?: Transport): Transport {
+  const filter =
+    listing.mode === "enabled" || isCoreSetProfile(listing.profile) ? listing.isListed : undefined;
+  const opts = isCompactProfile(listing.profile) ? { compact: true } : undefined;
+  return new ListingTrimTransport(inner ?? new StdioServerTransport(), filter, opts);
 }

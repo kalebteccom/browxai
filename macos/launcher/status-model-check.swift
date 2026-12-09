@@ -38,9 +38,11 @@
 // a fake file system and a temp directory, with the directory chain rule
 // (status-setup-record-check.swift), the first-run state (status-first-run-check.swift),
 // the Health pane model, detectors, Overview summary and Copy report
-// (status-health-check.swift), and the app wizard model, navigation, drafts, titles from
+// (status-health-check.swift), the app wizard model, navigation, drafts, titles from
 // state, RFC 0023 S4 desktop apps gate, shared findingsFrom goldens and record merge
-// checks (status-wizard-check.swift).
+// checks (status-wizard-check.swift), and the "Command line tool" rule, descriptor-checked
+// writer, `command-link.json`, login-shell PATH probe, and short-command snippets
+// against test/fixtures/command-link/cases.json (status-command-link-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -109,9 +111,12 @@
 //     macos/launcher/status-strings-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
+//     macos/launcher/status-command-link-model.swift macos/launcher/status-command-link-io.swift \
+//     macos/launcher/status-command-link-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
 //     macos/launcher/status-health-model.swift macos/launcher/status-health-check.swift \
-//     macos/launcher/status-wizard-model.swift macos/launcher/status-wizard-check.swift \
+//     macos/launcher/status-wizard-model.swift macos/launcher/status-wizard-io.swift \
+//     macos/launcher/status-wizard-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -877,6 +882,245 @@ enum StatusModelCheck {
             buildPopoverModel(popSnap(), feedback: ActionFeedback(message: "Copied")).feedback == "Copied",
             "popover: feedback passes through")
 
+        // Status menu panel geometry, clamping, top-anchored resizing, dismissal, and footer fit
+        let primaryVisible = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let panelSize = CGSize(width: statusPopoverWidth, height: 300)
+
+        // Normal placement centered under status item with exact gap below menu bar
+        let normalFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 1100, y: 875, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: primaryVisible,
+            gap: 6
+        )
+        check(normalFrame == CGRect(x: 934, y: 569, width: 360, height: 300),
+            "panel frame: normal centers under anchor with 6pt gap, got \(normalFrame)")
+        check(normalFrame.maxY == primaryVisible.maxY - 6,
+            "panel frame: top edge sits exactly gap below menu bar")
+
+        // Right-edge clamp (status item near rightmost edge of screen)
+        let rightEdgeFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 1404, y: 875, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: primaryVisible,
+            gap: 6
+        )
+        check(rightEdgeFrame.maxX == primaryVisible.maxX - statusPopoverScreenMargin,
+            "panel frame: right-edge clamps to visibleFrame.maxX - margin, got \(rightEdgeFrame)")
+        check(rightEdgeFrame.minX == 1440 - 360 - 8,
+            "panel frame: right-edge minX matches expected clamp")
+        check(rightEdgeFrame.maxY == 869,
+            "panel frame: right-edge keeps top edge below menu bar")
+
+        // Left-edge clamp (status item near leftmost edge of screen)
+        let leftEdgeFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 12, y: 875, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: primaryVisible,
+            gap: 6
+        )
+        check(leftEdgeFrame.minX == primaryVisible.minX + statusPopoverScreenMargin,
+            "panel frame: left-edge clamps to visibleFrame.minX + margin, got \(leftEdgeFrame)")
+        check(leftEdgeFrame.maxY == 869,
+            "panel frame: left-edge keeps top edge below menu bar")
+
+        // Second monitor with negative X coordinates (normal, right clamp, left clamp)
+        let leftMonitor = CGRect(x: -1920, y: 0, width: 1920, height: 1055)
+        let negNormal = popoverPanelFrame(
+            anchorRect: CGRect(x: -500, y: 1055, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: leftMonitor,
+            gap: 6
+        )
+        check(negNormal == CGRect(x: -666, y: 749, width: 360, height: 300),
+            "panel frame: negative-X monitor centers cleanly, got \(negNormal)")
+
+        let negRightClamp = popoverPanelFrame(
+            anchorRect: CGRect(x: -40, y: 1055, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: leftMonitor,
+            gap: 6
+        )
+        check(negRightClamp.maxX == -statusPopoverScreenMargin && negRightClamp.minX == -368,
+            "panel frame: negative-X monitor right-edge clamps cleanly, got \(negRightClamp)")
+
+        let negLeftClamp = popoverPanelFrame(
+            anchorRect: CGRect(x: -1910, y: 1055, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: leftMonitor,
+            gap: 6
+        )
+        check(negLeftClamp.minX == -1920 + statusPopoverScreenMargin,
+            "panel frame: negative-X monitor left-edge clamps cleanly, got \(negLeftClamp)")
+
+        // Anchor higher than visibleFrame.maxY (e.g. notch / tall menu bar) never overlaps menu bar
+        let highAnchorFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 900, y: 900, width: 28, height: 38),
+            panelSize: panelSize,
+            visibleFrame: primaryVisible,
+            gap: 6
+        )
+        check(highAnchorFrame.maxY == primaryVisible.maxY - 6,
+            "panel frame: anchor above visibleFrame.maxY still anchors below visibleFrame.maxY")
+
+        // Short screen never pushes panel top into the menu bar
+        let shortVisible = CGRect(x: 0, y: 0, width: 1280, height: 310)
+        let shortFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 800, y: 310, width: 28, height: 25),
+            panelSize: CGSize(width: 360, height: 300),
+            visibleFrame: shortVisible,
+            gap: 6
+        )
+        check(shortFrame.maxY <= shortVisible.maxY && shortFrame.minY >= shortVisible.minY,
+            "panel frame: short screen clamps without crossing menu bar, got \(shortFrame)")
+
+        // Ultra-narrow screen where panel is wider than visibleFrame keeps leading edge on screen
+        let narrowVisible = CGRect(x: 100, y: 0, width: 320, height: 800)
+        let narrowFrame = popoverPanelFrame(
+            anchorRect: CGRect(x: 200, y: 800, width: 28, height: 25),
+            panelSize: panelSize,
+            visibleFrame: narrowVisible,
+            gap: 6
+        )
+        check(narrowFrame.minX == narrowVisible.minX,
+            "panel frame: ultra-narrow screen aligns leading edge to visibleFrame.minX")
+
+        // Top-anchored resizing (feedback banner appears and disappears without jumping upward)
+        let grownFrame = popoverResizedPanelFrame(
+            currentFrame: normalFrame,
+            newSize: CGSize(width: statusPopoverWidth, height: 365),
+            visibleFrame: primaryVisible
+        )
+        check(grownFrame.maxY == normalFrame.maxY && grownFrame.minY == normalFrame.minY - 65,
+            "panel resize: growing height expands downward and keeps top edge anchored, got \(grownFrame)")
+        let shrunkFrame = popoverResizedPanelFrame(
+            currentFrame: grownFrame,
+            newSize: CGSize(width: statusPopoverWidth, height: 280),
+            visibleFrame: primaryVisible
+        )
+        check(shrunkFrame.maxY == normalFrame.maxY && shrunkFrame.height == 280,
+            "panel resize: shrinking height keeps top edge anchored, got \(shrunkFrame)")
+
+        // Dismissal state-machine rules (global mouse-down, local events, app activation, key window)
+        let anchorBox = CGRect(x: 1100, y: 875, width: 28, height: 25)
+        check(
+            shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 200, y: 400), panelFrame: normalFrame,
+                anchorFrame: anchorBox, modalActive: false),
+            "panel dismiss: global click outside dismisses")
+        check(
+            shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 1200, y: 885), panelFrame: normalFrame,
+                anchorFrame: anchorBox, modalActive: false),
+            "panel dismiss: global click on another menu bar item dismisses")
+        check(
+            !shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 1000, y: 700), panelFrame: normalFrame,
+                anchorFrame: anchorBox, modalActive: false),
+            "panel dismiss: global click inside panel frame does not dismiss")
+        check(
+            !shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 1110, y: 885), panelFrame: normalFrame,
+                anchorFrame: anchorBox, modalActive: false),
+            "panel dismiss: global click on own status bar button lets toggle close once")
+        check(
+            !shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 200, y: 400), panelFrame: normalFrame,
+                anchorFrame: anchorBox, modalActive: true),
+            "panel dismiss: global click never interferes while modal alert is active")
+        check(
+            shouldDismissPanelOnGlobalMouseDown(
+                mouseLocation: CGPoint(x: 10, y: 10), panelFrame: normalFrame,
+                anchorFrame: nil, modalActive: false),
+            "panel dismiss: global click with nil anchor frame dismisses")
+
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: true, keyCode: statusPopoverEscapeKeyCode,
+                isTargetPanelWindow: true, isTargetAnchorWindow: false, modalActive: false)
+                == .dismissAndConsume,
+            "panel dismiss: local Escape closes panel and consumes key event")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: true, keyCode: 36,
+                isTargetPanelWindow: true, isTargetAnchorWindow: false, modalActive: false)
+                == .passThrough,
+            "panel dismiss: local non-Escape key passes through")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: true, keyCode: statusPopoverEscapeKeyCode,
+                isTargetPanelWindow: false, isTargetAnchorWindow: false, modalActive: true)
+                == .passThrough,
+            "panel dismiss: local Escape passes through to active modal alert")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: false, keyCode: 0,
+                isTargetPanelWindow: true, isTargetAnchorWindow: false, modalActive: false)
+                == .passThrough,
+            "panel dismiss: local click inside panel passes through")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: false, keyCode: 0,
+                isTargetPanelWindow: false, isTargetAnchorWindow: true, modalActive: false)
+                == .passThrough,
+            "panel dismiss: local click on status bar anchor window passes through without double-toggle")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: false, keyCode: 0,
+                isTargetPanelWindow: false, isTargetAnchorWindow: false, modalActive: false)
+                == .dismissAndPassThrough,
+            "panel dismiss: local click on another Browxai window dismisses panel and passes click through")
+        check(
+            popoverLocalEventDecision(
+                isKeyDown: false, keyCode: 0,
+                isTargetPanelWindow: false, isTargetAnchorWindow: false, modalActive: true)
+                == .passThrough,
+            "panel dismiss: local click during active modal alert never interferes with alert")
+
+        check(
+            shouldDismissPanelOnActivatedApplication(activatedPID: 999, ownPID: 100),
+            "panel dismiss: activating another app dismisses")
+        check(
+            !shouldDismissPanelOnActivatedApplication(activatedPID: 100, ownPID: 100),
+            "panel dismiss: activating Browxai itself does not dismiss")
+        check(
+            shouldDismissPanelOnWindowDidBecomeKey(isPanelWindow: false),
+            "panel dismiss: another Browxai window or alert becoming key dismisses panel")
+        check(
+            !shouldDismissPanelOnWindowDidBecomeKey(isPanelWindow: true),
+            "panel dismiss: panel itself becoming key does not dismiss")
+
+        // Footer version non-truncation layout check (English & Spanish)
+        let footerFont = NSFont.systemFont(ofSize: 11)
+        func smallButtonWidth(_ title: String) -> CGFloat {
+            let btn = NSButton(title: title, target: nil, action: nil)
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            return ceil(btn.fittingSize.width)
+        }
+        let enFooterAvail = popoverFooterLabelAvailableWidth(
+            openButtonWidth: smallButtonWidth("Open Browxai"),
+            quitButtonWidth: smallButtonWidth("Quit")
+        )
+        let esFooterAvail = popoverFooterLabelAvailableWidth(
+            openButtonWidth: smallButtonWidth("Abrir Browxai"),
+            quitButtonWidth: smallButtonWidth("Salir")
+        )
+        for sample in [
+            "Version 0.28.0 (Node 26.13.1)",
+            "Version 0.28.1 (Node 22.14.0)",
+            "Version 10.28.1 (Node 26.13.1)",
+            "Versión 0.28.0 (Node 26.13.1)",
+        ] {
+            let needed = ceil((sample as NSString).size(withAttributes: [.font: footerFont]).width)
+            check(
+                needed <= enFooterAvail,
+                "popover footer (EN): '\(sample)' (\(needed)pt) fits in \(enFooterAvail)pt without truncation")
+            check(
+                needed <= esFooterAvail,
+                "popover footer (ES): '\(sample)' (\(needed)pt) fits in \(esFooterAvail)pt without truncation")
+        }
+
         // Companion window model (macos/launcher/status-companion-model.swift)
         let compSnap = popSnap(helper: .reachable(
             HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false)))
@@ -939,7 +1183,7 @@ enum StatusModelCheck {
         let settingsModel = buildCompanionSettings(compSnap, macOSVersion: "Version 14.5 (Build X)", homeDirectory: "/Users/tester")
         check(settingsModel.loginRow?.title == "Start at login", "settings: login row present")
         check(
-            settingsModel.buttons.map { $0.title } == ["Show welcome", "All release notes", "Copy diagnostics", "Quit Browxai"],
+            settingsModel.buttons.map { $0.title } == ["Set up again", "All release notes", "Copy diagnostics", "Quit Browxai"],
             "settings: buttons")
         check(settingsModel.buttons[1].action == .openReleaseNotes(tag: nil), "settings: all release notes opens the list")
         check(settingsModel.updates == nil, "settings: no Updates section without an update input")
@@ -1640,6 +1884,8 @@ enum StatusModelCheck {
         checkHealthModel()
         // The app wizard model, shared findingsFrom + merge goldens, drafts, navigation and S4 gate (status-wizard-check.swift)
         checkWizardModel()
+        // The "Command line tool" rule (S5 goldens), safe writer, command-link.json, login-shell PATH, and short snippets (status-command-link-check.swift)
+        checkCommandLink()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

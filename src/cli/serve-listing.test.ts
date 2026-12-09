@@ -90,4 +90,21 @@ describe("listedTool", () => {
     expect(entry.inputSchema).toEqual({ type: "object", additionalProperties: true });
     expect(entry._meta[CAPABILITY_META_KEY]).toBe("plugin");
   });
+
+  it("compacts prose while keeping _meta and schema validation keys when compact is true", () => {
+    const entry = listedTool("snapshot", snapshot, { compact: true });
+    expect(entry.description).toBe("Read the page as a compact tree.");
+    expect(entry._meta[CAPABILITY_META_KEY]).toBe("read");
+    const schema = entry.inputSchema as {
+      type: string;
+      properties: Record<string, { type: string; description?: string }>;
+      required: string[];
+    };
+    expect(schema.type).toBe("object");
+    expect(schema.required).toEqual(["maxNodes"]);
+    expect(schema.properties.session).toEqual({ type: "string" });
+    expect(schema.properties.maxNodes?.type).toBe("integer");
+    expect(schema.properties.maxNodes?.description).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(entry), "utf8")).toBeLessThanOrEqual(1100);
+  });
 });
