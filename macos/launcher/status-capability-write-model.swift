@@ -41,6 +41,14 @@ private func jsonPermabanArray(_ list: [DesktopPermabanEntry]) -> String {
     return "[\n" + items.joined(separator: ",\n") + "\n  ]"
 }
 
+private func jsonSettingsObject(_ map: [String: SettingValue]) -> String {
+    if map.isEmpty { return "{}" }
+    let items = map.keys.sorted().map { key in
+        "    \(jsonStringLiteral(key)): \(jsonEncodeSettingValue(map[key]!))"
+    }
+    return "{\n" + items.joined(separator: ",\n") + "\n  }"
+}
+
 /// Migrate a version 1 `DaemonSettings` to version 2 (RFC 0025 section 3.1).
 /// Each v1 `desktopApps` entry becomes a `desktopAlwaysAllow` entry with
 /// `via: .migrated` and `added: addedTimestamp`; legacy `desktopApps` is cleared.
@@ -68,6 +76,7 @@ func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSett
     let hasV2Fields =
         settings.desktopAlwaysAllow != nil || settings.desktopPermaban != nil
         || settings.desktopListsGeneration != nil || settings.desktopListsSeal != nil
+        || !settings.settings.isEmpty
     let version = (settings.version == daemonSettingsVersionV2 || hasV2Fields)
         ? daemonSettingsVersionV2 : settings.version
     guard version == daemonSettingsVersion || version == daemonSettingsVersionV2 else {
@@ -98,17 +107,21 @@ func encodeDaemonSettings(_ settings: DaemonSettings) -> Result<Data, DaemonSett
         }
         if let app = settings.desktopApp { members.append("  \"desktopApp\": " + jsonStringLiteral(app)) }
         if let list = settings.axTreeApps { members.append("  \"axTreeApps\": " + jsonStringArray(list)) }
+        if !settings.settings.isEmpty {
+            members.append("  \"settings\": " + jsonSettingsObject(settings.settings))
+        }
     }
     let data = Data(("{\n" + members.joined(separator: ",\n") + "\n}\n").utf8)
     var expected = settings
     expected.version = version
+    expected.settingDiagnostics = []
     switch parseDaemonSettings(data) {
     case .failure(let error):
         return .failure(error)
     case .success(let back):
-        // Cannot differ for strings this encoder escapes; checked so a future
-        // encoder bug fails closed instead of writing something else.
-        return back == expected ? .success(data) : .failure(.invalidJSON)
+        // Cannot differ for valid settings this encoder serializes; also refuse if
+        // any entry triggered onInvalid ignore/strictest during round-trip parse.
+        return (back.settingDiagnostics.isEmpty && back == expected) ? .success(data) : .failure(.invalidJSON)
     }
 }
 

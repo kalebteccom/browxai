@@ -113,7 +113,58 @@ extension StatusModelCheck {
         let closed = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: base)
         check(closed["BROWX_CAPABILITIES"] == "read,navigation,action,human", "handoff env: fail closed starts the default set")
         check(closed["BROWX_DESKTOP_APPS"] == nil && closed["BROWX_DESKTOP_APPS_SOURCE"] == nil && closed["BROWX_DESKTOP_APP"] == nil && closed["BROWX_DESKTOP_AX_TREE_APPS"] == nil, "handoff env: fail closed leaves no desktop allows or axTreeApps")
-        check(closed["BROWX_WORKSPACE"] == base["BROWX_WORKSPACE"] && closed["BROWX_CONFIG_READONLY"] == "1" && closed["PATH"] == base["PATH"], "handoff env: fail closed keeps the other variables")
+        // RFC 0023 section 2.4: widening variables (such as BROWX_WORKSPACE) are cleared on
+        // whole-file fail-closed, while narrowing and operational variables stay intact.
+        check(closed["BROWX_WORKSPACE"] == nil && closed["BROWX_CONFIG_READONLY"] == "1" && closed["BROWX_DESKTOP_QUIT_ON_CLOSE"] == "1" && closed["PATH"] == base["PATH"], "handoff env: fail closed clears widening vars and keeps operational/narrowing vars")
+
+        // RFC 0023 section 2.4 stricter-preserved invariant: inherited widening variables
+        // proven equal-or-stricter than the registry default MUST survive whole-file fail-closed,
+        // while wider or invalid values are cleared back to default.
+        let stricterBase: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_CONFIRM_REQUIRED": "navigate_off_allowlist,byob_action,file_download",
+            "BROWX_CHROMIUM_SANDBOX": "on",
+            "BROWX_DESKTOP_HUMAN_IDLE_MS": "3000",
+            "BROWX_DESKTOP_MAX_INPUTS": "500",
+            "BROWX_DESKTOP_MAX_LAUNCHES": "5",
+            "BROWX_DESKTOP_MAX_FOCUS": "999",
+            "BROWX_DESKTOP_MAX_INPUTS_PER_SECOND": "not-a-number",
+            "BROWX_DISABLE_WEB_SECURITY": "1",
+        ]
+        let closedStrict = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: stricterBase)
+        check(closedStrict["BROWX_CONFIRM_REQUIRED"] == "navigate_off_allowlist,byob_action,file_download", "handoff env: fail closed keeps stricter BROWX_CONFIRM_REQUIRED")
+        check(closedStrict["BROWX_CHROMIUM_SANDBOX"] == "on", "handoff env: fail closed keeps BROWX_CHROMIUM_SANDBOX=on")
+        check(closedStrict["BROWX_DESKTOP_HUMAN_IDLE_MS"] == "3000", "handoff env: fail closed keeps higher BROWX_DESKTOP_HUMAN_IDLE_MS")
+        check(closedStrict["BROWX_DESKTOP_MAX_INPUTS"] == "500" && closedStrict["BROWX_DESKTOP_MAX_LAUNCHES"] == "5", "handoff env: fail closed keeps tighter desktop caps")
+        check(closedStrict["BROWX_DESKTOP_MAX_FOCUS"] == nil && closedStrict["BROWX_DESKTOP_MAX_INPUTS_PER_SECOND"] == nil && closedStrict["BROWX_DISABLE_WEB_SECURITY"] == nil, "handoff env: fail closed clears wider and invalid caps/flags")
+
+        let widerBase: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_CONFIRM_REQUIRED": "byob_action",
+            "BROWX_CHROMIUM_SANDBOX": "off",
+            "BROWX_DESKTOP_HUMAN_IDLE_MS": "500",
+        ]
+        let closedWider = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: widerBase)
+        check(closedWider["BROWX_CONFIRM_REQUIRED"] == nil && closedWider["BROWX_CHROMIUM_SANDBOX"] == nil && closedWider["BROWX_DESKTOP_HUMAN_IDLE_MS"] == nil, "handoff env: fail closed clears wider confirm hooks, sandbox=off, and lower idle pause")
+
+        // Round-2 Finding 1: non-empty inherited origin allowlists/blocklists survive
+        // whole-file fail-closed unconditionally (including trailing slashes, paths, and >64 items).
+        let slashAndPathBlock = "https://bank.example.com/,https://x.com/login"
+        let sixtyFiveBlocks = (0..<65).map { "https://blocked-\($0).example.com" }.joined(separator: ",")
+        let blockPathEnv: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_BLOCKED_ORIGINS": slashAndPathBlock,
+            "BROWX_ALLOWED_ORIGINS": "https://safe.example.com/",
+        ]
+        let closedBlockPath = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: blockPathEnv)
+        check(closedBlockPath["BROWX_BLOCKED_ORIGINS"] == slashAndPathBlock, "handoff env: fail closed keeps blocklist with trailing slash and path")
+        check(closedBlockPath["BROWX_ALLOWED_ORIGINS"] == "https://safe.example.com/", "handoff env: fail closed keeps allowlist with trailing slash")
+        let block65Env: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "BROWX_BLOCKED_ORIGINS": sixtyFiveBlocks,
+        ]
+        let closedBlock65 = applyDaemonSettingsHandoff(.failClosed(code: "invalid-json"), to: block65Env)
+        check(closedBlock65["BROWX_BLOCKED_ORIGINS"] == sixtyFiveBlocks, "handoff env: fail closed keeps 65-entry blocklist")
         let closedEmpty = applyDaemonSettingsHandoff(.failClosed(code: "unreadable"), to: ["PATH": "/usr/bin"])
         check(closedEmpty == ["PATH": "/usr/bin", "BROWX_CAPABILITIES": "read,navigation,action,human"], "handoff env: fail closed with nothing inherited")
         check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppsSourceEnvKey == "BROWX_DESKTOP_APPS_SOURCE" && desktopPermabanEnvKey == "BROWX_DESKTOP_PERMABAN" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")
