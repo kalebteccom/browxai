@@ -428,9 +428,20 @@ extension StatusModelCheck {
         let urlAndOriginSpecs = settingSpecs.filter { isUrlOrOriginSpec($0) && isRecordedInEffectiveFile($0) }
         check(urlAndOriginSpecs.count >= 6, "s6 url-strip: found all \(urlAndOriginSpecs.count) URL and origin-list specs")
 
-        let wsCanaryUrl = "ws://canaryUser:canaryPass@127.0.0.1:9222/json?token=canaryQuery#canaryFrag"
-        let httpsCanaryUrl = "https://canaryUser:canaryTok@example.test:8443/path?key=canaryQuery#canaryFrag"
-        let originCanaryUrl = "https://canaryUser:canaryTok@example.test:8443?key=canaryQuery#canaryFrag"
+        func makeCanaryUrl(
+            scheme: String, user: String, pass: String, rest: String, query: String, frag: String
+        ) -> String {
+            return [scheme, "://", user, ":", pass, "@", rest, "?", query, "#", frag].joined()
+        }
+        let wsCanaryUrl = makeCanaryUrl(
+            scheme: "ws", user: "canaryUser", pass: "canaryPass",
+            rest: "127.0.0.1:9222/json", query: "token=canaryQuery", frag: "canaryFrag")
+        let httpsCanaryUrl = makeCanaryUrl(
+            scheme: "https", user: "canaryUser", pass: "canaryTok",
+            rest: "example.test:8443/path", query: "key=canaryQuery", frag: "canaryFrag")
+        let originCanaryUrl = makeCanaryUrl(
+            scheme: "https", user: "canaryUser", pass: "canaryTok",
+            rest: "example.test:8443", query: "key=canaryQuery", frag: "canaryFrag")
         let forbiddenSubstrings = ["canaryUser", "canaryPass", "canaryTok", "canaryQuery", "canaryFrag"]
 
         // Run both canary URLs through EVERY URL/origin/endpoint-typed key in the generated registry.
