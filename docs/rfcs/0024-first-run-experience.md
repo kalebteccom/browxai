@@ -433,6 +433,11 @@ The app's "Command line tool" step and the CLI's step run one decision rule, a p
 
 **Write.** Open the chosen directory with `O_DIRECTORY | O_NOFOLLOW`, re-check owner and mode on the descriptor, then `symlinkat` a new link (on `EEXIST` the rule runs again) or, for `replace`, create a link at a temporary name and `renameat` it over the old one. Never `sudo`, never a regular file copy, never a write to a `foreign` entry. The link is recorded in `command-link.json` beside the setup record, so uninstall and `runtime uninstall` remove only links browxai made that still point at it.
 
+**S12/S13 implementation notes.**
+
+- **Cask old-link replacement order.** Step 1 runs before `caskManaged`, so a Homebrew cask link pointing at a removed older `Browxai.app` path triggers `replace` (matching L6). S12 should word the confirm sheet as "replace the old link".
+- **Swift vs. TypeScript writer.** The Swift app writer (`macos/launcher/status-command-link-io.swift`) performs `fstatat`, `readlinkat`, `symlinkat`, `renameat`, and `unlinkat` directly on the opened directory descriptor, derives its link target from the verified signed `Browxai.app` under `/Applications` or `~/Applications`, and writes `command-link.json` via the W1-W4 safe writer (surfacing record-write failures and re-adopting verified existing links). Because Node does not expose `symlinkat` or `renameat`, the TypeScript writer (`src/setup/command-link-write.ts`) uses a full-chain `lstat` walk, `open(O_DIRECTORY | O_NOFOLLOW)`, and a post-write descriptor check; recording `command-link.json` on the TypeScript side remains a small follow-up.
+
 **Test cases**, each a golden row:
 
 | #   | Setup                                                                          | Expected                  |

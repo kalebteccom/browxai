@@ -68,8 +68,12 @@ describe("RFC 0024 S13 command-link Swift parity and wiring", () => {
     expect(ioSwift).toContain("symlinkat(");
     expect(ioSwift).toContain("renameat(");
     expect(ioSwift).toContain("faccessat(");
+    expect(ioSwift).toContain("POSIX_SPAWN_SETPGROUP");
+    expect(ioSwift).toContain("killpg(");
+    expect(ioSwift).toContain("NSLock");
     expect(ioSwift).toContain("SIGKILL");
     expect(ioSwift).toContain("st_nlink > 1");
     expect(ioSwift).toContain("/etc/shells");
+    expect(ioSwift).toContain("resolveInstalledAppCommandTarget");
   });
 });

@@ -84,10 +84,12 @@ struct CommandLinkInput: Equatable {
     let entries: [PathEntryFacts]
     /// The real path of the user's home directory.
     let home: String
-    /// The real path of the workspace, when set.
-    var workspace: String? = nil
-    /// The real path of the running app bundle, when set.
-    var bundle: String? = nil
+    /// The real path of the workspace, or nil when no workspace is set.
+    /// Intentionally has no default so callers cannot silently drop the L19 exclusion.
+    let workspace: String?
+    /// The real path of the running app bundle, or nil when none applies.
+    /// Intentionally has no default so callers cannot silently drop the app-bundle exclusion.
+    let bundle: String?
     /// True when the Homebrew cask manages the `browxai` link.
     let caskManaged: Bool
 }
@@ -472,14 +474,14 @@ func buildCommandLinkStepModel(
             title: "Use browxai in Terminal",
             summary: "Replaces the browxai link \(whereText) that points to \(oldLabel).\(fallbackNote)",
             detail: commandLinkPostReplaceHint,
-            primaryButtonTitle: "Replace link",
+            primaryButtonTitle: "Replace the old link",
             canInstall: true,
             isDone: false,
             skippedByCask: false,
             needsReplaceConfirmation: true,
-            confirmationTitle: "Replace the browxai command?",
+            confirmationTitle: "Replace the old link?",
             confirmationBody:
-                "The browxai link \(whereText) currently points to \(oldLabel). Browxai will point it to this app instead. \(commandLinkPostReplaceHint)",
+                "The browxai link \(whereText) currently points to \(oldLabel). Browxai can replace the old link so it points to this app instead. \(commandLinkPostReplaceHint)",
             postReplaceHint: commandLinkPostReplaceHint,
             exportLine: nil)
 

@@ -33,13 +33,17 @@ enum McpEntryForm: Equatable {
 }
 
 /// Classify a configured entry. `args` is nil when the entry has no `args` key.
-/// When `commandOnPath` is true, the short command name `browxai` also counts as this install.
+/// `allowShortCommand` MUST be true ONLY for terminal-registered CLI clients
+/// (Claude Code, Codex CLI) when `command.onPath` is true. GUI clients resolve
+/// commands through launchd's PATH (which typically omits `~/.local/bin`), so
+/// GUI configs MUST pass `allowShortCommand: false` and match `wrapperPath`
+/// strictly.
 func mcpEntryForm(
-    command: String, args: [String]?, wrapperPath: String?, commandOnPath: Bool = false
+    command: String, args: [String]?, wrapperPath: String?, allowShortCommand: Bool = false
 ) -> McpEntryForm {
     let list = args ?? []
     let matchesInstall = (wrapperPath != nil && command == wrapperPath)
-        || (commandOnPath && command == mcpServerName)
+        || (allowShortCommand && command == mcpServerName)
     if matchesInstall {
         if list == mcpBridgeArguments { return .bridge }
         if list.isEmpty { return .ownServer }
@@ -109,6 +113,9 @@ struct McpClientDetection: Equatable {
     var configuredArgs: [String]? = nil
 }
 
+/// Status of a terminal-registered CLI client (`McpClient`: Claude Code or Codex).
+/// Because these clients run in the user's terminal shell, bare `"browxai"` counts
+/// as connected when `commandOnPath` is true.
 func mcpClientStatus(
     _ detection: McpClientDetection, wrapperPath: String?, commandOnPath: Bool = false
 ) -> McpClientStatus {
@@ -120,7 +127,7 @@ func mcpClientStatus(
     }
     switch mcpEntryForm(
         command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath,
-        commandOnPath: commandOnPath)
+        allowShortCommand: commandOnPath)
     {
     case .bridge: return .connected
     case .ownServer: return .ownServer

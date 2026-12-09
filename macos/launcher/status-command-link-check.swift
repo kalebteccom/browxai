@@ -213,6 +213,8 @@ extension StatusModelCheck {
                     makeEntryFacts("/usr/local/bin", owner: .root),
                 ],
                 home: "/Users/ana",
+                workspace: nil,
+                bundle: nil,
                 caskManaged: false))
         check(
             nonBrewBeatsBrew.decision == .link(reason: .linkPathDirectory, dir: "/usr/local/bin"),
@@ -222,6 +224,8 @@ extension StatusModelCheck {
             CommandLinkInput(
                 entries: [makeEntryFacts("/Users/ana/bin"), makeEntryFacts("/Users/ana/.local/bin")],
                 home: "/Users/ana",
+                workspace: nil,
+                bundle: nil,
                 caskManaged: false))
         check(
             firstHomeWins.decision == .link(reason: .linkHomeDirectory, dir: "/Users/ana/bin"),
@@ -231,6 +235,8 @@ extension StatusModelCheck {
             CommandLinkInput(
                 entries: [makeEntryFacts("/Users/ana/bin", command: .file)],
                 home: "/Users/ana",
+                workspace: nil,
+                bundle: nil,
                 caskManaged: true))
         check(
             existingBeatsCask.decision == .shadowed(reason: .shadowedByFile, dir: "/Users/ana/bin"),
@@ -434,19 +440,53 @@ extension StatusModelCheck {
             "short snippets: commandOnPath false keeps quoted wrapper path for Codex")
 
         check(
-            mcpEntryForm(command: "browxai", args: ["bridge"], wrapperPath: w, commandOnPath: true) == .bridge,
-            "short snippets: mcpEntryForm recognizes short browxai bridge when commandOnPath is true")
+            mcpEntryForm(command: "browxai", args: ["bridge"], wrapperPath: w, allowShortCommand: true) == .bridge,
+            "short snippets: mcpEntryForm recognizes short browxai bridge when allowShortCommand is true")
         check(
-            mcpEntryForm(command: "browxai", args: ["bridge"], wrapperPath: w, commandOnPath: false)
+            mcpEntryForm(command: "browxai", args: ["bridge"], wrapperPath: w, allowShortCommand: false)
                 == .other("browxai bridge"),
-            "short snippets: mcpEntryForm does not match short browxai when commandOnPath is false")
+            "short snippets: mcpEntryForm does not match short browxai when allowShortCommand is false")
+        // Terminal-registered CLI clients (Claude Code, Codex) accept bare "browxai" when on PATH.
         check(
             mcpClientStatus(
                 McpClientDetection(
                     client: .claudeCode, binaryPath: "/b/claude", configuredCommand: "browxai",
                     configuredArgs: ["bridge"]),
                 wrapperPath: w, commandOnPath: true) == .connected,
-            "short snippets: mcpClientStatus recognizes short command when on PATH")
+            "short snippets: Claude Code CLI recognizes short browxai bridge when on PATH")
+        check(
+            mcpClientStatus(
+                McpClientDetection(
+                    client: .codex, binaryPath: "/b/codex", configuredCommand: "browxai",
+                    configuredArgs: ["bridge"]),
+                wrapperPath: w, commandOnPath: true) == .connected,
+            "short snippets: Codex CLI recognizes short browxai bridge when on PATH")
+        check(
+            mcpClientStatus(
+                McpClientDetection(
+                    client: .claudeCode, binaryPath: "/b/claude", configuredCommand: "browxai",
+                    configuredArgs: ["bridge"]),
+                wrapperPath: w, commandOnPath: false) == .differentPath("browxai bridge"),
+            "short snippets: Claude Code CLI refuses short browxai when commandOnPath is false")
+        // GUI JSON clients (Claude Desktop, Cursor, .mcp.json) MUST NOT match bare "browxai"
+        // even when commandOnPath is true, because launchd's PATH typically omits user bin dirs.
+        for guiClient in McpJsonClient.allCases {
+            let bareGui = McpJsonDetection(
+                client: guiClient,
+                installed: true,
+                file: .present(configuredCommand: "browxai", configuredArgs: ["bridge"]))
+            check(
+                mcpJsonStatus(bareGui, wrapperPath: w, commandOnPath: true)
+                    == .differentPath("browxai bridge"),
+                "short snippets: GUI client \(guiClient.title) MUST NOT count bare browxai as connected")
+            let absGui = McpJsonDetection(
+                client: guiClient,
+                installed: true,
+                file: .present(configuredCommand: w, configuredArgs: ["bridge"]))
+            check(
+                mcpJsonStatus(absGui, wrapperPath: w, commandOnPath: true) == .connected,
+                "short snippets: GUI client \(guiClient.title) connects with absolute wrapperPath")
+        }
 
         check(
             terminalCommandSnippet(arguments: ["doctor"], wrapperPath: w, commandOnPath: true)
@@ -506,8 +546,11 @@ extension StatusModelCheck {
             home: home1,
             now: fixedNow)
         check(
-            installRes.linkResult == .ok(outcome: .created, path: bin1 + "/browxai"),
-            "writer: creates symlink in clean directory")
+            installRes.targetRefusal == nil
+                && installRes.linkResult == .ok(outcome: .created, path: bin1 + "/browxai")
+                && installRes.fullyRecorded
+                && !installRes.linkSucceededButRecordFailed,
+            "writer: creates symlink and records command-link.json in clean directory")
         let expectedRec = CommandLinkRecord(
             linkPath: bin1 + "/browxai",
             target: target1,
@@ -738,6 +781,113 @@ extension StatusModelCheck {
             "record io: refuses symlink")
         unlink(recPath)
         unlink(realTarget)
+
+        // Surface link-write success + record-write failure explicitly, then re-adopt.
+        let adoptBin = base + "/adopt-bin"
+        try? fm.createDirectory(atPath: adoptBin, withIntermediateDirectories: true)
+        chmod(adoptBin, 0o755)
+        let adoptTarget = base + "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        // Block command-link.json with a directory so symlink succeeds while record write fails.
+        try? fm.createDirectory(atPath: recPath, withIntermediateDirectories: true)
+        let partialRes = installCommandLinkAndRecord(
+            request: CommandLinkWriteRequest(dir: adoptBin, target: adoptTarget),
+            home: home)
+        check(
+            partialRes.linkResult == .ok(outcome: .created, path: adoptBin + "/browxai")
+                && partialRes.recordResult == .refused(code: "is-directory")
+                && !partialRes.fullyRecorded
+                && partialRes.linkSucceededButRecordFailed,
+            "record io: surfaces linkSucceededButRecordFailed when command-link.json write fails")
+
+        // Remove the blocking directory and re-adopt the existing verified link on next probe/write.
+        try? fm.removeItem(atPath: recPath)
+        let adoptNow = Date(timeIntervalSince1970: 1_765_252_860)
+        let adoptRes = adoptExistingCommandLinkRecord(
+            decision: .alreadyLinked(dir: adoptBin),
+            verifiedTarget: adoptTarget,
+            home: home,
+            now: adoptNow)
+        let expectedAdopted = CommandLinkRecord(
+            linkPath: adoptBin + "/browxai",
+            target: adoptTarget,
+            createdBy: .app,
+            updatedAt: setupStamp(adoptNow))
+        check(
+            adoptRes == .written(expectedAdopted) && readCommandLinkRecord(home: home) == .ok(expectedAdopted),
+            "record io: adoptExistingCommandLinkRecord re-adopts verified existing link")
+
+        // Installed Browxai.app target derivation: refuses non-installed locations fail-closed.
+        let downloadsApp = base + "/Downloads/Browxai.app"
+        let downloadsWrapper = downloadsApp + "/Contents/Resources/bin/browxai"
+        try? fm.createDirectory(
+            atPath: downloadsApp + "/Contents/Resources/bin", withIntermediateDirectories: true)
+        writePlist(at: downloadsApp + "/Contents/Info.plist", bundleID: "com.kalebtec.browxai")
+        try? Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: downloadsWrapper))
+        chmod(downloadsWrapper, 0o755)
+
+        let badLocCheck = resolveInstalledAppCommandTarget(
+            appBundleURL: URL(fileURLWithPath: downloadsApp),
+            home: home,
+            requireCodeSignature: false)
+        check(
+            badLocCheck == .refused(.notInstalledLocation),
+            "target guard: refuses Browxai.app outside /Applications or ~/Applications")
+
+        let guardedBin = base + "/guarded-bin"
+        try? fm.createDirectory(atPath: guardedBin, withIntermediateDirectories: true)
+        chmod(guardedBin, 0o755)
+        let blockedInstall = installAppCommandLinkAndRecord(
+            dir: guardedBin,
+            appBundleURL: URL(fileURLWithPath: downloadsApp),
+            home: home,
+            requireCodeSignature: false)
+        check(
+            blockedInstall.targetRefusal == .notInstalledLocation
+                && blockedInstall.linkResult == nil
+                && blockedInstall.recordResult == nil
+                && ((try? fm.contentsOfDirectory(atPath: guardedBin)) ?? []).isEmpty,
+            "target guard: installAppCommandLinkAndRecord fails closed with zero disk writes")
+
+        // Verified installed Browxai.app under allowed ~/Applications/Browxai.app succeeds when signed,
+        // and refuses unsigned builds when requireCodeSignature is true.
+        let installedApp = home + "/Applications/Browxai.app"
+        let installedWrapper = installedApp + "/Contents/Resources/bin/browxai"
+        try? fm.createDirectory(
+            atPath: installedApp + "/Contents/Resources/bin", withIntermediateDirectories: true)
+        chmod(home + "/Applications", 0o755)
+        chmod(installedApp, 0o755)
+        writePlist(at: installedApp + "/Contents/Info.plist", bundleID: "com.kalebtec.browxai")
+        try? Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: installedWrapper))
+        chmod(installedWrapper, 0o755)
+
+        let unsignedCheck = resolveInstalledAppCommandTarget(
+            appBundleURL: URL(fileURLWithPath: installedApp),
+            home: home,
+            requireCodeSignature: true)
+        check(
+            unsignedCheck == .refused(.signatureInvalid),
+            "target guard: refuses unsigned installed Browxai.app when signature is required")
+
+        let validTargetCheck = resolveInstalledAppCommandTarget(
+            appBundleURL: URL(fileURLWithPath: installedApp),
+            home: home,
+            requireCodeSignature: true,
+            signatureVerifier: { $0 == installedApp })
+        check(
+            validTargetCheck == .valid(wrapperPath: installedWrapper, bundlePath: installedApp),
+            "target guard: accepts verified installed ~/Applications/Browxai.app")
+
+        let appInstallRes = installAppCommandLinkAndRecord(
+            dir: guardedBin,
+            appBundleURL: URL(fileURLWithPath: installedApp),
+            home: home,
+            requireCodeSignature: true,
+            signatureVerifier: { $0 == installedApp },
+            now: adoptNow)
+        check(
+            appInstallRes.fullyRecorded
+                && appInstallRes.linkResult == .ok(outcome: .created, path: guardedBin + "/browxai"),
+            "target guard: installAppCommandLinkAndRecord creates link and records command-link.json")
     }
 
     // MARK: - Login-shell PATH probe and directory/bundle/cask probes
@@ -764,11 +914,19 @@ extension StatusModelCheck {
 
         let okShell = writeShell("ok-sh", body: "#!/bin/sh\nprintf %s \"/Users/ana/.local/bin:/opt/homebrew/bin:/usr/bin\"\n")
         let slowShell = writeShell("slow-sh", body: "#!/bin/sh\nsleep 10\n")
+        let bgExitShell = writeShell(
+            "bg-exit-sh",
+            body: "#!/bin/sh\nsleep 30 &\necho $! > \"$HOME/bg-exit.pid\"\nprintf %s \"/usr/bin\"\nexit 0\n")
+        let bgWaitShell = writeShell(
+            "bg-wait-sh",
+            body: "#!/bin/sh\nsleep 30 &\necho $! > \"$HOME/bg-wait.pid\"\nwait\n")
         let failShell = writeShell("fail-sh", body: "#!/bin/sh\nexit 2\n")
         let noisyShell = writeShell("noisy-sh", body: "#!/bin/sh\nprintf 'banner\\n/usr/bin'\n")
         let writableShell = writeShell("writable-sh", body: "#!/bin/sh\nprintf %s '/usr/bin'\n", mode: 0o775)
         let unlistedShell = writeShell("unlisted-sh", body: "#!/bin/sh\nprintf %s '/evil/bin'\n")
-        let etcContent = [okShell, slowShell, failShell, noisyShell, writableShell].joined(separator: "\n") + "\n"
+        let etcContent = [
+            okShell, slowShell, bgExitShell, bgWaitShell, failShell, noisyShell, writableShell,
+        ].joined(separator: "\n") + "\n"
         try? Data(etcContent.utf8).write(to: URL(fileURLWithPath: etcShells))
 
         let launchdFallback = "/usr/bin:/bin"
@@ -822,6 +980,57 @@ extension StatusModelCheck {
                 && elapsed < 2.0,
             "shell probe: slow shell timed out and killed promptly (\(String(format: "%.2f", elapsed))s)")
 
+        // 4b. Shell backgrounds `sleep 30` inheriting stdout and exits early -> killpg reaps sleeper.
+        let bgExitStart = Date()
+        let bgExitProbe = probeLoginShellPath(
+            environment: ["SHELL": bgExitShell, "PATH": launchdFallback],
+            home: base,
+            etcShellsPath: etcShells,
+            timeout: 0.4)
+        let bgExitElapsed = Date().timeIntervalSince(bgExitStart)
+        check(
+            bgExitProbe.usedFallbackPath
+                && bgExitProbe.pathValue == launchdFallback
+                && bgExitProbe.fallbackReason == "timeout"
+                && bgExitElapsed < 2.0,
+            "shell probe: background sleeper holding stdout after shell exit times out cleanly (\(String(format: "%.2f", bgExitElapsed))s)")
+        let bgExitPidText = (try? String(contentsOfFile: base + "/bg-exit.pid", encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let bgPid = pid_t(bgExitPidText), bgPid > 0 {
+            // Brief settle for SIGKILL termination.
+            usleep(50_000)
+            let alive = (kill(bgPid, 0) == 0)
+            check(!alive, "shell probe: killpg terminated background sleeper pid \(bgPid) after shell exit")
+            if alive { _ = kill(bgPid, SIGKILL) }
+        } else {
+            check(false, "shell probe: expected bg-exit.pid to record spawned sleeper pid")
+        }
+
+        // 4c. Shell backgrounds `sleep 30` inheriting stdout and waits -> killpg reaps entire group.
+        let bgWaitStart = Date()
+        let bgWaitProbe = probeLoginShellPath(
+            environment: ["SHELL": bgWaitShell, "PATH": launchdFallback],
+            home: base,
+            etcShellsPath: etcShells,
+            timeout: 0.4)
+        let bgWaitElapsed = Date().timeIntervalSince(bgWaitStart)
+        check(
+            bgWaitProbe.usedFallbackPath
+                && bgWaitProbe.pathValue == launchdFallback
+                && bgWaitProbe.fallbackReason == "timeout"
+                && bgWaitElapsed < 2.0,
+            "shell probe: background sleeper while shell waits times out cleanly (\(String(format: "%.2f", bgWaitElapsed))s)")
+        let bgWaitPidText = (try? String(contentsOfFile: base + "/bg-wait.pid", encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let bgPid = pid_t(bgWaitPidText), bgPid > 0 {
+            usleep(50_000)
+            let alive = (kill(bgPid, 0) == 0)
+            check(!alive, "shell probe: killpg terminated background sleeper pid \(bgPid) while shell waited")
+            if alive { _ = kill(bgPid, SIGKILL) }
+        } else {
+            check(false, "shell probe: expected bg-wait.pid to record spawned sleeper pid")
+        }
+
         // 5. Non-zero exit and newline-polluted stdout fall back.
         let failProbe = probeLoginShellPath(
             environment: ["SHELL": failShell, "PATH": launchdFallback],
@@ -871,6 +1080,8 @@ extension StatusModelCheck {
             pathValue: personalBin,
             home: probeHome,
             ownRealPaths: [resolveRealPath(thisWrapper) ?? thisWrapper],
+            workspace: nil,
+            bundle: nil,
             caskManaged: false,
             homebrewBins: [])
         check(
@@ -899,6 +1110,8 @@ extension StatusModelCheck {
             pathValue: personalBin,
             home: probeHome,
             ownRealPaths: [resolveRealPath(thisWrapper) ?? thisWrapper],
+            workspace: nil,
+            bundle: nil,
             caskManaged: false,
             homebrewBins: [])
         check(

@@ -151,9 +151,14 @@ enum McpJsonStatus: Equatable {
     case disabled
 }
 
+/// Status of a GUI JSON-configured MCP client (Claude Desktop, Cursor, Antigravity).
+/// GUI clients launch servers through launchd's PATH (which typically omits user bin
+/// folders such as `~/.local/bin`), so bare `"browxai"` NEVER counts as `.connected`
+/// even when `commandOnPath` is true: GUI configs must match `wrapperPath` strictly.
 func mcpJsonStatus(
     _ detection: McpJsonDetection, wrapperPath: String?, commandOnPath: Bool = false
 ) -> McpJsonStatus {
+    _ = commandOnPath
     switch detection.file {
     case .unreadable(let reason):
         return .unreadable(reason)
@@ -164,7 +169,7 @@ func mcpJsonStatus(
     case .present(let command, let args):
         guard let configured = command else { return .notConnected }
         switch mcpEntryForm(
-            command: configured, args: args, wrapperPath: wrapperPath, commandOnPath: commandOnPath)
+            command: configured, args: args, wrapperPath: wrapperPath, allowShortCommand: false)
         {
         case .bridge: return .connected
         case .ownServer: return .ownServer

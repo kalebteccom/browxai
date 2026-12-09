@@ -113,13 +113,70 @@ func validateLoginShell(_ shellPath: String, etcShellsPath: String = "/etc/shell
     return realShell
 }
 
-private final class BoundedOutputBox {
-    var data = Data()
-    var overflow = false
+private final class LockedPathBuffer {
+    private let lock = NSLock()
+    private var data = Data()
+    private var overflow = false
+
+    /// Append bytes up to `maxBytes`. Returns false if adding `count` would exceed
+    /// `maxBytes` (setting `overflow = true`).
+    func append(_ bytes: UnsafePointer<UInt8>, count: Int, maxBytes: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if overflow || data.count + count > maxBytes {
+            overflow = true
+            return false
+        }
+        data.append(bytes, count: count)
+        return true
+    }
+
+    func snapshot() -> (data: Data, overflow: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (data, overflow)
+    }
+}
+
+private final class LockedWaitStatus {
+    private let lock = NSLock()
+    private var exitedCleanly = false
+    private var exitCode: Int32 = -1
+
+    func record(rawStatus: Int32, reaped: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        // POSIX wait status layout on Darwin: WIFEXITED == ((s & 0x7f) == 0),
+        // WEXITSTATUS == ((s >> 8) & 0xff).
+        if reaped && (rawStatus & 0x7F) == 0 {
+            exitedCleanly = true
+            exitCode = (rawStatus >> 8) & 0xFF
+        } else {
+            exitedCleanly = false
+            exitCode = -1
+        }
+    }
+
+    func snapshot() -> (exitedCleanly: Bool, exitCode: Int32) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (exitedCleanly, exitCode)
+    }
+}
+
+/// Kill the entire spawned shell process group (and the leader PID as fallback).
+private func killShellProcessGroup(_ pid: pid_t) {
+    guard pid > 0 else { return }
+    _ = killpg(pid, SIGKILL)
+    _ = kill(pid, SIGKILL)
 }
 
 /// Read the user's login-shell `PATH` safely with no interactive flags and a strict
-/// timeout. Falls back to `environment["PATH"]` (launchd PATH) on any refusal,
+/// timeout. Spawns the shell in its own process group via `posix_spawn`
+/// (`POSIX_SPAWN_SETPGROUP`) so timeout or overflow kills the entire process group
+/// (`killpg(pid, SIGKILL)`) including any background jobs inheriting stdout, and
+/// joins the reader and waiter threads with `NSLock`-synchronized state so there is
+/// no data race. Falls back to `environment["PATH"]` (launchd PATH) on any refusal,
 /// non-zero exit, malformed output, or timeout.
 func probeLoginShellPath(
     environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -145,68 +202,142 @@ func probeLoginShellPath(
         return fallback("untrusted-shell")
     }
 
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: validatedShell)
-    // Non-interactive login shell only (`-l -c`, never `-i`).
-    process.arguments = ["-l", "-c", #"printf %s "$PATH""#]
-    process.environment = [
-        "HOME": home,
-        "USER": user,
-        "LOGNAME": user,
-        "TERM": "dumb",
-    ]
-    if isNormalizedAbsolutePath(home) {
-        process.currentDirectoryURL = URL(fileURLWithPath: home)
+    var pipeFds: [Int32] = [-1, -1]
+    guard pipe(&pipeFds) == 0 else {
+        return fallback("spawn-failed", shell: validatedShell)
     }
-    process.standardInput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
+    let readFd = pipeFds[0]
+    let writeFd = pipeFds[1]
+    _ = fcntl(readFd, F_SETFD, FD_CLOEXEC)
+    _ = fcntl(writeFd, F_SETFD, FD_CLOEXEC)
 
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    let done = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in done.signal() }
+    var fileActions: posix_spawn_file_actions_t? = nil
+    guard posix_spawn_file_actions_init(&fileActions) == 0 else {
+        close(readFd)
+        close(writeFd)
+        return fallback("spawn-failed", shell: validatedShell)
+    }
+    defer { posix_spawn_file_actions_destroy(&fileActions) }
 
-    do {
-        try process.run()
-    } catch {
+    _ = posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+    _ = posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+    _ = posix_spawn_file_actions_adddup2(&fileActions, writeFd, STDOUT_FILENO)
+    _ = posix_spawn_file_actions_addclose(&fileActions, readFd)
+    _ = posix_spawn_file_actions_addclose(&fileActions, writeFd)
+    if isNormalizedAbsolutePath(home) {
+        _ = posix_spawn_file_actions_addchdir_np(&fileActions, home)
+    }
+
+    var attr: posix_spawnattr_t? = nil
+    guard posix_spawnattr_init(&attr) == 0 else {
+        close(readFd)
+        close(writeFd)
+        return fallback("spawn-failed", shell: validatedShell)
+    }
+    defer { posix_spawnattr_destroy(&attr) }
+
+    // Spawn the shell as its own process group leader (pgid == childPid) so
+    // `killpg(childPid, SIGKILL)` terminates any background children inheriting stdout.
+    let flags = Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)
+    _ = posix_spawnattr_setflags(&attr, flags)
+    _ = posix_spawnattr_setpgroup(&attr, 0)
+
+    // Non-interactive login shell only (`-l -c`, never `-i`).
+    let argvStrings = [validatedShell, "-l", "-c", #"printf %s "$PATH""#]
+    let envStrings = [
+        "HOME=\(home)",
+        "USER=\(user)",
+        "LOGNAME=\(user)",
+        "TERM=dumb",
+    ]
+    var cArgv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
+    var cEnvp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+    defer {
+        for ptr in cArgv { if let p = ptr { free(p) } }
+        for ptr in cEnvp { if let p = ptr { free(p) } }
+    }
+
+    var childPid: pid_t = 0
+    let spawnRc = posix_spawn(&childPid, validatedShell, &fileActions, &attr, &cArgv, &cEnvp)
+    // Parent closes the write end immediately so EOF triggers as soon as all child
+    // processes in the group close stdout.
+    close(writeFd)
+    guard spawnRc == 0, childPid > 0 else {
+        close(readFd)
         return fallback("spawn-failed", shell: validatedShell)
     }
 
-    let box = BoundedOutputBox()
+    let buffer = LockedPathBuffer()
+    let waitState = LockedWaitStatus()
     let readDone = DispatchSemaphore(value: 0)
-    let readHandle = pipe.fileHandleForReading
-    let pid = process.processIdentifier
+    let exitDone = DispatchSemaphore(value: 0)
+
     DispatchQueue.global(qos: .utility).async {
+        defer {
+            close(readFd)
+            readDone.signal()
+        }
+        var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
-            let chunk = readHandle.availableData
-            if chunk.isEmpty { break }
-            if box.data.count + chunk.count > commandLinkMaxLoginPathBytes {
-                box.overflow = true
-                kill(pid, SIGKILL)
+            let n = read(readFd, &chunk, chunk.count)
+            if n < 0 {
+                if errno == EINTR { continue }
                 break
             }
-            box.data.append(chunk)
+            if n == 0 { break }
+            let ok = chunk.withUnsafeBufferPointer { ptr -> Bool in
+                guard let base = ptr.baseAddress else { return true }
+                return buffer.append(base, count: n, maxBytes: commandLinkMaxLoginPathBytes)
+            }
+            if !ok {
+                killShellProcessGroup(childPid)
+                break
+            }
         }
-        try? readHandle.close()
-        readDone.signal()
     }
 
-    if done.wait(timeout: .now() + timeout) == .timedOut {
-        kill(pid, SIGKILL)
-        _ = done.wait(timeout: .now() + 0.5)
-        _ = readDone.wait(timeout: .now() + 0.5)
+    DispatchQueue.global(qos: .utility).async {
+        var rawStatus: Int32 = 0
+        var reaped = false
+        while true {
+            let rc = waitpid(childPid, &rawStatus, 0)
+            if rc < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            reaped = (rc == childPid)
+            break
+        }
+        waitState.record(rawStatus: rawStatus, reaped: reaped)
+        exitDone.signal()
+    }
+
+    let deadline = DispatchTime.now() + timeout
+    if exitDone.wait(timeout: deadline) == .timedOut {
+        killShellProcessGroup(childPid)
+        _ = exitDone.wait(timeout: .now() + 1.0)
+        _ = readDone.wait(timeout: .now() + 1.0)
         return fallback("timeout", shell: validatedShell)
     }
-    _ = readDone.wait(timeout: .now() + 0.5)
 
-    if box.overflow {
+    // Even if the shell exited quickly, a background job spawned by an rc file
+    // may still hold stdout open; wait up to the same deadline, then killpg it.
+    if readDone.wait(timeout: deadline) == .timedOut {
+        killShellProcessGroup(childPid)
+        _ = readDone.wait(timeout: .now() + 1.0)
+        return fallback("timeout", shell: validatedShell)
+    }
+
+    let (data, overflow) = buffer.snapshot()
+    let (exitedCleanly, exitCode) = waitState.snapshot()
+    if overflow {
         return fallback("output-too-large", shell: validatedShell)
     }
-    guard process.terminationReason == .exit && process.terminationStatus == 0 else {
+    guard exitedCleanly && exitCode == 0 else {
         return fallback("nonzero-exit", shell: validatedShell)
     }
-    guard !box.data.isEmpty,
-        let text = String(data: box.data, encoding: .utf8),
+    guard !data.isEmpty,
+        let text = String(data: data, encoding: .utf8),
         !text.isEmpty
     else {
         return fallback("empty-output", shell: validatedShell)
@@ -394,12 +525,14 @@ func detectHomebrewCaskManaged(
 }
 
 /// Probe every entry of `pathValue` into a `CommandLinkInput` ready for `decideCommandLink`.
+/// `workspace` and `bundle` intentionally have no default value so callers cannot silently
+/// drop the L19 workspace or app-bundle exclusions (pass `nil` explicitly only when absent).
 func probeCommandLinkInput(
     pathValue: String,
     home: String,
     ownRealPaths: [String],
-    workspace: String? = nil,
-    bundle: String? = nil,
+    workspace: String?,
+    bundle: String?,
     caskManaged: Bool? = nil,
     runtimeDirs: [String] = [],
     homebrewBins: Set<String>? = nil
@@ -969,9 +1102,156 @@ func readCommandLinkRecord(home: String = NSHomeDirectory()) -> CommandLinkRecor
     }
 }
 
+// MARK: - Verified installed Browxai.app target derivation
+
+/// Why `resolveInstalledAppCommandTarget` refused to derive a symlink target.
+enum CommandLinkTargetRefusal: String, Equatable {
+    case notInstalledLocation = "not-installed-location"
+    case untrustedBundleChain = "untrusted-bundle-chain"
+    case bundleIdentityMismatch = "bundle-identity-mismatch"
+    case wrapperMissingOrInvalid = "wrapper-missing-or-invalid"
+    case signatureInvalid = "signature-invalid"
+}
+
+enum CommandLinkTargetValidation: Equatable {
+    case valid(wrapperPath: String, bundlePath: String)
+    case refused(CommandLinkTargetRefusal)
+}
+
+/// Canonical allowed install locations for `Browxai.app` when linking `browxai` onto PATH.
+func installedBrowxaiBundlePaths(home: String = NSHomeDirectory()) -> [String] {
+    let realHome = resolveRealPath(home) ?? home
+    var candidates = [
+        "/Applications/Browxai.app",
+        (realHome as NSString).appendingPathComponent("Applications/Browxai.app"),
+    ]
+    if realHome != home {
+        candidates.append((home as NSString).appendingPathComponent("Applications/Browxai.app"))
+    }
+    var out: [String] = []
+    for path in candidates {
+        let normalized = normalizePosixAbsolutePath(path)
+        if !out.contains(normalized) { out.append(normalized) }
+        if let real = resolveRealPath(normalized), !out.contains(real) {
+            out.append(real)
+        }
+    }
+    return out
+}
+
+private func verifyInstalledBrowxaiCodeSignature(bundlePath: String) -> Bool {
+    switch inspectAppBundleSigner(
+        at: URL(fileURLWithPath: bundlePath), expectedBundleID: commandLinkExpectedAppBundleID)
+    {
+    case .identifiedDeveloper(_, let teamID):
+        return !teamID.isEmpty
+    case .apple, .unsigned:
+        return false
+    }
+}
+
+/// Derive the command symlink target from `appBundleURL` (defaults to `Bundle.main.bundleURL`),
+/// refusing fail-closed unless the app sits at an installed `Browxai.app` path under
+/// `/Applications` or `~/Applications`, has a trusted directory chain, holds
+/// `CFBundleIdentifier == com.kalebtec.browxai`, contains a regular executable
+/// `Contents/Resources/bin/browxai` wrapper, and passes strict code-signature verification.
+func resolveInstalledAppCommandTarget(
+    appBundleURL: URL = Bundle.main.bundleURL,
+    home: String = NSHomeDirectory(),
+    allowedInstallBundles: [String]? = nil,
+    requireCodeSignature: Bool = true,
+    signatureVerifier: ((String) -> Bool)? = nil
+) -> CommandLinkTargetValidation {
+    guard let realBundle = resolveRealPath(appBundleURL.path),
+        isNormalizedAbsolutePath(realBundle)
+    else {
+        return .refused(.notInstalledLocation)
+    }
+
+    let allowedPaths: [String]
+    if let custom = allowedInstallBundles {
+        var resolvedCustom: [String] = []
+        for path in custom {
+            let norm = normalizePosixAbsolutePath(path)
+            if !resolvedCustom.contains(norm) { resolvedCustom.append(norm) }
+            if let real = resolveRealPath(norm), !resolvedCustom.contains(real) {
+                resolvedCustom.append(real)
+            }
+        }
+        allowedPaths = resolvedCustom
+    } else {
+        allowedPaths = installedBrowxaiBundlePaths(home: home)
+    }
+
+    guard allowedPaths.contains(realBundle) else {
+        return .refused(.notInstalledLocation)
+    }
+
+    var bundleStat = stat()
+    let me = getuid()
+    guard lstat(realBundle, &bundleStat) == 0,
+        (bundleStat.st_mode & S_IFMT) == S_IFDIR,
+        (bundleStat.st_uid == me || bundleStat.st_uid == 0),
+        (bundleStat.st_mode & mode_t(S_IWOTH)) == 0,
+        directoryChainIsTrusted(startingAt: realBundle, leaf: .adminGroupWritable)
+    else {
+        return .refused(.untrustedBundleChain)
+    }
+
+    guard bundleHasBrowxaiIdentifier(at: realBundle) else {
+        return .refused(.bundleIdentityMismatch)
+    }
+
+    let contentsURL = URL(fileURLWithPath: realBundle + "/Contents")
+    guard let wrapper = resolvedPackagedWrapper(appContents: contentsURL),
+        wrapper == realBundle + "/Contents/Resources/bin/browxai"
+    else {
+        return .refused(.wrapperMissingOrInvalid)
+    }
+    var wrapperStat = stat()
+    guard lstat(wrapper, &wrapperStat) == 0,
+        (wrapperStat.st_mode & S_IFMT) == S_IFREG,
+        (wrapperStat.st_uid == me || wrapperStat.st_uid == 0),
+        (wrapperStat.st_mode & mode_t(S_IWGRP | S_IWOTH)) == 0
+    else {
+        return .refused(.wrapperMissingOrInvalid)
+    }
+
+    if requireCodeSignature {
+        let signed = signatureVerifier?(realBundle) ?? verifyInstalledBrowxaiCodeSignature(bundlePath: realBundle)
+        guard signed else {
+            return .refused(.signatureInvalid)
+        }
+    }
+
+    return .valid(wrapperPath: wrapper, bundlePath: realBundle)
+}
+
+/// Combined outcome of installing the `browxai` symlink and recording `command-link.json`.
+/// Surfaces `targetRefusal`, `linkResult`, and `recordResult` separately so S12 UI never
+/// silently ignores a `command-link.json` write failure after a symlink write succeeded.
 struct CommandLinkInstallResult: Equatable {
-    let linkResult: CommandLinkWriteResult
+    let targetRefusal: CommandLinkTargetRefusal?
+    let linkResult: CommandLinkWriteResult?
     let recordResult: CommandLinkRecordWriteResult?
+
+    /// True only when target validation, symlink write, and `command-link.json` all succeeded.
+    var fullyRecorded: Bool {
+        guard targetRefusal == nil,
+            case .ok? = linkResult,
+            case .written? = recordResult
+        else { return false }
+        return true
+    }
+
+    /// True when the symlink succeeded on disk but recording `command-link.json` was refused.
+    var linkSucceededButRecordFailed: Bool {
+        guard targetRefusal == nil,
+            case .ok? = linkResult,
+            case .refused? = recordResult
+        else { return false }
+        return true
+    }
 }
 
 /// Write or replace the symlink and, on success, record it in `command-link.json`.
@@ -982,7 +1262,7 @@ func installCommandLinkAndRecord(
 ) -> CommandLinkInstallResult {
     let linkResult = writeCommandLink(request)
     guard case .ok(_, let path) = linkResult else {
-        return CommandLinkInstallResult(linkResult: linkResult, recordResult: nil)
+        return CommandLinkInstallResult(targetRefusal: nil, linkResult: linkResult, recordResult: nil)
     }
     let record = CommandLinkRecord(
         linkPath: path,
@@ -990,5 +1270,124 @@ func installCommandLinkAndRecord(
         createdBy: .app,
         updatedAt: setupStamp(now))
     let recordResult = writeCommandLinkRecord(record, home: home)
-    return CommandLinkInstallResult(linkResult: linkResult, recordResult: recordResult)
+    return CommandLinkInstallResult(targetRefusal: nil, linkResult: linkResult, recordResult: recordResult)
+}
+
+/// App-facing install entrypoint: derives the symlink target strictly from the verified
+/// installed `Browxai.app` bundle (`Bundle.main` by default), writes or replaces the
+/// symlink through `writeCommandLink`, and records `command-link.json`.
+func installAppCommandLinkAndRecord(
+    dir: String,
+    replaceTarget: String? = nil,
+    runtimeDirs: [String] = [],
+    appBundleURL: URL = Bundle.main.bundleURL,
+    home: String = NSHomeDirectory(),
+    allowedInstallBundles: [String]? = nil,
+    requireCodeSignature: Bool = true,
+    signatureVerifier: ((String) -> Bool)? = nil,
+    now: Date = Date()
+) -> CommandLinkInstallResult {
+    switch resolveInstalledAppCommandTarget(
+        appBundleURL: appBundleURL,
+        home: home,
+        allowedInstallBundles: allowedInstallBundles,
+        requireCodeSignature: requireCodeSignature,
+        signatureVerifier: signatureVerifier)
+    {
+    case .refused(let reason):
+        return CommandLinkInstallResult(targetRefusal: reason, linkResult: nil, recordResult: nil)
+    case .valid(let wrapperPath, _):
+        return installCommandLinkAndRecord(
+            request: CommandLinkWriteRequest(
+                dir: dir,
+                target: wrapperPath,
+                replaceTarget: replaceTarget,
+                runtimeDirs: runtimeDirs),
+            home: home,
+            now: now)
+    }
+}
+
+/// App-facing fallback entrypoint for `.noSafeDirectory`: derives the symlink target
+/// strictly from the verified installed `Browxai.app` bundle, safely creates
+/// `~/.local/bin` (0755), writes the symlink, and records `command-link.json`.
+func installAppFallbackCommandLinkAndRecord(
+    runtimeDirs: [String] = [],
+    appBundleURL: URL = Bundle.main.bundleURL,
+    home: String = NSHomeDirectory(),
+    allowedInstallBundles: [String]? = nil,
+    requireCodeSignature: Bool = true,
+    signatureVerifier: ((String) -> Bool)? = nil,
+    now: Date = Date()
+) -> CommandLinkInstallResult {
+    switch resolveInstalledAppCommandTarget(
+        appBundleURL: appBundleURL,
+        home: home,
+        allowedInstallBundles: allowedInstallBundles,
+        requireCodeSignature: requireCodeSignature,
+        signatureVerifier: signatureVerifier)
+    {
+    case .refused(let reason):
+        return CommandLinkInstallResult(targetRefusal: reason, linkResult: nil, recordResult: nil)
+    case .valid(let wrapperPath, _):
+        let linkResult = writeFallbackCommandLink(home: home, target: wrapperPath, runtimeDirs: runtimeDirs)
+        guard case .ok(_, let path) = linkResult else {
+            return CommandLinkInstallResult(targetRefusal: nil, linkResult: linkResult, recordResult: nil)
+        }
+        let record = CommandLinkRecord(
+            linkPath: path,
+            target: wrapperPath,
+            createdBy: .app,
+            updatedAt: setupStamp(now))
+        let recordResult = writeCommandLinkRecord(record, home: home)
+        return CommandLinkInstallResult(
+            targetRefusal: nil, linkResult: linkResult, recordResult: recordResult)
+    }
+}
+
+/// Re-adopt an existing verified Browxai symlink (`.alreadyLinked(dir:)`) into
+/// `command-link.json` when the record is absent or out of date (for example after an
+/// earlier record-write refusal). Re-verifies through `O_DIRECTORY | O_NOFOLLOW` +
+/// `readlinkat` that `<dir>/browxai` still points at `verifiedTarget` before writing.
+func adoptExistingCommandLinkRecord(
+    decision: CommandLinkDecision,
+    verifiedTarget: String,
+    home: String = NSHomeDirectory(),
+    now: Date = Date()
+) -> CommandLinkRecordWriteResult? {
+    guard case .alreadyLinked(let dir) = decision,
+        isNormalizedAbsolutePath(dir),
+        isNormalizedAbsolutePath(verifiedTarget)
+    else { return nil }
+    let linkPath = (dir as NSString).appendingPathComponent(commandLinkBinaryName)
+
+    if case .ok(let existing) = readCommandLinkRecord(home: home),
+        existing.linkPath == linkPath && existing.target == verifiedTarget
+    {
+        return .written(existing)
+    }
+
+    let dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard dirfd >= 0 else { return .refused(code: "open-failed") }
+    defer { close(dirfd) }
+
+    var entryStat = stat()
+    guard fstatat(dirfd, commandLinkBinaryName, &entryStat, AT_SYMLINK_NOFOLLOW) == 0,
+        (entryStat.st_mode & S_IFMT) == S_IFLNK,
+        let raw = readSymlinkAtRaw(dirfd: dirfd, name: commandLinkBinaryName)
+    else {
+        return .refused(code: "not-a-link")
+    }
+    let current = resolveLinkTargetAbsolute(dir: dir, raw: raw)
+    let currentReal = resolveRealPath(linkPath) ?? current
+    guard current == verifiedTarget || currentReal == verifiedTarget else {
+        return .refused(code: "target-mismatch")
+    }
+
+    let record = CommandLinkRecord(
+        linkPath: linkPath,
+        target: verifiedTarget,
+        createdBy: .app,
+        updatedAt: setupStamp(now))
+    return writeCommandLinkRecord(record, home: home)
 }
