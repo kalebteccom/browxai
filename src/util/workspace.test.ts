@@ -165,6 +165,8 @@ describe("protected workspace paths", () => {
       ".browx-snapshot-key",
       "daemon-settings.json",
       "Daemon-Settings.JSON",
+      "daemon-effective.json",
+      "Daemon-Effective.JSON",
       "extensions/helper/background.js",
       "Extensions/helper/manifest.json",
     ])
@@ -189,6 +191,10 @@ describe("protected workspace paths", () => {
       ".config.json.browxai-tmp-0a1b2c3d",
       "daemon-settings.json.browxai-bak-20261204-101500",
       ".daemon-settings.json.browxai-tmp-ffffffff",
+      "daemon-effective.json.browxai-bak-20261204-101500",
+      ".daemon-effective.json.browxai-tmp-ffffffff",
+      "Daemon-Effective.JSON.BROWXAI-BAK-x",
+      ".DAEMON-EFFECTIVE.JSON.browxai-tmp-",
       "Daemon-Settings.json.BROWXAI-BAK-x",
       ".DAEMON-SETTINGS.JSON.browxai-tmp-",
       "plugins.json.browxai-tmp-1",
@@ -217,6 +223,9 @@ describe("protected workspace paths", () => {
   it("names the protected file a copy belongs to", () => {
     expect(protectedFileCopy("config.json.browxai-bak-20261204-101500")).toBe("config.json");
     expect(protectedFileCopy(".daemon-settings.json.browxai-tmp-00")).toBe("daemon-settings.json");
+    expect(protectedFileCopy(".daemon-effective.json.browxai-tmp-00")).toBe(
+      "daemon-effective.json",
+    );
     expect(protectedFileCopy("config.json")).toBeNull();
     expect(protectedFileCopy("notes.txt")).toBeNull();
   });

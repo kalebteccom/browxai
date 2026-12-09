@@ -304,25 +304,47 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
     // verified against the login-keychain desktop lists seal (RFC 0025 section 2.3).
     // A file that cannot be used starts the daemon with the default set and no
     // desktop app; a broken or unreadable seal drops file allows while keeping bans.
+    let home = NSHomeDirectory()
     let sealKeychain = LoginKeychainDesktopSealStore().read()
-    let settings = daemonSettingsHandoff(
-        readDaemonSettings(home: NSHomeDirectory()), keychain: sealKeychain)
+    let settingsState = readDaemonSettings(home: home)
+    let settingsLastWrite = readDaemonSettingsLastWrite(home: home)
+    let settings = daemonSettingsHandoff(settingsState, keychain: sealKeychain)
     for line in daemonSettingsHandoffLogLines(settings) { note(line) }
 
     // The operator channel the menu-bar app hosts (status-operator-handoff-model.swift).
     // The token and the socket go on node's environment here and nowhere else: not
     // the agent plist, not launchctl setenv, not a command line.
-    let paths = OperatorPaths.forHome(NSHomeDirectory())
+    let paths = OperatorPaths.forHome(home)
     let facts = readOperatorHandoffFacts(paths)
     let operatorHandoff = operatorHandoffDecision(
         token: facts.token, socket: facts.socket, appTeam: readOwnTeamID(), paths: paths)
     note(operatorHandoffLogLine(operatorHandoff))
 
+    let inheritedEnv = ProcessInfo.processInfo.environment
+    let socketFromInheritedEnv =
+        (explicitSocket == nil || explicitSocket?.isEmpty == true)
+        && !(inheritedEnv["BROWX_SOCKET"] ?? "").isEmpty
+    let baseEnv = agentEnvironment(socket: socket.path, settings: settings)
+    let finalEnv = applyOperatorHandoff(operatorHandoff, to: baseEnv)
+
+    // Record the effective launch settings beside daemon-settings.json (RFC 0023
+    // section 2.5) through the W1-W4 safe writer at mode 0600. A write failure is
+    // logged value-free and never stops launch or weakens fail-closed env handoff.
+    let effectiveRecord = buildDaemonEffectiveRecord(
+        handoff: settings,
+        inheritedEnvironment: inheritedEnv,
+        finalEnvironment: finalEnv,
+        operatorHandoff: operatorHandoff,
+        socketFromInheritedEnv: socketFromInheritedEnv,
+        settingsFilePath: daemonSettingsDisplayPath,
+        settingsFileLastWrite: settingsLastWrite,
+        recordedAt: Date())
+    if case .refused(let code) = writeDaemonEffectiveRecord(effectiveRecord, home: home) {
+        note("could not write ~/\(daemonEffectiveRelativePath) (\(code)).")
+    }
+
     let serveCommand = [layout.node, layout.cli, "serve", "--socket", socket.path] + forwarded
-    execReplacing(
-        layout.node, arguments: serveCommand,
-        environment: applyOperatorHandoff(
-            operatorHandoff, to: agentEnvironment(socket: socket.path, settings: settings)))
+    execReplacing(layout.node, arguments: serveCommand, environment: finalEnv)
 }
 
 func runCLI(_ layout: Layout, arguments: [String]) -> Never {
