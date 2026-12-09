@@ -186,6 +186,10 @@ const PROTECTED_FILES = [
   // directory, outside the default workspace; this covers a workspace pointed
   // at that directory.
   "daemon-settings.json",
+  // The launcher's diagnostic effective settings snapshot (RFC 0023 section 2.5),
+  // written beside daemon-settings.json. The daemon never reads it and no tool
+  // path may write or overwrite it.
+  "daemon-effective.json",
   // The Browxai.app desktop app last-used usage file, beside daemon-settings.json.
   "desktop-app-usage.json",
 ];
