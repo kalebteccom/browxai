@@ -5,14 +5,15 @@
 // - Verifies target bundles and live running PIDs via `/usr/bin/codesign`
 //   without executing target binaries and without trusting `ps -o comm=`/argv[0].
 // - Live PID checks use `codesign -d -v -- <pid>` + `codesign --verify --strict
-//   -R=<req> -- <pid>` (`cwd: "/"`), backed by `SecCodeCopyGuestWithAttributes`.
-// - `"apple"` requires `anchor apple and identifier "<exactId>"`; 10-char Team ID
-//   requires `anchor apple generic and identifier "<exactId>"`, MAS or Developer ID
-//   OIDs + `subject.OU` (for Developer ID), plus `TeamIdentifier=<T>` and no `adhoc`.
-// - Rejects bundles declaring structural high-reach `LSApplicationCategoryType`
-//   (e.g. `public.app-category.developer-tools`) unless `allowHighReach` is true.
-// - Enforces an 8,000 ms overall latency budget and a 128-bundle cap on merged
-//   directory scans (max 16 matching candidates). Fails closed on any error.
+//   -R=<req> -- <pid>` (`cwd: "/"`), backed by `SecCodeCopyGuestWithAttributes`,
+//   plus `/bin/ps -p <pid> -o lstart=` before and after verification as an
+//   extra PID-reuse sanity check (never a trust root).
+// - Uses `mdfind -0` (NUL-delimited) merged with bounded standard app directory
+//   scans, rejecting any candidate path containing control characters (`\n`/`\r`),
+//   prefiltering Info.plist bytes across ASCII/UTF-8, UTF-16BE, and UTF-16LE, and
+//   capping `plutil` invocations at `MAX_FALLBACK_SCAN_BUNDLES = 128`.
+// - Shares a single 8,000 ms overall deadline (`deadlineMs`) across pre- and
+//   post-launch checks AND async filesystem calls (`readdir`/`readFile`/`realpath`).
 
 import { execFile } from "node:child_process";
 import { readFile, readdir, realpath } from "node:fs/promises";
@@ -23,17 +24,43 @@ import {
   isValidDesktopSignerTeamId,
 } from "../../../helper/operator-desktop-frames.js";
 import { highReachCategoryFromMacosAppCategory } from "./desktop-high-reach.js";
-import type { MacosCommandResult } from "./macos-helper-bundle.js";
+import {
+  BudgetedRunner,
+  MAX_CANDIDATE_BUNDLES,
+  MAX_FALLBACK_SCAN_BUNDLES,
+  MAX_RAW_APP_ENTRIES_WALKED,
+  OVERALL_VERIFY_BUDGET_MS,
+  PER_SPAWN_VERIFY_TIMEOUT_MS,
+  bufferContainsBundleId,
+  buildMacosSignerRequirement,
+  enclosingAppBundlePath,
+  hasControlChars,
+  isStrictMacosBundleId,
+  parseCodesignDisplay,
+  type MacosSignerCommandOptions,
+  type MacosSignerCommandResult,
+  type MacosSignerCommandRunner,
+} from "./desktop-signer-parse.js";
+
+export {
+  MAX_CANDIDATE_BUNDLES,
+  MAX_FALLBACK_SCAN_BUNDLES,
+  OVERALL_VERIFY_BUDGET_MS,
+  PER_SPAWN_VERIFY_TIMEOUT_MS,
+  bufferContainsBundleId,
+  buildMacosSignerRequirement,
+  enclosingAppBundlePath,
+  parseCodesignDisplay,
+  type MacosSignerCommandOptions,
+  type MacosSignerCommandResult,
+  type MacosSignerCommandRunner,
+};
 
 const CODESIGN = "/usr/bin/codesign";
 const PLUTIL = "/usr/bin/plutil";
 const MDFIND = "/usr/bin/mdfind";
-export const PER_SPAWN_VERIFY_TIMEOUT_MS = 5_000;
-export const OVERALL_VERIFY_BUDGET_MS = 8_000;
-export const MAX_CANDIDATE_BUNDLES = 16;
-export const MAX_FALLBACK_SCAN_BUNDLES = 128;
+const PS = "/bin/ps";
 const MAX_PLIST_PREFILTER_BYTES = 262_144;
-const STRICT_BUNDLE_ID_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
 export type MacosSignerFailureReason =
   | "invalid-bundle-id"
@@ -41,6 +68,7 @@ export type MacosSignerFailureReason =
   | "missing-team-binding"
   | "bundle-not-found"
   | "pid-bundle-not-found"
+  | "pid-reused"
   | "plist-mismatch"
   | "high-reach-category"
   | "signer-mismatch"
@@ -57,26 +85,14 @@ export interface MacosSignerVerifyRequest {
   expectedTeamId: string;
   pid?: number;
   allowHighReach?: boolean;
+  /** Shared absolute deadline (ms since epoch) so pre- and post-launch checks
+   *  for a single open/launch share one 8,000 ms overall budget. */
+  deadlineMs?: number;
 }
 
 export type MacosDesktopSignerVerifier = (
   req: MacosSignerVerifyRequest,
 ) => Promise<MacosSignerVerifyResult>;
-
-export interface MacosSignerCommandOptions {
-  timeoutMs?: number;
-  cwd?: string;
-}
-
-export interface MacosSignerCommandResult extends MacosCommandResult {
-  timedOut?: boolean;
-}
-
-export type MacosSignerCommandRunner = (
-  file: string,
-  args: readonly string[],
-  opts?: MacosSignerCommandOptions,
-) => Promise<MacosSignerCommandResult>;
 
 export interface MacosSignerVerifyDeps {
   run?: MacosSignerCommandRunner;
@@ -119,104 +135,6 @@ function defaultRunCommand(
   });
 }
 
-const isStrictMacosBundleId = (raw: string): boolean =>
-  raw.length > 0 && raw.length <= 1_024 && STRICT_BUNDLE_ID_RE.test(raw);
-
-/** Build the strict `codesign -R=` requirement string for `exactBundleId` and
- *  `expectedTeamId`. MAS apps are additionally pinned to `TeamIdentifier` via
- *  `codesign -d -v`. Returns null if either input fails strict validation. */
-export function buildMacosSignerRequirement(
-  exactBundleId: string,
-  expectedTeamId: string,
-): string | null {
-  if (!isStrictMacosBundleId(exactBundleId) || !isValidDesktopSignerTeamId(expectedTeamId)) {
-    return null;
-  }
-  if (expectedTeamId === DESKTOP_SIGNER_APPLE) {
-    return `anchor apple and identifier "${exactBundleId}"`;
-  }
-  return (
-    `anchor apple generic and identifier "${exactBundleId}" ` +
-    `and (certificate leaf[field.1.2.840.113635.100.6.1.9] or ` +
-    `(certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] ` +
-    `and certificate leaf[subject.OU] = "${expectedTeamId}"))`
-  );
-}
-
-/** Extract the enclosing `.app` bundle path from an executable or bundle path. */
-export function enclosingAppBundlePath(path: string): string | null {
-  const trimmed = path.trim();
-  if (!trimmed.startsWith("/")) return null;
-  if (trimmed.endsWith(".app")) return trimmed;
-  return /^(.*?\.app)\/Contents\//.exec(trimmed)?.[1] ?? null;
-}
-
-interface ParsedCodesignDisplay {
-  executable: string | null;
-  identifier: string | null;
-  teamIdentifier: string | null;
-  isAdHoc: boolean;
-}
-
-/** Parse `codesign -d -v` stderr for kernel/static executable path, signed
- *  identifier, TeamIdentifier, and ad-hoc flag. */
-export function parseCodesignDisplay(stderr: string): ParsedCodesignDisplay {
-  let executable: string | null = null;
-  let identifier: string | null = null;
-  let teamIdentifier: string | null = null;
-  let isAdHoc = false;
-  for (const rawLine of stderr.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.startsWith("Executable=")) {
-      executable = line.slice("Executable=".length).trim() || executable;
-    } else if (line.startsWith("Identifier=")) {
-      identifier = line.slice("Identifier=".length).trim() || identifier;
-    } else if (line.startsWith("TeamIdentifier=")) {
-      const value = line.slice("TeamIdentifier=".length).trim();
-      if (value && value !== "not set") teamIdentifier = value;
-    } else if (line.startsWith("CodeDirectory ") && /\badhoc\b/i.test(line)) {
-      isAdHoc = true;
-    }
-  }
-  return { executable, identifier, teamIdentifier, isAdHoc };
-}
-
-class BudgetedRunner {
-  private readonly deadline: number;
-  private timedOutFlag = false;
-
-  constructor(
-    private readonly run: MacosSignerCommandRunner,
-    private readonly now: () => number,
-    budgetMs: number,
-  ) {
-    this.deadline = now() + budgetMs;
-  }
-
-  get expired(): boolean {
-    return this.timedOutFlag || this.now() >= this.deadline;
-  }
-
-  async exec(
-    file: string,
-    args: readonly string[],
-    cwd?: string,
-  ): Promise<MacosSignerCommandResult | null> {
-    const remaining = this.deadline - this.now();
-    if (remaining <= 0) {
-      this.timedOutFlag = true;
-      return null;
-    }
-    const timeoutMs = Math.min(PER_SPAWN_VERIFY_TIMEOUT_MS, remaining);
-    const res = await this.run(file, args, { timeoutMs, ...(cwd ? { cwd } : {}) });
-    if (res.timedOut || this.now() >= this.deadline) {
-      this.timedOutFlag = true;
-      return null;
-    }
-    return res;
-  }
-}
-
 async function readPlistKey(
   runner: BudgetedRunner,
   bundlePath: string,
@@ -233,7 +151,8 @@ async function readPlistKey(
   if (!res) return { timedOut: true };
   if (res.status !== 0) return { timedOut: false, value: null };
   const value = res.stdout.trim();
-  return { timedOut: false, value: value.length > 0 ? value : null };
+  if (!value || hasControlChars(value)) return { timedOut: false, value: null };
+  return { timedOut: false, value };
 }
 
 async function verifyBundleWithRunner(
@@ -282,6 +201,7 @@ async function verifyBundleWithRunner(
     }
     const parsed = parseCodesignDisplay(display.stderr);
     if (
+      !parsed.valid ||
       parsed.isAdHoc ||
       !parsed.identifier ||
       parsed.identifier.toLowerCase() !== expectedBundleId.toLowerCase() ||
@@ -300,13 +220,16 @@ export async function verifyMacosBundleSigner(
   expectedBundleId: string,
   expectedTeamId: string,
   run: MacosSignerCommandRunner = defaultRunCommand,
-  opts: { allowHighReach?: boolean; now?: () => number; budgetMs?: number } = {},
+  opts: {
+    allowHighReach?: boolean;
+    now?: () => number;
+    budgetMs?: number;
+    deadlineMs?: number;
+  } = {},
 ): Promise<MacosSignerVerifyResult> {
-  const runner = new BudgetedRunner(
-    run,
-    opts.now ?? Date.now,
-    opts.budgetMs ?? OVERALL_VERIFY_BUDGET_MS,
-  );
+  const now = opts.now ?? Date.now;
+  const deadlineMs = opts.deadlineMs ?? now() + (opts.budgetMs ?? OVERALL_VERIFY_BUDGET_MS);
+  const runner = new BudgetedRunner(run, now, deadlineMs);
   return verifyBundleWithRunner(
     bundlePath,
     expectedBundleId,
@@ -316,9 +239,25 @@ export async function verifyMacosBundleSigner(
   );
 }
 
+/** Read the process's start timestamp via `/bin/ps -p <pid> -o lstart=` as a
+ *  secondary PID-reuse sanity check ON TOP of kernel-backed `codesign` (never
+ *  a trust root and never reads `argv[0]` / `comm=`). */
+async function readPidStartTime(
+  runner: BudgetedRunner,
+  pidArg: string,
+): Promise<{ timedOut: true } | { timedOut: false; lstart: string | null }> {
+  const res = await runner.exec(PS, ["-p", pidArg, "-o", "lstart="], "/");
+  if (!res) return { timedOut: true };
+  if (res.status !== 0) return { timedOut: false, lstart: null };
+  const lstart = res.stdout.trim();
+  if (!lstart || hasControlChars(lstart)) return { timedOut: false, lstart: null };
+  return { timedOut: false, lstart };
+}
+
 /** Verify a live running macOS PID via kernel-backed `codesign` queries
- *  (`SecCodeCopyGuestWithAttributes(pid)`), never trusting `argv[0]`, then
- *  verify the kernel-reported enclosing `.app` bundle on disk. */
+ *  (`SecCodeCopyGuestWithAttributes(pid)`), bounding the window with `lstart`
+ *  before and after verification to catch PID reuse, then verify the
+ *  kernel-reported enclosing `.app` bundle on disk. */
 async function verifyPidWithRunner(
   pid: number,
   expectedBundleId: string,
@@ -328,11 +267,16 @@ async function verifyPidWithRunner(
 ): Promise<MacosSignerVerifyResult> {
   if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "pid-bundle-not-found" };
   const pidArg = String(pid);
+  const startBefore = await readPidStartTime(runner, pidArg);
+  if (startBefore.timedOut) return { ok: false, reason: "verify-timeout" };
+  if (!startBefore.lstart) return { ok: false, reason: "pid-bundle-not-found" };
+
   const display = await runner.exec(CODESIGN, ["-d", "-v", "--", pidArg], "/");
   if (!display) return { ok: false, reason: "verify-timeout" };
   if (display.status !== 0) return { ok: false, reason: "pid-bundle-not-found" };
   const parsed = parseCodesignDisplay(display.stderr);
   if (
+    !parsed.valid ||
     parsed.isAdHoc ||
     !parsed.identifier ||
     !isStrictMacosBundleId(parsed.identifier) ||
@@ -354,28 +298,29 @@ async function verifyPidWithRunner(
   if (liveVerify.status !== 0) {
     return { ok: false, reason: liveVerify.status === null ? "verify-failed" : "signer-mismatch" };
   }
-  return verifyBundleWithRunner(bundle, expectedBundleId, expectedTeamId, runner, allowHighReach);
-}
+  const bundleCheck = await verifyBundleWithRunner(
+    bundle,
+    expectedBundleId,
+    expectedTeamId,
+    runner,
+    allowHighReach,
+  );
+  if (!bundleCheck.ok) return bundleCheck;
 
-async function plistMightContainBundleId(
-  plistPath: string,
-  targetLower: string,
-  readFileBytes: (path: string) => Promise<Buffer>,
-): Promise<boolean> {
-  try {
-    const buf = await readFileBytes(plistPath);
-    return buf.length > MAX_PLIST_PREFILTER_BYTES
-      ? true
-      : buf.toString("latin1").toLowerCase().includes(targetLower);
-  } catch {
-    return true;
+  // Confirm the PID did not exit or get recycled while codesign ran.
+  const startAfter = await readPidStartTime(runner, pidArg);
+  if (startAfter.timedOut) return { ok: false, reason: "verify-timeout" };
+  if (!startAfter.lstart || startAfter.lstart !== startBefore.lstart) {
+    return { ok: false, reason: "pid-reused" };
   }
+  return { ok: true };
 }
 
 interface CandidateScanResult {
   candidates: string[];
   timedOut?: boolean;
   scanCapExceeded?: boolean;
+  invalidPath?: boolean;
 }
 
 async function resolveInstalledBundlePaths(
@@ -389,26 +334,42 @@ async function resolveInstalledBundlePaths(
   const candidates: string[] = [];
   const seen = new Set<string>();
   const targetLower = bundleId.toLowerCase();
-  const keyOf = async (p: string): Promise<string> => resolveRealPath(p).catch(() => p);
-  const addCandidate = async (bundle: string): Promise<boolean> => {
-    const key = await keyOf(bundle);
-    if (seen.has(key)) return true;
-    seen.add(key);
+  const keyOf = async (
+    p: string,
+  ): Promise<{ timedOut: true } | { timedOut: false; key: string }> => {
+    const res = await runner.runFs(() => resolveRealPath(p));
+    if (res.timedOut) return { timedOut: true };
+    return { timedOut: false, key: res.ok ? res.value : p };
+  };
+  const addCandidate = async (
+    bundle: string,
+  ): Promise<{ timedOut: true } | { timedOut: false; ok: boolean }> => {
+    const k = await keyOf(bundle);
+    if (k.timedOut) return { timedOut: true };
+    if (seen.has(k.key)) return { timedOut: false, ok: true };
+    seen.add(k.key);
     candidates.push(bundle);
-    return candidates.length <= MAX_CANDIDATE_BUNDLES;
+    return { timedOut: false, ok: candidates.length <= MAX_CANDIDATE_BUNDLES };
   };
 
-  // 1. Spotlight mdfind (merged with standard app dirs below so unindexed copies are never missed).
-  const mdRes = await runner.exec(MDFIND, [`kMDItemCFBundleIdentifier == "${bundleId}"c`]);
+  // 1. Spotlight `mdfind -0` (NUL-delimited so embedded newlines cannot split paths).
+  const mdRes = await runner.exec(MDFIND, ["-0", `kMDItemCFBundleIdentifier == "${bundleId}"c`]);
   if (!mdRes) return { candidates, timedOut: true };
   if (mdRes.status === 0) {
-    for (const rawLine of mdRes.stdout.split(/\r?\n/)) {
-      const bundle = enclosingAppBundlePath(rawLine);
-      if (bundle && !(await addCandidate(bundle))) return { candidates };
+    for (const rawEntry of mdRes.stdout.split("\0")) {
+      if (rawEntry === "") continue;
+      if (hasControlChars(rawEntry)) return { candidates, invalidPath: true };
+      const bundle = enclosingAppBundlePath(rawEntry);
+      if (!bundle) continue;
+      const added = await addCandidate(bundle);
+      if (added.timedOut) return { candidates, timedOut: true };
+      if (!added.ok) return { candidates };
     }
   }
 
-  // 2. Bounded scan of the 5 standard macOS application directories (cap: MAX_FALLBACK_SCAN_BUNDLES).
+  // 2. Always merge with standard app directories. Only bundles that survive
+  //    the ASCII/UTF-16 Info.plist prefilter and spawn `plutil` count toward
+  //    `MAX_FALLBACK_SCAN_BUNDLES = 128`, so Macs with 180+ apps work cleanly.
   const roots = [
     "/System/Applications",
     "/System/Applications/Utilities",
@@ -416,33 +377,39 @@ async function resolveInstalledBundlePaths(
     "/Applications/Utilities",
     join(home, "Applications"),
   ];
-  let inspected = 0;
+  let walked = 0;
+  let plutilChecks = 0;
   for (const root of roots) {
     if (runner.expired) return { candidates, timedOut: true };
-    const entries = await listDir(root).catch(() => null);
-    if (!entries) continue;
-    for (const name of entries) {
+    const listed = await runner.runFs(() => listDir(root));
+    if (listed.timedOut) return { candidates, timedOut: true };
+    if (!listed.ok) continue;
+    for (const name of listed.value) {
       if (!name.endsWith(".app")) continue;
-      if (++inspected > MAX_FALLBACK_SCAN_BUNDLES) return { candidates, scanCapExceeded: true };
+      if (hasControlChars(name)) return { candidates, invalidPath: true };
+      if (++walked > MAX_RAW_APP_ENTRIES_WALKED) return { candidates, scanCapExceeded: true };
       const candidate = join(root, name);
-      if (seen.has(await keyOf(candidate))) continue;
+      const k = await keyOf(candidate);
+      if (k.timedOut) return { candidates, timedOut: true };
+      if (seen.has(k.key)) continue;
+      const readRes = await runner.runFs(() => readFileBytes(`${candidate}/Contents/Info.plist`));
+      if (readRes.timedOut) return { candidates, timedOut: true };
       if (
-        !(await plistMightContainBundleId(
-          `${candidate}/Contents/Info.plist`,
-          targetLower,
-          readFileBytes,
-        ))
+        readRes.ok &&
+        readRes.value.length <= MAX_PLIST_PREFILTER_BYTES &&
+        !bufferContainsBundleId(readRes.value, targetLower)
       ) {
         continue;
       }
+      if (++plutilChecks > MAX_FALLBACK_SCAN_BUNDLES) {
+        return { candidates, scanCapExceeded: true };
+      }
       const idRes = await readPlistKey(runner, candidate, "CFBundleIdentifier");
       if (idRes.timedOut) return { candidates, timedOut: true };
-      if (
-        idRes.value &&
-        idRes.value.toLowerCase() === targetLower &&
-        !(await addCandidate(candidate))
-      ) {
-        return { candidates };
+      if (idRes.value && idRes.value.toLowerCase() === targetLower) {
+        const added = await addCandidate(candidate);
+        if (added.timedOut) return { candidates, timedOut: true };
+        if (!added.ok) return { candidates };
       }
     }
   }
@@ -450,7 +417,7 @@ async function resolveInstalledBundlePaths(
 }
 
 /** Re-verify a macOS app's code signature and signer team before a silent R4
- *  open or launch, enforcing the 8,000 ms latency budget and fail-closed checks. */
+ *  open or launch, sharing a single 8,000 ms deadline (`req.deadlineMs`). */
 export async function verifyMacosDesktopAppSigner(
   req: MacosSignerVerifyRequest,
   deps: MacosSignerVerifyDeps = {},
@@ -458,11 +425,9 @@ export async function verifyMacosDesktopAppSigner(
   if (!isStrictMacosBundleId(req.bundleId)) return { ok: false, reason: "invalid-bundle-id" };
   if (!isValidDesktopSignerTeamId(req.expectedTeamId))
     return { ok: false, reason: "invalid-team-id" };
-  const runner = new BudgetedRunner(
-    deps.run ?? defaultRunCommand,
-    deps.now ?? Date.now,
-    deps.budgetMs ?? OVERALL_VERIFY_BUDGET_MS,
-  );
+  const now = deps.now ?? Date.now;
+  const deadlineMs = req.deadlineMs ?? now() + (deps.budgetMs ?? OVERALL_VERIFY_BUDGET_MS);
+  const runner = new BudgetedRunner(deps.run ?? defaultRunCommand, now, deadlineMs);
   const allowHighReach = req.allowHighReach === true;
   if (req.pid !== undefined) {
     return verifyPidWithRunner(req.pid, req.bundleId, req.expectedTeamId, runner, allowHighReach);
@@ -476,10 +441,12 @@ export async function verifyMacosDesktopAppSigner(
     deps.home ?? homedir(),
   );
   if (scan.timedOut) return { ok: false, reason: "verify-timeout" };
+  if (scan.invalidPath) return { ok: false, reason: "signer-mismatch" };
   if (scan.scanCapExceeded) return { ok: false, reason: "scan-cap-exceeded" };
   if (scan.candidates.length === 0) return { ok: false, reason: "bundle-not-found" };
-  if (scan.candidates.length > MAX_CANDIDATE_BUNDLES)
+  if (scan.candidates.length > MAX_CANDIDATE_BUNDLES) {
     return { ok: false, reason: "ambiguous-bundles" };
+  }
   for (const candidate of scan.candidates) {
     const check = await verifyBundleWithRunner(
       candidate,

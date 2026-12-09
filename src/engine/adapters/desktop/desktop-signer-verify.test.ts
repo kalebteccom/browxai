@@ -15,6 +15,7 @@ import type { DesktopApp, DesktopDriver } from "../../desktop-types.js";
 import {
   MAX_FALLBACK_SCAN_BUNDLES,
   OVERALL_VERIFY_BUDGET_MS,
+  bufferContainsBundleId,
   buildMacosSignerRequirement,
   enclosingAppBundlePath,
   parseCodesignDisplay,
@@ -213,7 +214,23 @@ describe("high-reach extensions & structural LSApplicationCategoryType rule (RFC
       ["org.mozilla.firefoxdeveloperedition", "browser"],
       ["com.agilebits.onepassword7", "password-manager"],
       ["org.keepassxc.keepassxc", "password-manager"],
+      ["me.proton.pass.electron", "password-manager"],
+      ["com.dashlane.dashlanephonefinal", "password-manager"],
+      ["com.dashlane.Dashlane", "password-manager"],
       ["com.philandro.anydesk", "remote-access"],
+      ["com.carriez.RustDesk", "remote-access"],
+      ["tv.parsec.www", "remote-access"],
+      ["com.google.Chrome.beta", "browser"],
+      ["com.google.Chrome.dev", "browser"],
+      ["com.microsoft.edgemac.Beta", "browser"],
+      ["com.microsoft.edgemac.Dev", "browser"],
+      ["com.microsoft.edgemac.Canary", "browser"],
+      ["com.brave.Browser.beta", "browser"],
+      ["com.brave.Browser.nightly", "browser"],
+      ["org.mozilla.nightly", "browser"],
+      ["org.torproject.torbrowser", "browser"],
+      ["com.kagi.kagimacOS", "browser"],
+      ["com.duckduckgo.macos.browser", "browser"],
     ];
     for (const [bundleId, expected] of cases) {
       expect(highReachCategory(parseIdentity("macos", bundleId)), bundleId).toBe(expected);
@@ -245,7 +262,8 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     const run: MacosSignerCommandRunner = async (file, args) => {
       calls.push({ file, args });
       if (file === "/usr/bin/mdfind") {
-        return { status: 0, stdout: "/Applications/Acme.app\n", stderr: "" };
+        expect(args[0]).toBe("-0");
+        return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
       }
       if (file === "/usr/bin/plutil") {
         if (args[1] === "CFBundleIdentifier") {
@@ -272,11 +290,181 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(calls.some((c) => c.file === "/bin/ps")).toBe(false);
   });
 
+  it("handles a 300-app root cleanly when only 2 bundles match prefilter, and supports UTF-16BE/LE binary plists", async () => {
+    const apps300 = Array.from({ length: 300 }, (_, i) => `App${i}.app`);
+    apps300[10] = "AcmeOne.app";
+    apps300[250] = "AcmeTwo.app";
+    const acmeUtf16Le = Buffer.from(ACME, "utf16le");
+    const acmeUtf16Be = Buffer.from(acmeUtf16Le);
+    acmeUtf16Be.swap16();
+    expect(bufferContainsBundleId(acmeUtf16Be, ACME.toLowerCase())).toBe(true);
+    expect(bufferContainsBundleId(acmeUtf16Le, ACME.toLowerCase())).toBe(true);
+    expect(bufferContainsBundleId(Buffer.from("com.other.unrelated"), ACME.toLowerCase())).toBe(
+      false,
+    );
+
+    let plutilIdCalls = 0;
+    const run: MacosSignerCommandRunner = async (file, args) => {
+      if (file === "/usr/bin/mdfind") return { status: 0, stdout: "", stderr: "" };
+      if (file === "/usr/bin/plutil") {
+        if (args[1] === "CFBundleIdentifier") {
+          plutilIdCalls += 1;
+          return { status: 0, stdout: `${ACME}\n`, stderr: "" };
+        }
+        return { status: 1, stdout: "", stderr: "" };
+      }
+      if (file === "/usr/bin/codesign") {
+        if (args[0] === "-d") return { status: 0, stdout: "", stderr: acmeDisplay };
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 1, stdout: "", stderr: "" };
+    };
+    const res = await verifyMacosDesktopAppSigner(
+      { bundleId: ACME, expectedTeamId: "ABCDE12345" },
+      {
+        run,
+        listDir: async (dir) => (dir === "/Applications" ? apps300 : []),
+        readFileBytes: async (p) => {
+          if (p.includes("AcmeOne.app")) return acmeUtf16Le;
+          if (p.includes("AcmeTwo.app")) return acmeUtf16Be;
+          return Buffer.from("bplist00unrelated");
+        },
+        resolveRealPath: async (p) => p,
+      },
+    );
+    expect(res).toEqual({ ok: true });
+    expect(plutilIdCalls).toBe(4);
+  });
+
+  it("rejects repeated single-valued keys and control chars in parseCodesignDisplay and newline paths in mdfind -0", async () => {
+    expect(parseCodesignDisplay(acmeDisplay)).toEqual({
+      valid: true,
+      executable: "/Applications/Acme.app/Contents/MacOS/Acme",
+      identifier: "com.example.Acme",
+      teamIdentifier: "ABCDE12345",
+      isAdHoc: false,
+    });
+    expect(
+      parseCodesignDisplay(
+        "Executable=/tmp/Evil\nExecutable=/Applications/Legit.app/Contents/MacOS/Legit\nIdentifier=com.example.Acme\nTeamIdentifier=ABCDE12345\n",
+      ).valid,
+    ).toBe(false);
+    expect(
+      parseCodesignDisplay(
+        "Executable=/tmp/Evil.app/Contents/MacOS/Evil\nTeamIdentifier=ABCDE12345\nIdentifier=com.example.Acme\nTeamIdentifier=not set\n",
+      ).valid,
+    ).toBe(false);
+    expect(
+      parseCodesignDisplay(
+        "Executable=/Applications/Acme.app/Contents/MacOS/Acme\r\nIdentifier=com.example.Acme\n",
+      ).valid,
+    ).toBe(false);
+    expect(
+      parseCodesignDisplay(
+        "Executable=/Applications/Acme.app/Contents/MacOS/Acme\nCodeDirectory flags=0x0\nCodeDirectory flags=0x10000\n",
+      ).valid,
+    ).toBe(false);
+    expect(
+      parseCodesignDisplay(
+        "Executable=/Applications/Acme.app/Contents/MacOS/Acme\nIdentifier=com.example.Acme\nAuthority=Developer ID\nAuthority=Apple Root CA\nTeamIdentifier=ABCDE12345\n",
+      ).valid,
+    ).toBe(true);
+
+    const nlRes = await verifyMacosDesktopAppSigner(
+      { bundleId: ACME, expectedTeamId: "ABCDE12345" },
+      {
+        run: async (file) =>
+          file === "/usr/bin/mdfind"
+            ? { status: 0, stdout: "/Applications/Evil\nFake.app\0", stderr: "" }
+            : { status: 0, stdout: "", stderr: "" },
+        listDir: emptyListDir,
+      },
+    );
+    expect(nlRes).toEqual({ ok: false, reason: "signer-mismatch" });
+  });
+
+  it("catches PID reuse via lstart change, enforces shared 8s deadline across two calls, and times out slow fs calls", async () => {
+    let psCount = 0;
+    const reuseRun: MacosSignerCommandRunner = async (file, args) => {
+      if (file === "/bin/ps") {
+        expect(args).toEqual(["-p", "4242", "-o", "lstart="]);
+        psCount += 1;
+        return {
+          status: 0,
+          stdout: psCount === 1 ? "Wed Dec  9 04:00:01 2026\n" : "Wed Dec  9 04:00:02 2026\n",
+          stderr: "",
+        };
+      }
+      if (file === "/usr/bin/codesign") {
+        if (args[0] === "-d") return { status: 0, stdout: "", stderr: acmeDisplay };
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (file === "/usr/bin/plutil") {
+        return args[1] === "CFBundleIdentifier"
+          ? { status: 0, stdout: `${ACME}\n`, stderr: "" }
+          : { status: 1, stdout: "", stderr: "" };
+      }
+      return { status: 1, stdout: "", stderr: "" };
+    };
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242 },
+        { run: reuseRun },
+      ),
+    ).toEqual({ ok: false, reason: "pid-reused" });
+
+    let clock = 10_000;
+    const sharedDeadline = clock + OVERALL_VERIFY_BUDGET_MS;
+    const budgetedRun: MacosSignerCommandRunner = async (file, args) => {
+      clock += 2_000;
+      if (file === "/usr/bin/mdfind") {
+        return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
+      }
+      if (file === "/usr/bin/plutil") {
+        return args[1] === "CFBundleIdentifier"
+          ? { status: 0, stdout: `${ACME}\n`, stderr: "" }
+          : { status: 1, stdout: "", stderr: "" };
+      }
+      if (file === "/usr/bin/codesign") {
+        if (args[0] === "-d") return { status: 0, stdout: "", stderr: acmeDisplay };
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 0, stdout: "Wed Dec  9 04:00:01 2026\n", stderr: "" };
+    };
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", deadlineMs: sharedDeadline },
+        { run: budgetedRun, listDir: emptyListDir, now: () => clock },
+      ),
+    ).toEqual({ ok: false, reason: "verify-timeout" });
+    const neverCalled = vi.fn<MacosSignerCommandRunner>();
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242, deadlineMs: sharedDeadline },
+        { run: neverCalled, now: () => clock },
+      ),
+    ).toEqual({ ok: false, reason: "verify-timeout" });
+    expect(neverCalled).not.toHaveBeenCalled();
+
+    const fsTimeoutRes = await verifyMacosDesktopAppSigner(
+      { bundleId: ACME, expectedTeamId: "ABCDE12345" },
+      {
+        budgetMs: 40,
+        run: async (file) =>
+          file === "/usr/bin/mdfind"
+            ? { status: 0, stdout: "", stderr: "" }
+            : { status: 0, stdout: "", stderr: "" },
+        listDir: () => new Promise<string[]>(() => undefined),
+      },
+    );
+    expect(fsTimeoutRes).toEqual({ ok: false, reason: "verify-timeout" });
+  });
+
   it("fails closed on swapped team, unsigned/ad-hoc, high-reach developer-tools category, merged rogue copy, timeout budget, and scan cap", async () => {
     // 1. Swapped team fails closed.
     const failRun: MacosSignerCommandRunner = async (file, args) => {
       if (file === "/usr/bin/mdfind") {
-        return { status: 0, stdout: "/Applications/Acme.app\n", stderr: "" };
+        return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
       }
       if (file === "/usr/bin/plutil") {
         return args[1] === "CFBundleIdentifier"
@@ -327,7 +515,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     // 4. Merged scan catches an unindexed rogue copy in ~/Applications EVEN WHEN mdfind returned a valid /Applications copy!
     const mergedRun: MacosSignerCommandRunner = async (file, args) => {
       if (file === "/usr/bin/mdfind") {
-        return { status: 0, stdout: "/Applications/Acme.app\n", stderr: "" };
+        return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
       }
       if (file === "/usr/bin/plutil") {
         return args[1] === "CFBundleIdentifier"
@@ -356,8 +544,11 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
       ),
     ).toEqual({ ok: false, reason: "signer-mismatch" });
 
-    // 5. Fallback directory scan cap (128 bundles) fails closed with scan-cap-exceeded.
-    const manyApps = Array.from({ length: MAX_FALLBACK_SCAN_BUNDLES + 1 }, (_, i) => `App${i}.app`);
+    // 5. Fallback directory scan cap (128 prefilter-matching plutil spawns) fails closed with scan-cap-exceeded.
+    const manyMatchingApps = Array.from(
+      { length: MAX_FALLBACK_SCAN_BUNDLES + 1 },
+      (_, i) => `Matching${i}.app`,
+    );
     expect(
       await verifyMacosDesktopAppSigner(
         { bundleId: ACME, expectedTeamId: "ABCDE12345" },
@@ -366,17 +557,21 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
             file === "/usr/bin/mdfind"
               ? { status: 0, stdout: "", stderr: "" }
               : { status: 1, stdout: "", stderr: "" },
-          listDir: async (dir) => (dir === "/Applications" ? manyApps : []),
-          readFileBytes: async () => Buffer.from("com.other.unrelated"),
+          listDir: async (dir) => (dir === "/Applications" ? manyMatchingApps : []),
+          readFileBytes: async () => Buffer.from(ACME),
           resolveRealPath: async (p) => p,
         },
       ),
     ).toEqual({ ok: false, reason: "scan-cap-exceeded" });
 
-    // 6. Kernel-backed PID verification calls codesign directly on PID (NEVER /bin/ps) and rejects ad-hoc/mismatch!
-    const pidCalls: string[] = [];
+    // 6. Kernel-backed PID verification uses codesign directly on PID (NEVER ps -o comm=) and rejects ad-hoc/mismatch!
+    const pidCalls: Array<{ file: string; args: readonly string[] }> = [];
     const pidRun: MacosSignerCommandRunner = async (file, args, opts) => {
-      pidCalls.push(file);
+      pidCalls.push({ file, args });
+      if (file === "/bin/ps") {
+        expect(args).toEqual(["-p", "4242", "-o", "lstart="]);
+        return { status: 0, stdout: "Wed Dec  9 04:00:01 2026\n", stderr: "" };
+      }
       if (file === "/usr/bin/codesign" && args[0] === "-d") {
         expect(opts?.cwd).toBe("/");
         expect(args[args.length - 1]).toBe("4242");
@@ -395,15 +590,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
         { run: pidRun },
       ),
     ).toEqual({ ok: false, reason: "signer-mismatch" });
-    expect(pidCalls).not.toContain("/bin/ps");
-
-    // 7. parseCodesignDisplay extracts Executable, Identifier, TeamIdentifier, and ad-hoc flag cleanly.
-    expect(parseCodesignDisplay(acmeDisplay)).toEqual({
-      executable: "/Applications/Acme.app/Contents/MacOS/Acme",
-      identifier: "com.example.Acme",
-      teamIdentifier: "ABCDE12345",
-      isAdHoc: false,
-    });
+    expect(pidCalls.some((c) => c.args.includes("comm="))).toBe(false);
   });
 
   it.runIf(process.platform === "darwin")(
@@ -487,17 +674,23 @@ describe("R4 open & launch signer re-check end-to-end", () => {
       },
     );
     expect(confirm).not.toHaveBeenCalled();
-    expect(verifySigner).toHaveBeenCalledWith({
-      bundleId: ACME,
-      expectedTeamId: "ABCDE12345",
-      allowHighReach: false,
-    });
-    expect(verifySigner).toHaveBeenCalledWith({
-      bundleId: ACME,
-      expectedTeamId: "ABCDE12345",
-      allowHighReach: false,
-      pid: 1001,
-    });
+    expect(verifySigner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bundleId: ACME,
+        expectedTeamId: "ABCDE12345",
+        allowHighReach: false,
+        deadlineMs: expect.any(Number),
+      }),
+    );
+    expect(verifySigner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bundleId: ACME,
+        expectedTeamId: "ABCDE12345",
+        allowHighReach: false,
+        pid: 1001,
+        deadlineMs: verifySigner.mock.calls[0]?.[0].deadlineMs,
+      }),
+    );
     expect(notices).toEqual([{ app: ACME, via: "always-allow" }]);
     await handle.close();
   });
@@ -603,12 +796,15 @@ describe("R4 open & launch signer re-check end-to-end", () => {
       /desktop-app-needs-person: Launched process/,
     );
     expect(launchConfirm).not.toHaveBeenCalled();
-    expect(verifySigner).toHaveBeenCalledWith({
-      bundleId: ACME,
-      expectedTeamId: "ABCDE12345",
-      allowHighReach: false,
-      pid: 900,
-    });
+    expect(verifySigner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bundleId: ACME,
+        expectedTeamId: "ABCDE12345",
+        allowHighReach: false,
+        pid: 900,
+        deadlineMs: expect.any(Number),
+      }),
+    );
     expect(wired.notices.filter((n) => n.app === ACME)).toEqual([]);
     await handle.close();
   });

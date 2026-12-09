@@ -178,6 +178,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     verb: DesktopAppVerb,
     identity: string,
     pid?: number,
+    deadlineMs?: number,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (this.platform !== "macos" || verb === "quit") return { ok: true };
     const id = parseIdentity(this.platform, identity);
@@ -192,6 +193,7 @@ export class SessionDesktopGuard implements DesktopGuard {
       expectedTeamId,
       allowHighReach: this.highReachAlwaysAllow,
       ...(pid !== undefined ? { pid } : {}),
+      ...(deadlineMs !== undefined ? { deadlineMs } : {}),
     });
   }
 }

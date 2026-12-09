@@ -18,6 +18,7 @@
 //   unless post-write re-read + seal verification + entry presence all pass.
 
 import AppKit
+import Darwin
 import Foundation
 import Security
 
@@ -113,22 +114,63 @@ func inspectAppBundleSigner(at url: URL, expectedBundleID: String? = nil) -> Des
             expectedBundleID: expectedBundleID))
 }
 
-/// Inspect an app bundle URL for display name, code signer, and icon path.
+private let maxUncachedInfoPlistBytes = 1 << 20
+
+/// Read `<bundleURL>/Contents/Info.plist` directly from disk via `O_NOFOLLOW`
+/// + `PropertyListSerialization`, bypassing Foundation's process-lifetime
+/// `Bundle.infoDictionary` cache so write-time re-inspection always observes
+/// current on-disk `CFBundleIdentifier`, display name, and
+/// `LSApplicationCategoryType`.
+func readUncachedInfoPlist(bundleURL: URL) -> [String: Any]? {
+    let plistPath = bundleURL.appendingPathComponent("Contents/Info.plist").path
+    let fd = open(plistPath, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_size > 0,
+        st.st_size <= maxUncachedInfoPlistBytes
+    else { return nil }
+    let size = Int(st.st_size)
+    var buffer = Data(count: size)
+    var totalRead = 0
+    let ok = buffer.withUnsafeMutableBytes { raw -> Bool in
+        guard let base = raw.baseAddress else { return false }
+        while totalRead < size {
+            let n = read(fd, base.advanced(by: totalRead), size - totalRead)
+            if n < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if n == 0 { break }
+            totalRead += n
+        }
+        return totalRead == size
+    }
+    guard ok,
+        let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) as? [String: Any]
+    else { return nil }
+    return plist
+}
+
+/// Inspect an app bundle URL for display name, code signer, structural
+/// `LSApplicationCategoryType`, and icon path. Reads `Contents/Info.plist`
+/// uncached from disk so updates or bundle swaps are always observed.
 /// Verifies both the bundle's `CFBundleIdentifier` and its signed code directory
 /// identifier (`kSecCodeInfoIdentifier`) match `expectedBundleID` when supplied.
 func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> DesktopAppFacts {
-    guard let bundle = Bundle(url: url) else {
+    guard let info = readUncachedInfoPlist(bundleURL: url) else {
         return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
     }
+    let actualBundleId = info["CFBundleIdentifier"] as? String
     if let expected = expectedBundleID {
-        guard let actual = bundle.bundleIdentifier, sameBundleId(actual, expected) else {
+        guard let actual = actualBundleId, sameBundleId(actual, expected) else {
             return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
         }
     }
-    let name = desktopAppDisplayName(
-        localizedInfo: bundle.localizedInfoDictionary,
-        info: bundle.infoDictionary)
-    let appCategoryType = (bundle.infoDictionary?["LSApplicationCategoryType"] as? String)?
+    let name = desktopAppDisplayName(localizedInfo: nil, info: info)
+    let appCategoryType = (info["LSApplicationCategoryType"] as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
     let signer = inspectAppBundleSigner(at: url, expectedBundleID: expectedBundleID)
     return DesktopAppFacts(

@@ -392,6 +392,7 @@ export interface DesktopGuard {
     verb: DesktopAppVerb,
     identity: string,
     pid?: number,
+    deadlineMs?: number,
   ): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 

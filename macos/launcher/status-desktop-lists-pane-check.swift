@@ -386,11 +386,10 @@ extension StatusModelCheck {
             "lists IO: widening addAllow without OwnerAuthProof fails closed and writes nothing")
 
         // 1b. Write-time TOCTOU bundle swap (swapped to unsigned or wrong team or developer-tools) MUST fail closed!
-        let validAddProof = mintProof(prepAdd)
         fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
             displayName: "Acme", signer: .unsigned, bundlePath: "/Applications/Acme.app")
         let toctouUnsigned = performDesktopListsWrite(
-            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            prepAdd, authProof: mintProof(prepAdd), facts: fakeFacts, strings: .englishFallback,
             keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { _ in true })
         check(
@@ -402,7 +401,7 @@ extension StatusModelCheck {
             displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
             bundlePath: "/Applications/Acme.app", appCategoryType: "public.app-category.developer-tools")
         let toctouDevTools = performDesktopListsWrite(
-            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            prepAdd, authProof: mintProof(prepAdd), facts: fakeFacts, strings: .englishFallback,
             keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { _ in true })
         check(
@@ -410,16 +409,44 @@ extension StatusModelCheck {
                 && readDaemonSettings(home: basePath) == .absent,
             "lists IO: write-time TOCTOU developer-tools category fails closed")
 
-        // Restore valid signed normal Acme facts -> succeeds with proof!
+        // 1c. Proof minted for a DIFFERENT change (digest mismatch) MUST fail closed!
+        let otherApp = InstalledAppCandidate(
+            bundleId: "com.example.Other", displayName: "Other", bundlePath: "/Applications/Other.app",
+            signer: .identifiedDeveloper(name: "Other", teamID: "ZZZZZ99999"))
+        if case .success(let prepOther) = prepareDesktopListsChange(.addAllow(otherApp), input: input0, strings: .englishFallback, now: now) {
+            let wrongDigestProof = mintProof(prepOther)
+            fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
+                displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
+                bundlePath: "/Applications/Acme.app")
+            let mismatched = performDesktopListsWrite(
+                prepAdd, authProof: wrongDigestProof, facts: fakeFacts, strings: .englishFallback,
+                keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+                sendLiveLists: { _ in true })
+            check(
+                mismatched == .refused("Verification is required before saving this change.")
+                    && readDaemonSettings(home: basePath) == .absent,
+                "lists IO: OwnerAuthProof bound to another change digest fails closed")
+        }
+
+        // Restore valid signed normal Acme facts -> succeeds with fresh proof, and REPLAYING the consumed proof fails closed!
         fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
             displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
             bundlePath: "/Applications/Acme.app")
+        let singleUseProof = mintProof(prepAdd)
         var pushed: [OperatorDesktopLists] = []
         let outcome1 = performDesktopListsWrite(
-            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            prepAdd, authProof: singleUseProof, facts: fakeFacts, strings: .englishFallback,
             keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { lists in pushed.append(lists); return true })
         check(outcome1 == .saved(liveSynced: true), "lists IO: addAllow writes and syncs live")
+        check(singleUseProof?.isConsumed == true, "lists IO: OwnerAuthProof marked consumed after use")
+        let replayOutcome = performDesktopListsWrite(
+            prepAdd, authProof: singleUseProof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { _ in true })
+        check(
+            replayOutcome == .refused("Verification is required before saving this change."),
+            "lists IO: replaying a consumed OwnerAuthProof fails closed")
         check(
             pushed.last == OperatorDesktopLists(
                 alwaysAllow: ["com.example.Acme"],

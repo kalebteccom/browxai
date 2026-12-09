@@ -21,6 +21,7 @@
 // - Last-used column formats date and time ONLY from `desktop-app-usage.json`;
 //   never window titles.
 
+import CryptoKit
 import Foundation
 
 // MARK: - Inputs & Picker candidates
@@ -512,6 +513,9 @@ struct PreparedDesktopListsChange: Equatable {
     let expected: Data?
     /// Explicitly authorized bundle IDs for `writeSealedDaemonSettings`.
     let authorizedAllowIds: Set<String>
+    /// Canonical SHA-256 fingerprint binding `OwnerAuthProof` to this exact
+    /// mutation (operation + sorted target bundle IDs + expected team IDs).
+    let changeDigest: String
     /// True only when high-reach Always-allow (Slice P8) was explicitly allowed.
     let allowHighReach: Bool
     /// True ONLY for widening mutations: adding to Permanent Allow and removing
@@ -520,6 +524,27 @@ struct PreparedDesktopListsChange: Equatable {
     /// Localized Touch ID reason when `needsOwnerAuthentication` is true.
     let authenticationReason: String?
     let warns: Bool
+}
+
+/// Canonical SHA-256 hex digest over a Settings > Desktop Apps change's
+/// operation, sorted target bundle IDs, and expected signer team IDs.
+func desktopListsChangeDigest(
+    operation: String,
+    targetIds: [String],
+    expectedTeams: [String: String] = [:]
+) -> String {
+    let sortedIds = targetIds.map { $0.lowercased() }.sorted()
+    let sortedTeams = expectedTeams.keys
+        .sorted { $0.lowercased() < $1.lowercased() }
+        .map { "\($0.lowercased())=\(expectedTeams[$0] ?? "")" }
+    let payload = [
+        "browxai-desktop-lists-auth-v1",
+        "op:\(operation)",
+        "ids:\(sortedIds.joined(separator: ","))",
+        "teams:\(sortedTeams.joined(separator: ","))",
+    ].joined(separator: "\n") + "\n"
+    let digest = SHA256.hash(data: Data(payload.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
 }
 
 /// How one confirmed Settings > Desktop Apps change ended before the write.
@@ -655,6 +680,10 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [app.bundleId],
+            changeDigest: desktopListsChangeDigest(
+                operation: "addAllow",
+                targetIds: [app.bundleId],
+                expectedTeams: [app.bundleId: teamId]),
             allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.allowAdd", ["appName": name]),
@@ -685,6 +714,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            changeDigest: desktopListsChangeDigest(operation: "removeAllow", targetIds: [bundleId]),
             allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
@@ -713,6 +743,8 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            changeDigest: desktopListsChangeDigest(
+                operation: "revokeAllAllows", targetIds: currentAllows.map(\.id)),
             allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
@@ -752,6 +784,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            changeDigest: desktopListsChangeDigest(operation: "addBan", targetIds: [app.bundleId]),
             allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
@@ -781,6 +814,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            changeDigest: desktopListsChangeDigest(operation: "removeBan", targetIds: [bundleId]),
             allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.banRemove", ["appName": name]),
@@ -790,8 +824,9 @@ func prepareDesktopListsChange(
 
 /// Drive a prepared Settings > Desktop Apps change through its confirmation
 /// sheet and, when `needsOwnerAuthentication` is true, owner authentication
-/// (`LAContext` `.deviceOwnerAuthentication`) returning a non-forgeable
-/// `OwnerAuthProof`. Cancelled, failed, or unavailable authentication writes nothing.
+/// (`LAContext` `.deviceOwnerAuthentication`) returning a non-forgeable,
+/// single-use `OwnerAuthProof` bound to `prepared.changeDigest`. Cancelled,
+/// failed, or unavailable authentication writes nothing.
 func runDesktopListsChangeGate(
     _ prepared: PreparedDesktopListsChange,
     confirm: (PreparedDesktopListsChange) -> Bool,
@@ -811,7 +846,11 @@ func runDesktopListsChangeGate(
     let reason = prepared.authenticationReason
         ?? strings.text("prompt.scope.authReason.fallback")
     authenticating()
-    authenticateForOwnerProof(authenticator: authenticator, reason: reason) { result in
+    authenticateForOwnerProof(
+        authenticator: authenticator,
+        reason: reason,
+        changeDigest: prepared.changeDigest
+    ) { result in
         let noun = strings.text("prompt.auth.noun.request")
         switch result {
         case .authenticated(let proof):

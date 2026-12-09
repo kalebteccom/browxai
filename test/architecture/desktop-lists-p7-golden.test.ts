@@ -29,6 +29,8 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
       expect(reqList, rel).toContain(rel);
       expect(launcherBlock, rel).toContain(`"$MACOS_DIR/${rel}"`);
     }
+    // Production LAUNCHER_SOURCES MUST contain zero *-check.swift files.
+    expect(launcherBlock).not.toContain("-check.swift");
   });
 
   it("status-model-check.swift compiles and invokes checkDesktopListsPane()", () => {
@@ -67,15 +69,22 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     expect(listsModel).toContain("var allowHighReach: Bool = false");
     expect(listsModel).toContain("settings.desktopApps.ban.builtInLine");
 
-    // Kernel-backed PID verification (never ps -o comm=), 8s budget, and non-forgeable OwnerAuthProof.
+    // Kernel-backed PID verification (never ps -o comm=), mdfind -0, lstart PID-reuse check,
+    // shared 8s budget, single-use digest-bound OwnerAuthProof, and uncached Info.plist read.
     const signerVerify = read("src/engine/adapters/desktop/desktop-signer-verify.ts");
+    const signerParse = read("src/engine/adapters/desktop/desktop-signer-parse.ts");
     const ownerAuth = read("macos/launcher/status-owner-auth-model.swift");
     const listsIO = read("macos/launcher/status-desktop-lists-pane-io.swift");
-    expect(signerVerify).not.toContain("/bin/ps");
-    expect(signerVerify).toContain("OVERALL_VERIFY_BUDGET_MS = 8_000");
-    expect(signerVerify).toContain("MAX_FALLBACK_SCAN_BUNDLES = 128");
-    expect(ownerAuth).toContain("fileprivate init(reason: String)");
-    expect(listsIO).toContain("authProof: OwnerAuthProof?");
+    const factsIO = read("macos/launcher/status-desktop-app-facts-io.swift");
+    expect(signerVerify).not.toMatch(/["']comm=/);
+    expect(signerVerify).toContain('"-0"');
+    expect(signerVerify).toContain('"lstart="');
+    expect(signerParse).toContain("OVERALL_VERIFY_BUDGET_MS = 8_000");
+    expect(signerParse).toContain("MAX_FALLBACK_SCAN_BUNDLES = 128");
+    expect(ownerAuth).toContain("fileprivate init(reason: String, changeDigest: String)");
+    expect(ownerAuth).toContain("func consume(expectedDigest: String) -> Bool");
+    expect(listsIO).toContain("proof.consume(expectedDigest: prepared.changeDigest)");
+    expect(factsIO).toContain("O_RDONLY | O_NOFOLLOW");
     expect(cap).toContain('"public.app-category.developer-tools"');
   });
 

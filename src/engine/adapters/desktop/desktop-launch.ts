@@ -82,7 +82,10 @@ import {
   resolveEffectiveDesktopLists,
   type DesktopPolicyRuntime,
 } from "./desktop-prompt-cooldown.js";
-import type { MacosDesktopSignerVerifier } from "./desktop-signer-verify.js";
+import {
+  OVERALL_VERIFY_BUDGET_MS,
+  type MacosDesktopSignerVerifier,
+} from "./desktop-signer-verify.js";
 
 /** Reaches the helper for one engine kind, or throws `<kind>-helper-missing`. */
 export type DesktopConnector = (kind: DesktopEngineKind) => Promise<DesktopDriver>;
@@ -306,10 +309,20 @@ export async function launchDesktopSession(
   let verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   // RFC 0025 P7: Re-verify the macOS code signature and bound signer teamId
-  // before permitting a silent R4/R5 open. Fail closed to an interactive
+  // before permitting a silent R4/R5 open. Both pre-verdict and pre-lease
+  // checks share ONE 8,000 ms overall deadline. Fail closed to an interactive
   // prompt (no rememberable, no silent open notice) on any mismatch or error.
+  const r4VerifyDeadlineMs =
+    verdict.kind === "allow" && verdict.openNoticeVia
+      ? (deps.now ?? Date.now)() + OVERALL_VERIFY_BUDGET_MS
+      : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia) {
-    const signerCheck = await guard.verifySavedAllowSigner("open", identity);
+    const signerCheck = await guard.verifySavedAllowSigner(
+      "open",
+      identity,
+      undefined,
+      r4VerifyDeadlineMs,
+    );
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
         platform,
@@ -400,10 +413,16 @@ export async function launchDesktopSession(
         `Standing allow for "${identity}" was revoked before attach; a person must approve opening it.`,
       );
     }
-    // Re-verify the running process's exact bundle signature before claiming
-    // the lease on a silent R4/R5 open, blocking a rogue running binary swap.
+    // Re-verify the running process's exact bundle signature immediately before
+    // claiming the lease on a silent R4/R5 open (sharing the single 8s budget),
+    // blocking a rogue running binary swap or PID reuse.
     if (verdict.kind === "allow" && verdict.openNoticeVia) {
-      const pidSignerCheck = await guard.verifySavedAllowSigner("open", identity, app.pid);
+      const pidSignerCheck = await guard.verifySavedAllowSigner(
+        "open",
+        identity,
+        app.pid,
+        r4VerifyDeadlineMs,
+      );
       if (!pidSignerCheck.ok) {
         log.warn("desktop-allow-signer-mismatch", {
           platform,

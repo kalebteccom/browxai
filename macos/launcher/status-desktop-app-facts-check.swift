@@ -458,5 +458,42 @@ extension StatusModelCheck {
         check(mismatch.signer == .unsigned && mismatch.displayName == nil, "real bundle: bundle ID mismatch fails closed to unsigned")
         let signerMismatch = inspectAppBundleSigner(at: calcURL, expectedBundleID: "com.example.Fake")
         check(signerMismatch == .unsigned && !signerMismatch.isRememberable, "real bundle: signed kSecCodeInfoIdentifier mismatch fails closed to unsigned")
+
+        // Uncached Info.plist read: prime Foundation's Bundle(url:) cache, then
+        // overwrite Info.plist on disk and confirm inspectAppBundleFacts sees the
+        // updated displayName and LSApplicationCategoryType immediately.
+        let fm = FileManager.default
+        if let dir = makeTempHome("p7-uncached-plist") {
+            defer { try? fm.removeItem(atPath: dir) }
+            let appURL = URL(fileURLWithPath: dir).appendingPathComponent("Mutable.app", isDirectory: true)
+            let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+            let plistURL = contentsURL.appendingPathComponent("Info.plist")
+            try? fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+            let v1: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Mutable",
+                "CFBundleDisplayName": "Mutable V1",
+                "LSApplicationCategoryType": "public.app-category.productivity",
+            ]
+            let v2: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Mutable",
+                "CFBundleDisplayName": "Mutable V2",
+                "LSApplicationCategoryType": "public.app-category.developer-tools",
+            ]
+            if let d1 = try? PropertyListSerialization.data(fromPropertyList: v1, format: .xml, options: 0) {
+                try? d1.write(to: plistURL)
+                _ = Bundle(url: appURL)?.infoDictionary // prime Foundation's process cache
+                let f1 = inspectAppBundleFacts(at: appURL, expectedBundleID: "com.example.Mutable")
+                check(
+                    f1.displayName == "Mutable V1" && f1.appCategoryType == "public.app-category.productivity",
+                    "uncached plist: reads initial Info.plist from disk")
+                if let d2 = try? PropertyListSerialization.data(fromPropertyList: v2, format: .xml, options: 0) {
+                    try? d2.write(to: plistURL)
+                    let f2 = inspectAppBundleFacts(at: appURL, expectedBundleID: "com.example.Mutable")
+                    check(
+                        f2.displayName == "Mutable V2" && f2.appCategoryType == "public.app-category.developer-tools",
+                        "uncached plist: immediately sees updated Info.plist on disk despite Bundle cache")
+                }
+            }
+        }
     }
 }

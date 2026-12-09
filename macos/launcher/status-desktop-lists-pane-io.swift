@@ -85,7 +85,7 @@ func performDesktopListsWrite(
     sendLiveLists: (OperatorDesktopLists) -> Bool
 ) -> DesktopListsWriteOutcome {
     if prepared.needsOwnerAuthentication || !prepared.authorizedAllowIds.isEmpty {
-        guard authProof != nil else {
+        guard let proof = authProof, proof.consume(expectedDigest: prepared.changeDigest) else {
             return .refused(strings.text("settings.desktopApps.authRequired"))
         }
     }

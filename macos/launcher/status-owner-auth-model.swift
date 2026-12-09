@@ -26,20 +26,53 @@ enum OwnerAuthenticationResult: Equatable {
     case unavailable
 }
 
-/// Non-forgeable proof token minted ONLY when `OwnerAuthenticator.authenticate`
-/// returns `.authenticated`. Because `init` is `fileprivate` to this file, no
-/// external caller or write coordinator can synthesize an `OwnerAuthProof`
-/// without running `authenticateForOwnerProof`.
-struct OwnerAuthProof: Equatable {
+/// Non-forgeable, single-use, change-bound proof token minted ONLY when
+/// `OwnerAuthenticator.authenticate` returns `.authenticated`.
+///
+/// SECURITY:
+/// - `init` is `fileprivate` to this file, so no caller can synthesize a proof.
+/// - Bound to `changeDigest` (canonical SHA-256 fingerprint of the prepared
+///   operation, sorted target bundle IDs, and expected signer team IDs).
+/// - `final class` with an `NSLock`-guarded `consumed` flag: calling `consume`
+///   succeeds AT MOST ONCE and only when `expectedDigest == changeDigest`,
+///   blocking replay and cross-change reuse.
+final class OwnerAuthProof: Equatable {
     let reason: String
+    let changeDigest: String
+    private let lock = NSLock()
+    private var consumed = false
 
-    fileprivate init(reason: String) {
+    fileprivate init(reason: String, changeDigest: String) {
         self.reason = reason
+        self.changeDigest = changeDigest
+    }
+
+    /// Atomically verify `expectedDigest` and consume this proof token.
+    /// Returns true on the first matching call only; every subsequent call or
+    /// mismatched digest returns false.
+    func consume(expectedDigest: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !consumed, !changeDigest.isEmpty, changeDigest == expectedDigest else {
+            return false
+        }
+        consumed = true
+        return true
+    }
+
+    var isConsumed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return consumed
+    }
+
+    static func == (lhs: OwnerAuthProof, rhs: OwnerAuthProof) -> Bool {
+        lhs === rhs
     }
 }
 
 /// Result of authenticating the Mac owner for a widening write that requires a
-/// non-forgeable `OwnerAuthProof`.
+/// non-forgeable, single-use `OwnerAuthProof`.
 enum OwnerAuthProofResult: Equatable {
     case authenticated(OwnerAuthProof)
     case cancelled
@@ -47,11 +80,13 @@ enum OwnerAuthProofResult: Equatable {
     case unavailable
 }
 
-/// Run `authenticator.authenticate(reason:)` and mint a non-forgeable
-/// `OwnerAuthProof` ONLY when the system sheet reports `.authenticated`.
+/// Run `authenticator.authenticate(reason:)` and mint a non-forgeable,
+/// single-use `OwnerAuthProof` bound to `changeDigest` ONLY when the system
+/// sheet reports `.authenticated`.
 func authenticateForOwnerProof(
     authenticator: OwnerAuthenticator,
     reason: String,
+    changeDigest: String,
     completion: @escaping (OwnerAuthProofResult) -> Void
 ) {
     var answered = false
@@ -60,7 +95,7 @@ func authenticateForOwnerProof(
         answered = true
         switch result {
         case .authenticated:
-            completion(.authenticated(OwnerAuthProof(reason: reason)))
+            completion(.authenticated(OwnerAuthProof(reason: reason, changeDigest: changeDigest)))
         case .cancelled:
             completion(.cancelled)
         case .failed:

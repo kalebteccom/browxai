@@ -22,6 +22,7 @@ import {
   unlockableWindowError,
 } from "../engine/adapters/desktop/desktop-fence.js";
 import { isConfirmDenial, type ConfirmDecision } from "../policy/confirm.js";
+import { OVERALL_VERIFY_BUDGET_MS } from "../engine/adapters/desktop/desktop-signer-verify.js";
 import { log } from "../util/logging.js";
 
 /** Asks a person about one app. `facts.category` is the app's built-in
@@ -61,9 +62,19 @@ export async function launchDesktopApp(
   let verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   // RFC 0025 P7: Re-verify macOS code signature and bound signer teamId before
-  // permitting a silent R4/R5 launch. Fail closed to an interactive prompt.
+  // permitting a silent R4/R5 launch. Pre-launch and post-launch PID checks
+  // share ONE 8,000 ms overall deadline. Fail closed to an interactive prompt.
+  const r4VerifyDeadlineMs =
+    verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner
+      ? Date.now() + OVERALL_VERIFY_BUDGET_MS
+      : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
-    const signerCheck = await handle.guard.verifySavedAllowSigner("launch", identity);
+    const signerCheck = await handle.guard.verifySavedAllowSigner(
+      "launch",
+      identity,
+      undefined,
+      r4VerifyDeadlineMs,
+    );
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
         platform: handle.platform,
@@ -120,7 +131,12 @@ export async function launchDesktopApp(
   // reporting success on a silent R4/R5 launch, so Launch Services picking an
   // unindexed impostor copy fails closed (kills nothing).
   if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
-    const pidCheck = await handle.guard.verifySavedAllowSigner("launch", identity, app.pid);
+    const pidCheck = await handle.guard.verifySavedAllowSigner(
+      "launch",
+      identity,
+      app.pid,
+      r4VerifyDeadlineMs,
+    );
     if (!pidCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
         platform: handle.platform,
