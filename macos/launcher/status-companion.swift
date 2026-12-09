@@ -199,6 +199,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private var lastSettings: CompanionSettings?
     private var lastCapabilities: CapabilityPane?
     private var lastDesktopLists: DesktopListsPane?
+    private var lastAdvanced: AdvancedPane?
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -276,7 +277,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     func update(
         overview: CompanionOverview, cards: [PermissionCard],
         snippets: [McpSnippet], mcpCards: [McpClientCard], settings: CompanionSettings,
-        capabilities: CapabilityPane?, desktopLists: DesktopListsPane? = nil
+        capabilities: CapabilityPane?,
+        desktopLists: DesktopListsPane? = nil,
+        advanced: AdvancedPane? = nil
     ) {
         lastOverview = overview
         lastCards = cards
@@ -285,6 +288,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         lastSettings = settings
         lastCapabilities = capabilities
         lastDesktopLists = desktopLists
+        lastAdvanced = advanced
         content.setStatus(overview.popover.feedback)
         renderSelectedPane()
     }
@@ -351,6 +355,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             fillMcpClients(stack, lastMcpCards, lastSnippets, width: width)
         case .settings:
             if let settings = lastSettings { fillSettings(stack, settings, width: width) }
+        case .advanced:
+            guard let advanced = lastAdvanced else {
+                stack.addArrangedSubview(
+                    makeLabel("Reading effective settings...", font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
+                return
+            }
+            fillAdvanced(stack, advanced, width: width)
         }
     }
 
@@ -973,5 +984,139 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         // Built-in bans: ONE summary line with no rows and no controls (RFC 0025 section 8).
         stack.addArrangedSubview(fixedWidth(
             wrapped(lists.builtInBanSummary, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+    }
+
+    // MARK: - Advanced pane (read-only, RFC 0023 section 5.5)
+
+    private func advancedMetaRow(label: String, value: String, width: CGFloat) -> NSView {
+        let key = makeLabel(label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+        key.translatesAutoresizingMaskIntoConstraints = false
+        key.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        let val = wrapped(value, size: 12, color: .labelColor, width: max(140, width - 106), lines: 3)
+        let row = NSStackView(views: [key, val, spacerView()])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        return fixedWidth(row, width)
+    }
+
+    private func advancedSettingRowView(_ model: AdvancedSettingRow, width: CGFloat) -> NSView {
+        let dotState: PopoverRowState
+        if model.isWarning || model.pending || model.containsCredentials {
+            dotState = .warning
+        } else if model.source == .unknown || model.source == .appEnvironment {
+            dotState = .unknown
+        } else if model.source == .default {
+            dotState = .off
+        } else {
+            dotState = .ok
+        }
+
+        var tags: [String] = [model.sourceLabel]
+        if let rule = model.hardLineRule {
+            tags.append("read-only (\(rule.rawValue))")
+        }
+        if model.containsCredentials {
+            tags.append("contains credentials")
+        }
+        if model.pending {
+            tags.append("pending restart")
+        }
+
+        let name = makeLabel(model.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        let keyName = model.envName ?? model.configKey ?? model.id
+        let subtitle = makeLabel(
+            "\(keyName)  |  \(tags.joined(separator: "  |  "))",
+            font: .monospacedSystemFont(ofSize: 10, weight: .regular),
+            color: .secondaryLabelColor,
+            lines: 2)
+        subtitle.preferredMaxLayoutWidth = max(140, width - 160)
+
+        var leftViews: [NSView] = [name, subtitle]
+        if let reason = model.hardLineReason, model.isHardLine {
+            let reasonLabel = wrapped(reason, size: 11, color: .secondaryLabelColor, width: max(140, width - 160), lines: 2)
+            leftViews.append(reasonLabel)
+        }
+        let texts = NSStackView(views: leftViews)
+        texts.orientation = .vertical
+        texts.alignment = .leading
+        texts.spacing = 2
+
+        let valueLabel = makeLabel(
+            model.displayValue,
+            font: .monospacedSystemFont(ofSize: 11, weight: .regular),
+            color: model.isWarning ? .systemOrange : .labelColor,
+            lines: 2)
+        valueLabel.alignment = .right
+        valueLabel.lineBreakMode = .byTruncatingMiddle
+        valueLabel.preferredMaxLayoutWidth = 140
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [stateDot(dotState), texts, spacerView(), valueLabel])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        return fixedWidth(row, width)
+    }
+
+    private func fillAdvanced(_ stack: NSStackView, _ pane: AdvancedPane, width: CGFloat) {
+        let rowWidth = width - 28
+        stack.addArrangedSubview(paneTitle("Advanced"))
+        stack.addArrangedSubview(fixedWidth(wrapped(
+            "Read-only view of the effective settings the Browxai daemon started with, plus saved config overrides. Secret and secret-adjacent settings show only whether they are set.",
+            size: 13, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        let header = pane.header
+        var metaRows: [NSView] = [
+            advancedMetaRow(label: "Settings file", value: header.settingsFilePath, width: rowWidth),
+            advancedMetaRow(label: "Version", value: header.settingsVersion, width: rowWidth),
+            advancedMetaRow(label: "Last write", value: header.lastWrite, width: rowWidth),
+            advancedMetaRow(label: "Last handoff", value: header.handoffSummary, width: rowWidth),
+        ]
+        if let recordedAt = header.recordedAt {
+            let pidNote = header.daemonPid.map { " (PID \($0))" } ?? ""
+            metaRows.append(advancedMetaRow(label: "Recorded", value: recordedAt + pidNote, width: rowWidth))
+        }
+        if header.isStale {
+            let liveNote = header.runningDaemonPid.map { "Running daemon PID \($0) differs from recorded start." }
+                ?? "Record does not match the running service."
+            metaRows.append(advancedMetaRow(label: "Status", value: "Out of date. " + liveNote, width: rowWidth))
+        }
+        if header.pendingCount > 0 {
+            let plural = header.pendingCount == 1 ? "1 setting differs from what the daemon started with." : "\(header.pendingCount) settings differ from what the daemon started with."
+            metaRows.append(advancedMetaRow(label: "Pending", value: plural + " Restart the service to apply.", width: rowWidth))
+        }
+        stack.addArrangedSubview(groupedCard(metaRows, width: width))
+
+        let reloadRow = NSStackView(views: [
+            button(CompanionButton(title: "Reload", action: .reloadAdvanced, enabled: true)),
+        ])
+        reloadRow.orientation = .horizontal
+        reloadRow.spacing = 8
+        stack.addArrangedSubview(reloadRow)
+
+        if !pane.notices.isEmpty {
+            stack.addArrangedSubview(groupedCard(pane.notices.map { notice in
+                let row = NSStackView(views: [stateDot(.warning), wrapped(notice, size: 12, color: .labelColor, width: rowWidth - 20)])
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = 10
+                return fixedWidth(row, rowWidth)
+            }, width: width))
+        }
+
+        let hardLines = pane.hardLineRows
+        if !hardLines.isEmpty {
+            stack.addArrangedSubview(sectionTitle("HARD-LINE SETTINGS (READ-ONLY)"))
+            stack.addArrangedSubview(
+                groupedCard(hardLines.map { advancedSettingRowView($0, width: rowWidth) }, width: width))
+        }
+
+        let settable = pane.settableRows
+        if !settable.isEmpty {
+            stack.addArrangedSubview(sectionTitle("EFFECTIVE SETTINGS"))
+            stack.addArrangedSubview(
+                groupedCard(settable.map { advancedSettingRowView($0, width: rowWidth) }, width: width))
+        }
     }
 }

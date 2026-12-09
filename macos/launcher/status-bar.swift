@@ -49,6 +49,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var capabilityFiles: CapabilityPaneFiles?
     private var capabilityDaemon: DaemonState?
     private var isReadingCapabilities = false
+    /// What the read-only Advanced pane last read, and the daemon state it asked under.
+    private var advancedInput: AdvancedPaneInput?
+    private var advancedDaemon: DaemonState?
+    private var isReadingAdvanced = false
     /// How the last confirmed capability change ended, shown at the top of the pane.
     private var lastCapabilityReport: CapabilityChangeReport?
     /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
@@ -110,6 +114,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             if pane == .mcpClients { self?.refreshMcp() }
             if pane == .capabilities { self?.refreshCapabilities() }
             if pane == .settings { self?.updateRunner?.refresh() }
+            if pane == .advanced { self?.refreshAdvanced() }
         }
         companion.onAllowSearchChange = { [weak self] query in
             guard let self = self else { return }
@@ -390,6 +395,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.present()
         refreshMcp()
         if companionPane == .capabilities { refreshCapabilities() }
+        if companionPane == .advanced { refreshAdvanced() }
         triggerRefresh()
         startOpenTimer()
     }
@@ -570,7 +576,33 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 current.liveOutOfSync = operatorHost?.desktopListsOutOfSync ?? false
                 current.lastNotice = lastDesktopListsNotice
                 return buildDesktopListsPane(current)
-            })
+            },
+            advanced: advancedInput.map { buildAdvancedPane($0) })
+    }
+
+    // MARK: - Advanced pane (read-only)
+
+    /// Re-read `daemon-effective.json`, current `daemon-settings.json`, and store config off the main thread.
+    private func refreshAdvanced() {
+        guard !isReadingAdvanced else { return }
+        isReadingAdvanced = true
+        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
+        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        let node = layout.node
+        let cli = layout.cli
+        let environment = ProcessInfo.processInfo.environment
+        probeQueue.async { [weak self] in
+            let input = readAdvancedPaneInput(
+                daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket,
+                environment: environment)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isReadingAdvanced = false
+                self.advancedInput = input
+                self.advancedDaemon = daemon
+                self.updateCompanion()
+            }
+        }
     }
 
     // MARK: - Capabilities pane
@@ -928,6 +960,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
         case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
         case .capabilitySetting(let action): handleCapabilityAction(action)
+        case .reloadAdvanced: refreshAdvanced()
         case .quit: quitApp(nil)
         }
     }
@@ -969,9 +1002,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 self.renderCurrentState()
-                // The daemon started, stopped or restarted under an open Capabilities pane: ask again.
+                // The daemon started, stopped or restarted under an open Capabilities or Advanced pane: ask again.
                 if self.companion.isShown, self.companionPane == .capabilities, self.capabilityDaemon != snapshot.daemon {
                     self.refreshCapabilities()
+                }
+                if self.companion.isShown, self.companionPane == .advanced, self.advancedDaemon != snapshot.daemon {
+                    self.refreshAdvanced()
                 }
             }
         }
@@ -1122,7 +1158,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     title: row.title, action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
                 item.target = self
             case .copyText, .openReleaseNotes, .showOnboarding, .mcpOperation, .mcpJsonOperation, .capabilitySetting,
-                .showUpdates, .setUpdateAutoCheck:
+                .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

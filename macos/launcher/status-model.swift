@@ -486,6 +486,8 @@ struct MenuRow: Equatable {
         case mcpJsonOperation(McpJsonClient, McpOperation)
         /// A control in the Capabilities pane. Every change asks first.
         case capabilitySetting(CapabilityPaneAction)
+        /// Re-read the read-only Advanced pane (effective record, settings file, store config).
+        case reloadAdvanced
         case quit
     }
 
