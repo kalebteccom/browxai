@@ -31,17 +31,19 @@ describe("generated macOS Localizable.strings", () => {
     expect(read(STRINGS_PATHS.es)).toBe(generateStringsFile(ES, "es"));
   });
 
-  it("includes every doctor.* key and every person-facing RFC 0025 key, and excludes agent.*", () => {
+  it("includes every doctor.* key, wizard.* key, and every person-facing RFC 0025 key, and excludes agent.*", () => {
     const enGenerated = generateStringsFile(EN, "en");
     const doctorKeys = Object.keys(EN).filter((k) => k.startsWith("doctor."));
+    const wizardKeys = Object.keys(EN).filter((k) => k.startsWith("wizard."));
     const personDesktopKeys = Object.keys(DESKTOP_EN).filter((k) => !k.startsWith("agent."));
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
+    expect(wizardKeys.length).toBe(44);
     expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 
-    for (const k of [...doctorKeys, ...personDesktopKeys]) {
+    for (const k of [...doctorKeys, ...wizardKeys, ...personDesktopKeys]) {
       expect(isAppStringKey(k), k).toBe(true);
       expect(enGenerated).toContain(`"${k}" = `);
     }

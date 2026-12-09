@@ -356,6 +356,72 @@ export const EN = {
   "installer.dry-run.replace": "Would replace the existing browxai link in {dir}",
   "installer.next-step": "Run {command}",
 
+  "wizard.example.window-title": "Example approval prompt",
+  "wizard.example.badge": "Example",
+  "wizard.example.note": "Example only. Nothing is sent or recorded.",
+  "wizard.example.close": "Close example",
+  "wizard.consent.settings-changed":
+    "The Browxai settings file changed while you were reviewing this step. Nothing was changed. Try again.",
+  "wizard.consent.cannot-update":
+    "The Browxai settings file cannot be updated safely. Nothing was changed.",
+  "wizard.consent.cannot-check":
+    "The proposed Browxai settings could not be checked. Nothing was changed.",
+  "wizard.consent.invalid-value":
+    "The proposed Browxai settings contain an invalid value. Nothing was changed.",
+  "wizard.consent.cancelled": "Nothing was changed.",
+  "wizard.consent.desktop-still-off":
+    "Desktop apps are still off for Browxai. Check your saved settings and try again.",
+  "wizard.consent.desktop-still-on":
+    "Desktop apps are still on for Browxai. Check your saved settings and try again.",
+  "wizard.consent.confirm-on.title": "Turn on desktop apps?",
+  "wizard.consent.confirm-on.body":
+    "Agents connected to Browxai will be able to ask to read or control Mac apps you allow. Browxai still asks before opening an app, and the next step guides you through Accessibility and Screen Recording.",
+  "wizard.consent.confirm-on.confirm": "Turn on",
+  "wizard.consent.confirm-off.title": "Turn off desktop apps?",
+  "wizard.consent.confirm-off.body":
+    "Agents connected to Browxai will only drive browsers until you turn desktop apps back on.",
+  "wizard.consent.confirm-off.confirm": "Turn off",
+  "wizard.consent.confirm.cancel": "Cancel",
+  "wizard.permissions.restart-unmanaged":
+    "Browxai could not restart the desktop helper because it was started outside the app. Quit that copy, then start it from Browxai.",
+  "wizard.permissions.stop-failed": "Could not stop the desktop helper right now. Try again.",
+  "wizard.permissions.helper-not-running": "Desktop helper is not running yet. Start it first.",
+  "wizard.permissions.request-failed": "Permission request failed: {reason}",
+  "wizard.permissions.accessibility-allowed": "Accessibility allowed",
+  "wizard.permissions.accessibility-prompted":
+    "Prompt sent for Accessibility. Finish granting it in System Settings.",
+  "wizard.permissions.screen-recording-allowed": "Screen Recording allowed",
+  "wizard.permissions.screen-recording-prompted":
+    "Prompt sent for Screen Recording. Finish granting it in System Settings.",
+  "wizard.command.move-to-applications":
+    "Move Browxai.app to Applications before installing the command line tool.",
+  "wizard.command.signed-required":
+    "Only the signed Browxai.app can install the command line tool.",
+  "wizard.command.untrusted-app-folder":
+    "Browxai.app is in a folder other users can change, so the command was not installed.",
+  "wizard.command.cannot-install-copy":
+    "This copy of Browxai.app cannot install the command line tool.",
+  "wizard.command.install-failed": "The command line tool could not be installed.",
+  "wizard.command.shadowed":
+    "Another browxai already sits in that folder, so Browxai left it alone.",
+  "wizard.command.folder-changed": "The target folder changed while installing. Try again.",
+  "wizard.command.folder-unsafe":
+    "That folder is not safe to write right now, so Browxai left it alone.",
+  "wizard.command.folder-failed": "The command line tool could not be installed in that folder.",
+  "wizard.command.installed": "Installed browxai {location}.",
+  "wizard.command.replaced":
+    "Replaced the old browxai link {location}. If an open terminal still runs the old copy, run hash -r.",
+  "wizard.command.already-installed": "browxai is already installed {location}.",
+  "wizard.command.paste-export-hint":
+    "Paste the export line above in Terminal to use it right away.",
+  "wizard.command.record-failed":
+    "Browxai could not update its uninstall record, so automatic removal later may skip this link.",
+  "wizard.command.replace-confirm.title": "Replace the old link?",
+  "wizard.command.replace-confirm.body":
+    "Browxai can replace the old link so it points to this app instead.",
+  "wizard.command.replace-confirm.confirm": "Replace the old link",
+  "wizard.command.installing": "Installing...",
+
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
 

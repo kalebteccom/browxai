@@ -134,6 +134,18 @@ final class StatusPopoverViewController: NSViewController {
         }
         let inner = statusPopoverWidth - 32
 
+        if let finishSetup = model.finishSetupLine, !finishSetup.isEmpty {
+            let setupRow = PopoverRow(
+                title: finishSetup,
+                detail: "Pick up where you left off",
+                state: .off,
+                actionTitle: "Continue",
+                action: .resumeOnboarding,
+                actionEnabled: true
+            )
+            root.addArrangedSubview(makeRow(setupRow, width: inner))
+            root.addArrangedSubview(makeSeparator(width: inner))
+        }
         root.addArrangedSubview(makeHeader(model, width: inner))
         root.addArrangedSubview(makeSeparator(width: inner))
         for row in model.rows {

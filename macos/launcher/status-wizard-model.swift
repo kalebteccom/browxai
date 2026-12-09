@@ -170,6 +170,9 @@ struct AppWizardFacts: Equatable {
     /// Current raw bytes of `daemon-settings.json` on disk (nil when absent), used to
     /// evaluate RFC 0023 S4's `evaluateSettingsBytesGate` for the `native-desktop` toggle.
     var currentSettingsData: Data? = nil
+    /// `BROWX_CAPABILITIES` inherited from the launch environment (nil when unset), used so
+    /// toggling `native-desktop` preserves an inherited narrowing via `capabilityToggleNextList`.
+    var inheritedCapabilities: [String]? = nil
 
     var effectiveDesktopAppsEnabled: Bool {
         capabilitiesEffective.contains("native-desktop")
@@ -447,10 +450,13 @@ enum AppWizardConsentOutcome: Equatable {
 }
 
 /// Propose turning `native-desktop` on or off and evaluate the change through RFC 0023 S4's
-/// `evaluateSettingsBytesGate`. Never bypasses owner authentication or settings validation.
+/// `evaluateSettingsBytesGate`. Reuses the Capabilities pane's exact base-list computation
+/// (`capabilityToggleNextList`: `file -> BROWX_CAPABILITIES -> defaults`) so an inherited
+/// narrowing is never silently widened. Never bypasses owner authentication or settings validation.
 func evaluateWizardDesktopAppsToggle(
     currentSettingsData: Data?,
-    enableDesktopApps: Bool
+    enableDesktopApps: Bool,
+    inheritedCapabilities: [String]? = nil
 ) -> AppWizardDesktopAppsProposal {
     var settings: DaemonSettings
     if let existing = currentSettingsData {
@@ -481,15 +487,12 @@ func evaluateWizardDesktopAppsToggle(
         settings = DaemonSettings(version: daemonSettingsVersionV2)
     }
 
-    var caps = settings.capabilities ?? defaultCapabilityNames
-    if enableDesktopApps {
-        if !caps.contains("native-desktop") {
-            caps.append("native-desktop")
-        }
-    } else {
-        caps.removeAll { $0 == "native-desktop" }
-    }
-    settings.capabilities = caps
+    settings.capabilities = capabilityToggleNextList(
+        name: "native-desktop",
+        on: enableDesktopApps,
+        settingsFile: settings.capabilities,
+        inherited: inheritedCapabilities
+    )
 
     switch encodeDaemonSettings(settings) {
     case .failure(let error):
@@ -522,6 +525,7 @@ func evaluateWizardDesktopAppsToggle(
 func runWizardDesktopAppsToggleGate(
     currentSettingsData: Data?,
     enableDesktopApps: Bool,
+    inheritedCapabilities: [String]? = nil,
     confirm: (AppWizardDesktopAppsProposal) -> Bool,
     authenticator: OwnerAuthenticator,
     authenticating: () -> Void = {},
@@ -529,7 +533,8 @@ func runWizardDesktopAppsToggleGate(
 ) {
     let proposal = evaluateWizardDesktopAppsToggle(
         currentSettingsData: currentSettingsData,
-        enableDesktopApps: enableDesktopApps
+        enableDesktopApps: enableDesktopApps,
+        inheritedCapabilities: inheritedCapabilities
     )
     let decision = proposal.decision
     if decision.invalidCode != nil || proposal.proposedAfterBytes == nil {
@@ -598,9 +603,9 @@ func buildWizardExamplePrompt(strings: AppStrings = .englishFallback) -> AppWiza
     )
     let content = buildApprovalPrompt(sampleRequest, strings: strings)
     return AppWizardExamplePrompt(
-        badge: "Example",
+        badge: strings.text("wizard.example.badge"),
         content: content,
-        note: "Example only. Nothing is sent or recorded.",
+        note: strings.text("wizard.example.note"),
         sendsNothing: true,
         recordsNothing: true
     )
@@ -1172,7 +1177,8 @@ func buildAppWizardViewModel(
         let desktopOn = appWizardConsentSwitchState(facts: facts, draft: state.draft)
         let proposal = evaluateWizardDesktopAppsToggle(
             currentSettingsData: facts.currentSettingsData,
-            enableDesktopApps: desktopOn
+            enableDesktopApps: desktopOn,
+            inheritedCapabilities: facts.inheritedCapabilities
         )
         let recordedConsent = effectiveSetupConsent(record, defaultsVersion: defaultsVersion)
         let recordedLabel = recordedConsent.map {

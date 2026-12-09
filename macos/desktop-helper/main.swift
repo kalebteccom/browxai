@@ -216,12 +216,29 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], cal
             return encodeOk(id: id, result: payload)
 
         case "requestPermissions":
-            let promptOpts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            let axTrusted = AXIsProcessTrustedWithOptions(promptOpts)
-            let screenGranted = CGRequestScreenCaptureAccess()
+            let kind = try parseRequestPermissionsKind(params)
+            let axTrusted: Bool
+            let screenGranted: Bool
+            switch kind {
+            case nil:
+                let promptOpts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                let promptedAx = AXIsProcessTrustedWithOptions(promptOpts)
+                let promptedScreen = CGRequestScreenCaptureAccess()
+                axTrusted = promptedAx || AXIsProcessTrusted()
+                screenGranted = promptedScreen || CGPreflightScreenCaptureAccess()
+            case .accessibility?:
+                let promptOpts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                let promptedAx = AXIsProcessTrustedWithOptions(promptOpts)
+                axTrusted = promptedAx || AXIsProcessTrusted()
+                screenGranted = CGPreflightScreenCaptureAccess()
+            case .screenRecording?:
+                axTrusted = AXIsProcessTrusted()
+                let promptedScreen = CGRequestScreenCaptureAccess()
+                screenGranted = promptedScreen || CGPreflightScreenCaptureAccess()
+            }
             let payload = WirePermissions(
-                accessibility: axTrusted || AXIsProcessTrusted(),
-                screenRecording: screenGranted || CGPreflightScreenCaptureAccess()
+                accessibility: axTrusted,
+                screenRecording: screenGranted
             )
             return encodeOk(id: id, result: payload)
 

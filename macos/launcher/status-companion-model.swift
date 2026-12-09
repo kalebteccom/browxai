@@ -73,9 +73,12 @@ func buildCompanionOverview(
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
     homeDirectory: String = NSHomeDirectory(),
-    updateHint: String? = nil
+    updateHint: String? = nil,
+    finishSetupLine: String? = nil
 ) -> CompanionOverview {
-    let popover = buildPopoverModel(snapshot, pendingAction: pendingAction, feedback: feedback, updateHint: updateHint)
+    let popover = buildPopoverModel(
+        snapshot, pendingAction: pendingAction, feedback: feedback,
+        updateHint: updateHint, finishSetupLine: finishSetupLine)
     let busy = pendingAction != nil
 
     let socket = abbreviateHomePath(snapshot.daemonSocketPath, homeDirectory: homeDirectory)
@@ -468,7 +471,7 @@ func buildCompanionSettings(
         updates: updates.map(buildUpdateSection),
         loginRow: popover.rows.first { $0.title == "Start at login" },
         buttons: [
-            CompanionButton(title: "Show welcome", action: .showOnboarding, enabled: true),
+            CompanionButton(title: "Set up again", action: .showOnboarding, enabled: true),
             // "All release notes": the Updates section shows one version's notes and "View on GitHub".
             CompanionButton(title: "All release notes", action: .openReleaseNotes(tag: nil), enabled: true),
             CompanionButton(title: "Copy diagnostics", action: .copyText(diagnostics), enabled: true),

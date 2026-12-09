@@ -87,6 +87,7 @@ extension StatusModelCheck {
         checkWizardPermissionsAndCommand()
         checkWizardNavigationDraftsAndResume()
         checkWizardDoneAndRecordWrites()
+        checkWizardS12IOAndSecurity()
         checkWizardCopyHygiene()
     }
 
@@ -1016,6 +1017,529 @@ extension StatusModelCheck {
             at: at2
         )
         check(jumped.state.currentStep == .permissions, "wizard jump: jumps from Done open item to permissions")
+    }
+
+    // MARK: - 10. S12 Compare-before-write, isolated Example sheet, requestPermissions(kind:), and relaunch hint
+
+    static func checkWizardS12IOAndSecurity() {
+        let fm = FileManager.default
+        let tempBase = NSTemporaryDirectory() + "wizard-s12-check-\(UUID().uuidString)"
+        try? fm.createDirectory(atPath: tempBase, withIntermediateDirectories: true)
+        guard let realBase = resolveRealPath(tempBase) else {
+            check(false, "wizard s12: cannot resolve temp base")
+            return
+        }
+        chmod(realBase, 0o700)
+        defer { try? fm.removeItem(atPath: realBase) }
+
+        let now = Date(timeIntervalSince1970: 1_796_558_400)
+
+        // 10a. Compare-before-write succeeds when absent + expectedBeforeBytes == nil.
+        let homeA = realBase + "/home-a"
+        let supportParentA = homeA + "/Library/Application Support"
+        try? fm.createDirectory(atPath: supportParentA, withIntermediateDirectories: true)
+        chmod(homeA, 0o700)
+        chmod(homeA + "/Library", 0o700)
+        chmod(supportParentA, 0o700)
+
+        let propOn = evaluateWizardDesktopAppsToggle(currentSettingsData: nil, enableDesktopApps: true)
+        let writeOn = writeWizardDesktopAppsProposal(propOn, home: homeA, now: now)
+        check(
+            writeOn == .proceed(expectedBeforeBytes: nil, proposedAfterBytes: propOn.proposedAfterBytes),
+            "wizard s12 writer: creates daemon-settings.json when absent and expectedBeforeBytes is nil")
+        let diskBytesAfterOn = fm.contents(atPath: daemonSettingsPath(home: homeA))
+        check(diskBytesAfterOn == propOn.proposedAfterBytes, "wizard s12 writer: wrote exact proposedAfterBytes")
+
+        // 10b. Compare-before-write REFUSES FAIL-CLOSED on concurrent modification (TOCTOU)!
+        let propOff = evaluateWizardDesktopAppsToggle(currentSettingsData: diskBytesAfterOn, enableDesktopApps: false)
+        // Simulate another process editing daemon-settings.json underneath between gate evaluation and write.
+        let concurrentEdit = Data(#"{"version":2,"capabilities":["read","navigation","action","human","native-desktop"]}"#.utf8)
+        let settingsFilePath = daemonSettingsPath(home: homeA)
+        try? concurrentEdit.write(to: URL(fileURLWithPath: settingsFilePath))
+        chmod(settingsFilePath, 0o600)
+
+        let racedWrite = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: propOff.expectedBeforeBytes,
+            proposedAfterBytes: propOff.proposedAfterBytes,
+            home: homeA,
+            now: now
+        )
+        if case .failed(let message) = racedWrite {
+            check(message.contains("Nothing was changed."), "wizard s12 writer: TOCTOU refusal names Nothing was changed")
+        } else {
+            check(false, "wizard s12 writer: MUST refuse fail-closed when on-disk bytes changed underneath")
+        }
+        check(
+            fm.contents(atPath: settingsFilePath) == concurrentEdit,
+            "wizard s12 writer: concurrent on-disk bytes remain untouched after TOCTOU refusal")
+
+        // 10c. Re-evaluating against fresh bytes succeeds cleanly.
+        let freshPropOff = evaluateWizardDesktopAppsToggle(currentSettingsData: concurrentEdit, enableDesktopApps: false)
+        let writeOff = writeWizardDesktopAppsProposal(freshPropOff, home: homeA, now: now)
+        check(
+            writeOff == .proceed(expectedBeforeBytes: concurrentEdit, proposedAfterBytes: freshPropOff.proposedAfterBytes),
+            "wizard s12 writer: succeeds when re-evaluated against current on-disk bytes")
+        check(
+            fm.contents(atPath: settingsFilePath) == freshPropOff.proposedAfterBytes,
+            "wizard s12 writer: updated bytes match proposedAfterBytes")
+
+        // 10d. TOCTOU refusal when file was created underneath while expectedBeforeBytes was nil.
+        let createdUnderneath = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: nil,
+            proposedAfterBytes: propOn.proposedAfterBytes,
+            home: homeA,
+            now: now
+        )
+        if case .failed(let msg) = createdUnderneath {
+            check(msg.contains("Nothing was changed."), "wizard s12 writer: refuses nil expected when file exists")
+        } else {
+            check(false, "wizard s12 writer: must refuse nil expected when file already exists")
+        }
+
+        // 10e. TOCTOU refusal when file was deleted underneath while expectedBeforeBytes was non-nil.
+        unlink(settingsFilePath)
+        let deletedUnderneath = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: concurrentEdit,
+            proposedAfterBytes: freshPropOff.proposedAfterBytes,
+            home: homeA,
+            now: now
+        )
+        if case .failed(let msg) = deletedUnderneath {
+            check(msg.contains("Nothing was changed."), "wizard s12 writer: refuses non-nil expected when file disappeared")
+        } else {
+            check(false, "wizard s12 writer: must refuse non-nil expected when file disappeared")
+        }
+
+        // 10f. Fail-closed on invalid/nil proposedAfterBytes and on symlink at daemon-settings.json.
+        let nilProposed = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: nil, proposedAfterBytes: nil, home: homeA, now: now)
+        if case .failed = nilProposed {
+            check(true, "wizard s12 writer: refuses nil proposedAfterBytes")
+        } else {
+            check(false, "wizard s12 writer: must refuse nil proposedAfterBytes")
+        }
+        let badJsonProposed = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: nil, proposedAfterBytes: Data("not json".utf8), home: homeA, now: now)
+        if case .failed = badJsonProposed {
+            check(true, "wizard s12 writer: refuses invalid proposedAfterBytes")
+        } else {
+            check(false, "wizard s12 writer: must refuse invalid proposedAfterBytes")
+        }
+        let victimPath = realBase + "/victim-settings.json"
+        let victimBytes = Data(#"{"version":2}"#.utf8)
+        try? victimBytes.write(to: URL(fileURLWithPath: victimPath))
+        check(Darwin.symlink(victimPath, settingsFilePath) == 0, "wizard s12 writer: plant symlink")
+        let symWrite = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: nil, proposedAfterBytes: propOn.proposedAfterBytes, home: homeA, now: now)
+        if case .failed = symWrite {
+            check(fm.contents(atPath: victimPath) == victimBytes, "wizard s12 writer: refuses symlink without touching target")
+        } else {
+            check(false, "wizard s12 writer: must refuse symlink at daemon-settings.json")
+        }
+        unlink(settingsFilePath)
+
+        // 10g. Standalone Example prompt sheet model (zero side effects, isolated from live prompt coordinator).
+        let exampleModel = buildWizardExampleSheetModel(strings: .englishFallback)
+        check(exampleModel.badge == "Example", "wizard s12 example: carries Example badge")
+        check(exampleModel.sendsNothing && exampleModel.recordsNothing, "wizard s12 example: sends nothing and records nothing")
+        check(exampleModel.sampleButtons == ["Deny", "Allow"], "wizard s12 example: shows Deny and Allow sample buttons")
+        check(exampleModel.dismissTitle == "Close example", "wizard s12 example: has Close example dismiss button")
+        check(exampleModel.body.contains("Notes"), "wizard s12 example: includes sample approval details")
+
+        // 10h. Helper requestPermissions(kind:) wire builder + protocol parser round-trip.
+        let bothLine = helperRequestPermissionsLine(kind: nil)
+        let axLine = helperRequestPermissionsLine(kind: "accessibility")
+        let srLine = helperRequestPermissionsLine(kind: "screenRecording")
+        check(bothLine != nil && !bothLine!.contains("\"kind\""), "wizard s12 rpc: nil kind omits kind key")
+        check(axLine != nil && axLine!.contains("\"kind\":\"accessibility\""), "wizard s12 rpc: accessibility kind encoded")
+        check(srLine != nil && srLine!.contains("\"kind\":\"screenRecording\""), "wizard s12 rpc: screenRecording kind encoded")
+        check(helperRequestPermissionsLine(kind: "camera") == nil, "wizard s12 rpc: invalid kind rejected fail-closed")
+        check(helperRequestPermissionsLine(kind: "") == nil, "wizard s12 rpc: empty kind rejected fail-closed")
+
+        for (label, line, expected) in [
+            ("both", bothLine!, Optional<DesktopPermissionKind>.none),
+            ("ax", axLine!, Optional<DesktopPermissionKind>.some(.accessibility)),
+            ("sr", srLine!, Optional<DesktopPermissionKind>.some(.screenRecording)),
+        ] {
+            if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                let params = obj["params"] as? [String: Any]
+            {
+                do {
+                    let parsed = try parseRequestPermissionsKind(params)
+                    check(parsed == expected, "wizard s12 rpc round-trip: \(label)")
+                } catch {
+                    check(false, "wizard s12 rpc round-trip threw for \(label): \(error)")
+                }
+            } else {
+                check(false, "wizard s12 rpc round-trip JSON parse failed for \(label)")
+            }
+        }
+
+        // 10i. Permission tracker and Screen Recording relaunch hint visibility.
+        var tracker = AppWizardPermissionTracker()
+        check(!tracker.accessibilityDenied(granted: false), "wizard s12 perms: Accessibility starts unasked")
+        check(!tracker.screenRecordingDenied(granted: false), "wizard s12 perms: Screen Recording starts unasked")
+        check(!tracker.screenRecordingNeedsRelaunch(granted: false), "wizard s12 perms: no relaunch hint initially")
+
+        tracker.noteRequested(.accessibility, grantedNow: false)
+        check(tracker.accessibilityDenied(granted: false), "wizard s12 perms: ungranted Accessibility request marks denied -> Open Settings")
+        tracker.noteRequested(.screenRecording, grantedNow: false)
+        check(tracker.screenRecordingDenied(granted: false), "wizard s12 perms: ungranted Screen Recording request marks denied")
+        check(!tracker.screenRecordingNeedsRelaunch(granted: false), "wizard s12 perms: relaunch hint waits until System Settings opened")
+
+        tracker.noteOpenedSettings(.screenRecording)
+        check(tracker.screenRecordingNeedsRelaunch(granted: false), "wizard s12 perms: opening Screen Recording Settings surfaces relaunch hint")
+        check(!tracker.screenRecordingDenied(granted: false), "wizard s12 perms: relaunch state supersedes denied state")
+
+        var permFacts = wizardHealthyFacts(desktopApps: true)
+        permFacts.snapshot = wizardSnapshot(
+            helper: .reachable(HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: false, stopped: false)))
+        permFacts.screenRecordingNeedsRelaunch = tracker.screenRecordingNeedsRelaunch(granted: false)
+        let vmRelaunch = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .permissions), facts: permFacts, record: nil)
+        if case .permissions(let p) = vmRelaunch.content {
+            check(
+                p.rows[1].status == .needsRelaunch && p.rows[1].action == .restartHelper
+                    && p.rows[1].relaunchHint?.contains("Restart Browxai Desktop Helper") == true,
+                "wizard s12 perms: Screen Recording row renders relaunch hint and Restart helper action")
+        } else {
+            check(false, "wizard s12 perms: expected permissions content")
+        }
+
+        tracker.noteHelperRestarted(screenRecordingGrantedNow: false)
+        check(!tracker.screenRecordingNeedsRelaunch(granted: false) && tracker.screenRecordingDenied(granted: false), "wizard s12 perms: restart without grant returns to Open Settings")
+        tracker.noteOpenedSettings(.screenRecording)
+        tracker.noteHelperRestarted(screenRecordingGrantedNow: true)
+        check(!tracker.screenRecordingNeedsRelaunch(granted: true) && !tracker.screenRecordingDenied(granted: true), "wizard s12 perms: restart with grant clears all flags")
+
+        // 10j. Command-link install result wording (hash -r hint, recordResult refusal, no internal paths).
+        let replacedMsg = formatWizardCommandLinkInstallResult(
+            CommandLinkInstallResult(
+                targetRefusal: nil,
+                linkResult: .ok(outcome: .replaced, path: "/Users/ana/.local/bin/browxai"),
+                recordResult: .written(
+                    CommandLinkRecord(
+                        linkPath: "/Users/ana/.local/bin/browxai",
+                        target: "/Applications/Browxai.app/Contents/Resources/bin/browxai",
+                        createdBy: .app,
+                        updatedAt: "2026-12-06T10:00:00Z"))
+            ),
+            decision: .replace(dir: "/Users/ana/.local/bin", oldTarget: "/Users/ana/.browxai-runtime/bin/browxai"),
+            home: "/Users/ana"
+        )
+        check(replacedMsg.contains("hash -r") && !replacedMsg.contains("/Users/"), "wizard s12 cmd: replace includes hash -r and no internal path")
+
+        let recordFailMsg = formatWizardCommandLinkInstallResult(
+            CommandLinkInstallResult(
+                targetRefusal: nil,
+                linkResult: .ok(outcome: .created, path: "/Users/ana/.local/bin/browxai"),
+                recordResult: .refused(code: "untrusted-directory")
+            ),
+            decision: .link(reason: .linkHomeDirectory, dir: "/Users/ana/.local/bin"),
+            home: "/Users/ana"
+        )
+        check(
+            recordFailMsg.contains("uninstall record") && !recordFailMsg.contains("/Users/"),
+            "wizard s12 cmd: surfaces recordResult refusal cleanly")
+
+        let unsignedMsg = formatWizardCommandLinkInstallResult(
+            CommandLinkInstallResult(targetRefusal: .signatureInvalid, linkResult: nil, recordResult: nil),
+            decision: .link(reason: .linkHomeDirectory, dir: "/Users/ana/.local/bin"),
+            home: "/Users/ana"
+        )
+        check(unsignedMsg.contains("signed Browxai.app"), "wizard s12 cmd: surfaces targetRefusal cleanly")
+
+        // 10k. Daemon MCP initialize response parser.
+        check(
+            parseDaemonInitializeResponse(Data(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}"#.utf8)),
+            "wizard s12 probe: accepts valid MCP initialize result")
+        check(
+            !parseDaemonInitializeResponse(Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"bad"}}"#.utf8)),
+            "wizard s12 probe: rejects JSON-RPC error")
+        check(!parseDaemonInitializeResponse(Data("not json".utf8)), "wizard s12 probe: rejects malformed JSON")
+
+        // 10l. Review Fix 1: inherited BROWX_CAPABILITIES=read narrowing preserved (reuses capabilityToggleNextList).
+        let inheritedReadProp = evaluateWizardDesktopAppsToggle(
+            currentSettingsData: nil,
+            enableDesktopApps: true,
+            inheritedCapabilities: ["read"]
+        )
+        check(
+            inheritedReadProp.proposedSettings?.capabilities == ["read", "native-desktop"],
+            "wizard s12 fix1: BROWX_CAPABILITIES=read + desktop on writes [read, native-desktop] only, got \(String(describing: inheritedReadProp.proposedSettings?.capabilities))")
+        check(
+            inheritedReadProp.decision.gate == .sheet
+                && inheritedReadProp.decision.wideningChanges.map(\.id) == ["capabilities.enabled"],
+            "wizard s12 fix1: gate reflects real diff on narrowed list")
+
+        // Inherited human-gate (`self-approval`) is NOT copied into daemon-settings.json by toggling desktop apps.
+        let inheritedGateProp = evaluateWizardDesktopAppsToggle(
+            currentSettingsData: nil,
+            enableDesktopApps: true,
+            inheritedCapabilities: ["read", "self-approval"]
+        )
+        check(
+            inheritedGateProp.proposedSettings?.capabilities == ["read", "native-desktop"],
+            "wizard s12 fix1: inherited self-approval not copied into daemon-settings.json, got \(String(describing: inheritedGateProp.proposedSettings?.capabilities))")
+
+        // Parity with Capabilities pane's prepareCapabilityChange on the same files.
+        let inheritedFiles = CapabilityPaneFiles(
+            settings: .absent,
+            workspace: nil,
+            config: nil,
+            inheritedCapabilities: ["read"],
+            inheritedDesktopApps: nil,
+            configReadonly: false,
+            live: .stopped
+        )
+        if case .success(let panePrepared) = prepareCapabilityChange(
+            .toggle("native-desktop", on: true), files: inheritedFiles, busy: false, home: homeA
+        ), case .turnOn(_, _, let paneSettings, _) = panePrepared.write {
+            check(
+                paneSettings?.capabilities == inheritedReadProp.proposedSettings?.capabilities,
+                "wizard s12 fix1: wizard and Capabilities pane produce identical capability list")
+        } else {
+            check(false, "wizard s12 fix1: expected prepareCapabilityChange to succeed for inherited read")
+        }
+
+        // 10m. Review Fix 2a: two-step write updates user.capabilities in config.json + daemon-settings.json.
+        let homeTwoStep = realBase + "/home-twostep"
+        let supportParentTwoStep = homeTwoStep + "/Library/Application Support"
+        let wsDir = homeTwoStep + "/.browxai"
+        try? fm.createDirectory(atPath: supportParentTwoStep, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: wsDir, withIntermediateDirectories: true)
+        chmod(homeTwoStep, 0o700)
+        chmod(homeTwoStep + "/Library", 0o700)
+        chmod(supportParentTwoStep, 0o700)
+        chmod(wsDir, 0o700)
+        let configPath = wsDir + "/config.json"
+        let narrowUserConfig = Data(#"{"user":{"capabilities":["read","navigation","action","human"]}}"#.utf8)
+        try? narrowUserConfig.write(to: URL(fileURLWithPath: configPath))
+        let twoStepEnv: [String: String] = ["BROWX_WORKSPACE": wsDir]
+        let filesBeforeTwoStep = readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped)
+        check(
+            !wizardEffectiveDesktopAppsEnabled(from: filesBeforeTwoStep, home: homeTwoStep),
+            "wizard s12 fix2a: effective native-desktop starts off when user.capabilities omits it")
+
+        if case .success(let twoStepPlan) = prepareWizardDesktopAppsTwoStep(
+            files: filesBeforeTwoStep, enableDesktopApps: true, home: homeTwoStep
+        ) {
+            check(twoStepPlan.savedListStep?.writes == true, "wizard s12 fix2a: step (i) updates user.capabilities")
+            check(twoStepPlan.needsSettingsWrite, "wizard s12 fix2a: step (ii) writes daemon-settings.json")
+            let twoStepOutcome = executeWizardDesktopAppsTwoStep(
+                plan: twoStepPlan,
+                home: homeTwoStep,
+                now: now,
+                restart: { "" },
+                reread: { readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped) }
+            )
+            if case .proceed = twoStepOutcome {
+                let filesAfterTwoStep = readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped)
+                check(
+                    wizardEffectiveDesktopAppsEnabled(from: filesAfterTwoStep, home: homeTwoStep),
+                    "wizard s12 fix2a: effective set gains native-desktop after two-step write")
+                var updatedFacts = wizardHealthyFacts(desktopApps: false)
+                updatedFacts.capabilitiesEffective = wizardEffectiveCapabilities(from: filesAfterTwoStep, home: homeTwoStep)
+                let confirm = wizardConfirmConsent(
+                    state: AppWizardSessionState(currentStep: .consent, draft: AppWizardDraftState(desktopApps: true)),
+                    facts: updatedFacts,
+                    record: nil,
+                    desktopApps: true,
+                    outcome: twoStepOutcome,
+                    at: "2026-12-06T10:00:00Z"
+                )
+                check(
+                    confirm.state.currentStep == .permissions && confirm.effect.recordUpdate?.consent?.desktopApps == true,
+                    "wizard s12 fix2a: records consent and advances to permissions once effective set includes native-desktop")
+            } else {
+                check(false, "wizard s12 fix2a: expected two-step write to proceed, got \(twoStepOutcome)")
+            }
+        } else {
+            check(false, "wizard s12 fix2a: expected prepareWizardDesktopAppsTwoStep to succeed")
+        }
+
+        // Case (ii): daemon-settings.json ALREADY has native-desktop while user.capabilities lacks it.
+        // Only step (i) writes config.json, effective set gains native-desktop, and wizard advances!
+        try? narrowUserConfig.write(to: URL(fileURLWithPath: configPath))
+        let filesAlreadyInSettings = readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped)
+        check(
+            !wizardEffectiveDesktopAppsEnabled(from: filesAlreadyInSettings, home: homeTwoStep),
+            "wizard s12 fix2a-ii: effective native-desktop off when only daemon-settings.json has it")
+        if case .success(let stepOneOnlyPlan) = prepareWizardDesktopAppsTwoStep(
+            files: filesAlreadyInSettings, enableDesktopApps: true, home: homeTwoStep
+        ) {
+            check(stepOneOnlyPlan.savedListStep?.writes == true && !stepOneOnlyPlan.needsSettingsWrite, "wizard s12 fix2a-ii: writes config.json only when settings already include native-desktop")
+            let outcome = executeWizardDesktopAppsTwoStep(
+                plan: stepOneOnlyPlan,
+                home: homeTwoStep,
+                now: now,
+                restart: { "" },
+                reread: { readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped) }
+            )
+            if case .proceed = outcome {
+                let after = readCapabilityPaneFiles(environment: twoStepEnv, home: homeTwoStep, live: .stopped)
+                check(wizardEffectiveDesktopAppsEnabled(from: after, home: homeTwoStep), "wizard s12 fix2a-ii: effective set gains native-desktop")
+            } else {
+                check(false, "wizard s12 fix2a-ii: expected step-1-only write to proceed, got \(outcome)")
+            }
+        } else {
+            check(false, "wizard s12 fix2a-ii: expected step-1-only plan to succeed")
+        }
+
+        // 10n. Review Fix 2b: blocked or ineffective toggle stays on consent, records no consent, does NOT advance.
+        // (i) project.capabilities omits native-desktop -> refused before write.
+        let homeBlocked = realBase + "/home-blocked"
+        let blockedWs = homeBlocked + "/.browxai"
+        try? fm.createDirectory(atPath: blockedWs, withIntermediateDirectories: true)
+        let projectNarrow = Data(#"{"project":{"capabilities":["read","navigation","action","human"]}}"#.utf8)
+        try? projectNarrow.write(to: URL(fileURLWithPath: blockedWs + "/config.json"))
+        let projectFiles = readCapabilityPaneFiles(environment: ["BROWX_WORKSPACE": blockedWs], home: homeBlocked, live: .stopped)
+        if case .failure(let refusal) = prepareWizardDesktopAppsTwoStep(
+            files: projectFiles, enableDesktopApps: true, home: homeBlocked
+        ) {
+            check(!refusal.message.isEmpty, "wizard s12 fix2b-project: refuses when project.capabilities omits native-desktop")
+        } else {
+            check(false, "wizard s12 fix2b-project: must refuse when project.capabilities omits native-desktop")
+        }
+
+        // (ii) BROWX_CONFIG_READONLY=1 with user.capabilities omitting native-desktop -> refused before write.
+        try? narrowUserConfig.write(to: URL(fileURLWithPath: blockedWs + "/config.json"))
+        let readonlyFiles = readCapabilityPaneFiles(
+            environment: ["BROWX_WORKSPACE": blockedWs, "BROWX_CONFIG_READONLY": "1"],
+            home: homeBlocked,
+            live: .stopped
+        )
+        if case .failure = prepareWizardDesktopAppsTwoStep(
+            files: readonlyFiles, enableDesktopApps: true, home: homeBlocked
+        ) {
+            check(true, "wizard s12 fix2b-readonly: refuses when BROWX_CONFIG_READONLY blocks config.json update")
+        } else {
+            check(false, "wizard s12 fix2b-readonly: must refuse under BROWX_CONFIG_READONLY")
+        }
+
+        // (iii) File already holds native-desktop while live daemon lacks it (no config narrowing) -> refused!
+        let filesAlreadyCeilingLiveOff = CapabilityPaneFiles(
+            settings: .bytes(Data(#"{"version":1,"capabilities":["read","navigation","action","human","native-desktop"]}"#.utf8)),
+            workspace: nil,
+            config: nil,
+            inheritedCapabilities: nil,
+            inheritedDesktopApps: nil,
+            configReadonly: false,
+            live: .known(["read", "navigation", "action", "human"])
+        )
+        if case .failure = prepareWizardDesktopAppsTwoStep(
+            files: filesAlreadyCeilingLiveOff, enableDesktopApps: true, home: homeBlocked
+        ) {
+            check(true, "wizard s12 fix2b-liveoff: refuses cleanly when file has native-desktop but live daemon does not")
+        } else {
+            check(false, "wizard s12 fix2b-liveoff: must refuse instead of silently recording consent")
+        }
+
+        // (iv) Post-write reread still reports effective set without native-desktop -> returns .failed,
+        // stays on .consent, writes no consent record, does NOT advance to .permissions.
+        let homeIneffective = realBase + "/home-ineffective"
+        let supportParentIneffective = homeIneffective + "/Library/Application Support"
+        try? fm.createDirectory(atPath: supportParentIneffective, withIntermediateDirectories: true)
+        chmod(homeIneffective, 0o700)
+        chmod(homeIneffective + "/Library", 0o700)
+        chmod(supportParentIneffective, 0o700)
+        let filesClean = readCapabilityPaneFiles(environment: [:], home: homeIneffective, live: .stopped)
+        if case .success(let planIneffective) = prepareWizardDesktopAppsTwoStep(
+            files: filesClean, enableDesktopApps: true, home: homeIneffective
+        ) {
+            let stillOffLive = CapabilityPaneFiles(
+                settings: .bytes(planIneffective.proposal.proposedAfterBytes!),
+                workspace: nil,
+                config: nil,
+                inheritedCapabilities: nil,
+                inheritedDesktopApps: nil,
+                configReadonly: false,
+                live: .known(["read", "navigation", "action", "human"])
+            )
+            let outcomeIneffective = executeWizardDesktopAppsTwoStep(
+                plan: planIneffective,
+                home: homeIneffective,
+                now: now,
+                restart: { "" },
+                reread: { stillOffLive }
+            )
+            if case .failed(let msg) = outcomeIneffective {
+                check(msg.contains("still off"), "wizard s12 fix2b-reread: surfaces friendly message when effective set lacks native-desktop")
+                let stay = wizardConfirmConsent(
+                    state: AppWizardSessionState(currentStep: .consent, draft: AppWizardDraftState(desktopApps: true)),
+                    facts: wizardHealthyFacts(desktopApps: false),
+                    record: nil,
+                    desktopApps: true,
+                    outcome: outcomeIneffective,
+                    at: "2026-12-06T10:00:00Z"
+                )
+                check(
+                    stay.state.currentStep == .consent && stay.effect == AppWizardRecordEffect(),
+                    "wizard s12 fix2b-reread: stays on consent with no consent recorded and no advance to permissions")
+            } else {
+                check(false, "wizard s12 fix2b-reread: must fail when effective set still lacks native-desktop")
+            }
+        } else {
+            check(false, "wizard s12 fix2b-reread: expected plan to prepare cleanly")
+        }
+
+        // 10o. Review Fix 3: unmanaged helper restart clears Stop marker before returning.
+        let markerDir = realBase + "/helper-marker"
+        try? fm.createDirectory(atPath: markerDir, withIntermediateDirectories: true)
+        let markerPath = markerDir + "/desktop-helper.stopped"
+        var startedCalled = false
+        let unmanagedMsg = restartDesktopHelperWithSeams(
+            stopMarkerPath: markerPath,
+            writeStopMarker: { writeDesktopHelperStopMarker(at: $0) },
+            clearStopMarker: { clearDesktopHelperStopMarker(at: $0) },
+            waitForStop: { false },
+            startHelper: {
+                startedCalled = true
+                return "Helper started"
+            }
+        )
+        check(!startedCalled, "wizard s12 fix3: unmanaged helper restart does not launch a second copy")
+        check(!desktopHelperStopMarkerPresent(at: markerPath), "wizard s12 fix3: clears Stop marker on disk when unmanaged helper stays running")
+        check(unmanagedMsg.contains("outside the app"), "wizard s12 fix3: returns friendly unmanaged-helper message")
+
+        var managedStartCalled = false
+        let managedMsg = restartDesktopHelperWithSeams(
+            stopMarkerPath: markerPath,
+            writeStopMarker: { writeDesktopHelperStopMarker(at: $0) },
+            clearStopMarker: { clearDesktopHelperStopMarker(at: $0) },
+            waitForStop: { true },
+            startHelper: {
+                managedStartCalled = true
+                _ = clearDesktopHelperStopMarker(at: markerPath)
+                return "Helper started"
+            }
+        )
+        check(managedStartCalled && managedMsg == "Helper started", "wizard s12 fix3: managed helper restart proceeds to startHelper")
+
+        // 10p. Review Fix 4: localized Spanish Example sheet and confirmation/refusal strings (zero English leakage).
+        let esStringsPath = wizardRepoRoot().appendingPathComponent("macos/launcher/es.lproj/Localizable.strings").path
+        if let rawEs = NSDictionary(contentsOfFile: esStringsPath) as? [String: String] {
+            let esStrings = AppStrings.fromTable(rawEs)
+            let esExample = buildWizardExampleSheetModel(strings: esStrings)
+            check(esExample.badge == "Ejemplo", "wizard s12 fix4: Spanish Example badge, got \(esExample.badge)")
+            check(esExample.windowTitle == "Ejemplo de aviso de aprobación", "wizard s12 fix4: Spanish window title")
+            check(esExample.dismissTitle == "Cerrar ejemplo", "wizard s12 fix4: Spanish dismiss title")
+            check(esExample.note == "Solo es un ejemplo. No se envía ni se guarda nada.", "wizard s12 fix4: Spanish note")
+            check(esExample.sampleButtons == ["Rechazar", "Permitir"], "wizard s12 fix4: Spanish sample buttons")
+            let esConfirm = wizardDesktopAppsConfirmationCopy(propOn, strings: esStrings)
+            check(esConfirm.title == "¿Activar apps de escritorio?" && esConfirm.cancelTitle == "Cancelar", "wizard s12 fix4: Spanish confirm dialog copy")
+            let esUnmanaged = restartDesktopHelperWithSeams(
+                stopMarkerPath: markerPath,
+                writeStopMarker: { writeDesktopHelperStopMarker(at: $0) },
+                clearStopMarker: { clearDesktopHelperStopMarker(at: $0) },
+                waitForStop: { false },
+                startHelper: { "" },
+                strings: esStrings
+            )
+            check(esUnmanaged.contains("fuera de la app") && !desktopHelperStopMarkerPresent(at: markerPath), "wizard s12 fix4: Spanish unmanaged restart message + cleared marker")
+        } else {
+            check(false, "wizard s12 fix4: could not load \(esStringsPath)")
+        }
     }
 
     // MARK: - 10. Copy hygiene across all wizard strings

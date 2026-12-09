@@ -56,6 +56,8 @@ struct PopoverModel: Equatable {
     /// A button under the feedback line, from `ActionFeedback.actionTitle`.
     var feedbackActionTitle: String? = nil
     var feedbackAction: MenuRow.Action = .none
+    /// "Finish setup (step 3 of 5)" row at the top of the popover and Overview until setup completes.
+    var finishSetupLine: String? = nil
 }
 
 func overallHealth(for snapshot: StatusSnapshot) -> OverallHealth {
@@ -85,7 +87,8 @@ func buildPopoverModel(
     _ snapshot: StatusSnapshot,
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
-    updateHint: String? = nil
+    updateHint: String? = nil,
+    finishSetupLine: String? = nil
 ) -> PopoverModel {
     let busy = pendingAction != nil
     let health = overallHealth(for: snapshot)
@@ -270,7 +273,8 @@ func buildPopoverModel(
         footer: footer,
         updateHint: updateHint,
         feedbackActionTitle: feedbackButton,
-        feedbackAction: feedbackButton == nil ? .none : feedback?.action ?? .none
+        feedbackAction: feedbackButton == nil ? .none : feedback?.action ?? .none,
+        finishSetupLine: finishSetupLine
     )
 }
 
