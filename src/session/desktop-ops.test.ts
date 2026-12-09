@@ -378,4 +378,59 @@ describe("RFC 0025 P8: R5 high-reach launch audit line, passive notice, and sign
       await macHandle.close();
     }
   });
+
+  it("emits verification-failed audit line when post-launch PID signer check rejects after driver.launch ran", async () => {
+    const TERMINAL = "com.apple.Terminal";
+    const NOTES = "com.example.notes";
+    const notices: Array<{ app: string; via: string }> = [];
+    const desktop = defaultDesktop();
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    desktop.apps = [{ identity: NOTES, pid: 100, name: "Notes", frontmost: true }];
+    const made = fakeHelper(desktop);
+    const macHandle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "p8-post-launch-fail", desktopApp: { id: NOTES } },
+      {
+        env: {
+          BROWX_DESKTOP_APPS: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_SOURCE: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=apple,${TERMINAL}=apple`,
+        },
+        hostPlatform: "darwin",
+        leases: new DesktopLeaseTable(),
+        connect: async () => new DesktopHelperClient(made.transport),
+        operator: {
+          ask: vi.fn(async () => ({ decision: "deny" as const })),
+          connected: () => true,
+          desktopPromptV2: () => true,
+          sendDesktopOpenNotice: (notice) => notices.push(notice),
+          close: () => undefined,
+        },
+        verifySigner: async (req) => {
+          // Pre-launch check (pid === undefined) passes; post-launch PID check fails!
+          if (req.bundleId === TERMINAL && req.pid !== undefined) {
+            return { ok: false, reason: "signer-mismatch" };
+          }
+          return { ok: true };
+        },
+      },
+    );
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      notices.length = 0;
+      infoSpy.mockClear();
+      await expect(launchDesktopApp(macHandle, TERMINAL, decline)).rejects.toMatchObject({
+        code: "desktop-app-needs-person",
+      });
+      expect(made.helper.methods()).toContain("launch");
+      expect(infoSpy).toHaveBeenCalledWith(
+        `desktop launch ${TERMINAL} via always-allow (terminal): verification failed`,
+      );
+      expect(notices).toEqual([]);
+    } finally {
+      infoSpy.mockRestore();
+      await macHandle.close();
+    }
+  });
 });

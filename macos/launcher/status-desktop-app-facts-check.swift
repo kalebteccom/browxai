@@ -367,24 +367,30 @@ extension StatusModelCheck {
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer: refuses structural developer-tools app when allowHighReach=false")
         check(kcRefuse.writes.isEmpty && kcRefuse.replaceUntrustedCalls.isEmpty, "sealed writer: refused ids never touch keychain")
 
-        // 7b. P8 default (`allowHighReach: true`) allows signed high-reach Terminal and developer-tools IDE with verified teamId,
-        // while STILL refusing System Settings and Browxai self without touching keychain.
+        // 7b. P8 default (`allowHighReach: true`) allows signed table-listed high-reach Terminal and VS Code
+        // (even with `public.app-category.developer-tools`) with verified teamId, while STILL refusing
+        // structural-only developer-tools apps (`UnlistedIDE`), System Settings, and Browxai self!
+        signedFacts.factsByBundleID["com.microsoft.VSCode"] = DesktopAppFacts(
+            displayName: "Visual Studio Code",
+            signer: .identifiedDeveloper(name: "Microsoft", teamID: "UBF8T346G9"),
+            appCategoryType: "public.app-category.developer-tools")
         let homeP8 = makeSubHome("h-p8-hr")
         let kcP8 = InMemoryDesktopSealKeychainStore(.missing)
         let writerP8 = SealedDesktopAlwaysAllowWriter(
             keychain: kcP8, facts: signedFacts, home: homeP8, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerP8.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer P8: still refuses System Settings")
         check(writerP8.persistAlwaysAllowSync(bundleID: "com.kalebtec.browxai") == .failed, "sealed writer P8: still refuses Browxai self")
-        check(kcP8.writes.isEmpty, "sealed writer P8: refused built-in bans never touch keychain")
-        check(writerP8.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .saved, "sealed writer P8: saves signed Terminal")
-        check(writerP8.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .saved, "sealed writer P8: saves signed developer-tools IDE")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer P8: refuses structural-only developer-tools IDE")
+        check(kcP8.writes.isEmpty, "sealed writer P8: refused built-in bans and structural developer-tools never touch keychain")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .saved, "sealed writer P8: saves signed table-listed Terminal")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.microsoft.VSCode") == .saved, "sealed writer P8: saves signed table-listed VS Code")
         if case .valid(let savedP8) = readDaemonSettings(home: homeP8) {
             let termEntry = savedP8.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "com.apple.Terminal") })
-            let ideEntry = savedP8.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "com.example.UnlistedIDE") })
+            let vsEntry = savedP8.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "com.microsoft.VSCode") })
             check(
-                termEntry?.teamId == "apple" && ideEntry?.teamId == "DDDD111111"
+                termEntry?.teamId == "apple" && vsEntry?.teamId == "UBF8T346G9"
                     && verifyDesktopListsSeal(settings: savedP8, keychain: kcP8.read()) == .verified,
-                "sealed writer P8: binds verified teamId on saved high-reach entries under v4 seal")
+                "sealed writer P8: binds verified teamId on saved table-listed high-reach entries under v4 seal")
         } else {
             check(false, "sealed writer P8: settings file valid on disk")
         }

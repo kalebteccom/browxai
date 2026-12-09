@@ -171,8 +171,22 @@ export function desktopAppVerdict(
   }
 
   // R5: Permanent Allow from the file, high-reach, not expired.
+  // SECURITY (RFC 0025 P8): Silent R5 allow requires BOTH `highReachAlwaysAllow`
+  // AND an authenticated `desktop-prompt-v2` app channel (`appChannel === true`),
+  // so no headless, no-channel, or pre-v2 daemon (on any OS) can ever silently
+  // open a high-reach app without an active authenticated app channel for
+  // passive notices. Without `appChannel`, R5 refuses `desktop-app-needs-person`.
   if (inFile && category !== undefined && !fileHighReachExpired) {
     if (verb === "quit") return { kind: "allow", identity };
+    if (!appChannel) {
+      return refuse(
+        identity,
+        new DesktopError(
+          DESKTOP_EXTRA_CODES.needsPerson,
+          `"${identity}" is ${highReachConfirmWhy(verb, category)}, and no authenticated desktop approval channel is connected.`,
+        ),
+      );
+    }
     if (highReachAlwaysAllow) {
       return {
         kind: "allow",

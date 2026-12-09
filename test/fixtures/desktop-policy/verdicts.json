@@ -139,7 +139,7 @@
       "expect": { "kind": "allow", "audit": true, "category": "terminal" }
     },
     {
-      "name": "R5 file Permanent Allow, high-reach, no expiry, post-P8 allows with audit (no channel)",
+      "name": "R5 file Permanent Allow, high-reach, no expiry, post-P8 refuses without authenticated app channel",
       "verb": "open",
       "platform": "macos",
       "id": "com.apple.Terminal",
@@ -147,7 +147,7 @@
       "fileAllows": ["com.apple.Terminal"],
       "appChannel": false,
       "highReachAlwaysAllow": true,
-      "expect": { "kind": "allow", "audit": true, "category": "terminal" }
+      "expect": { "kind": "refuse", "code": "desktop-app-needs-person" }
     },
     {
       "name": "R5 expired at exact boundary falls through to R8 (appChannel, pre-P8)",

@@ -279,7 +279,7 @@ export async function launchDesktopSession(
   const isAppChannel =
     deps.appChannel !== undefined
       ? () => deps.appChannel === true
-      : () => deps.operator?.desktopPromptV2?.() === true;
+      : () => (deps.operator?.connected?.() ?? true) && deps.operator?.desktopPromptV2?.() === true;
   if (requestedId === undefined && effectiveApps.length === 0) {
     throw notAllowlistedError(platform);
   }

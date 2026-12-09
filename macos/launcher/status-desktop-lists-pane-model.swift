@@ -453,6 +453,7 @@ func filterInstalledAppsForAllowPicker(
     return candidates.filter { app in
         guard isValidBundleId(app.bundleId),
             !isBuiltInPermabanned(app.bundleId),
+            !isStructuralOnlyHighReachApp(app.bundleId, appCategoryType: app.appCategoryType),
             app.signer.isRememberable,
             app.signer.boundTeamId != nil
         else { return false }
@@ -641,6 +642,11 @@ func prepareDesktopListsChange(
     case .addAllow(let app):
         guard isValidBundleId(app.bundleId) else { return .failure(.invalidBundleId) }
         guard !isBuiltInPermabanned(app.bundleId) else { return .failure(.builtInBan) }
+        // P7/P8 invariant: structural-only developer-tools apps (not on the built-in
+        // high-reach table) stay non-rememberable in Settings > Desktop Apps.
+        if isStructuralOnlyHighReachApp(app.bundleId, appCategoryType: app.appCategoryType) {
+            return .failure(.highReachNotAllowed)
+        }
         let highReach = app.highReachCategory ?? desktopHighReachCategory(app.bundleId, appCategoryType: app.appCategoryType)
         if !input.allowHighReach && highReach != nil {
             return .failure(.highReachNotAllowed)

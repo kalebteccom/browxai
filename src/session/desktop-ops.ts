@@ -146,6 +146,11 @@ export async function launchDesktopApp(
         verb: "launch",
         reason: pidCheck.reason,
       });
+      if (verdict.audit) {
+        log.info(
+          `desktop launch ${identity} via always-allow (${verdict.category}): verification failed`,
+        );
+      }
       throw new DesktopError(
         DESKTOP_EXTRA_CODES.needsPerson,
         `Launched process for "${identity}" failed saved signer verification; a person must approve using it.`,

@@ -42,7 +42,7 @@ export const DESKTOP_EN = {
   "prompt.desktop.always.help":
     "Skip future prompts for {appName}. Remove anytime in {settingsPlace}.",
   "prompt.desktop.always.helpHighReach":
-    "Stays on for {appName} until removed in {settingsPlace}. Alerts on use.",
+    "AI can open {appName} without asking. Remove in {settingsPlace}. Notices on use.",
   "prompt.button.deny": "Deny",
   "prompt.button.allow": "Allow",
   "prompt.desktop.authReason.once.open": "let AI use {appName}",

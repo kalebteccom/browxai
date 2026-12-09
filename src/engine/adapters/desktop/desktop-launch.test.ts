@@ -1402,4 +1402,93 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
       infoSpy.mockRestore();
     }
   });
+
+  it("P8 R5 refuses desktop-app-needs-person without an authenticated desktop-prompt-v2 app channel (no channel, pre-v2, and non-macOS)", async () => {
+    const { connect } = connector(macDesktop());
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      // (a) macOS with BROWX_DESKTOP_APPS + _SOURCE + _TEAMS set in env, NO operator channel -> refused!
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: ARC } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: ARC,
+              BROWX_DESKTOP_APPS_SOURCE: ARC,
+              BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345`,
+            },
+            hostPlatform: "darwin",
+            connect,
+            operator: null,
+            verifySigner: async () => ({ ok: true }),
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+
+      // (b) macOS with pre-v2 app channel (desktopPromptV2() === false) -> never silent R5!
+      const preV2Op = v2Operator(async () => ({ decision: "approve" }), false);
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: ARC } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: ARC,
+              BROWX_DESKTOP_APPS_SOURCE: ARC,
+              BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345`,
+            },
+            hostPlatform: "darwin",
+            connect,
+            operator: preV2Op,
+            verifySigner: async () => ({ ok: true }),
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+      expect(preV2Op.asks).toHaveLength(0);
+
+      // (c) Non-macOS (Linux & Windows) with BROWX_DESKTOP_APPS_SOURCE set in env and NO channel -> refused!
+      const linuxTerm = "exe:/usr/bin/konsole";
+      await expect(
+        launchDesktopSession(
+          "linux-app",
+          { desktopApp: { id: linuxTerm } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: linuxTerm,
+              BROWX_DESKTOP_APPS_SOURCE: linuxTerm,
+            },
+            hostPlatform: "linux",
+            connect,
+            operator: null,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+
+      const winTerm = "path:C:\\Windows\\System32\\cmd.exe";
+      await expect(
+        launchDesktopSession(
+          "windows-app",
+          { desktopApp: { id: winTerm } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: winTerm,
+              BROWX_DESKTOP_APPS_SOURCE: winTerm,
+            },
+            hostPlatform: "win32",
+            connect,
+            operator: null,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
 });

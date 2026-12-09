@@ -190,6 +190,11 @@ func approvalCanRemember(
     guard approvalIsShowable(request) else { return false }
     guard request.rememberable else { return false }
     guard !isBuiltInPermabanned(request.app) else { return false }
+    // P7/P8 invariant: structural-only `public.app-category.developer-tools` apps
+    // (not on the built-in high-reach table) stay strictly non-rememberable.
+    guard !isStructuralOnlyHighReachApp(request.app, appCategoryType: facts.appCategoryType) else {
+        return false
+    }
     if !highReachAlwaysAllowEnabled {
         guard request.category.isEmpty,
             desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) == nil

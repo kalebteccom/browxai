@@ -106,7 +106,7 @@ let promptStringsEnglishFallback: [String: String] = [
     "prompt.authLine": "Touch ID, Apple Watch, or Mac password confirms Allow.",
     "prompt.desktop.always.label": "Always allow {appName}",
     "prompt.desktop.always.help": "Skip future prompts for {appName}. Remove anytime in {settingsPlace}.",
-    "prompt.desktop.always.helpHighReach": "Stays on for {appName} until removed in {settingsPlace}. Alerts on use.",
+    "prompt.desktop.always.helpHighReach": "AI can open {appName} without asking. Remove in {settingsPlace}. Notices on use.",
     "prompt.button.deny": "Deny",
     "prompt.button.allow": "Allow",
     "prompt.desktop.authReason.once.open": "let AI use {appName}",

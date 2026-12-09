@@ -81,11 +81,12 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     expect(statusBar).toContain("UserNotificationDesktopOpenNotifier");
     expect(buildScript).toContain("-framework UserNotifications");
 
-    // P8 daemon invariants: highReachAlwaysAllow defaults true, R5 passes allowHighReach
-    // ONLY on verified R5 (never on R4), and R8 emits no expiryDays.
+    // P8 daemon invariants: highReachAlwaysAllow defaults true, R5 requires appChannel,
+    // R5 passes allowHighReach ONLY on verified R5 (never on R4), and R8 emits no expiryDays.
     const policy = read("src/engine/adapters/desktop/desktop-app-policy.ts");
     const guardSrc = read("src/engine/adapters/desktop/desktop-guard.ts");
     expect(policy).toContain("options.highReachAlwaysAllow ?? true");
+    expect(policy).toContain("if (!appChannel)");
     expect(policy).not.toContain("expiryDays: DESKTOP_HIGH_REACH_EXPIRY_DAYS");
     expect(guardSrc).toContain(
       "allowHighReach: allowHighReach === true && this.highReachAlwaysAllow",
@@ -112,6 +113,12 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     expect(listsIO).toContain("proof.consume(expectedDigest: prepared.changeDigest)");
     expect(factsIO).toContain("O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC");
     expect(cap).toContain('"public.app-category.developer-tools"');
+    // P7/P8 invariant: structural-only developer-tools apps remain non-rememberable.
+    expect(cap).toContain("func isStructuralOnlyHighReachApp(");
+    expect(approval).toContain("isStructuralOnlyHighReachApp(");
+    expect(listsModel).toContain("isStructuralOnlyHighReachApp(");
+    expect(listsIO).toContain("isStructuralOnlyHighReachApp(");
+    expect(factsIO).toContain("isStructuralOnlyHighReachApp(");
   });
 
   it("keeps both desktopAlwaysAllow and desktopPermaban excluded from settings import/export", () => {

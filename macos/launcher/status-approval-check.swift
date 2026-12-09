@@ -180,7 +180,7 @@ extension StatusModelCheck {
             facts: sampleArcFacts, strings: .englishFallback)
         check(
             launchRem.canRemember && launchRem.alwaysLabel == "Always allow Arc"
-                && launchRem.alwaysHelp == "Stays on for Arc until removed in Settings > Desktop Apps. Alerts on use."
+                && launchRem.alwaysHelp == "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."
                 && launchRem.informative.contains("Arc is a browser. AI can see pages and your signed-in accounts."),
             "tool launch: P8 signed high-reach browser with rememberable offers Always allow with risk warning and high-reach help")
 
@@ -273,7 +273,7 @@ extension StatusModelCheck {
             check(content.needsOwnerAuthentication, "category: \(category) needs owner authentication")
             check(
                 content.canRemember
-                    && content.alwaysHelp == "Stays on for Example until removed in Settings > Desktop Apps. Alerts on use.",
+                    && content.alwaysHelp == "AI can open Example without asking. Remove in Settings > Desktop Apps. Notices on use.",
                 "category: \(category) offers Always allow with high-reach help in P8")
             let preP8 = buildApprovalAlert(
                 approvalRequest(app: "com.example.App", category: category, rememberable: true),
@@ -472,6 +472,25 @@ extension StatusModelCheck {
         check(approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: P8 allows signed high-reach Finder")
         let unsignedArc = DesktopAppFacts(displayName: "Arc", signer: .unsigned)
         check(!approvalCanRemember(highReachRem, facts: unsignedArc, alwaysAllowOfferEnabled: true), "rememberable: unsigned high-reach app is NEVER rememberable in P8")
+        // P7/P8 invariant: structural-only `public.app-category.developer-tools` app (not on table) stays non-rememberable,
+        // while a table-listed IDE (VS Code) carrying `public.app-category.developer-tools` IS rememberable!
+        let unlistedIDEReq = approvalRequest(app: "com.example.UnlistedIDE", category: "", rememberable: true)
+        let unlistedIDEFacts = DesktopAppFacts(
+            displayName: "UnlistedIDE",
+            signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
+            appCategoryType: "public.app-category.developer-tools")
+        check(!approvalCanRemember(unlistedIDEReq, facts: unlistedIDEFacts, alwaysAllowOfferEnabled: true), "rememberable: structural-only developer-tools IDE stays non-rememberable in P8")
+        let unlistedIDEAlert = buildApprovalAlert(unlistedIDEReq, facts: unlistedIDEFacts, strings: .englishFallback)
+        check(
+            !unlistedIDEAlert.canRemember
+                && unlistedIDEAlert.informative.contains("UnlistedIDE runs automations."),
+            "rememberable: structural-only developer-tools IDE hides checkbox while keeping risk warning")
+        let vsCodeReq = approvalRequest(app: "com.microsoft.VSCode", category: "script-editor", rememberable: true)
+        let vsCodeFacts = DesktopAppFacts(
+            displayName: "Visual Studio Code",
+            signer: .identifiedDeveloper(name: "Microsoft", teamID: "UBF8T346G9"),
+            appCategoryType: "public.app-category.developer-tools")
+        check(approvalCanRemember(vsCodeReq, facts: vsCodeFacts, alwaysAllowOfferEnabled: true), "rememberable: table-listed VS Code with developer-tools UTI IS rememberable in P8")
         check(!approvalCanRemember(highReachRem, facts: sampleArcFacts, alwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false), "rememberable: hidden for high-reach browser when P8 disabled")
         check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false), "rememberable: hidden for local high-reach Finder when P8 disabled")
 
@@ -1016,7 +1035,7 @@ extension StatusModelCheck {
             ui.sync { presenter.shown.last?.accessory }
                 == .alwaysAllow(
                     label: "Always allow Arc",
-                    help: "Stays on for Arc until removed in Settings > Desktop Apps. Alerts on use."),
+                    help: "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."),
             "e2e p8 high-reach: uses high-reach help line")
         ui.sync { presenter.press(.allowAlways) }
         check(eventually { ui.sync { auth.isUp } }, "e2e p8 high-reach: Always allow asks for Touch ID")
