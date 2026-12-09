@@ -5,10 +5,10 @@
 // - Step completion is ALWAYS derived live from `doctorFindingsFrom(facts:surface:.app)`
 //   (never stored as "this step is done" for fact-backed steps) and `setupStepState` for
 //   person-only steps (`consent`). Wizard and doctor therefore agree by construction.
-// - Conditional steps: `permissions` appears only when `native-desktop` is enabled in
-//   effective capabilities or the active wizard draft (RFC 0024 Q3); `command` is omitted
-//   when the Homebrew cask already linked `command.onPath` (RFC 0024 section 9). Step
-//   counts have no gaps.
+// - Conditional steps: `permissions` appears ONLY when `native-desktop` is in
+//   `capabilities.effective` (RFC 0024 Q3; never from an unapplied draft); `command` is
+//   omitted when the Homebrew cask already linked `command.onPath` (RFC 0024 section 9).
+//   Step counts have no gaps.
 // - Back is available on every step after step 1 and preserves unapplied drafts
 //   (`selectedClients`, `desktopApps`) without undoing applied system changes.
 // - Finish later is available on every step, saves the app draft position, and records
@@ -200,6 +200,7 @@ struct AppWizardSessionState: Equatable {
     var pendingAction: PendingAction? = nil
     var serviceFeedback: ActionFeedback? = nil
     var clientsFeedback: String? = nil
+    var consentFeedback: String? = nil
     var commandFeedback: String? = nil
 }
 
@@ -243,7 +244,7 @@ func shouldAutoOpenAppWizard(
     record: SetupRecord?,
     finishedLaterLastRun: Bool,
     legacyFlagOutcome: SetupLegacyFlagOutcome = .none,
-    approvalPromptActive: Bool = false
+    approvalPromptActive: Bool
 ) -> Bool {
     if record?.completedOnce != nil { return false }
     if finishedLaterLastRun { return false }
@@ -255,9 +256,9 @@ func shouldAutoOpenAppWizard(
 // MARK: - Mapping wizard facts to DoctorFacts and applicable steps
 
 /// True when the Desktop permissions step applies (RFC 0024 Q3): `native-desktop` is in
-/// the effective capability set OR turned on in the active wizard draft.
-func appWizardPermissionsStepApplies(facts: AppWizardFacts, draft: AppWizardDraftState) -> Bool {
-    facts.effectiveDesktopAppsEnabled || draft.desktopApps == true
+/// `capabilities.effective` (never from an unapplied draft).
+func appWizardPermissionsStepApplies(facts: AppWizardFacts) -> Bool {
+    facts.effectiveDesktopAppsEnabled
 }
 
 /// Displayed state of the desktop apps switch on the Consent step.
@@ -266,14 +267,11 @@ func appWizardConsentSwitchState(facts: AppWizardFacts, draft: AppWizardDraftSta
 }
 
 /// Ordered steps that apply right now, with no gaps in the step counter.
-/// - `permissions` is included ONLY when `native-desktop` is enabled (effective or draft).
+/// - `permissions` is included ONLY when `native-desktop` is in `capabilities.effective`.
 /// - `command` is omitted when the Homebrew cask already linked `command.onPath`.
-func appWizardApplicableSteps(
-    facts: AppWizardFacts,
-    draft: AppWizardDraftState = AppWizardDraftState()
-) -> [AppWizardStep] {
+func appWizardApplicableSteps(facts: AppWizardFacts) -> [AppWizardStep] {
     var steps: [AppWizardStep] = [.welcome, .service, .clients, .consent]
-    if appWizardPermissionsStepApplies(facts: facts, draft: draft) {
+    if appWizardPermissionsStepApplies(facts: facts) {
         steps.append(.permissions)
     }
     let skipCommandForCask = facts.commandLinkedByCask && facts.commandOnPath == true
@@ -284,24 +282,20 @@ func appWizardApplicableSteps(
     return steps
 }
 
-/// Build `DoctorFacts` for `doctorFindingsFrom(facts:surface:.app)` from live wizard facts,
-/// the shared setup record, and the active draft toggle (so enabling `native-desktop` in
-/// the wizard immediately evaluates the helper and permission detectors).
+/// Build `DoctorFacts` for `doctorFindingsFrom(facts:surface:.app)` strictly from live
+/// effective facts and the shared setup record. Never elevates draft choices into
+/// effective capabilities.
 func appWizardDoctorFacts(
     facts: AppWizardFacts,
     record: SetupRecord?,
-    draft: AppWizardDraftState = AppWizardDraftState(),
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> DoctorFacts {
-    var capabilities = facts.capabilitiesEffective
-    if appWizardPermissionsStepApplies(facts: facts, draft: draft), !capabilities.contains("native-desktop") {
-        capabilities.append("native-desktop")
-    }
+    let capabilities = facts.capabilitiesEffective
 
     let firstRun = FirstRunFacts(
         snapshot: facts.snapshot,
         serviceAnswering: facts.serviceAnswering,
-        desktopAppsEnabled: capabilities.contains("native-desktop"),
+        desktopAppsEnabled: facts.effectiveDesktopAppsEnabled,
         connectedClients: facts.connectedClients,
         commandOnPath: facts.commandOnPath,
         approvals: facts.approvals,
@@ -342,13 +336,12 @@ struct AppWizardStepStatus: Equatable {
 func evaluateAppWizardSteps(
     facts: AppWizardFacts,
     record: SetupRecord?,
-    draft: AppWizardDraftState = AppWizardDraftState(),
     defaultsVersion: Int = setupConsentDefaultsVersion,
     timeZone: TimeZone = .current
 ) -> (steps: [AppWizardStepStatus], allFindings: [DoctorFindingSpec]) {
-    let applicable = appWizardApplicableSteps(facts: facts, draft: draft)
+    let applicable = appWizardApplicableSteps(facts: facts)
     let doctorFacts = appWizardDoctorFacts(
-        facts: facts, record: record, draft: draft, defaultsVersion: defaultsVersion)
+        facts: facts, record: record, defaultsVersion: defaultsVersion)
     let allFindings = doctorFindingsFrom(facts: doctorFacts, surface: .app)
     let phase: FirstRunPhase = record?.completedOnce == nil ? .firstRun : .setUp
 
@@ -427,13 +420,30 @@ func evaluateAppWizardSteps(
 
 /// Result of proposing a `native-desktop` toggle against `daemon-settings.json` bytes,
 /// evaluated strictly through RFC 0023 S4's `evaluateSettingsBytesGate`.
+/// S12's safe writer compares on-disk bytes against `expectedBeforeBytes` before writing
+/// `proposedAfterBytes`.
 struct AppWizardDesktopAppsProposal: Equatable {
     let enableDesktopApps: Bool
+    /// Exact raw bytes of `daemon-settings.json` passed into the S4 gate.
+    let expectedBeforeBytes: Data?
     let proposedSettings: DaemonSettings?
-    let proposedData: Data?
+    /// Validated replacement bytes for `daemon-settings.json`, or nil on refusal.
+    let proposedAfterBytes: Data?
     /// Gate decision from `evaluateSettingsBytesGate`. Fails closed to `.owner` with
-    /// `invalidCode != nil` whenever `currentSettingsData` or `proposedData` is invalid.
+    /// `invalidCode != nil` whenever `expectedBeforeBytes` or `proposedAfterBytes` is invalid.
     let decision: SettingsGateDecision
+}
+
+/// Outcome of driving the consent step's S4 gate and optional settings write before
+/// calling `wizardConfirmConsent`.
+enum AppWizardConsentOutcome: Equatable {
+    /// Gate and any required settings write succeeded. `expectedBeforeBytes` and
+    /// `proposedAfterBytes` record the exact byte pair checked by the S4 gate.
+    case proceed(expectedBeforeBytes: Data? = nil, proposedAfterBytes: Data? = nil)
+    /// The person cancelled the confirmation sheet or owner authentication.
+    case cancelled(message: String? = nil)
+    /// The S4 gate refused the change or writing `daemon-settings.json` failed.
+    case failed(message: String)
 }
 
 /// Propose turning `native-desktop` on or off and evaluate the change through RFC 0023 S4's
@@ -449,16 +459,18 @@ func evaluateWizardDesktopAppsToggle(
             // Existing settings file cannot be parsed: fail closed through S4 gate.
             return AppWizardDesktopAppsProposal(
                 enableDesktopApps: enableDesktopApps,
+                expectedBeforeBytes: currentSettingsData,
                 proposedSettings: nil,
-                proposedData: nil,
+                proposedAfterBytes: nil,
                 decision: SettingsGateDecision(gate: .owner, wideningChanges: [], invalidCode: error.code)
             )
         case .success(let parsed):
             if !parsed.settingDiagnostics.isEmpty {
                 return AppWizardDesktopAppsProposal(
                     enableDesktopApps: enableDesktopApps,
+                    expectedBeforeBytes: currentSettingsData,
                     proposedSettings: nil,
-                    proposedData: nil,
+                    proposedAfterBytes: nil,
                     decision: SettingsGateDecision(
                         gate: .owner, wideningChanges: [], invalidCode: "invalid-setting-value")
                 )
@@ -483,16 +495,18 @@ func evaluateWizardDesktopAppsToggle(
     case .failure(let error):
         return AppWizardDesktopAppsProposal(
             enableDesktopApps: enableDesktopApps,
+            expectedBeforeBytes: currentSettingsData,
             proposedSettings: settings,
-            proposedData: nil,
+            proposedAfterBytes: nil,
             decision: SettingsGateDecision(gate: .owner, wideningChanges: [], invalidCode: error.code)
         )
     case .success(let encoded):
         let decision = evaluateSettingsBytesGate(beforeData: currentSettingsData, afterData: encoded)
         return AppWizardDesktopAppsProposal(
             enableDesktopApps: enableDesktopApps,
+            expectedBeforeBytes: currentSettingsData,
             proposedSettings: settings,
-            proposedData: encoded,
+            proposedAfterBytes: encoded,
             decision: decision
         )
     }
@@ -503,7 +517,8 @@ func evaluateWizardDesktopAppsToggle(
 /// 2. Refuse immediately if `decision.invalidCode != nil`.
 /// 3. Show confirmation sheet when `decision.needsSheet`.
 /// 4. Authenticate owner via `OwnerAuthenticator` when `decision.needsOwnerAuthentication`.
-/// 5. Only on `.proceed` may the caller write `proposal.proposedData`.
+/// 5. Only on `.proceed` may the S12 writer compare on-disk bytes against
+///    `proposal.expectedBeforeBytes` and write `proposal.proposedAfterBytes`.
 func runWizardDesktopAppsToggleGate(
     currentSettingsData: Data?,
     enableDesktopApps: Bool,
@@ -517,7 +532,7 @@ func runWizardDesktopAppsToggleGate(
         enableDesktopApps: enableDesktopApps
     )
     let decision = proposal.decision
-    if decision.invalidCode != nil || proposal.proposedData == nil {
+    if decision.invalidCode != nil || proposal.proposedAfterBytes == nil {
         completion(
             .refused("The Browxai settings file cannot be updated safely. Nothing was changed."),
             proposal
@@ -640,6 +655,7 @@ struct AppWizardConsentContent: Equatable {
     let examplePrompt: AppWizardExamplePrompt?
     let recordedStatusLabel: String?
     let canChangeRecorded: Bool
+    let feedback: String?
 }
 
 enum AppWizardPermissionKind: String, CaseIterable, Equatable {
@@ -1112,7 +1128,6 @@ func buildAppWizardViewModel(
     let (evaluated, _) = evaluateAppWizardSteps(
         facts: facts,
         record: record,
-        draft: state.draft,
         defaultsVersion: defaultsVersion,
         timeZone: timeZone
     )
@@ -1178,7 +1193,8 @@ func buildAppWizardViewModel(
                 showingExamplePrompt: state.showingExamplePrompt,
                 examplePrompt: state.showingExamplePrompt ? buildWizardExamplePrompt(strings: strings) : nil,
                 recordedStatusLabel: recordedLabel,
-                canChangeRecorded: recordedConsent != nil
+                canChangeRecorded: recordedConsent != nil,
+                feedback: state.consentFeedback
             )
         )
     case .permissions:
@@ -1260,7 +1276,6 @@ func openAppWizard(
     let (evaluated, _) = evaluateAppWizardSteps(
         facts: facts,
         record: record,
-        draft: draft,
         defaultsVersion: defaultsVersion,
         timeZone: timeZone
     )
@@ -1310,7 +1325,7 @@ func wizardGoBack(
     at: String,
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> AppWizardTransition {
-    let steps = appWizardApplicableSteps(facts: facts, draft: state.draft)
+    let steps = appWizardApplicableSteps(facts: facts)
     guard let idx = steps.firstIndex(of: state.currentStep), idx > 0 else {
         return AppWizardTransition(state: state, effect: AppWizardRecordEffect())
     }
@@ -1327,7 +1342,9 @@ func wizardGoBack(
 }
 
 /// Advance to the next step when allowed (optional/welcome steps, or required steps that
-/// are done). For the consent step, use `wizardConfirmConsent` to record the consent answer.
+/// are done). On the consent step, Continue must go through the S4 gate and
+/// `wizardConfirmConsent(state:facts:record:desktopApps:outcome:at:)` unless consent is
+/// already recorded and matches `facts.effectiveDesktopAppsEnabled`.
 func wizardGoNext(
     state: AppWizardSessionState,
     facts: AppWizardFacts,
@@ -1336,7 +1353,7 @@ func wizardGoNext(
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> AppWizardTransition {
     let (evaluated, _) = evaluateAppWizardSteps(
-        facts: facts, record: record, draft: state.draft, defaultsVersion: defaultsVersion)
+        facts: facts, record: record, defaultsVersion: defaultsVersion)
     let steps = evaluated.map(\.step)
     guard let idx = steps.firstIndex(of: state.currentStep) else {
         return AppWizardTransition(state: state, effect: AppWizardRecordEffect())
@@ -1346,10 +1363,12 @@ func wizardGoNext(
         return wizardFinish(state: state, facts: facts, record: record, at: at, defaultsVersion: defaultsVersion)
     }
     if current.step == .consent {
-        let desktopOn = appWizardConsentSwitchState(facts: facts, draft: state.draft)
-        return wizardConfirmConsent(
-            state: state, facts: facts, record: record, desktopApps: desktopOn, at: at,
-            defaultsVersion: defaultsVersion)
+        let switchOn = appWizardConsentSwitchState(facts: facts, draft: state.draft)
+        if !current.done || switchOn != facts.effectiveDesktopAppsEnabled {
+            // Caller must run the RFC 0023 S4 gate + settings writer and pass the
+            // resulting `AppWizardConsentOutcome` into `wizardConfirmConsent`.
+            return AppWizardTransition(state: state, effect: AppWizardRecordEffect())
+        }
     }
     if current.required && !current.done {
         return AppWizardTransition(state: state, effect: AppWizardRecordEffect())
@@ -1369,32 +1388,50 @@ func wizardGoNext(
     return AppWizardTransition(state: next, effect: AppWizardRecordEffect(recordUpdate: update))
 }
 
-/// Confirm the "What agents may do" step, recording `consent` (defaultsVersion + desktopApps)
-/// and advancing to the next applicable step (`permissions` when desktopApps is on, else
-/// `command` or `done`).
+/// Confirm the "What agents may do" step after routing any `native-desktop` change
+/// through the RFC 0023 S4 gate and safe writer.
+/// - On `.proceed`: records `consent` (`defaultsVersion` + `desktopApps`) and advances
+///   to the next step derived strictly from `facts` (`permissions` ONLY when
+///   `native-desktop` is in `facts.capabilitiesEffective`).
+/// - On `.cancelled` or `.failed`: stays on `.consent` with a friendly feedback message;
+///   writes nothing to `setup-record.json` and does not advance.
 func wizardConfirmConsent(
     state: AppWizardSessionState,
     facts: AppWizardFacts,
     record: SetupRecord?,
     desktopApps: Bool,
+    outcome: AppWizardConsentOutcome,
     at: String,
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> AppWizardTransition {
     var next = state
-    next.draft.desktopApps = desktopApps
     next.showingExamplePrompt = false
-    next.resumeNotice = nil
-    let steps = appWizardApplicableSteps(facts: facts, draft: next.draft)
-    if let idx = steps.firstIndex(of: .consent), idx + 1 < steps.count {
-        next.currentStep = steps[idx + 1]
+    switch outcome {
+    case .cancelled(let message):
+        next.currentStep = .consent
+        next.consentFeedback = message ?? "Nothing was changed."
+        return AppWizardTransition(state: next, effect: AppWizardRecordEffect())
+    case .failed(let message):
+        next.currentStep = .consent
+        next.consentFeedback =
+            message.isEmpty ? "The settings change could not be saved. Nothing was changed." : message
+        return AppWizardTransition(state: next, effect: AppWizardRecordEffect())
+    case .proceed:
+        next.draft.desktopApps = desktopApps
+        next.consentFeedback = nil
+        next.resumeNotice = nil
+        let steps = appWizardApplicableSteps(facts: facts)
+        if let idx = steps.firstIndex(of: .consent), idx + 1 < steps.count {
+            next.currentStep = steps[idx + 1]
+        }
+        let update = SetupRecordUpdate(
+            by: .app,
+            at: at,
+            consent: (defaultsVersion: defaultsVersion, desktopApps: desktopApps),
+            draft: .set(next.draft.toSetupDraft(step: next.currentStep))
+        )
+        return AppWizardTransition(state: next, effect: AppWizardRecordEffect(recordUpdate: update))
     }
-    let update = SetupRecordUpdate(
-        by: .app,
-        at: at,
-        consent: (defaultsVersion: defaultsVersion, desktopApps: desktopApps),
-        draft: .set(next.draft.toSetupDraft(step: next.currentStep))
-    )
-    return AppWizardTransition(state: next, effect: AppWizardRecordEffect(recordUpdate: update))
 }
 
 /// Skip the current undone step ("Skip for now"), recording the skip in `setup-record.json`
@@ -1407,7 +1444,7 @@ func wizardSkipCurrentStep(
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> AppWizardTransition {
     let (evaluated, _) = evaluateAppWizardSteps(
-        facts: facts, record: record, draft: state.draft, defaultsVersion: defaultsVersion)
+        facts: facts, record: record, defaultsVersion: defaultsVersion)
     let steps = evaluated.map(\.step)
     guard let idx = steps.firstIndex(of: state.currentStep),
         state.currentStep != .welcome,
@@ -1461,7 +1498,7 @@ func wizardFinish(
     defaultsVersion: Int = setupConsentDefaultsVersion
 ) -> AppWizardTransition {
     let (evaluated, _) = evaluateAppWizardSteps(
-        facts: facts, record: record, draft: state.draft, defaultsVersion: defaultsVersion)
+        facts: facts, record: record, defaultsVersion: defaultsVersion)
     let allRequiredDone = evaluated.allSatisfy { !$0.required || $0.done }
     var next = state
     next.showingExamplePrompt = false
@@ -1512,7 +1549,7 @@ func wizardJumpToStep(
     facts: AppWizardFacts,
     at: String
 ) -> AppWizardTransition {
-    let steps = appWizardApplicableSteps(facts: facts, draft: state.draft)
+    let steps = appWizardApplicableSteps(facts: facts)
     guard steps.contains(step) else {
         return AppWizardTransition(state: state, effect: AppWizardRecordEffect())
     }
@@ -1606,7 +1643,7 @@ func wizardRefreshStep(
     state: AppWizardSessionState,
     facts: AppWizardFacts
 ) -> AppWizardSessionState {
-    let steps = appWizardApplicableSteps(facts: facts, draft: state.draft)
+    let steps = appWizardApplicableSteps(facts: facts)
     if steps.contains(state.currentStep) {
         return state
     }

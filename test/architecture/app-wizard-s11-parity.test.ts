@@ -22,11 +22,24 @@ describe("RFC 0024 S11 app wizard model parity and build wiring", () => {
     expect(wizardModel).not.toMatch(/\bimport\s+AppKit\b/);
     expect(wizardModel).toContain("doctorFindingsFrom(");
     expect(wizardModel).toContain("evaluateSettingsBytesGate(");
+    expect(wizardModel).toContain("expectedBeforeBytes: Data?");
+    expect(wizardModel).toContain("proposedAfterBytes: Data?");
+    expect(wizardModel).toContain("enum AppWizardConsentOutcome");
+    expect(wizardModel).toContain("func appWizardApplicableSteps(facts: AppWizardFacts)");
+    expect(wizardModel).toContain("approvalPromptActive: Bool\n)");
     expect(wizardModel).toContain("buildApprovalPrompt(");
     expect(wizardModel).toContain("You're all set");
     expect(wizardModel).toContain("Almost there");
     expect(wizardModel).toContain("Review setup");
     expect(wizardModel).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it("documents S12 example-sheet isolation and compare-before-write in RFC 0024", () => {
+    const rfc = read("docs/rfcs/0024-first-run-experience.md");
+    expect(rfc).toContain("status-prompt-coordinator");
+    expect(rfc).toContain("status-prompt-alert");
+    expect(rfc).toContain("expectedBeforeBytes");
+    expect(rfc).toContain("proposedAfterBytes");
   });
 
   it("enforces st_nlink <= 1 hardlink refusal in status-setup-record-io.swift", () => {
@@ -45,4 +58,11 @@ describe("RFC 0024 S11 app wizard model parity and build wiring", () => {
     expect(wizardCheck).toContain("test/fixtures/doctor/facts-to-findings.json");
     expect(wizardCheck).toContain("test/fixtures/setup-record/merge.json");
   });
+
+  it.todo(
+    "S12: example approval sheet renders the Example badge and never calls status-prompt-coordinator or status-prompt-alert",
+  );
+  it.todo(
+    "S12: consent settings writer compares on-disk bytes against proposal.expectedBeforeBytes before writing proposal.proposedAfterBytes",
+  );
 });

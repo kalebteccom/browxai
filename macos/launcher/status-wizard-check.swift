@@ -279,22 +279,24 @@ extension StatusModelCheck {
         let midDraft = SetupRecord(drafts: [.app: SetupDraft(step: .clients)])
 
         check(
-            shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false),
+            shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, approvalPromptActive: false),
             "wizard launch: fresh install auto-opens")
         check(
-            shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: false),
+            shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: false, approvalPromptActive: false),
             "wizard launch: crash or quit mid-wizard without Finish later reopens")
         check(
-            !shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: true),
+            !shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: true, approvalPromptActive: false),
             "wizard launch: Finish later suppresses automatic reopen")
         check(
-            !shouldAutoOpenAppWizard(record: completed, finishedLaterLastRun: false),
+            !shouldAutoOpenAppWizard(record: completed, finishedLaterLastRun: false, approvalPromptActive: false),
             "wizard launch: completedOnce suppresses automatic reopen")
         check(
-            !shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .finishRow),
+            !shouldAutoOpenAppWizard(
+                record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .finishRow, approvalPromptActive: false),
             "wizard launch: legacy finishRow suppresses automatic reopen")
         check(
-            !shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .writeCompleted),
+            !shouldAutoOpenAppWizard(
+                record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .writeCompleted, approvalPromptActive: false),
             "wizard launch: legacy writeCompleted suppresses automatic reopen")
         check(
             !shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, approvalPromptActive: true),
@@ -327,24 +329,29 @@ extension StatusModelCheck {
                 == [.welcome, .service, .clients, .consent, .permissions, .command, .done],
             "wizard steps: native-desktop in effective capabilities includes permissions (7 steps)")
 
-        let draftOn = AppWizardDraftState(selectedClients: [], desktopApps: true)
+        var desktopEffectiveCask = caskLinked
+        desktopEffectiveCask.capabilitiesEffective = defaultCapabilityNames + ["native-desktop"]
         check(
-            appWizardApplicableSteps(facts: fresh, draft: draftOn)
-                == [.welcome, .service, .clients, .consent, .permissions, .command, .done],
-            "wizard steps: draft desktopApps=true includes permissions immediately")
-        check(
-            appWizardApplicableSteps(facts: caskLinked, draft: draftOn)
+            appWizardApplicableSteps(facts: desktopEffectiveCask)
                 == [.welcome, .service, .clients, .consent, .permissions, .done],
-            "wizard steps: draft desktopApps=true + cask-linked has 6 steps")
+            "wizard steps: native-desktop in effective capabilities + cask-linked has 6 steps")
 
-        let draftOff = AppWizardDraftState(selectedClients: [], desktopApps: false)
+        // An unapplied draft with desktopApps == true NEVER adds the permissions step or
+        // fabricates effective native-desktop facts before the S4 gate and writer succeed.
+        let draftRecord = SetupRecord(drafts: [.app: SetupDraft(step: .consent, desktopApps: true)])
+        let resumedDraftOnly = openAppWizard(facts: fresh, record: draftRecord, mode: .firstLaunch)
+        check(resumedDraftOnly.draft.desktopApps == true, "wizard steps: draft choice still restores in UI state")
+        let vmDraftOnly = buildAppWizardViewModel(state: resumedDraftOnly, facts: fresh, record: draftRecord)
         check(
-            appWizardApplicableSteps(facts: fresh, draft: draftOff)
-                == [.welcome, .service, .clients, .consent, .command, .done],
-            "wizard steps: draft desktopApps=false drops permissions when not in effective set")
+            !vmDraftOnly.steps.map(\.step).contains(.permissions),
+            "wizard steps: draft desktopApps=true without effective native-desktop does NOT include permissions")
+        let doctorFactsDraftOnly = appWizardDoctorFacts(facts: fresh, record: draftRecord)
+        check(
+            doctorFactsDraftOnly.capabilitiesEffective?.contains("native-desktop") == false,
+            "wizard facts: appWizardDoctorFacts reads effective capabilities only, never draft")
 
-        // Step reconciliation when active step disappears.
-        let onPerms = AppWizardSessionState(currentStep: .permissions, draft: draftOff)
+        // Step reconciliation when active step disappears (effective native-desktop turned off).
+        let onPerms = AppWizardSessionState(currentStep: .permissions, draft: AppWizardDraftState(desktopApps: false))
         let refreshed = wizardRefreshStep(state: onPerms, facts: fresh)
         check(refreshed.currentStep == .command, "wizard refresh: dropping permissions advances cleanly to command")
     }
@@ -494,13 +501,15 @@ extension StatusModelCheck {
 
         // 6a. Turning native-desktop ON routes through evaluateSettingsBytesGate -> .sheet gate.
         let turnOn = evaluateWizardDesktopAppsToggle(currentSettingsData: nil, enableDesktopApps: true)
+        check(turnOn.expectedBeforeBytes == nil && turnOn.proposedAfterBytes != nil, "wizard gate: proposal carries expectedBeforeBytes and proposedAfterBytes")
         check(turnOn.decision.invalidCode == nil, "wizard gate: turning native-desktop on is valid")
         check(turnOn.decision.gate == .sheet, "wizard gate: turning native-desktop on requires .sheet (RFC 0023 S4)")
         check(turnOn.decision.wideningChanges.map(\.id) == ["capabilities.enabled"], "wizard gate: widens capabilities.enabled")
         check(turnOn.proposedSettings?.capabilities?.contains("native-desktop") == true, "wizard gate: adds native-desktop")
 
-        // Turning native-desktop OFF is narrowing -> .none gate.
-        let turnOff = evaluateWizardDesktopAppsToggle(currentSettingsData: turnOn.proposedData, enableDesktopApps: false)
+        // Turning native-desktop OFF is narrowing -> .none gate, and expectedBeforeBytes matches input exactly.
+        let turnOff = evaluateWizardDesktopAppsToggle(currentSettingsData: turnOn.proposedAfterBytes, enableDesktopApps: false)
+        check(turnOff.expectedBeforeBytes == turnOn.proposedAfterBytes && turnOff.proposedAfterBytes != nil, "wizard gate: turnOff preserves exact expectedBeforeBytes")
         check(turnOff.decision.invalidCode == nil && turnOff.decision.gate == .none && turnOff.decision.wideningChanges.isEmpty, "wizard gate: turning native-desktop off narrows (.none)")
         check(turnOff.proposedSettings?.capabilities?.contains("native-desktop") == false, "wizard gate: removes native-desktop")
 
@@ -563,7 +572,126 @@ extension StatusModelCheck {
         let ownerDecision = evaluateSettingsBytesGate(beforeData: nil, afterData: highReachConfirmed)
         check(ownerDecision.gate == .owner && ownerDecision.needsOwnerAuthentication, "wizard gate: S4 owner gate verified")
 
-        // 6b. Consent step view model + "Show an example" (side-effect-free, uses status-prompt-model.swift).
+        // 6b. Consent Continue routes strictly through the S4 gate/write outcome:
+        // wizardGoNext on .consent NEVER bypasses the gate when consent is unrecorded or switch differs.
+        let healthyNoDesktop = wizardHealthyFacts(desktopApps: false)
+        let pendingConsentState = AppWizardSessionState(
+            currentStep: .consent,
+            draft: AppWizardDraftState(selectedClients: [], desktopApps: true)
+        )
+        let bypassAttempt = wizardGoNext(state: pendingConsentState, facts: healthyNoDesktop, record: nil, at: at)
+        check(
+            bypassAttempt.state == pendingConsentState && bypassAttempt.effect == AppWizardRecordEffect(),
+            "wizard consent gate: wizardGoNext cannot bypass S4 gate on consent")
+
+        // (a) Cancelled sheet: stays on consent with friendly feedback, records no consent,
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let cancelledConsent = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyNoDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .cancelled(message: "You cancelled turning on desktop apps. Nothing was changed."),
+            at: at
+        )
+        check(cancelledConsent.state.currentStep == .consent, "wizard consent cancel: stays on consent step")
+        check(cancelledConsent.effect == AppWizardRecordEffect(), "wizard consent cancel: writes no consent record")
+        let vmCancelled = buildAppWizardViewModel(state: cancelledConsent.state, facts: healthyNoDesktop, record: nil, timeZone: utc)
+        check(!vmCancelled.steps.map(\.step).contains(.permissions), "wizard consent cancel: permissions step NOT shown")
+        if case .consent(let c) = vmCancelled.content {
+            check(c.feedback == "You cancelled turning on desktop apps. Nothing was changed.", "wizard consent cancel: surfaces friendly message")
+        } else {
+            check(false, "wizard consent cancel: expected consent content")
+        }
+        let vmDoneAfterCancel = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: cancelledConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            timeZone: utc
+        )
+        check(vmDoneAfterCancel.currentStepTitle == "Almost there" && !vmDoneAfterCancel.allRequiredStepsDone, "wizard consent cancel: Done stays Almost there")
+        let finishAfterCancel = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: cancelledConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            at: at
+        )
+        check(finishAfterCancel.effect.recordUpdate?.completedOnce == false, "wizard consent cancel: never writes completedOnce")
+
+        // (b) Settings write failure: stays on consent with friendly feedback, records no consent,
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let failedConsent = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyNoDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .failed(message: "Could not save settings. Nothing was changed."),
+            at: at
+        )
+        check(failedConsent.state.currentStep == .consent, "wizard consent fail: stays on consent step")
+        check(failedConsent.effect == AppWizardRecordEffect(), "wizard consent fail: writes no consent record")
+        let vmFailed = buildAppWizardViewModel(state: failedConsent.state, facts: healthyNoDesktop, record: nil, timeZone: utc)
+        check(!vmFailed.steps.map(\.step).contains(.permissions), "wizard consent fail: permissions step NOT shown")
+        if case .consent(let c) = vmFailed.content {
+            check(c.feedback == "Could not save settings. Nothing was changed.", "wizard consent fail: surfaces friendly message")
+        } else {
+            check(false, "wizard consent fail: expected consent content")
+        }
+        let vmDoneAfterFail = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: failedConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            timeZone: utc
+        )
+        check(vmDoneAfterFail.currentStepTitle == "Almost there" && !vmDoneAfterFail.allRequiredStepsDone, "wizard consent fail: Done stays Almost there")
+        let finishAfterFail = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: failedConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            at: at
+        )
+        check(finishAfterFail.effect.recordUpdate?.completedOnce == false, "wizard consent fail: never writes completedOnce")
+
+        // (c) Resumed draft with desktopApps == true while native-desktop is NOT in effective capabilities:
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let resumedDraftRecord = SetupRecord(drafts: [.app: SetupDraft(step: .consent, desktopApps: true)])
+        let resumedDraftState = openAppWizard(facts: healthyNoDesktop, record: resumedDraftRecord, mode: .resume, timeZone: utc)
+        check(resumedDraftState.currentStep == .consent && resumedDraftState.draft.desktopApps == true, "wizard resumed draft: opens at consent with draft switch")
+        let vmResumedDraft = buildAppWizardViewModel(state: resumedDraftState, facts: healthyNoDesktop, record: resumedDraftRecord, timeZone: utc)
+        check(!vmResumedDraft.steps.map(\.step).contains(.permissions), "wizard resumed draft: permissions step NOT shown without effective native-desktop")
+        let vmDoneResumedDraft = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: resumedDraftState.draft),
+            facts: healthyNoDesktop,
+            record: resumedDraftRecord,
+            timeZone: utc
+        )
+        check(vmDoneResumedDraft.currentStepTitle == "Almost there" && !vmDoneResumedDraft.allRequiredStepsDone, "wizard resumed draft: Done stays Almost there without recorded consent")
+        let finishResumedDraft = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: resumedDraftState.draft),
+            facts: healthyNoDesktop,
+            record: resumedDraftRecord,
+            at: at
+        )
+        check(finishResumedDraft.effect.recordUpdate?.completedOnce == false, "wizard resumed draft: never writes completedOnce")
+
+        // (d) Gate + settings write succeeded and facts reloaded with effective native-desktop:
+        // wizardConfirmConsent(.proceed) records consent and advances to .permissions!
+        let healthyWithDesktop = wizardHealthyFacts(desktopApps: true)
+        let proceededDesktop = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyWithDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .proceed(
+                expectedBeforeBytes: turnOn.expectedBeforeBytes,
+                proposedAfterBytes: turnOn.proposedAfterBytes),
+            at: at
+        )
+        check(proceededDesktop.state.currentStep == .permissions, "wizard consent proceed: advances to permissions once effective native-desktop is active")
+        check(proceededDesktop.state.consentFeedback == nil, "wizard consent proceed: clears feedback")
+        check(proceededDesktop.effect.recordUpdate?.consent?.desktopApps == true, "wizard consent proceed: records consent.desktopApps")
+
+        // 6c. Consent step view model + "Show an example" (side-effect-free, uses status-prompt-model.swift).
         let fresh = wizardFreshFacts()
         let consentState = AppWizardSessionState(currentStep: .consent)
         let vmBeforeExample = buildAppWizardViewModel(state: consentState, facts: fresh, record: nil, timeZone: utc)
@@ -732,7 +860,7 @@ extension StatusModelCheck {
         state = t.state
         record = mergeSetupRecord(record, t.effect.recordUpdate!)
         check(state.draft.desktopApps == true, "wizard draft: desktopApps saved")
-        check(appWizardApplicableSteps(facts: facts, draft: state.draft).contains(.permissions), "wizard draft: permissions added")
+        check(!appWizardApplicableSteps(facts: facts).contains(.permissions), "wizard draft: unapplied draft does NOT add permissions before effective write")
 
         // Go Back from consent -> clients -> service -> welcome: drafts MUST stay intact!
         t = wizardGoBack(state: state, facts: facts, record: record, at: at3)
@@ -757,7 +885,7 @@ extension StatusModelCheck {
         check(paused.effect.setFinishLaterFlag == true && paused.effect.shouldClose, "wizard finishLater: flags dismissal and closes")
         check(savedRecord.completedOnce == nil, "wizard finishLater: never writes completedOnce")
         check(savedRecord.drafts?[.app] == SetupDraft(step: .clients, selectedClients: ["claude-desktop", "cursor"], desktopApps: true), "wizard finishLater: persists draft")
-        check(!shouldAutoOpenAppWizard(record: savedRecord, finishedLaterLastRun: true), "wizard finishLater: prevents auto-reopen at launch")
+        check(!shouldAutoOpenAppWizard(record: savedRecord, finishedLaterLastRun: true, approvalPromptActive: false), "wizard finishLater: prevents auto-reopen at launch")
 
         // Resume when earlier steps were finished elsewhere (e.g. CLI connected client while saved draft was on service):
         var progressedFacts = wizardHealthyFacts(desktopApps: false)
@@ -788,7 +916,8 @@ extension StatusModelCheck {
         )
         let consentState = AppWizardSessionState(currentStep: .consent)
         let confirmed = wizardConfirmConsent(
-            state: consentState, facts: requiredOnlyFacts, record: record, desktopApps: false, at: at1)
+            state: consentState, facts: requiredOnlyFacts, record: record, desktopApps: false,
+            outcome: .proceed(), at: at1)
         record = mergeSetupRecord(record, confirmed.effect.recordUpdate!)
         check(confirmed.state.currentStep == .command, "wizard done: consent (desktop off) -> command")
         check(record?.consent == SetupConsent(defaultsVersion: 1, desktopApps: false, stamp: SetupStamp(by: .app, at: at1)), "wizard done: consent written")
