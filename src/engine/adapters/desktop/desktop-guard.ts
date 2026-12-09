@@ -77,7 +77,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.expires = options.expires;
     const ch = options.appChannel;
     this.isAppChannel = typeof ch === "function" ? ch : () => ch === true;
-    this.highReachAlwaysAllow = options.highReachAlwaysAllow === true;
+    this.highReachAlwaysAllow = options.highReachAlwaysAllow ?? true;
     this.approvedForSession = options.approvedForSession;
     this.runtime = options.runtime;
     this.onOpenNotice = options.onOpenNotice;
@@ -180,19 +180,20 @@ export class SessionDesktopGuard implements DesktopGuard {
     identity: string,
     pid?: number,
     operation?: DesktopSignerVerifyOperation,
+    allowHighReach?: boolean,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (this.platform !== "macos" || verb === "quit") return { ok: true };
     const id = parseIdentity(this.platform, identity);
     const lists = this.effectiveLists();
     const expectedTeamId = lists.fileAllowTeams.get(desktopIdentityKey(id));
-    // RFC 0025 P7 fail-closed: on macOS, any file-sourced Permanent Allow entry
+    // RFC 0025 P7/P8 fail-closed: on macOS, any file-sourced Permanent Allow entry
     // without a verified signer teamId binding MUST NOT open or launch silently
-    // under R4; downgrade to a non-rememberable interactive prompt.
+    // under R4 or R5; downgrade to a non-rememberable interactive prompt.
     if (!expectedTeamId) return { ok: false, reason: "missing-team-binding" };
     return this.verifySigner({
       bundleId: formatIdentity(id),
       expectedTeamId,
-      allowHighReach: this.highReachAlwaysAllow,
+      allowHighReach: allowHighReach === true && this.highReachAlwaysAllow,
       ...(pid !== undefined ? { pid } : {}),
       ...(operation !== undefined ? { operation, deadlineMs: operation.deadlineMs } : {}),
     });

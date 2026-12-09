@@ -68,8 +68,9 @@ struct DesktopListsPaneInput: Equatable {
     var banSearch: String = ""
     var busy: Bool = false
     var lastNotice: String? = nil
-    /// Keeps high-reach apps non-addable to Permanent Allow until Slice P8.
-    var allowHighReach: Bool = false
+    /// Enables selecting signed high-reach apps for Permanent Allow with no
+    /// expiry (RFC 0025 Slice P8, confirmed by owner ruling 2026-12-07).
+    var allowHighReach: Bool = true
 }
 
 // MARK: - View model
@@ -433,16 +434,18 @@ func buildDesktopListsPane(
 
 /// Filter discovered installed apps for the **Permanent Allow** picker:
 /// excludes invalid IDs, built-in Permaban entries (Browxai self, System
-/// Settings, SecurityAgent, etc.), high-reach apps (table + structural
-/// `LSApplicationCategoryType`, until P8), unsigned/ad-hoc apps
-/// (`boundTeamId == nil`), and apps already listed with a verified `teamId`.
-/// Entries listed in `unboundFileAllows` (migrated entries without a `teamId`)
-/// remain selectable so the owner can verify and re-bind them with Touch ID.
+/// Settings, SecurityAgent, etc.), unsigned/ad-hoc apps (`boundTeamId == nil`),
+/// and apps already listed with a verified `teamId`. Signed high-reach apps are
+/// included by default in Slice P8 (`allowHighReach: true`) and excluded when
+/// `allowHighReach` is explicitly false.
+/// Entries listed in `unboundFileAllows` (migrated entries without a `teamId` or
+/// migrated high-reach entries) remain selectable so the owner can verify and
+/// bind them with Touch ID.
 func filterInstalledAppsForAllowPicker(
     candidates: [InstalledAppCandidate],
     existingFileAllows: [String],
     unboundFileAllows: [String] = [],
-    allowHighReach: Bool = false
+    allowHighReach: Bool = true
 ) -> [InstalledAppCandidate] {
     let unboundLower = Set(unboundFileAllows.map { $0.lowercased() })
     let boundExistingLower = Set(existingFileAllows.map { $0.lowercased() }).subtracting(unboundLower)
@@ -463,6 +466,18 @@ func filterInstalledAppsForAllowPicker(
         guard !boundExistingLower.contains(lower), seen.insert(lower).inserted else { return false }
         return true
     }
+}
+
+/// Human-readable picker item label for one installed app candidate.
+/// Never exposes bundle identifiers; surfaces the localized risk class beside
+/// the verified signer line when the app is high-reach (RFC 0025 P8).
+func desktopPickerItemTitle(_ app: InstalledAppCandidate, strings: AppStrings = .mainBundle) -> String {
+    let signer = approvalSignerLine(app.signer, strings: strings)
+    if let category = app.highReachCategory {
+        let risk = approvalCategoryLabel(category, strings: strings)
+        return "\(app.displayName) (\(risk), \(signer))"
+    }
+    return "\(app.displayName) (\(signer))"
 }
 
 /// Filter discovered installed apps for the **Permaban** picker:
@@ -635,10 +650,12 @@ func prepareDesktopListsChange(
         }
         let existingIdx = currentAllows.firstIndex(where: { sameBundleId($0.id, app.bundleId) })
         if let idx = existingIdx {
-            // Entries that already hold a verified signer teamId are duplicates.
-            // Unbound migrated entries (`teamId == nil`) can be re-bound in place
-            // with owner authentication (RFC 0025 P7).
-            if currentAllows[idx].teamId != nil {
+            // Entries that already hold a verified signer teamId are duplicates,
+            // except migrated high-reach entries which stay R7 until explicitly
+            // confirmed with owner authentication in Settings (RFC 0025 section 3.1).
+            let existing = currentAllows[idx]
+            let isMigratedHighReach = existing.via == .migrated && highReach != nil
+            if existing.teamId != nil && !isMigratedHighReach {
                 return .failure(.duplicate)
             }
         } else if currentAllows.count >= maxDesktopListEntries {
@@ -684,7 +701,7 @@ func prepareDesktopListsChange(
                 operation: "addAllow",
                 targetIds: [app.bundleId],
                 expectedTeams: [app.bundleId: teamId]),
-            allowHighReach: input.allowHighReach,
+            allowHighReach: input.allowHighReach && highReach != nil,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.allowAdd", ["appName": name]),
             warns: highReach != nil || conflicted))
@@ -715,7 +732,7 @@ func prepareDesktopListsChange(
             expected: expected,
             authorizedAllowIds: [],
             changeDigest: desktopListsChangeDigest(operation: "removeAllow", targetIds: [bundleId]),
-            allowHighReach: input.allowHighReach,
+            allowHighReach: false,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -745,7 +762,7 @@ func prepareDesktopListsChange(
             authorizedAllowIds: [],
             changeDigest: desktopListsChangeDigest(
                 operation: "revokeAllAllows", targetIds: currentAllows.map(\.id)),
-            allowHighReach: input.allowHighReach,
+            allowHighReach: false,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -785,7 +802,7 @@ func prepareDesktopListsChange(
             expected: expected,
             authorizedAllowIds: [],
             changeDigest: desktopListsChangeDigest(operation: "addBan", targetIds: [app.bundleId]),
-            allowHighReach: input.allowHighReach,
+            allowHighReach: false,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -815,7 +832,7 @@ func prepareDesktopListsChange(
             expected: expected,
             authorizedAllowIds: [],
             changeDigest: desktopListsChangeDigest(operation: "removeBan", targetIds: [bundleId]),
-            allowHighReach: input.allowHighReach,
+            allowHighReach: false,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.banRemove", ["appName": name]),
             warns: true))

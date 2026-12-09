@@ -1,5 +1,4 @@
 {
-  "prompt.desktop.always.helpHighReach": "RFC 0025 P8",
   "settings.desktopApps.authReason.confirmMigrated": "RFC 0025 P7",
   "settings.capability.turnOn.title": "RFC 0025 P7",
   "settings.capability.turnOff.title": "RFC 0025 P7",
@@ -29,7 +28,6 @@
   "settings.axTree.authReason": "RFC 0025 P7",
   "settings.axTree.disabled.notRunning": "RFC 0025 P7",
   "settings.axTree.disabled.unsupported": "RFC 0025 P7",
-  "prompt.desktop.alwaysUsed.action": "RFC 0025 P8",
   "agent.desktop.needsPerson": "RFC 0025 P3",
   "agent.desktop.self": "RFC 0025 P3",
   "agent.desktop.highReach": "RFC 0025 P3",

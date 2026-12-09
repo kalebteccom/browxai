@@ -1236,4 +1236,170 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
     expect(op.ask).toHaveBeenCalledTimes(4);
     expect(recordDenialSpy).not.toHaveBeenCalled();
   });
+
+  it("P8 default R5 opens high-reach saved allow with allowHighReach signer check, audit line, and passive notice", async () => {
+    const notices: Array<{ app: string; via: string }> = [];
+    const verifyCalls: Array<{
+      bundleId: string;
+      expectedTeamId: string;
+      pid?: number;
+      allowHighReach?: boolean;
+    }> = [];
+    const op = {
+      ...v2Operator(async () => ({ decision: "deny" }), true),
+      sendDesktopOpenNotice: (notice: { app: string; via: string }) => {
+        notices.push(notice);
+      },
+    };
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      const { connect } = connector(macDesktop());
+      const handle = await launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: ARC } },
+        deps({
+          env: {
+            BROWX_DESKTOP_APPS: `${ARC},${NOTES}`,
+            BROWX_DESKTOP_APPS_SOURCE: `${ARC},${NOTES}`,
+            BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345,${NOTES}=apple`,
+          },
+          hostPlatform: "darwin",
+          connect,
+          operator: op,
+          verifySigner: async (req) => {
+            verifyCalls.push({
+              bundleId: req.bundleId,
+              expectedTeamId: req.expectedTeamId,
+              pid: req.pid,
+              allowHighReach: req.allowHighReach,
+            });
+            return { ok: true };
+          },
+        }),
+      );
+      expect(op.asks).toHaveLength(0);
+      expect(verifyCalls).toEqual([
+        { bundleId: ARC, expectedTeamId: "ABCDE12345", pid: undefined, allowHighReach: true },
+        { bundleId: ARC, expectedTeamId: "ABCDE12345", pid: 403, allowHighReach: true },
+      ]);
+      expect(infoSpy).toHaveBeenCalledWith(`desktop open ${ARC} via always-allow (browser)`);
+      expect(notices).toEqual([{ app: ARC, via: "always-allow-high-reach" }]);
+      await handle.close();
+
+      // R4 non-high-reach open passes allowHighReach: false and does NOT emit the high-reach audit line.
+      infoSpy.mockClear();
+      notices.length = 0;
+      verifyCalls.length = 0;
+      const { connect: connectNotes } = connector(macDesktop());
+      const notesHandle = await launchDesktopSession(
+        "macos-app",
+        { desktopApp: { id: NOTES } },
+        deps({
+          env: {
+            BROWX_DESKTOP_APPS: `${ARC},${NOTES}`,
+            BROWX_DESKTOP_APPS_SOURCE: `${ARC},${NOTES}`,
+            BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345,${NOTES}=apple`,
+          },
+          hostPlatform: "darwin",
+          connect: connectNotes,
+          operator: op,
+          verifySigner: async (req) => {
+            verifyCalls.push({
+              bundleId: req.bundleId,
+              expectedTeamId: req.expectedTeamId,
+              pid: req.pid,
+              allowHighReach: req.allowHighReach,
+            });
+            return { ok: true };
+          },
+        }),
+      );
+      expect(verifyCalls).toEqual([
+        { bundleId: NOTES, expectedTeamId: "apple", pid: undefined, allowHighReach: false },
+        { bundleId: NOTES, expectedTeamId: "apple", pid: 401, allowHighReach: false },
+      ]);
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+      expect(notices).toEqual([{ app: NOTES, via: "always-allow" }]);
+      await notesHandle.close();
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("P8 R5 fails closed when teamId is missing or signer verification rejects (no audit, no notice, non-rememberable prompt)", async () => {
+    const notices: Array<{ app: string; via: string }> = [];
+    const op = {
+      ...v2Operator(async () => ({ decision: "deny" }), true),
+      sendDesktopOpenNotice: (notice: { app: string; via: string }) => {
+        notices.push(notice);
+      },
+    };
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      const { connect } = connector(macDesktop());
+      // Missing teamId binding: downgrades to non-rememberable prompt.
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: ARC } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: ARC,
+              BROWX_DESKTOP_APPS_SOURCE: ARC,
+            },
+            hostPlatform: "darwin",
+            connect,
+            operator: op,
+            verifySigner: async () => ({ ok: true }),
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+      expect(op.asks).toHaveLength(1);
+      expect(
+        (op.asks[0] as { prompt?: { rememberable?: boolean } } | undefined)?.prompt?.rememberable,
+      ).toBeFalsy();
+      expect(notices).toEqual([]);
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+
+      // Wrong team / unsigned rejection: downgrades to non-rememberable prompt.
+      op.asks.length = 0;
+      await expect(
+        launchDesktopSession(
+          "macos-app",
+          { desktopApp: { id: ARC } },
+          deps({
+            env: {
+              BROWX_DESKTOP_APPS: ARC,
+              BROWX_DESKTOP_APPS_SOURCE: ARC,
+              BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345`,
+            },
+            hostPlatform: "darwin",
+            connect,
+            operator: op,
+            verifySigner: async () => ({ ok: false, reason: "signer-mismatch" }),
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+      expect(op.asks).toHaveLength(1);
+      expect(
+        (op.asks[0] as { prompt?: { rememberable?: boolean } } | undefined)?.prompt?.rememberable,
+      ).toBeFalsy();
+      expect(notices).toEqual([]);
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
 });

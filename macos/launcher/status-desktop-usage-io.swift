@@ -193,8 +193,10 @@ func syncVerifiedLiveDesktopLists(
 /// 1. Updates in-memory last-used timestamps immediately and coalesces atomic
 ///    disk writes to `desktop-app-usage.json` to at most once per app ID per
 ///    `minWriteInterval` seconds (default 60s).
-/// 2. For high-reach saved allows (R5), resolves installed bundle display name
-///    and delivers the localized, sanitized passive notice to `onNotice`.
+/// 2. On EVERY high-reach saved-allow open (R5, NEVER suppressed by the 60s
+///    disk-write coalescing above), resolves installed bundle display name and
+///    delivers BOTH the localized status-item line (`onNotice` / `onPassiveNotice`)
+///    AND the passive macOS user notification (`notifier`).
 final class DesktopOpenNoticeCoordinator {
     private let facts: DesktopAppFactsProvider
     private let factsTimeout: TimeInterval
@@ -204,7 +206,9 @@ final class DesktopOpenNoticeCoordinator {
     private let ioQueue = DispatchQueue(label: "com.kalebtec.browxai.desktop-usage", qos: .utility)
     private var coalescer: DesktopUsageWriteCoalescer
     private let deliver: (@escaping () -> Void) -> Void
+    private let notifier: DesktopOpenUserNotifier
     private let onNotice: (String) -> Void
+    private let onPassiveNotice: ((DesktopOpenPassiveNotice) -> Void)?
 
     init(
         facts: DesktopAppFactsProvider,
@@ -215,6 +219,8 @@ final class DesktopOpenNoticeCoordinator {
         minWriteInterval: TimeInterval = desktopUsageWriteIntervalSeconds,
         recordUsage: ((String, Date) -> DesktopUsageWriteResult)? = nil,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+        notifier: DesktopOpenUserNotifier = NoopDesktopOpenUserNotifier(),
+        onPassiveNotice: ((DesktopOpenPassiveNotice) -> Void)? = nil,
         onNotice: @escaping (String) -> Void
     ) {
         self.facts = facts
@@ -228,6 +234,8 @@ final class DesktopOpenNoticeCoordinator {
             writeDesktopAppUsage(recording: bundleID, at: stamp, home: home)
         }
         self.deliver = deliver
+        self.notifier = notifier
+        self.onPassiveNotice = onPassiveNotice
         self.onNotice = onNotice
     }
 
@@ -240,12 +248,17 @@ final class DesktopOpenNoticeCoordinator {
                 _ = self.recordUsage(notice.app, stamp)
             }
         }
+        // Passive notice surfaces on EVERY R5 open (never coalesced with disk writes).
         guard desktopOpenNeedsPassiveNotice(notice) else { return }
         facts.resolveAppFacts(bundleID: notice.app, timeout: factsTimeout) { [weak self] appFacts in
             guard let self = self,
-                let line = buildDesktopOpenPassiveNotice(notice, facts: appFacts, strings: self.strings)
+                let payload = buildDesktopOpenPassiveNoticePayload(notice, facts: appFacts, strings: self.strings)
             else { return }
-            self.deliver { self.onNotice(line) }
+            self.deliver {
+                self.onNotice(payload.message)
+                self.onPassiveNotice?(payload)
+                self.notifier.postPassiveNotice(payload)
+            }
         }
     }
 

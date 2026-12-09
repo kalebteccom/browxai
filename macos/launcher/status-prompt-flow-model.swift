@@ -62,6 +62,7 @@ struct PromptFlow {
 
     let strings: AppStrings
     let alwaysAllowOfferEnabled: Bool
+    let highReachAlwaysAllowEnabled: Bool
     private let asyncDesktopFacts: Bool
     private let buildContent: (OperatorRequest, DesktopAppFacts) -> PromptContent
 
@@ -70,10 +71,12 @@ struct PromptFlow {
     init(
         strings: AppStrings = .mainBundle,
         alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+        highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled,
         content: @escaping (OperatorRequest) -> PromptContent
     ) {
         self.strings = strings
         self.alwaysAllowOfferEnabled = alwaysAllowOfferEnabled
+        self.highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled
         self.asyncDesktopFacts = false
         self.buildContent = { req, _ in content(req) }
     }
@@ -83,10 +86,12 @@ struct PromptFlow {
     init(
         strings: AppStrings = .mainBundle,
         alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+        highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled,
         asyncContent: @escaping (OperatorRequest, DesktopAppFacts) -> PromptContent
     ) {
         self.strings = strings
         self.alwaysAllowOfferEnabled = alwaysAllowOfferEnabled
+        self.highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled
         self.asyncDesktopFacts = true
         self.buildContent = asyncContent
     }
@@ -145,7 +150,8 @@ struct PromptFlow {
             return promote()
         case .alert(let r, let shown) where r.id == id:
             switch promptOutcome(
-                r, shown, ret, strings: strings, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
+                r, shown, ret, strings: strings, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+                highReachAlwaysAllowEnabled: highReachAlwaysAllowEnabled)
             {
             case .authenticate(let reason, let rememberAlways):
                 let name = shown.appName ?? strings.text("prompt.appNameFallback")
@@ -169,8 +175,10 @@ struct PromptFlow {
         }
         // RFC 0025 section 3.6: write-then-answer. Only persist when the box
         // was offered and checked AND the request is still eligible.
+        let highReachAllowed = highReachAlwaysAllowEnabled
+            || (r.category.isEmpty && desktopHighReachCategory(r.app) == nil)
         if alwaysAllowOfferEnabled && rememberAlways && r.rememberable && approvalIsShowable(r)
-            && r.category.isEmpty && desktopHighReachCategory(r.app) == nil && !isBuiltInPermabanned(r.app)
+            && highReachAllowed && !isBuiltInPermabanned(r.app)
         {
             phase = .persisting(r, appName: appName)
             return [.persistAlwaysAllow(id: id, bundleID: r.app)]

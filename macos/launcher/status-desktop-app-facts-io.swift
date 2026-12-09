@@ -269,7 +269,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         home: String = NSHomeDirectory(),
         now: @escaping () -> Date = Date.init,
         generateKey: @escaping () -> Data? = generateDesktopSealKey,
-        allowHighReach: Bool = false,
+        allowHighReach: Bool = true,
         onListsWritten: ((OperatorDesktopLists) -> Void)? = nil,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
     ) {

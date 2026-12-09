@@ -19,6 +19,7 @@ import {
   listDesktopWindows,
   quitDesktopApp,
 } from "./desktop-ops.js";
+import { log } from "../util/logging.js";
 
 let handle: DesktopSessionHandle;
 let helper: FakeDesktopHelper;
@@ -234,5 +235,147 @@ describe("desktop_window_list and desktop_window_focus", () => {
     await expect(focusDesktopWindow(handle)).rejects.toMatchObject({
       code: "windows-app-focus-denied",
     });
+  });
+});
+
+describe("RFC 0025 P8: R5 high-reach launch audit line, passive notice, and signer re-check", () => {
+  it("emits R5 audit line, passive notice, and allowHighReach signer checks on verified high-reach launch, and omits audit line on R4", async () => {
+    const TERMINAL = "com.apple.Terminal";
+    const NOTES = "com.example.notes";
+    const notices: Array<{ app: string; via: string }> = [];
+    const verifyCalls: Array<{
+      bundleId: string;
+      expectedTeamId: string;
+      pid?: number;
+      allowHighReach?: boolean;
+    }> = [];
+    const desktop = defaultDesktop();
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    desktop.apps = [{ identity: NOTES, pid: 100, name: "Notes", frontmost: true }];
+    const made = fakeHelper(desktop);
+    const macHandle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "p8", desktopApp: { id: NOTES } },
+      {
+        env: {
+          BROWX_DESKTOP_APPS: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_SOURCE: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=apple,${TERMINAL}=apple`,
+        },
+        hostPlatform: "darwin",
+        leases: new DesktopLeaseTable(),
+        connect: async () => new DesktopHelperClient(made.transport),
+        operator: {
+          ask: vi.fn(async () => ({ decision: "deny" as const })),
+          connected: () => true,
+          desktopPromptV2: () => true,
+          sendDesktopOpenNotice: (notice) => notices.push(notice),
+          close: () => undefined,
+        },
+        verifySigner: async (req) => {
+          verifyCalls.push({
+            bundleId: req.bundleId,
+            expectedTeamId: req.expectedTeamId,
+            pid: req.pid,
+            allowHighReach: req.allowHighReach,
+          });
+          return { ok: true };
+        },
+      },
+    );
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      notices.length = 0;
+      verifyCalls.length = 0;
+      infoSpy.mockClear();
+
+      // R5 high-reach launch: no prompt, allowHighReach=true on pre+post checks, audit line + R5 notice.
+      const launched = await launchDesktopApp(macHandle, TERMINAL, approve);
+      expect(launched.identity).toBe(TERMINAL);
+      expect(approve).not.toHaveBeenCalled();
+      expect(verifyCalls).toEqual([
+        { bundleId: TERMINAL, expectedTeamId: "apple", pid: undefined, allowHighReach: true },
+        { bundleId: TERMINAL, expectedTeamId: "apple", pid: launched.pid, allowHighReach: true },
+      ]);
+      expect(infoSpy).toHaveBeenCalledWith(`desktop open ${TERMINAL} via always-allow (terminal)`);
+      expect(notices).toEqual([{ app: TERMINAL, via: "always-allow-high-reach" }]);
+
+      // R4 normal launch: allowHighReach=false, NO high-reach audit line, R4 notice.
+      notices.length = 0;
+      verifyCalls.length = 0;
+      infoSpy.mockClear();
+      const notesLaunched = await launchDesktopApp(macHandle, NOTES, approve);
+      expect(notesLaunched.identity).toBe(NOTES);
+      expect(verifyCalls).toEqual([
+        { bundleId: NOTES, expectedTeamId: "apple", pid: undefined, allowHighReach: false },
+        { bundleId: NOTES, expectedTeamId: "apple", pid: notesLaunched.pid, allowHighReach: false },
+      ]);
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+      expect(notices).toEqual([{ app: NOTES, via: "always-allow" }]);
+    } finally {
+      infoSpy.mockRestore();
+      await macHandle.close();
+    }
+  });
+
+  it("downgrades R5 launch to non-rememberable prompt on signer failure with no audit line and no passive notice", async () => {
+    const TERMINAL = "com.apple.Terminal";
+    const NOTES = "com.example.notes";
+    const notices: Array<{ app: string; via: string }> = [];
+    const desktop = defaultDesktop();
+    desktop.hello.platform = "macos";
+    desktop.hello.permissions = { accessibility: true, screenRecording: true };
+    desktop.apps = [{ identity: NOTES, pid: 100, name: "Notes", frontmost: true }];
+    const made = fakeHelper(desktop);
+    const macHandle = await launchDesktopSession(
+      "macos-app",
+      { sessionId: "p8-fail", desktopApp: { id: NOTES } },
+      {
+        env: {
+          BROWX_DESKTOP_APPS: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_SOURCE: `${NOTES},${TERMINAL}`,
+          BROWX_DESKTOP_APPS_TEAMS: `${NOTES}=apple,${TERMINAL}=apple`,
+        },
+        hostPlatform: "darwin",
+        leases: new DesktopLeaseTable(),
+        connect: async () => new DesktopHelperClient(made.transport),
+        operator: {
+          ask: vi.fn(async () => ({ decision: "deny" as const })),
+          connected: () => true,
+          desktopPromptV2: () => true,
+          sendDesktopOpenNotice: (notice) => notices.push(notice),
+          close: () => undefined,
+        },
+        verifySigner: async (req) =>
+          req.bundleId === NOTES ? { ok: true } : { ok: false, reason: "signer-mismatch" },
+      },
+    );
+    const infoSpy = vi.spyOn(log, "info");
+    try {
+      notices.length = 0;
+      infoSpy.mockClear();
+      await expect(launchDesktopApp(macHandle, TERMINAL, decline)).rejects.toMatchObject({
+        code: "desktop-app-needs-person",
+      });
+      expect(decline).toHaveBeenCalledWith(
+        TERMINAL,
+        "saved signer verification failed, so every launch asks a person",
+        { category: "terminal" },
+      );
+      expect(notices).toEqual([]);
+      expect(
+        infoSpy.mock.calls.some(
+          ([msg]) => typeof msg === "string" && msg.includes("via always-allow"),
+        ),
+      ).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+      await macHandle.close();
+    }
   });
 });

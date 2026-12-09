@@ -474,6 +474,8 @@ struct MenuRow: Equatable {
         case openReleaseNotes(tag: String?)
         /// "Check for Updates...": run the update check now.
         case checkForUpdates
+        /// Show the companion window on the Capabilities / Desktop Apps pane.
+        case openDesktopAppsSettings
         /// Show the companion window on the Settings pane, where the Updates section is.
         case showUpdates
         /// The "Check for updates automatically" toggle, asking for this value.

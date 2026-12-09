@@ -212,11 +212,22 @@ extension StatusModelCheck {
             prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.SecurityAgent", teamId: "apple", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses SecurityAgent")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Terminal in P5/P7")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: "apple", now: now, allowHighReach: false) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Terminal when allowHighReach=false")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Finder in P5/P7")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", teamId: "apple", now: now, allowHighReach: false) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Finder when allowHighReach=false")
+        // P8 default (`allowHighReach: true`): allows signed high-reach apps with verified teamId, still refuses unsigned.
+        if case .success(let hrTerm) = prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: "apple", now: now) {
+            check(
+                hrTerm.desktopAlwaysAllow?.first == DesktopAlwaysAllowEntry(id: "com.apple.Terminal", added: formatDesktopTimestamp(now), via: .prompt, teamId: "apple"),
+                "prepare always-allow: P8 default allows signed Terminal with verified teamId")
+        } else {
+            check(false, "prepare always-allow: P8 default accepts signed Terminal")
+        }
+        check(
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: nil, now: now) == .failure(.unverifiedSigner),
+            "prepare always-allow: P8 still refuses unsigned/unbound Terminal")
 
         // Enforces 256-entry cap.
         let fullEntries = (0..<maxDesktopListEntries).map {
@@ -340,18 +351,43 @@ extension StatusModelCheck {
             keychain: kcRO, facts: signedFacts, home: homeRO, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRO.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: read-only dir returns .failed")
 
-        // 7. Refuses built-in permaban, high-reach table, and structural developer-tools category without touching keychain.
+        // 7. Pre-P8 (`allowHighReach: false`) refuses built-in permaban, high-reach table, and structural developer-tools category without touching keychain.
         signedFacts.factsByBundleID["com.example.UnlistedIDE"] = DesktopAppFacts(
             displayName: "UnlistedIDE",
             signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
             appCategoryType: "public.app-category.developer-tools")
+        signedFacts.factsByBundleID["com.apple.Terminal"] = DesktopAppFacts(
+            displayName: "Terminal", signer: .apple)
         let kcRefuse = InMemoryDesktopSealKeychainStore(.missing)
         let writerRefuse = SealedDesktopAlwaysAllowWriter(
-            keychain: kcRefuse, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+            keychain: kcRefuse, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey },
+            allowHighReach: false, deliver: { $0() })
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer: refuses System Settings")
-        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .failed, "sealed writer: refuses high-reach Terminal in P5")
-        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer: refuses structural developer-tools app in P7")
+        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .failed, "sealed writer: refuses high-reach Terminal when allowHighReach=false")
+        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer: refuses structural developer-tools app when allowHighReach=false")
         check(kcRefuse.writes.isEmpty && kcRefuse.replaceUntrustedCalls.isEmpty, "sealed writer: refused ids never touch keychain")
+
+        // 7b. P8 default (`allowHighReach: true`) allows signed high-reach Terminal and developer-tools IDE with verified teamId,
+        // while STILL refusing System Settings and Browxai self without touching keychain.
+        let homeP8 = makeSubHome("h-p8-hr")
+        let kcP8 = InMemoryDesktopSealKeychainStore(.missing)
+        let writerP8 = SealedDesktopAlwaysAllowWriter(
+            keychain: kcP8, facts: signedFacts, home: homeP8, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer P8: still refuses System Settings")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.kalebtec.browxai") == .failed, "sealed writer P8: still refuses Browxai self")
+        check(kcP8.writes.isEmpty, "sealed writer P8: refused built-in bans never touch keychain")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .saved, "sealed writer P8: saves signed Terminal")
+        check(writerP8.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .saved, "sealed writer P8: saves signed developer-tools IDE")
+        if case .valid(let savedP8) = readDaemonSettings(home: homeP8) {
+            let termEntry = savedP8.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "com.apple.Terminal") })
+            let ideEntry = savedP8.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "com.example.UnlistedIDE") })
+            check(
+                termEntry?.teamId == "apple" && ideEntry?.teamId == "DDDD111111"
+                    && verifyDesktopListsSeal(settings: savedP8, keychain: kcP8.read()) == .verified,
+                "sealed writer P8: binds verified teamId on saved high-reach entries under v4 seal")
+        } else {
+            check(false, "sealed writer P8: settings file valid on disk")
+        }
 
         // 8. Refuses unsigned or missing/unverifiable bundle right before persisting (TOCTOU defense).
         let homeUnsigned = makeSubHome("h-unsigned")
