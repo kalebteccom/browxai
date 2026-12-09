@@ -239,7 +239,7 @@ final class StatusPopoverViewController: NSViewController {
         version.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let open = ActionButton(
-            title: "Open Browxai", target: self, action: #selector(rowButtonClicked(_:)))
+            title: model.openButtonTitle, target: self, action: #selector(rowButtonClicked(_:)))
         open.rowAction = .openCompanion
         open.bezelStyle = .rounded
         open.controlSize = .small
@@ -247,7 +247,7 @@ final class StatusPopoverViewController: NSViewController {
         open.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let quit = ActionButton(
-            title: "Quit", target: self, action: #selector(rowButtonClicked(_:)))
+            title: model.quitButtonTitle, target: self, action: #selector(rowButtonClicked(_:)))
         quit.rowAction = .quit
         quit.bezelStyle = .rounded
         quit.controlSize = .small
@@ -346,6 +346,11 @@ final class StatusMenuPanelController {
 
     init() {
         let initialRect = NSRect(x: 0, y: 0, width: statusPopoverWidth, height: 200)
+        // `.nonactivatingPanel` lets the panel pair with `.fullScreenAuxiliary` so it
+        // can float over full-screen spaces without switching spaces, while `show()`
+        // explicitly activates the accessory app and makes the panel key so the local
+        // `.keyDown` monitor receives Escape without global key monitoring or Input
+        // Monitoring permission, and `didResignActiveNotification` dismisses on focus loss.
         panel = StatusMenuPanel(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -400,6 +405,9 @@ final class StatusMenuPanelController {
         syncSubviewFrames(to: frame.size)
         backgroundView.applyAppearanceBorder()
         isShown = true
+        // Activate explicitly before making the panel key: as an `.accessory` app,
+        // local `.keyDown` events (Escape) only reach this app while active, and
+        // `NSApplication.didResignActiveNotification` only fires once active.
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()

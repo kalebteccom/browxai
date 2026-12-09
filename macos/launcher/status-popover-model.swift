@@ -194,6 +194,9 @@ struct PopoverModel: Equatable {
     var feedbackAction: MenuRow.Action = .none
     /// "Finish setup (step 3 of 5)" row at the top of the popover and Overview until setup completes.
     var finishSetupLine: String? = nil
+    /// Localized footer action button labels (`popover.footer.open`, `popover.footer.quit`).
+    var openButtonTitle: String = AppStrings.englishFallback.text("popover.footer.open")
+    var quitButtonTitle: String = AppStrings.englishFallback.text("popover.footer.quit")
 }
 
 func overallHealth(for snapshot: StatusSnapshot) -> OverallHealth {
@@ -224,7 +227,8 @@ func buildPopoverModel(
     pendingAction: PendingAction? = nil,
     feedback: ActionFeedback? = nil,
     updateHint: String? = nil,
-    finishSetupLine: String? = nil
+    finishSetupLine: String? = nil,
+    strings: AppStrings = .mainBundle
 ) -> PopoverModel {
     let busy = pendingAction != nil
     let health = overallHealth(for: snapshot)
@@ -389,9 +393,13 @@ func buildPopoverModel(
 
     let footer: String
     if let node = snapshot.nodeVersion, !node.isEmpty {
-        footer = "Version \(snapshot.appVersion) (Node \(node))"
+        footer = strings.text(
+            "popover.footer.version-with-node",
+            ["version": snapshot.appVersion, "node": node])
     } else {
-        footer = "Version \(snapshot.appVersion)"
+        footer = strings.text(
+            "popover.footer.version",
+            ["version": snapshot.appVersion])
     }
 
     let feedbackText = feedback.flatMap { $0.message.isEmpty ? nil : $0.message }
@@ -410,12 +418,14 @@ func buildPopoverModel(
         updateHint: updateHint,
         feedbackActionTitle: feedbackButton,
         feedbackAction: feedbackButton == nil ? .none : feedback?.action ?? .none,
-        finishSetupLine: finishSetupLine
+        finishSetupLine: finishSetupLine,
+        openButtonTitle: strings.text("popover.footer.open"),
+        quitButtonTitle: strings.text("popover.footer.quit")
     )
 }
 
 /// Shown for the first moments after launch, before the first probe finishes.
-func loadingPopoverModel() -> PopoverModel {
+func loadingPopoverModel(strings: AppStrings = .mainBundle) -> PopoverModel {
     PopoverModel(
         health: .stopped,
         headline: "Checking Browxai...",
@@ -425,6 +435,8 @@ func loadingPopoverModel() -> PopoverModel {
         serviceToggleEnabled: false,
         rows: [],
         feedback: nil,
-        footer: ""
+        footer: "",
+        openButtonTitle: strings.text("popover.footer.open"),
+        quitButtonTitle: strings.text("popover.footer.quit")
     )
 }

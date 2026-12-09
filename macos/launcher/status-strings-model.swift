@@ -395,4 +395,8 @@ let promptStringsEnglishFallback: [String: String] = [
     "settings-write.sheet.stripped-unverified.one": "This also removes {count} unverified setting from other panes.",
     "settings-write.sheet.stripped-unverified.other": "This also removes {count} unverified settings from other panes.",
     "settings-write.restart-refused": "Restart refused (unexpected service label).",
+    "popover.footer.version-with-node": "Version {version} (Node {node})",
+    "popover.footer.version": "Version {version}",
+    "popover.footer.open": "Open Browxai",
+    "popover.footer.quit": "Quit",
 ]

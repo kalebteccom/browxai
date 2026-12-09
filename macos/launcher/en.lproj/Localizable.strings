@@ -241,6 +241,10 @@
 "settings-write.sheet.stripped-unverified.one" = "This also removes {count} unverified setting from other panes.";
 "settings-write.sheet.stripped-unverified.other" = "This also removes {count} unverified settings from other panes.";
 "settings-write.restart-refused" = "Restart refused (unexpected service label).";
+"popover.footer.version-with-node" = "Version {version} (Node {node})";
+"popover.footer.version" = "Version {version}";
+"popover.footer.open" = "Open Browxai";
+"popover.footer.quit" = "Quit";
 "prompt.desktop.ask.open.title" = "Let AI use {appName}?";
 "prompt.desktop.ask.launch.title" = "Let AI open {appName}?";
 "prompt.desktop.ask.open.body" = "An AI wants to use {appName}.";

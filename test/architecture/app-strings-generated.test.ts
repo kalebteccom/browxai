@@ -38,6 +38,7 @@ describe("generated macOS Localizable.strings", () => {
     const approvalsKeys = Object.keys(EN).filter((k) => k.startsWith("approvals."));
     const sitesKeys = Object.keys(EN).filter((k) => k.startsWith("sites."));
     const settingsWriteKeys = Object.keys(EN).filter((k) => k.startsWith("settings-write."));
+    const popoverKeys = Object.keys(EN).filter((k) => k.startsWith("popover."));
     const personDesktopKeys = Object.keys(DESKTOP_EN).filter((k) => !k.startsWith("agent."));
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
@@ -46,6 +47,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
     expect(settingsWriteKeys.length).toBe(42);
+    expect(popoverKeys.length).toBe(4);
     expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 
@@ -55,6 +57,7 @@ describe("generated macOS Localizable.strings", () => {
       ...approvalsKeys,
       ...sitesKeys,
       ...settingsWriteKeys,
+      ...popoverKeys,
       ...personDesktopKeys,
     ]) {
       expect(isAppStringKey(k), k).toBe(true);

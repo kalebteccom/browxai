@@ -8,6 +8,15 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- `Browxai.app` Approvals and Sites panes (RFC 0023 Slice S7): manage confirm hooks (`confirmHooks`) in the Approvals pane and allowed origins (`allowedOrigins`), blocked origins (`blockedOrigins`), and extra navigation schemes (`navigateExtraSchemes`) in the Sites pane with plain English and Spanish labels, read-only inherited launch environment tags, source indicators, and live daemon-effective state. Every write runs through the registry write gate (strictest across raw file bytes, sanitized base bytes, and effective displayed lists) with single-use digest-bound `OwnerAuthProof` (Touch ID or login password) for widening changes, fail-closed refusal when inherited launch environment values fail strict validation or the Keychain seal cannot be read, and atomic mode `0600` settings writes with backup and daemon restart.
+- Architecture design for a signed Windows native app and system tray (`docs/rfcs/0028-windows-native-app.md`) and baseline smoke verification notes for the Windows dev host (`docs/ai-context/investigations/2026-12-09-windows-dev-host-baseline.md`).
+
+### Changed
+
+- Localized the macOS status panel footer (`Version ...`, `Open Browxai`, `Quit`) through the shared English and Spanish app catalogs (`popover.footer.*`).
+
 ## [0.29.0] - 2026-12-09
 
 **Upgrading from 0.28.1.** Default browser servers (`read,navigation,action,human`) are unchanged, and an MCP client that spawns `browxai` with piped stdio starts the server as before. Intel Mac: the app ships per architecture from this release, an Apple Silicon zip (`browxai-<version>-macos-arm64.zip`) and an Intel zip (`browxai-<version>-macos-x64.zip`), and the Homebrew cask picks the right one. Behavior changes to know. With `Browxai.app` running and desktop apps on, an app on neither list now asks a person (Touch ID or the login password) instead of refusing, and high-reach desktop apps (browsers, terminals, password managers) can now be saved with "Always allow": they still ask the first time, with owner authentication, then open without a prompt, with no expiry, a notice on each use, and removal in Settings. A macOS desktop session on System Settings now refuses with `desktop-app-permabanned`, and Finder joins the high-reach list. `browxai setup` and the `Browxai.app` setup wizard are new, and `browxai doctor` reports findings with codes. Run by a person in a terminal, `browxai` with no arguments now shows a short menu. The opt-in `agy-compact` tool profile (`BROWX_TOOL_PROFILE=agy-compact`) lists the 24 core tools, plugin tools and `tool_catalog` with trimmed descriptions for tight-budget MCP clients such as Antigravity ACP; the default profile is unchanged.

@@ -570,6 +570,12 @@ export const EN = {
     "This also removes {count} unverified settings from other panes.",
   "settings-write.restart-refused": "Restart refused (unexpected service label).",
 
+  // Status bar popover footer (macOS app)
+  "popover.footer.version-with-node": "Version {version} (Node {node})",
+  "popover.footer.version": "Version {version}",
+  "popover.footer.open": "Open Browxai",
+  "popover.footer.quit": "Quit",
+
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
 

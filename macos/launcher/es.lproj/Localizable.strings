@@ -241,6 +241,10 @@
 "settings-write.sheet.stripped-unverified.one" = "Esto también quita {count} ajuste no verificado de otros paneles.";
 "settings-write.sheet.stripped-unverified.other" = "Esto también quita {count} ajustes no verificados de otros paneles.";
 "settings-write.restart-refused" = "Reinicio rechazado (etiqueta de servicio inesperada).";
+"popover.footer.version-with-node" = "Versión {version} (Node {node})";
+"popover.footer.version" = "Versión {version}";
+"popover.footer.open" = "Abrir Browxai";
+"popover.footer.quit" = "Salir";
 "prompt.desktop.ask.open.title" = "¿Permitir usar {appName}?";
 "prompt.desktop.ask.launch.title" = "¿Permitir abrir {appName}?";
 "prompt.desktop.ask.open.body" = "Una IA quiere usar {appName}.";

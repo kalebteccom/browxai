@@ -584,5 +584,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Esto también quita {count} ajustes no verificados de otros paneles.",
   "settings-write.restart-refused": "Reinicio rechazado (etiqueta de servicio inesperada).",
 
+  // Status bar popover footer (macOS app)
+  "popover.footer.version-with-node": "Versión {version} (Node {node})",
+  "popover.footer.version": "Versión {version}",
+  "popover.footer.open": "Abrir Browxai",
+  "popover.footer.quit": "Salir",
+
   ...DESKTOP_ES,
 };
