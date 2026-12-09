@@ -7,9 +7,12 @@ import { describe, expect, it } from "vitest";
 import {
   SettingsRegistryError,
   doesSettingChangeWiden,
+  evaluateSettingChange,
   gateForSettingChange,
   loadSettingsRegistry,
   parseSettingsRegistry,
+  settingPaneDisplayName,
+  strictestGate,
   validateSettingsRegistry,
   type SettingsRegistry,
 } from "./settings-registry.js";
@@ -281,6 +284,28 @@ describe("settings registry loader and validator", () => {
         { acme: ["https://a.example.com"] },
       ),
     ).toBe("none");
+
+    // Case-insensitive bundleIdList comparison (RFC 0023 S4 + RFC 0025).
+    const desktopApps = byId("desktop.apps");
+    expect(evaluateSettingChange(desktopApps, ["com.example.App"], ["COM.EXAMPLE.APP"])).toEqual({
+      widens: false,
+      gate: "none",
+      ownerItems: [],
+    });
+    expect(
+      evaluateSettingChange(desktopApps, ["com.example.App"], ["COM.EXAMPLE.APP", "com.example.B"]),
+    ).toEqual({
+      widens: true,
+      gate: "owner",
+      ownerItems: [],
+    });
+
+    // Strictest gate ordering and pane labels.
+    expect(strictestGate("none", "sheet")).toBe("sheet");
+    expect(strictestGate("sheet", "owner")).toBe("owner");
+    expect(strictestGate("owner", "none")).toBe("owner");
+    expect(settingPaneDisplayName("desktop-apps")).toBe("Desktop Apps");
+    expect(settingPaneDisplayName("approvals")).toBe("Approvals");
   });
 
   it("enforces string length caps, list item caps, and URL userinfo refusals", () => {

@@ -1,0 +1,982 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "identical v2 file requires no gate",
+      "before": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"browser.headless\":true}}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"browser.headless\":true}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "operational settings only require no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.headless\":true,\"attach.poolMax\":12,\"diagnostics.retentionDays\":14,\"tools.toolProfile\":\"core\",\"desktop.quitOnClose\":true,\"desktop.maxNodes\":2000}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "writing explicit registry defaults from absent file requires no gate",
+      "before": null,
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"desktop.humanIdleMs\":1500,\"browser.chromiumSandbox\":\"auto\",\"desktop.maxInputsPerSecond\":10}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "capabilities: turning on eval widens with sheet gate",
+      "before": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"]}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"eval\"]}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "capabilities: turning on self-approval widens with owner gate",
+      "before": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"]}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"self-approval\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": "turn on self-approval in its settings file"
+    },
+    {
+      "name": "capabilities: turning on human-gate-override from absent file widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"human-gate-override\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": "turn on human-gate-override in its settings file"
+    },
+    {
+      "name": "capabilities: turning on both owner capabilities names both in reason",
+      "before": "{\"version\":2,\"capabilities\":[\"read\"]}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"self-approval\",\"human-gate-override\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": "turn on self-approval and human-gate-override in its settings file"
+    },
+    {
+      "name": "capabilities: adding eval while keeping existing self-approval only needs sheet",
+      "before": "{\"version\":2,\"capabilities\":[\"read\",\"self-approval\"]}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"eval\",\"self-approval\"]}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "capabilities: turning off self-approval narrows with no gate",
+      "before": "{\"version\":2,\"capabilities\":[\"read\",\"self-approval\"]}",
+      "after": "{\"version\":2,\"capabilities\":[\"read\"]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "capabilities: resetting narrowed capabilities back to absent widens to default with sheet gate",
+      "before": "{\"version\":2,\"capabilities\":[\"read\"]}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "capabilities: unparseable prior file falls back to defaults and gates self-approval",
+      "before": "{not valid json",
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"self-approval\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedInvalid": false,
+      "expectedReason": "turn on self-approval in its settings file"
+    },
+    {
+      "name": "desktop.axTreeApps: adding web accessibility tree app requires owner gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.axTreeApps"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.axTreeApps: case-only bundle id change does not widen",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"COMPANY.THEBROWSER.BROWSER\"]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.axTreeApps: removing web accessibility tree app narrows with no gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.axEnhancedApps: adding screen-reader app requires owner gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.axEnhancedApps"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.axEnhancedApps: removing screen-reader app narrows with no gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.apps: adding desktopAlwaysAllow entry requires owner gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.apps"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.apps: removing desktopAlwaysAllow entry narrows with no gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.apps: case-only bundle id spelling change in desktopAlwaysAllow does not widen",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.apps: migrating v1 high-reach desktopApps as via migrated keeps R7 and does not widen",
+      "before": "{\"version\":1,\"desktopApps\":[\"com.apple.Terminal\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.apps: promoting migrated high-reach app to via settings widens with owner gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.apps"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.apps: promoting v1 high-reach desktopApps directly to via prompt widens with owner gate",
+      "before": "{\"version\":1,\"desktopApps\":[\"com.apple.Terminal\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.APPLE.TERMINAL\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"prompt\",\"teamId\":\"apple\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.apps"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.permaban: adding a permaban narrows with no gate",
+      "before": "{\"version\":2,\"desktopPermaban\":[]}",
+      "after": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "desktop.permaban: removing a permaban widens with owner gate",
+      "before": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "after": "{\"version\":2,\"desktopPermaban\":[]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.permaban: resetting permaban to absent widens with owner gate",
+      "before": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "after": "{\"version\":2}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.defaultApp: changing default desktop app is operational with no gate",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.example.A\"}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.example.B\"}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction up: raising desktop.maxInputsPerSecond widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.maxInputsPerSecond\":25}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["desktop.maxInputsPerSecond"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction up: lowering desktop.maxInputsPerSecond narrows with no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.maxInputsPerSecond\":5}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction up: resetting stricter desktop.maxInputsPerSecond to absent widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"desktop.maxInputsPerSecond\":5}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["desktop.maxInputsPerSecond"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction up: resetting wider desktop.maxInputsPerSecond to absent narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"desktop.maxInputsPerSecond\":25}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction down: lowering desktop.humanIdleMs above 0 widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":500}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["desktop.humanIdleMs"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction down + ownerValues: lowering desktop.humanIdleMs to 0 upgrades to owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":0}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.humanIdleMs"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "direction down + ownerValues: lowering desktop.humanIdleMs from 500 to 0 upgrades to owner gate",
+      "before": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":500}}",
+      "after": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":0}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.humanIdleMs"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "direction down: raising desktop.humanIdleMs from 0 to 500 narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":0}}",
+      "after": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":500}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction down: resetting stricter desktop.humanIdleMs 3000 to absent widens to 1500 with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":3000}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["desktop.humanIdleMs"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction order: browser.chromiumSandbox on to auto widens with none gate",
+      "before": "{\"version\":2,\"settings\":{\"browser.chromiumSandbox\":\"on\"}}",
+      "after": "{\"version\":2,\"settings\":{\"browser.chromiumSandbox\":\"auto\"}}",
+      "expectedGate": "none",
+      "expectedWideningIds": ["browser.chromiumSandbox"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction order + ownerValues: browser.chromiumSandbox auto to off upgrades to owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.chromiumSandbox\":\"off\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["browser.chromiumSandbox"],
+      "expectedInvalid": false,
+      "expectedReason": "change Browser in its settings file"
+    },
+    {
+      "name": "direction order: browser.chromiumSandbox off to on narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"browser.chromiumSandbox\":\"off\"}}",
+      "after": "{\"version\":2,\"settings\":{\"browser.chromiumSandbox\":\"on\"}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction order: phones.iosTarget simulator to device widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.iosTarget\":\"device\"}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["phones.iosTarget"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction order: phones.iosTarget device to simulator narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"phones.iosTarget\":\"device\"}}",
+      "after": "{\"version\":2,\"settings\":{\"phones.iosTarget\":\"simulator\"}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "emptyWidens: restricting sites.allowedOrigins from empty to non-empty narrows with no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "emptyWidens: adding an origin to non-empty sites.allowedOrigins widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\",\"https://api.example.com\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.allowedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "emptyWidens: removing one origin while staying non-empty narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\",\"https://api.example.com\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "emptyWidens: clearing sites.allowedOrigins from non-empty to empty widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.allowedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "emptyWidens: resetting non-empty sites.allowedOrigins to absent widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"]}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.allowedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction remove: adding to sites.blockedOrigins narrows with no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"sites.blockedOrigins\":[\"https://evil.example.com\"]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction remove: resetting sites.blockedOrigins to absent widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.blockedOrigins\":[\"https://evil.example.com\"]}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.blockedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction remove + widensExceptions: removing standard confirm hook widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"native_device_app\",\"native_desktop_app\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired"],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals in its settings file"
+    },
+    {
+      "name": "direction remove + widensExceptions: removing native_desktop_app narrows with no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\",\"native_device_app\"]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction remove + widensExceptions: adding native_desktop_app back widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\",\"native_device_app\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\",\"native_device_app\",\"native_desktop_app\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired"],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals in its settings file"
+    },
+    {
+      "name": "direction remove + widensExceptions: adding native_device_app back widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\",\"native_device_app\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired"],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals in its settings file"
+    },
+    {
+      "name": "direction boolTrue: enabling browser.disableWebSecurity widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.disableWebSecurity\":true}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["browser.disableWebSecurity"],
+      "expectedInvalid": false,
+      "expectedReason": "change Browser in its settings file"
+    },
+    {
+      "name": "direction boolTrue: disabling browser.disableWebSecurity narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"browser.disableWebSecurity\":true}}",
+      "after": "{\"version\":2,\"settings\":{\"browser.disableWebSecurity\":false}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction boolFalse: enabling credentials.requireMaskedInput narrows with no gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":true}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction boolFalse: disabling credentials.requireMaskedInput widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":true}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":false}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["credentials.requireMaskedInput"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction boolFalse: resetting credentials.requireMaskedInput true to absent widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":true}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["credentials.requireMaskedInput"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction set: setting phones.iosWdaUrl widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://192.168.1.50:8100\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["phones.iosWdaUrl"],
+      "expectedInvalid": false,
+      "expectedReason": "change Phones in its settings file"
+    },
+    {
+      "name": "direction set: changing phones.iosWdaUrl to a new endpoint widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://192.168.1.50:8100\"}}",
+      "after": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://192.168.1.99:8100\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["phones.iosWdaUrl"],
+      "expectedInvalid": false,
+      "expectedReason": "change Phones in its settings file"
+    },
+    {
+      "name": "direction set: clearing phones.iosWdaUrl to absent narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://192.168.1.50:8100\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "tools.plugins: adding plugin widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"acme-audit\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["tools.plugins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Tools in its settings file"
+    },
+    {
+      "name": "tools.plugins: removing plugin narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"acme-audit\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"tools.plugins\":[]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "credentials.*Bin: setting oathtoolBin widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.oathtoolBin"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.*Bin: setting onePasswordBin widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.onePasswordBin\":\"/opt/homebrew/bin/op\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.onePasswordBin"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.*Bin: changing bitwardenBin path widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.bitwardenBin\":\"/opt/homebrew/bin/bw\"}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.bitwardenBin\":\"/usr/local/bin/bw\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.bitwardenBin"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.*Bin: setting lastpassBin widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.lastpassBin\":\"/opt/homebrew/bin/lpass\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.lastpassBin"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.*Bin: clearing lastpassBin narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.lastpassBin\":\"/opt/homebrew/bin/lpass\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "credentials.origins map: adding an origin widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct\":[\"https://a.example.com\"]}}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct\":[\"https://a.example.com\",\"https://b.example.com\"]}}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.origins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.origins map: removing an origin narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct\":[\"https://a.example.com\",\"https://b.example.com\"]}}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct\":[\"https://a.example.com\"]}}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "direction set sheet-gated: setting attach.cdpEndpoint widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"attach.cdpEndpoint\":\"http://127.0.0.1:9222\"}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["attach.cdpEndpoint"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "batch: narrowing owner-gated setting + widening sheet-gated setting takes sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"browser.disableWebSecurity\":true}}",
+      "after": "{\"version\":2,\"settings\":{\"browser.disableWebSecurity\":false,\"attach.claimExisting\":true}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["attach.claimExisting"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "batch: sheet-gated + owner-gated takes strictest owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.maxInputsPerSecond\":20,\"tools.plugins\":[\"acme-audit\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["tools.plugins", "desktop.maxInputsPerSecond"],
+      "expectedInvalid": false,
+      "expectedReason": "change Tools in its settings file"
+    },
+    {
+      "name": "batch: two owner-gated panes format both names in reason",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"native_device_app\",\"native_desktop_app\"],\"sites.extraSchemes\":[\"mailto\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired", "sites.extraSchemes"],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals and Sites in its settings file"
+    },
+    {
+      "name": "batch: three owner-gated panes format all three names in reason",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"native_device_app\",\"native_desktop_app\"],\"sites.extraSchemes\":[\"mailto\"],\"tools.plugins\":[\"acme-audit\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired", "sites.extraSchemes", "tools.plugins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals, Sites and Tools in its settings file"
+    },
+    {
+      "name": "batch: four owner-gated panes use RFC 0023 section 2.6 summary count format",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"native_device_app\",\"native_desktop_app\"],\"sites.extraSchemes\":[\"mailto\"],\"browser.disableWebSecurity\":true,\"tools.plugins\":[\"acme-audit\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [
+        "approvals.confirmRequired",
+        "sites.extraSchemes",
+        "browser.disableWebSecurity",
+        "tools.plugins"
+      ],
+      "expectedInvalid": false,
+      "expectedReason": "change Approvals, Sites and 2 more settings in its settings file"
+    },
+    {
+      "name": "batch: capabilities self-approval + tools.plugins uses batched pane reason",
+      "before": null,
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"self-approval\"],\"settings\":{\"tools.plugins\":[\"acme-audit\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled", "tools.plugins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Capabilities and Tools in its settings file"
+    },
+    {
+      "name": "fail-closed: unknown key in after.settings fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"unknown.bogusKey\":true}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: hard-line key in after.settings fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"advanced.configReadonly\":false}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: top-level key smuggled in after.settings fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.apps\":[\"com.example.Notes\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: store-only key in after.settings fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.actionTimeoutMs\":5000}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: invalid setting value in after.settings fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"desktop.humanIdleMs\":-1}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: malformed JSON in after fails closed to owner",
+      "before": null,
+      "after": "{broken",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "swap in add list: replacing one allowed origin with another widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://a.example.com\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://b.example.com\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.allowedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "swap in add list: replacing one plugin with another widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"plugin-a\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"plugin-b\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["tools.plugins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Tools in its settings file"
+    },
+    {
+      "name": "credentials.origins map: adding a new account widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct1\":[\"https://a.example.com\"]}}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct1\":[\"https://a.example.com\"],\"acct2\":[\"https://b.example.com\"]}}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.origins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.provider: switching from default oathtool to 1password widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.provider\":\"1password\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.provider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.provider: resetting from none to absent restores oathtool and widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.provider\":\"none\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.provider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.captchaProvider: setting 2captcha widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.captchaProvider\":\"2captcha\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.captchaProvider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.captchaApiBase: setting endpoint widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.captchaApiBase\":\"https://api.2captcha.com\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.captchaApiBase"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "storage.workspace: setting workspace path widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"storage.workspace\":\"/tmp/browxai-work\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["storage.workspace"],
+      "expectedInvalid": false,
+      "expectedReason": "change Storage in its settings file"
+    },
+    {
+      "name": "storage.workspace: clearing workspace path narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"storage.workspace\":\"/tmp/browxai-work\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "storage.extensionsDir: setting extensions dir widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"storage.extensionsDir\":\"/tmp/browxai-ext\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["storage.extensionsDir"],
+      "expectedInvalid": false,
+      "expectedReason": "change Storage in its settings file"
+    },
+    {
+      "name": "phones.iosDeviceAllowlist: adding an iOS device widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.iosDeviceAllowlist\":[\"00008110-001234567890001E\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["phones.iosDeviceAllowlist"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "phones.androidDeviceAllowlist: adding a physical Android serial widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[\"R58M123456A\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["phones.androidDeviceAllowlist"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "phones.androidDeviceAllowlist: removing a physical Android serial narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[\"R58M123456A\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "batch: removing permaban while adding desktopAlwaysAllow widens both under Desktop Apps",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[],\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.apps", "desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.apps: promoting migrated non-high-reach app to via settings does not widen",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "before with ignored invalid key preserves valid desktopPermaban and gates removal as owner",
+      "before": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}],\"settings\":{\"browser.headless\":\"yes\"}}",
+      "after": "{\"version\":2,\"desktopPermaban\":[]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "before with strictest invalid key coerces requireMaskedInput to true and gates disabling as sheet",
+      "before": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":\"yes\"}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":false}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["credentials.requireMaskedInput"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "fail-closed: after with ignored invalid key still fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.headless\":\"yes\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: duplicate capability entry in after fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"read\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: case-insensitive duplicate desktopAlwaysAllow entry in after fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:01:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: Browxai self-app in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.kalebtec.browxai\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.systempreferences\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban family in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.settings.Privacy\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: Browxai self-app in desktopApp fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.kalebtec.browxai.desktop-helper\"}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban in desktopApp fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.apple.SecurityAgent\"}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: desktopAlwaysAllow via settings missing teamId fails closed to owner",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: desktopAlwaysAllow with malformed teamId fails closed to owner",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"bad-team\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    }
+  ]
+}

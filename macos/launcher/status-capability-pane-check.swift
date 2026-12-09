@@ -303,7 +303,7 @@ extension StatusModelCheck {
         check(env?.confirmation.paragraphs.contains("The settings file replaces BROWX_CAPABILITIES from the launch environment.") == true, "pane: sheet says the file replaces the env list")
         check(env?.confirmation.paragraphs.contains("The settings file holds only capabilities this window offers, so live-view and typo stay off.") == true, "pane: sheet names what stays off")
         check(env?.confirmation.paragraphs.contains("The settings file takes self-approval and human-gate-override only from their own switches, which ask you to authenticate, so they stay off.") == true, "pane: sheet names the human-gate capabilities that stay off")
-        check(env.map { capabilityWriteTurnsOnHumanGate($0.write).isEmpty } == true, "pane: that write needs no authentication")
+        check(env.map { !evaluateCapabilityWriteGate($0.write).needsOwnerAuthentication } == true, "pane: that write needs no authentication")
         let envOne = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(inherited: ["read", "self-approval"]), home: paneHome))
         check(envOne?.confirmation.paragraphs.contains("The settings file takes self-approval only from its own switch, which asks you to authenticate, so it stays off.") == true, "pane: sheet names one human-gate capability that stays off")
 
@@ -350,7 +350,8 @@ extension StatusModelCheck {
         let second = prepared(add(" com.example.B ", name: "Bee"))
         check(settingsWrite(second) == DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A", "com.example.B"], desktopApp: "com.example.A"), "desktop: trimmed, and the one app that was the default stays it")
         check(second?.confirmation.title == "Allow agents to read and act on Bee?" && second?.confirmation.confirmLabel == "Allow and restart" && second?.warns == false && second?.restartsDaemon == true, "desktop: add sheet")
-        check(second?.confirmation.paragraphs.last?.hasSuffix("and restarts the Browxai daemon. Open sessions will close.") == true, "desktop: add sheet names the restart")
+        check(second?.confirmation.paragraphs.contains { $0.hasSuffix("and restarts the Browxai daemon. Open sessions will close.") } == true, "desktop: add sheet names the restart")
+        check(second?.confirmation.paragraphs.last == "After you confirm, macOS asks for Touch ID, your Apple Watch or your login password. Browxai saves nothing unless that succeeds.", "desktop: add sheet names owner authentication last")
         check(second?.confirmation.paragraphs.first == "Sessions on Bee (com.example.B) can click, type and read its windows while it is in front.", "desktop: add sheet says what it allows")
         check(second?.confirmation.paragraphs.contains("Sessions that name no app keep opening on com.example.A.") == true, "desktop: sheet names the kept default")
         check(second?.confirmation.paragraphs.contains { $0.contains("reachable only while native-desktop") } == false, "desktop: no capability note while native-desktop is requested")

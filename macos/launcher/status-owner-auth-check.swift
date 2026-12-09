@@ -1,6 +1,7 @@
-// Local self-check for the owner authentication gate (status-owner-auth-model.swift),
-// part of status-model-check.swift. Not compiled into Browxai.app and not run in
-// CI. A fake authenticator stands in for LAContext, so nothing here asks a person.
+// Local self-check for the registry-driven settings gate and owner authentication
+// (status-owner-auth-model.swift), part of status-model-check.swift. Not compiled
+// into Browxai.app and not run in CI. A fake authenticator stands in for
+// LAContext, so nothing here asks a person.
 
 import Darwin
 import Foundation
@@ -55,7 +56,7 @@ extension StatusModelCheck {
             // phrase, no closing full stop, short, and no claim or pressure.
             check(reason.first?.isLowercase == true && !reason.hasSuffix(".") && reason.count <= 80, "auth reason: \(name) fits the system sentence")
             let lowered = reason.lowercased()
-            for word in ["secure", "security", "verify", "required", "must", "please", "!", "\u{2014}", "apple", "touch id", "password", "browxai"] {
+            for word in ["secure", "security", "verify", "required", "must", "please", "!", "\u{2013}", "\u{2014}", "apple", "touch id", "password", "browxai"] {
                 check(!lowered.contains(word), "auth reason: \(name) has no \"\(word)\"")
             }
         }
@@ -75,17 +76,49 @@ extension StatusModelCheck {
     static func checkOwnerAuthNeeds() {
         let none = Data(#"{"version":1,"capabilities":["read"]}"#.utf8)
         let withGate = Data(#"{"version":1,"capabilities":["read","self-approval"]}"#.utf8)
-        func gate(_ caps: [String]?, _ expected: Data?) -> [String] {
-            humanGateCapabilitiesTurnedOn(DaemonSettings(capabilities: caps, desktopApps: nil, desktopApp: nil), expected: expected)
+        func decision(_ caps: [String]?, _ expected: Data?) -> SettingsGateDecision {
+            evaluateSettingsWriteGate(
+                after: DaemonSettings(capabilities: caps, desktopApps: nil, desktopApp: nil), expected: expected)
         }
-        check(gate(["read", "self-approval"], none) == ["self-approval"], "auth needs: turning self-approval on")
-        check(gate(["read", "self-approval"], nil) == ["self-approval"], "auth needs: on into a new file")
-        check(gate(["read", "self-approval"], Data("{".utf8)) == ["self-approval"], "auth needs: an unreadable old file counts as no list")
-        check(gate(["read", "self-approval"], withGate).isEmpty, "auth needs: already on")
-        check(gate(["read"], withGate).isEmpty, "auth needs: turning it off")
-        check(gate(["read", "eval", "self-approval"], withGate).isEmpty, "auth needs: another switch with self-approval kept")
-        check(gate(["read", "self-approval", "human-gate-override"], withGate) == ["human-gate-override"], "auth needs: only the new one")
-        check(gate(nil, withGate).isEmpty && gate(["read", "native-desktop"], none).isEmpty, "auth needs: no human-gate name")
+        check(decision(["read", "self-approval"], none).gate == .owner && decision(["read", "self-approval"], none).ownerCapabilityNames == ["self-approval"], "auth needs: turning self-approval on")
+        check(decision(["read", "self-approval"], nil).gate == .owner && decision(["read", "self-approval"], nil).ownerCapabilityNames == ["self-approval"], "auth needs: on into a new file")
+        check(decision(["read", "self-approval"], Data("{".utf8)).gate == .owner && decision(["read", "self-approval"], Data("{".utf8)).ownerCapabilityNames == ["self-approval"], "auth needs: an unreadable old file counts as defaults")
+        check(decision(["read", "self-approval"], withGate).gate == .none, "auth needs: already on")
+        check(decision(["read"], withGate).gate == .none, "auth needs: turning it off")
+        check(decision(["read", "eval", "self-approval"], withGate).gate == .sheet && !decision(["read", "eval", "self-approval"], withGate).needsOwnerAuthentication, "auth needs: another switch with self-approval kept needs sheet only")
+        check(decision(["read", "self-approval", "human-gate-override"], withGate).gate == .owner && decision(["read", "self-approval", "human-gate-override"], withGate).ownerCapabilityNames == ["human-gate-override"], "auth needs: only the new one")
+        check(decision(nil, withGate).gate == .sheet && !decision(nil, withGate).needsOwnerAuthentication, "auth needs: resetting narrowed capabilities back to default widens with sheet only")
+        check(decision(["read", "native-desktop"], none).gate == .sheet && !decision(["read", "native-desktop"], none).needsOwnerAuthentication, "auth needs: native-desktop needs sheet, not owner")
+
+        // Replacing RFC 0020 section 10.3 tree rule via the registry gate.
+        let withApp = Data(#"{"version":2,"desktopAlwaysAllow":[{"id":"company.thebrowser.Browser","added":"2026-12-08T10:00:00Z","via":"settings","teamId":"ABCDE12345"}]}"#.utf8)
+        let withTree = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            axTreeApps: ["company.thebrowser.Browser"],
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings, teamId: "ABCDE12345")])
+        let treeOn = evaluateSettingsWriteGate(after: withTree, expected: withApp)
+        check(treeOn.gate == .owner && treeOn.wideningChanges.map(\.id) == ["desktop.axTreeApps"], "auth needs: turning on axTreeApps requires owner auth")
+        let treeData = (try? encodeDaemonSettings(withTree).get()) ?? Data()
+        let treeOff = evaluateSettingsWriteGate(
+            after: DaemonSettings(
+                version: daemonSettingsVersionV2,
+                axTreeApps: [],
+                desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings, teamId: "ABCDE12345")]),
+            expected: treeData)
+        check(treeOff.gate == .none, "auth needs: turning off axTreeApps narrows with no gate")
+
+        // Hand-constructed invalid DaemonSettings fails closed to owner + invalidCode.
+        let unknownKey = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            settings: ["unknown.bogus": .bool(true)])
+        let unknownDecision = evaluateSettingsWriteGate(after: unknownKey, expected: nil)
+        check(unknownDecision.gate == .owner && unknownDecision.invalidCode == "unknown-key", "auth needs: unknown setting fails closed")
+
+        let hardLineKey = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            settings: ["advanced.configReadonly": .bool(false)])
+        let hardLineDecision = evaluateSettingsWriteGate(after: hardLineKey, expected: nil)
+        check(hardLineDecision.gate == .owner && hardLineDecision.invalidCode == "hard-line-key", "auth needs: hard-line setting fails closed")
 
         let ceiling = ["read", "navigation", "action", "human", "self-approval"]
         check(humanGateCapabilitiesReleased(ceiling: ceiling, saved: Data(#"{"user":{"capabilities":["read"]}}"#.utf8)) == ["self-approval"], "auth needs: removing a saved list releases a human-gate capability")
@@ -108,11 +141,11 @@ extension StatusModelCheck {
         check(on.warns && on.confirmation.title == "Turn on self-approval?" && on.confirmation.confirmLabel == "Turn on and restart", "auth sheet: title, label and warning style")
         check(on.confirmation.paragraphs.first == capabilityWarningText["self-approval"] && on.confirmation.paragraphs.contains(capabilityTierCopy(.humanGate) ?? "?"), "auth sheet: warning text and tier copy")
         check(on.confirmation.paragraphs.last == "After you confirm, macOS asks for Touch ID, your Apple Watch or your login password. Browxai saves nothing unless that succeeds.", "auth sheet: names the authentication step last")
-        check(capabilityWriteTurnsOnHumanGate(on.write) == ["self-approval"], "auth sheet: the write needs authentication")
+        check(evaluateCapabilityWriteGate(on.write).ownerCapabilityNames == ["self-approval"], "auth sheet: the write needs authentication")
         check(on.confirmation.paragraphs.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("rather than") && !$0.contains("not just") }, "auth sheet: copy rules")
 
         let hgo = prepared(prepareCapabilityChange(.toggle("human-gate-override", on: true), files: paneFiles(), home: paneHome))
-        check(hgo.map { capabilityWriteTurnsOnHumanGate($0.write) } == ["human-gate-override"] && hgo?.warns == true, "auth sheet: human-gate-override into a new file needs authentication")
+        check(hgo.map { evaluateCapabilityWriteGate($0.write).ownerCapabilityNames } == ["human-gate-override"] && hgo?.warns == true, "auth sheet: human-gate-override into a new file needs authentication")
 
         // Turning one off: standard sheet, no authentication.
         let gateFile = #"{"version":1,"capabilities":["read","self-approval"]}"#
@@ -121,23 +154,30 @@ extension StatusModelCheck {
             return
         }
         check(settingsWrite(off)?.capabilities == ["read"] && !off.warns && off.confirmation.title == "Turn off self-approval?", "auth sheet: turn off writes the rest")
-        check(capabilityWriteTurnsOnHumanGate(off.write).isEmpty && !off.confirmation.paragraphs.contains { $0.contains("Touch ID") }, "auth sheet: turning it off needs no authentication")
+        check(!evaluateCapabilityWriteGate(off.write).needsOwnerAuthentication && !off.confirmation.paragraphs.contains { $0.contains("Touch ID") }, "auth sheet: turning it off needs no authentication")
 
         // Another switch keeps an authenticated human-gate name without asking again.
         let other = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(settings: gateFile), home: paneHome))
         check(settingsWrite(other)?.capabilities == ["read", "eval", "self-approval"], "auth sheet: another switch keeps self-approval")
-        check(other.map { capabilityWriteTurnsOnHumanGate($0.write).isEmpty } == true && other?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: and needs no authentication")
+        check(other.map { evaluateCapabilityWriteGate($0.write).gate == .sheet } == true && other?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: and needs sheet only, not owner authentication")
 
-        // Desktop app changes never need it.
-        let app = prepared(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: paneFiles(settings: gateFile), home: paneHome))
-        check(app.map { capabilityWriteTurnsOnHumanGate($0.write).isEmpty } == true, "auth sheet: a desktop app change needs no authentication")
+        // Adding a desktop app widens desktop.apps (RFC 0025 section 3.3: gate owner);
+        // removing one or changing the default needs no owner authentication.
+        let addApp = prepared(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: paneFiles(settings: gateFile), home: paneHome))
+        check(addApp.map { evaluateCapabilityWriteGate($0.write).gate == .owner } == true, "auth sheet: adding a desktop app requires owner authentication")
+        check(addApp?.confirmation.paragraphs.last?.hasPrefix("After you confirm, macOS asks for Touch ID") == true, "auth sheet: adding a desktop app notes owner authentication")
+        let withApps = #"{"version":1,"capabilities":["read","self-approval"],"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#
+        let rmApp = prepared(prepareCapabilityChange(.removeDesktopApp("com.example.B"), files: paneFiles(settings: withApps), home: paneHome))
+        check(rmApp.map { evaluateCapabilityWriteGate($0.write).gate == .none } == true && rmApp?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: removing a desktop app narrows with no owner auth")
+        let defaultApp = prepared(prepareCapabilityChange(.makeDefaultDesktopApp("com.example.B"), files: paneFiles(settings: withApps), home: paneHome))
+        check(defaultApp.map { evaluateCapabilityWriteGate($0.write).gate == .none } == true && defaultApp?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: changing default desktop app needs no owner auth")
 
         // Removing a saved list that held a human-gate capability off asks too.
         let release = prepared(prepareCapabilityChange(.removeSavedList, files: paneFiles(settings: gateFile, config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome))
-        check(release.map { capabilityWriteTurnsOnHumanGate($0.write) } == ["self-approval"] && release?.warns == true, "auth sheet: a saved list removal that releases self-approval needs authentication")
+        check(release.map { evaluateCapabilityWriteGate($0.write).ownerCapabilityNames } == ["self-approval"] && release?.warns == true, "auth sheet: a saved list removal that releases self-approval needs authentication")
         check(release?.confirmation.paragraphs.last?.hasPrefix("After you confirm, macOS asks for Touch ID") == true, "auth sheet: and says so")
         let plain = prepared(prepareCapabilityChange(.removeSavedList, files: paneFiles(config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome))
-        check(plain.map { capabilityWriteTurnsOnHumanGate($0.write).isEmpty && !$0.warns } == true, "auth sheet: a plain saved list removal needs none")
+        check(plain.map { !evaluateCapabilityWriteGate($0.write).needsOwnerAuthentication && !$0.warns } == true, "auth sheet: a plain saved list removal needs none")
 
         // A needs-setup capability stays unoffered.
         check(refusal(prepareCapabilityChange(.toggle("live-view", on: true), files: paneFiles(settings: gateFile), home: paneHome)) == "live-view is set in the environment only. Browxai does not change it from this window. Nothing was changed.", "auth sheet: live-view refused")
@@ -216,6 +256,24 @@ extension StatusModelCheck {
             warns: false)
         let handAuth = FakeOwnerAuthenticator(.cancelled)
         check(run(handBuilt, confirm: true, auth: handAuth).writes == 0 && handAuth.reasons == ["turn on human-gate-override in its settings file"], "auth gate: a hand-built change cannot skip authentication")
+
+        // A hand-built v2 widening write (e.g. tools.plugins) asks with the pane reason.
+        let pluginWrite = PreparedCapabilityChange(
+            confirmation: CapabilityConfirmation(title: "x", paragraphs: [], confirmLabel: "OK", cancelLabel: "Cancel"),
+            write: .settingsFile(DaemonSettings(version: daemonSettingsVersionV2, settings: ["tools.plugins": .stringList(["acme-audit"])]), expected: nil),
+            warns: true)
+        let pluginAuth = FakeOwnerAuthenticator(.cancelled)
+        let pr = run(pluginWrite, confirm: true, auth: pluginAuth)
+        check(pr.writes == 0 && pr.outcome == .refused("Authentication was cancelled. Nothing was changed.") && pluginAuth.reasons == ["change Tools in its settings file"], "auth gate: v2 owner-gated setting authenticates with pane reason")
+
+        // A hand-built invalid/unknown setting write refuses fail-closed before confirmation or auth.
+        let bogusWrite = PreparedCapabilityChange(
+            confirmation: CapabilityConfirmation(title: "x", paragraphs: [], confirmLabel: "OK", cancelLabel: "Cancel"),
+            write: .settingsFile(DaemonSettings(version: daemonSettingsVersionV2, settings: ["unknown.bogus": .bool(true)]), expected: nil),
+            warns: false)
+        let bogusAuth = FakeOwnerAuthenticator(.authenticated)
+        let br = run(bogusWrite, confirm: true, auth: bogusAuth)
+        check(br.writes == 0 && br.outcome == .refused("The Browxai settings change is not valid. Nothing was changed.") && bogusAuth.reasons.isEmpty, "auth gate: invalid/unknown setting fails closed before writing")
     }
 
     /// The gate and the real writer together, against a throwaway home.

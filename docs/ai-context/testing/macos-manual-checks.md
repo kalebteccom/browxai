@@ -4,6 +4,8 @@ Single ordered list of manual checks that require a live macOS desktop session (
 
 **Before you start:** use a signed `Browxai.app` build from this revision, and back up `~/.browxai/config.json`, `~/Library/Application Support/Browxai/daemon-settings.json` (if present), and your MCP client config files before running checks that edit them. Restore those backups afterwards.
 
+**Required before every Mac app release:** run the Swift self-check (`macos/launcher/status-model-check.swift`, using the documented `swiftc -O` command at the top of that file) and confirm every assertion passes with 0 failures. CI does not build or execute Swift, so this local run is the release gate for the Swift models and shared golden fixtures.
+
 1. **Menu bar app, popover, companion window, Dock behavior, and first-run welcome (checklist steps 7, 8, and 10)**
    - **Command / click path:**
      - Left-click the menu bar mark to open the popover, flip the background service switch off then on, and right-click (or Control-click) to open the full menu.
