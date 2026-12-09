@@ -33,9 +33,14 @@ enum McpEntryForm: Equatable {
 }
 
 /// Classify a configured entry. `args` is nil when the entry has no `args` key.
-func mcpEntryForm(command: String, args: [String]?, wrapperPath: String?) -> McpEntryForm {
+/// When `commandOnPath` is true, the short command name `browxai` also counts as this install.
+func mcpEntryForm(
+    command: String, args: [String]?, wrapperPath: String?, commandOnPath: Bool = false
+) -> McpEntryForm {
     let list = args ?? []
-    if let wrapper = wrapperPath, command == wrapper {
+    let matchesInstall = (wrapperPath != nil && command == wrapperPath)
+        || (commandOnPath && command == mcpServerName)
+    if matchesInstall {
         if list == mcpBridgeArguments { return .bridge }
         if list.isEmpty { return .ownServer }
     }
@@ -104,14 +109,19 @@ struct McpClientDetection: Equatable {
     var configuredArgs: [String]? = nil
 }
 
-func mcpClientStatus(_ detection: McpClientDetection, wrapperPath: String?) -> McpClientStatus {
+func mcpClientStatus(
+    _ detection: McpClientDetection, wrapperPath: String?, commandOnPath: Bool = false
+) -> McpClientStatus {
     if detection.binaryPath == nil && detection.configuredCommand == nil {
         return .notInstalled
     }
     guard let configured = detection.configuredCommand else {
         return detection.binaryPath == nil ? .notInstalled : .notConnected
     }
-    switch mcpEntryForm(command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath) {
+    switch mcpEntryForm(
+        command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath,
+        commandOnPath: commandOnPath)
+    {
     case .bridge: return .connected
     case .ownServer: return .ownServer
     case .other(let shown): return .differentPath(shown)

@@ -37,8 +37,10 @@
 // the shared setup record's reader, merge and writer against test/fixtures/setup-record/,
 // a fake file system and a temp directory, with the directory chain rule
 // (status-setup-record-check.swift), the first-run state (status-first-run-check.swift),
-// and the Health pane model, detectors, Overview summary and Copy report
-// (status-health-check.swift).
+// the Health pane model, detectors, Overview summary and Copy report
+// (status-health-check.swift), and the "Command line tool" rule, descriptor-checked
+// writer, `command-link.json`, login-shell PATH probe, and short-command snippets
+// against test/fixtures/command-link/cases.json (status-command-link-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -105,6 +107,8 @@
 //     macos/launcher/status-strings-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
+//     macos/launcher/status-command-link-model.swift macos/launcher/status-command-link-io.swift \
+//     macos/launcher/status-command-link-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
 //     macos/launcher/status-health-model.swift macos/launcher/status-health-check.swift \
 //     macos/launcher/status-model-check.swift \
@@ -1631,6 +1635,8 @@ enum StatusModelCheck {
         checkFirstRun()
         // The Health pane model, shared fact goldens, Overview summary and Copy report (status-health-check.swift)
         checkHealthModel()
+        // The "Command line tool" rule (S5 goldens), safe writer, command-link.json, login-shell PATH, and short snippets (status-command-link-check.swift)
+        checkCommandLink()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
