@@ -67,7 +67,7 @@ extension StatusModelCheck {
             "Browxai adds native-desktop to your saved list in ~/.browxai/config.json, with a backup. Nothing else in that file changes.",
             "Browxai restarts the Browxai daemon so it applies the change now. Open sessions will close.",
         ], "plan: shadowed ON sheet names the saved list in place of the settings file, got \(shadowed.confirmation.paragraphs)")
-        check(capabilityWriteTurnsOnHumanGate(shadowed.write).isEmpty, "plan: a high-reach name needs no authentication")
+        check(!evaluateCapabilityWriteGate(shadowed.write).needsOwnerAuthentication, "plan: a high-reach name needs no authentication")
 
         // Not in the ceiling and left out of the list: both steps.
         guard let both = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(settings: settings, config: stale), home: paneHome)) else {
@@ -114,7 +114,7 @@ extension StatusModelCheck {
             return
         }
         check(off.write == .settingsFile(DaemonSettings(capabilities: toggleDefaults, desktopApps: nil, desktopApp: nil), expected: Data(settings.utf8)), "plan: OFF writes only the settings file")
-        check(off.target == CapabilitySwitchTarget(name: "native-desktop", on: false, configLabel: "~/.browxai/config.json") && capabilityWriteTurnsOnHumanGate(off.write).isEmpty, "plan: OFF carries its target and needs no authentication")
+        check(off.target == CapabilitySwitchTarget(name: "native-desktop", on: false, configLabel: "~/.browxai/config.json") && !evaluateCapabilityWriteGate(off.write).needsOwnerAuthentication, "plan: OFF carries its target and needs no authentication")
         check(prepared(prepareCapabilityChange(.toggle("native-desktop", on: false), files: paneFiles(settings: settings, config: #"{"project":{"capabilities":["read"]}}"#, readonly: true), home: paneHome)) != nil, "plan: OFF is never blocked by config.json")
 
         // A human-gate capability the saved list keeps off: one authentication.
@@ -123,13 +123,13 @@ extension StatusModelCheck {
             check(false, "plan: human-gate shadowed ON prepared")
             return
         }
-        check(capabilityWriteTurnsOnHumanGate(gateOn.write) == ["self-approval"], "plan: the saved list step on a human-gate name needs authentication")
+        check(evaluateCapabilityWriteGate(gateOn.write).ownerCapabilityNames == ["self-approval"], "plan: the saved list step on a human-gate name needs authentication")
         check(gateOn.confirmation.paragraphs.last == ownerAuthenticationSheetParagraph(["self-approval"]), "plan: the sheet names the authentication last")
         guard let gateBoth = prepared(prepareCapabilityChange(.toggle("human-gate-override", on: true), files: paneFiles(settings: gate, config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome)) else {
             check(false, "plan: human-gate two-step ON prepared")
             return
         }
-        check(capabilityWriteTurnsOnHumanGate(gateBoth.write) == ["human-gate-override"], "plan: both steps on a human-gate name ask once for it")
+        check(evaluateCapabilityWriteGate(gateBoth.write).ownerCapabilityNames == ["human-gate-override"], "plan: both steps on a human-gate name ask once for it")
 
         // The write order, on the real writers: step (i) refusing stops step (ii).
         let fm = FileManager.default

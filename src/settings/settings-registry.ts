@@ -479,6 +479,43 @@ export function loadSettingsRegistry(
 export interface SettingChangeEvaluation {
   widens: boolean;
   gate: SettingGate;
+  /** Specific widening values that matched `spec.ownerValues` (in `after` order). */
+  ownerItems: string[];
+}
+
+const GATE_STRENGTH: Record<SettingGate, number> = {
+  none: 0,
+  sheet: 1,
+  owner: 2,
+};
+
+/** Return the stricter of two setting gates (`owner > sheet > none`). */
+export function strictestGate(a: SettingGate, b: SettingGate): SettingGate {
+  return GATE_STRENGTH[a] >= GATE_STRENGTH[b] ? a : b;
+}
+
+const PANE_DISPLAY_NAMES: Record<SettingPane, string> = {
+  overview: "Overview",
+  permissions: "Permissions",
+  capabilities: "Capabilities",
+  "desktop-apps": "Desktop Apps",
+  approvals: "Approvals",
+  sites: "Sites",
+  browser: "Browser",
+  attach: "Attach",
+  phones: "Phones",
+  credentials: "Credentials",
+  storage: "Storage",
+  diagnostics: "Diagnostics",
+  tools: "Tools",
+  "mcp-clients": "MCP Clients",
+  settings: "Settings",
+  advanced: "Advanced",
+};
+
+/** Human-facing pane title used in batched owner authentication reasons. */
+export function settingPaneDisplayName(pane: SettingPane): string {
+  return PANE_DISPLAY_NAMES[pane];
 }
 
 function upgradeGate(base: SettingGate, hitsOwnerValue: boolean): SettingGate {
@@ -505,7 +542,9 @@ function asOriginMap(v: unknown): Record<string, string[]> {
  *    `native_device_app` and `native_desktop_app`, which widen on add).
  *  - `emptyWidens` marks list entries where an empty list removes the
  *    restriction (e.g. `sites.allowedOrigins`), so non-empty -> `[]` widens
- *    and `[]` -> non-empty narrows. */
+ *    and `[]` -> non-empty narrows.
+ *  - `bundleIdList` entries compare case-insensitively, matching macOS and the
+ *    daemon's desktop identity rules. */
 export function evaluateSettingChange(
   spec: SettingSpec,
   before: unknown,
@@ -513,7 +552,7 @@ export function evaluateSettingChange(
 ): SettingChangeEvaluation {
   const { widens } = spec;
   if (widens === "none" && !spec.emptyWidens && spec.widensExceptions.length === 0) {
-    return { widens: false, gate: "none" };
+    return { widens: false, gate: "none", ownerItems: [] };
   }
 
   if (widens === "add" || widens === "remove") {
@@ -538,51 +577,55 @@ export function evaluateSettingChange(
           }
         }
       }
-      return { widens: widened, gate: widened ? spec.gate : "none" };
+      return { widens: widened, gate: widened ? spec.gate : "none", ownerItems: [] };
     }
 
     const prevList = asStringArray(before);
     const nextList = asStringArray(after);
     if (spec.emptyWidens) {
-      if (prevList.length === 0) return { widens: false, gate: "none" };
-      if (nextList.length === 0) return { widens: true, gate: spec.gate };
+      if (prevList.length === 0) return { widens: false, gate: "none", ownerItems: [] };
+      if (nextList.length === 0) return { widens: true, gate: spec.gate, ownerItems: [] };
     }
-    const prevSet = new Set(prevList);
-    const nextSet = new Set(nextList);
-    const exceptions = new Set(spec.widensExceptions);
+    const keyOf = (s: string): string => (spec.type === "bundleIdList" ? s.toLowerCase() : s);
+    const prevSet = new Set(prevList.map(keyOf));
+    const nextSet = new Set(nextList.map(keyOf));
+    const exceptions = new Set(spec.widensExceptions.map(keyOf));
     const wideningItems: string[] = [];
-    for (const item of nextSet) {
-      if (prevSet.has(item)) continue;
-      if (
-        (widens === "add" && !exceptions.has(item)) ||
-        (widens === "remove" && exceptions.has(item))
-      ) {
+    const seenWidening = new Set<string>();
+    for (const item of nextList) {
+      const k = keyOf(item);
+      if (prevSet.has(k) || seenWidening.has(k)) continue;
+      if ((widens === "add" && !exceptions.has(k)) || (widens === "remove" && exceptions.has(k))) {
+        seenWidening.add(k);
         wideningItems.push(item);
       }
     }
-    for (const item of prevSet) {
-      if (nextSet.has(item)) continue;
-      if (
-        (widens === "remove" && !exceptions.has(item)) ||
-        (widens === "add" && exceptions.has(item))
-      ) {
+    for (const item of prevList) {
+      const k = keyOf(item);
+      if (nextSet.has(k) || seenWidening.has(k)) continue;
+      if ((widens === "remove" && !exceptions.has(k)) || (widens === "add" && exceptions.has(k))) {
+        seenWidening.add(k);
         wideningItems.push(item);
       }
     }
-    if (wideningItems.length === 0) return { widens: false, gate: "none" };
-    const ownerStrings = new Set(spec.ownerValues.filter(isStr));
-    const hitsOwner = wideningItems.some((item) => ownerStrings.has(item));
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner) };
+    if (wideningItems.length === 0) return { widens: false, gate: "none", ownerItems: [] };
+    const ownerStrings = new Set(spec.ownerValues.filter(isStr).map(keyOf));
+    const ownerItems = wideningItems.filter((item) => ownerStrings.has(keyOf(item)));
+    return {
+      widens: true,
+      gate: upgradeGate(spec.gate, ownerItems.length > 0),
+      ownerItems,
+    };
   }
 
   if (widens === "up" || widens === "down") {
     if (typeof before !== "number" || typeof after !== "number") {
-      return { widens: false, gate: "none" };
+      return { widens: false, gate: "none", ownerItems: [] };
     }
     const widened = widens === "up" ? after > before : after < before;
-    if (!widened) return { widens: false, gate: "none" };
+    if (!widened) return { widens: false, gate: "none", ownerItems: [] };
     const hitsOwner = spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner) };
+    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
   }
 
   if (widens === "true" || widens === "false") {
@@ -592,29 +635,29 @@ export function evaluateSettingChange(
       typeof after === "boolean" &&
       before !== after &&
       after === target;
-    return { widens: widened, gate: widened ? spec.gate : "none" };
+    return { widens: widened, gate: widened ? spec.gate : "none", ownerItems: [] };
   }
 
   if (widens === "set") {
     const widened = after !== null && after !== undefined && after !== before;
-    if (!widened) return { widens: false, gate: "none" };
+    if (!widened) return { widens: false, gate: "none", ownerItems: [] };
     const hitsOwner =
       (isStr(after) || typeof after === "number") && spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner) };
+    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
   }
 
   if (typeof widens === "object") {
-    if (!isStr(before) || !isStr(after)) return { widens: false, gate: "none" };
+    if (!isStr(before) || !isStr(after)) return { widens: false, gate: "none", ownerItems: [] };
     const fromIdx = widens.order.indexOf(before);
     const toIdx = widens.order.indexOf(after);
     if (fromIdx === -1 || toIdx === -1 || toIdx <= fromIdx) {
-      return { widens: false, gate: "none" };
+      return { widens: false, gate: "none", ownerItems: [] };
     }
     const hitsOwner = spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner) };
+    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
   }
 
-  return { widens: false, gate: "none" };
+  return { widens: false, gate: "none", ownerItems: [] };
 }
 
 /** True when changing `spec` from `before` to `after` widens posture. */

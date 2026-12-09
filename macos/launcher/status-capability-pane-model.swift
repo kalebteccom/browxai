@@ -501,13 +501,13 @@ private func settingsChange(
         restartsDaemon: restarts))
 }
 
-/// The sheet with the authentication paragraph added when the write turns a
-/// human-gate capability on.
+/// The sheet with the authentication paragraph added when the registry gate
+/// requires owner authentication.
 private func withOwnerAuthenticationNote(_ sheet: CapabilityConfirmation, write: CapabilityPaneWrite) -> CapabilityConfirmation {
-    let names = capabilityWriteTurnsOnHumanGate(write)
-    guard !names.isEmpty else { return sheet }
+    let decision = evaluateCapabilityWriteGate(write)
+    guard let note = settingsOwnerAuthenticationSheetParagraph(decision) else { return sheet }
     return CapabilityConfirmation(
-        title: sheet.title, paragraphs: sheet.paragraphs + [ownerAuthenticationSheetParagraph(names)],
+        title: sheet.title, paragraphs: sheet.paragraphs + [note],
         confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel)
 }
 
@@ -648,7 +648,7 @@ func prepareCapabilityChange(
                 workspace: workspace, ceiling: ceiling, configReadonly: files.configReadonly, expected: data)
             return .success(PreparedCapabilityChange(
                 confirmation: withOwnerAuthenticationNote(sheet, write: write), write: write,
-                warns: !capabilityWriteTurnsOnHumanGate(write).isEmpty, restartsDaemon: restarts))
+                warns: evaluateCapabilityWriteGate(write).needsOwnerAuthentication, restartsDaemon: restarts))
         }
 
     case .addDesktopApp(let raw, let name, let makeDefault):
