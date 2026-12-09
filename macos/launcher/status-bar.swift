@@ -18,7 +18,7 @@ private final class CapabilityReportBox {
     var report: CapabilityChangeReport?
 }
 
-final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate,
+final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate,
     NSMenuItemValidation
 {
     private let layout: Layout
@@ -32,8 +32,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var refreshTimer: Timer?
     private var isMenuOpen = false
     private var isPopoverOpen = false
-    private let popover = NSPopover()
-    private let popoverController = StatusPopoverViewController()
+    private let popoverPanel = StatusMenuPanelController()
     private var badgeLayer: CALayer?
     private let companion = CompanionWindowController()
     private let onboarding = AppWizardWindowController()
@@ -97,6 +96,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         super.init()
     }
 
+    deinit {
+        popoverPanel.close()
+        if let observer = showCompanionObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -113,12 +119,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         renderLoadingMenu()
         statusItem = item
 
-        popoverController.onAction = { [weak self] action in self?.perform(action) }
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentViewController = popoverController
-        popoverController.update(loadingPopoverModel())
+        popoverPanel.onAction = { [weak self] action in self?.perform(action) }
+        popoverPanel.onDidClose = { [weak self] in self?.popoverPanelDidClose() }
+        popoverPanel.update(loadingPopoverModel())
 
         companion.onAction = { [weak self] action in self?.perform(action) }
         companion.onWillClose = { [weak self] in self?.windowDidClose() }
@@ -187,6 +190,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        popoverPanel.close()
         stopOpenTimer()
         updateRunner?.stop()
         // Denies a prompt that is open, then removes the socket and the token.
@@ -209,7 +213,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             daemon: LaunchdOperatorDaemonControl(label: validatedCurrentAgentLabel()))
         let appFacts = desktopAppFacts
         let coordinator = PromptCoordinator(
-            presenter: NSAlertPromptPresenter(), authenticator: LocalOwnerAuthenticator(),
+            presenter: NSAlertPromptPresenter(onBeforeShow: { [weak self] in
+                self?.popoverPanel.close()
+            }), authenticator: LocalOwnerAuthenticator(),
             facts: appFacts,
             persister: SealedDesktopAlwaysAllowWriter(
                 facts: appFacts,
@@ -277,26 +283,25 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let isRightClick =
             event.type == .rightMouseUp || event.modifierFlags.contains(.control)
         if isRightClick {
-            if popover.isShown { popover.performClose(nil) }
+            if popoverPanel.isShown { popoverPanel.close() }
             statusItem?.menu = menu
             button.performClick(nil)
-            // Remove the menu after tracking so left-click keeps opening the popover.
+            // Remove the menu after tracking so left-click keeps opening the panel.
             DispatchQueue.main.async { [weak self] in self?.statusItem?.menu = nil }
             return
         }
-        if popover.isShown {
-            popover.performClose(nil)
+        if popoverPanel.isShown {
+            popoverPanel.close()
             return
         }
         isPopoverOpen = true
         updatePopover()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        NSApp.activate(ignoringOtherApps: true)
+        popoverPanel.show(relativeTo: button)
         triggerRefresh()
         startOpenTimer()
     }
 
-    func popoverDidClose(_ notification: Notification) {
+    private func popoverPanelDidClose() {
         isPopoverOpen = false
         if !isMenuOpen && !companion.isShown && !onboarding.isShown { stopOpenTimer() }
     }
@@ -541,7 +546,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func presentOnboarding(mode: AppWizardOpenMode = .review) {
-        if popover.isShown { popover.performClose(nil) }
+        if popoverPanel.isShown { popoverPanel.close() }
         enterDockMode()
         wizardClosedExplicitly = false
         if let snapshot = lastSnapshot {
@@ -1015,7 +1020,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func presentCompanion() {
-        if popover.isShown { popover.performClose(nil) }
+        if popoverPanel.isShown { popoverPanel.close() }
         enterDockMode()
         updateCompanion()
         companion.present()
@@ -1132,6 +1137,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let confirm = alert.addButton(
             withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
         if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
+        if popoverPanel.isShown { popoverPanel.close() }
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         let contents = layout.contents
@@ -1167,6 +1173,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let confirm = alert.addButton(
             withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
         if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
+        if popoverPanel.isShown { popoverPanel.close() }
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         let contents = layout.contents
@@ -1530,10 +1537,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         } else {
             model = loadingPopoverModel()
         }
-        popoverController.update(model)
-        if popover.isShown {
-            popover.contentSize = popoverController.preferredContentSize
-        }
+        popoverPanel.update(model)
         updateBadge(model.health)
     }
 
