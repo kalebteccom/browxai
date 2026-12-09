@@ -29,11 +29,11 @@ brew install --cask kalebteccom/tap/browxai
 O descarga el zip de la versión oficial:
 
 1. Abre el [último lanzamiento en GitHub](https://github.com/kalebteccom/browxai/releases/latest)
-   y descarga `browxai-<version>-macos-arm64.zip` junto con su archivo `.sha256`.
+   y descarga `browxai-<version>-macos-universal.zip` junto con su archivo `.sha256`.
 2. Comprueba la suma SHA-256:
 
    ```bash
-   shasum -a 256 -c browxai-<version>-macos-arm64.zip.sha256
+   shasum -a 256 -c browxai-<version>-macos-universal.zip.sha256
    ```
 
 3. Descomprime el archivo, arrastra `Browxai.app` a `Aplicaciones` y ábrelo

@@ -23,9 +23,10 @@
 # Optional environment
 #   BROWXAI_SOURCE_DIR    the source, as above. Default: this checkout.
 #   BROWXAI_ARCHS         architectures to build, space separated: arm64, x86_64, or
-#                         both (or the word universal). Default: arm64. The launcher
-#                         and the node binary always get the same list, because
-#                         release-app.sh requires it.
+#                         both (or the word universal). Default: universal (arm64 and
+#                         x86_64). Set BROWXAI_ARCHS=arm64 for a faster local dev build.
+#                         The launcher, node binary, and desktop helper always get the
+#                         same list, because release-app.sh requires it.
 #   BROWXAI_NODE_KEYRING  a GnuPG keyring file with the Node.js release keys. When set,
 #                         SHASUMS256.txt is also checked against its published
 #                         signature with gpgv. Without it, only the SHA-256 check runs.
@@ -151,13 +152,13 @@ printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$
 BUNDLE_VERSION="${VERSION%%[-+]*}"
 
 # Architectures.
-ARCH_REQ="${BROWXAI_ARCHS:-arm64}"
+ARCH_REQ="${BROWXAI_ARCHS:-universal}"
 [ "$ARCH_REQ" != "universal" ] || ARCH_REQ="arm64 x86_64"
 ARCH_LIST=""
 for a in $ARCH_REQ; do
   case "$a" in
     arm64 | x86_64) ;;
-    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, or both." ;;
+    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, both, or universal." ;;
   esac
   case " $ARCH_LIST " in
     *" $a "*) die "BROWXAI_ARCHS lists $a twice" ;;
