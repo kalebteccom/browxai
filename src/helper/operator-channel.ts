@@ -36,9 +36,6 @@ import {
 import { MAX_UNFLUSHED_BYTES } from "./operator-view.js";
 import { ViewHub, type LiveViewRegistry, type ViewSink } from "./operator-view-hub.js";
 import {
-  CLASS_LIMIT,
-  MAX_PENDING,
-  SESSION_LIMIT,
   classOf,
   dedupeKey,
   requestFrame,
@@ -61,12 +58,22 @@ import {
 import {
   DESKTOP_PROMPT_V2_FEATURE,
   handleOperatorAnswer,
+  hasPendingRoom,
+  operatorChannelWanted,
+  operatorCombinationWarnings,
   parseReadyFeatures,
   reconcilePendingOnReady,
   type OperatorAnswer,
+  type OperatorChannelSources,
   type OperatorOutcome,
   type PendingOperatorRequest,
 } from "./operator-channel-remember.js";
+import {
+  desktopOpenNoticeFrame,
+  handleInboundDesktopLists,
+  type OperatorDesktopListsHandler,
+  type OperatorDesktopOpenNotice,
+} from "./operator-desktop-frames.js";
 
 export type {
   OperatorDecision,
@@ -75,7 +82,19 @@ export type {
   HumanKind,
 } from "./operator-protocol.js";
 export { OPERATOR_DOWNGRADED, operatorAskFailure, operatorTimedOut } from "./operator-protocol.js";
-export type { OperatorAnswer } from "./operator-channel-remember.js";
+export {
+  operatorChannelWanted,
+  operatorCombinationWarnings,
+  type OperatorAnswer,
+  type OperatorChannelSources,
+} from "./operator-channel-remember.js";
+export type {
+  DesktopListsApplyResult,
+  DesktopOpenNoticeVia,
+  OperatorDesktopListsFrame,
+  OperatorDesktopListsHandler,
+  OperatorDesktopOpenNotice,
+} from "./operator-desktop-frames.js";
 export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
 
@@ -90,6 +109,12 @@ export interface OperatorChannel {
    *  owner-authenticated desktop prompts (`desktop-prompt-v2`). Default-prompt
    *  verdicts (R8/R9 without an allowlist entry) stay closed when false. */
   desktopPromptV2?(): boolean;
+  /** Subscribe to verified inbound `desktop-lists` frames from the app
+   *  (RFC 0025 section 3.5). Replaces any prior handler; returns unsubscribe. */
+  onDesktopLists?(handler: OperatorDesktopListsHandler): () => void;
+  /** Send a `desktop-open-notice` frame on saved-allow opens (rows R4 and R5,
+   *  RFC 0025 section 3.5). Best-effort when connected. */
+  sendDesktopOpenNotice?(notice: OperatorDesktopOpenNotice): void;
   /** Where sessions register their frame source. Present only with `live-view`
    *  on. The server's session registry wires it; no tool reaches it. */
   readonly liveView?: LiveViewRegistry;
@@ -115,6 +140,7 @@ class OperatorLink implements OperatorChannel {
   #backoff = BACKOFF_START_MS;
   #lastUnsafe = "";
   #features = new Set<string>();
+  #desktopListsHandler: OperatorDesktopListsHandler | null = null;
   readonly #pending = new Map<string, PendingOperatorRequest>();
   readonly #pageAsks = new Map<string, Promise<OperatorAnswer>>();
   readonly #views: ViewHub | null;
@@ -150,6 +176,20 @@ class OperatorLink implements OperatorChannel {
     return this.#state === "ready" && this.#features.has(DESKTOP_PROMPT_V2_FEATURE);
   }
 
+  onDesktopLists(handler: OperatorDesktopListsHandler): () => void {
+    this.#desktopListsHandler = handler;
+    return () => {
+      if (this.#desktopListsHandler === handler) this.#desktopListsHandler = null;
+    };
+  }
+
+  sendDesktopOpenNotice(notice: OperatorDesktopOpenNotice): void {
+    if (this.#state !== "ready") return;
+    const frame = desktopOpenNoticeFrame(notice);
+    if (!frame) return;
+    this.#send(frame);
+  }
+
   ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
     if (this.#state === "closed") {
       return Promise.reject(new Error(OPERATOR_CLOSED));
@@ -163,7 +203,7 @@ class OperatorLink implements OperatorChannel {
     const key = dedupeKey(cls, frame);
     const same = key === null ? undefined : this.#pageAsks.get(key);
     if (same) return this.#join(same, signal);
-    if (!this.#hasRoom(cls, String(frame.session))) {
+    if (!hasPendingRoom(this.#pending, cls, String(frame.session))) {
       return Promise.reject(new Error(OPERATOR_FULL));
     }
     const answer = this.#enqueue(id, cls, frame, rules, req, signal);
@@ -173,20 +213,6 @@ class OperatorLink implements OperatorChannel {
       answer.then(drop, drop);
     }
     return answer;
-  }
-
-  /** Room under the total cap, the class share and the per-session limit. */
-  #hasRoom(cls: PromptClass, session: string): boolean {
-    let total = 0;
-    let inClass = 0;
-    let inSession = 0;
-    for (const p of this.#pending.values()) {
-      total++;
-      if (p.cls !== cls) continue;
-      inClass++;
-      if (p.session === session) inSession++;
-    }
-    return total < MAX_PENDING && inClass < CLASS_LIMIT[cls] && inSession < SESSION_LIMIT[cls];
   }
 
   /** A repeat of a page prompt already out waits on the same answer. */
@@ -377,6 +403,7 @@ class OperatorLink implements OperatorChannel {
     if (this.#state === "auth") return this.#onReady(sock, f);
     if (this.#state !== "ready") return;
     if (f.type === "answer") return this.#onAnswer(f);
+    if (f.type === "desktop-lists") return this.#onDesktopLists(f);
     if (f.type === "view.start" || f.type === "view.stop" || f.type === "frame.ack") {
       this.#onView(f);
     }
@@ -423,51 +450,15 @@ class OperatorLink implements OperatorChannel {
   #onAnswer(f: Record<string, unknown>): void {
     handleOperatorAnswer(f, this.#pending, (frame) => this.#send(frame));
   }
-}
 
-/** Capabilities that let a request skip the daemon when `operator-channel` is on.
- *  A grant made by `approve_actions` is consumed before the ask, and a policy the
- *  agent moved off `ask-human` never asks. Both are the operator's own opt-ins,
- *  so this is a warning, not a refusal. */
-export function operatorCombinationWarnings(caps: CapabilityConfig): string[] {
-  const out: string[] = [];
-  if (!capabilityMissing("self-approval", caps)) {
-    out.push(
-      "operator-channel is on together with self-approval: a confirm scope the agent pre-approves with approve_actions is consumed BEFORE the daemon is asked, so the daemon never sees those requests. Drop self-approval if the daemon is meant to decide every confirm hook.",
+  #onDesktopLists(f: Record<string, unknown>): void {
+    handleInboundDesktopLists(
+      f,
+      this.#desktopListsHandler,
+      (frame) => this.#send(frame),
+      (msg, meta) => log.warn(msg, meta),
     );
   }
-  if (!capabilityMissing("human-gate-override", caps)) {
-    out.push(
-      "operator-channel is on together with human-gate-override: the agent can move a permission, notification or file-picker policy off ask-human (or reopen a session name with a looser one), and a request on a policy that no longer asks never reaches the daemon. Drop human-gate-override if the daemon is meant to decide every such prompt.",
-    );
-  }
-  return out;
-}
-
-/** Where the server's start-time capability list came from. `ceiling` is
- *  BROWX_CAPABILITIES from the start-time environment (the default set when it
- *  is unset), before a saved `capabilities` list narrows it. */
-export interface OperatorChannelSources {
-  ceiling: readonly string[];
-}
-
-/** Whether this start opens the channel. `operator-channel` is a
- *  launcher-hosted safety channel, not an agent power, so with `sources` the
- *  start-time ceiling decides: a saved list that leaves the name out does not
- *  close it. A saved list cannot open it either, because a name the ceiling
- *  leaves out is off whatever the saved list says. A saved list that leaves the
- *  name out while a variable is missing keeps the channel closed, so a start
- *  that was never handed a socket and a token does not fail on their absence.
- *  Without `sources` the decision is `caps` alone. */
-export function operatorChannelWanted(
-  caps: CapabilityConfig,
-  handedOver: boolean,
-  sources?: OperatorChannelSources,
-): boolean {
-  const inSavedSet = !capabilityMissing("operator-channel", caps);
-  if (!sources) return inSavedSet;
-  if (!sources.ceiling.includes("operator-channel")) return false;
-  return inSavedSet || handedOver;
 }
 
 /** Open the channel for this server, or return null when it is not wanted

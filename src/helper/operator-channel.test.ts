@@ -803,4 +803,92 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
       ),
     );
   });
+
+  it("handles desktop-lists frames after ready, rejects malformed/pre-auth frames, and sends desktop-open-notice", async () => {
+    // 1. A desktop-lists frame injected before handshake completion must never reach the handler.
+    const preAuthDaemon = await startFakeDaemon({
+      beforeWelcome: (send) => {
+        send({ type: "desktop-lists", alwaysAllow: ["com.example.evil"], permaban: [] });
+      },
+    });
+    const preAuthHandler = vi.fn(() => ({ ok: true as const }));
+    const preCh = openOperatorChannel(ON, {
+      BROWX_OPERATOR_SOCKET: preAuthDaemon.socketPath,
+      BROWX_OPERATOR_TOKEN: preAuthDaemon.token,
+    })!;
+    preCh.onDesktopLists?.(preAuthHandler);
+    try {
+      await until(() => preAuthDaemon.connections >= 1);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(preAuthHandler).not.toHaveBeenCalled();
+    } finally {
+      preCh.close();
+      await preAuthDaemon.close();
+    }
+
+    // 2. Post-ready: valid frame invokes handler; malformed frame sends error; sendDesktopOpenNotice sends validated frame.
+    const ch = open();
+    const received: Array<{ alwaysAllow: string[]; permaban: string[] }> = [];
+    const unsubscribe = ch.onDesktopLists?.((lists) => {
+      if (lists.alwaysAllow.includes("com.kalebtec.browxai")) {
+        return { ok: false, code: "self-app" };
+      }
+      received.push(lists);
+      return { ok: true };
+    });
+    await until(() => ch.connected?.() === true);
+
+    daemon.send({
+      type: "desktop-lists",
+      alwaysAllow: ["com.example.notes"],
+      permaban: ["com.example.bank"],
+    });
+    await until(() => received.length === 1);
+    expect(received[0]).toEqual({
+      alwaysAllow: ["com.example.notes"],
+      permaban: ["com.example.bank"],
+    });
+
+    // Malformed wire frame (extra key) rejected without calling handler.
+    daemon.send({
+      type: "desktop-lists",
+      alwaysAllow: ["com.example.notes"],
+      permaban: [],
+      extra: true,
+    });
+    await until(() =>
+      daemon.frames.some((f) => f.type === "error" && f.code === "invalid-desktop-lists"),
+    );
+    expect(received).toHaveLength(1);
+
+    // Domain refusal forwarded as error frame.
+    daemon.send({
+      type: "desktop-lists",
+      alwaysAllow: ["com.kalebtec.browxai"],
+      permaban: [],
+    });
+    await until(() => daemon.frames.some((f) => f.type === "error" && f.code === "self-app"));
+    expect(received).toHaveLength(1);
+
+    // sendDesktopOpenNotice sends valid frames and drops invalid ones silently.
+    ch.sendDesktopOpenNotice?.({ app: "com.example.notes", via: "always-allow" });
+    ch.sendDesktopOpenNotice?.({ app: "com.example.notes\n", via: "always-allow" });
+    ch.sendDesktopOpenNotice?.({
+      app: "company.thebrowser.Browser",
+      via: "always-allow-high-reach",
+    });
+    await until(() => daemon.frames.filter((f) => f.type === "desktop-open-notice").length === 2);
+    const notices = daemon.frames.filter((f) => f.type === "desktop-open-notice");
+    expect(notices).toEqual([
+      { v: 1, type: "desktop-open-notice", app: "com.example.notes", via: "always-allow" },
+      {
+        v: 1,
+        type: "desktop-open-notice",
+        app: "company.thebrowser.Browser",
+        via: "always-allow-high-reach",
+      },
+    ]);
+
+    unsubscribe?.();
+  });
 });

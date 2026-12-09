@@ -329,6 +329,10 @@ export type DesktopAppVerdict =
   | {
       kind: "allow";
       identity: string;
+      /** Set on row R4 and R5 (file-sourced Permanent Allow for open/launch) so
+       *  `desktop-open-notice` derives directly from the verdict decision
+       *  without re-reading live lists at attach time (RFC 0025 section 3.5). */
+      openNoticeVia?: "always-allow" | "always-allow-high-reach";
       /** Set on row R5 (file-sourced high-reach allow after P8) for audit log and notice. */
       audit?: true;
       /** High-reach category on row R5. */
@@ -378,6 +382,9 @@ export interface DesktopGuard {
   /** Add `identity` to the daemon's live file-derived allow set after a
    *  successful `remember: "saved"` write. */
   addLiveFileAllow?(identity: string): void;
+  /** Emit a `desktop-open-notice` frame on the operator channel when a saved
+   *  file allow (row R4 or R5) permits an open or launch (RFC 0025 section 3.5). */
+  notifySavedAllowOpen?(identity: string, verdict: DesktopAppVerdict): void;
 }
 
 /** The app process a session is bound to. */

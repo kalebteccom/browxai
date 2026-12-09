@@ -187,6 +187,7 @@ let promptStringsEnglishFallback: [String: String] = [
     "prompt.abandon.disconnected": "An approval prompt closed because Browxai disconnected.",
     "prompt.desktop.persistFailed": "Allowed {appName} once, but couldn't save it. Next time will ask.",
     "prompt.desktop.persistSaved": "{appName} was added to Always Allowed Apps.",
+    "prompt.desktop.alwaysUsed": "An AI agent opened {appName} using your Always Allowed setting.",
     "prompt.desktop.cooldown": "Paused requests for {appName} for {minutes} min after 3 denials.",
     "prompt.desktop.banned": "Blocked an AI agent from opening {appName}.",
     "prompt.desktop.self": "Blocked an AI agent from opening Browxai itself.",

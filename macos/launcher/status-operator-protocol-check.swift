@@ -30,12 +30,18 @@ extension StatusModelCheck {
         operatorGolden(name)["cases"] as? [[String: Any]] ?? []
     }
 
-    /// `{ "$repeat": s, "times": n }` is `s` repeated `n` times, anywhere in a value.
+    /// Expand golden shorthands:
+    /// - `{ "$repeat": s, "times": n, "$prefix"?: p }` -> `(p ?? "") + String(repeating: s, count: n)`
+    /// - `{ "$seq": prefix, "count": n }` -> `[prefix + "0", ..., prefix + "\(n - 1)"]`
     static func operatorExpand(_ value: Any) -> Any {
         if let list = value as? [Any] { return list.map(operatorExpand) }
         guard let dict = value as? [String: Any] else { return value }
         if let s = dict["$repeat"] as? String, let n = dict["times"] as? Int {
-            return String(repeating: s, count: n)
+            let prefix = dict["$prefix"] as? String ?? ""
+            return prefix + String(repeating: s, count: n)
+        }
+        if let prefix = dict["$seq"] as? String, let n = dict["count"] as? Int {
+            return (0..<n).map { "\(prefix)\($0)" }
         }
         return dict.mapValues(operatorExpand)
     }
@@ -46,6 +52,8 @@ extension StatusModelCheck {
         checkOperatorRequestsGolden()
         checkOperatorAnswersGolden()
         checkOperatorWireGolden()
+        checkOperatorDesktopListsGolden()
+        checkOperatorDesktopOpenNoticeGolden()
         checkOperatorFraming()
         checkOperatorOutgoingAnswers()
     }
@@ -58,6 +66,8 @@ extension StatusModelCheck {
         check(g["minTokenLength"] as? Int == operatorMinTokenLength, "operator limits: token length")
         check(g["maxInputChars"] as? Int == operatorMaxInputChars, "operator limits: input chars")
         check(g["maxPending"] as? Int == operatorMaxPending, "operator limits: pending")
+        check(g["maxDesktopListEntries"] as? Int == operatorMaxDesktopListEntries, "operator limits: desktop list entries")
+        check(g["maxDesktopIdChars"] as? Int == operatorMaxDesktopIdChars, "operator limits: desktop id chars")
         let cls = g["classLimit"] as? [String: Int] ?? [:]
         let ses = g["sessionLimit"] as? [String: Int] ?? [:]
         for c in OperatorPromptClass.allCases {
@@ -179,6 +189,44 @@ extension StatusModelCheck {
                     "operator wire: \(name) is refused")
             default:
                 check(got == .ignore, "operator wire: \(name) is ignored")
+            }
+        }
+    }
+
+    static func checkOperatorDesktopListsGolden() {
+        let cases = operatorGoldenCases("desktop-lists.json")
+        check(cases.count > 20, "operator desktop-lists: cases present")
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            let frame = operatorExpand(c["frame"] ?? [:]) as? [String: Any] ?? [:]
+            let expect = c["macos"] as? [String: Any] ?? [:]
+            let got = operatorCheckDesktopLists(frame)
+            if expect["ok"] as? Bool == true {
+                if case .ok(let lists) = got {
+                    let rebuilt = operatorDesktopListsFields(lists)
+                    check(rebuilt != nil, "operator desktop-lists: \(name) rebuilds cleanly")
+                } else {
+                    check(false, "operator desktop-lists: \(name) expected ok, got \(got)")
+                }
+            } else {
+                let code = expect["code"] as? String ?? ""
+                check(got == .invalid(code: code), "operator desktop-lists: \(name) expected invalid(\(code)), got \(got)")
+            }
+        }
+    }
+
+    static func checkOperatorDesktopOpenNoticeGolden() {
+        let cases = operatorGoldenCases("desktop-open-notice.json")
+        check(cases.count > 10, "operator desktop-open-notice: cases present")
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            let frame = operatorExpand(c["frame"] ?? [:]) as? [String: Any] ?? [:]
+            let expectOk = c["macosOk"] as? Bool ?? false
+            let parsed = parseOperatorDesktopOpenNotice(frame)
+            check((parsed != nil) == expectOk, "operator desktop-open-notice: \(name)")
+            if let notice = parsed {
+                check(notice.app == frame["app"] as? String, "operator desktop-open-notice: \(name) app")
+                check(notice.via.rawValue == frame["via"] as? String, "operator desktop-open-notice: \(name) via")
             }
         }
     }
