@@ -39,8 +39,13 @@ func compositeDesktopAlertIcon(appIcon: NSImage?, targetIcon: NSImage) -> NSImag
 final class NSAlertPromptPresenter: PromptPresenter {
     private var showing = false
     private var abortRequested = false
+    private let onBeforeShow: (() -> Void)?
     /// Wide enough for a 100-character choice in the pop-up menu or wrapped help text.
     private let accessoryWidth: CGFloat = 320
+
+    init(onBeforeShow: (() -> Void)? = nil) {
+        self.onBeforeShow = onBeforeShow
+    }
 
     func show(_ content: PromptContent, done: @escaping (PromptReturn) -> Void) {
         abortRequested = false
@@ -117,6 +122,7 @@ final class NSAlertPromptPresenter: PromptPresenter {
             if let first = popUp ?? field {
                 alert.window.initialFirstResponder = first
             }
+            self.onBeforeShow?()
             NSApp.activate(ignoringOtherApps: true)
             let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard event.keyCode == 53 else { return event }
