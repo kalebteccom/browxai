@@ -38,6 +38,29 @@ struct WirePermissions: Encodable {
     let screenRecording: Bool
 }
 
+/// Optional permission kind accepted by `requestPermissions` (RFC 0024 section 3).
+/// Strictly allowlisted: omitted requests both permissions; `"accessibility"` requests
+/// Accessibility only; `"screenRecording"` requests Screen Recording only.
+enum DesktopPermissionKind: String, CaseIterable, Equatable {
+    case accessibility
+    case screenRecording
+}
+
+/// Strictly parse the optional `kind` parameter for `requestPermissions`.
+/// Returns `nil` only when `"kind"` is absent; rejects any unknown string, `null`, or
+/// non-string value fail-closed with JSON-RPC invalid params (-32602).
+func parseRequestPermissionsKind(_ params: [String: Any]) throws -> DesktopPermissionKind? {
+    guard let raw = params["kind"] else { return nil }
+    guard let str = raw as? String, let kind = DesktopPermissionKind(rawValue: str) else {
+        throw HelperError(
+            code: "desktop-helper-protocol-error",
+            message: "invalid 'kind' parameter; expected 'accessibility' or 'screenRecording'",
+            rpcCode: rpcErrorInvalidParams
+        )
+    }
+    return kind
+}
+
 struct WireHello: Encodable {
     let `protocol`: Int
     let helperVersion: String

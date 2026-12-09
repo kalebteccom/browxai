@@ -415,6 +415,29 @@ func parseHelperPermissionsResponse(_ data: Data) -> HelperPermissionsParseResul
     )
 }
 
+/// Build the JSON-RPC 2.0 request line for `requestPermissions`.
+/// `kind` is strictly allowlisted to `"accessibility"`, `"screenRecording"`, or `nil` (both).
+func helperRequestPermissionsLine(kind: String? = nil) -> String? {
+    if let kind = kind {
+        guard kind == "accessibility" || kind == "screenRecording" else { return nil }
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"requestPermissions\",\"params\":{\"kind\":\"\(kind)\"}}\n"
+    }
+    return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"requestPermissions\",\"params\":{}}\n"
+}
+
+/// Parse one JSON-RPC 2.0 response line returned by an MCP `initialize` probe on the daemon socket.
+func parseDaemonInitializeResponse(_ data: Data) -> Bool {
+    guard !data.isEmpty,
+        let object = try? JSONSerialization.jsonObject(with: data, options: []),
+        let dict = object as? [String: Any],
+        dict["error"] == nil,
+        dict["result"] as? [String: Any] != nil
+    else {
+        return false
+    }
+    return true
+}
+
 // MARK: - Menu row model (S1 + S2)
 
 enum PendingAction: Equatable {
@@ -478,8 +501,10 @@ struct MenuRow: Equatable {
         case showUpdates
         /// The "Check for updates automatically" toggle, asking for this value.
         case setUpdateAutoCheck(Bool)
-        /// Show the first-run welcome again.
+        /// Show the first-run wizard from step 1 ("Set up again").
         case showOnboarding
+        /// Resume the first-run wizard at the first open step ("Finish setup").
+        case resumeOnboarding
         /// Connect, update or remove the Browxai entry in an MCP client, after a confirmation.
         case mcpOperation(McpClient, McpOperation)
         /// The same for a client that keeps its servers in a JSON file (Claude Desktop, Cursor).

@@ -256,5 +256,44 @@ extension StatusModelCheck {
         check(snapshot.0 == 1, "serve threads: one request body at a time")
         check(snapshot.1 == desktopHelperMaxClients * 25, "serve threads: every request ran once")
         check(snapshot.2.allSatisfy { $0 }, "serve threads: each connection got its replies in order")
+
+        // Strict allowlist for requestPermissions(kind:) (RFC 0024 Slice S12).
+        check(
+            launcherStatusAllowedMethods == ["hello", "close", "requestPermissions"],
+            "peer auth: launcherStatusAllowedMethods stays strictly hello, close, requestPermissions")
+        check(
+            (try? parseRequestPermissionsKind([:])) == .some(nil),
+            "requestPermissions kind: omitted key returns nil (request both)")
+        check(
+            (try? parseRequestPermissionsKind(["kind": "accessibility"])) == .some(.accessibility),
+            "requestPermissions kind: accepts accessibility")
+        check(
+            (try? parseRequestPermissionsKind(["kind": "screenRecording"])) == .some(.screenRecording),
+            "requestPermissions kind: accepts screenRecording")
+
+        let invalidKindPayloads: [[String: Any]] = [
+            ["kind": ""],
+            ["kind": "both"],
+            ["kind": "Accessibility"],
+            ["kind": "screen-recording"],
+            ["kind": "camera"],
+            ["kind": NSNull()],
+            ["kind": 1],
+            ["kind": true],
+            ["kind": ["accessibility"]],
+            ["kind": ["value": "accessibility"]],
+        ]
+        for (idx, payload) in invalidKindPayloads.enumerated() {
+            do {
+                _ = try parseRequestPermissionsKind(payload)
+                check(false, "requestPermissions kind: invalid payload #\(idx) must throw invalid params")
+            } catch let err as HelperError {
+                check(
+                    err.rpcCode == rpcErrorInvalidParams && err.code == "desktop-helper-protocol-error",
+                    "requestPermissions kind: invalid payload #\(idx) throws rpcErrorInvalidParams (-32602)")
+            } catch {
+                check(false, "requestPermissions kind: invalid payload #\(idx) threw unexpected error type")
+            }
+        }
     }
 }

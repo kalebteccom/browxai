@@ -115,7 +115,8 @@
 //     macos/launcher/status-command-link-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
 //     macos/launcher/status-health-model.swift macos/launcher/status-health-check.swift \
-//     macos/launcher/status-wizard-model.swift macos/launcher/status-wizard-check.swift \
+//     macos/launcher/status-wizard-model.swift macos/launcher/status-wizard-io.swift \
+//     macos/launcher/status-wizard-check.swift \
 //     macos/launcher/status-model-check.swift \
 //     -o /tmp/status-model-check && /tmp/status-model-check && rm -f /tmp/status-model-check
 
@@ -943,7 +944,7 @@ enum StatusModelCheck {
         let settingsModel = buildCompanionSettings(compSnap, macOSVersion: "Version 14.5 (Build X)", homeDirectory: "/Users/tester")
         check(settingsModel.loginRow?.title == "Start at login", "settings: login row present")
         check(
-            settingsModel.buttons.map { $0.title } == ["Show welcome", "All release notes", "Copy diagnostics", "Quit Browxai"],
+            settingsModel.buttons.map { $0.title } == ["Set up again", "All release notes", "Copy diagnostics", "Quit Browxai"],
             "settings: buttons")
         check(settingsModel.buttons[1].action == .openReleaseNotes(tag: nil), "settings: all release notes opens the list")
         check(settingsModel.updates == nil, "settings: no Updates section without an update input")

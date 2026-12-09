@@ -421,6 +421,22 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
     private func fillOverview(_ stack: NSStackView, _ overview: CompanionOverview, width: CGFloat) {
         let model = overview.popover
+        let rowWidth = width - 28
+
+        if let finishSetup = model.finishSetupLine, !finishSetup.isEmpty {
+            let setupRow = PopoverRow(
+                title: finishSetup,
+                detail: "Pick up where you left off in Browxai setup.",
+                state: .off,
+                actionTitle: "Continue",
+                action: .resumeOnboarding,
+                actionEnabled: true
+            )
+            stack.addArrangedSubview(
+                groupedCard(
+                    [makeComponentRow(setupRow, width: rowWidth, target: self, action: #selector(buttonClicked(_:)))],
+                    width: width))
+        }
 
         let mark = NSImageView(image: makeBrowxaiMarkTemplateImage(pointSize: 44))
         mark.contentTintColor = popoverHealthTint(model.health)
@@ -447,7 +463,6 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(fixedWidth(header, width))
 
         stack.addArrangedSubview(sectionTitle("COMPONENTS"))
-        let rowWidth = width - 28
         stack.addArrangedSubview(
             groupedCard(
                 model.rows.map {

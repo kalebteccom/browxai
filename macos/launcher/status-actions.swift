@@ -275,28 +275,86 @@ func performStopDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval =
     return "Stop recorded (helper still answering; it was not started with --managed)"
 }
 
+/// Stop and restart the nested desktop helper so newly granted Screen Recording takes effect.
+func performRestartDesktopHelper(
+    appBundleURL: URL,
+    socketPath: String,
+    pollTimeoutSec: TimeInterval = 5.0
+) -> String {
+    let stopLine = performStopDesktopHelper(socketPath: socketPath, pollTimeoutSec: pollTimeoutSec)
+    guard stopLine == desktopHelperStoppedLine else {
+        return stopLine
+    }
+    return performStartDesktopHelper(
+        appBundleURL: appBundleURL,
+        socketPath: socketPath,
+        pollTimeoutSec: pollTimeoutSec
+    )
+}
+
 // MARK: - Permissions request & System Settings panes
 
-func performRequestHelperPermissions(socketPath: String, timeoutSec: TimeInterval = 2.0) -> String {
+enum HelperPermissionRequestOutcome: Equatable {
+    case ok(HelperPermissionsResult)
+    case notRunning
+    case error(String)
+}
+
+/// Send `requestPermissions` with an optional strictly allowlisted `kind` (`accessibility` or
+/// `screenRecording`), returning the parsed permission flags so the wizard can update per-row state.
+func requestHelperPermissionsDetailed(
+    socketPath: String,
+    kind: AppWizardPermissionKind? = nil,
+    timeoutSec: TimeInterval = 2.0
+) -> HelperPermissionRequestOutcome {
+    guard let requestLine = helperRequestPermissionsLine(kind: kind?.rawValue) else {
+        return .error("invalid permission kind")
+    }
     let call = sendDesktopHelperRPC(
         socketPath: socketPath,
-        requestLine: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"requestPermissions\",\"params\":{}}\n",
+        requestLine: requestLine,
         timeoutSec: timeoutSec
     )
     switch call {
     case .notRunning:
-        return "Helper is not running (start helper first)"
+        return .notRunning
     case .failed(let reason):
-        return "Permission request failed: \(reason)"
+        return .error(reason)
     case .response(let data):
         switch parseHelperPermissionsResponse(data) {
         case .ok(let perms):
+            return .ok(perms)
+        case .error(let reason):
+            return .error(reason)
+        }
+    }
+}
+
+func performRequestHelperPermissions(
+    socketPath: String,
+    kind: AppWizardPermissionKind? = nil,
+    timeoutSec: TimeInterval = 2.0
+) -> String {
+    switch requestHelperPermissionsDetailed(socketPath: socketPath, kind: kind, timeoutSec: timeoutSec) {
+    case .notRunning:
+        return "Helper is not running (start helper first)"
+    case .error(let reason):
+        return "Permission request failed: \(reason)"
+    case .ok(let perms):
+        switch kind {
+        case .accessibility?:
+            return perms.accessibility
+                ? "Accessibility allowed"
+                : "Prompt sent for Accessibility (finish granting in System Settings)"
+        case .screenRecording?:
+            return perms.screenRecording
+                ? "Screen Recording allowed"
+                : "Prompt sent for Screen Recording (finish granting in System Settings)"
+        case nil:
             if perms.accessibility && perms.screenRecording {
                 return "Accessibility and Screen Recording granted"
             }
             return "Prompt sent (finish granting in System Settings)"
-        case .error(let reason):
-            return "Permission request error: \(reason)"
         }
     }
 }
