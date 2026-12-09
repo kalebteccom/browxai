@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AGY_COMPACT_MAX_TOOL_BYTES,
   compactInputSchema,
@@ -94,6 +94,51 @@ describe("compactInputSchema", () => {
       additionalProperties: false,
     });
   });
+
+  it("preserves `description` keys inside literal const, enum, default, and examples values", () => {
+    const schema = {
+      type: "object",
+      description: "Outer prose to drop",
+      properties: {
+        fixed: {
+          description: "Const prose to drop",
+          const: { description: "keep-const", nested: { description: "keep-nested" } },
+        },
+        choice: {
+          description: "Enum prose to drop",
+          enum: [{ description: "keep-enum-a" }, { description: "keep-enum-b" }],
+        },
+        fallback: {
+          type: "object",
+          description: "Default prose to drop",
+          default: { description: "keep-default" },
+          examples: [{ description: "keep-example-1" }, { description: "keep-example-2" }],
+        },
+      },
+    };
+
+    const compacted = compactInputSchema(schema) as Record<string, unknown>;
+    expect(compacted).toEqual({
+      type: "object",
+      properties: {
+        fixed: {
+          const: { description: "keep-const", nested: { description: "keep-nested" } },
+        },
+        choice: {
+          enum: [{ description: "keep-enum-a" }, { description: "keep-enum-b" }],
+        },
+        fallback: {
+          type: "object",
+          default: { description: "keep-default" },
+          examples: [{ description: "keep-example-1" }, { description: "keep-example-2" }],
+        },
+      },
+    });
+    // Mutating the compacted copy must not alias the original literal objects.
+    const props = compacted.properties as { fixed: { const: { description: string } } };
+    props.fixed.const.description = "mutated";
+    expect(schema.properties.fixed.const.description).toBe("keep-const");
+  });
 });
 
 describe("compactToolDescriptor", () => {
@@ -145,6 +190,50 @@ describe("compactToolDescriptor", () => {
   it("passes non-object values through unchanged", () => {
     expect(compactToolDescriptor(null)).toBeNull();
     expect(compactToolDescriptor("odd")).toBe("odd");
+  });
+
+  it("warns on stderr with only tool name, size, and budget when schema alone exceeds maxBytes", () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      const properties: Record<string, { type: string; enum: string[] }> = {};
+      for (let i = 0; i < 20; i++) {
+        properties[`secret_field_${i}`] = {
+          type: "string",
+          enum: [`SECRET_VALUE_TOKEN_${i}`],
+        };
+      }
+      const oversized = {
+        name: "acme.giant_plugin",
+        description: "Plugin with a huge schema.",
+        inputSchema: { type: "object", properties },
+      };
+      const out = compactToolDescriptor(oversized) as Record<string, unknown>;
+      const actualBytes = Buffer.byteLength(JSON.stringify(out), "utf8");
+      expect(actualBytes).toBeGreaterThan(AGY_COMPACT_MAX_TOOL_BYTES);
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain('tool "acme.giant_plugin"');
+      expect(lines[0]).toContain(`${actualBytes} bytes`);
+      expect(lines[0]).toContain(`budget ${AGY_COMPACT_MAX_TOOL_BYTES} bytes`);
+      // Warning must remain value-free (no schema keys, enum values, or prose)
+      expect(lines[0]).not.toContain("SECRET_VALUE_TOKEN");
+      expect(lines[0]).not.toContain("secret_field_");
+      expect(lines[0]).not.toContain("huge schema");
+
+      // A tool that fits after description trimming emits no warning
+      lines.length = 0;
+      compactToolDescriptor({
+        name: "acme.normal_plugin",
+        description: "Short tool. " + "Extra prose. ".repeat(50),
+        inputSchema: { type: "object", properties: { a: { type: "string" } } },
+      });
+      expect(lines).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

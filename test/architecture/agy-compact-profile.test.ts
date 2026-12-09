@@ -27,7 +27,7 @@ import { runBridge, type BridgeIo } from "../../src/cli/bridge.js";
 import { SocketTransport } from "../../src/transport/socket-transport.js";
 import {
   AGY_COMPACT_MAX_TOOL_BYTES,
-  compactInputSchema,
+  compactToolDescriptor,
   toolDescriptorBytes,
 } from "../../src/util/tool-compact.js";
 import { CORE_TOOLS, TOOL_CATALOG_TOOL } from "../../src/util/tool-profile.js";
@@ -147,10 +147,92 @@ function matchesType(value: unknown, type: string): boolean {
   return false;
 }
 
+const SCHEMA_MAP_KEYS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+const LITERAL_KEYS = new Set(["enum", "const", "default", "examples"]);
+
+/** Independent structural check: verifies that `compactNode` keeps every non-prose
+ *  JSON Schema key (types, required, enums, literals, bounds, property keys, nested
+ *  subschemas) 1:1 with `fullNode` and removes string `description` prose, without
+ *  calling the production `compactInputSchema` function. */
+function assertSchemaStructurallyEquivalent(
+  fullNode: unknown,
+  compactNode: unknown,
+  path: string,
+): void {
+  if (Array.isArray(fullNode)) {
+    expect(Array.isArray(compactNode), `${path} array`).toBe(true);
+    const compactArr = compactNode as unknown[];
+    expect(compactArr.length, `${path} length`).toBe(fullNode.length);
+    for (let i = 0; i < fullNode.length; i++) {
+      assertSchemaStructurallyEquivalent(fullNode[i], compactArr[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  if (fullNode === null || typeof fullNode !== "object") {
+    expect(compactNode, path).toEqual(fullNode);
+    return;
+  }
+  expect(
+    compactNode !== null && typeof compactNode === "object" && !Array.isArray(compactNode),
+    path,
+  ).toBe(true);
+  const fullObj = fullNode as Record<string, unknown>;
+  const compactObj = compactNode as Record<string, unknown>;
+  const expectedKeys = Object.keys(fullObj)
+    .filter((k) => !(k === "description" && typeof fullObj[k] === "string"))
+    .sort();
+  expect(Object.keys(compactObj).sort(), `${path} keys`).toEqual(expectedKeys);
+  expect(typeof compactObj.description, `${path} no prose description`).not.toBe("string");
+
+  for (const key of expectedKeys) {
+    const fv = fullObj[key];
+    const cv = compactObj[key];
+    if (LITERAL_KEYS.has(key)) {
+      expect(cv, `${path}.${key} literal`).toEqual(fv);
+    } else if (
+      SCHEMA_MAP_KEYS.has(key) &&
+      fv !== null &&
+      typeof fv === "object" &&
+      !Array.isArray(fv)
+    ) {
+      expect(
+        cv !== null && typeof cv === "object" && !Array.isArray(cv),
+        `${path}.${key} map`,
+      ).toBe(true);
+      const fullMap = fv as Record<string, unknown>;
+      const compactMap = cv as Record<string, unknown>;
+      expect(Object.keys(compactMap).sort(), `${path}.${key} map keys`).toEqual(
+        Object.keys(fullMap).sort(),
+      );
+      for (const propName of Object.keys(fullMap)) {
+        assertSchemaStructurallyEquivalent(
+          fullMap[propName],
+          compactMap[propName],
+          `${path}.${key}.${propName}`,
+        );
+      }
+    } else {
+      assertSchemaStructurallyEquivalent(fv, cv, `${path}.${key}`);
+    }
+  }
+}
+
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function validateSchema(schema: Record<string, unknown>, value: unknown): boolean {
   if (typeof schema.type === "string" && !matchesType(value, schema.type)) return false;
-  if ("const" in schema && value !== schema.const) return false;
-  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return false;
+  if ("const" in schema && !deepEqualJson(value, schema.const)) return false;
+  if (Array.isArray(schema.enum) && !schema.enum.some((entry) => deepEqualJson(entry, value))) {
+    return false;
+  }
   if (Array.isArray(schema.anyOf)) {
     if (!schema.anyOf.some((sub) => validateSchema(sub as Record<string, unknown>, value))) {
       return false;
@@ -266,11 +348,51 @@ describe("agy-compact profile: schema and validation equivalence", () => {
     for (const [name, fullTool] of coreTools) {
       const compactTool = compactTools.get(name)!;
       collectSchemaKeywords(fullTool.inputSchema, observedKeywords);
-      // Structural 1:1 check: stripping only prose descriptions from full equals compact
-      expect(compactTool.inputSchema, name).toEqual(compactInputSchema(fullTool.inputSchema));
+      // Independent 1:1 structural equivalence check (no self-assertion against compactInputSchema)
+      assertSchemaStructurallyEquivalent(fullTool.inputSchema, compactTool.inputSchema, name);
     }
     const unsupported = [...observedKeywords].filter((k) => !SUPPORTED_KEYWORDS.has(k));
     expect(unsupported, "validator covers every keyword in core schemas").toEqual([]);
+
+    // Literal `description` keys inside const/enum/default/examples must remain intact
+    // and preserve exact validation equivalence.
+    const literalFull = {
+      name: "literal_probe",
+      description: "Tool with literal description values.",
+      inputSchema: {
+        type: "object",
+        description: "Outer prose",
+        properties: {
+          fixed: { const: { description: "exact" }, description: "Fixed prose" },
+          choice: { enum: [{ description: "a" }, { description: "b" }], description: "Enum prose" },
+          fallback: {
+            type: "object",
+            default: { description: "def" },
+            examples: [{ description: "ex" }],
+            description: "Default prose",
+          },
+        },
+        required: ["fixed", "choice"],
+      },
+    };
+    const literalCompact = compactToolDescriptor(literalFull) as ToolEntry;
+    assertSchemaStructurallyEquivalent(
+      literalFull.inputSchema,
+      literalCompact.inputSchema,
+      "literal_probe",
+    );
+    const literalValid = { fixed: { description: "exact" }, choice: { description: "a" } };
+    const literalInvalid = [
+      { fixed: {}, choice: { description: "a" } },
+      { fixed: { description: "exact" }, choice: {} },
+      { fixed: { description: "other" }, choice: { description: "b" } },
+    ];
+    expect(validateSchema(literalFull.inputSchema, literalValid)).toBe(true);
+    expect(validateSchema(literalCompact.inputSchema, literalValid)).toBe(true);
+    for (const bad of literalInvalid) {
+      expect(validateSchema(literalFull.inputSchema, bad)).toBe(false);
+      expect(validateSchema(literalCompact.inputSchema, bad)).toBe(false);
+    }
 
     const fixtures: Array<{
       tool: string;

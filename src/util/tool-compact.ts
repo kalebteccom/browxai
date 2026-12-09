@@ -11,6 +11,7 @@
 // Antigravity ACP's 1,500 B cap after injecting its prefix and summary param)
 // never silently drop tools.
 
+import { log } from "./logging.js";
 import { isCoreTool, TOOL_CATALOG_TOOL, type ToolProfile } from "./tool-profile.js";
 
 /** Maximum UTF-8 byte length of a compacted tool descriptor JSON object. */
@@ -29,6 +30,11 @@ const SCHEMA_MAP_KEYS = new Set([
   "definitions",
   "dependentSchemas",
 ]);
+
+/** JSON Schema keywords whose values are literal JSON data, not subschemas.
+ *  Copied verbatim without recursion so a literal object holding a `"description"`
+ *  key (for example `const: { description: "x" }`) never loses its payload. */
+const LITERAL_VALUE_KEYS = new Set(["enum", "const", "default", "examples"]);
 
 /** The first sentence of a tool description, cut to `max` characters. */
 export function summaryOf(description: string, max = 140): string {
@@ -62,7 +68,9 @@ export function compactInputSchema(schema: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
     if (key === "description" && typeof value === "string") continue;
-    if (
+    if (LITERAL_VALUE_KEYS.has(key)) {
+      out[key] = structuredClone(value);
+    } else if (
       SCHEMA_MAP_KEYS.has(key) &&
       value !== null &&
       typeof value === "object" &&
@@ -132,10 +140,24 @@ export function compactToolDescriptor(tool: unknown, opts: CompactToolOptions = 
     if (!opts.stripMeta && _meta !== undefined) out._meta = _meta;
     return out;
   };
-  if (typeof description !== "string") return assemble(undefined);
-  const initial = summaryOf(description, DEFAULT_COMPACT_DESC_CHARS);
-  const fitted = fitDescriptionToBudget(assemble, initial, maxBytes);
-  return assemble(fitted);
+  const result =
+    typeof description === "string"
+      ? assemble(
+          fitDescriptionToBudget(
+            assemble,
+            summaryOf(description, DEFAULT_COMPACT_DESC_CHARS),
+            maxBytes,
+          ),
+        )
+      : assemble(undefined);
+  const finalBytes = Buffer.byteLength(JSON.stringify(result), "utf8");
+  if (finalBytes > maxBytes) {
+    const label = typeof name === "string" && name.length > 0 ? name : "<unnamed>";
+    log.warn(
+      `agy-compact: tool "${label}" is ${finalBytes} bytes after compaction (budget ${maxBytes} bytes); tight-budget clients such as Antigravity may drop it`,
+    );
+  }
+  return result;
 }
 
 /** True when a `tools/list` entry belongs to `profile`. Used by `browxai bridge`
