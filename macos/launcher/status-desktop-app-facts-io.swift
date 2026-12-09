@@ -116,14 +116,15 @@ func inspectAppBundleSigner(at url: URL, expectedBundleID: String? = nil) -> Des
 
 private let maxUncachedInfoPlistBytes = 1 << 20
 
-/// Read `<bundleURL>/Contents/Info.plist` directly from disk via `O_NOFOLLOW`
-/// + `PropertyListSerialization`, bypassing Foundation's process-lifetime
+/// Read `<bundleURL>/Contents/Info.plist` directly from disk via
+/// `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat` regular-file
+/// check + `PropertyListSerialization`, bypassing Foundation's process-lifetime
 /// `Bundle.infoDictionary` cache so write-time re-inspection always observes
-/// current on-disk `CFBundleIdentifier`, display name, and
-/// `LSApplicationCategoryType`.
+/// current on-disk `CFBundleIdentifier` and `LSApplicationCategoryType` and a
+/// planted FIFO never blocks the UI thread.
 func readUncachedInfoPlist(bundleURL: URL) -> [String: Any]? {
     let plistPath = bundleURL.appendingPathComponent("Contents/Info.plist").path
-    let fd = open(plistPath, O_RDONLY | O_NOFOLLOW)
+    let fd = open(plistPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard fd >= 0 else { return nil }
     defer { close(fd) }
     var st = stat()
@@ -169,7 +170,11 @@ func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> Desk
             return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
         }
     }
-    let name = desktopAppDisplayName(localizedInfo: nil, info: info)
+    // Preserve localized display names for the sheet (`localizedInfo` ONLY),
+    // while reading CFBundleIdentifier and LSApplicationCategoryType strictly
+    // from the uncached on-disk Info.plist above.
+    let localizedInfo = Bundle(url: url)?.localizedInfoDictionary
+    let name = desktopAppDisplayName(localizedInfo: localizedInfo, info: info)
     let appCategoryType = (info["LSApplicationCategoryType"] as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
     let signer = inspectAppBundleSigner(at: url, expectedBundleID: expectedBundleID)

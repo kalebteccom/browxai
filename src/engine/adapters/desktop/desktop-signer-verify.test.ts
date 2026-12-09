@@ -1,7 +1,10 @@
 // Tests for RFC 0025 Slice P7 signer teamId binding, BROWX_DESKTOP_APPS_TEAMS,
 // live desktop-lists alwaysAllowTeams, and fail-closed R4 signer re-verification.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { desktopAppsFrom, desktopAppsSourceFrom, desktopAppsTeamsFrom } from "./desktop-config.js";
 import { highReachCategory, highReachCategoryFromMacosAppCategory } from "./desktop-high-reach.js";
@@ -14,11 +17,14 @@ import { defaultDesktop, fakeHelper } from "./__fixtures__/fake-helper.js";
 import type { DesktopApp, DesktopDriver } from "../../desktop-types.js";
 import {
   MAX_FALLBACK_SCAN_BUNDLES,
+  MAX_INFO_PLIST_BYTES,
   OVERALL_VERIFY_BUDGET_MS,
   bufferContainsBundleId,
   buildMacosSignerRequirement,
+  createMacosSignerVerifyOperation,
   enclosingAppBundlePath,
   parseCodesignDisplay,
+  readBoundedInfoPlist,
   verifyMacosBundleSigner,
   verifyMacosDesktopAppSigner,
   type MacosDesktopSignerVerifier,
@@ -254,6 +260,7 @@ describe("high-reach extensions & structural LSApplicationCategoryType rule (RFC
 
 describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
   const emptyListDir = async () => [] as string[];
+  const fakeAcmePlist = async () => Buffer.from(ACME);
   const acmeDisplay =
     "Executable=/Applications/Acme.app/Contents/MacOS/Acme\nIdentifier=com.example.Acme\nCodeDirectory v=20500 flags=0x10000(runtime)\nTeamIdentifier=ABCDE12345\n";
 
@@ -280,7 +287,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
 
     const res = await verifyMacosDesktopAppSigner(
       { bundleId: "com.example.acme", expectedTeamId: "ABCDE12345" },
-      { run, listDir: emptyListDir },
+      { run, listDir: emptyListDir, readFileBytes: fakeAcmePlist },
     );
     expect(res).toEqual({ ok: true });
     const cs = calls.find((c) => c.file === "/usr/bin/codesign" && c.args.includes("--verify"));
@@ -369,6 +376,12 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
         "Executable=/Applications/Acme.app/Contents/MacOS/Acme\nIdentifier=com.example.Acme\nAuthority=Developer ID\nAuthority=Apple Root CA\nTeamIdentifier=ABCDE12345\n",
       ).valid,
     ).toBe(true);
+    // Reject any non-empty line lacking `=` (e.g. embedded newline after Executable=).
+    expect(
+      parseCodesignDisplay(
+        "Executable=/Applications/Legit.app\n/Contents/MacOS/evil\nIdentifier=com.example.Acme\nTeamIdentifier=ABCDE12345\n",
+      ).valid,
+    ).toBe(false);
 
     const nlRes = await verifyMacosDesktopAppSigner(
       { bundleId: ACME, expectedTeamId: "ABCDE12345" },
@@ -409,14 +422,14 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(
       await verifyMacosDesktopAppSigner(
         { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242 },
-        { run: reuseRun },
+        { run: reuseRun, readFileBytes: fakeAcmePlist },
       ),
     ).toEqual({ ok: false, reason: "pid-reused" });
 
     let clock = 10_000;
     const sharedDeadline = clock + OVERALL_VERIFY_BUDGET_MS;
     const budgetedRun: MacosSignerCommandRunner = async (file, args) => {
-      clock += 2_000;
+      clock += 5_000;
       if (file === "/usr/bin/mdfind") {
         return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
       }
@@ -434,7 +447,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(
       await verifyMacosDesktopAppSigner(
         { bundleId: ACME, expectedTeamId: "ABCDE12345", deadlineMs: sharedDeadline },
-        { run: budgetedRun, listDir: emptyListDir, now: () => clock },
+        { run: budgetedRun, listDir: emptyListDir, readFileBytes: fakeAcmePlist, now: () => clock },
       ),
     ).toEqual({ ok: false, reason: "verify-timeout" });
     const neverCalled = vi.fn<MacosSignerCommandRunner>();
@@ -479,7 +492,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(
       await verifyMacosDesktopAppSigner(
         { bundleId: ACME, expectedTeamId: "ABCDE12345" },
-        { run: failRun, listDir: emptyListDir },
+        { run: failRun, listDir: emptyListDir, readFileBytes: fakeAcmePlist },
       ),
     ).toEqual({ ok: false, reason: "signer-mismatch" });
 
@@ -493,10 +506,12 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
       return { status: 0, stdout: "", stderr: acmeDisplay };
     };
     expect(
-      await verifyMacosBundleSigner("/Applications/Acme.app", ACME, "ABCDE12345", devToolsRun),
+      await verifyMacosBundleSigner("/Applications/Acme.app", ACME, "ABCDE12345", devToolsRun, {
+        readFileBytes: fakeAcmePlist,
+      }),
     ).toEqual({ ok: false, reason: "high-reach-category" });
 
-    // 3. Overall 8s latency budget expires -> fail closed with verify-timeout.
+    // 3. Overall latency budget expires -> fail closed with verify-timeout.
     let clock = 1_000;
     const slowRun: MacosSignerCommandRunner = async (file, args, opts) => {
       expect(opts?.timeoutMs).toBeLessThanOrEqual(5_000);
@@ -509,6 +524,7 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(
       await verifyMacosBundleSigner("/Applications/Acme.app", ACME, "ABCDE12345", slowRun, {
         now: () => clock,
+        readFileBytes: fakeAcmePlist,
       }),
     ).toEqual({ ok: false, reason: "verify-timeout" });
 
@@ -587,10 +603,158 @@ describe("verifyMacosDesktopAppSigner (fake runner & real macOS)", () => {
     expect(
       await verifyMacosDesktopAppSigner(
         { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242 },
-        { run: pidRun },
+        { run: pidRun, readFileBytes: fakeAcmePlist },
       ),
     ).toEqual({ ok: false, reason: "signer-mismatch" });
     expect(pidCalls.some((c) => c.args.includes("comm="))).toBe(false);
+  });
+
+  it("refuses FIFO, symlink to /dev/zero, and oversized >256 KiB Info.plist without blocking or spawning plutil", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "browxai-plist-guard-"));
+    try {
+      const makeApp = (name: string) => {
+        const contents = join(dir, name, "Contents");
+        mkdirSync(contents, { recursive: true });
+        return { app: join(dir, name), plist: join(contents, "Info.plist") };
+      };
+      const fifoApp = makeApp("Fifo.app");
+      execFileSync("mkfifo", [fifoApp.plist]);
+      const symZeroApp = makeApp("SymZero.app");
+      symlinkSync("/dev/zero", symZeroApp.plist);
+      const bigApp = makeApp("Big.app");
+      writeFileSync(bigApp.plist, Buffer.alloc(MAX_INFO_PLIST_BYTES + 1, 0x41));
+
+      const t0 = Date.now();
+      await expect(readBoundedInfoPlist(fifoApp.plist)).rejects.toThrow();
+      await expect(readBoundedInfoPlist(symZeroApp.plist)).rejects.toThrow();
+      await expect(readBoundedInfoPlist(bigApp.plist)).rejects.toThrow();
+      expect(Date.now() - t0).toBeLessThan(2_000);
+
+      const neverPlutil = vi.fn<MacosSignerCommandRunner>(async () => ({
+        status: 0,
+        stdout: "",
+        stderr: "",
+      }));
+      expect(await verifyMacosBundleSigner(fifoApp.app, ACME, "ABCDE12345", neverPlutil)).toEqual({
+        ok: false,
+        reason: "plist-mismatch",
+      });
+      expect(
+        await verifyMacosBundleSigner(symZeroApp.app, ACME, "ABCDE12345", neverPlutil),
+      ).toEqual({ ok: false, reason: "plist-mismatch" });
+      expect(await verifyMacosBundleSigner(bigApp.app, ACME, "ABCDE12345", neverPlutil)).toEqual({
+        ok: false,
+        reason: "plist-mismatch",
+      });
+      expect(neverPlutil).not.toHaveBeenCalled();
+
+      // Directory scan also skips FIFO/symlink/oversized apps without ever spawning plutil.
+      const scanRun = vi.fn<MacosSignerCommandRunner>(async (file) =>
+        file === "/usr/bin/mdfind"
+          ? { status: 0, stdout: "", stderr: "" }
+          : { status: 1, stdout: "", stderr: "" },
+      );
+      expect(
+        await verifyMacosDesktopAppSigner(
+          { bundleId: ACME, expectedTeamId: "ABCDE12345" },
+          {
+            run: scanRun,
+            home: dir,
+            listDir: async (d) =>
+              d === join(dir, "Applications") ? [] : d === "/Applications" ? [] : [],
+          },
+        ),
+      ).toEqual({ ok: false, reason: "bundle-not-found" });
+      // Put Fifo.app and SymZero.app inside <home>/Applications and verify plutil is never spawned.
+      mkdirSync(join(dir, "Applications", "Fifo.app", "Contents"), { recursive: true });
+      execFileSync("mkfifo", [join(dir, "Applications", "Fifo.app", "Contents", "Info.plist")]);
+      mkdirSync(join(dir, "Applications", "SymZero.app", "Contents"), { recursive: true });
+      symlinkSync("/dev/zero", join(dir, "Applications", "SymZero.app", "Contents", "Info.plist"));
+      const scanCalls: string[] = [];
+      expect(
+        await verifyMacosDesktopAppSigner(
+          { bundleId: ACME, expectedTeamId: "ABCDE12345" },
+          {
+            run: async (file) => {
+              scanCalls.push(file);
+              return file === "/usr/bin/mdfind"
+                ? { status: 0, stdout: "", stderr: "" }
+                : { status: 1, stdout: "", stderr: "" };
+            },
+            home: dir,
+            listDir: async (d) =>
+              d === join(dir, "Applications") ? ["Fifo.app", "SymZero.app"] : [],
+          },
+        ),
+      ).toEqual({ ok: false, reason: "bundle-not-found" });
+      expect(scanCalls).not.toContain("/usr/bin/plutil");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caches on-disk bundle verification per (realpath, mtimeMs) within one operation and re-verifies when mtime changes", async () => {
+    let mtime = 1000;
+    let bundleStrictVerifyCalls = 0;
+    let pidStrictVerifyCalls = 0;
+    const run: MacosSignerCommandRunner = async (file, args) => {
+      if (file === "/usr/bin/mdfind") {
+        return { status: 0, stdout: "/Applications/Acme.app\0", stderr: "" };
+      }
+      if (file === "/bin/ps") {
+        return { status: 0, stdout: "Wed Dec  9 04:00:01 2026\n", stderr: "" };
+      }
+      if (file === "/usr/bin/plutil") {
+        return args[1] === "CFBundleIdentifier"
+          ? { status: 0, stdout: `${ACME}\n`, stderr: "" }
+          : { status: 1, stdout: "", stderr: "" };
+      }
+      if (file === "/usr/bin/codesign") {
+        if (args[0] === "-d") return { status: 0, stdout: "", stderr: acmeDisplay };
+        const target = args[args.length - 1];
+        if (target === "4242") pidStrictVerifyCalls += 1;
+        else bundleStrictVerifyCalls += 1;
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 1, stdout: "", stderr: "" };
+    };
+    const deps = {
+      run,
+      listDir: emptyListDir,
+      readFileBytes: fakeAcmePlist,
+      resolveRealPath: async (p: string) => p,
+      statMtimeMs: async () => mtime,
+    };
+    const op = createMacosSignerVerifyOperation();
+    // 1. Pre-launch disk verification populates intra-operation cache.
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", operation: op },
+        deps,
+      ),
+    ).toEqual({ ok: true });
+    expect(bundleStrictVerifyCalls).toBe(1);
+
+    // 2. Post-launch PID verification runs live PID check, hits cache for unchanged on-disk bundle!
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242, operation: op },
+        deps,
+      ),
+    ).toEqual({ ok: true });
+    expect(pidStrictVerifyCalls).toBe(1);
+    expect(bundleStrictVerifyCalls).toBe(1);
+
+    // 3. When mtime changes, intra-operation cache misses and re-verifies on-disk bundle!
+    mtime = 2000;
+    expect(
+      await verifyMacosDesktopAppSigner(
+        { bundleId: ACME, expectedTeamId: "ABCDE12345", pid: 4242, operation: op },
+        deps,
+      ),
+    ).toEqual({ ok: true });
+    expect(pidStrictVerifyCalls).toBe(2);
+    expect(bundleStrictVerifyCalls).toBe(2);
   });
 
   it.runIf(process.platform === "darwin")(

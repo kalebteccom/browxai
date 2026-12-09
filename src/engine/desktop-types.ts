@@ -363,6 +363,13 @@ export type DesktopAppVerdict =
 /** The per-session counters (RFC 0016 G11). */
 export type DesktopLimitKind = "input" | "launch" | "focus";
 
+/** Per-operation context shared across pre- and post-launch R4 signer
+ *  verification calls (one overall deadline plus intra-operation bundle cache). */
+export interface DesktopSignerVerifyOperation {
+  readonly deadlineMs: number;
+  readonly bundleCache: Map<string, { ok: true }>;
+}
+
 /** The session's policy, bound to the operator's allowlist and limits. */
 export interface DesktopGuard {
   /** Parse an identity string in this OS's allowlist form, or throw. */
@@ -392,7 +399,7 @@ export interface DesktopGuard {
     verb: DesktopAppVerb,
     identity: string,
     pid?: number,
-    deadlineMs?: number,
+    operation?: DesktopSignerVerifyOperation,
   ): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 

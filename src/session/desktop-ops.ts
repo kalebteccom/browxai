@@ -22,7 +22,7 @@ import {
   unlockableWindowError,
 } from "../engine/adapters/desktop/desktop-fence.js";
 import { isConfirmDenial, type ConfirmDecision } from "../policy/confirm.js";
-import { OVERALL_VERIFY_BUDGET_MS } from "../engine/adapters/desktop/desktop-signer-verify.js";
+import { createMacosSignerVerifyOperation } from "../engine/adapters/desktop/desktop-signer-verify.js";
 import { log } from "../util/logging.js";
 
 /** Asks a person about one app. `facts.category` is the app's built-in
@@ -63,17 +63,18 @@ export async function launchDesktopApp(
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   // RFC 0025 P7: Re-verify macOS code signature and bound signer teamId before
   // permitting a silent R4/R5 launch. Pre-launch and post-launch PID checks
-  // share ONE 8,000 ms overall deadline. Fail closed to an interactive prompt.
-  const r4VerifyDeadlineMs =
+  // share ONE 20 s overall deadline and intra-operation (realpath, mtimeMs)
+  // bundle cache. Fail closed to a non-rememberable prompt on any error.
+  const r4VerifyOp =
     verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner
-      ? Date.now() + OVERALL_VERIFY_BUDGET_MS
+      ? createMacosSignerVerifyOperation()
       : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
     const signerCheck = await handle.guard.verifySavedAllowSigner(
       "launch",
       identity,
       undefined,
-      r4VerifyDeadlineMs,
+      r4VerifyOp,
     );
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
@@ -135,7 +136,7 @@ export async function launchDesktopApp(
       "launch",
       identity,
       app.pid,
-      r4VerifyDeadlineMs,
+      r4VerifyOp,
     );
     if (!pidCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {

@@ -83,7 +83,7 @@ import {
   type DesktopPolicyRuntime,
 } from "./desktop-prompt-cooldown.js";
 import {
-  OVERALL_VERIFY_BUDGET_MS,
+  createMacosSignerVerifyOperation,
   type MacosDesktopSignerVerifier,
 } from "./desktop-signer-verify.js";
 
@@ -309,20 +309,15 @@ export async function launchDesktopSession(
   let verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   // RFC 0025 P7: Re-verify the macOS code signature and bound signer teamId
-  // before permitting a silent R4/R5 open. Both pre-verdict and pre-lease
-  // checks share ONE 8,000 ms overall deadline. Fail closed to an interactive
-  // prompt (no rememberable, no silent open notice) on any mismatch or error.
-  const r4VerifyDeadlineMs =
+  // before permitting a silent R4/R5 open. Pre-verdict and pre-lease checks
+  // share ONE 20 s overall deadline and intra-operation (realpath, mtimeMs)
+  // bundle cache. Fail closed to a non-rememberable prompt on any error.
+  const r4VerifyOp =
     verdict.kind === "allow" && verdict.openNoticeVia
-      ? (deps.now ?? Date.now)() + OVERALL_VERIFY_BUDGET_MS
+      ? createMacosSignerVerifyOperation(deps.now ?? Date.now)
       : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia) {
-    const signerCheck = await guard.verifySavedAllowSigner(
-      "open",
-      identity,
-      undefined,
-      r4VerifyDeadlineMs,
-    );
+    const signerCheck = await guard.verifySavedAllowSigner("open", identity, undefined, r4VerifyOp);
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
         platform,
@@ -414,14 +409,14 @@ export async function launchDesktopSession(
       );
     }
     // Re-verify the running process's exact bundle signature immediately before
-    // claiming the lease on a silent R4/R5 open (sharing the single 8s budget),
-    // blocking a rogue running binary swap or PID reuse.
+    // claiming the lease on a silent R4/R5 open (sharing the single 20 s budget
+    // and intra-operation bundle cache), blocking a rogue binary swap or PID reuse.
     if (verdict.kind === "allow" && verdict.openNoticeVia) {
       const pidSignerCheck = await guard.verifySavedAllowSigner(
         "open",
         identity,
         app.pid,
-        r4VerifyDeadlineMs,
+        r4VerifyOp,
       );
       if (!pidSignerCheck.ok) {
         log.warn("desktop-allow-signer-mismatch", {

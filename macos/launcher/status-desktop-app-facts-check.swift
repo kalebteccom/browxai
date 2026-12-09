@@ -494,6 +494,46 @@ extension StatusModelCheck {
                         "uncached plist: immediately sees updated Info.plist on disk despite Bundle cache")
                 }
             }
+
+            // Localized display name preservation: localizedInfoDictionary provides
+            // the localized display name ONLY, while CFBundleIdentifier and
+            // LSApplicationCategoryType still come strictly from uncached Info.plist.
+            let locAppURL = URL(fileURLWithPath: dir).appendingPathComponent("Localized.app", isDirectory: true)
+            let locContentsURL = locAppURL.appendingPathComponent("Contents", isDirectory: true)
+            let locEnURL = locContentsURL.appendingPathComponent("Resources/en.lproj", isDirectory: true)
+            try? fm.createDirectory(at: locEnURL, withIntermediateDirectories: true)
+            let locPlist: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Localized",
+                "CFBundleDisplayName": "Unlocalized Name",
+                "LSApplicationCategoryType": "public.app-category.productivity",
+            ]
+            if let ld = try? PropertyListSerialization.data(fromPropertyList: locPlist, format: .xml, options: 0) {
+                try? ld.write(to: locContentsURL.appendingPathComponent("Info.plist"))
+                try? Data("\"CFBundleDisplayName\" = \"Localized Sheet Name\";\n".utf8)
+                    .write(to: locEnURL.appendingPathComponent("InfoPlist.strings"))
+                let locFacts = inspectAppBundleFacts(at: locAppURL, expectedBundleID: "com.example.Localized")
+                check(
+                    locFacts.displayName == "Localized Sheet Name"
+                        && locFacts.appCategoryType == "public.app-category.productivity",
+                    "uncached plist: preserves localized display name while keeping uncached id and category")
+            }
+
+            // Planted FIFO at Contents/Info.plist MUST return nil immediately
+            // without blocking (O_NONBLOCK + S_IFREG check).
+            let fifoAppURL = URL(fileURLWithPath: dir).appendingPathComponent("Fifo.app", isDirectory: true)
+            let fifoContentsURL = fifoAppURL.appendingPathComponent("Contents", isDirectory: true)
+            let fifoPath = fifoContentsURL.appendingPathComponent("Info.plist").path
+            try? fm.createDirectory(at: fifoContentsURL, withIntermediateDirectories: true)
+            if mkfifo(fifoPath, 0o600) == 0 {
+                let t0 = Date()
+                let fifoPlist = readUncachedInfoPlist(bundleURL: fifoAppURL)
+                let elapsed = Date().timeIntervalSince(t0)
+                check(
+                    fifoPlist == nil && elapsed < 1.0,
+                    "uncached plist: planted FIFO returns nil immediately without blocking")
+            } else {
+                check(false, "uncached plist: mkfifo succeeded for FIFO refusal test")
+            }
         }
     }
 }

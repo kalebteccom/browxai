@@ -12,31 +12,42 @@
 //   scans, rejecting any candidate path containing control characters (`\n`/`\r`),
 //   prefiltering Info.plist bytes across ASCII/UTF-8, UTF-16BE, and UTF-16LE, and
 //   capping `plutil` invocations at `MAX_FALLBACK_SCAN_BUNDLES = 128`.
-// - Shares a single 8,000 ms overall deadline (`deadlineMs`) across pre- and
-//   post-launch checks AND async filesystem calls (`readdir`/`readFile`/`realpath`).
+// - Uses bounded `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `fstat`
+//   regular-file <= 256 KiB reads for every `Info.plist` inspection so a
+//   planted FIFO or symlink to `/dev/zero` never blocks or allocates unbounded memory.
+// - Shares a single 20,000 ms overall deadline (`operation.deadlineMs`) AND an
+//   intra-operation `(realpath, mtimeMs)` on-disk bundle cache (`operation.bundleCache`)
+//   across pre- and post-launch checks and async filesystem calls.
 
-import { execFile } from "node:child_process";
-import { readFile, readdir, realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   DESKTOP_SIGNER_APPLE,
   isValidDesktopSignerTeamId,
 } from "../../../helper/operator-desktop-frames.js";
+import type { DesktopSignerVerifyOperation } from "../../desktop-types.js";
 import { highReachCategoryFromMacosAppCategory } from "./desktop-high-reach.js";
 import {
   BudgetedRunner,
   MAX_CANDIDATE_BUNDLES,
   MAX_FALLBACK_SCAN_BUNDLES,
+  MAX_INFO_PLIST_BYTES,
   MAX_RAW_APP_ENTRIES_WALKED,
   OVERALL_VERIFY_BUDGET_MS,
   PER_SPAWN_VERIFY_TIMEOUT_MS,
   bufferContainsBundleId,
   buildMacosSignerRequirement,
+  createMacosSignerVerifyOperation,
+  defaultRunCommand,
+  defaultStatMtimeMs,
   enclosingAppBundlePath,
   hasControlChars,
   isStrictMacosBundleId,
   parseCodesignDisplay,
+  readBoundedInfoPlist,
+  resolveBundleCacheKey,
+  type BundleFsDeps,
   type MacosSignerCommandOptions,
   type MacosSignerCommandResult,
   type MacosSignerCommandRunner,
@@ -45,12 +56,15 @@ import {
 export {
   MAX_CANDIDATE_BUNDLES,
   MAX_FALLBACK_SCAN_BUNDLES,
+  MAX_INFO_PLIST_BYTES,
   OVERALL_VERIFY_BUDGET_MS,
   PER_SPAWN_VERIFY_TIMEOUT_MS,
   bufferContainsBundleId,
   buildMacosSignerRequirement,
+  createMacosSignerVerifyOperation,
   enclosingAppBundlePath,
   parseCodesignDisplay,
+  readBoundedInfoPlist,
   type MacosSignerCommandOptions,
   type MacosSignerCommandResult,
   type MacosSignerCommandRunner,
@@ -60,7 +74,6 @@ const CODESIGN = "/usr/bin/codesign";
 const PLUTIL = "/usr/bin/plutil";
 const MDFIND = "/usr/bin/mdfind";
 const PS = "/bin/ps";
-const MAX_PLIST_PREFILTER_BYTES = 262_144;
 
 export type MacosSignerFailureReason =
   | "invalid-bundle-id"
@@ -86,8 +99,10 @@ export interface MacosSignerVerifyRequest {
   pid?: number;
   allowHighReach?: boolean;
   /** Shared absolute deadline (ms since epoch) so pre- and post-launch checks
-   *  for a single open/launch share one 8,000 ms overall budget. */
+   *  for a single open/launch share one overall budget. */
   deadlineMs?: number;
+  /** Shared per-operation context (overall deadline + intra-operation bundle cache). */
+  operation?: DesktopSignerVerifyOperation;
 }
 
 export type MacosDesktopSignerVerifier = (
@@ -99,40 +114,10 @@ export interface MacosSignerVerifyDeps {
   listDir?: (dir: string) => Promise<string[]>;
   readFileBytes?: (path: string) => Promise<Buffer>;
   resolveRealPath?: (path: string) => Promise<string>;
+  statMtimeMs?: (path: string) => Promise<number>;
   home?: string;
   now?: () => number;
   budgetMs?: number;
-}
-
-function defaultRunCommand(
-  file: string,
-  args: readonly string[],
-  opts?: MacosSignerCommandOptions,
-): Promise<MacosSignerCommandResult> {
-  const timeout = Math.max(
-    1,
-    Math.min(PER_SPAWN_VERIFY_TIMEOUT_MS, opts?.timeoutMs ?? PER_SPAWN_VERIFY_TIMEOUT_MS),
-  );
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      [...args],
-      {
-        encoding: "utf8",
-        timeout,
-        killSignal: "SIGKILL",
-        maxBuffer: 1 << 20,
-        cwd: opts?.cwd,
-        env: { PATH: "/usr/bin:/bin" },
-      },
-      (err, stdout, stderr) => {
-        const execErr = err as { code?: unknown; killed?: boolean; signal?: string } | null;
-        const timedOut = Boolean(execErr?.killed || execErr?.signal === "SIGKILL");
-        const status = err ? (typeof execErr?.code === "number" ? execErr.code : null) : 0;
-        resolve({ status, stdout: stdout ?? "", stderr: stderr ?? "", timedOut });
-      },
-    );
-  });
 }
 
 async function readPlistKey(
@@ -161,11 +146,36 @@ async function verifyBundleWithRunner(
   expectedTeamId: string,
   runner: BudgetedRunner,
   allowHighReach: boolean,
+  fsDeps: BundleFsDeps,
+  bundleCache?: Map<string, { ok: true }>,
 ): Promise<MacosSignerVerifyResult> {
   if (!isStrictMacosBundleId(expectedBundleId)) return { ok: false, reason: "invalid-bundle-id" };
   if (!isValidDesktopSignerTeamId(expectedTeamId)) return { ok: false, reason: "invalid-team-id" };
   const bundle = enclosingAppBundlePath(bundlePath);
   if (!bundle) return { ok: false, reason: "bundle-not-found" };
+  let cacheKey: string | null = null;
+  if (bundleCache) {
+    const keyRes = await resolveBundleCacheKey(
+      bundle,
+      expectedBundleId,
+      expectedTeamId,
+      allowHighReach,
+      runner,
+      fsDeps,
+    );
+    if (keyRes.timedOut) return { ok: false, reason: "verify-timeout" };
+    cacheKey = keyRes.key;
+    if (cacheKey && bundleCache.has(cacheKey)) return { ok: true };
+  }
+  // Guard `plutil` with a bounded non-blocking regular-file read (`<= 256 KiB`,
+  // `O_NOFOLLOW | O_NONBLOCK`) so a FIFO or `/dev/zero` symlink never hangs `plutil`.
+  const plistGuard = await runner.runFs(() =>
+    fsDeps.readFileBytes(`${bundle}/Contents/Info.plist`),
+  );
+  if (plistGuard.timedOut) return { ok: false, reason: "verify-timeout" };
+  if (!plistGuard.ok || plistGuard.value.length > MAX_INFO_PLIST_BYTES) {
+    return { ok: false, reason: "plist-mismatch" };
+  }
   const idRes = await readPlistKey(runner, bundle, "CFBundleIdentifier");
   if (idRes.timedOut) return { ok: false, reason: "verify-timeout" };
   if (
@@ -187,14 +197,14 @@ async function verifyBundleWithRunner(
   const verify = await runner.exec(
     CODESIGN,
     ["--verify", "--strict", `-R=${requirement}`, "--", bundle],
-    "/",
+    { cwd: "/", maxTimeoutMs: OVERALL_VERIFY_BUDGET_MS },
   );
   if (!verify) return { ok: false, reason: "verify-timeout" };
   if (verify.status !== 0) {
     return { ok: false, reason: verify.status === null ? "verify-failed" : "signer-mismatch" };
   }
   if (expectedTeamId !== DESKTOP_SIGNER_APPLE) {
-    const display = await runner.exec(CODESIGN, ["-d", "-v", "--", bundle], "/");
+    const display = await runner.exec(CODESIGN, ["-d", "-v", "--", bundle], { cwd: "/" });
     if (!display) return { ok: false, reason: "verify-timeout" };
     if (display.status !== 0) {
       return { ok: false, reason: display.status === null ? "verify-failed" : "signer-mismatch" };
@@ -210,11 +220,12 @@ async function verifyBundleWithRunner(
       return { ok: false, reason: "signer-mismatch" };
     }
   }
+  if (bundleCache && cacheKey) bundleCache.set(cacheKey, { ok: true });
   return { ok: true };
 }
 
 /** Verify one specific macOS `.app` bundle against `expectedBundleId` and
- *  `expectedTeamId` using `plutil` + `codesign --verify --strict -R=...`. */
+ *  `expectedTeamId` using bounded plist reads + `plutil` + `codesign --verify --strict -R=...`. */
 export async function verifyMacosBundleSigner(
   bundlePath: string,
   expectedBundleId: string,
@@ -225,6 +236,10 @@ export async function verifyMacosBundleSigner(
     now?: () => number;
     budgetMs?: number;
     deadlineMs?: number;
+    readFileBytes?: (path: string) => Promise<Buffer>;
+    resolveRealPath?: (path: string) => Promise<string>;
+    statMtimeMs?: (path: string) => Promise<number>;
+    bundleCache?: Map<string, { ok: true }>;
   } = {},
 ): Promise<MacosSignerVerifyResult> {
   const now = opts.now ?? Date.now;
@@ -236,6 +251,12 @@ export async function verifyMacosBundleSigner(
     expectedTeamId,
     runner,
     opts.allowHighReach === true,
+    {
+      readFileBytes: opts.readFileBytes ?? readBoundedInfoPlist,
+      resolveRealPath: opts.resolveRealPath ?? ((p) => realpath(p)),
+      statMtimeMs: opts.statMtimeMs ?? defaultStatMtimeMs,
+    },
+    opts.bundleCache,
   );
 }
 
@@ -246,7 +267,7 @@ async function readPidStartTime(
   runner: BudgetedRunner,
   pidArg: string,
 ): Promise<{ timedOut: true } | { timedOut: false; lstart: string | null }> {
-  const res = await runner.exec(PS, ["-p", pidArg, "-o", "lstart="], "/");
+  const res = await runner.exec(PS, ["-p", pidArg, "-o", "lstart="], { cwd: "/" });
   if (!res) return { timedOut: true };
   if (res.status !== 0) return { timedOut: false, lstart: null };
   const lstart = res.stdout.trim();
@@ -257,13 +278,16 @@ async function readPidStartTime(
 /** Verify a live running macOS PID via kernel-backed `codesign` queries
  *  (`SecCodeCopyGuestWithAttributes(pid)`), bounding the window with `lstart`
  *  before and after verification to catch PID reuse, then verify the
- *  kernel-reported enclosing `.app` bundle on disk. */
+ *  kernel-reported enclosing `.app` bundle on disk (reusing intra-operation
+ *  `(realpath, mtimeMs)` cache when unchanged). */
 async function verifyPidWithRunner(
   pid: number,
   expectedBundleId: string,
   expectedTeamId: string,
   runner: BudgetedRunner,
   allowHighReach: boolean,
+  fsDeps: BundleFsDeps,
+  bundleCache?: Map<string, { ok: true }>,
 ): Promise<MacosSignerVerifyResult> {
   if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "pid-bundle-not-found" };
   const pidArg = String(pid);
@@ -271,7 +295,7 @@ async function verifyPidWithRunner(
   if (startBefore.timedOut) return { ok: false, reason: "verify-timeout" };
   if (!startBefore.lstart) return { ok: false, reason: "pid-bundle-not-found" };
 
-  const display = await runner.exec(CODESIGN, ["-d", "-v", "--", pidArg], "/");
+  const display = await runner.exec(CODESIGN, ["-d", "-v", "--", pidArg], { cwd: "/" });
   if (!display) return { ok: false, reason: "verify-timeout" };
   if (display.status !== 0) return { ok: false, reason: "pid-bundle-not-found" };
   const parsed = parseCodesignDisplay(display.stderr);
@@ -292,7 +316,7 @@ async function verifyPidWithRunner(
   const liveVerify = await runner.exec(
     CODESIGN,
     ["--verify", "--strict", `-R=${requirement}`, "--", pidArg],
-    "/",
+    { cwd: "/", maxTimeoutMs: OVERALL_VERIFY_BUDGET_MS },
   );
   if (!liveVerify) return { ok: false, reason: "verify-timeout" };
   if (liveVerify.status !== 0) {
@@ -304,6 +328,8 @@ async function verifyPidWithRunner(
     expectedTeamId,
     runner,
     allowHighReach,
+    fsDeps,
+    bundleCache,
   );
   if (!bundleCheck.ok) return bundleCheck;
 
@@ -394,9 +420,11 @@ async function resolveInstalledBundlePaths(
       if (seen.has(k.key)) continue;
       const readRes = await runner.runFs(() => readFileBytes(`${candidate}/Contents/Info.plist`));
       if (readRes.timedOut) return { candidates, timedOut: true };
+      // Skip non-regular, symlinked, missing, oversized (>256 KiB), or
+      // non-matching plists without ever handing them to `plutil`.
       if (
-        readRes.ok &&
-        readRes.value.length <= MAX_PLIST_PREFILTER_BYTES &&
+        !readRes.ok ||
+        readRes.value.length > MAX_INFO_PLIST_BYTES ||
         !bufferContainsBundleId(readRes.value, targetLower)
       ) {
         continue;
@@ -417,7 +445,7 @@ async function resolveInstalledBundlePaths(
 }
 
 /** Re-verify a macOS app's code signature and signer team before a silent R4
- *  open or launch, sharing a single 8,000 ms deadline (`req.deadlineMs`). */
+ *  open or launch, sharing one overall deadline and intra-operation bundle cache. */
 export async function verifyMacosDesktopAppSigner(
   req: MacosSignerVerifyRequest,
   deps: MacosSignerVerifyDeps = {},
@@ -426,18 +454,35 @@ export async function verifyMacosDesktopAppSigner(
   if (!isValidDesktopSignerTeamId(req.expectedTeamId))
     return { ok: false, reason: "invalid-team-id" };
   const now = deps.now ?? Date.now;
-  const deadlineMs = req.deadlineMs ?? now() + (deps.budgetMs ?? OVERALL_VERIFY_BUDGET_MS);
+  const deadlineMs =
+    req.operation?.deadlineMs ??
+    req.deadlineMs ??
+    now() + (deps.budgetMs ?? OVERALL_VERIFY_BUDGET_MS);
+  const bundleCache = req.operation?.bundleCache;
   const runner = new BudgetedRunner(deps.run ?? defaultRunCommand, now, deadlineMs);
   const allowHighReach = req.allowHighReach === true;
+  const fsDeps: BundleFsDeps = {
+    readFileBytes: deps.readFileBytes ?? readBoundedInfoPlist,
+    resolveRealPath: deps.resolveRealPath ?? ((p) => realpath(p)),
+    statMtimeMs: deps.statMtimeMs ?? defaultStatMtimeMs,
+  };
   if (req.pid !== undefined) {
-    return verifyPidWithRunner(req.pid, req.bundleId, req.expectedTeamId, runner, allowHighReach);
+    return verifyPidWithRunner(
+      req.pid,
+      req.bundleId,
+      req.expectedTeamId,
+      runner,
+      allowHighReach,
+      fsDeps,
+      bundleCache,
+    );
   }
   const scan = await resolveInstalledBundlePaths(
     req.bundleId,
     runner,
     deps.listDir ?? ((dir) => readdir(dir)),
-    deps.readFileBytes ?? ((p) => readFile(p)),
-    deps.resolveRealPath ?? ((p) => realpath(p)),
+    fsDeps.readFileBytes,
+    fsDeps.resolveRealPath,
     deps.home ?? homedir(),
   );
   if (scan.timedOut) return { ok: false, reason: "verify-timeout" };
@@ -454,6 +499,8 @@ export async function verifyMacosDesktopAppSigner(
       req.expectedTeamId,
       runner,
       allowHighReach,
+      fsDeps,
+      bundleCache,
     );
     if (!check.ok) return check;
   }

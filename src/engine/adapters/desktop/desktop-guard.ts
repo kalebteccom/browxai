@@ -9,6 +9,7 @@ import type {
   DesktopGuard,
   DesktopLimitKind,
   DesktopPlatform,
+  DesktopSignerVerifyOperation,
 } from "../../desktop-types.js";
 import { desktopAppVerdict, isBuiltInBanned } from "./desktop-app-policy.js";
 import { onDesktopList } from "./desktop-config.js";
@@ -178,7 +179,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     verb: DesktopAppVerb,
     identity: string,
     pid?: number,
-    deadlineMs?: number,
+    operation?: DesktopSignerVerifyOperation,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (this.platform !== "macos" || verb === "quit") return { ok: true };
     const id = parseIdentity(this.platform, identity);
@@ -193,7 +194,7 @@ export class SessionDesktopGuard implements DesktopGuard {
       expectedTeamId,
       allowHighReach: this.highReachAlwaysAllow,
       ...(pid !== undefined ? { pid } : {}),
-      ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+      ...(operation !== undefined ? { operation, deadlineMs: operation.deadlineMs } : {}),
     });
   }
 }

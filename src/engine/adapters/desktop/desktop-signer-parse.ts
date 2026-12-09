@@ -2,14 +2,22 @@
 // and deadline-budget helpers for macOS R4 code-signature verification
 // (RFC 0025 Slice P7).
 
+import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import {
   DESKTOP_SIGNER_APPLE,
   isValidDesktopSignerTeamId,
 } from "../../../helper/operator-desktop-frames.js";
+import type { DesktopSignerVerifyOperation } from "../../desktop-types.js";
 import type { MacosCommandResult } from "./macos-helper-bundle.js";
 
 export const PER_SPAWN_VERIFY_TIMEOUT_MS = 5_000;
-export const OVERALL_VERIFY_BUDGET_MS = 8_000;
+/** Single-operation overall R4 verification budget: `min(20_000, max(8_000,
+ *  3 * slowestMeasuredMs))` from macOS empirical timings (Xcode 18.6 s, VS Code
+ *  0.58 s, Chrome 0.20 s, Safari 0.12 s, Notes 0.05 s). */
+export const OVERALL_VERIFY_BUDGET_MS = 20_000;
+export const MAX_INFO_PLIST_BYTES = 262_144;
 export const MAX_CANDIDATE_BUNDLES = 16;
 /** Cap on prefilter-surviving bundles that invoke `plutil` during standard
  *  application directory scanning (not raw `.app` count, since ordinary Macs
@@ -36,8 +44,142 @@ export type MacosSignerCommandRunner = (
   opts?: MacosSignerCommandOptions,
 ) => Promise<MacosSignerCommandResult>;
 
+export function createMacosSignerVerifyOperation(
+  now: () => number = Date.now,
+  budgetMs: number = OVERALL_VERIFY_BUDGET_MS,
+): DesktopSignerVerifyOperation {
+  return {
+    deadlineMs: now() + budgetMs,
+    bundleCache: new Map<string, { ok: true }>(),
+  };
+}
+
+export function bundleVerifyCacheKey(
+  realBundlePath: string,
+  bundleMtimeMs: number,
+  plistMtimeMs: number,
+  expectedBundleIdLower: string,
+  expectedTeamId: string,
+  allowHighReach: boolean,
+): string {
+  return [
+    realBundlePath,
+    String(bundleMtimeMs),
+    String(plistMtimeMs),
+    expectedBundleIdLower,
+    expectedTeamId,
+    allowHighReach ? "1" : "0",
+  ].join("\0");
+}
+
 export function isStrictMacosBundleId(raw: string): boolean {
   return raw.length > 0 && raw.length <= 1_024 && STRICT_BUNDLE_ID_RE.test(raw);
+}
+
+/** Read an `Info.plist` safely with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`,
+ *  `fstat` verifying a regular file `<= 256 KiB`, and a bounded read loop so a
+ *  planted FIFO or symlink to `/dev/zero` fails closed immediately. */
+export async function readBoundedInfoPlist(path: string): Promise<Buffer> {
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const fh = await open(path, flags);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_INFO_PLIST_BYTES) {
+      throw new Error("plist-not-bounded-regular-file");
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.allocUnsafe(Math.min(16_384, MAX_INFO_PLIST_BYTES + 1));
+    while (total <= MAX_INFO_PLIST_BYTES) {
+      const want = Math.min(chunk.length, MAX_INFO_PLIST_BYTES + 1 - total);
+      const { bytesRead } = await fh.read(chunk, 0, want, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_INFO_PLIST_BYTES) throw new Error("plist-exceeds-size-limit");
+      chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+    }
+    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+export interface BundleFsDeps {
+  readFileBytes: (path: string) => Promise<Buffer>;
+  resolveRealPath: (path: string) => Promise<string>;
+  statMtimeMs: (path: string) => Promise<number>;
+}
+
+export function defaultRunCommand(
+  file: string,
+  args: readonly string[],
+  opts?: MacosSignerCommandOptions,
+): Promise<MacosSignerCommandResult> {
+  const timeout = Math.max(
+    1,
+    Math.min(OVERALL_VERIFY_BUDGET_MS, opts?.timeoutMs ?? PER_SPAWN_VERIFY_TIMEOUT_MS),
+  );
+  return new Promise((resolve) => {
+    execFile(
+      file,
+      [...args],
+      {
+        encoding: "utf8",
+        timeout,
+        killSignal: "SIGKILL",
+        maxBuffer: 1 << 20,
+        cwd: opts?.cwd,
+        env: { PATH: "/usr/bin:/bin" },
+      },
+      (err, stdout, stderr) => {
+        const execErr = err as { code?: unknown; killed?: boolean; signal?: string } | null;
+        const timedOut = Boolean(execErr?.killed || execErr?.signal === "SIGKILL");
+        const status = err ? (typeof execErr?.code === "number" ? execErr.code : null) : 0;
+        resolve({ status, stdout: stdout ?? "", stderr: stderr ?? "", timedOut });
+      },
+    );
+  });
+}
+
+export async function resolveBundleCacheKey(
+  bundle: string,
+  expectedBundleId: string,
+  expectedTeamId: string,
+  allowHighReach: boolean,
+  runner: BudgetedRunner,
+  fsDeps: BundleFsDeps,
+): Promise<{ timedOut: true } | { timedOut: false; key: string | null }> {
+  const realRes = await runner.runFs(() => fsDeps.resolveRealPath(bundle));
+  if (realRes.timedOut) return { timedOut: true };
+  if (!realRes.ok) return { timedOut: false, key: null };
+  const bundleMtime = await runner.runFs(() => fsDeps.statMtimeMs(realRes.value));
+  if (bundleMtime.timedOut) return { timedOut: true };
+  if (!bundleMtime.ok) return { timedOut: false, key: null };
+  const plistMtime = await runner.runFs(() =>
+    fsDeps.statMtimeMs(`${realRes.value}/Contents/Info.plist`),
+  );
+  if (plistMtime.timedOut) return { timedOut: true };
+  if (!plistMtime.ok) return { timedOut: false, key: null };
+  return {
+    timedOut: false,
+    key: bundleVerifyCacheKey(
+      realRes.value,
+      bundleMtime.value,
+      plistMtime.value,
+      expectedBundleId.toLowerCase(),
+      expectedTeamId,
+      allowHighReach,
+    ),
+  };
+}
+
+export async function defaultStatMtimeMs(path: string): Promise<number> {
+  const st = await lstat(path);
+  if (path.endsWith("/Contents/Info.plist") && !st.isFile()) {
+    throw new Error("plist-not-regular-file");
+  }
+  return st.mtimeMs;
 }
 
 /** True when `value` contains any ASCII control character (< 0x20 or 0x7f),
@@ -175,7 +317,11 @@ export function parseCodesignDisplay(stderr: string): ParsedCodesignDisplay {
       continue;
     }
     const eqIdx = rawLine.indexOf("=");
-    if (eqIdx <= 0) continue;
+    // Every legitimate `codesign -d -v` line (verified across 149 signed macOS
+    // apps + live PIDs) contains `=`. Reject any non-empty line lacking `=` so
+    // an embedded newline in a path (e.g. `Executable=/Applications/Legit.app\n/Contents/MacOS/evil`)
+    // always fails closed.
+    if (eqIdx <= 0) return INVALID_DISPLAY;
     const key = rawLine.slice(0, eqIdx);
     const value = rawLine.slice(eqIdx + 1);
     if (SINGLE_VALUED_EQUALS_KEYS.has(key)) {
@@ -197,7 +343,7 @@ export function parseCodesignDisplay(stderr: string): ParsedCodesignDisplay {
 }
 
 /** Shared deadline tracker across all spawns AND async filesystem calls in one
- *  open/launch R4 verification operation (single 8,000 ms overall budget). */
+ *  open/launch R4 verification operation (single 20,000 ms overall budget). */
 export class BudgetedRunner {
   readonly deadline: number;
   private timedOutFlag = false;
@@ -217,15 +363,19 @@ export class BudgetedRunner {
   async exec(
     file: string,
     args: readonly string[],
-    cwd?: string,
+    opts: { cwd?: string; maxTimeoutMs?: number } = {},
   ): Promise<MacosSignerCommandResult | null> {
     const remaining = this.deadline - this.now();
     if (remaining <= 0) {
       this.timedOutFlag = true;
       return null;
     }
-    const timeoutMs = Math.min(PER_SPAWN_VERIFY_TIMEOUT_MS, remaining);
-    const res = await this.run(file, args, { timeoutMs, ...(cwd ? { cwd } : {}) });
+    const perCallCap = opts.maxTimeoutMs ?? PER_SPAWN_VERIFY_TIMEOUT_MS;
+    const timeoutMs = Math.min(perCallCap, remaining);
+    const res = await this.run(file, args, {
+      timeoutMs,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    });
     if (res.timedOut || this.now() >= this.deadline) {
       this.timedOutFlag = true;
       return null;
