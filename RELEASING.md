@@ -14,6 +14,7 @@ a version bump.
 ## Release ritual checklist
 
 1. Verify `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm build && pnpm lint && pnpm format:check` all pass.
+   The release workflow runs `pnpm test` on a GitHub-hosted runner, which has `gh` installed in `/usr/bin`. Woodpecker and a Mac do not. A test that assumes no system `gh` passes there and fails in the release workflow, so before tagging run the suite once on a host with `gh` on the PATH (the v0.29.0 release run failed on exactly that).
 2. Promote `## Unreleased` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`.
    Refresh the engine evidence dates in the same release PR: see
    [`docs/ai-context/release-process/engine-evidence.md`](docs/ai-context/release-process/engine-evidence.md).
