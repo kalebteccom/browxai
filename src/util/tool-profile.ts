@@ -3,6 +3,9 @@
 // `full` (default) lists every tool. `core` lists a fixed set of 24 tools that cover
 // the observe, locate, act and verify loop, plus every plugin tool, plus one
 // discovery tool (`tool_catalog`) that names the tools the listing leaves out.
+// `agy-compact` lists the same narrow set as `core`, and compacts each tool's
+// description and JSON Schema prose so every tool fits under 1,100 UTF-8 bytes
+// without changing input validation semantics.
 //
 // A profile is a listing choice. It never grants a capability and never removes a
 // tool: a tool outside the profile still answers a call by name, through the same
@@ -10,11 +13,21 @@
 // `toolList` (src/util/tool-list.ts): the capability filter runs first, then the
 // profile narrows what is left.
 
-export const TOOL_PROFILES = ["full", "core"] as const;
+export const TOOL_PROFILES = ["full", "core", "agy-compact"] as const;
 export type ToolProfile = (typeof TOOL_PROFILES)[number];
 
 export function isToolProfile(value: unknown): value is ToolProfile {
   return typeof value === "string" && (TOOL_PROFILES as readonly string[]).includes(value);
+}
+
+/** True when the profile narrows `tools/list` to the core set (plus plugins and `tool_catalog`). */
+export function isCoreSetProfile(profile: ToolProfile): boolean {
+  return profile === "core" || profile === "agy-compact";
+}
+
+/** True when the profile compacts each listed tool descriptor to fit tight client byte caps. */
+export function isCompactProfile(profile: ToolProfile): boolean {
+  return profile === "agy-compact";
 }
 
 /** Parse a `BROWX_TOOL_PROFILE` value. Unset or blank gives `undefined`; an unknown

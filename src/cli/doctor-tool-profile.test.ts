@@ -31,6 +31,14 @@ describe("toolProfileRow", () => {
     expect(row.detail).toContain(`${CORE_TOOLS.length} core tools`);
   });
 
+  it("reports agy-compact from the env with the byte cap", () => {
+    const row = toolProfileRow({ BROWX_TOOL_PROFILE: "agy-compact" }, dir);
+    expect(row.ok).toBe(true);
+    expect(row.detail).toMatch(/^agy-compact:/);
+    expect(row.detail).toContain(`${CORE_TOOLS.length} core tools`);
+    expect(row.detail).toContain("1,100 bytes");
+  });
+
   it("reports core from a saved layer with no env", () => {
     save({ user: { toolProfile: "core" } });
     expect(toolProfileRow({}, dir).detail).toMatch(/^core:/);
@@ -46,7 +54,7 @@ describe("toolProfileRow", () => {
     const row = toolProfileRow({ BROWX_TOOL_PROFILE: "lean" }, dir);
     expect(row.ok).toBe(false);
     expect(row.detail).toMatch(/BROWX_TOOL_PROFILE: unknown value "lean"/);
-    expect(row.fix).toContain("full or core");
+    expect(row.fix).toContain("full, core or agy-compact");
   });
 
   it("leaves a mistyped BROWX_TOOL_LIST to the tool-list row", () => {

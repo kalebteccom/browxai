@@ -78,8 +78,9 @@ import { SESSION_ARG, TIMEOUT_ARG, ACTION_OPTS, REF_OR_SELECTOR } from "./tools/
 // pure composition/wiring; `buildHost` threads them onto the shared ToolHost.
 import { describeTarget, asTarget } from "./tools/target-resolve.js";
 import { docsUrl } from "./util/docs-links.js";
-import { createListingTrimStdioTransport, ListingTrimTransport } from "./transport/listing-trim.js";
+import { listingTransportFor } from "./transport/listing-trim.js";
 import { createToolListing } from "./util/tool-list.js";
+import { isCoreSetProfile, type ToolProfile } from "./util/tool-profile.js";
 import { registerToolCatalogTool } from "./tools/tool-catalog-tools.js";
 
 export const NAME = "browxai";
@@ -102,9 +103,10 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   openSessions: () => number;
   /** Whether `tools/list` reports this tool under the `toolList` and `toolProfile`
    *  settings. A tool is left out when `toolList` is `enabled` (the default) and its
-   *  capability is off, or when `toolProfile` is `core` and the tool is outside the
-   *  core set. */
+   *  capability is off, or when `toolProfile` narrows the listing. */
   isToolListed: (tool: string) => boolean;
+  /** The resolved `toolProfile` active for this server process. */
+  toolProfile: ToolProfile;
   /** Each core tool's registered description, capability and schema (no plugin tools). */
   registrations: ReadonlyMap<string, ToolRegistration>;
   /** Programmatic in-process driving seam: the registered MCP tool handlers,
@@ -162,9 +164,9 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     log.info(
       "toolList is enabled (default): tools/list omits tools whose capability is off. Set toolList to all to list them. Calling one by name still returns its refusal and hint.",
     );
-  if (toolProfile === "core")
+  if (isCoreSetProfile(toolProfile))
     log.info(
-      "toolProfile is core: tools/list reports the core tools, plugin tools and tool_catalog. Every other tool stays callable by name; tool_catalog names them.",
+      `toolProfile is ${toolProfile}: tools/list reports the core tools, plugin tools and tool_catalog. Every other tool stays callable by name; tool_catalog names them.`,
     );
   if (configStore.readonly)
     log.info(
@@ -361,19 +363,11 @@ export async function createServer(opts: StartOptions = {}): Promise<{
 
   // The discovery tool registers last, so it sees plugin tools too. The `full`
   // profile lists everything, so it does not register there.
-  if (toolProfile === "core") registerToolCatalogTool(host, listing.isListed);
-
-  // Only `enabled` and `core` filter the listing; `all` with `full` passes no
-  // filter, so the default listing is the unfiltered one.
-  const listFilter =
-    listing.mode === "enabled" || listing.profile === "core" ? listing.isListed : undefined;
+  if (isCoreSetProfile(toolProfile)) registerToolCatalogTool(host, listing.isListed, toolProfile);
 
   return {
     start: async (inner?: Transport) => {
-      const transport = inner
-        ? new ListingTrimTransport(inner, listFilter)
-        : createListingTrimStdioTransport(listFilter);
-      await server.connect(transport);
+      await server.connect(listingTransportFor(listing, inner));
       log.info(inner ? "MCP server up" : "MCP server up on stdio");
     },
     shutdown: async () => {
@@ -384,6 +378,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     },
     openSessions: () => registry.list().length,
     isToolListed: listing.isListed,
+    toolProfile,
     registrations: host.registrations,
     handlers: toolHandlers,
     wireHandlers,

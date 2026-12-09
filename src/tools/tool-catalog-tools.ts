@@ -1,11 +1,11 @@
 // The `tool_catalog` discovery tool.
 //
-// Registered only when the `toolProfile` config key is `core`. It names every tool
-// the server registers and `tools/list` leaves out, grouped by capability, with a
-// one-line summary each, and says how to reach them. The tool belongs to no
-// capability, so the capability gate always lets it run. Under the `full` profile
-// the profile leaves nothing out, so it is not registered and the default listing
-// has no discovery tool.
+// Registered only when the `toolProfile` config key narrows the listing (`core`
+// or `agy-compact`). It names every tool the server registers and `tools/list`
+// leaves out, grouped by capability, with a one-line summary each, and says how
+// to reach them. The tool belongs to no capability, so the capability gate always
+// lets it run. Under the `full` profile the profile leaves nothing out, so it is
+// not registered and the default listing has no discovery tool.
 //
 // The omitted set is computed from the same predicate `tools/list` uses
 // (`ToolListing.isListed`), at call time, so the two cannot disagree. One optional
@@ -14,7 +14,8 @@
 
 import { z } from "zod";
 import { capabilityMissing, type Capability } from "../util/capabilities.js";
-import { TOOL_CATALOG_TOOL } from "../util/tool-profile.js";
+import { summaryOf } from "../util/tool-compact.js";
+import { isCompactProfile, TOOL_CATALOG_TOOL, type ToolProfile } from "../util/tool-profile.js";
 import type { ConfigHost, RegisterHost, ServerServicesHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
 
@@ -23,25 +24,22 @@ export const NO_CAPABILITY = "none";
 /** Group label for a tool with no registration record: a plugin tool. */
 export const PLUGIN_GROUP = "plugin";
 
-/** The first sentence of a tool description, cut to `max` characters. */
-export function summaryOf(description: string, max = 140): string {
-  const flat = description.replace(/\s+/g, " ").trim();
-  const end = flat.search(/[.!?](\s|$)/);
-  const first = end === -1 ? flat : flat.slice(0, end + 1);
-  return first.length > max ? `${first.slice(0, max - 3).trimEnd()}...` : first;
-}
+export { summaryOf };
 
 export function registerToolCatalogTool(
   host: RegisterHost & ConfigHost & ServerServicesHost,
   isListed: (tool: string) => boolean,
+  profile: ToolProfile = "core",
 ): void {
   const { register, registrations, caps, toolHandlers } = host;
+  const description = isCompactProfile(profile)
+    ? "List tools omitted from this profile, grouped by capability. Full docs: docs/tool-reference.md or `browxai tools <name>`."
+    : "List the tools this server registers but `tools/list` leaves out under the `core` profile, grouped by capability, with a one-line summary each. Every one stays callable by name, through the same capability gate. Takes one optional `capability` to list a single group. Set `toolProfile` to `full` and restart the server to list the ones the server can run.";
 
   register(
     TOOL_CATALOG_TOOL,
     {
-      description:
-        "List the tools this server registers but `tools/list` leaves out under the `core` profile, grouped by capability, with a one-line summary each. Every one stays callable by name, through the same capability gate. Takes one optional `capability` to list a single group. Set `toolProfile` to `full` and restart the server to list the ones the server can run.",
+      description,
       inputSchema: {
         capability: z
           .string()
@@ -73,7 +71,7 @@ export function registerToolCatalogTool(
       }
       const shown = only === undefined ? ordered : [only];
       const body = {
-        profile: "core",
+        profile,
         omitted: only === undefined ? omitted : (groups.get(only)?.length ?? 0),
         ...(only === undefined ? {} : { capability: only }),
         note:

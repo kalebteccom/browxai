@@ -15,7 +15,8 @@
 //
 // The `toolProfile` key (src/util/tool-profile.ts) narrows the same listing. A tool
 // is listed when it passes the `toolList` mode first and then the profile, so `core`
-// with `toolList: all` lists the core tools even where their capability is off.
+// or `agy-compact` with `toolList: all` lists the core tools even where their
+// capability is off.
 
 import {
   capabilityMissing,

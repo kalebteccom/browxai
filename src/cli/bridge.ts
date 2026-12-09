@@ -14,8 +14,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
 import { connectOwnSocket, SocketGuardError } from "../transport/socket-guard.js";
+import { ListingTrimTransport } from "../transport/listing-trim.js";
 import { MAX_SOCKET_MESSAGE_BYTES, SocketTransport } from "../transport/socket-transport.js";
 import { log } from "../util/logging.js";
+import { isProfileToolEntry } from "../util/tool-compact.js";
+import { isCompactProfile, isCoreSetProfile, type ToolProfile } from "../util/tool-profile.js";
 import { BridgeRelay, RelayFatalError, type DaemonLink } from "./bridge-relay.js";
 import {
   agentStarter,
@@ -23,7 +26,7 @@ import {
   type AgentStarter,
   type LauncherRunner,
 } from "./bridge-start.js";
-import { parseBridgeArgs, SOCKET_ENV } from "./shell-args.js";
+import { parseBridgeArgs, SOCKET_ENV, TOOL_PROFILE_ENV } from "./shell-args.js";
 import {
   appNotRunningMessage,
   isSetupCompleted,
@@ -36,26 +39,31 @@ import { EXIT } from "./shell-result.js";
 /** Printed for `browxai bridge --help` (exit 0, from `cli.ts`) and to standard error
  *  when the arguments are wrong (exit 2). */
 export const BRIDGE_USAGE =
-  "usage: browxai bridge [--socket PATH] [--connect-timeout MS] [--start]\n" +
-  "                      [--verbose]\n" +
+  "usage: browxai bridge [--socket PATH] [--connect-timeout MS]\n" +
+  "                      [--tool-profile PROFILE] [--start] [--verbose]\n" +
   "  An MCP server on standard input and output that relays every message to a\n" +
   "  running `browxai serve --socket` daemon. Use it as the command of an MCP\n" +
   "  client's server entry, so the client drives the daemon's sessions and\n" +
   "  several clients share one daemon. It starts no server and runs no tool:\n" +
   "  the daemon's tools, capabilities and settings apply. BROWX_* settings in\n" +
-  "  the client's entry, other than BROWX_SOCKET, do nothing.\n" +
+  "  the client's entry, other than BROWX_SOCKET and BROWX_TOOL_PROFILE, do\n" +
+  "  nothing.\n" +
   "\n" +
-  "  --socket PATH         the daemon's socket, or set BROWX_SOCKET. No default,\n" +
-  "                        and nothing is searched for. The socket must be owned\n" +
-  "                        by you and closed to other users.\n" +
-  "  --connect-timeout MS  how long to wait at start for the daemon to answer\n" +
-  "                        (default 15000, 0 tries once)\n" +
-  "  --start               from the Browxai app only: when no daemon answers,\n" +
-  "                        ask the app's launcher once to start its login\n" +
-  "                        agent. It starts an agent that is registered and\n" +
-  "                        allowed to run, and registers nothing. Anywhere\n" +
-  "                        else it is a usage error.\n" +
-  "  --verbose             show socket paths and raw errors when connecting fails\n" +
+  "  --socket PATH           the daemon's socket, or set BROWX_SOCKET. No default,\n" +
+  "                          and nothing is searched for. The socket must be owned\n" +
+  "                          by you and closed to other users.\n" +
+  "  --connect-timeout MS    how long to wait at start for the daemon to answer\n" +
+  "                          (default 15000, 0 tries once)\n" +
+  "  --tool-profile PROFILE  project the daemon's tools/list for this client\n" +
+  "                          (full, core, or agy-compact), or set\n" +
+  "                          BROWX_TOOL_PROFILE. Never adds tools the daemon\n" +
+  "                          omitted.\n" +
+  "  --start                 from the Browxai app only: when no daemon answers,\n" +
+  "                          ask the app's launcher once to start its login\n" +
+  "                          agent. It starts an agent that is registered and\n" +
+  "                          allowed to run, and registers nothing. Anywhere\n" +
+  "                          else it is a usage error.\n" +
+  "  --verbose               show socket paths and raw errors when connect fails\n" +
   "\n" +
   "  If the daemon stops, open calls get an error and the bridge connects again\n" +
   "  when it is back. Sessions of a restarted daemon are gone.\n" +
@@ -126,7 +134,13 @@ export async function openDaemonLink(path: string): Promise<DaemonLink> {
 /** The `BROWX_*` settings in the environment that a bridge ignores, by name. */
 export function ignoredSettings(env: Readonly<Record<string, string | undefined>>): string[] {
   return Object.keys(env)
-    .filter((name) => name.startsWith("BROWX_") && name !== SOCKET_ENV && env[name] !== undefined)
+    .filter(
+      (name) =>
+        name.startsWith("BROWX_") &&
+        name !== SOCKET_ENV &&
+        name !== TOOL_PROFILE_ENV &&
+        env[name] !== undefined,
+    )
     .sort();
 }
 
@@ -223,12 +237,22 @@ async function relay(
   io: BridgeIo,
   starter: AgentStarter | undefined,
   verbose: boolean,
+  toolProfile: ToolProfile | undefined,
 ): Promise<number> {
   const connect = io.connect ?? openDaemonLink;
+  const stdio = new StdioServerTransport(io.stdin, io.stdout, {
+    maxBufferSize: MAX_SOCKET_MESSAGE_BYTES + CLIENT_BUFFER_SLACK_BYTES,
+  });
+  const client =
+    toolProfile !== undefined && isCoreSetProfile(toolProfile)
+      ? new ListingTrimTransport(
+          stdio,
+          (_name, tool) => isProfileToolEntry(tool, toolProfile),
+          isCompactProfile(toolProfile) ? { compact: true, stripMeta: true } : undefined,
+        )
+      : stdio;
   const bridge = new BridgeRelay({
-    client: new StdioServerTransport(io.stdin, io.stdout, {
-      maxBufferSize: MAX_SOCKET_MESSAGE_BYTES + CLIENT_BUFFER_SLACK_BYTES,
-    }),
+    client,
     clientFlow: { pause: () => void io.stdin.pause(), resume: () => void io.stdin.resume() },
     openDaemon: async () => {
       let link: DaemonLink;
@@ -313,5 +337,5 @@ export async function runBridge(rest: string[], io: BridgeIo = processBridgeIo()
   }
   starter?.reset();
   log.info("bridge: connected to the daemon", { socket: path });
-  return relay(path, first.link, io, starter, parsed.value.verbose);
+  return relay(path, first.link, io, starter, parsed.value.verbose, parsed.value.toolProfile);
 }

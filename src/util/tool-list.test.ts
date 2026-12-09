@@ -96,4 +96,18 @@ describe("createToolListing with the core profile", () => {
       expect(unset.isListed(name)).toBe(true);
     }
   });
+
+  it("applies the same narrow tool set and capability filter under agy-compact", () => {
+    const readOnly = caps("read");
+    const compact = createToolListing("enabled", readOnly, "agy-compact");
+    compact.notePluginTool("ns.eval_thing", "eval");
+    compact.notePluginTool("ns.plain_thing", undefined);
+    expect(compact.profile).toBe("agy-compact");
+    expect(compact.isListed("snapshot")).toBe(true);
+    expect(compact.isListed("click")).toBe(false);
+    expect(compact.isListed("open_session")).toBe(false);
+    expect(compact.isListed(TOOL_CATALOG_TOOL)).toBe(true);
+    expect(compact.isListed("ns.eval_thing")).toBe(false);
+    expect(compact.isListed("ns.plain_thing")).toBe(true);
+  });
 });

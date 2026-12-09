@@ -15,7 +15,7 @@ adds no capability and opens no listener. The client negotiates with the daemon'
 own MCP server, so it sees the daemon's version, capabilities and tools.
 
 ```text
-browxai bridge [--socket PATH] [--connect-timeout MS] [--start]
+browxai bridge [--socket PATH] [--connect-timeout MS] [--tool-profile PROFILE] [--start] [--verbose]
 ```
 
 ## With the macOS app
@@ -103,10 +103,14 @@ daemon and is shared.
   gets.
 - **Sessions outlive the client.** When a client exits, its sessions stay open
   until `close_session`, `close_sessions` or a daemon stop.
-- **Settings in the client's entry do nothing.** `BROWX_WORKSPACE`,
-  `BROWX_CAPABILITIES`, `BROWX_ATTACH_CDP` and every other `BROWX_*` variable
-  except `BROWX_SOCKET` configure a stdio server, and the bridge starts none. It
-  names the ones it found on standard error, without their values.
+- **Settings in the client's entry do nothing, except `BROWX_SOCKET` and `BROWX_TOOL_PROFILE`.**
+  `BROWX_WORKSPACE`, `BROWX_CAPABILITIES`, `BROWX_ATTACH_CDP` and every other
+  `BROWX_*` variable configure a stdio server, and the bridge starts none. It
+  names the ones it ignored on standard error, without their values.
+  `BROWX_TOOL_PROFILE` (or `--tool-profile`, accepting `full`, `core` or
+  `agy-compact`) is now honoured as a client-side `tools/list` projection over
+  the daemon's advertised tools, and exits `2` on an unknown value (previously
+  `browxai bridge` warned about and ignored `BROWX_TOOL_PROFILE`).
 
 The daemon's capability gate, origin rules, confirmation hooks and secret masking
 apply to every call, exactly as they do for `browxai call`. A gated tool returns

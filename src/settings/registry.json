@@ -535,7 +535,7 @@
       "pane": "tools",
       "control": "picker",
       "title": "Tool profile",
-      "keywords": ["tools", "profile", "core", "full"],
+      "keywords": ["tools", "profile", "core", "full", "agy-compact"],
       "export": true,
       "status": "settable",
       "hardLine": null
