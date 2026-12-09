@@ -98,6 +98,7 @@ func performDesktopListsWrite(
             .first(where: { sameBundleId($0.id, bundleId) })?.teamId
         guard isValidBundleId(bundleId),
             !isBuiltInPermabanned(bundleId),
+            !isStructuralOnlyHighReachApp(bundleId, appCategoryType: liveFacts.appCategoryType),
             prepared.allowHighReach
                 || desktopHighReachCategory(bundleId, appCategoryType: liveFacts.appCategoryType) == nil,
             liveFacts.signer.isRememberable,

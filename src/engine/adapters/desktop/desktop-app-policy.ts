@@ -8,7 +8,7 @@
 //   R2  Built-in Permaban, any other entry                refuse desktop-app-permabanned
 //   R3  Person's Permaban (BROWX_DESKTOP_PERMABAN / file) refuse desktop-app-permabanned
 //   R4  Permanent Allow from file, not high-reach         allow
-//   R5  Permanent Allow from file, high-reach, unexpired  allow + audit (after P8); confirm before P8
+//   R5  Permanent Allow from file, high-reach             allow + audit + notice (P8); confirm when highReachAlwaysAllow=false
 //   R6  Permanent Allow from env, not high-reach          allow
 //   R7  Permanent Allow from env, high-reach              confirm (box hidden, before & after P8)
 //   R8  High-reach, not on Permanent Allow (or expired)   confirm (appChannel); refuse high-reach (else)
@@ -64,9 +64,9 @@ export interface DesktopPolicyOptions {
   /** True only when the P5+ app operator channel is connected (owner auth on
    *  every desktop open). Default false keeps pre-P5 fail-closed behavior. */
   appChannel?: boolean;
-  /** True only after P8 (owner-signed reversal of RFC 0025 section 1.1).
-   *  Default false hides "Always allow" on high-reach apps and prompts on every
-   *  open even for file-sourced high-reach entries. */
+  /** Enables RFC 0025 Slice P8 high-reach "Always allow" (with no expiry, per
+   *  owner ruling 2026-12-07). Defaults to true; injectable as false so pre-P8
+   *  verdict goldens stay tested alongside P8 R5/R8 goldens. */
   highReachAlwaysAllow?: boolean;
   /** The app the calling session was approved for. Permits polite `quit` for
    *  that app even when it is not on Permanent Allow (RFC 0025 section 1.3). */
@@ -99,7 +99,7 @@ export function isDesktopRememberable(input: RememberableInput): boolean {
   if (input.inCooldown) return false;
   if (input.category !== undefined) {
     if (input.source === "env") return false;
-    return input.highReachAlwaysAllow === true;
+    return input.highReachAlwaysAllow ?? true;
   }
   return true;
 }
@@ -152,7 +152,7 @@ export function desktopAppVerdict(
   }
 
   const appChannel = options.appChannel === true;
-  const highReachAlwaysAllow = options.highReachAlwaysAllow === true;
+  const highReachAlwaysAllow = options.highReachAlwaysAllow ?? true;
   const fileAllows = options.fileAllows ?? [];
   const inFile = listed && onDesktopList(fileAllows, id);
   const category = highReachCategory(id);
@@ -171,8 +171,22 @@ export function desktopAppVerdict(
   }
 
   // R5: Permanent Allow from the file, high-reach, not expired.
+  // SECURITY (RFC 0025 P8): Silent R5 allow requires BOTH `highReachAlwaysAllow`
+  // AND an authenticated `desktop-prompt-v2` app channel (`appChannel === true`),
+  // so no headless, no-channel, or pre-v2 daemon (on any OS) can ever silently
+  // open a high-reach app without an active authenticated app channel for
+  // passive notices. Without `appChannel`, R5 refuses `desktop-app-needs-person`.
   if (inFile && category !== undefined && !fileHighReachExpired) {
     if (verb === "quit") return { kind: "allow", identity };
+    if (!appChannel) {
+      return refuse(
+        identity,
+        new DesktopError(
+          DESKTOP_EXTRA_CODES.needsPerson,
+          `"${identity}" is ${highReachConfirmWhy(verb, category)}, and no authenticated desktop approval channel is connected.`,
+        ),
+      );
+    }
     if (highReachAlwaysAllow) {
       return {
         kind: "allow",
@@ -262,7 +276,9 @@ export function desktopAppVerdict(
       identity,
       why: highReachConfirmWhy(verb, category),
       category,
-      ...(rememberable ? { rememberable: true, expiryDays: DESKTOP_HIGH_REACH_EXPIRY_DAYS } : {}),
+      // RFC 0025 P8 (owner ruling 2026-12-07): high-reach "Always allow" has no
+      // expiry, so R8 offers rememberable without expiryDays.
+      ...(rememberable ? { rememberable: true } : {}),
       ...(fileHighReachExpired ? { expired: true } : {}),
     };
   }

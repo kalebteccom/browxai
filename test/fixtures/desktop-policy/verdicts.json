@@ -129,7 +129,17 @@
       "expect": { "kind": "allow", "audit": true, "category": "browser" }
     },
     {
-      "name": "R5 file Permanent Allow, high-reach, no expiry, post-P8 allows with audit (no channel)",
+      "name": "R5 file Permanent Allow, high-reach, no expiry, default P8 enabled allows with audit",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.apple.Terminal",
+      "apps": ["com.apple.Terminal"],
+      "fileAllows": ["com.apple.Terminal"],
+      "appChannel": true,
+      "expect": { "kind": "allow", "audit": true, "category": "terminal" }
+    },
+    {
+      "name": "R5 file Permanent Allow, high-reach, no expiry, post-P8 refuses without authenticated app channel",
       "verb": "open",
       "platform": "macos",
       "id": "com.apple.Terminal",
@@ -137,7 +147,7 @@
       "fileAllows": ["com.apple.Terminal"],
       "appChannel": false,
       "highReachAlwaysAllow": true,
-      "expect": { "kind": "allow", "audit": true, "category": "terminal" }
+      "expect": { "kind": "refuse", "code": "desktop-app-needs-person" }
     },
     {
       "name": "R5 expired at exact boundary falls through to R8 (appChannel, pre-P8)",
@@ -152,7 +162,7 @@
       "expect": { "kind": "confirm", "category": "browser", "rememberable": false, "expired": true }
     },
     {
-      "name": "R5 expired past boundary falls through to R8 (appChannel, post-P8 offers box)",
+      "name": "R5 expired past boundary falls through to R8 (appChannel, post-P8 offers box with no expiry)",
       "verb": "open",
       "platform": "macos",
       "id": "company.thebrowser.Browser",
@@ -165,7 +175,6 @@
         "kind": "confirm",
         "category": "browser",
         "rememberable": true,
-        "expiryDays": 30,
         "expired": true
       }
     },
@@ -229,14 +238,23 @@
       "expect": { "kind": "confirm", "category": "browser", "rememberable": false }
     },
     {
-      "name": "R8 unlisted high-reach, appChannel, post-P8 prompts with box offered",
+      "name": "R8 unlisted high-reach, appChannel, post-P8 prompts with box offered (no expiry)",
       "verb": "launch",
       "platform": "macos",
       "id": "com.google.Chrome",
       "apps": [],
       "appChannel": true,
       "highReachAlwaysAllow": true,
-      "expect": { "kind": "confirm", "category": "browser", "rememberable": true, "expiryDays": 30 }
+      "expect": { "kind": "confirm", "category": "browser", "rememberable": true }
+    },
+    {
+      "name": "R8 unlisted high-reach, appChannel, default P8 enabled prompts with box offered (no expiry)",
+      "verb": "open",
+      "platform": "macos",
+      "id": "com.apple.Terminal",
+      "apps": [],
+      "appChannel": true,
+      "expect": { "kind": "confirm", "category": "terminal", "rememberable": true }
     },
     {
       "name": "R8 unlisted high-reach, appChannel, post-P8, unsigned hides box",

@@ -10,6 +10,7 @@
 
 import AppKit
 import Foundation
+import UserNotifications
 
 private let openMenuRefreshIntervalSec: TimeInterval = 3.0
 
@@ -82,6 +83,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var operatorHost: OperatorHost?
     private var approvals: PromptCoordinator?
     private var desktopOpenNotices: DesktopOpenNoticeCoordinator?
+    private var desktopOpenNotifier: UserNotificationDesktopOpenNotifier?
     private var approvalsState: OperatorHostState?
     /// Settings > Desktop Apps two-list state (RFC 0025 Slice P7).
     private let desktopAppFacts = LaunchServicesDesktopAppFacts()
@@ -233,12 +235,17 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self?.lastFeedback = ActionFeedback(message: line)
                 self?.renderCurrentState()
             })
+        let notifier = UserNotificationDesktopOpenNotifier(
+            onOpenSettings: { [weak self] in self?.showDesktopAppsSettings() })
+        desktopOpenNotifier = notifier
         let openNotices = DesktopOpenNoticeCoordinator(
             facts: appFacts,
-            onNotice: { [weak self] line in
-                self?.lastFeedback = ActionFeedback(message: line)
+            notifier: notifier,
+            onPassiveNotice: { [weak self] payload in
+                self?.lastFeedback = payload.feedback
                 self?.renderCurrentState()
-            })
+            },
+            onNotice: { _ in })
         host.sink = coordinator
         host.onDesktopOpenNotice = { [weak openNotices] notice in openNotices?.handle(notice) }
         host.onReady = { [weak self, weak host] in
@@ -1068,6 +1075,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         presentCompanion()
     }
 
+    private func showDesktopAppsSettings() {
+        companion.select(.capabilities)
+        presentCompanion()
+    }
+
     /// "Check for Updates..." in the Browxai menu and in the status item menu: show the Settings
     /// pane, where the Updates section reports the result, and run the same manual check as its
     /// button, with the same once-a-minute limit and refusal lines. With no window open this
@@ -1334,7 +1346,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if case .valid(let parsed) = daemonSettingsState(input.settingsFile) {
             existingAllows = parsed.allowedDesktopIds
             if let v2 = parsed.desktopAlwaysAllow {
-                unboundAllows = v2.filter { $0.teamId == nil }.map(\.id)
+                unboundAllows = v2.filter {
+                    $0.teamId == nil || ($0.via == .migrated && desktopHighReachCategory($0.id) != nil)
+                }.map(\.id)
             } else {
                 unboundAllows = parsed.desktopApps ?? []
             }
@@ -1590,6 +1604,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .copyText(let text): copyToClipboard(text)
         case .openReleaseNotes(let tag): openReleaseNotes(tag: tag)
         case .checkForUpdates: checkForUpdates()
+        case .openDesktopAppsSettings: showDesktopAppsSettings()
         case .showUpdates: showUpdates()
         case .setUpdateAutoCheck(let on): setUpdateAutoCheck(on)
         case .showOnboarding: presentOnboarding(mode: .review)
@@ -1835,7 +1850,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     title: row.title, action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
                 item.target = self
             case .copyText, .openReleaseNotes, .showOnboarding, .resumeOnboarding, .mcpOperation, .mcpJsonOperation,
-                .capabilitySetting, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
+                .capabilitySetting, .openDesktopAppsSettings, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(
@@ -1981,6 +1996,99 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func quitApp(_ sender: Any?) {
         stopOpenTimer()
         NSApp.terminate(nil)
+    }
+}
+
+/// Passive macOS UserNotifications delivery for R5 high-reach saved-allow opens
+/// (RFC 0025 section 1.4 Option D, Slice P8). No click required; silently no-ops
+/// when notification permission is denied or when running outside an `.app` bundle.
+final class UserNotificationDesktopOpenNotifier: NSObject, DesktopOpenUserNotifier,
+    UNUserNotificationCenterDelegate
+{
+    private static let categoryIdentifier = "com.kalebtec.browxai.desktop-always-used"
+    private static let openSettingsActionIdentifier = "open-desktop-apps-settings"
+    private static let threadIdentifier = "com.kalebtec.browxai.desktop-always-used"
+
+    private let onOpenSettings: () -> Void
+    private var configuredCenter = false
+
+    init(onOpenSettings: @escaping () -> Void) {
+        self.onOpenSettings = onOpenSettings
+        super.init()
+    }
+
+    private func activeNotificationCenter(actionTitle: String) -> UNUserNotificationCenter? {
+        guard Bundle.main.bundleURL.pathExtension.lowercased() == "app",
+            Bundle.main.bundleIdentifier != nil
+        else { return nil }
+        let center = UNUserNotificationCenter.current()
+        if !configuredCenter {
+            configuredCenter = true
+            center.delegate = self
+            let openAction = UNNotificationAction(
+                identifier: Self.openSettingsActionIdentifier,
+                title: actionTitle,
+                options: [.foreground])
+            let category = UNNotificationCategory(
+                identifier: Self.categoryIdentifier,
+                actions: [openAction],
+                intentIdentifiers: [],
+                options: [])
+            center.setNotificationCategories([category])
+        }
+        return center
+    }
+
+    func postPassiveNotice(_ notice: DesktopOpenPassiveNotice) {
+        guard let center = activeNotificationCenter(actionTitle: notice.actionTitle) else { return }
+        func enqueue() {
+            let content = UNMutableNotificationContent()
+            content.title = notice.notificationTitle
+            content.body = notice.notificationBody
+            content.categoryIdentifier = Self.categoryIdentifier
+            content.threadIdentifier = Self.threadIdentifier
+            content.interruptionLevel = .passive
+            let request = UNNotificationRequest(
+                identifier: "browxai-desktop-always-used-\(UUID().uuidString)",
+                content: content,
+                trigger: nil)
+            center.add(request) { _ in }
+        }
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                enqueue()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .provisional]) { granted, _ in
+                    if granted { enqueue() }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == Self.openSettingsActionIdentifier
+            || response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        {
+            DispatchQueue.main.async { [weak self] in
+                self?.onOpenSettings()
+            }
+        }
+        completionHandler()
     }
 }
 

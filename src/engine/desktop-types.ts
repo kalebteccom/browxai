@@ -393,13 +393,15 @@ export interface DesktopGuard {
    *  file allow (row R4 or R5) permits an open or launch (RFC 0025 section 3.5). */
   notifySavedAllowOpen?(identity: string, verdict: DesktopAppVerdict): void;
   /** Re-verify a macOS app's code signature against its recorded signer `teamId`
-   *  before permitting a silent R4 open or launch (RFC 0025 P7). Returns
-   *  `{ ok: true }` when no team binding applies or verification succeeds. */
+   *  before permitting a silent R4/R5 open or launch (RFC 0025 P7/P8). Returns
+   *  `{ ok: true }` when no team binding applies or verification succeeds.
+   *  `allowHighReach` is true ONLY for verified R5 high-reach saved allows. */
   verifySavedAllowSigner?(
     verb: DesktopAppVerb,
     identity: string,
     pid?: number,
     operation?: DesktopSignerVerifyOperation,
+    allowHighReach?: boolean,
   ): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 

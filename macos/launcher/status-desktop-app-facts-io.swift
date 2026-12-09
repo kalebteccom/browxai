@@ -269,7 +269,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         home: String = NSHomeDirectory(),
         now: @escaping () -> Date = Date.init,
         generateKey: @escaping () -> Data? = generateDesktopSealKey,
-        allowHighReach: Bool = false,
+        allowHighReach: Bool = true,
         onListsWritten: ((OperatorDesktopLists) -> Void)? = nil,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
     ) {
@@ -317,6 +317,11 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         // Info.plist category right before persisting, binding its verified signer
         // teamId onto the sealed entry (RFC 0025 P7).
         let verifiedFacts = facts.appFacts(bundleID: bundleID)
+        // P7/P8 invariant: structural-only developer-tools apps (not on the built-in
+        // high-reach table) stay non-rememberable even when `allowHighReach == true`.
+        if isStructuralOnlyHighReachApp(bundleID, appCategoryType: verifiedFacts.appCategoryType) {
+            return .failed
+        }
         if !allowHighReach,
             desktopHighReachCategory(bundleID, appCategoryType: verifiedFacts.appCategoryType) != nil
         {

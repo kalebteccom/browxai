@@ -410,6 +410,7 @@ for arch in $ARCH_LIST; do
   (cd "$WORK" && swiftc -O -target "$arch-apple-macos$LAUNCHER_TARGET" \
     -module-cache-path "$WORK/swift-module-cache" \
     -framework LocalAuthentication \
+    -framework UserNotifications \
     -lbsm \
     -o "$WORK/launcher-$arch" "${LAUNCHER_SOURCES[@]}") || die "swiftc failed for $arch"
   LAUNCHER_INPUTS+=("$WORK/launcher-$arch")

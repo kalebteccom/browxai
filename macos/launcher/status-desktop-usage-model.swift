@@ -147,24 +147,65 @@ func encodeDesktopAppUsage(_ usage: DesktopAppUsage) -> Data? {
     return data
 }
 
-/// Whether `notice` requires showing the passive notice (row R5: high-reach
-/// saved allow). Defense in depth: also triggers if the app is on macOS's
-/// built-in high-reach table even if `via` only reported `.alwaysAllow`.
-func desktopOpenNeedsPassiveNotice(_ notice: OperatorDesktopOpenNotice) -> Bool {
-    notice.via == .alwaysAllowHighReach || desktopHighReachCategory(notice.app) != nil
+/// Structured passive notice for an R5 high-reach saved-allow open (RFC 0025
+/// section 1.4 Option D, Slice P8): drives both the menu-bar status-item /
+/// popover line and the passive macOS user notification (no click required).
+/// Never carries raw bundle IDs, window titles, or user content.
+struct DesktopOpenPassiveNotice: Equatable {
+    /// Sanitized localized display name (or `prompt.appNameFallback`).
+    let appName: String
+    /// Localized one-line status message (`prompt.desktop.alwaysUsed`).
+    let message: String
+    /// Localized action button title (`prompt.desktop.alwaysUsed.action`).
+    let actionTitle: String
+    /// Passive notification title.
+    let notificationTitle: String
+    /// Passive notification body (same localized, value-free `message`).
+    let notificationBody: String
+
+    /// Status-item / popover feedback row with an "Open Settings" action button.
+    var feedback: ActionFeedback {
+        ActionFeedback(message: message, actionTitle: actionTitle, action: .openDesktopAppsSettings)
+    }
 }
 
-/// Render the localized passive notice for a saved high-reach open (`prompt.desktop.alwaysUsed`),
-/// or nil when no passive notice applies (normal R4 open).
-/// SECURITY: Never exposes raw bundle IDs or control characters. Falls back to
-/// `prompt.appNameFallback` if `facts.displayName` is missing, empty, or looks
-/// like a bundle identifier.
-func buildDesktopOpenPassiveNotice(
+/// Injectable seam for posting a passive macOS user notification on every R5
+/// high-reach saved-allow open (RFC 0025 section 1.4 Option D). No click
+/// required; implementations must no-op gracefully when notification permission
+/// is denied or when running outside an app bundle.
+protocol DesktopOpenUserNotifier: AnyObject {
+    func postPassiveNotice(_ notice: DesktopOpenPassiveNotice)
+}
+
+/// No-op user notifier used by default in headless/test environments.
+final class NoopDesktopOpenUserNotifier: DesktopOpenUserNotifier {
+    func postPassiveNotice(_ notice: DesktopOpenPassiveNotice) {}
+}
+
+/// Whether `notice` requires showing the passive notice (row R5: high-reach
+/// saved allow). Defense in depth: also triggers if the app is on macOS's
+/// built-in high-reach table or carries a structural high-reach Info.plist
+/// category even if `via` only reported `.alwaysAllow`.
+func desktopOpenNeedsPassiveNotice(
+    _ notice: OperatorDesktopOpenNotice,
+    appCategoryType: String? = nil
+) -> Bool {
+    notice.via == .alwaysAllowHighReach
+        || desktopHighReachCategory(notice.app, appCategoryType: appCategoryType) != nil
+}
+
+/// Build the localized passive notice payload for a saved high-reach open
+/// (`prompt.desktop.alwaysUsed` + `prompt.desktop.alwaysUsed.action`), or nil
+/// when no passive notice applies (normal R4 open).
+/// SECURITY: Never exposes raw bundle IDs, window titles, or control characters.
+/// Falls back to `prompt.appNameFallback` if `facts.displayName` is missing,
+/// empty, or looks like a bundle identifier.
+func buildDesktopOpenPassiveNoticePayload(
     _ notice: OperatorDesktopOpenNotice,
     facts: DesktopAppFacts,
     strings: AppStrings = .mainBundle
-) -> String? {
-    guard desktopOpenNeedsPassiveNotice(notice) else { return nil }
+) -> DesktopOpenPassiveNotice? {
+    guard desktopOpenNeedsPassiveNotice(notice, appCategoryType: facts.appCategoryType) else { return nil }
     let rawName = facts.displayName ?? ""
     let cleaned = approvalOneLine(rawName, max: approvalAppNameMaxChars)
     let safeName: String
@@ -173,7 +214,24 @@ func buildDesktopOpenPassiveNotice(
     } else {
         safeName = cleaned
     }
-    return strings.text("prompt.desktop.alwaysUsed", ["appName": safeName])
+    let message = strings.text("prompt.desktop.alwaysUsed", ["appName": safeName])
+    let actionTitle = strings.text("prompt.desktop.alwaysUsed.action")
+    return DesktopOpenPassiveNotice(
+        appName: safeName,
+        message: message,
+        actionTitle: actionTitle,
+        notificationTitle: "Browxai",
+        notificationBody: message)
+}
+
+/// Render the localized passive notice line for a saved high-reach open
+/// (`prompt.desktop.alwaysUsed`), or nil when no passive notice applies.
+func buildDesktopOpenPassiveNotice(
+    _ notice: OperatorDesktopOpenNotice,
+    facts: DesktopAppFacts,
+    strings: AppStrings = .mainBundle
+) -> String? {
+    buildDesktopOpenPassiveNoticePayload(notice, facts: facts, strings: strings)?.message
 }
 
 // MARK: - Live desktop-lists filtering and reconnect sync (RFC 0025 P6)

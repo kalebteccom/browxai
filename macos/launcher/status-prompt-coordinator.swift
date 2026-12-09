@@ -54,6 +54,7 @@ final class PromptCoordinator: OperatorPromptSink {
         persister: DesktopAlwaysAllowWriter = UnavailableDesktopAlwaysAllowWriter(),
         strings: AppStrings = .mainBundle,
         alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+        highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled,
         answer: @escaping (String, OperatorUIAnswer) -> Void,
         onNotice: @escaping (String) -> Void
     ) {
@@ -67,10 +68,12 @@ final class PromptCoordinator: OperatorPromptSink {
         flow = PromptFlow(
             strings: strings,
             alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+            highReachAlwaysAllowEnabled: highReachAlwaysAllowEnabled,
             asyncContent: { request, appFacts in
                 buildPromptContent(
                     request, facts: appFacts, strings: strings,
-                    alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
+                    alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+                    highReachAlwaysAllowEnabled: highReachAlwaysAllowEnabled)
             })
     }
 

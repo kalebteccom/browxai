@@ -61,20 +61,23 @@ export async function launchDesktopApp(
   const identity = identityArg(handle, raw);
   let verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
-  // RFC 0025 P7: Re-verify macOS code signature and bound signer teamId before
+  // RFC 0025 P7/P8: Re-verify macOS code signature and bound signer teamId before
   // permitting a silent R4/R5 launch. Pre-launch and post-launch PID checks
   // share ONE 20 s overall deadline and intra-operation (realpath, mtimeMs)
-  // bundle cache. Fail closed to a non-rememberable prompt on any error.
+  // bundle cache. Pass allowHighReach ONLY for verified R5 high-reach saved
+  // allows. Fail closed to a non-rememberable prompt on any error.
   const r4VerifyOp =
     verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner
       ? createMacosSignerVerifyOperation()
       : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const isR5HighReach = verdict.openNoticeVia === "always-allow-high-reach";
     const signerCheck = await handle.guard.verifySavedAllowSigner(
       "launch",
       identity,
       undefined,
       r4VerifyOp,
+      isR5HighReach,
     );
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
@@ -89,9 +92,6 @@ export async function launchDesktopApp(
         ...(verdict.category ? { category: verdict.category } : {}),
       };
     }
-  }
-  if (verdict.kind === "allow" && verdict.audit) {
-    log.info(`desktop launch ${identity} via always-allow (${verdict.category})`);
   }
   if (verdict.kind === "confirm") {
     const releasePrompt = handle.guard.beginPrompt
@@ -128,15 +128,17 @@ export async function launchDesktopApp(
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);
-  // RFC 0025 P7: Post-launch kernel-backed PID signer verification before
+  // RFC 0025 P7/P8: Post-launch kernel-backed PID signer verification before
   // reporting success on a silent R4/R5 launch, so Launch Services picking an
   // unindexed impostor copy fails closed (kills nothing).
   if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const isR5HighReach = verdict.openNoticeVia === "always-allow-high-reach";
     const pidCheck = await handle.guard.verifySavedAllowSigner(
       "launch",
       identity,
       app.pid,
       r4VerifyOp,
+      isR5HighReach,
     );
     if (!pidCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
@@ -144,11 +146,19 @@ export async function launchDesktopApp(
         verb: "launch",
         reason: pidCheck.reason,
       });
+      if (verdict.audit) {
+        log.info(
+          `desktop launch ${identity} via always-allow (${verdict.category}): verification failed`,
+        );
+      }
       throw new DesktopError(
         DESKTOP_EXTRA_CODES.needsPerson,
         `Launched process for "${identity}" failed saved signer verification; a person must approve using it.`,
       );
     }
+  }
+  if (verdict.kind === "allow" && verdict.audit) {
+    log.info(`desktop open ${identity} via always-allow (${verdict.category})`);
   }
   handle.guard.notifySavedAllowOpen?.(identity, verdict);
   log.info("desktop: launch", { engine: handle.engine, app: identity, pid: app.pid });

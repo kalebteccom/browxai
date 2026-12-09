@@ -174,7 +174,15 @@ extension StatusModelCheck {
             """, "tool launch: the whole text for a browser")
         check(launch.needsOwnerAuthentication && launch.authenticationReason == "let AI open Arc", "tool launch: the reason")
         check(launch.buttons == ["Deny", "Allow"], "tool launch: Deny first, Allow second")
-        check(!launch.canRemember, "tool launch: high-reach browser hides Always allow in P5")
+        check(!launch.canRemember, "tool launch: R7 high-reach browser without rememberable hides Always allow")
+        let launchRem = buildApprovalAlert(
+            approvalRequest(app: "company.thebrowser.Browser", category: "browser", session: "research", tool: "desktop_app_launch", rememberable: true),
+            facts: sampleArcFacts, strings: .englishFallback)
+        check(
+            launchRem.canRemember && launchRem.alwaysLabel == "Always allow Arc"
+                && launchRem.alwaysHelp == "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."
+                && launchRem.informative.contains("Arc is a browser. AI can see pages and your signed-in accounts."),
+            "tool launch: P8 signed high-reach browser with rememberable offers Always allow with risk warning and high-reach help")
 
         // Normal app launch STILL requires owner authentication in P5!
         let offList = buildApprovalAlert(
@@ -263,7 +271,14 @@ extension StatusModelCheck {
             let riskLine = AppStrings.englishFallback.text(approvalRiskKey(for: category), ["appName": "Example"])
             seenRisk.insert(riskLine)
             check(content.needsOwnerAuthentication, "category: \(category) needs owner authentication")
-            check(!content.canRemember, "category: \(category) hides Always allow in P5")
+            check(
+                content.canRemember
+                    && content.alwaysHelp == "AI can open Example without asking. Remove in Settings > Desktop Apps. Notices on use.",
+                "category: \(category) offers Always allow with high-reach help in P8")
+            let preP8 = buildApprovalAlert(
+                approvalRequest(app: "com.example.App", category: category, rememberable: true),
+                facts: exampleFacts, strings: .englishFallback, highReachAlwaysAllowEnabled: false)
+            check(!preP8.canRemember, "category: \(category) hides Always allow when highReachAlwaysAllowEnabled=false")
             check(content.informative.contains(riskLine), "category: \(category) risk line shown")
             check(!content.informative.contains("com.example.App"), "category: \(category) bundle ID never shown")
             check(content.authenticationReason == "let AI use Example", "category: \(category) reason")
@@ -447,27 +462,59 @@ extension StatusModelCheck {
         // Daemon did not offer rememberable.
         check(!approvalCanRemember(normalNoRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden when daemon did not offer rememberable")
 
-        // High-reach apps (daemon category OR local high-reach table) MUST hide checkbox in P5!
-        check(!approvalCanRemember(highReachRem, facts: sampleArcFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for high-reach browser in P5")
-        check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for local high-reach Finder even if category empty")
+        // High-reach apps (daemon category OR local high-reach table):
+        // - P8 default (`desktopHighReachAlwaysAllowEnabled == true`): signed high-reach apps
+        //   offer Always allow with high-reach help line and risk warning when daemon sends rememberable=true.
+        // - Unsigned high-reach apps MUST STILL hide the checkbox (HARD INVARIANT).
+        // - Explicit `highReachAlwaysAllowEnabled: false` still hides the checkbox (pre-P8 mode).
+        check(desktopHighReachAlwaysAllowEnabled, "rememberable: shipping default desktopHighReachAlwaysAllowEnabled is true in P8")
+        check(approvalCanRemember(highReachRem, facts: sampleArcFacts, alwaysAllowOfferEnabled: true), "rememberable: P8 allows signed high-reach browser")
+        check(approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: P8 allows signed high-reach Finder")
+        let unsignedArc = DesktopAppFacts(displayName: "Arc", signer: .unsigned)
+        check(!approvalCanRemember(highReachRem, facts: unsignedArc, alwaysAllowOfferEnabled: true), "rememberable: unsigned high-reach app is NEVER rememberable in P8")
+        // P7/P8 invariant: structural-only `public.app-category.developer-tools` app (not on table) stays non-rememberable,
+        // while a table-listed IDE (VS Code) carrying `public.app-category.developer-tools` IS rememberable!
+        let unlistedIDEReq = approvalRequest(app: "com.example.UnlistedIDE", category: "", rememberable: true)
+        let unlistedIDEFacts = DesktopAppFacts(
+            displayName: "UnlistedIDE",
+            signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
+            appCategoryType: "public.app-category.developer-tools")
+        check(!approvalCanRemember(unlistedIDEReq, facts: unlistedIDEFacts, alwaysAllowOfferEnabled: true), "rememberable: structural-only developer-tools IDE stays non-rememberable in P8")
+        let unlistedIDEAlert = buildApprovalAlert(unlistedIDEReq, facts: unlistedIDEFacts, strings: .englishFallback)
+        check(
+            !unlistedIDEAlert.canRemember
+                && unlistedIDEAlert.informative.contains("UnlistedIDE runs automations."),
+            "rememberable: structural-only developer-tools IDE hides checkbox while keeping risk warning")
+        let vsCodeReq = approvalRequest(app: "com.microsoft.VSCode", category: "script-editor", rememberable: true)
+        let vsCodeFacts = DesktopAppFacts(
+            displayName: "Visual Studio Code",
+            signer: .identifiedDeveloper(name: "Microsoft", teamID: "UBF8T346G9"),
+            appCategoryType: "public.app-category.developer-tools")
+        check(approvalCanRemember(vsCodeReq, facts: vsCodeFacts, alwaysAllowOfferEnabled: true), "rememberable: table-listed VS Code with developer-tools UTI IS rememberable in P8")
+        check(!approvalCanRemember(highReachRem, facts: sampleArcFacts, alwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false), "rememberable: hidden for high-reach browser when P8 disabled")
+        check(!approvalCanRemember(finderNoCatRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false), "rememberable: hidden for local high-reach Finder when P8 disabled")
 
-        // Built-in permaban apps MUST NEVER be rememberable!
+        // Built-in permaban apps MUST NEVER be rememberable (even in P8)!
         check(!approvalCanRemember(selfRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for Browxai self")
         check(!approvalCanRemember(sysSettingsRem, facts: sampleAppleFacts, alwaysAllowOfferEnabled: true), "rememberable: hidden for System Settings")
 
-        // Defense in depth: even a lying PromptContent with canRemember=true cannot bypass high-reach, permaban, or shipping gate in promptOutcome.
+        // Defense in depth: even a lying PromptContent with canRemember=true cannot bypass pre-P8 gate, permaban, or shipping gate in promptOutcome.
         let lying = PromptContent(
             kind: .approval, title: "t", informative: "i", buttons: ["Deny", "Allow"], actions: [.deny, .allow],
             escape: .deny, accessory: .alwaysAllow(label: "x", help: "y"), needsOwnerAuthentication: false,
             authenticationReason: "once", appName: "Finder", iconPath: nil, canRemember: true, alwaysAuthenticationReason: "always")
         check(
-            promptOutcome(finderNoCatRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
+            promptOutcome(finderNoCatRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false)
                 == .authenticate(reason: "once", rememberAlways: false),
-            "rememberable: lying content cannot force rememberAlways on high-reach app")
+            "rememberable: lying content cannot force rememberAlways on high-reach app when P8 disabled")
         check(
             promptOutcome(selfRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
                 == .authenticate(reason: "once", rememberAlways: false),
             "rememberable: lying content cannot force rememberAlways on Browxai self")
+        check(
+            promptOutcome(sysSettingsRem, lying, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: true)
+                == .authenticate(reason: "once", rememberAlways: false),
+            "rememberable: lying content cannot force rememberAlways on System Settings")
         check(
             promptOutcome(normalRem, offeredContent, .allowAlways, strings: .englishFallback, alwaysAllowOfferEnabled: false)
                 == .authenticate(reason: "let AI use Notes", rememberAlways: false),
@@ -980,10 +1027,35 @@ extension StatusModelCheck {
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("req_e8", "approve", remember: nil, "unsigned app never sends remember")
 
-        // 10. The app's own timer: with no timeout frame from the daemon, the
+        // 10. P8 high-reach Always allow end-to-end: rememberable signed browser -> Always allow -> Touch ID -> sealed write with teamId -> remember: "saved"!
+        d.request(desktopOpenFrame(id: "req_e10_hr", app: "company.thebrowser.Browser", category: "browser", rememberable: true))
+        check(eventually { shownCount() == 10 }, "e2e p8 high-reach: the alert is up")
+        check(ui.sync { presenter.shown.last?.canRemember } == true, "e2e p8 high-reach: checkbox offered for signed high-reach browser")
+        check(
+            ui.sync { presenter.shown.last?.accessory }
+                == .alwaysAllow(
+                    label: "Always allow Arc",
+                    help: "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."),
+            "e2e p8 high-reach: uses high-reach help line")
+        ui.sync { presenter.press(.allowAlways) }
+        check(eventually { ui.sync { auth.isUp } }, "e2e p8 high-reach: Always allow asks for Touch ID")
+        check(ui.sync { auth.reasons.last } == "always allow Arc", "e2e p8 high-reach: uses always Touch ID reason")
+        ui.sync { auth.finish(.authenticated) }
+        expectAnswer("req_e10_hr", "approve", remember: "saved", "P8 high-reach Always allow sends remember=saved after sealed write")
+        if case .valid(let savedAfterHR) = readDaemonSettings(home: settingsHome) {
+            let arcEntry = savedAfterHR.desktopAlwaysAllow?.first(where: { sameBundleId($0.id, "company.thebrowser.Browser") })
+            check(
+                arcEntry?.via == .prompt && arcEntry?.teamId == "ABCDE12345"
+                    && verifyDesktopListsSeal(settings: savedAfterHR, keychain: keychain.read()) == .verified,
+                "e2e p8 high-reach: sealed daemon-settings.json binds Arc with verified teamId and no expiry")
+        } else {
+            check(false, "e2e p8 high-reach: sealed settings file exists on disk")
+        }
+
+        // 11. The app's own timer: with no timeout frame from the daemon, the
         // server refuses 3 seconds after 90 and the alert comes down.
         d.request(desktopOpenFrame(id: "req_e9", app: "com.apple.Terminal", category: "terminal"))
-        check(eventually { shownCount() == 10 }, "e2e timeout: the alert is up")
+        check(eventually { shownCount() == 11 }, "e2e timeout: the alert is up")
         clock.advance(90_000)
         host.tick()
         usleep(50_000)

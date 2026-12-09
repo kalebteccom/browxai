@@ -138,6 +138,39 @@ extension StatusModelCheck {
         check(
             !operatorHasControlChar(ctrlName) && ctrlName.contains("Arc Browser"),
             "passive notice: control chars stripped cleanly")
+
+        // P8 structured passive notice payload: localized status-item feedback + notification content in en & es.
+        if let enPayload = buildDesktopOpenPassiveNoticePayload(
+            r5, facts: DesktopAppFacts(displayName: "Arc"), strings: en)
+        {
+            check(
+                enPayload.appName == "Arc"
+                    && enPayload.message == "An AI agent opened Arc using your Always Allowed setting."
+                    && enPayload.actionTitle == "Open Settings"
+                    && enPayload.notificationTitle == "Browxai"
+                    && enPayload.notificationBody == enPayload.message
+                    && enPayload.feedback == ActionFeedback(
+                        message: enPayload.message,
+                        actionTitle: "Open Settings",
+                        action: .openDesktopAppsSettings),
+                "passive notice P8: English payload carries status-item feedback and notification content")
+        } else {
+            check(false, "passive notice P8: English payload built")
+        }
+        if let esPayload = buildDesktopOpenPassiveNoticePayload(
+            r5, facts: DesktopAppFacts(displayName: "Terminal"), strings: es)
+        {
+            check(
+                esPayload.message == "Un agente de IA abrió Terminal usando tu permiso permanente."
+                    && esPayload.actionTitle == "Abrir Ajustes"
+                    && !esPayload.message.contains("com.apple.Terminal"),
+                "passive notice P8: Spanish payload localized cleanly")
+        } else {
+            check(false, "passive notice P8: Spanish payload built")
+        }
+        check(
+            buildDesktopOpenPassiveNoticePayload(r4, facts: DesktopAppFacts(displayName: "Notes"), strings: en) == nil,
+            "passive notice P8: R4 normal open produces nil payload")
     }
 
     static func checkDesktopUsageSafeIO() {
@@ -243,38 +276,68 @@ extension StatusModelCheck {
             "company.thebrowser.browser": DesktopAppFacts(
                 displayName: "Arc", signer: .identifiedDeveloper(name: "The Browser Company", teamID: "ABCDE12345")),
         ])
+        final class FakeUserNotifier: DesktopOpenUserNotifier {
+            var posted: [DesktopOpenPassiveNotice] = []
+            func postPassiveNotice(_ notice: DesktopOpenPassiveNotice) {
+                posted.append(notice)
+            }
+        }
+        let userNotifier = FakeUserNotifier()
+        var passivePayloads: [DesktopOpenPassiveNotice] = []
         var notices: [String] = []
-        let fixedDate = Date(timeIntervalSince1970: 1_765_201_000)
+        var usageWrites = 0
+        var clock = Date(timeIntervalSince1970: 1_765_201_000)
         let coord = DesktopOpenNoticeCoordinator(
             facts: facts,
             strings: en,
-            now: { fixedDate },
+            now: { clock },
             home: tempRoot.path,
+            minWriteInterval: 60,
+            recordUsage: { bundleID, stamp in
+                usageWrites += 1
+                return writeDesktopAppUsage(recording: bundleID, at: stamp, home: tempRoot.path)
+            },
             deliver: { $0() },
+            notifier: userNotifier,
+            onPassiveNotice: { passivePayloads.append($0) },
             onNotice: { notices.append($0) })
 
-        // R4 normal open: records usage, emits NO passive notice.
+        // R4 normal open: records usage, emits NO passive notice and NO user notification.
         coord.handle(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))
         coord.drain()
-        check(notices.isEmpty, "notice coordinator: R4 emits no passive notice")
+        check(notices.isEmpty && passivePayloads.isEmpty && userNotifier.posted.isEmpty, "notice coordinator: R4 emits no passive notice or notification")
         check(
-            readDesktopAppUsage(home: tempRoot.path)?.apps["com.example.notes"] == formatDesktopTimestamp(fixedDate),
+            readDesktopAppUsage(home: tempRoot.path)?.apps["com.example.notes"] == formatDesktopTimestamp(clock),
             "notice coordinator: R4 records usage timestamp")
 
-        // R5 high-reach open: records usage AND emits passive notice.
-        coord.handle(OperatorDesktopOpenNotice(app: "company.thebrowser.Browser", via: .alwaysAllowHighReach))
+        // R5 high-reach open repeated 3 times within 5 seconds:
+        // Disk usage write coalesces to ONCE (within 60s), while BOTH status-item notice AND user notification fire ALL 3 TIMES!
+        let firstArcStamp = clock
+        let writesBeforeArc = usageWrites
+        for offset in [0.0, 2.0, 5.0] {
+            clock = firstArcStamp.addingTimeInterval(offset)
+            coord.handle(OperatorDesktopOpenNotice(app: "company.thebrowser.Browser", via: .alwaysAllowHighReach))
+        }
         coord.drain()
+        check(usageWrites == writesBeforeArc + 1, "notice coordinator P8: 60s disk-write coalescing still limits disk writes")
         check(
-            notices == ["An AI agent opened Arc using your Always Allowed setting."],
-            "notice coordinator: R5 emits localized passive notice")
+            notices.count == 3 && passivePayloads.count == 3 && userNotifier.posted.count == 3,
+            "notice coordinator P8: passive status line and macOS notification fire on EVERY R5 open (never suppressed by 60s coalescer)")
         check(
-            readDesktopAppUsage(home: tempRoot.path)?.apps["company.thebrowser.browser"] == formatDesktopTimestamp(fixedDate),
+            userNotifier.posted.allSatisfy {
+                $0.notificationBody == "An AI agent opened Arc using your Always Allowed setting."
+                    && $0.actionTitle == "Open Settings"
+                    && !$0.notificationBody.contains("company.thebrowser.Browser")
+            },
+            "notice coordinator P8: notifications carry sanitized display name and Open Settings action")
+        check(
+            readDesktopAppUsage(home: tempRoot.path)?.apps["company.thebrowser.browser"] == formatDesktopTimestamp(firstArcStamp),
             "notice coordinator: R5 records usage timestamp")
 
         // Built-in banned app is ignored completely.
         coord.handle(OperatorDesktopOpenNotice(app: "com.kalebtec.browxai", via: .alwaysAllowHighReach))
         coord.drain()
-        check(notices.count == 1, "notice coordinator: built-in banned app emits no notice")
+        check(notices.count == 3 && userNotifier.posted.count == 3, "notice coordinator: built-in banned app emits no notice or notification")
         check(
             readDesktopAppUsage(home: tempRoot.path)?.apps["com.kalebtec.browxai"] == nil,
             "notice coordinator: built-in banned app never written to usage file")
@@ -282,6 +345,7 @@ extension StatusModelCheck {
         // SealedDesktopAlwaysAllowWriter invokes onListsWritten only after verified sealed persistence.
         let kc = InMemoryDesktopSealKeychainStore(.missing)
         let fixedKey = Data(repeating: 0x42, count: desktopSealKeyBytes)
+        let fixedDate = firstArcStamp
         var pushed: [OperatorDesktopLists] = []
         let writer = SealedDesktopAlwaysAllowWriter(
             keychain: kc,

@@ -143,6 +143,22 @@ extension StatusModelCheck {
             rebindChoices.map(\.bundleId) == ["com.apple.Notes", "com.example.Acme", "com.example.CalcUtil"],
             "picker allow: permits re-binding migrated unbound entry")
 
+        // P8 default (`allowHighReach: true`): includes signed table-listed high-reach apps
+        // while STILL excluding Browxai self, System Settings, SecurityAgent, structural-only
+        // developer-tools IDEs, unsigned apps, and bound duplicates!
+        let p8AllowChoices = filterInstalledAppsForAllowPicker(
+            candidates: candidates, existingFileAllows: ["com.apple.Notes"])
+        check(
+            p8AllowChoices.map(\.bundleId) == [
+                "com.example.Acme", "com.apple.Terminal", "com.apple.finder",
+                "com.mitchellh.ghostty", "com.microsoft.VSCode", "com.example.CalcUtil",
+            ],
+            "picker allow P8: includes signed table-listed high-reach apps, still excludes self, built-in bans, structural-only developer-tools, unsigned, and bound duplicates")
+        let termLabel = desktopPickerItemTitle(candidates[3], strings: .englishFallback)
+        check(
+            termLabel == "Terminal (a terminal, Made by Apple.)" && !termLabel.contains("com.apple.Terminal"),
+            "picker allow P8: high-reach picker title names risk class and signer without bundle ID")
+
         // Ban picker: refuses Browxai, built-in bans, and already-banned apps; allows unsigned and high-reach.
         let banChoices = filterInstalledAppsForBanPicker(
             candidates: candidates, existingFileBans: ["com.example.Acme"])
@@ -221,9 +237,41 @@ extension StatusModelCheck {
         let sysSettings = InstalledAppCandidate(
             bundleId: "com.apple.systempreferences", displayName: "System Settings", bundlePath: "/System/Applications/System Settings.app", signer: .apple)
         check(prepareDesktopListsChange(.addAllow(unsignedApp), input: input, strings: .englishFallback) == .failure(.unsignedNotAllowed), "mutation addAllow: refuses unsigned")
-        check(prepareDesktopListsChange(.addAllow(terminal), input: input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses high-reach until P8")
-        check(prepareDesktopListsChange(.addAllow(unlistedIDE), input: input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses structural developer-tools until P8")
         check(prepareDesktopListsChange(.addAllow(sysSettings), input: input, strings: .englishFallback) == .failure(.builtInBan), "mutation addAllow: refuses built-in ban")
+        // Pre-P8 explicit disable still refuses high-reach apps.
+        var preP8Input = input
+        preP8Input.allowHighReach = false
+        check(prepareDesktopListsChange(.addAllow(terminal), input: preP8Input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses high-reach when allowHighReach=false")
+        check(prepareDesktopListsChange(.addAllow(unlistedIDE), input: preP8Input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses structural developer-tools when allowHighReach=false")
+        // P8 default (`allowHighReach == true`): allows signed table-listed high-reach apps with warning sheet + owner auth + teamId binding,
+        // while STILL refusing structural-only developer-tools apps (`UnlistedIDE`)!
+        if case .success(let prepTerm) = prepareDesktopListsChange(.addAllow(terminal), input: input, strings: .englishFallback, now: now) {
+            check(
+                prepTerm.needsOwnerAuthentication && prepTerm.warns && prepTerm.allowHighReach
+                    && prepTerm.authenticationReason == "always allow Terminal"
+                    && prepTerm.confirmation.paragraphs.first == "Terminal is a terminal. Stays allowed until removed; notifies on use."
+                    && prepTerm.nextSettings.desktopAlwaysAllow?.last == DesktopAlwaysAllowEntry(id: "com.apple.Terminal", added: ts, via: .settings, teamId: "apple"),
+                "mutation addAllow P8: prepares signed table-listed Terminal with warning, owner auth, and verified teamId")
+        } else {
+            check(false, "mutation addAllow P8: succeeds for signed table-listed Terminal")
+        }
+        let vsCode = InstalledAppCandidate(
+            bundleId: "com.microsoft.VSCode", displayName: "Visual Studio Code",
+            bundlePath: "/Applications/Visual Studio Code.app",
+            signer: .identifiedDeveloper(name: "Microsoft", teamID: "UBF8T346G9"),
+            appCategoryType: "public.app-category.developer-tools")
+        if case .success(let prepVSCode) = prepareDesktopListsChange(.addAllow(vsCode), input: input, strings: .englishFallback, now: now) {
+            check(
+                prepVSCode.needsOwnerAuthentication && prepVSCode.warns && prepVSCode.allowHighReach
+                    && prepVSCode.confirmation.paragraphs.first?.contains("an automation app") == true
+                    && prepVSCode.nextSettings.desktopAlwaysAllow?.last?.teamId == "UBF8T346G9",
+                "mutation addAllow P8: prepares signed table-listed VS Code (even with developer-tools UTI) with warning and teamId")
+        } else {
+            check(false, "mutation addAllow P8: succeeds for signed table-listed VS Code")
+        }
+        check(
+            prepareDesktopListsChange(.addAllow(unlistedIDE), input: input, strings: .englishFallback, now: now) == .failure(.highReachNotAllowed),
+            "mutation addAllow P8: refuses structural-only developer-tools IDE")
 
         // Re-binding a migrated (unbound, teamId == nil) entry succeeds with owner auth and binds verified teamId!
         let migratedSettings = DaemonSettings(

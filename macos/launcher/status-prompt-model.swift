@@ -319,14 +319,16 @@ func buildPromptContent(
     _ request: OperatorRequest,
     facts: DesktopAppFacts = DesktopAppFacts(),
     strings: AppStrings = .mainBundle,
-    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+    highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled
 ) -> PromptContent {
     guard request.kind == .approval else { return buildHumanPrompt(request, strings: strings) }
     if approvalIsShowable(request) {
         return promptContent(
             fromApproval: buildApprovalAlert(
                 request, facts: facts, strings: strings,
-                alwaysAllowOfferEnabled: alwaysAllowOfferEnabled))
+                alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+                highReachAlwaysAllowEnabled: highReachAlwaysAllowEnabled))
     }
     return buildApprovalPrompt(request, strings: strings)
 }
@@ -382,7 +384,8 @@ func promptOutcome(
     _ content: PromptContent,
     _ ret: PromptReturn,
     strings: AppStrings = .mainBundle,
-    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+    highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled
 ) -> PromptOutcome {
     let refusal = PromptOutcome.answer(OperatorUIAnswer(decision: request.refusal), notice: nil)
     let action: PromptAction
@@ -406,14 +409,16 @@ func promptOutcome(
             // SECURITY: Defense in depth. Even if a caller/presenter sets
             // `rememberAlways: true`, refuse to treat it as rememberable unless
             // the content allowed it, the daemon offered it, the app is a valid
-            // non-permabanned non-high-reach macOS bundle, and signer checks passed.
+            // non-permabanned macOS bundle, high-reach is allowed when applicable,
+            // and signer checks passed.
+            let highReachAllowed = highReachAlwaysAllowEnabled
+                || (request.category.isEmpty && desktopHighReachCategory(request.app) == nil)
             let remember = alwaysAllowOfferEnabled
                 && ret.rememberAlways
                 && content.canRemember
                 && request.rememberable
                 && approvalIsShowable(request)
-                && request.category.isEmpty
-                && desktopHighReachCategory(request.app) == nil
+                && highReachAllowed
                 && !isBuiltInPermabanned(request.app)
             let fallbackReason = strings.text("prompt.scope.authReason.fallback")
             if remember {
