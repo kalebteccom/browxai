@@ -35,15 +35,28 @@ describe("generated macOS Localizable.strings", () => {
     const enGenerated = generateStringsFile(EN, "en");
     const doctorKeys = Object.keys(EN).filter((k) => k.startsWith("doctor."));
     const wizardKeys = Object.keys(EN).filter((k) => k.startsWith("wizard."));
+    const approvalsKeys = Object.keys(EN).filter((k) => k.startsWith("approvals."));
+    const sitesKeys = Object.keys(EN).filter((k) => k.startsWith("sites."));
+    const settingsWriteKeys = Object.keys(EN).filter((k) => k.startsWith("settings-write."));
     const personDesktopKeys = Object.keys(DESKTOP_EN).filter((k) => !k.startsWith("agent."));
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
     expect(wizardKeys.length).toBe(44);
+    expect(approvalsKeys.length).toBe(25);
+    expect(sitesKeys.length).toBe(34);
+    expect(settingsWriteKeys.length).toBe(42);
     expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 
-    for (const k of [...doctorKeys, ...wizardKeys, ...personDesktopKeys]) {
+    for (const k of [
+      ...doctorKeys,
+      ...wizardKeys,
+      ...approvalsKeys,
+      ...sitesKeys,
+      ...settingsWriteKeys,
+      ...personDesktopKeys,
+    ]) {
       expect(isAppStringKey(k), k).toBe(true);
       expect(enGenerated).toContain(`"${k}" = `);
     }
