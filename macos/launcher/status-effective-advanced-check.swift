@@ -46,7 +46,7 @@ extension StatusModelCheck {
             desktopApp: "com.example.Notes",
             axTreeApps: ["com.example.Notes"],
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: lastWrite, via: .settings),
+                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: lastWrite, via: .settings, teamId: "ABCDE12345"),
             ],
             desktopPermaban: [
                 DesktopPermabanEntry(id: "com.example.Blocked", added: lastWrite),
@@ -262,7 +262,7 @@ extension StatusModelCheck {
         let sealSettings = DaemonSettings(
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: "2025-12-09T01:00:00Z", via: .settings),
+                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: "2025-12-09T01:00:00Z", via: .settings, teamId: "ABCDE12345"),
             ],
             settings: [
                 "browser.headless": .bool(true),
@@ -834,7 +834,7 @@ extension StatusModelCheck {
             version: daemonSettingsVersionV2,
             capabilities: ["read", "navigation", "action", "human", "eval"],
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: "2025-12-09T01:00:00Z", via: .settings),
+                DesktopAlwaysAllowEntry(id: "com.example.Notes", added: "2025-12-09T01:00:00Z", via: .settings, teamId: "ABCDE12345"),
             ],
             desktopPermaban: [
                 DesktopPermabanEntry(id: "com.example.Ban", added: "2025-12-09T01:00:00Z"),

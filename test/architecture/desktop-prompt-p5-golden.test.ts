@@ -69,8 +69,8 @@ describe("RFC 0025 Slice P5: prompt model, feature negotiation, and build wiring
       'request.kind == .approval && request.scope == "native_desktop_app"',
     );
 
-    // Always-allow checkbox stays gated off in shipping builds until Slice P7 ships Settings revocation.
-    expect(approval).toContain("let desktopAlwaysAllowOfferEnabled = false");
+    // Always-allow checkbox is enabled in Slice P7 now that Settings > Desktop Apps revocation UI ships.
+    expect(approval).toContain("let desktopAlwaysAllowOfferEnabled = true");
     expect(approval).toContain("guard alwaysAllowOfferEnabled else { return false }");
 
     // Unsigned / ad-hoc / invalid / identifier-mismatched apps are NEVER rememberable.
@@ -83,7 +83,8 @@ describe("RFC 0025 Slice P5: prompt model, feature negotiation, and build wiring
     expect(factsModel).toContain("let desktopAppFactsTimeoutSeconds: TimeInterval = 1.5");
     expect(factsIO).toContain("kSecCSStrictValidate");
     expect(factsIO).toContain("kSecCodeInfoIdentifier");
-    expect(factsIO).toContain("guard facts.appFacts(bundleID: bundleID).signer.isRememberable");
+    expect(factsIO).toContain("guard verifiedFacts.signer.isRememberable");
+    expect(factsIO).toContain("verifiedFacts.signer.boundTeamId");
     expect(factsIO).toContain("keychain.read().mirroredPermaban");
     expect(factsIO).toContain("if cancel.isCancelled { return .cancelled }");
     expect(factsIO).toContain("func resolveAppFacts(");

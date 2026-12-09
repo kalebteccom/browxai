@@ -5,10 +5,10 @@
 // - Any approved text editor can open daemon-settings.json and edit it, or
 //   restore an older W3/W6 backup sitting beside it.
 // - `desktopListsSeal` authenticates the canonical form of `desktopListsGeneration`,
-//   `desktopAlwaysAllow`, `desktopPermaban`, `desktopApp`, `axTreeApps`, and the
-//   full normalized v2 `settings` map under `browxai-desktop-lists-seal-v3` using
-//   a 256-bit key held in a login-keychain item whose SecAccess ACL names ONLY
-//   Browxai's own designated requirement.
+//   `desktopAlwaysAllow` (including signer `teamId`), `desktopPermaban`, `desktopApp`,
+//   `axTreeApps`, and the full normalized v2 `settings` map under
+//   `browxai-desktop-lists-seal-v4` using a 256-bit key held in a login-keychain
+//   item whose SecAccess ACL names ONLY Browxai's own designated requirement.
 // - `capabilities` stays outside `desktopListsSeal` in P4 because existing
 //   capability toggle writes (`status-capability-toggle-io.swift`) still go
 //   through `writeDaemonSettings` (unsealed v1/v2 writer) until Settings UI
@@ -31,7 +31,7 @@ import Foundation
 
 let desktopSealKeyBytes = 32
 let desktopSealHMACBytes = 32
-let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v3"
+let desktopSealDomainSeparator = "browxai-desktop-lists-seal-v4"
 let desktopSealKCVPrefix = "browxai-desktop-seal-kcv-v1:"
 let desktopSealKeychainRecordVersion = 1
 let desktopSealKeychainService = "com.kalebtec.browxai.desktop-lists-seal"
@@ -40,16 +40,16 @@ let desktopSealUntrustedACLCode = "untrusted-keychain-acl"
 
 // MARK: - Canonical encoding & HMAC-SHA-256
 
-/// Canonical byte representation of `desktopListsGeneration`, `desktopAlwaysAllow`,
-/// `desktopPermaban`, `desktopApp`, `axTreeApps`, and normalized `settings` covered
-/// by `desktopListsSeal` (`browxai-desktop-lists-seal-v3`, RFC 0023 / RFC 0025).
+/// Canonical byte representation of `desktopListsGeneration`, `desktopAlwaysAllow`
+/// (including `teamId`), `desktopPermaban`, `desktopApp`, `axTreeApps`, and normalized
+/// `settings` covered by `desktopListsSeal` (`browxai-desktop-lists-seal-v4`, RFC 0023 / RFC 0025).
 ///
-/// SECURITY: Preserves exact entry order, exact id case, `added`, `via`,
+/// SECURITY: Preserves exact entry order, exact id case, `added`, `via`, `teamId`,
 /// `desktopApp`, `axTreeApps`, sorted `settings` entries with typed JSON literals,
-/// and absent-vs-empty distinction so editing any field, promoting `via: migrated`
-/// to `via: prompt`, moving a sealed allow into `axTreeApps` or `desktop.axEnhancedApps`,
-/// injecting or altering any `settings.*` entry, deleting a ban, replaying an older
-/// generation, or reordering entries invalidates the HMAC.
+/// and absent-vs-empty distinction so editing any field, swapping `teamId`, promoting
+/// `via: migrated` to `via: prompt`, moving a sealed allow into `axTreeApps` or
+/// `desktop.axEnhancedApps`, injecting or altering any `settings.*` entry, deleting a
+/// ban, replaying an older generation, or reordering entries invalidates the HMAC.
 func canonicalDesktopListsPayload(
     generation: UInt64,
     allow: [DesktopAlwaysAllowEntry]?,
@@ -65,7 +65,7 @@ func canonicalDesktopListsPayload(
     if let allow = allow {
         lines.append("allow:\(allow.count)")
         for entry in allow {
-            lines.append("\(entry.id)\t\(entry.added)\t\(entry.via.rawValue)")
+            lines.append("\(entry.id)\t\(entry.added)\t\(entry.via.rawValue)\t\(entry.teamId ?? "")")
         }
     } else {
         lines.append("allow:absent")

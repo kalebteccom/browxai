@@ -42,11 +42,10 @@ import Foundation
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
 
-/// Gates the "Always allow" checkbox on desktop prompts until Slice P7 ships
-/// `Settings > Desktop Apps` so no unrevocable Permanent Allow entry can be
-/// created before revocation UI exists (RFC 0025 section 10.2). Slice P7 flips
-/// this constant to `true`.
-let desktopAlwaysAllowOfferEnabled = false
+/// Enables the "Always allow" checkbox on desktop prompts now that Slice P7
+/// ships `Settings > Desktop Apps` revocation UI and signer `teamId` binding
+/// (RFC 0025 section 10.2). High-reach apps remain non-rememberable until P8.
+let desktopAlwaysAllowOfferEnabled = true
 
 /// What the approval asks to do with the app, read from the frame's `tool`.
 enum ApprovalVerb: Equatable {
@@ -187,7 +186,9 @@ func approvalCanRemember(
     guard approvalIsShowable(request) else { return false }
     guard request.rememberable else { return false }
     guard !isBuiltInPermabanned(request.app) else { return false }
-    guard request.category.isEmpty, desktopHighReachCategory(request.app) == nil else { return false }
+    guard request.category.isEmpty,
+        desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) == nil
+    else { return false }
     guard facts.signer.isRememberable else { return false }
     return true
 }
@@ -261,8 +262,11 @@ func buildApprovalAlert(
     let bodyKey = verb == .launch ? "prompt.desktop.ask.launch.body" : "prompt.desktop.ask.open.body"
     let actionKey = verb == .launch ? "prompt.desktop.actionLine.launch" : "prompt.desktop.actionLine.open"
 
-    // Effective category: prefer daemon fact, fall back to local high-reach table for defense in depth.
-    let effectiveCategory = !request.category.isEmpty ? request.category : (desktopHighReachCategory(request.app) ?? "")
+    // Effective category: prefer daemon fact, fall back to local high-reach table
+    // and structural LSApplicationCategoryType rule for defense in depth.
+    let effectiveCategory = !request.category.isEmpty
+        ? request.category
+        : (desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) ?? "")
 
     var lines: [String] = [
         strings.text(bodyKey, ["appName": name]),

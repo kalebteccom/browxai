@@ -12,7 +12,7 @@
     },
     {
       "name": "v2 typed settings across every registry value type are accepted",
-      "text": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\"],\"attach.androidTargetUrl\":\"https://example.com/app\",\"attach.androidWebviewApp\":\"com.example.webview\",\"attach.cdpEndpoint\":\"http://127.0.0.1:9222\",\"attach.claimExisting\":true,\"attach.poolMax\":4,\"browser.chromiumSandbox\":\"on\",\"browser.engine\":\"firefox\",\"browser.firefoxChannel\":\"moz-firefox\",\"browser.headless\":true,\"browser.testAttributes\":[\"data-testid\",\"data-qa\"],\"credentials.captchaApiBase\":\"https://api.capmonster.cloud\",\"credentials.captchaProvider\":\"2captcha\",\"credentials.nativeSecretNames\":[\"APP_PASSWORD\"],\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\",\"credentials.origins\":{\"acme\":[\"https://app.example.com\",\"https://sso.example.com\"]},\"credentials.provider\":\"1password\",\"credentials.requireMaskedInput\":true,\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":2000,\"desktop.quitOnClose\":true,\"diagnostics.retentionDays\":14,\"phones.androidDeviceAllowlist\":[\"R5CT12345AB\"],\"phones.iosDeviceUrlSchemes\":[\"myapp\"],\"phones.iosTarget\":\"simulator\",\"phones.iosWdaUrl\":\"http://192.168.1.42:8100\",\"sites.allowedOrigins\":[\"https://*.example.com\"],\"sites.blockedOrigins\":[\"https://ads.example.com\"],\"sites.extraSchemes\":[\"chrome\",\"about\"],\"storage.defaultProfile\":\"/tmp/browxai-profile\",\"storage.extensionsDir\":\"/opt/browxai/extensions\",\"storage.workspace\":\"~/browxai-work\",\"tools.extractStrict\":true,\"tools.plugins\":[\"demo\"],\"tools.toolList\":\"all\",\"tools.toolProfile\":\"core\"},\"desktopListsSeal\":\"oF1nRhxMesPUjNBGJSMiDIEN2WOuDVSMqObwrJ0MWRs=\"}",
+      "text": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\",\"byob_action\"],\"attach.androidTargetUrl\":\"https://example.com/app\",\"attach.androidWebviewApp\":\"com.example.webview\",\"attach.cdpEndpoint\":\"http://127.0.0.1:9222\",\"attach.claimExisting\":true,\"attach.poolMax\":4,\"browser.chromiumSandbox\":\"on\",\"browser.engine\":\"firefox\",\"browser.firefoxChannel\":\"moz-firefox\",\"browser.headless\":true,\"browser.testAttributes\":[\"data-testid\",\"data-qa\"],\"credentials.captchaApiBase\":\"https://api.capmonster.cloud\",\"credentials.captchaProvider\":\"2captcha\",\"credentials.nativeSecretNames\":[\"APP_PASSWORD\"],\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\",\"credentials.origins\":{\"acme\":[\"https://app.example.com\",\"https://sso.example.com\"]},\"credentials.provider\":\"1password\",\"credentials.requireMaskedInput\":true,\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":2000,\"desktop.quitOnClose\":true,\"diagnostics.retentionDays\":14,\"phones.androidDeviceAllowlist\":[\"R5CT12345AB\"],\"phones.iosDeviceUrlSchemes\":[\"myapp\"],\"phones.iosTarget\":\"simulator\",\"phones.iosWdaUrl\":\"http://192.168.1.42:8100\",\"sites.allowedOrigins\":[\"https://*.example.com\"],\"sites.blockedOrigins\":[\"https://ads.example.com\"],\"sites.extraSchemes\":[\"chrome\",\"about\"],\"storage.defaultProfile\":\"/tmp/browxai-profile\",\"storage.extensionsDir\":\"/opt/browxai/extensions\",\"storage.workspace\":\"~/browxai-work\",\"tools.extractStrict\":true,\"tools.plugins\":[\"demo\"],\"tools.toolList\":\"all\",\"tools.toolProfile\":\"core\"},\"desktopListsSeal\":\"oF1nRhxMesPUjNBGJSMiDIEN2WOuDVSMqObwrJ0MWRs=\"}",
       "accepted": true,
       "expectedVersion": 2,
       "expectedSettings": {
@@ -300,7 +300,7 @@
     },
     {
       "name": "desktop.axEnhancedApps not on axTreeApps fails closed",
-      "text": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\"}],\"settings\":{\"desktop.axEnhancedApps\":[\"com.example.notes\"]}}",
+      "text": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"settings\":{\"desktop.axEnhancedApps\":[\"com.example.notes\"]}}",
       "accepted": false,
       "error": "ax-enhanced-app-not-listed",
       "detail": "com.example.notes"
@@ -397,7 +397,7 @@
   "handoffCases": [
     {
       "name": "verified v3 seal hands off registry settings replacing inherited values and passing absent keys through",
-      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"desktopListsGeneration\":1,\"settings\":{\"attach.poolMax\":4,\"browser.chromiumSandbox\":\"on\",\"browser.headless\":true,\"credentials.origins\":{\"acme\":[\"https://app.example.com\",\"https://sso.example.com\"]},\"desktop.humanIdleMs\":2500,\"desktop.quitOnClose\":true,\"sites.allowedOrigins\":[\"https://*.example.com\"],\"tools.extractStrict\":true},\"desktopListsSeal\":\"VCr0DxlVsJrCRD6A8z/uaSN/xXrNFk4+zZndhb4S4yA=\"}",
+      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"desktopListsGeneration\":1,\"settings\":{\"attach.poolMax\":4,\"browser.chromiumSandbox\":\"on\",\"browser.headless\":true,\"credentials.origins\":{\"acme\":[\"https://app.example.com\",\"https://sso.example.com\"]},\"desktop.humanIdleMs\":2500,\"desktop.quitOnClose\":true,\"sites.allowedOrigins\":[\"https://*.example.com\"],\"tools.extractStrict\":true},\"desktopListsSeal\":\"4lofFtLjPBJfSlB94fnq79N6cGWBUM7ZOxritNMSuD0=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -435,7 +435,7 @@
     },
     {
       "name": "verified v3 seal with empty lists and empty map clears inherited env variables",
-      "fileText": "{\"version\":2,\"desktopListsGeneration\":1,\"settings\":{\"credentials.origins\":{},\"sites.allowedOrigins\":[],\"sites.extraSchemes\":[],\"tools.plugins\":[]},\"desktopListsSeal\":\"8a5/tXr24T4C40/xJcKvkrHB4AJnsSoqs8wtNHgvDD0=\"}",
+      "fileText": "{\"version\":2,\"desktopListsGeneration\":1,\"settings\":{\"credentials.origins\":{},\"sites.allowedOrigins\":[],\"sites.extraSchemes\":[],\"tools.plugins\":[]},\"desktopListsSeal\":\"4jE4ZIX5100gMkxANXkruejCu1R9f7TTlVikasDrU4Q=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -459,7 +459,7 @@
     },
     {
       "name": "onInvalid ignore falls back to inherited env or default and logs id and code with no value",
-      "fileText": "{\"version\":2,\"desktopListsGeneration\":1,\"desktopListsSeal\":\"dt33xAdgBVG7EfnxeUhaZiZgRWF1StjjKVyCqev52CM=\",\"settings\":{\"attach.poolMax\":0,\"browser.engine\":\"secret-bad-engine\",\"diagnostics.retentionDays\":-3,\"tools.toolProfile\":\"core\"}}",
+      "fileText": "{\"version\":2,\"desktopListsGeneration\":1,\"desktopListsSeal\":\"8D2kkfZCq5zx/QqeUJTENHEIfcXFUdfQY3vSleX72HY=\",\"settings\":{\"attach.poolMax\":0,\"browser.engine\":\"secret-bad-engine\",\"diagnostics.retentionDays\":-3,\"tools.toolProfile\":\"core\"}}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -621,7 +621,7 @@
     },
     {
       "name": "verified v3 seal hands off desktop lists, axEnhancedApps and registry settings together",
-      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":2000,\"desktop.quitOnClose\":true},\"desktopListsSeal\":\"4XqEmE7os8DXW8c0grt4J4RHxwhvUClB+7vyaw8PhB8=\"}",
+      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":2000,\"desktop.quitOnClose\":true},\"desktopListsSeal\":\"3h7oMVkhuJNbMywdeIcSUyszxuDbn2ZMGniwvlNBsXY=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -642,13 +642,14 @@
         "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
         "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser",
         "BROWX_DESKTOP_HUMAN_IDLE_MS": "2000",
-        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1"
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1",
+        "BROWX_DESKTOP_APPS_TEAMS": "com.example.notes=ABCDE12345,company.thebrowser.Browser=ABCDE12345"
       },
       "expectedLogLines": []
     },
     {
       "name": "tampered v3 seal drops file desktop allows, axEnhancedApps, plugins, oathtoolBin, disableWebSecurity, empty allowedOrigins and requireMaskedInput=false while keeping bans and operational settings",
-      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"browser.disableWebSecurity\":true,\"browser.headless\":true,\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\",\"credentials.requireMaskedInput\":false,\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":0,\"sites.allowedOrigins\":[],\"tools.plugins\":[\"evil-plugin\"]}}",
+      "fileText": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"native-desktop\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.bank\",\"added\":\"2026-12-08T10:07:00Z\"}],\"desktopListsGeneration\":1,\"desktopListsSeal\":\"S444NJZCoRaheesC07JdQXdWYEEQEraho8CU3k1I9x0=\",\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"browser.disableWebSecurity\":true,\"browser.headless\":true,\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\",\"credentials.requireMaskedInput\":false,\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"],\"desktop.humanIdleMs\":0,\"sites.allowedOrigins\":[],\"tools.plugins\":[\"evil-plugin\"]}}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -697,7 +698,7 @@
     },
     {
       "name": "mirrored keychain permaban subtracts from file allows, axTreeApps and desktop.axEnhancedApps",
-      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\"}],\"desktopPermaban\":[],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"com.example.notes\",\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"com.example.notes\",\"company.thebrowser.Browser\"]},\"desktopListsSeal\":\"MHpDLdfuZW29AhEWaY16OLRFTz+1cmrf+KhSN/QmQ6w=\"}",
+      "fileText": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.notes\",\"added\":\"2026-12-08T10:02:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"},{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"prompt\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[],\"desktopListsGeneration\":1,\"desktopApp\":\"com.example.notes\",\"axTreeApps\":[\"com.example.notes\",\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"com.example.notes\",\"company.thebrowser.Browser\"]},\"desktopListsSeal\":\"XAtMFBkTInEEsTXMJ5dO4cZ0OQdNQ9Uq6y5UhNuMrOE=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -714,7 +715,8 @@
         "BROWX_DESKTOP_APPS_SOURCE": "company.thebrowser.Browser",
         "BROWX_DESKTOP_PERMABAN": "com.example.notes",
         "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
-        "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser"
+        "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_APPS_TEAMS": "company.thebrowser.Browser=ABCDE12345"
       },
       "expectedLogLines": []
     },

@@ -7,6 +7,7 @@ import { log } from "../../../util/logging.js";
 import { OPERATOR_DOWNGRADED } from "../../../helper/operator-protocol.js";
 import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
+import { desktopIdentityKey, parseIdentity } from "./desktop-identity.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
 import { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
 import { launchDesktopSession, missingHelper, type DesktopLaunchDeps } from "./desktop-launch.js";
@@ -990,7 +991,37 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
     expect(h2.openWarnings).toEqual([]);
     await h2.close();
 
-    // 3. Third open skips the prompt because "saved" added it to live file allows!
+    // 3. Before a live desktop-lists frame binds a signer teamId on macOS, an
+    //    unbound remember:"saved" NEVER opens silently under R4 (fail-closed!).
+    const opUnbound = v2Operator(async () => ({ decision: "deny" }), true);
+    await expect(
+      launchDesktopSession(
+        "macos-app",
+        { sessionId: "s3-unbound", desktopApp: { id: NOTES } },
+        deps({
+          env: {},
+          hostPlatform: "darwin",
+          connect: connector(macDesktop()).connect,
+          operator: opUnbound,
+          runtime,
+          leases,
+          verifySigner: async () => ({ ok: true }),
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "desktop-app-needs-person" });
+    expect(opUnbound.asks).toHaveLength(1);
+
+    // 4. Once the app pushes live desktop-lists with the verified signer teamId,
+    //    the next open skips the prompt!
+    const notesId = parseIdentity("macos", NOTES);
+    expect(
+      runtime.replaceLiveLists(
+        "macos",
+        [notesId],
+        [],
+        new Map([[desktopIdentityKey(notesId), "ABCDE12345"]]),
+      ),
+    ).toBe(true);
     const opSkip = v2Operator(async () => ({ decision: "deny" }), true);
     const third = connector(macDesktop());
     const h3 = await launchDesktopSession(
@@ -1003,6 +1034,7 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
         operator: opSkip,
         runtime,
         leases,
+        verifySigner: async () => ({ ok: true }),
       }),
     );
     expect(opSkip.asks).toHaveLength(0);
@@ -1081,6 +1113,7 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
     const env = {
       BROWX_DESKTOP_APPS: ARC,
       BROWX_DESKTOP_APPS_SOURCE: ARC,
+      BROWX_DESKTOP_APPS_TEAMS: `${ARC}=ABCDE12345`,
       BROWX_DESKTOP_APPS_EXPIRES: `${ARC}=1700000100`,
     };
     const op = v2Operator(async () => ({ decision: "deny" }), true);
@@ -1097,6 +1130,7 @@ describe("RFC 0025 P3: permaban, verdict table v2, remember, expiry and cooldown
           operator: op,
           now: () => now,
           highReachAlwaysAllow: true,
+          verifySigner: async () => ({ ok: true }),
         }),
       );
       expect(op.asks).toHaveLength(0);

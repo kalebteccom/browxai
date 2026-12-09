@@ -28,7 +28,8 @@ func jsonStringArray(_ list: [String]) -> String {
 private func jsonAlwaysAllowArray(_ list: [DesktopAlwaysAllowEntry]) -> String {
     if list.isEmpty { return "[]" }
     let items = list.map { entry in
-        "    { \"id\": \(jsonStringLiteral(entry.id)), \"added\": \(jsonStringLiteral(entry.added)), \"via\": \(jsonStringLiteral(entry.via.rawValue)) }"
+        let teamPart = entry.teamId.map { ", \"teamId\": \(jsonStringLiteral($0))" } ?? ""
+        return "    { \"id\": \(jsonStringLiteral(entry.id)), \"added\": \(jsonStringLiteral(entry.added)), \"via\": \(jsonStringLiteral(entry.via.rawValue))\(teamPart) }"
     }
     return "[\n" + items.joined(separator: ",\n") + "\n  ]"
 }

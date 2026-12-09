@@ -20,9 +20,21 @@ export const MAX_DESKTOP_ID_CHARS = 1_024;
 /** How a saved-allow open was permitted: R4 normal file allow vs R5 high-reach file allow. */
 export type DesktopOpenNoticeVia = "always-allow" | "always-allow-high-reach";
 
+/** Canonical signer binding value for Apple platform-signed apps (`anchor apple`). */
+export const DESKTOP_SIGNER_APPLE = "apple";
+
+/** True when `raw` is a valid macOS signer binding: `"apple"` or an exact
+ *  10-character uppercase Apple Team ID (`[A-Z0-9]{10}`). */
+export function isValidDesktopSignerTeamId(raw: unknown): raw is string {
+  return typeof raw === "string" && (raw === DESKTOP_SIGNER_APPLE || /^[A-Z0-9]{10}$/.test(raw));
+}
+
 export interface OperatorDesktopListsFrame {
   alwaysAllow: string[];
   permaban: string[];
+  /** Optional signer `teamId` bindings (`id -> "apple" | [A-Z0-9]{10}`) for
+   *  entries in `alwaysAllow` so the daemon re-verifies signers on R4 opens. */
+  alwaysAllowTeams?: Record<string, string>;
 }
 
 export interface OperatorDesktopOpenNotice {
@@ -43,7 +55,7 @@ export type OperatorDesktopListsHandler = (
   lists: OperatorDesktopListsFrame,
 ) => DesktopListsApplyResult;
 
-const LISTS_KEYS = new Set(["v", "type", "alwaysAllow", "permaban"]);
+const LISTS_KEYS = new Set(["v", "type", "alwaysAllow", "permaban", "alwaysAllowTeams"]);
 const NOTICE_KEYS = new Set(["v", "type", "app", "via"]);
 
 /** True when `value` contains any ASCII control character (0x00-0x1f or 0x7f). */
@@ -82,11 +94,24 @@ function hasOnlyAllowedKeys(frame: Record<string, unknown>, allowed: ReadonlySet
   return true;
 }
 
+function checkTeamsMap(raw: unknown): Record<string, string> | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_DESKTOP_LIST_ENTRIES) return null;
+  const out: Record<string, string> = {};
+  for (const [id, team] of entries) {
+    if (!isValidWireIdentity(id) || !isValidDesktopSignerTeamId(team)) return null;
+    out[id] = team;
+  }
+  return out;
+}
+
 /** Strictly validate an inbound `desktop-lists` frame at the wire layer.
  *  Rejects unknown fields, wrong version/type, non-arrays, counts above 256,
- *  overlong/blank/padded/control-char entries, and exact duplicates within a
- *  list. Platform identity parsing and built-in Permaban enforcement run in
- *  `validateDesktopListsUpdate` before any live set is updated. */
+ *  overlong/blank/padded/control-char entries, exact duplicates within a
+ *  list, and malformed `alwaysAllowTeams` entries. Platform identity parsing
+ *  and built-in Permaban enforcement run in `validateDesktopListsUpdate`
+ *  before any live set is updated. */
 export function checkDesktopListsFrame(frame: Record<string, unknown>): DesktopListsCheck {
   if (!hasOnlyAllowedKeys(frame, LISTS_KEYS)) {
     return { ok: false, code: "invalid-desktop-lists" };
@@ -102,7 +127,22 @@ export function checkDesktopListsFrame(frame: Record<string, unknown>): DesktopL
   if (alwaysAllow === null || permaban === null) {
     return { ok: false, code: "invalid-desktop-lists" };
   }
-  return { ok: true, lists: { alwaysAllow, permaban } };
+  let alwaysAllowTeams: Record<string, string> | undefined;
+  if (frame.alwaysAllowTeams !== undefined) {
+    const parsed = checkTeamsMap(frame.alwaysAllowTeams);
+    if (parsed === null) {
+      return { ok: false, code: "invalid-desktop-lists" };
+    }
+    alwaysAllowTeams = parsed;
+  }
+  return {
+    ok: true,
+    lists: {
+      alwaysAllow,
+      permaban,
+      ...(alwaysAllowTeams !== undefined ? { alwaysAllowTeams } : {}),
+    },
+  };
 }
 
 /** Strictly validate a `desktop-open-notice` frame at the wire layer.

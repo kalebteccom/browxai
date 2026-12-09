@@ -91,11 +91,11 @@ extension StatusModelCheck {
         check(decision(["read", "native-desktop"], none).gate == .sheet && !decision(["read", "native-desktop"], none).needsOwnerAuthentication, "auth needs: native-desktop needs sheet, not owner")
 
         // Replacing RFC 0020 section 10.3 tree rule via the registry gate.
-        let withApp = Data(#"{"version":2,"desktopAlwaysAllow":[{"id":"company.thebrowser.Browser","added":"2026-12-08T10:00:00Z","via":"settings"}]}"#.utf8)
+        let withApp = Data(#"{"version":2,"desktopAlwaysAllow":[{"id":"company.thebrowser.Browser","added":"2026-12-08T10:00:00Z","via":"settings","teamId":"ABCDE12345"}]}"#.utf8)
         let withTree = DaemonSettings(
             version: daemonSettingsVersionV2,
             axTreeApps: ["company.thebrowser.Browser"],
-            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings)])
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings, teamId: "ABCDE12345")])
         let treeOn = evaluateSettingsWriteGate(after: withTree, expected: withApp)
         check(treeOn.gate == .owner && treeOn.wideningChanges.map(\.id) == ["desktop.axTreeApps"], "auth needs: turning on axTreeApps requires owner auth")
         let treeData = (try? encodeDaemonSettings(withTree).get()) ?? Data()
@@ -103,7 +103,7 @@ extension StatusModelCheck {
             after: DaemonSettings(
                 version: daemonSettingsVersionV2,
                 axTreeApps: [],
-                desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings)]),
+                desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "company.thebrowser.Browser", added: "2026-12-08T10:00:00Z", via: .settings, teamId: "ABCDE12345")]),
             expected: treeData)
         check(treeOff.gate == .none, "auth needs: turning off axTreeApps narrows with no gate")
 

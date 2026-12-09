@@ -296,6 +296,90 @@
       },
       "wireOk": false,
       "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "valid alwaysAllowTeams with apple and 10-char team ID",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.apple.Notes", "com.example.App"],
+        "permaban": [],
+        "alwaysAllowTeams": {
+          "com.apple.Notes": "apple",
+          "com.example.App": "ABCDE12345"
+        }
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "malformed teamId in alwaysAllowTeams rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.App"],
+        "permaban": [],
+        "alwaysAllowTeams": {
+          "com.example.App": "bad-team"
+        }
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "orphan app in alwaysAllowTeams not in alwaysAllow rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.Notes"],
+        "permaban": [],
+        "alwaysAllowTeams": {
+          "com.example.Other": "ABCDE12345"
+        }
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "built-in ban in alwaysAllowTeams rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.Notes"],
+        "permaban": [],
+        "alwaysAllowTeams": {
+          "com.apple.systempreferences": "apple"
+        }
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "built-in-ban" }
+    },
+    {
+      "name": "non-object alwaysAllowTeams rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.Notes"],
+        "permaban": [],
+        "alwaysAllowTeams": ["apple"]
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "case-insensitive duplicate key in alwaysAllowTeams rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.Notes"],
+        "permaban": [],
+        "alwaysAllowTeams": {
+          "com.example.Notes": "ABCDE12345",
+          "COM.EXAMPLE.NOTES": "ABCDE12345"
+        }
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
     }
   ]
 }

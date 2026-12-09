@@ -198,10 +198,28 @@ func liveDesktopAlwaysAllowIds(for settings: DaemonSettings) -> [String] {
     return []
 }
 
+/// Verified signer `teamId` bindings for entries eligible for live
+/// `desktop-lists.alwaysAllow` (RFC 0025 P7).
+func liveDesktopAlwaysAllowTeams(for settings: DaemonSettings) -> [String: String] {
+    guard let entries = settings.desktopAlwaysAllow else { return [:] }
+    var out: [String: String] = [:]
+    for entry in entries {
+        if entry.via == .migrated && desktopHighReachCategory(entry.id) != nil {
+            continue
+        }
+        guard isValidBundleId(entry.id), !isBuiltInPermabanned(entry.id),
+            let teamId = entry.teamId, isValidDesktopSignerTeamId(teamId)
+        else { continue }
+        out[entry.id] = teamId
+    }
+    return out
+}
+
 /// Build the verified `OperatorDesktopLists` frame payload to send to the daemon
 /// on connect/reconnect or after a sealed write (RFC 0025 sections 3.4 and 3.5).
-/// - Verified v2 seal: sends filtered `liveDesktopAlwaysAllowIds(for:)` and
-///   the union of file bans + keychain `mirroredPermaban`.
+/// - Verified v2 seal: sends filtered `liveDesktopAlwaysAllowIds(for:)` plus
+///   verified signer `alwaysAllowTeams` and the union of file bans + keychain
+///   `mirroredPermaban`.
 /// - Broken/stale/locked seal or absent/unreadable/invalid file: sends empty
 ///   `alwaysAllow: []` and all valid file/mirrored bans (fail closed; never
 ///   pushes unverified allows).
@@ -218,17 +236,20 @@ func buildLiveDesktopListsPayload(
         let seal = verifyDesktopListsSeal(settings: settings, keychain: keychain)
         if seal == .legacyUnmigratedV1 { return nil }
         let allows: [String]
+        let teams: [String: String]
         if seal == .verified {
             allows = liveDesktopAlwaysAllowIds(for: settings).filter {
                 isValidBundleId($0) && !isBuiltInPermabanned($0)
             }
+            teams = liveDesktopAlwaysAllowTeams(for: settings)
         } else {
             allows = []
+            teams = [:]
         }
         let bans = unionDesktopLists(settings.permabannedDesktopIds, mirrored).filter {
             isValidBundleId($0) && !isBuiltInPermabanned($0)
         }
-        return OperatorDesktopLists(alwaysAllow: allows, permaban: bans)
+        return OperatorDesktopLists(alwaysAllow: allows, permaban: bans, alwaysAllowTeams: teams)
     case .absent, .unreadable, .invalid:
         let bans = unionDesktopLists(mirrored, []).filter {
             isValidBundleId($0) && !isBuiltInPermabanned($0)

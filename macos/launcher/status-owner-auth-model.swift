@@ -36,6 +36,86 @@ enum OwnerAuthenticationResult: Equatable {
     case unavailable
 }
 
+/// Non-forgeable, single-use, change-bound proof token minted ONLY when
+/// `OwnerAuthenticator.authenticate` returns `.authenticated`.
+///
+/// SECURITY:
+/// - `init` is `fileprivate` to this file, so no caller can synthesize a proof.
+/// - Bound to `changeDigest` (canonical SHA-256 fingerprint of the prepared
+///   operation, sorted target bundle IDs, and expected signer team IDs).
+/// - `final class` with an `NSLock`-guarded `consumed` flag: calling `consume`
+///   succeeds AT MOST ONCE and only when `expectedDigest == changeDigest`,
+///   blocking replay and cross-change reuse.
+final class OwnerAuthProof: Equatable {
+    let reason: String
+    let changeDigest: String
+    private let lock = NSLock()
+    private var consumed = false
+
+    fileprivate init(reason: String, changeDigest: String) {
+        self.reason = reason
+        self.changeDigest = changeDigest
+    }
+
+    /// Atomically verify `expectedDigest` and consume this proof token.
+    /// Returns true on the first matching call only; every subsequent call or
+    /// mismatched digest returns false.
+    func consume(expectedDigest: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !consumed, !changeDigest.isEmpty, changeDigest == expectedDigest else {
+            return false
+        }
+        consumed = true
+        return true
+    }
+
+    var isConsumed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return consumed
+    }
+
+    static func == (lhs: OwnerAuthProof, rhs: OwnerAuthProof) -> Bool {
+        lhs === rhs
+    }
+}
+
+/// Result of authenticating the Mac owner for a widening write that requires a
+/// non-forgeable, single-use `OwnerAuthProof`.
+enum OwnerAuthProofResult: Equatable {
+    case authenticated(OwnerAuthProof)
+    case cancelled
+    case failed
+    case unavailable
+}
+
+/// Run `authenticator.authenticate(reason:)` and mint a non-forgeable,
+/// single-use `OwnerAuthProof` bound to `changeDigest` ONLY when the system
+/// sheet reports `.authenticated`.
+func authenticateForOwnerProof(
+    authenticator: OwnerAuthenticator,
+    reason: String,
+    changeDigest: String,
+    completion: @escaping (OwnerAuthProofResult) -> Void
+) {
+    var answered = false
+    authenticator.authenticate(reason: reason) { result in
+        guard !answered else { return }
+        answered = true
+        switch result {
+        case .authenticated:
+            completion(.authenticated(OwnerAuthProof(reason: reason, changeDigest: changeDigest)))
+        case .cancelled:
+            completion(.cancelled)
+        case .failed:
+            completion(.failed)
+        case .unavailable:
+            completion(.unavailable)
+        }
+    }
+}
+
 /// Asks the person at the Mac to authenticate as its owner (Touch ID, a paired
 /// Apple Watch or the login password). `completion` runs once, on the main thread.
 protocol OwnerAuthenticator {
@@ -395,7 +475,11 @@ private func validateAfterSettingsForGate(_ settings: DaemonSettings) -> String?
         if validateDesktopEntries(allow.map(\.id)).contains(where: { $0 != .valid }) {
             return "invalid-bundle-id"
         }
-        if allow.contains(where: { !isValidDesktopTimestamp($0.added) }) {
+        if allow.contains(where: {
+            !isValidDesktopTimestamp($0.added)
+                || ($0.teamId != nil && !isValidDesktopSignerTeamId($0.teamId!))
+                || (($0.via == .prompt || $0.via == .settings) && $0.teamId == nil)
+        }) {
             return "invalid-entry"
         }
     }
