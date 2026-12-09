@@ -1,11 +1,15 @@
 # template: Cask for the signed Browxai macOS app (docs/rfcs/0012-signed-macos-app.md).
 # template: Do not copy this file into a tap by hand. scripts/macos/make-cask.sh fills the
-# template: double-underscore placeholders (version, SHA-256, architecture) from the release zip and
-# template: prints the finished cask. Lines that end in "helper-only" stay only when the app was
-# template: built with the bundled cloud helper (make-cask.sh --with-helper).
+# template: double-underscore placeholders (version, SHA-256, architecture) from one or two
+# template: release zips and prints the finished cask. Lines that end in "helper-only" stay
+# template: only when the app was built with the bundled cloud helper (make-cask.sh --with-helper).
 cask "browxai" do
+  arch arm: "arm64", intel: "x64" # dual-arch-only
+# dual-arch-blank
   version "__VERSION__"
-  sha256 "__SHA256__"
+  sha256 "__SHA256__" # single-arch-only
+  sha256 arm:   "__SHA256_ARM64__", # dual-arch-only
+         intel: "__SHA256_X64__" # dual-arch-only
 
   url "https://github.com/kalebteccom/browxai/releases/download/v#{version}/browxai-#{version}-macos-__ARCH__.zip",
       verified: "github.com/kalebteccom/browxai/"

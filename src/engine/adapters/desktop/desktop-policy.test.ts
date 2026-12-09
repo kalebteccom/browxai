@@ -327,7 +327,15 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
         highReachAlwaysAllow: true,
       }),
     ).toBe(false);
-    // R8: unlisted/expired high-reach hides the box until P8, offers it after P8 unless unsigned/cooldown.
+    // R8: unlisted high-reach hides the box when highReachAlwaysAllow is false,
+    // offers it by default in P8 (and when true) unless unsigned or in cooldown.
+    expect(
+      isDesktopRememberable({
+        appChannel: true,
+        source: "none",
+        category: "browser",
+      }),
+    ).toBe(true);
     expect(
       isDesktopRememberable({
         appChannel: true,
@@ -391,22 +399,41 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
       category: "browser",
     });
 
-    // At exact expiry timestamp (nowMs === 1_000_000): treated as expired, falls through to R8.
+    // Default P8 (highReachAlwaysAllow omitted): allows with audit and R5 notice metadata.
     expect(
       desktopAppVerdict("open", mac("company.thebrowser.Browser"), apps, "macos", {
+        fileAllows: apps,
+        appChannel: true,
+      }),
+    ).toEqual({
+      kind: "allow",
+      identity: "company.thebrowser.Browser",
+      openNoticeVia: "always-allow-high-reach",
+      audit: true,
+      category: "browser",
+    });
+
+    // At exact expiry timestamp (nowMs === 1_000_000): treated as expired, falls through to R8 (no expiryDays in P8).
+    const expiredVerdict = desktopAppVerdict(
+      "open",
+      mac("company.thebrowser.Browser"),
+      apps,
+      "macos",
+      {
         fileAllows: apps,
         expires,
         nowMs: 1_000_000,
         appChannel: true,
         highReachAlwaysAllow: true,
-      }),
-    ).toMatchObject({
+      },
+    );
+    expect(expiredVerdict).toMatchObject({
       kind: "confirm",
       category: "browser",
       rememberable: true,
-      expiryDays: 30,
       expired: true,
     });
+    expect(expiredVerdict.kind === "confirm" && expiredVerdict.expiryDays).toBeUndefined();
   });
 
   it("SessionDesktopGuard.listed excludes person-permabanned and expired file high-reach entries", () => {

@@ -65,9 +65,32 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     expect(listsUI).toContain("NSPopUpButton");
     expect(listsUI).not.toContain("NSTextField");
 
-    // High-reach apps stay non-addable until P8.
-    expect(listsModel).toContain("var allowHighReach: Bool = false");
+    // P8 enables high-reach Always allow (with no expiry) in Settings and prompts,
+    // while keeping built-in bans summary and unsigned exclusion intact.
+    expect(listsModel).toContain("var allowHighReach: Bool = true");
     expect(listsModel).toContain("settings.desktopApps.ban.builtInLine");
+    expect(approval).toContain("let desktopHighReachAlwaysAllowEnabled = true");
+    expect(approval).toContain('"prompt.desktop.always.helpHighReach"');
+
+    // P8 passive notice: status-item feedback + UserNotifications seam + framework link.
+    const usageModel = read("macos/launcher/status-desktop-usage-model.swift");
+    const statusBar = read("macos/launcher/status-bar.swift");
+    const buildScript = read("scripts/macos/build-app.sh");
+    expect(usageModel).toContain('"prompt.desktop.alwaysUsed.action"');
+    expect(usageModel).toContain("protocol DesktopOpenUserNotifier");
+    expect(statusBar).toContain("UserNotificationDesktopOpenNotifier");
+    expect(buildScript).toContain("-framework UserNotifications");
+
+    // P8 daemon invariants: highReachAlwaysAllow defaults true, R5 requires appChannel,
+    // R5 passes allowHighReach ONLY on verified R5 (never on R4), and R8 emits no expiryDays.
+    const policy = read("src/engine/adapters/desktop/desktop-app-policy.ts");
+    const guardSrc = read("src/engine/adapters/desktop/desktop-guard.ts");
+    expect(policy).toContain("options.highReachAlwaysAllow ?? true");
+    expect(policy).toContain("if (!appChannel)");
+    expect(policy).not.toContain("expiryDays: DESKTOP_HIGH_REACH_EXPIRY_DAYS");
+    expect(guardSrc).toContain(
+      "allowHighReach: allowHighReach === true && this.highReachAlwaysAllow",
+    );
 
     // Kernel-backed PID verification (never ps -o comm=), mdfind -0, lstart PID-reuse check,
     // shared 20s budget + intra-operation bundle cache, bounded non-blocking plist reads,
@@ -90,6 +113,12 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     expect(listsIO).toContain("proof.consume(expectedDigest: prepared.changeDigest)");
     expect(factsIO).toContain("O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC");
     expect(cap).toContain('"public.app-category.developer-tools"');
+    // P7/P8 invariant: structural-only developer-tools apps remain non-rememberable.
+    expect(cap).toContain("func isStructuralOnlyHighReachApp(");
+    expect(approval).toContain("isStructuralOnlyHighReachApp(");
+    expect(listsModel).toContain("isStructuralOnlyHighReachApp(");
+    expect(listsIO).toContain("isStructuralOnlyHighReachApp(");
+    expect(factsIO).toContain("isStructuralOnlyHighReachApp(");
   });
 
   it("keeps both desktopAlwaysAllow and desktopPermaban excluded from settings import/export", () => {

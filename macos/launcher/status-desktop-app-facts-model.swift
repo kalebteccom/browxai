@@ -292,8 +292,9 @@ enum DesktopAlwaysAllowPrepareError: Error, Equatable {
 /// - Refuses any bundle ID already on the person's `desktopPermaban` list when
 ///   `allowConflictingBan` is false (prompt path refuses; Settings picker shows
 ///   explicit conflict note while keeping the ban in force).
-/// - Refuses high-reach apps unless `allowHighReach` is explicitly enabled
-///   (false in Slice P5/P7; Slice P8 enables high-reach "Always allow" later).
+/// - Allows signed high-reach apps by default in Slice P8 (`allowHighReach: true`,
+///   no expiry per owner ruling 2026-12-07); refuses high-reach apps when
+///   `allowHighReach` is explicitly false.
 /// - Refuses unsigned or malformed signer `teamId` values (`unverifiedSigner`).
 /// - Never removes or weakens any existing `desktopPermaban` entry.
 /// - Enforces the 256-entry cap (`maxDesktopListEntries`).
@@ -303,7 +304,7 @@ func prepareAlwaysAllowSettingsWrite(
     teamId: String?,
     via: DesktopAllowVia = .prompt,
     now: Date = Date(),
-    allowHighReach: Bool = false,
+    allowHighReach: Bool = true,
     allowConflictingBan: Bool = false
 ) -> Result<DaemonSettings, DesktopAlwaysAllowPrepareError> {
     guard isValidBundleId(bundleID) else { return .failure(.invalidBundleId) }

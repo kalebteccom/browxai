@@ -20,20 +20,21 @@ Node, ejecuta el servicio en segundo plano al iniciar sesión, te pregunta en la
 barra de menús antes de acciones que necesitan tu aprobación y conecta tus
 herramientas de IA en pocos clics.
 
-Instala con Homebrew (también añade `browxai` a tu `PATH`):
+Instala con Homebrew (elige automáticamente Apple Silicon o Intel y añade `browxai` a tu `PATH`):
 
 ```bash
 brew install --cask kalebteccom/tap/browxai
 ```
 
-O descarga el zip de la versión oficial:
+O descarga el zip de la versión oficial (ejecuta `uname -m`: `arm64` es Apple Silicon, `x86_64` es Intel):
 
 1. Abre el [último lanzamiento en GitHub](https://github.com/kalebteccom/browxai/releases/latest)
-   y descarga `browxai-<version>-macos-universal.zip` junto con su archivo `.sha256`.
-2. Comprueba la suma SHA-256:
+   y descarga `browxai-<version>-macos-arm64.zip` (Apple Silicon) o
+   `browxai-<version>-macos-x64.zip` (Intel) junto con su archivo `.sha256`.
+2. Comprueba la suma SHA-256 (cambia `<arch>` por `arm64` o `x64`):
 
    ```bash
-   shasum -a 256 -c browxai-<version>-macos-universal.zip.sha256
+   shasum -a 256 -c browxai-<version>-macos-<arch>.zip.sha256
    ```
 
 3. Descomprime el archivo, arrastra `Browxai.app` a `Aplicaciones` y ábrelo

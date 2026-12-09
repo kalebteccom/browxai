@@ -42,10 +42,12 @@ import Foundation
 let approvalSessionMaxChars = 64
 let approvalAppNameMaxChars = 60
 
-/// Enables the "Always allow" checkbox on desktop prompts now that Slice P7
-/// ships `Settings > Desktop Apps` revocation UI and signer `teamId` binding
-/// (RFC 0025 section 10.2). High-reach apps remain non-rememberable until P8.
+/// Enables the "Always allow" checkbox on desktop prompts (RFC 0025 Slice P7).
 let desktopAlwaysAllowOfferEnabled = true
+
+/// Enables "Always allow" for signed high-reach desktop apps with no expiry
+/// (RFC 0025 Slice P8, confirmed by owner ruling 2026-12-07).
+let desktopHighReachAlwaysAllowEnabled = true
 
 /// What the approval asks to do with the app, read from the frame's `tool`.
 enum ApprovalVerb: Equatable {
@@ -169,27 +171,37 @@ func approvalIsShowable(_ request: OperatorRequest) -> Bool {
 /// accept `rememberAlways == true` (RFC 0025 sections 1.1, 1.3, 4, 10.2 & Q9).
 ///
 /// SECURITY:
-/// - Requires `alwaysAllowOfferEnabled == true` (gated off in shipping builds
-///   until Slice P7 ships Settings revocation UI).
-/// - Requires `request.rememberable == true` from the daemon.
+/// - Requires `alwaysAllowOfferEnabled == true`.
+/// - Requires `request.rememberable == true` from the daemon (keeps R7 env-listed
+///   high-reach apps and cooldown prompts non-rememberable).
 /// - Refuses built-in Permaban entries (Browxai family, System Settings, etc.).
-/// - Refuses high-reach apps in Slice P5 (checks both `request.category` and
-///   local `desktopHighReachCategory(request.app)` for defense in depth).
+/// - Offers the checkbox for signed high-reach apps when
+///   `highReachAlwaysAllowEnabled == true` (Slice P8, default true); hides it
+///   when false (pre-P8 check mode).
 /// - HARD INVARIANT: unsigned / ad-hoc / invalid / unverifiable apps MUST
-///   NEVER be rememberable (`facts.signer.isRememberable` must be true).
+///   NEVER be rememberable (`facts.signer.isRememberable` and `boundTeamId` required).
 func approvalCanRemember(
     _ request: OperatorRequest,
     facts: DesktopAppFacts,
-    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+    highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled
 ) -> Bool {
     guard alwaysAllowOfferEnabled else { return false }
     guard approvalIsShowable(request) else { return false }
     guard request.rememberable else { return false }
     guard !isBuiltInPermabanned(request.app) else { return false }
-    guard request.category.isEmpty,
-        desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) == nil
-    else { return false }
+    // P7/P8 invariant: structural-only `public.app-category.developer-tools` apps
+    // (not on the built-in high-reach table) stay strictly non-rememberable.
+    guard !isStructuralOnlyHighReachApp(request.app, appCategoryType: facts.appCategoryType) else {
+        return false
+    }
+    if !highReachAlwaysAllowEnabled {
+        guard request.category.isEmpty,
+            desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) == nil
+        else { return false }
+    }
     guard facts.signer.isRememberable else { return false }
+    guard facts.signer.boundTeamId != nil else { return false }
     return true
 }
 
@@ -254,7 +266,8 @@ func buildApprovalAlert(
     _ request: OperatorRequest,
     facts: DesktopAppFacts,
     strings: AppStrings = .mainBundle,
-    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled
+    alwaysAllowOfferEnabled: Bool = desktopAlwaysAllowOfferEnabled,
+    highReachAlwaysAllowEnabled: Bool = desktopHighReachAlwaysAllowEnabled
 ) -> ApprovalAlertContent {
     let name = approvalAppName(installedName: facts.displayName, strings: strings)
     let verb = approvalVerb(request)
@@ -292,11 +305,14 @@ func buildApprovalAlert(
     lines.append(strings.text("prompt.authLine"))
 
     let canRemember = approvalCanRemember(
-        request, facts: facts, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled)
+        request, facts: facts, alwaysAllowOfferEnabled: alwaysAllowOfferEnabled,
+        highReachAlwaysAllowEnabled: highReachAlwaysAllowEnabled)
+    let isHighReach = !effectiveCategory.isEmpty
     let settingsPlace = strings.text("settings.desktopApps.settingsPlace")
     let alwaysLabel = canRemember ? strings.text("prompt.desktop.always.label", ["appName": name]) : nil
+    let alwaysHelpKey = isHighReach ? "prompt.desktop.always.helpHighReach" : "prompt.desktop.always.help"
     let alwaysHelp = canRemember
-        ? strings.text("prompt.desktop.always.help", ["appName": name, "settingsPlace": settingsPlace])
+        ? strings.text(alwaysHelpKey, ["appName": name, "settingsPlace": settingsPlace])
         : nil
     let onceReason = approvalOnceAuthReason(verb: verb, appName: name, strings: strings)
     let alwaysReason = canRemember ? approvalAlwaysAuthReason(appName: name, strings: strings) : nil

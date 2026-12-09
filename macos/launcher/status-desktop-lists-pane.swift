@@ -98,8 +98,7 @@ func promptForInstalledAppPicker(
     let width: CGFloat = 340
     let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 28), pullsDown: false)
     for app in candidates {
-        let signer = approvalSignerLine(app.signer, strings: strings)
-        picker.addItem(withTitle: "\(app.displayName) (\(signer))")
+        picker.addItem(withTitle: desktopPickerItemTitle(app, strings: strings))
     }
     alert.accessoryView = picker
     NSApp.activate(ignoringOtherApps: true)

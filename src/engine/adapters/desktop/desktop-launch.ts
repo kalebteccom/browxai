@@ -120,7 +120,7 @@ export interface DesktopLaunchDeps {
   /** Override verdict table v2 app-channel activation. Defaults to
    *  `operator?.desktopPromptV2?.() === true`. Tests only. */
   appChannel?: boolean;
-  /** Override P8 high-reach always-allow activation (default false until P8). Tests only. */
+  /** Override P8 high-reach always-allow activation (default true in P8). Tests only. */
   highReachAlwaysAllow?: boolean;
   /** Override app-context detection for user-facing error hints. Defaults to `isRunningInMacosApp()`. */
   runningInApp?: boolean;
@@ -279,7 +279,7 @@ export async function launchDesktopSession(
   const isAppChannel =
     deps.appChannel !== undefined
       ? () => deps.appChannel === true
-      : () => deps.operator?.desktopPromptV2?.() === true;
+      : () => (deps.operator?.connected?.() ?? true) && deps.operator?.desktopPromptV2?.() === true;
   if (requestedId === undefined && effectiveApps.length === 0) {
     throw notAllowlistedError(platform);
   }
@@ -308,16 +308,24 @@ export async function launchDesktopSession(
   const identity = formatIdentity(wanted);
   let verdict = guard.verdict("open", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
-  // RFC 0025 P7: Re-verify the macOS code signature and bound signer teamId
+  // RFC 0025 P7/P8: Re-verify the macOS code signature and bound signer teamId
   // before permitting a silent R4/R5 open. Pre-verdict and pre-lease checks
   // share ONE 20 s overall deadline and intra-operation (realpath, mtimeMs)
-  // bundle cache. Fail closed to a non-rememberable prompt on any error.
+  // bundle cache. Pass allowHighReach ONLY for verified R5 high-reach saved
+  // allows. Fail closed to a non-rememberable prompt on any error.
   const r4VerifyOp =
     verdict.kind === "allow" && verdict.openNoticeVia
       ? createMacosSignerVerifyOperation(deps.now ?? Date.now)
       : undefined;
   if (verdict.kind === "allow" && verdict.openNoticeVia) {
-    const signerCheck = await guard.verifySavedAllowSigner("open", identity, undefined, r4VerifyOp);
+    const isR5HighReach = verdict.openNoticeVia === "always-allow-high-reach";
+    const signerCheck = await guard.verifySavedAllowSigner(
+      "open",
+      identity,
+      undefined,
+      r4VerifyOp,
+      isR5HighReach,
+    );
     if (!signerCheck.ok) {
       log.warn("desktop-allow-signer-mismatch", {
         platform,
@@ -331,9 +339,6 @@ export async function launchDesktopSession(
         ...(verdict.category ? { category: verdict.category } : {}),
       };
     }
-  }
-  if (verdict.kind === "allow" && verdict.audit) {
-    log.info(`desktop open ${identity} via always-allow (${verdict.category})`);
   }
   const persistWarnings: string[] = [];
   if (verdict.kind === "confirm") {
@@ -412,11 +417,13 @@ export async function launchDesktopSession(
     // claiming the lease on a silent R4/R5 open (sharing the single 20 s budget
     // and intra-operation bundle cache), blocking a rogue binary swap or PID reuse.
     if (verdict.kind === "allow" && verdict.openNoticeVia) {
+      const isR5HighReach = verdict.openNoticeVia === "always-allow-high-reach";
       const pidSignerCheck = await guard.verifySavedAllowSigner(
         "open",
         identity,
         app.pid,
         r4VerifyOp,
+        isR5HighReach,
       );
       if (!pidSignerCheck.ok) {
         log.warn("desktop-allow-signer-mismatch", {
@@ -448,6 +455,9 @@ export async function launchDesktopSession(
     }
     const openWarnings = [...persistWarnings, ...tree.warnings, ...enhanced.warnings];
     for (const warning of openWarnings) log.warn(`session.desktop: ${warning}`);
+    if (verdict.kind === "allow" && verdict.audit) {
+      log.info(`desktop open ${identity} via always-allow (${verdict.category})`);
+    }
     guard.notifySavedAllowOpen(identity, verdict);
     log.info("session.desktop: attached", {
       engine: kind,

@@ -18,21 +18,21 @@ Windows, or when you prefer the command line on a Mac, install the CLI.
 runs the background service as a login agent, asks you in the menu bar before
 actions that need your approval, and connects your AI tools in a few clicks.
 
-Install with Homebrew (also links `browxai` onto your `PATH`):
+Install with Homebrew (picks Apple Silicon or Intel automatically and links `browxai` onto your `PATH`):
 
 ```bash
 brew install --cask kalebteccom/tap/browxai
 ```
 
-Or download the release zip directly:
+Or download the release zip directly (run `uname -m`: `arm64` is Apple Silicon, `x86_64` is Intel):
 
 1. Open the [latest GitHub Release](https://github.com/kalebteccom/browxai/releases/latest)
-   and download `browxai-<version>-macos-universal.zip` together with its `.sha256`
-   file.
-2. Verify the checksum:
+   and download `browxai-<version>-macos-arm64.zip` (Apple Silicon) or
+   `browxai-<version>-macos-x64.zip` (Intel) together with its `.sha256` file.
+2. Verify the checksum (replace `<arch>` with `arm64` or `x64`):
 
    ```bash
-   shasum -a 256 -c browxai-<version>-macos-universal.zip.sha256
+   shasum -a 256 -c browxai-<version>-macos-<arch>.zip.sha256
    ```
 
 3. Unzip the archive, drag `Browxai.app` into `/Applications`, and open it.

@@ -44,7 +44,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.desktop.always.label": "Permitir siempre {appName}",
   "prompt.desktop.always.help": "No preguntar más por {appName}. Quítalo en {settingsPlace}.",
   "prompt.desktop.always.helpHighReach":
-    "Activo para {appName} hasta quitarlo en {settingsPlace}. Avisa al abrirla.",
+    "La IA abre {appName} sin preguntar. Quítala en {settingsPlace}. Con avisos.",
   "prompt.button.deny": "Rechazar",
   "prompt.button.allow": "Permitir",
   "prompt.desktop.authReason.once.open": "usar {appName} una vez",

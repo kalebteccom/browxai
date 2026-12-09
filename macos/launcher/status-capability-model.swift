@@ -215,6 +215,20 @@ func desktopHighReachCategory(_ bundleId: String, appCategoryType: String? = nil
     return desktopHighReachCategoryFromAppCategoryType(appCategoryType)
 }
 
+/// True when `bundleId` is NOT on the built-in macOS high-reach table, yet its
+/// `Info.plist` carries a structural high-reach `LSApplicationCategoryType`
+/// (e.g. `public.app-category.developer-tools`).
+///
+/// SECURITY (RFC 0025 P7/P8): The daemon classifies R5 solely from the built-in
+/// high-reach table, while R4 signer re-verification rejects structural
+/// developer-tools apps (`high-reach-category`). Keeping structural-only
+/// developer-tools apps non-rememberable ensures Settings and prompts never
+/// save an entry that would fail R4 verification on every open.
+func isStructuralOnlyHighReachApp(_ bundleId: String, appCategoryType: String?) -> Bool {
+    desktopHighReachCategory(bundleId) == nil
+        && desktopHighReachCategoryFromAppCategoryType(appCategoryType) != nil
+}
+
 // MARK: - JSON helpers
 
 private enum StrictDecodedJSONValue: Decodable {
