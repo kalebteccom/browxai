@@ -338,6 +338,7 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
         socketFromInheritedEnv: socketFromInheritedEnv,
         settingsFilePath: daemonSettingsDisplayPath,
         settingsFileLastWrite: settingsLastWrite,
+        daemonPid: getpid(),
         recordedAt: Date())
     if case .refused(let code) = writeDaemonEffectiveRecord(effectiveRecord, home: home) {
         note("could not write ~/\(daemonEffectiveRelativePath) (\(code)).")

@@ -554,6 +554,29 @@ describe("settings self-service isolation", () => {
     for (const entry of registry.entries.filter((e) => e.status === "settable")) {
       expect(entry.title.length, `${entry.id} title`).toBeGreaterThan(0);
     }
+
+    // Default-deny naming guard: every env name matching TOKEN/KEY/SECRET/SEED/PASS/AUTH
+    // must carry `secret` or `secret-adjacent`, except explicitly allowlisted boolean policy toggles.
+    const sensitiveNameRe = /TOKEN|KEY|SECRET|SEED|PASS|AUTH/i;
+    const nonSecretBooleanPolicyAllowlist = new Set(["BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT"]);
+    const sensitiveNameMatches = registry.entries.filter(
+      (e) => e.env !== null && sensitiveNameRe.test(e.env),
+    );
+    expect(sensitiveNameMatches.length).toBeGreaterThan(0);
+    for (const entry of sensitiveNameMatches) {
+      if (nonSecretBooleanPolicyAllowlist.has(entry.env!)) {
+        expect(entry.type, `${entry.env} allowlisted policy flag must be bool`).toBe("bool");
+        expect(entry.kind, `${entry.env} allowlisted policy flag must be narrowing`).toContain(
+          "narrowing",
+        );
+        continue;
+      }
+      const tagged = entry.kind.includes("secret") || entry.kind.includes("secret-adjacent");
+      expect(
+        tagged,
+        `${entry.id} (${entry.env}) matches sensitive env pattern and must be tagged secret or secret-adjacent`,
+      ).toBe(true);
+    }
   });
 
   it("wires S6 effective record and Advanced pane Swift files in build-app.sh, main.swift, and status-model-check.swift", () => {

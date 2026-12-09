@@ -1,21 +1,25 @@
-// Safe W1-W4 writer and W1-W2 reader for `daemon-effective.json` (RFC 0020
+// Safe W1-W4 writer and hardened reader for `daemon-effective.json` (RFC 0020
 // section 6; RFC 0023 section 2.5), plus the off-main-thread reader for the
 // read-only Advanced pane.
 //
 // Security rules for writing `daemon-effective.json`:
 // - W1: the directory resolves inside the user's home directory and passes
 //   `directoryChainIsTrusted`; only the app's own support directory is created
-//   (one level, mode 0700). A symlinked directory is refused.
-// - W2: if the target already exists, it must be a plain regular file owned by
-//   the current user with `st_nlink == 1` (symlinks, non-regular files, other
-//   owners, and hardlinks are all refused without touching the target).
-// - W4: bytes are written to an atomic temp file `.daemon-effective.json.browxai-tmp-<hex>`
-//   in the same directory (`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`,
-//   mode 0600), verified with `fstat` and `fchmod(fd, 0o600)`, synced with `fsync`,
-//   re-checked at target with `lstat` before `rename(2)`, and followed by directory
-//   `fsync`.
-// - Every refusal returns a short, value-free reason code so `main.swift` can log
-//   it safely without crashing daemon launch or weakening fail-closed handoff.
+//   (one level, mode 0700). A symlinked or group/world-writable directory is
+//   refused.
+// - W4: bytes are written to a new atomic temp file `.daemon-effective.json.browxai-tmp-<hex>`
+//   in the same trusted directory (`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`,
+//   mode 0600), verified with `fstat` (`S_IFREG`, `st_uid == getuid()`, `st_nlink == 1`)
+//   and `fchmod(fd, 0o600)`, synced with `fsync`, and atomically swapped into place
+//   via `rename(2)` followed by directory `fsync`.
+// - Because `rename(2)` replaces only the directory entry and never writes through
+//   a symlink or hardlink, the writer replaces any existing symlink, hardlink, or
+//   foreign-owned file at `daemon-effective.json` so a planted file cannot sit in
+//   the pane forever. Only an existing directory is refused (`is-directory`).
+// - The reader (`readDaemonEffectiveRecord`) refuses symlinks, non-regular files,
+//   hardlinks (`st_nlink > 1`), foreign owners (`st_uid != getuid()`), and untrusted
+//   directories with distinct value-free reasons so the pane never trusts a planted
+//   or linked record.
 
 import Darwin
 import Foundation
@@ -41,22 +45,39 @@ private func effectiveWriteAllBytes(_ fd: Int32, _ data: Data) -> Bool {
     }
 }
 
+private func effectiveReadAllBytes(_ fd: Int32, maxBytes: Int) -> Data? {
+    var out = Data()
+    var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+    while true {
+        let n = read(fd, &buffer, buffer.count)
+        if n < 0 {
+            if errno == EINTR { continue }
+            return nil
+        }
+        if n == 0 { return out }
+        out.append(contentsOf: buffer[0..<n])
+        if out.count > maxBytes { return nil }
+    }
+}
+
 private func effectiveRandomHex() -> String {
     var bytes = [UInt8](repeating: 0, count: 6)
     arc4random_buf(&bytes, bytes.count)
     return bytes.map { String(format: "%02x", $0) }.joined()
 }
 
-private func checkEffectiveTargetPath(_ realPath: String) -> String? {
+/// Check only whether the target path is a directory (`rename(2)` onto a
+/// directory fails cleanly, whereas replacing a symlink, hardlink, or foreign
+/// file at the directory entry is safe and prevents a planted record from
+/// sticking in the pane).
+private func checkEffectiveDestinationNotDirectory(_ realPath: String) -> String? {
     var st = stat()
     if lstat(realPath, &st) != 0 {
         return errno == ENOENT ? nil : "stat-failed"
     }
-    let kind = st.st_mode & S_IFMT
-    if kind == S_IFLNK { return "symlink" }
-    if kind != S_IFREG { return "not-regular-file" }
-    if st.st_uid != getuid() { return "other-owner" }
-    if st.st_nlink > 1 { return "hardlink" }
+    if (st.st_mode & S_IFMT) == S_IFDIR {
+        return "is-directory"
+    }
     return nil
 }
 
@@ -89,8 +110,10 @@ private func trustedEffectiveDirectory(for targetPath: String, home: String) -> 
 }
 
 /// Write `daemon-effective.json` beside `daemon-settings.json` through the W1-W4
-/// safe writer at mode 0600. Refuses symlinks, hardlinks (`st_nlink > 1`),
-/// non-regular targets, untrusted directories, and oversized payloads.
+/// safe writer at mode 0600. Atomically replaces any existing file, symlink, or
+/// hardlink at the directory entry via `rename(2)` without following links or
+/// writing through hardlinks; refuses directories, untrusted directories, and
+/// oversized payloads.
 func writeDaemonEffectiveRecord(
     _ record: DaemonEffectiveRecord,
     home: String = NSHomeDirectory()
@@ -105,7 +128,7 @@ func writeDaemonEffectiveRecord(
     }
     let realPath = realDirectory + "/" + daemonEffectiveFileName
 
-    if let problem = checkEffectiveTargetPath(realPath) {
+    if let problem = checkEffectiveDestinationNotDirectory(realPath) {
         return .refused(code: problem)
     }
 
@@ -139,8 +162,7 @@ func writeDaemonEffectiveRecord(
         return .refused(code: "write-failed")
     }
 
-    // Re-check the destination right before rename(2) to block TOCTOU swaps.
-    if let problem = checkEffectiveTargetPath(realPath) {
+    if let problem = checkEffectiveDestinationNotDirectory(realPath) {
         unlink(tempPath)
         return .refused(code: problem)
     }
@@ -158,25 +180,76 @@ func writeDaemonEffectiveRecord(
     return .written
 }
 
-// MARK: - Safe readers for the Advanced pane
+// MARK: - Hardened reader for the Advanced pane
 
-/// Read and parse `daemon-effective.json` through the W1-W2 safe reader.
+/// Read and parse `daemon-effective.json` through strict W1-W2 checks plus
+/// hardlink (`st_nlink > 1`), symlink, non-regular, and foreign-owner refusals.
 func readDaemonEffectiveRecord(home: String = NSHomeDirectory()) -> DaemonEffectiveRecordRead {
-    let raw = readCapabilityFile(
-        path: daemonEffectivePath(home: home),
-        home: home,
-        maxBytes: maxDaemonEffectiveBytes)
-    switch raw {
-    case .absent:
-        return .absent
-    case .unreadable(let why):
-        return .unreadable(why)
-    case .bytes(let data):
-        guard let record = parseDaemonEffectiveRecord(data) else {
-            return .malformed
-        }
-        return .valid(record)
+    let path = daemonEffectivePath(home: home)
+    let directory = (path as NSString).deletingLastPathComponent
+    let name = (path as NSString).lastPathComponent
+
+    var st = stat()
+    if lstat(path, &st) != 0 {
+        return (errno == ENOENT || errno == ENOTDIR)
+            ? .absent
+            : .unreadable("The effective settings record could not be checked.")
     }
+
+    guard let realHome = resolveRealPath(home),
+        let realDirectory = resolveRealPath(directory),
+        isResolvedPathContained(childPath: realDirectory, insideBasePath: realHome)
+    else {
+        return .unreadable("The effective settings record is outside your home folder, so it was left alone.")
+    }
+    guard directoryChainIsTrusted(startingAt: realDirectory) else {
+        return .unreadable("The folder that holds the effective settings record can be changed by other users, so it was left alone.")
+    }
+
+    let kind = st.st_mode & S_IFMT
+    if kind == S_IFLNK {
+        return .unreadable("The effective settings record is a symbolic link, so it was left alone.")
+    }
+    if kind != S_IFREG {
+        return .unreadable("The effective settings record is not a plain file, so it was left alone.")
+    }
+    if st.st_uid != getuid() {
+        return .unreadable("The effective settings record is owned by another user, so it was left alone.")
+    }
+    if st.st_nlink > 1 {
+        return .unreadable("The effective settings record is a hard link, so it was left alone.")
+    }
+    if st.st_size < 0 || Int(st.st_size) > maxDaemonEffectiveBytes {
+        return .unreadable("The effective settings record is too large to read safely, so it was left alone.")
+    }
+
+    let realPath = realDirectory + "/" + name
+    let fd = open(realPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else {
+        return .unreadable("The effective settings record could not be opened safely.")
+    }
+    defer { close(fd) }
+
+    var opened = stat()
+    guard fstat(fd, &opened) == 0 else {
+        return .unreadable("The effective settings record could not be checked after opening.")
+    }
+    if (opened.st_mode & S_IFMT) != S_IFREG {
+        return .unreadable("The effective settings record is not a plain file, so it was left alone.")
+    }
+    if opened.st_uid != getuid() {
+        return .unreadable("The effective settings record is owned by another user, so it was left alone.")
+    }
+    if opened.st_nlink > 1 {
+        return .unreadable("The effective settings record is a hard link, so it was left alone.")
+    }
+    guard let data = effectiveReadAllBytes(fd, maxBytes: maxDaemonEffectiveBytes) else {
+        return .unreadable("The effective settings record could not be read safely, so it was left alone.")
+    }
+    guard let record = parseDaemonEffectiveRecord(data) else {
+        return .malformed
+    }
+    return .valid(record)
 }
 
 /// Safe UTC ISO-8601 modification timestamp of `daemon-settings.json`, or nil
@@ -303,5 +376,6 @@ func readAdvancedPaneInput(
         currentSettings: currentSettings,
         currentSettingsLastWrite: currentLastWrite,
         launchEnvironment: environment,
-        storeConfig: storeConfig)
+        storeConfig: storeConfig,
+        daemonState: daemon)
 }

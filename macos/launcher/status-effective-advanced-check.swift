@@ -1,17 +1,24 @@
 // Local self-check for RFC 0023 Slice S6:
 // - `daemon-effective.json` model (`status-effective-record-model.swift`):
 //   source attribution (`file`, `launch-environment`, `default`, `fail-closed`,
-//   `launcher`), deterministic sorted JSON encoding, strict round-trip parsing,
-//   fail-closed value-free recording, seal-failed handling, and hard redaction
-//   invariant across EVERY `.secret` and `.secretAdjacent` registry entry;
-// - W1-W4 safe writer & reader (`status-effective-record-io.swift`):
-//   0600 mode, atomic replacement, symlink refusal, hardlink (`st_nlink > 1`)
-//   refusal, FIFO refusal, untrusted directory refusal, and mtime reader;
+//   `launcher`), `daemonPid` + `daemonStartedAtEpochMs`, deterministic sorted
+//   JSON encoding, strict round-trip parsing, fail-closed value-free recording,
+//   seal-failed handling, hard redaction invariant across EVERY `.secret` and
+//   `.secretAdjacent` registry entry, URL/origin userinfo+query+fragment
+//   stripping with `containsCredentials`, and default-deny redaction on invalid
+//   values;
+// - W1-W4 safe writer & hardened reader (`status-effective-record-io.swift`):
+//   0600 mode, atomic replacement (including replacing planted symlinks and
+//   hardlinks without touching victim targets), directory & untrusted-dir
+//   refusal, and reader refusals for symlinks, hardlinks (`st_nlink > 1`),
+//   FIFOs, and untrusted directories;
 // - Read-only Advanced pane model (`status-advanced-model.swift`):
-//   header metadata, hard-line rows (`showReadOnly == true` shown, `false`
-//   omitted), H4/H5 warning detection, store-key merging (`get_config` +
-//   `config.json`), hard redaction on all rows, and pending-state detection
-//   with zero false positives.
+//   header metadata, PID staleness ("out of date"), hard-line rows
+//   (`showReadOnly == true` shown, `false` omitted), H4/H5 warnings, strict
+//   duplicate-key-checked `config.json` layer-only attribution (never replacing
+//   effective-record values or falling back to raw clamp-free `config.json`),
+//   honest app-environment vs unknown labeling when no effective record exists,
+//   hard redaction, and pending-state detection with zero false positives.
 // Not compiled into Browxai.app and not run in CI.
 
 import Darwin
@@ -22,7 +29,9 @@ extension StatusModelCheck {
         checkEffectiveRecordSourcesAndRoundTrip()
         checkEffectiveRecordFailClosedAndSeal()
         checkHardRedactionInvariantAcrossRegistry()
+        checkUrlSanitizationAndDefaultDenyRedaction()
         checkAdvancedPaneRowsHardLinesAndStoreKeys()
+        checkAdvancedPaneStalenessAndFallback()
         checkAdvancedPanePendingState()
         checkEffectiveRecordSafeIO()
     }
@@ -71,9 +80,12 @@ extension StatusModelCheck {
             socketFromInheritedEnv: false,
             settingsFilePath: daemonSettingsDisplayPath,
             settingsFileLastWrite: lastWrite,
+            daemonPid: 4242,
             recordedAt: fixedNow)
 
         check(record.version == daemonEffectiveVersion, "s6 effective: record version is 1")
+        check(record.daemonPid == 4242, "s6 effective: daemonPid preserved")
+        check(record.daemonStartedAtEpochMs == 1_765_242_000_000, "s6 effective: daemonStartedAtEpochMs preserved")
         check(record.recordedAt == formatDesktopTimestamp(fixedNow), "s6 effective: recordedAt formatted UTC ISO-8601")
         check(record.settingsFile.path == daemonSettingsDisplayPath, "s6 effective: settingsFile path")
         check(record.settingsFile.version == 2, "s6 effective: settingsFile version is 2")
@@ -168,6 +180,7 @@ extension StatusModelCheck {
             finalEnvironment: finalEnv2,
             operatorHandoff: .withoutChannel(reason: "no-token"),
             socketFromInheritedEnv: true,
+            daemonPid: 5151,
             recordedAt: fixedNow)
         check(record2.settingsFile.version == nil, "s6 effective: noFile has nil settingsFile version")
         check(record2.settingsFile.handoffStatus == .applied, "s6 effective: noFile handoffStatus applied")
@@ -180,7 +193,7 @@ extension StatusModelCheck {
     }
 
     static func checkEffectiveRecordFailClosedAndSeal() {
-        let canaryRawFileContent = "CANARY-BAD-FILE-PAYLOAD-SECRET-VALUE"
+        let canaryRawFileContent = "CANARY-BAD-FILE-PAYLOAD-VALUE"
         let badJSON = Data("{\"version\": 2, \"settings\": {\"attach.cdpEndpoint\": \"\(canaryRawFileContent)\"}}".utf8)
         let badState = daemonSettingsState(.bytes(badJSON))
         let failHandoff = daemonSettingsHandoff(badState)
@@ -201,7 +214,8 @@ extension StatusModelCheck {
             inheritedEnvironment: inherited,
             finalEnvironment: finalEnv,
             operatorHandoff: .withoutChannel(reason: "no-token"),
-            settingsFileLastWrite: "2025-12-09T01:00:00Z")
+            settingsFileLastWrite: "2025-12-09T01:00:00Z",
+            daemonPid: 7001)
 
         check(record.settingsFile.handoffStatus == .failClosed, "s6 fail-closed: handoffStatus is fail-closed")
         check(
@@ -229,8 +243,10 @@ extension StatusModelCheck {
             currentSettings: badState,
             currentSettingsLastWrite: "2025-12-09T01:00:00Z",
             launchEnvironment: inherited,
-            storeConfig: nil))
+            storeConfig: nil,
+            daemonState: .running(pid: 7001)))
         check(pane.header.handoffStatus == .failClosed, "s6 fail-closed: Advanced header reports fail-closed")
+        check(pane.header.isStale == false, "s6 fail-closed: matching PID is not stale")
         check(
             pane.header.failClosedCode == "invalid-setting-value:attach.cdpEndpoint:invalid-url",
             "s6 fail-closed: Advanced header carries value-free code")
@@ -334,7 +350,7 @@ extension StatusModelCheck {
             check(!encodedText.contains(canary), "s6 redaction: canary \(canary) absent from serialized JSON")
         }
 
-        // Defense in depth: even a hand-constructed entry with redacted=false and a value for a secret spec is still redacted by encoder!
+        // Defense in depth: even a hand-constructed entry with redacted=false for a secret spec is still redacted by encoder!
         var tamperedEntries = record.entries
         let forcedCanary = "CANARY-FORCED-UNREDACTED-LEAK"
         tamperedEntries["credentials.captchaApiKey"] = EffectiveSettingEntry(
@@ -345,6 +361,8 @@ extension StatusModelCheck {
             isSet: nil)
         let tamperedRecord = DaemonEffectiveRecord(
             version: record.version,
+            daemonPid: record.daemonPid,
+            daemonStartedAtEpochMs: record.daemonStartedAtEpochMs,
             recordedAt: record.recordedAt,
             settingsFile: record.settingsFile,
             entries: tamperedEntries)
@@ -406,6 +424,156 @@ extension StatusModelCheck {
         }
     }
 
+    static func checkUrlSanitizationAndDefaultDenyRedaction() {
+        let urlAndOriginSpecs = settingSpecs.filter { isUrlOrOriginSpec($0) && isRecordedInEffectiveFile($0) }
+        check(urlAndOriginSpecs.count >= 6, "s6 url-strip: found all \(urlAndOriginSpecs.count) URL and origin-list specs")
+
+        let wsCanaryUrl = "ws://canaryUser:canaryPass@127.0.0.1:9222/json?token=canaryQuery#canaryFrag"
+        let httpsCanaryUrl = "https://canaryUser:canaryTok@example.test:8443/path?key=canaryQuery#canaryFrag"
+        let originCanaryUrl = "https://canaryUser:canaryTok@example.test:8443?key=canaryQuery#canaryFrag"
+        let forbiddenSubstrings = ["canaryUser", "canaryPass", "canaryTok", "canaryQuery", "canaryFrag"]
+
+        // Run both canary URLs through EVERY URL/origin/endpoint-typed key in the generated registry.
+        for (sampleName, sampleUrl) in [("ws-loopback", wsCanaryUrl), ("https-path", httpsCanaryUrl), ("https-origin", originCanaryUrl)] {
+            var env: [String: String] = ["BROWX_SOCKET": "/tmp/browxai.sock"]
+            for spec in urlAndOriginSpecs {
+                if let envKey = spec.env {
+                    env[envKey] = sampleUrl
+                }
+            }
+            let record = buildDaemonEffectiveRecord(
+                handoff: .noFile(),
+                inheritedEnvironment: env,
+                finalEnvironment: env,
+                operatorHandoff: .withoutChannel(reason: "no-token"))
+            let jsonBytes = encodeDaemonEffectiveRecord(record)
+            let jsonText = String(decoding: jsonBytes, as: UTF8.self)
+            check(parseDaemonEffectiveRecord(jsonBytes) == record, "s6 url-strip (\(sampleName)): round-trip parse")
+
+            for bad in forbiddenSubstrings {
+                check(!jsonText.contains(bad), "s6 url-strip (\(sampleName)): \(bad) never appears in daemon-effective.json")
+            }
+
+            let pane = buildAdvancedPane(AdvancedPaneInput(
+                effectiveRecord: .valid(record),
+                currentSettings: .absent,
+                currentSettingsLastWrite: nil,
+                launchEnvironment: env,
+                storeConfig: nil))
+            let fallbackPane = buildAdvancedPane(AdvancedPaneInput(
+                effectiveRecord: .absent,
+                currentSettings: .absent,
+                currentSettingsLastWrite: nil,
+                launchEnvironment: env,
+                storeConfig: nil))
+
+            for spec in urlAndOriginSpecs {
+                let entry = record.entries[spec.id]
+                if !isSecretOrAdjacent(spec) {
+                    check(entry?.containsCredentials == true, "s6 url-strip (\(sampleName)): \(spec.id) sets containsCredentials=true")
+                    let row = pane.rows.first { $0.id == spec.id }
+                    check(row?.containsCredentials == true, "s6 url-strip (\(sampleName)): \(spec.id) pane row sets containsCredentials=true")
+                    check(
+                        row?.displayValue.contains("(contains credentials)") == true,
+                        "s6 url-strip (\(sampleName)): \(spec.id) pane row notes credentials stripped, got \(row?.displayValue ?? "nil")")
+                }
+            }
+            for (pLabel, p) in [("record", pane), ("fallback", fallbackPane)] {
+                for row in p.rows {
+                    for bad in forbiddenSubstrings {
+                        check(!row.displayValue.contains(bad), "s6 url-strip (\(sampleName)/\(pLabel)): \(bad) absent from \(row.id)")
+                    }
+                }
+                for notice in p.notices {
+                    for bad in forbiddenSubstrings {
+                        check(!notice.contains(bad), "s6 url-strip (\(sampleName)/\(pLabel)): \(bad) absent from notices")
+                    }
+                }
+            }
+        }
+
+        // Verify exact sanitized output for specific URL / origin entries
+        let exactEnv: [String: String] = [
+            "BROWX_SOCKET": "/tmp/browxai.sock",
+            "BROWX_ATTACH_CDP": wsCanaryUrl,
+            "BROWX_ANDROID_TARGET_URL": httpsCanaryUrl,
+            "BROWX_ALLOWED_ORIGINS": originCanaryUrl,
+            "BROWX_BLOCKED_ORIGINS": httpsCanaryUrl, // has /path -> invalid origin after strip -> default-deny!
+        ]
+        let exactRecord = buildDaemonEffectiveRecord(
+            handoff: .noFile(),
+            inheritedEnvironment: exactEnv,
+            finalEnvironment: exactEnv,
+            operatorHandoff: .withoutChannel(reason: "no-token"))
+        check(
+            exactRecord.entries["attach.cdpEndpoint"]?.value == "ws://127.0.0.1:9222/json"
+                && exactRecord.entries["attach.cdpEndpoint"]?.containsCredentials == true,
+            "s6 url-strip: BROWX_ATTACH_CDP retains scheme+host+port+path only, got \(exactRecord.entries["attach.cdpEndpoint"]?.value ?? "nil")")
+        check(
+            exactRecord.entries["attach.androidTargetUrl"]?.value == "https://example.test:8443/path"
+                && exactRecord.entries["attach.androidTargetUrl"]?.containsCredentials == true,
+            "s6 url-strip: BROWX_ANDROID_TARGET_URL retains scheme+host+port+path only")
+        check(
+            exactRecord.entries["sites.allowedOrigins"]?.value == "https://example.test:8443"
+                && exactRecord.entries["sites.allowedOrigins"]?.containsCredentials == true,
+            "s6 url-strip: BROWX_ALLOWED_ORIGINS retains sanitized origin")
+        check(
+            exactRecord.entries["sites.blockedOrigins"]?.redacted == true
+                && exactRecord.entries["sites.blockedOrigins"]?.value == nil
+                && exactRecord.entries["sites.blockedOrigins"]?.isSet == true
+                && exactRecord.entries["sites.blockedOrigins"]?.containsCredentials == true,
+            "s6 url-strip: origin with path fails origin-list validator -> default-deny set:true + containsCredentials")
+
+        // Default-deny on invalid values across non-URL types (never leak raw invalid strings!)
+        let invalidCanaries = [
+            "CANARY-INVALID-ENGINE",
+            "CANARY-NOT-AN-INT",
+            "CANARY-NOT-A-BOOL",
+            "CANARY-UNKNOWN-CAP",
+            "CANARY-NON-LOOPBACK-HOST",
+        ]
+        let invalidEnv: [String: String] = [
+            "BROWX_SOCKET": "/tmp/browxai.sock",
+            "BROWX_ENGINE": invalidCanaries[0],
+            "BROWX_ATTACH_POOL_MAX": invalidCanaries[1],
+            "BROWX_HEADLESS": invalidCanaries[2],
+            "BROWX_CAPABILITIES": "read,\(invalidCanaries[3])",
+            "BROWX_ATTACH_CDP": "https://evil.example/\(invalidCanaries[4])",
+        ]
+        let invalidRecord = buildDaemonEffectiveRecord(
+            handoff: .noFile(),
+            inheritedEnvironment: invalidEnv,
+            finalEnvironment: invalidEnv,
+            operatorHandoff: .withoutChannel(reason: "no-token"))
+        let invalidData = encodeDaemonEffectiveRecord(invalidRecord)
+        let invalidText = String(decoding: invalidData, as: UTF8.self)
+        let invalidJSON = (parseJSONValue(invalidData) as? [String: Any])?["entries"] as? [String: [String: Any]] ?? [:]
+
+        for bad in invalidCanaries {
+            check(!invalidText.contains(bad), "s6 default-deny: invalid value \(bad) absent from daemon-effective.json")
+        }
+        for id in ["browser.engine", "attach.poolMax", "browser.headless", "capabilities.enabled", "attach.cdpEndpoint"] {
+            let entry = invalidRecord.entries[id]
+            check(entry?.redacted == true && entry?.value == nil && entry?.isSet == true, "s6 default-deny: \(id) redacted to set:true")
+            check(invalidJSON[id]?["value"] == nil && invalidJSON[id]?["set"] as? Bool == true, "s6 default-deny: \(id) JSON omits value key")
+        }
+        let invalidPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(invalidRecord),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: invalidEnv,
+            storeConfig: nil))
+        for id in ["browser.engine", "attach.poolMax", "browser.headless", "capabilities.enabled", "attach.cdpEndpoint"] {
+            let row = invalidPane.rows.first { $0.id == id }
+            check(row?.displayValue == "set", "s6 default-deny: \(id) renders as \"set\" in Advanced pane, got \(row?.displayValue ?? "nil")")
+        }
+        for row in invalidPane.rows {
+            for bad in invalidCanaries {
+                check(!row.displayValue.contains(bad), "s6 default-deny: \(bad) absent from pane row \(row.id)")
+            }
+        }
+    }
+
     static func checkAdvancedPaneRowsHardLinesAndStoreKeys() {
         let inherited: [String: String] = [
             "BROWX_CONFIG_READONLY": "1",
@@ -418,7 +586,8 @@ extension StatusModelCheck {
             handoff: .noFile(),
             inheritedEnvironment: inherited,
             finalEnvironment: finalEnv,
-            operatorHandoff: .withoutChannel(reason: "no-token"))
+            operatorHandoff: .withoutChannel(reason: "no-token"),
+            daemonPid: 9001)
 
         // Simulated `config.json` (user + project layers) and `get_config` resolved output.
         let savedConfigJSON = Data("""
@@ -457,7 +626,8 @@ extension StatusModelCheck {
             currentSettings: .absent,
             currentSettingsLastWrite: nil,
             launchEnvironment: inherited,
-            storeConfig: storeConfig))
+            storeConfig: storeConfig,
+            daemonState: .running(pid: 9001)))
 
         // Exact row count: all settable + all hard-line with showReadOnly == true
         let expectedSpecs = settingSpecs.filter(isShownInAdvancedPane)
@@ -513,7 +683,38 @@ extension StatusModelCheck {
         let profileRow = pane.rows.first { $0.id == "tools.toolProfile" }
         check(profileRow?.source == .savedConfigProject && profileRow?.displayValue == "core", "s6 advanced: dual-layer toolProfile from project store")
 
-        // Verify all 7 RFC 0023 section 5.5 source labels
+        // Review fix #3: when get_config is missing (daemon down / timeout / >1MB),
+        // NEVER fall back to raw clamp-free config.json values and NEVER let config.json replace daemon-effective.json!
+        let noGetConfigStore = parseAdvancedStoreConfig(getConfigOutput: nil, savedConfigData: savedConfigJSON)
+        check(noGetConfigStore.hasGetConfig == false, "s6 store-no-fallback: hasGetConfig is false when get_config is nil")
+        check(noGetConfigStore.keys["actionTimeoutMs"]?.resolvedDisplay == nil, "s6 store-no-fallback: raw config.json value never stored")
+        check(noGetConfigStore.keys["actionTimeoutMs"]?.layer == .user, "s6 store-no-fallback: config.json still attributes user layer")
+
+        let noGetConfigPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(record),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: inherited,
+            storeConfig: noGetConfigStore,
+            daemonState: .stopped))
+        let timeoutNoGC = noGetConfigPane.rows.first { $0.id == "browser.actionTimeoutMs" }
+        check(
+            timeoutNoGC?.displayValue == "unknown" && timeoutNoGC?.source == .savedConfigUser,
+            "s6 store-no-fallback: store-only key shows \"unknown\" when get_config missing, got \(timeoutNoGC?.displayValue ?? "nil")")
+        let headlessNoGC = noGetConfigPane.rows.first { $0.id == "browser.headless" }
+        check(
+            headlessNoGC?.displayValue == "false" && headlessNoGC?.source == .default,
+            "s6 store-no-fallback: config.json never replaces effective-record value when get_config missing")
+
+        // Review fix #5: duplicate JSON object keys in config.json or get_config are strictly rejected!
+        let dupConfigJSON = Data("{\"user\":{\"actionTimeoutMs\":1000,\"actionTimeoutMs\":9000}}".utf8)
+        let dupStore = parseAdvancedStoreConfig(getConfigOutput: nil, savedConfigData: dupConfigJSON)
+        check(dupStore.keys.isEmpty, "s6 strict-json: duplicate-key config.json is rejected")
+        let dupGetConfig = Data("{\"isError\":false,\"data\":{\"scope\":\"resolved\",\"config\":{\"actionTimeoutMs\":1000,\"actionTimeoutMs\":9000}}}".utf8)
+        let dupGCStore = parseAdvancedStoreConfig(getConfigOutput: dupGetConfig, savedConfigData: nil)
+        check(dupGCStore.hasGetConfig == false && dupGCStore.keys.isEmpty, "s6 strict-json: duplicate-key get_config is rejected")
+
+        // Verify all RFC 0023 section 5.5 + review source labels
         let strings = AdvancedPaneStrings.english
         check(strings.label(for: .settingsFile) == "settings file", "s6 labels: settings file")
         check(strings.label(for: .launchEnvironment) == "launch environment", "s6 labels: launch environment")
@@ -522,6 +723,99 @@ extension StatusModelCheck {
         check(strings.label(for: .savedConfigProject) == "saved config (project)", "s6 labels: saved config (project)")
         check(strings.label(for: .launcher) == "launcher", "s6 labels: launcher")
         check(strings.label(for: .failClosed) == "fail-closed", "s6 labels: fail-closed")
+        check(
+            strings.label(for: .appEnvironment) == "this app's environment (the service may differ)",
+            "s6 labels: appEnvironment distinct from launch environment")
+        check(strings.label(for: .unknown) == "unknown", "s6 labels: unknown")
+    }
+
+    static func checkAdvancedPaneStalenessAndFallback() {
+        let record = buildDaemonEffectiveRecord(
+            handoff: .noFile(),
+            inheritedEnvironment: ["BROWX_ENGINE": "firefox"],
+            finalEnvironment: ["BROWX_ENGINE": "firefox", "BROWX_SOCKET": "/tmp/browxai.sock"],
+            operatorHandoff: .withoutChannel(reason: "no-token"),
+            daemonPid: 1111)
+
+        // 1. Matching PID -> NOT stale
+        let freshPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(record),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: [:],
+            storeConfig: nil,
+            daemonState: .running(pid: 1111)))
+        check(freshPane.header.isStale == false, "s6 stale: matching PID is not stale")
+        check(!freshPane.header.handoffSummary.contains("out of date"), "s6 stale: fresh summary has no out of date")
+
+        // 2. Mismatched PID (e.g. npm `browxai serve` or older record) -> STALE with clear notice!
+        let stalePane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(record),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: [:],
+            storeConfig: nil,
+            daemonState: .running(pid: 2222)))
+        check(stalePane.header.isStale == true, "s6 stale: mismatched PID marks record stale")
+        check(stalePane.header.daemonPid == 1111 && stalePane.header.runningDaemonPid == 2222, "s6 stale: header exposes both PIDs")
+        check(stalePane.header.handoffSummary.contains("out of date"), "s6 stale: handoffSummary says out of date")
+        check(
+            stalePane.notices.contains { $0.contains("out of date") && $0.contains("2222") && $0.contains("1111") },
+            "s6 stale: notice clearly flags out of date PIDs")
+
+        // 3. Record missing daemonPid while daemon is running -> STALE
+        let noPidRecord = buildDaemonEffectiveRecord(
+            handoff: .noFile(),
+            inheritedEnvironment: [:],
+            finalEnvironment: ["BROWX_SOCKET": "/tmp/browxai.sock"],
+            daemonPid: nil)
+        let noPidPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(noPidRecord),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: [:],
+            storeConfig: nil,
+            daemonState: .running(pid: 3333)))
+        check(noPidPane.header.isStale == true, "s6 stale: nil daemonPid while running marks record stale")
+
+        // 4. Review fix #4: when daemon-effective.json is absent, app env is labeled
+        //    "this app's environment (the service may differ)" (NEVER "launch environment"),
+        //    and unset entries show "unknown".
+        let absentRunningPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .absent,
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: ["BROWX_ENGINE": "firefox"],
+            storeConfig: nil,
+            daemonState: .running(pid: 4444)))
+        check(absentRunningPane.header.isStale == true, "s6 fallback: absent record while daemon running marks stale")
+        check(
+            absentRunningPane.notices.contains { $0.contains("no effective settings record was found") },
+            "s6 fallback: surfaces missing record while running")
+        let engineFallback = absentRunningPane.rows.first { $0.id == "browser.engine" }
+        check(
+            engineFallback?.source == .appEnvironment
+                && engineFallback?.sourceLabel == "this app's environment (the service may differ)"
+                && engineFallback?.displayValue == "firefox",
+            "s6 fallback: app env labeled distinctly, got \(engineFallback?.sourceLabel ?? "nil")")
+        let unsetFallback = absentRunningPane.rows.first { $0.id == "attach.poolMax" }
+        check(
+            unsetFallback?.source == .unknown
+                && unsetFallback?.sourceLabel == "unknown"
+                && unsetFallback?.displayValue == "unknown",
+            "s6 fallback: unset key shows unknown without effective record")
+
+        // 5. Unreadable record surfaces clear notice in pane
+        let unreadablePane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .unreadable("The effective settings record is a hard link, so it was left alone."),
+            currentSettings: .absent,
+            currentSettingsLastWrite: nil,
+            launchEnvironment: [:],
+            storeConfig: nil,
+            daemonState: .running(pid: 4444)))
+        check(
+            unreadablePane.notices.contains { $0.contains("hard link") },
+            "s6 fallback: unreadable reason surfaces in pane notices")
     }
 
     static func checkAdvancedPanePendingState() {
@@ -646,6 +940,7 @@ extension StatusModelCheck {
             inheritedEnvironment: ["BROWX_ENGINE": "firefox"],
             finalEnvironment: ["BROWX_ENGINE": "firefox", "BROWX_SOCKET": "/tmp/s1.sock"],
             operatorHandoff: .withoutChannel(reason: "no-token"),
+            daemonPid: 1001,
             recordedAt: Date(timeIntervalSince1970: 1_765_242_000))
 
         // 1. Fresh write creates Browxai dir (0700) and daemon-effective.json (0600)
@@ -674,53 +969,85 @@ extension StatusModelCheck {
             inheritedEnvironment: ["BROWX_ENGINE": "webkit"],
             finalEnvironment: ["BROWX_ENGINE": "webkit", "BROWX_SOCKET": "/tmp/s2.sock"],
             operatorHandoff: .withoutChannel(reason: "no-token"),
+            daemonPid: 1002,
             recordedAt: Date(timeIntervalSince1970: 1_765_242_060))
         check(writeDaemonEffectiveRecord(record2, home: home) == .written, "s6 io: atomic overwrite succeeds")
         check(readDaemonEffectiveRecord(home: home) == .valid(record2), "s6 io: overwritten content matches record2")
         var st2 = stat()
         check(lstat(effectivePath, &st2) == 0 && (st2.st_mode & 0o777) == 0o600, "s6 io: overwritten file keeps mode 0600")
 
-        // 3. Refuses symlink target and leaves symlink target untouched
+        // 3. Planted symlink: reader refuses it, writer atomically replaces the directory entry
+        //    via rename(2) WITHOUT touching the symlink target!
         try? fm.removeItem(atPath: effectivePath)
         let victimPath = home + "/victim.txt"
         let victimContent = Data("DO-NOT-OVERWRITE".utf8)
         fm.createFile(atPath: victimPath, contents: victimContent, attributes: [.posixPermissions: 0o600])
         try? fm.createSymbolicLink(atPath: effectivePath, withDestinationPath: victimPath)
-        check(
-            writeDaemonEffectiveRecord(record1, home: home) == .refused(code: "symlink"),
-            "s6 io: refuses symlink at daemon-effective.json")
-        check(
-            (try? Data(contentsOf: URL(fileURLWithPath: victimPath))) == victimContent,
-            "s6 io: symlink target remains untouched")
-        if case .unreadable = readDaemonEffectiveRecord(home: home) {
-            check(true, "s6 io: reader also refuses symlink")
+        if case .unreadable(let why) = readDaemonEffectiveRecord(home: home) {
+            check(why.contains("symbolic link"), "s6 io: reader refuses symlink with distinct reason")
         } else {
             check(false, "s6 io: reader should refuse symlink")
         }
-
-        // 4. Refuses hardlink target (st_nlink > 1) and leaves linked file untouched
-        try? fm.removeItem(atPath: effectivePath)
-        check(link(victimPath, effectivePath) == 0, "s6 io: test hardlink created")
         check(
-            writeDaemonEffectiveRecord(record1, home: home) == .refused(code: "hardlink"),
-            "s6 io: refuses hardlink (st_nlink > 1) at daemon-effective.json")
+            writeDaemonEffectiveRecord(record1, home: home) == .written,
+            "s6 io: writer replaces planted symlink atomically via rename(2)")
         check(
             (try? Data(contentsOf: URL(fileURLWithPath: victimPath))) == victimContent,
-            "s6 io: hardlink target remains untouched")
+            "s6 io: symlink victim remains completely untouched")
+        var afterSymlink = stat()
+        check(
+            lstat(effectivePath, &afterSymlink) == 0
+                && (afterSymlink.st_mode & S_IFMT) == S_IFREG
+                && afterSymlink.st_nlink == 1
+                && (afterSymlink.st_mode & 0o777) == 0o600,
+            "s6 io: replaced symlink is now a 0600 regular file with st_nlink == 1")
+        check(readDaemonEffectiveRecord(home: home) == .valid(record1), "s6 io: reader accepts newly replaced record")
 
-        // 5. Refuses FIFO / non-regular target
+        // 4. Planted hardlink (st_nlink > 1): reader refuses it, writer atomically replaces
+        //    the directory entry via rename(2) WITHOUT modifying the linked victim file!
+        try? fm.removeItem(atPath: effectivePath)
+        check(link(victimPath, effectivePath) == 0, "s6 io: test hardlink created")
+        if case .unreadable(let why) = readDaemonEffectiveRecord(home: home) {
+            check(why.contains("hard link"), "s6 io: reader refuses hardlink (st_nlink > 1) with distinct reason")
+        } else {
+            check(false, "s6 io: reader should refuse hardlink")
+        }
+        check(
+            writeDaemonEffectiveRecord(record2, home: home) == .written,
+            "s6 io: writer replaces planted hardlink atomically via rename(2)")
+        check(
+            (try? Data(contentsOf: URL(fileURLWithPath: victimPath))) == victimContent,
+            "s6 io: hardlink victim remains completely untouched")
+        var afterHardlink = stat()
+        check(
+            lstat(effectivePath, &afterHardlink) == 0
+                && (afterHardlink.st_mode & S_IFMT) == S_IFREG
+                && afterHardlink.st_nlink == 1
+                && (afterHardlink.st_mode & 0o777) == 0o600,
+            "s6 io: replaced hardlink is now a 0600 regular file with st_nlink == 1")
+        check(readDaemonEffectiveRecord(home: home) == .valid(record2), "s6 io: reader accepts newly replaced record after hardlink")
+
+        // 5. FIFO: reader refuses non-regular file; directory: writer refuses is-directory
         try? fm.removeItem(atPath: effectivePath)
         check(mkfifo(effectivePath, 0o600) == 0, "s6 io: test FIFO created")
-        check(
-            writeDaemonEffectiveRecord(record1, home: home) == .refused(code: "not-regular-file"),
-            "s6 io: refuses FIFO at daemon-effective.json")
+        if case .unreadable(let why) = readDaemonEffectiveRecord(home: home) {
+            check(why.contains("not a plain file"), "s6 io: reader refuses FIFO")
+        } else {
+            check(false, "s6 io: reader should refuse FIFO")
+        }
         try? fm.removeItem(atPath: effectivePath)
 
-        // 6. Refuses group-writable untrusted support directory
+        try? fm.createDirectory(atPath: effectivePath, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        check(
+            writeDaemonEffectiveRecord(record1, home: home) == .refused(code: "is-directory"),
+            "s6 io: writer refuses directory at target path")
+        try? fm.removeItem(atPath: effectivePath)
+
+        // 6. Refuses group-writable untrusted support directory (both writer and reader)
         chmod(supportDir, 0o770)
         check(
             writeDaemonEffectiveRecord(record1, home: home) == .refused(code: "untrusted-directory"),
-            "s6 io: refuses group-writable support directory")
+            "s6 io: writer refuses group-writable support directory")
         chmod(supportDir, 0o700)
 
         // 7. readDaemonSettingsLastWrite checks

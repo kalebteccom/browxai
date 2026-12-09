@@ -810,10 +810,10 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
     private func advancedSettingRowView(_ model: AdvancedSettingRow, width: CGFloat) -> NSView {
         let dotState: PopoverRowState
-        if model.isWarning {
+        if model.isWarning || model.pending || model.containsCredentials {
             dotState = .warning
-        } else if model.pending {
-            dotState = .warning
+        } else if model.source == .unknown || model.source == .appEnvironment {
+            dotState = .unknown
         } else if model.source == .default {
             dotState = .off
         } else {
@@ -823,6 +823,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         var tags: [String] = [model.sourceLabel]
         if let rule = model.hardLineRule {
             tags.append("read-only (\(rule.rawValue))")
+        }
+        if model.containsCredentials {
+            tags.append("contains credentials")
         }
         if model.pending {
             tags.append("pending restart")
@@ -879,7 +882,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             advancedMetaRow(label: "Last handoff", value: header.handoffSummary, width: rowWidth),
         ]
         if let recordedAt = header.recordedAt {
-            metaRows.append(advancedMetaRow(label: "Recorded", value: recordedAt, width: rowWidth))
+            let pidNote = header.daemonPid.map { " (PID \($0))" } ?? ""
+            metaRows.append(advancedMetaRow(label: "Recorded", value: recordedAt + pidNote, width: rowWidth))
+        }
+        if header.isStale {
+            let liveNote = header.runningDaemonPid.map { "Running daemon PID \($0) differs from recorded start." }
+                ?? "Record does not match the running service."
+            metaRows.append(advancedMetaRow(label: "Status", value: "Out of date. " + liveNote, width: rowWidth))
         }
         if header.pendingCount > 0 {
             let plural = header.pendingCount == 1 ? "1 setting differs from what the daemon started with." : "\(header.pendingCount) settings differ from what the daemon started with."

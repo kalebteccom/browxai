@@ -247,7 +247,7 @@ Every refusal code is stable and names the id, never the value, so the log and a
 
 ### 2.5 What the daemon actually runs with
 
-`get_config` reports store keys only, and RFC 0020 section 10.5 keeps it that way for desktop settings. So the launcher records the handoff: at each daemon start it writes `daemon-effective.json` beside the settings file, through the W1 to W4 writer, at 0600. Per registry id it holds the source (`file`, `launch-environment`, `default`, `fail-closed`), the serialised value for non-secret-adjacent entries, and only `set: true|false` for secret-adjacent and secret entries. The daemon never reads this file and no tool resolves to it. The Advanced pane reads it, plus `get_config` for store keys, to show effective values (section 5.5).
+`get_config` reports store keys only, and RFC 0020 section 10.5 keeps it that way for desktop settings. So the launcher records the handoff: at each daemon start it writes `daemon-effective.json` beside the settings file, through the W1 to W4 writer, at 0600, including its own PID (preserved across `execve`). Per registry id it holds the source (`file`, `launch-environment`, `default`, `fail-closed`), the serialised value for non-secret-adjacent entries (with userinfo, query, and fragment stripped from URL and origin values, and default-deny redaction on any invalid value), and only `set: true|false` for secret-adjacent and secret entries. The daemon never reads this file and no tool resolves to it. `daemon-effective.json` is informational only and is never an enforcement input; a same-user attacker can influence it, so the launcher replaces any planted file or link atomically via `rename(2)` on start and the window flags a record whose PID does not match the running daemon. The Advanced pane reads it, plus `get_config` for store keys, to show effective values (section 5.5).
 
 ### 2.6 Owner authentication for widening
 
@@ -330,7 +330,7 @@ Edits collect into a pending set. An Apply bar names the count. Apply opens one 
 
 ### 5.5 Advanced
 
-A table of every registry entry with `status` `settable` or `hard-line` and `showReadOnly`: title, env name, effective value, source (`settings file`, `launch environment`, `default`, `saved config (user)`, `saved config (project)`, `launcher`, `fail-closed`), and pending state. Secret-adjacent values show "set" or "not set". The header shows the settings file path, its version, its last write, and the handoff result of the last daemon start (applied, or fail-closed with its code).
+A table of every registry entry with `status` `settable` or `hard-line` and `showReadOnly`: title, env name, effective value, source (`settings file`, `launch environment`, `default`, `saved config (user)`, `saved config (project)`, `launcher`, `fail-closed`), and pending state. Secret-adjacent values show "set" or "not set". The header shows the settings file path, its version, its last write, and the handoff result of the last daemon start (applied, or fail-closed with its code). The Advanced pane is informational only: a same-user attacker can influence it, and neither the pane nor `daemon-effective.json` is ever an enforcement input.
 
 Import and export sit here. Export writes the settings file's non-secret-adjacent keys as a version 2 file through a save panel; secret-adjacent keys are left out and the panel says which. Import reads a file, refuses secret-adjacent and hard-line keys, and opens the Apply sheet with the diff, so every gate applies. Both actions are disabled while `BROWX_CONFIG_READONLY` is inherited, with that reason.
 
