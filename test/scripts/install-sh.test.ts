@@ -447,6 +447,35 @@ function stageRelease(
   writeFileSync(join(sb.releases, `${name}.sha256`), sha);
 }
 
+/**
+ * The system directories the installer sees on PATH. A host that ships a real
+ * `gh` in /usr/bin or /bin (GitHub-hosted runners do) would make "gh is absent"
+ * cases see it, so on such a host the system tools are exposed through a
+ * directory of symlinks that leaves `gh` out. Hosts without a system `gh` keep
+ * the plain directories.
+ */
+function systemPathDirs(sb: Sandbox): string[] {
+  const dirs = ["/usr/bin", "/bin"];
+  if (!dirs.some((d) => existsSync(join(d, "gh")))) return dirs;
+  const filtered = join(sb.root, "sys-bin-no-gh");
+  if (!existsSync(filtered)) {
+    mkdirSync(filtered, { mode: 0o755 });
+    const seen = new Set<string>();
+    for (const dir of dirs) {
+      for (const name of readdirSync(dir)) {
+        if (name === "gh" || seen.has(name)) continue;
+        seen.add(name);
+        try {
+          symlinkSync(join(dir, name), join(filtered, name));
+        } catch {
+          // A name that cannot be linked is not needed by the installer.
+        }
+      }
+    }
+  }
+  return [filtered];
+}
+
 function runInstaller(
   sb: Sandbox,
   args: string[] = [],
@@ -456,8 +485,7 @@ function runInstaller(
   const pathParts = [
     ...(existsSync(sb.localBin) ? [sb.localBin] : []),
     sb.stubBin,
-    "/usr/bin",
-    "/bin",
+    ...systemPathDirs(sb),
   ];
   const env: Record<string, string> = {
     HOME: sb.home,
