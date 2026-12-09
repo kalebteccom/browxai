@@ -208,13 +208,14 @@ func tomlStringLiteral(_ value: String) -> String {
 
 /// Config snippets a user can paste into an MCP client. `wrapperPath` is the packaged launcher
 /// inside the app bundle, or nil when it is not present. The app's snippets run `browxai bridge`,
-/// the same entry the one-click connect writes, so the client uses the app's daemon.
-func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
+/// the same entry the one-click connect writes, so the client uses the app's daemon. When
+/// `commandOnPath` is true, terminal snippets use the short `browxai` name while GUI config
+/// snippets keep the absolute packaged wrapper path (RFC 0024 sections 3 and 6.3).
+func buildMcpSnippets(wrapperPath: String?, commandOnPath: Bool = false) -> [McpSnippet] {
     var snippets: [McpSnippet] = []
     if let path = wrapperPath {
         let args = mcpBridgeArguments.map(jsonStringLiteral).joined(separator: ", ")
         let tomlArgs = mcpBridgeArguments.map(tomlStringLiteral).joined(separator: ", ")
-        let shellArgs = mcpBridgeArguments.map(shellQuote).joined(separator: " ")
         snippets.append(
             McpSnippet(
                 title: "Claude Desktop, Cursor and .mcp.json",
@@ -230,12 +231,18 @@ func buildMcpSnippets(wrapperPath: String?) -> [McpSnippet] {
             McpSnippet(
                 title: "Claude Code",
                 subtitle: "Run this once in a terminal.",
-                text: "claude mcp add --scope user browxai -- \(shellQuote(path)) \(shellArgs)"))
+                text: formatTerminalMcpAddSnippet(
+                    prefix: "claude mcp add --scope user browxai",
+                    wrapperPath: path,
+                    commandOnPath: commandOnPath)))
         snippets.append(
             McpSnippet(
                 title: "Codex (command)",
                 subtitle: "Run this once in a terminal.",
-                text: "codex mcp add browxai -- \(shellQuote(path)) \(shellArgs)"))
+                text: formatTerminalMcpAddSnippet(
+                    prefix: "codex mcp add browxai",
+                    wrapperPath: path,
+                    commandOnPath: commandOnPath)))
         snippets.append(
             McpSnippet(
                 title: "Codex (config file)",

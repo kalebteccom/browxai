@@ -33,9 +33,18 @@ enum McpEntryForm: Equatable {
 }
 
 /// Classify a configured entry. `args` is nil when the entry has no `args` key.
-func mcpEntryForm(command: String, args: [String]?, wrapperPath: String?) -> McpEntryForm {
+/// `allowShortCommand` MUST be true ONLY for terminal-registered CLI clients
+/// (Claude Code, Codex CLI) when `command.onPath` is true. GUI clients resolve
+/// commands through launchd's PATH (which typically omits `~/.local/bin`), so
+/// GUI configs MUST pass `allowShortCommand: false` and match `wrapperPath`
+/// strictly.
+func mcpEntryForm(
+    command: String, args: [String]?, wrapperPath: String?, allowShortCommand: Bool = false
+) -> McpEntryForm {
     let list = args ?? []
-    if let wrapper = wrapperPath, command == wrapper {
+    let matchesInstall = (wrapperPath != nil && command == wrapperPath)
+        || (allowShortCommand && command == mcpServerName)
+    if matchesInstall {
         if list == mcpBridgeArguments { return .bridge }
         if list.isEmpty { return .ownServer }
     }
@@ -104,14 +113,22 @@ struct McpClientDetection: Equatable {
     var configuredArgs: [String]? = nil
 }
 
-func mcpClientStatus(_ detection: McpClientDetection, wrapperPath: String?) -> McpClientStatus {
+/// Status of a terminal-registered CLI client (`McpClient`: Claude Code or Codex).
+/// Because these clients run in the user's terminal shell, bare `"browxai"` counts
+/// as connected when `commandOnPath` is true.
+func mcpClientStatus(
+    _ detection: McpClientDetection, wrapperPath: String?, commandOnPath: Bool = false
+) -> McpClientStatus {
     if detection.binaryPath == nil && detection.configuredCommand == nil {
         return .notInstalled
     }
     guard let configured = detection.configuredCommand else {
         return detection.binaryPath == nil ? .notInstalled : .notConnected
     }
-    switch mcpEntryForm(command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath) {
+    switch mcpEntryForm(
+        command: configured, args: detection.configuredArgs, wrapperPath: wrapperPath,
+        allowShortCommand: commandOnPath)
+    {
     case .bridge: return .connected
     case .ownServer: return .ownServer
     case .other(let shown): return .differentPath(shown)

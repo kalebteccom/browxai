@@ -38,9 +38,11 @@
 // a fake file system and a temp directory, with the directory chain rule
 // (status-setup-record-check.swift), the first-run state (status-first-run-check.swift),
 // the Health pane model, detectors, Overview summary and Copy report
-// (status-health-check.swift), and the app wizard model, navigation, drafts, titles from
+// (status-health-check.swift), the app wizard model, navigation, drafts, titles from
 // state, RFC 0023 S4 desktop apps gate, shared findingsFrom goldens and record merge
-// checks (status-wizard-check.swift).
+// checks (status-wizard-check.swift), and the "Command line tool" rule, descriptor-checked
+// writer, `command-link.json`, login-shell PATH probe, and short-command snippets
+// against test/fixtures/command-link/cases.json (status-command-link-check.swift).
 // Not compiled into Browxai.app and not run in CI. `-lbsm` links
 // audit_token_to_pid for the peer's audit token.
 //
@@ -109,6 +111,8 @@
 //     macos/launcher/status-strings-check.swift \
 //     macos/launcher/status-setup-record-model.swift macos/launcher/status-setup-record-io.swift \
 //     macos/launcher/status-setup-record-check.swift \
+//     macos/launcher/status-command-link-model.swift macos/launcher/status-command-link-io.swift \
+//     macos/launcher/status-command-link-check.swift \
 //     macos/launcher/status-first-run-model.swift macos/launcher/status-first-run-check.swift \
 //     macos/launcher/status-health-model.swift macos/launcher/status-health-check.swift \
 //     macos/launcher/status-wizard-model.swift macos/launcher/status-wizard-check.swift \
@@ -1640,6 +1644,8 @@ enum StatusModelCheck {
         checkHealthModel()
         // The app wizard model, shared findingsFrom + merge goldens, drafts, navigation and S4 gate (status-wizard-check.swift)
         checkWizardModel()
+        // The "Command line tool" rule (S5 goldens), safe writer, command-link.json, login-shell PATH, and short snippets (status-command-link-check.swift)
+        checkCommandLink()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))
