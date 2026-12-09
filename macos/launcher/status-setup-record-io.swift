@@ -306,6 +306,7 @@ final class DarwinSetupRecordFileSystem: SetupRecordFileSystem {
         var opened = stat()
         guard fstat(fd, &opened) == 0 else { return .refused(.unreadable, detail: "it could not be checked") }
         if (opened.st_mode & S_IFMT) != S_IFREG { return .refused(.notRegular, detail: "it is not a regular file") }
+        if opened.st_nlink > 1 { return .refused(.notRegular, detail: "it has multiple hard links") }
         if opened.st_uid != getuid() { return .refused(.otherOwner, detail: "another user owns it") }
         if opened.st_size > maxBytes { return .refused(.tooLarge, detail: "it is larger than \(maxBytes) bytes") }
         var out = Data()

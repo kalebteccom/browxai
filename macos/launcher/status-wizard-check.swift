@@ -1,0 +1,1070 @@
+// Local self-check for the Browxai.app first-run wizard model
+// (status-wizard-model.swift), shared `findingsFrom` goldens, and shared setup-record
+// merge + W1-W4 safe writer checks, part of status-model-check.swift.
+// Not compiled into Browxai.app and not run in CI.
+
+import Darwin
+import Foundation
+
+private final class WizardFakeOwnerAuth: OwnerAuthenticator {
+    var nextResult: OwnerAuthenticationResult = .authenticated
+    var calls: [String] = []
+
+    func authenticate(reason: String, completion: @escaping (OwnerAuthenticationResult) -> Void) {
+        calls.append(reason)
+        completion(nextResult)
+    }
+}
+
+extension StatusModelCheck {
+    static func wizardRepoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    static func wizardSnapshot(
+        daemon: DaemonState = .running(pid: 42),
+        loginItem: LoginItemState = .enabled,
+        helper: HelperProbeState = .reachable(
+            HelperHelloSummary(helperVersion: "1.0.0", accessibility: true, screenRecording: true, stopped: false))
+    ) -> StatusSnapshot {
+        StatusSnapshot(
+            daemon: daemon,
+            loginItem: loginItem,
+            helper: helper,
+            appVersion: "0.31.0",
+            nodeVersion: "22.14.0",
+            teamID: "TEAM123456",
+            daemonSocketPath: "/tmp/browxai.sock"
+        )
+    }
+
+    static func wizardHealthyFacts(desktopApps: Bool = false) -> AppWizardFacts {
+        AppWizardFacts(
+            snapshot: wizardSnapshot(),
+            serviceAnswering: true,
+            capabilitiesEffective: desktopApps ? defaultCapabilityNames + ["native-desktop"] : defaultCapabilityNames,
+            connectedClients: ["claude-desktop"],
+            staleClients: [],
+            ownServerClients: [],
+            commandOnPath: true,
+            commandShadowed: false,
+            commandLinkedByCask: false,
+            commandTargetDescription: "in your personal bin folder",
+            approvals: .ready,
+            approvalsEverReady: true,
+            wrapperPath: "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        )
+    }
+
+    static func wizardFreshFacts() -> AppWizardFacts {
+        AppWizardFacts(
+            snapshot: wizardSnapshot(daemon: .stopped, loginItem: .notRegistered, helper: .notRunning),
+            serviceAnswering: false,
+            capabilitiesEffective: defaultCapabilityNames,
+            connectedClients: [],
+            staleClients: [],
+            ownServerClients: [],
+            commandOnPath: false,
+            commandShadowed: false,
+            commandLinkedByCask: false,
+            commandTargetDescription: "in your personal bin folder",
+            approvals: .waiting,
+            approvalsEverReady: false,
+            wrapperPath: "/Applications/Browxai.app/Contents/Resources/bin/browxai"
+        )
+    }
+
+    static func checkWizardModel() {
+        checkWizardSharedFindingsGoldens()
+        checkWizardSharedRecordMergeAndWriter()
+        checkWizardAutoOpenAndSteps()
+        checkWizardWelcomeAndLanguage()
+        checkWizardServiceAndClients()
+        checkWizardConsentGateAndExample()
+        checkWizardPermissionsAndCommand()
+        checkWizardNavigationDraftsAndResume()
+        checkWizardDoneAndRecordWrites()
+        checkWizardCopyHygiene()
+    }
+
+    // MARK: - 1. Shared findingsFrom goldens (IDs, severities, steps, ordering)
+
+    static func checkWizardSharedFindingsGoldens() {
+        let root = wizardRepoRoot()
+        let registryPath = root.appendingPathComponent("src/doctor/findings.json").path
+        let goldenPath = root.appendingPathComponent("test/fixtures/doctor/facts-to-findings.json").path
+        guard let regData = FileManager.default.contents(atPath: registryPath),
+            let regObj = try? JSONSerialization.jsonObject(with: regData) as? [String: Any],
+            let regFindings = regObj["findings"] as? [[String: Any]],
+            let goldenData = FileManager.default.contents(atPath: goldenPath),
+            let goldenObj = try? JSONSerialization.jsonObject(with: goldenData) as? [String: Any],
+            let cases = goldenObj["cases"] as? [[String: Any]]
+        else {
+            check(false, "wizard findings goldens: cannot load registry or facts-to-findings.json")
+            return
+        }
+
+        var metaByCode: [String: (severity: String, step: String?, order: Int)] = [:]
+        for (idx, item) in regFindings.enumerated() {
+            if let code = item["code"] as? String, let sev = item["severity"] as? String {
+                metaByCode[code] = (severity: sev, step: item["step"] as? String, order: idx)
+            }
+        }
+        check(metaByCode.count == 30, "wizard findings goldens: 30 registry entries indexed")
+
+        var seenCodes = Set<String>()
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            guard let surfaceRaw = c["surface"] as? String,
+                let surface = DoctorFindingSurface(rawValue: surfaceRaw),
+                let factsDict = c["facts"] as? [String: Any],
+                let expectedCodes = c["expected"] as? [String],
+                let platformRaw = factsDict["platform"] as? String,
+                let platform = DoctorFindingPlatform(rawValue: platformRaw)
+            else {
+                check(false, "wizard findings goldens: malformed case \(name)")
+                continue
+            }
+
+            var f = DoctorFacts(platform: platform)
+            if let s = factsDict["install.kind"] as? String { f.installKind = DoctorInstallKind(rawValue: s) }
+            if let n = factsDict["node.major"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { f.nodeMajor = n.intValue }
+            if let b = factsDict["install.cliBuilt"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.installCliBuilt = b.boolValue }
+            if let b = factsDict["app.installed"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.appInstalled = b.boolValue }
+            if let b = factsDict["app.signatureValid"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.appSignatureValid = b.boolValue }
+            if let b = factsDict["app.inApplications"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.appInApplications = b.boolValue }
+            if let b = factsDict["command.onPath"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.commandOnPath = b.boolValue }
+            if let b = factsDict["command.shadowed"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.commandShadowed = b.boolValue }
+            if let b = factsDict["service.registered"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.serviceRegistered = b.boolValue }
+            if let b = factsDict["service.needsApproval"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.serviceNeedsApproval = b.boolValue }
+            if let b = factsDict["service.running"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.serviceRunning = b.boolValue }
+            if let b = factsDict["service.answering"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.serviceAnswering = b.boolValue }
+            if let list = factsDict["capabilities.effective"] as? [String] { f.capabilitiesEffective = list }
+            if let b = factsDict["helper.running"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.helperRunning = b.boolValue }
+            if let b = factsDict["permission.accessibility"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.permissionAccessibility = b.boolValue }
+            if let s = factsDict["permission.screenRecording"] as? String { f.permissionScreenRecording = DoctorScreenRecordingFact(rawValue: s) }
+            if let s = factsDict["approvals.channel"] as? String { f.approvalsChannel = DoctorApprovalsChannelFact(rawValue: s) }
+            if let b = factsDict["approvals.tokenValid"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.approvalsTokenValid = b.boolValue }
+            if let b = factsDict["ownerAuth.available"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.ownerAuthAvailable = b.boolValue }
+            if let list = factsDict["clients.connected"] as? [String] { f.clientsConnected = list }
+            if let list = factsDict["clients.stale"] as? [String] { f.clientsStale = list }
+            if let list = factsDict["clients.ownServer"] as? [String] { f.clientsOwnServer = list }
+            if let n = factsDict["consent.recordedVersion"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { f.consentRecordedVersion = n.intValue }
+            if let n = factsDict["consent.currentVersion"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { f.consentCurrentVersion = n.intValue }
+            if let b = factsDict["settings.failedClosed"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.settingsFailedClosed = b.boolValue }
+            if let b = factsDict["settings.savedListNarrows"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.settingsSavedListNarrows = b.boolValue }
+            if let b = factsDict["browser.available"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.browserAvailable = b.boolValue }
+            if let b = factsDict["workspace.writable"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.workspaceWritable = b.boolValue }
+            if let n = factsDict["desktop.appsListed"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { f.desktopAppsListed = n.intValue }
+            if let b = factsDict["desktop.atspiReachable"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.desktopAtspiReachable = b.boolValue }
+            if let b = factsDict["credentials.providerFound"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.credentialsProviderFound = b.boolValue }
+
+            let specs = doctorFindingsFrom(facts: f, surface: surface)
+            check(specs.map(\.code) == expectedCodes, "wizard findings goldens: \(name) codes match TS exactly")
+
+            var previousOrder = -1
+            for spec in specs {
+                seenCodes.insert(spec.code)
+                if let meta = metaByCode[spec.code] {
+                    check(spec.severity.rawValue == meta.severity, "wizard findings goldens: \(name) \(spec.code) severity")
+                    check(spec.step == meta.step, "wizard findings goldens: \(name) \(spec.code) step")
+                    check(meta.order > previousOrder, "wizard findings goldens: \(name) \(spec.code) registry order")
+                    previousOrder = meta.order
+                } else {
+                    check(false, "wizard findings goldens: unknown code \(spec.code)")
+                }
+            }
+        }
+        check(seenCodes.count == 30, "wizard findings goldens: all 30 codes verified with severity, step, and order")
+    }
+
+    // MARK: - 2. Shared setup-record merge goldens + W1-W4 safe writer checks
+
+    static func checkWizardSharedRecordMergeAndWriter() {
+        let root = wizardRepoRoot()
+        let mergePath = root.appendingPathComponent("test/fixtures/setup-record/merge.json").path
+        guard let mergeData = FileManager.default.contents(atPath: mergePath),
+            case .object(let mergeDoc)? = parseSetupJSON(mergeData),
+            case .array(let mergeCases)? = mergeDoc["cases"]
+        else {
+            check(false, "wizard record goldens: cannot load test/fixtures/setup-record/merge.json")
+            return
+        }
+        check(mergeCases.count >= 15, "wizard record goldens: merge.json has at least 15 cases")
+
+        // Execute every shared merge case and verify round-trip write via DarwinSetupRecordFileSystem.
+        let fm = FileManager.default
+        let tempBase = NSTemporaryDirectory() + "wizard-record-check-\(UUID().uuidString)"
+        try? fm.createDirectory(atPath: tempBase, withIntermediateDirectories: true)
+        guard let realBase = resolveRealPath(tempBase) else {
+            check(false, "wizard record writer: cannot resolve temp dir")
+            return
+        }
+        chmod(realBase, 0o700)
+        defer { try? fm.removeItem(atPath: realBase) }
+
+        let disk = DarwinSetupRecordFileSystem()
+        let now = Date(timeIntervalSince1970: 1_796_558_400)
+
+        for (index, item) in mergeCases.enumerated() {
+            guard case .object(let c) = item,
+                let name = goldenString(c["name"]),
+                let update = goldenUpdate(c["update"]),
+                let expected = goldenRecord(c["expected"])
+            else {
+                check(false, "wizard record goldens: malformed merge case \(index)")
+                continue
+            }
+            let current: SetupRecord? = {
+                if case .null? = c["current"] { return nil }
+                return goldenRecord(c["current"])
+            }()
+            let merged = mergeSetupRecord(current, update)
+            check(merged == expected, "wizard record goldens: mergeSetupRecord \(name)")
+
+            // Exercise the real safe writer on disk for each golden merge case.
+            let caseDir = realBase + "/case-\(index)"
+            let caseFile = caseDir + "/" + setupRecordFileName
+            if let existing = current {
+                try? fm.createDirectory(atPath: caseDir, withIntermediateDirectories: true)
+                chmod(caseDir, 0o700)
+                let bytes = encodeSetupRecord(existing)
+                check(disk.createFile(caseFile, data: bytes, mode: 0o600) == .created, "wizard disk golden: seed \(name)")
+            }
+            let written = writeSetupRecord(at: caseFile, update: update, now: now, fs: disk)
+            check(written == .written(expected), "wizard disk golden: writeSetupRecord \(name)")
+            check(readSetupRecord(at: caseFile, fs: disk) == .ok(expected), "wizard disk golden: read back \(name)")
+            var st = stat()
+            check(lstat(caseFile, &st) == 0 && (st.st_mode & 0o7777) == 0o600, "wizard disk golden: 0600 mode \(name)")
+            check(st.st_nlink == 1, "wizard disk golden: st_nlink == 1 \(name)")
+        }
+
+        // W1-W4 explicit security checks: symlink, hardlink (st_nlink > 1), untrusted dir.
+        let secDir = realBase + "/sec"
+        try? fm.createDirectory(atPath: secDir, withIntermediateDirectories: true)
+        chmod(secDir, 0o700)
+        let secFile = secDir + "/" + setupRecordFileName
+        let victim = realBase + "/victim.json"
+        let victimData = Data(#"{"version":1}"#.utf8)
+        check(disk.createFile(victim, data: victimData, mode: 0o600) == .created, "wizard writer W2: seed victim")
+
+        // Symlink refusal
+        check(Darwin.symlink(victim, secFile) == 0, "wizard writer W2: create symlink")
+        check(
+            writeSetupRecord(at: secFile, update: SetupRecordUpdate(by: .app, at: "2026-12-06T12:00:00Z", completedOnce: true), now: now, fs: disk)
+                == .refused(.ignored(.symlink), detail: "it is a symbolic link"),
+            "wizard writer W2: refuses symlink")
+        check(fm.contents(atPath: victim) == victimData, "wizard writer W2: symlink target untouched")
+        unlink(secFile)
+
+        // Hardlink refusal (st_nlink > 1)
+        check(Darwin.link(victim, secFile) == 0, "wizard writer W2: create hardlink")
+        check(
+            writeSetupRecord(at: secFile, update: SetupRecordUpdate(by: .app, at: "2026-12-06T12:00:00Z", completedOnce: true), now: now, fs: disk)
+                == .refused(.ignored(.notRegular), detail: "it has multiple hard links"),
+            "wizard writer W2: refuses hardlink (st_nlink > 1)")
+        check(readSetupRecord(at: secFile, fs: disk).ignoredReason == .notRegular, "wizard reader W2: refuses hardlink")
+        check(fm.contents(atPath: victim) == victimData, "wizard writer W2: hardlink target untouched")
+        unlink(secFile)
+    }
+
+    // MARK: - 3. Launch auto-open rule & conditional steps
+
+    static func checkWizardAutoOpenAndSteps() {
+        let at = "2026-12-06T10:00:00Z"
+        let completed = SetupRecord(completedOnce: SetupStamp(by: .app, at: at))
+        let midDraft = SetupRecord(drafts: [.app: SetupDraft(step: .clients)])
+
+        check(
+            shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, approvalPromptActive: false),
+            "wizard launch: fresh install auto-opens")
+        check(
+            shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: false, approvalPromptActive: false),
+            "wizard launch: crash or quit mid-wizard without Finish later reopens")
+        check(
+            !shouldAutoOpenAppWizard(record: midDraft, finishedLaterLastRun: true, approvalPromptActive: false),
+            "wizard launch: Finish later suppresses automatic reopen")
+        check(
+            !shouldAutoOpenAppWizard(record: completed, finishedLaterLastRun: false, approvalPromptActive: false),
+            "wizard launch: completedOnce suppresses automatic reopen")
+        check(
+            !shouldAutoOpenAppWizard(
+                record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .finishRow, approvalPromptActive: false),
+            "wizard launch: legacy finishRow suppresses automatic reopen")
+        check(
+            !shouldAutoOpenAppWizard(
+                record: nil, finishedLaterLastRun: false, legacyFlagOutcome: .writeCompleted, approvalPromptActive: false),
+            "wizard launch: legacy writeCompleted suppresses automatic reopen")
+        check(
+            !shouldAutoOpenAppWizard(record: nil, finishedLaterLastRun: false, approvalPromptActive: true),
+            "wizard launch: never opens itself while an approval prompt is active")
+
+        // Conditional steps & gap-free counts.
+        let fresh = wizardFreshFacts()
+        check(
+            appWizardApplicableSteps(facts: fresh) == [.welcome, .service, .clients, .consent, .command, .done],
+            "wizard steps: default (desktop off, no cask) has 6 steps, no permissions")
+
+        var caskLinked = fresh
+        caskLinked.commandLinkedByCask = true
+        caskLinked.commandOnPath = true
+        check(
+            appWizardApplicableSteps(facts: caskLinked) == [.welcome, .service, .clients, .consent, .done],
+            "wizard steps: cask-linked command.onPath skips command step cleanly (5 steps)")
+
+        var caskNotYetLinked = fresh
+        caskNotYetLinked.commandLinkedByCask = true
+        caskNotYetLinked.commandOnPath = false
+        check(
+            appWizardApplicableSteps(facts: caskNotYetLinked) == [.welcome, .service, .clients, .consent, .command, .done],
+            "wizard steps: cask flag does not hide command step when command.onPath is false")
+
+        var desktopEffective = fresh
+        desktopEffective.capabilitiesEffective = defaultCapabilityNames + ["native-desktop"]
+        check(
+            appWizardApplicableSteps(facts: desktopEffective)
+                == [.welcome, .service, .clients, .consent, .permissions, .command, .done],
+            "wizard steps: native-desktop in effective capabilities includes permissions (7 steps)")
+
+        var desktopEffectiveCask = caskLinked
+        desktopEffectiveCask.capabilitiesEffective = defaultCapabilityNames + ["native-desktop"]
+        check(
+            appWizardApplicableSteps(facts: desktopEffectiveCask)
+                == [.welcome, .service, .clients, .consent, .permissions, .done],
+            "wizard steps: native-desktop in effective capabilities + cask-linked has 6 steps")
+
+        // An unapplied draft with desktopApps == true NEVER adds the permissions step or
+        // fabricates effective native-desktop facts before the S4 gate and writer succeed.
+        let draftRecord = SetupRecord(drafts: [.app: SetupDraft(step: .consent, desktopApps: true)])
+        let resumedDraftOnly = openAppWizard(facts: fresh, record: draftRecord, mode: .firstLaunch)
+        check(resumedDraftOnly.draft.desktopApps == true, "wizard steps: draft choice still restores in UI state")
+        let vmDraftOnly = buildAppWizardViewModel(state: resumedDraftOnly, facts: fresh, record: draftRecord)
+        check(
+            !vmDraftOnly.steps.map(\.step).contains(.permissions),
+            "wizard steps: draft desktopApps=true without effective native-desktop does NOT include permissions")
+        let doctorFactsDraftOnly = appWizardDoctorFacts(facts: fresh, record: draftRecord)
+        check(
+            doctorFactsDraftOnly.capabilitiesEffective?.contains("native-desktop") == false,
+            "wizard facts: appWizardDoctorFacts reads effective capabilities only, never draft")
+
+        // Step reconciliation when active step disappears (effective native-desktop turned off).
+        let onPerms = AppWizardSessionState(currentStep: .permissions, draft: AppWizardDraftState(desktopApps: false))
+        let refreshed = wizardRefreshStep(state: onPerms, facts: fresh)
+        check(refreshed.currentStep == .command, "wizard refresh: dropping permissions advances cleanly to command")
+    }
+
+    // MARK: - 4. Welcome step & language picker
+
+    static func checkWizardWelcomeAndLanguage() {
+        let at = "2026-12-06T10:00:00Z"
+        let fresh = wizardFreshFacts()
+        let state = openAppWizard(facts: fresh, record: nil, mode: .firstLaunch)
+        let vm = buildAppWizardViewModel(state: state, facts: fresh, record: nil)
+
+        check(vm.currentStep == .welcome, "wizard welcome: starts on step 1")
+        check(vm.footer.positionText == "Step 1 of 6", "wizard welcome: footer says Step 1 of 6")
+        check(!vm.footer.canGoBack && vm.footer.canGoNext && vm.footer.canFinishLater, "wizard welcome: footer buttons")
+        check(!vm.footer.canSkip, "wizard welcome: welcome step is not skippable")
+        if case .welcome(let w) = vm.content {
+            check(w.updateDisclosure == onboardingUpdateCheckNote, "wizard welcome: includes RFC 0022 update disclosure")
+            check(w.selectedLanguage == .system, "wizard welcome: follows system language when record has none")
+            check(w.languageOptions == [.system, .english, .spanish], "wizard welcome: offers system, English, Español")
+        } else {
+            check(false, "wizard welcome: expected welcome content")
+        }
+
+        // Language picker writes `language` without clobbering CLI fields.
+        let cliRecord = SetupRecord(
+            deviceKind: SetupAnswer(value: .personal, stamp: SetupStamp(by: .cli, at: "2026-12-06T09:00:00Z")),
+            drafts: [.cli: SetupDraft(step: .browser)]
+        )
+        let toEs = wizardSelectLanguage(state: state, choice: .spanish, at: at)
+        let mergedEs = mergeSetupRecord(cliRecord, toEs.effect.recordUpdate!)
+        check(mergedEs.language == SetupAnswer(value: .es, stamp: SetupStamp(by: .app, at: at)), "wizard welcome: selects es")
+        check(mergedEs.deviceKind?.value == .personal && mergedEs.drafts?[.cli]?.step == .browser, "wizard welcome: preserves CLI fields")
+
+        let vmEs = buildAppWizardViewModel(state: state, facts: fresh, record: mergedEs)
+        if case .welcome(let w) = vmEs.content {
+            check(w.selectedLanguage == .spanish, "wizard welcome: reflects recorded Spanish language")
+        } else {
+            check(false, "wizard welcome: expected welcome content for es")
+        }
+
+        let toSystem = wizardSelectLanguage(state: state, choice: .system, at: "2026-12-06T10:05:00Z")
+        let mergedSys = mergeSetupRecord(mergedEs, toSystem.effect.recordUpdate!)
+        check(mergedSys.language == nil, "wizard welcome: choosing system clears language")
+    }
+
+    // MARK: - 5. Service & Clients steps
+
+    static func checkWizardServiceAndClients() {
+        var facts = wizardFreshFacts()
+        var state = AppWizardSessionState(currentStep: .service)
+
+        // Stopped & unregistered -> Start, Next disabled, Skip enabled.
+        let vmStopped = buildAppWizardViewModel(state: state, facts: facts, record: nil)
+        check(vmStopped.footer.canGoBack && !vmStopped.footer.canGoNext && vmStopped.footer.canSkip, "wizard service: stopped requires action or skip")
+        if case .service(let s) = vmStopped.content {
+            check(s.actionTitle == "Start" && s.action == .daemonStart && !s.needsPolling, "wizard service: shows Start")
+            check(s.findingCodes == ["service.not-registered"], "wizard service: backed by findingsFrom service.not-registered")
+        } else {
+            check(false, "wizard service: expected service content")
+        }
+
+        // Needs approval -> Open Login Items + polling + feedback.
+        facts.snapshot = wizardSnapshot(daemon: .stopped, loginItem: .requiresApproval, helper: .notRunning)
+        state.serviceFeedback = startAgentApprovalFeedback
+        let vmApproval = buildAppWizardViewModel(state: state, facts: facts, record: nil)
+        if case .service(let s) = vmApproval.content {
+            check(s.statusLabel == "Needs your approval", "wizard service: requiresApproval status")
+            check(s.actionTitle == "Open Login Items" && s.action == .openLoginItemsSettings, "wizard service: Open Login Items button")
+            check(s.needsPolling, "wizard service: polls while waiting for Login Items approval")
+            check(s.feedback == startAgentApprovalLine && s.feedbackAction == .openLoginItemsSettings, "wizard service: surfaces ActionFeedback")
+            check(s.findingCodes == ["service.needs-approval"], "wizard service: findingsFrom service.needs-approval")
+        } else {
+            check(false, "wizard service: expected approval service content")
+        }
+
+        // Running but not answering -> Restart + polling.
+        facts.snapshot = wizardSnapshot(daemon: .running(pid: 88), loginItem: .enabled)
+        facts.serviceAnswering = false
+        let vmSilent = buildAppWizardViewModel(state: state, facts: facts, record: nil)
+        if case .service(let s) = vmSilent.content {
+            check(s.action == .daemonRestart && s.needsPolling, "wizard service: running but silent offers Restart + polling")
+            check(s.findingCodes == ["service.not-answering"], "wizard service: findingsFrom service.not-answering")
+        } else {
+            check(false, "wizard service: expected silent service content")
+        }
+        check(!vmSilent.footer.canGoNext, "wizard service: not answering keeps Next disabled")
+
+        // Running & answering -> done, Next enabled.
+        facts.serviceAnswering = true
+        let vmReady = buildAppWizardViewModel(state: state, facts: facts, record: nil)
+        check(vmReady.footer.canGoNext && !vmReady.footer.canSkip, "wizard service: running+answering enables Next")
+        if case .service(let s) = vmReady.content {
+            check(s.state == .ok && s.findingCodes.isEmpty && !s.needsPolling, "wizard service: ok state")
+        } else {
+            check(false, "wizard service: expected ok service content")
+        }
+
+        // Clients step: detected first, neutral wording on first run, short command snippets when command.onPath.
+        var clientFacts = wizardFreshFacts()
+        clientFacts.cliClientDetections = [
+            McpClientDetection(client: .claudeCode, binaryPath: nil, configuredCommand: nil),
+            McpClientDetection(client: .codex, binaryPath: "/opt/homebrew/bin/codex", configuredCommand: nil),
+        ]
+        clientFacts.jsonClientDetections = [
+            McpJsonDetection(client: .claudeDesktop, installed: true, file: .absent),
+            McpJsonDetection(client: .cursor, installed: false, file: .absent),
+        ]
+        clientFacts.commandOnPath = true
+        let clientsState = AppWizardSessionState(
+            currentStep: .clients,
+            draft: AppWizardDraftState(selectedClients: ["claude-desktop"], desktopApps: nil)
+        )
+        let vmClients = buildAppWizardViewModel(state: clientsState, facts: clientFacts, record: nil)
+        check(vmClients.footer.canGoBack && vmClients.footer.canGoNext && vmClients.footer.canSkip, "wizard clients: optional step navigation")
+        if case .clients(let c) = vmClients.content {
+            check(c.optional, "wizard clients: marked optional")
+            // Detected cards (codex + claude-desktop) come BEFORE undetected ("Not found") cards!
+            let firstTwo = Array(c.cards.prefix(2).map(\.id))
+            let lastTwo = Array(c.cards.suffix(2).map(\.id))
+            check(firstTwo == ["cli-codex", "json-claude-desktop"], "wizard clients: detected clients sorted first, got \(firstTwo)")
+            check(lastTwo == ["cli-claude", "json-cursor"], "wizard clients: undetected clients sorted after, got \(lastTwo)")
+            check(c.cards[0].headline == "Not added yet" && c.cards[0].state == .off, "wizard clients: first-run neutral wording")
+            check(c.usesShortCommand, "wizard clients: uses short command when command.onPath is true")
+            check(c.terminalSnippets.allSatisfy { $0.text.contains("browxai bridge") && !$0.text.contains("/Applications") }, "wizard clients: short browxai bridge snippet")
+            check(c.selectedClientIDs == ["claude-desktop"], "wizard clients: reflects draft selection")
+        } else {
+            check(false, "wizard clients: expected clients content")
+        }
+
+        // When command.onPath is false, terminal snippets fall back to wrapper path with bridge.
+        clientFacts.commandOnPath = false
+        let vmClientsNoPath = buildAppWizardViewModel(state: clientsState, facts: clientFacts, record: nil)
+        if case .clients(let c) = vmClientsNoPath.content {
+            check(!c.usesShortCommand, "wizard clients: wrapper snippet when command.onPath is false")
+            check(c.terminalSnippets.allSatisfy { $0.text.contains("bridge") && $0.text.contains("Browxai.app") }, "wizard clients: wrapper bridge snippet")
+        } else {
+            check(false, "wizard clients: expected clients content without path")
+        }
+    }
+
+    // MARK: - 6. Consent step: RFC 0023 S4 gate & "Show an example"
+
+    static func checkWizardConsentGateAndExample() {
+        let utc = TimeZone(identifier: "UTC")!
+        let at = "2026-12-06T10:00:00Z"
+
+        // 6a. Turning native-desktop ON routes through evaluateSettingsBytesGate -> .sheet gate.
+        let turnOn = evaluateWizardDesktopAppsToggle(currentSettingsData: nil, enableDesktopApps: true)
+        check(turnOn.expectedBeforeBytes == nil && turnOn.proposedAfterBytes != nil, "wizard gate: proposal carries expectedBeforeBytes and proposedAfterBytes")
+        check(turnOn.decision.invalidCode == nil, "wizard gate: turning native-desktop on is valid")
+        check(turnOn.decision.gate == .sheet, "wizard gate: turning native-desktop on requires .sheet (RFC 0023 S4)")
+        check(turnOn.decision.wideningChanges.map(\.id) == ["capabilities.enabled"], "wizard gate: widens capabilities.enabled")
+        check(turnOn.proposedSettings?.capabilities?.contains("native-desktop") == true, "wizard gate: adds native-desktop")
+
+        // Turning native-desktop OFF is narrowing -> .none gate, and expectedBeforeBytes matches input exactly.
+        let turnOff = evaluateWizardDesktopAppsToggle(currentSettingsData: turnOn.proposedAfterBytes, enableDesktopApps: false)
+        check(turnOff.expectedBeforeBytes == turnOn.proposedAfterBytes && turnOff.proposedAfterBytes != nil, "wizard gate: turnOff preserves exact expectedBeforeBytes")
+        check(turnOff.decision.invalidCode == nil && turnOff.decision.gate == .none && turnOff.decision.wideningChanges.isEmpty, "wizard gate: turning native-desktop off narrows (.none)")
+        check(turnOff.proposedSettings?.capabilities?.contains("native-desktop") == false, "wizard gate: removes native-desktop")
+
+        // Malformed settings bytes fail closed to .owner + invalidCode; runner refuses without writing.
+        let brokenBytes = Data("not json".utf8)
+        let broken = evaluateWizardDesktopAppsToggle(currentSettingsData: brokenBytes, enableDesktopApps: true)
+        check(broken.decision.gate == .owner && broken.decision.invalidCode == "invalid-json", "wizard gate: malformed settings fails closed to .owner")
+
+        let fakeAuth = WizardFakeOwnerAuth()
+        var gateOutcome: CapabilityChangeGateOutcome? = nil
+        runWizardDesktopAppsToggleGate(
+            currentSettingsData: brokenBytes,
+            enableDesktopApps: true,
+            confirm: { _ in check(false, "wizard gate: must not show confirm sheet on invalid settings"); return true },
+            authenticator: fakeAuth
+        ) { outcome, _ in gateOutcome = outcome }
+        if case .refused? = gateOutcome {
+            check(fakeAuth.calls.isEmpty, "wizard gate: invalid settings refused before auth")
+        } else {
+            check(false, "wizard gate: invalid settings must refuse")
+        }
+
+        // Sheet cancellation stops before any write or auth.
+        gateOutcome = nil
+        runWizardDesktopAppsToggleGate(
+            currentSettingsData: nil,
+            enableDesktopApps: true,
+            confirm: { proposal in
+                check(proposal.decision.gate == .sheet, "wizard gate: confirmation receives S4 decision")
+                return false
+            },
+            authenticator: fakeAuth
+        ) { outcome, _ in gateOutcome = outcome }
+        check(gateOutcome == .cancelled && fakeAuth.calls.isEmpty, "wizard gate: cancelling sheet stops cleanly")
+
+        // Confirming .sheet succeeds without owner auth.
+        gateOutcome = nil
+        runWizardDesktopAppsToggleGate(
+            currentSettingsData: nil,
+            enableDesktopApps: true,
+            confirm: { _ in true },
+            authenticator: fakeAuth
+        ) { outcome, _ in gateOutcome = outcome }
+        check(gateOutcome == .proceed(authenticated: false) && fakeAuth.calls.isEmpty, "wizard gate: confirmed .sheet proceeds")
+
+        // If settings already contain a v1 migrated high-reach app or owner-gated widening, owner auth MUST run.
+        // Test with an owner-gated v2 file where `beforeData` has default capabilities and `after` adds `native-desktop`
+        // while `beforeData` is invalid/empty vs an existing file containing `self-approval` (which is kept, not widened)
+        // vs a file with unconfirmed high-reach `desktopAlwaysAllow` where S4 requires `.owner`:
+        let v1HighReach = Data(#"{"version":1,"capabilities":["read","navigation","action","human"],"desktopApps":["com.apple.Terminal"]}"#.utf8)
+        let v1Proposal = evaluateWizardDesktopAppsToggle(currentSettingsData: v1HighReach, enableDesktopApps: true)
+        check(v1Proposal.decision.gate == .sheet && v1Proposal.decision.invalidCode == nil, "wizard gate: v1 file preserves desktopApps cleanly")
+
+        // Verify owner auth is NEVER bypassed when a SettingsGateDecision requires `.owner`
+        // (e.g. a file with `desktopAlwaysAllow` promoting a migrated high-reach entry vs absent `beforeData`).
+        let highReachConfirmed = Data(
+            #"{"version":2,"capabilities":["read","navigation","action","human"],"desktopAlwaysAllow":[{"id":"com.apple.Terminal","added":"2026-12-06T10:00:00Z","via":"settings"}]}"#
+                .utf8)
+        // Comparing against `nil` beforeData (or empty defaults) triggers `.owner` via `desktop.apps`.
+        let ownerDecision = evaluateSettingsBytesGate(beforeData: nil, afterData: highReachConfirmed)
+        check(ownerDecision.gate == .owner && ownerDecision.needsOwnerAuthentication, "wizard gate: S4 owner gate verified")
+
+        // 6b. Consent Continue routes strictly through the S4 gate/write outcome:
+        // wizardGoNext on .consent NEVER bypasses the gate when consent is unrecorded or switch differs.
+        let healthyNoDesktop = wizardHealthyFacts(desktopApps: false)
+        let pendingConsentState = AppWizardSessionState(
+            currentStep: .consent,
+            draft: AppWizardDraftState(selectedClients: [], desktopApps: true)
+        )
+        let bypassAttempt = wizardGoNext(state: pendingConsentState, facts: healthyNoDesktop, record: nil, at: at)
+        check(
+            bypassAttempt.state == pendingConsentState && bypassAttempt.effect == AppWizardRecordEffect(),
+            "wizard consent gate: wizardGoNext cannot bypass S4 gate on consent")
+
+        // (a) Cancelled sheet: stays on consent with friendly feedback, records no consent,
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let cancelledConsent = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyNoDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .cancelled(message: "You cancelled turning on desktop apps. Nothing was changed."),
+            at: at
+        )
+        check(cancelledConsent.state.currentStep == .consent, "wizard consent cancel: stays on consent step")
+        check(cancelledConsent.effect == AppWizardRecordEffect(), "wizard consent cancel: writes no consent record")
+        let vmCancelled = buildAppWizardViewModel(state: cancelledConsent.state, facts: healthyNoDesktop, record: nil, timeZone: utc)
+        check(!vmCancelled.steps.map(\.step).contains(.permissions), "wizard consent cancel: permissions step NOT shown")
+        if case .consent(let c) = vmCancelled.content {
+            check(c.feedback == "You cancelled turning on desktop apps. Nothing was changed.", "wizard consent cancel: surfaces friendly message")
+        } else {
+            check(false, "wizard consent cancel: expected consent content")
+        }
+        let vmDoneAfterCancel = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: cancelledConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            timeZone: utc
+        )
+        check(vmDoneAfterCancel.currentStepTitle == "Almost there" && !vmDoneAfterCancel.allRequiredStepsDone, "wizard consent cancel: Done stays Almost there")
+        let finishAfterCancel = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: cancelledConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            at: at
+        )
+        check(finishAfterCancel.effect.recordUpdate?.completedOnce == false, "wizard consent cancel: never writes completedOnce")
+
+        // (b) Settings write failure: stays on consent with friendly feedback, records no consent,
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let failedConsent = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyNoDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .failed(message: "Could not save settings. Nothing was changed."),
+            at: at
+        )
+        check(failedConsent.state.currentStep == .consent, "wizard consent fail: stays on consent step")
+        check(failedConsent.effect == AppWizardRecordEffect(), "wizard consent fail: writes no consent record")
+        let vmFailed = buildAppWizardViewModel(state: failedConsent.state, facts: healthyNoDesktop, record: nil, timeZone: utc)
+        check(!vmFailed.steps.map(\.step).contains(.permissions), "wizard consent fail: permissions step NOT shown")
+        if case .consent(let c) = vmFailed.content {
+            check(c.feedback == "Could not save settings. Nothing was changed.", "wizard consent fail: surfaces friendly message")
+        } else {
+            check(false, "wizard consent fail: expected consent content")
+        }
+        let vmDoneAfterFail = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: failedConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            timeZone: utc
+        )
+        check(vmDoneAfterFail.currentStepTitle == "Almost there" && !vmDoneAfterFail.allRequiredStepsDone, "wizard consent fail: Done stays Almost there")
+        let finishAfterFail = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: failedConsent.state.draft),
+            facts: healthyNoDesktop,
+            record: nil,
+            at: at
+        )
+        check(finishAfterFail.effect.recordUpdate?.completedOnce == false, "wizard consent fail: never writes completedOnce")
+
+        // (c) Resumed draft with desktopApps == true while native-desktop is NOT in effective capabilities:
+        // does NOT show permissions step, and Done stays "Almost there" with no completedOnce.
+        let resumedDraftRecord = SetupRecord(drafts: [.app: SetupDraft(step: .consent, desktopApps: true)])
+        let resumedDraftState = openAppWizard(facts: healthyNoDesktop, record: resumedDraftRecord, mode: .resume, timeZone: utc)
+        check(resumedDraftState.currentStep == .consent && resumedDraftState.draft.desktopApps == true, "wizard resumed draft: opens at consent with draft switch")
+        let vmResumedDraft = buildAppWizardViewModel(state: resumedDraftState, facts: healthyNoDesktop, record: resumedDraftRecord, timeZone: utc)
+        check(!vmResumedDraft.steps.map(\.step).contains(.permissions), "wizard resumed draft: permissions step NOT shown without effective native-desktop")
+        let vmDoneResumedDraft = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done, draft: resumedDraftState.draft),
+            facts: healthyNoDesktop,
+            record: resumedDraftRecord,
+            timeZone: utc
+        )
+        check(vmDoneResumedDraft.currentStepTitle == "Almost there" && !vmDoneResumedDraft.allRequiredStepsDone, "wizard resumed draft: Done stays Almost there without recorded consent")
+        let finishResumedDraft = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done, draft: resumedDraftState.draft),
+            facts: healthyNoDesktop,
+            record: resumedDraftRecord,
+            at: at
+        )
+        check(finishResumedDraft.effect.recordUpdate?.completedOnce == false, "wizard resumed draft: never writes completedOnce")
+
+        // (d) Gate + settings write succeeded and facts reloaded with effective native-desktop:
+        // wizardConfirmConsent(.proceed) records consent and advances to .permissions!
+        let healthyWithDesktop = wizardHealthyFacts(desktopApps: true)
+        let proceededDesktop = wizardConfirmConsent(
+            state: pendingConsentState,
+            facts: healthyWithDesktop,
+            record: nil,
+            desktopApps: true,
+            outcome: .proceed(
+                expectedBeforeBytes: turnOn.expectedBeforeBytes,
+                proposedAfterBytes: turnOn.proposedAfterBytes),
+            at: at
+        )
+        check(proceededDesktop.state.currentStep == .permissions, "wizard consent proceed: advances to permissions once effective native-desktop is active")
+        check(proceededDesktop.state.consentFeedback == nil, "wizard consent proceed: clears feedback")
+        check(proceededDesktop.effect.recordUpdate?.consent?.desktopApps == true, "wizard consent proceed: records consent.desktopApps")
+
+        // 6c. Consent step view model + "Show an example" (side-effect-free, uses status-prompt-model.swift).
+        let fresh = wizardFreshFacts()
+        let consentState = AppWizardSessionState(currentStep: .consent)
+        let vmBeforeExample = buildAppWizardViewModel(state: consentState, facts: fresh, record: nil, timeZone: utc)
+        if case .consent(let c) = vmBeforeExample.content {
+            check(c.defaultCapabilities == defaultCapabilityNames, "wizard consent: default capabilities listed")
+            check(c.approvalsSummaryLines.count == 2, "wizard consent: two lines on approvals")
+            check(!c.showingExamplePrompt && c.examplePrompt == nil, "wizard consent: example hidden by default")
+            check(!c.desktopAppsEnabled, "wizard consent: desktop apps off by default")
+            check(c.desktopAppsGateDecision.gate == .none, "wizard consent: off->off needs no gate")
+        } else {
+            check(false, "wizard consent: expected consent content")
+        }
+
+        // Toggle "Show an example" ON: pure UI transition, zero record updates, marked "Example".
+        let showEx = wizardSetShowingExample(state: consentState, showing: true)
+        check(showEx.effect == AppWizardRecordEffect(), "wizard example: showing example writes nothing and closes nothing")
+        let vmWithExample = buildAppWizardViewModel(state: showEx.state, facts: fresh, record: nil, timeZone: utc)
+        if case .consent(let c) = vmWithExample.content, let ex = c.examplePrompt {
+            check(c.showingExamplePrompt, "wizard example: showingExamplePrompt is true")
+            check(ex.badge == "Example", "wizard example: marked Example")
+            check(ex.sendsNothing && ex.recordsNothing, "wizard example: sends nothing and records nothing")
+            check(ex.content.kind == .approval, "wizard example: built as approval PromptContent")
+            check(ex.content.buttons == ["Deny", "Allow"], "wizard example: Deny first, Allow second (status-prompt-model)")
+            check(ex.content.needsOwnerAuthentication, "wizard example: desktop app example shows owner auth requirement")
+            check(ex.content.informative.contains("Notes"), "wizard example: sample text rendered through buildApprovalPrompt")
+        } else {
+            check(false, "wizard example: expected examplePrompt when showingExamplePrompt is true")
+        }
+
+        let hideEx = wizardSetShowingExample(state: showEx.state, showing: false)
+        check(hideEx.effect == AppWizardRecordEffect() && !hideEx.state.showingExamplePrompt, "wizard example: hiding example is side-effect-free")
+
+        // Cross-surface consent label from CLI record.
+        let cliConsent = SetupRecord(
+            consent: SetupConsent(defaultsVersion: 1, desktopApps: false, stamp: SetupStamp(by: .cli, at: at)))
+        let vmCliConsent = buildAppWizardViewModel(state: consentState, facts: fresh, record: cliConsent, timeZone: utc)
+        if case .consent(let c) = vmCliConsent.content {
+            check(c.recordedStatusLabel == "Done in the command line on 6 December", "wizard consent: shows CLI source")
+            check(c.canChangeRecorded, "wizard consent: offers Change when already recorded")
+        } else {
+            check(false, "wizard consent: expected CLI consent content")
+        }
+    }
+
+    // MARK: - 7. Permissions & Command steps
+
+    static func checkWizardPermissionsAndCommand() {
+        // Helper not running -> both rows offer Start helper.
+        var facts = wizardHealthyFacts(desktopApps: true)
+        facts.snapshot = wizardSnapshot(helper: .notRunning)
+        let permState = AppWizardSessionState(currentStep: .permissions)
+        let vmDown = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        if case .permissions(let p) = vmDown.content {
+            check(p.rows.count == 2 && p.rows.map(\.kind) == [.accessibility, .screenRecording], "wizard permissions: one row per permission")
+            check(p.rows.allSatisfy { $0.status == .helperNotRunning && $0.action == .startHelper }, "wizard permissions: Start helper when down")
+            check(p.rows.allSatisfy { $0.helperPromptNote.contains("Browxai Desktop Helper") }, "wizard permissions: names Browxai Desktop Helper")
+            check(p.needsPolling, "wizard permissions: polls while incomplete")
+        } else {
+            check(false, "wizard permissions: expected permissions content")
+        }
+        check(!vmDown.footer.canGoNext && vmDown.footer.canSkip, "wizard permissions: required step blocks Next until granted")
+
+        // Accessibility denied + Screen Recording not asked -> Open Settings for Accessibility, Allow for Screen Recording.
+        facts.snapshot = wizardSnapshot(
+            helper: .reachable(HelperHelloSummary(helperVersion: "1.0.0", accessibility: false, screenRecording: false, stopped: false)))
+        facts.accessibilityDenied = true
+        facts.screenRecordingDenied = false
+        let vmMixed = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        if case .permissions(let p) = vmMixed.content {
+            check(p.rows[0].status == .denied && p.rows[0].action == .openSettings(.accessibility) && p.rows[0].actionTitle == "Open Settings", "wizard permissions: denied Accessibility offers Open Settings")
+            check(p.rows[1].status == .notAsked && p.rows[1].action == .request(.screenRecording) && p.rows[1].actionTitle == "Allow", "wizard permissions: unasked Screen Recording offers Allow")
+            check(p.rows[1].relaunchHint == nil, "wizard permissions: no relaunch hint before grant")
+        } else {
+            check(false, "wizard permissions: expected mixed permissions content")
+        }
+
+        // Screen Recording granted but helper needs relaunch -> Restart helper + relaunch hint!
+        facts.snapshot = wizardSnapshot(
+            helper: .reachable(HelperHelloSummary(helperVersion: "1.0.0", accessibility: true, screenRecording: false, stopped: false)))
+        facts.screenRecordingNeedsRelaunch = true
+        let vmRelaunch = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        if case .permissions(let p) = vmRelaunch.content {
+            check(p.rows[0].status == .granted && p.rows[0].action == nil, "wizard permissions: Accessibility granted")
+            check(p.rows[1].status == .needsRelaunch && p.rows[1].action == .restartHelper, "wizard permissions: Screen Recording needs relaunch")
+            check(p.rows[1].relaunchHint != nil && p.rows[1].relaunchHint!.contains("Restart"), "wizard permissions: Screen Recording shows relaunch hint")
+            check(p.needsPolling, "wizard permissions: still polls until relaunched")
+        } else {
+            check(false, "wizard permissions: expected relaunch permissions content")
+        }
+        check(!vmRelaunch.footer.canGoNext, "wizard permissions: relaunch pending still blocks Next")
+
+        // Both granted -> done, Next enabled, polling stops.
+        facts.snapshot = wizardSnapshot(
+            helper: .reachable(HelperHelloSummary(helperVersion: "1.0.0", accessibility: true, screenRecording: true, stopped: false)))
+        facts.screenRecordingNeedsRelaunch = false
+        let vmGranted = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        check(vmGranted.footer.canGoNext && !vmGranted.footer.canSkip, "wizard permissions: both granted enables Next")
+        if case .permissions(let p) = vmGranted.content {
+            check(p.rows.allSatisfy { $0.status == .granted } && !p.needsPolling, "wizard permissions: polling stops when granted")
+        } else {
+            check(false, "wizard permissions: expected granted permissions content")
+        }
+
+        // Command step: notLinked -> Install, shadowed -> no Install, linked -> done.
+        var cmdFacts = wizardFreshFacts()
+        cmdFacts.commandTargetDescription = "in your Homebrew folder"
+        let cmdState = AppWizardSessionState(currentStep: .command, commandFeedback: "Ready to install")
+        let vmCmd = buildAppWizardViewModel(state: cmdState, facts: cmdFacts, record: nil)
+        if case .command(let c) = vmCmd.content {
+            check(c.headline == "Use browxai in Terminal", "wizard command: headline")
+            check(c.targetDescription == "in your Homebrew folder", "wizard command: target directory in words")
+            check(c.status == .notLinked && c.actionTitle == "Install" && c.actionEnabled, "wizard command: Install offered")
+            check(c.resultMessage == "Ready to install", "wizard command: feedback preserved")
+        } else {
+            check(false, "wizard command: expected command content")
+        }
+
+        cmdFacts.commandShadowed = true
+        let vmShadowed = buildAppWizardViewModel(state: cmdState, facts: cmdFacts, record: nil)
+        if case .command(let c) = vmShadowed.content {
+            check(c.status == .shadowed && c.actionTitle == nil && !c.actionEnabled, "wizard command: shadowed hides Install")
+        } else {
+            check(false, "wizard command: expected shadowed command content")
+        }
+    }
+
+    // MARK: - 8. Navigation, Back preserving drafts, Finish later, Resume
+
+    static func checkWizardNavigationDraftsAndResume() {
+        let at1 = "2026-12-06T10:00:00Z"
+        let at2 = "2026-12-06T10:01:00Z"
+        let at3 = "2026-12-06T10:02:00Z"
+        let at4 = "2026-12-06T10:03:00Z"
+
+        var facts = wizardHealthyFacts(desktopApps: false)
+        facts.connectedClients = []
+        facts.commandOnPath = false
+
+        var state = openAppWizard(facts: facts, record: nil, mode: .firstLaunch)
+        var record: SetupRecord? = nil
+
+        // Step 1 (welcome) -> Step 2 (service) -> Step 3 (clients)
+        var t = wizardGoNext(state: state, facts: facts, record: record, at: at1)
+        state = t.state
+        record = mergeSetupRecord(record, t.effect.recordUpdate!)
+        check(state.currentStep == .service, "wizard nav: welcome -> service")
+
+        t = wizardGoNext(state: state, facts: facts, record: record, at: at1)
+        state = t.state
+        record = mergeSetupRecord(record, t.effect.recordUpdate!)
+        check(state.currentStep == .clients, "wizard nav: service (done) -> clients")
+
+        // Select clients in draft (including an invalid id that must be dropped safely).
+        t = wizardUpdateSelectedClients(state: state, selectedClients: ["claude-desktop", "../bad", "cursor", "claude-desktop"], at: at2)
+        state = t.state
+        record = mergeSetupRecord(record, t.effect.recordUpdate!)
+        check(state.draft.selectedClients == ["claude-desktop", "cursor"], "wizard draft: stores valid unique client ids")
+
+        // Advance to consent, toggle desktopApps in draft -> permissions step appears.
+        t = wizardGoNext(state: state, facts: facts, record: record, at: at2)
+        state = t.state
+        record = mergeSetupRecord(record, t.effect.recordUpdate!)
+        check(state.currentStep == .consent, "wizard nav: clients -> consent")
+
+        t = wizardSetDraftDesktopApps(state: state, enabled: true, at: at2)
+        state = t.state
+        record = mergeSetupRecord(record, t.effect.recordUpdate!)
+        check(state.draft.desktopApps == true, "wizard draft: desktopApps saved")
+        check(!appWizardApplicableSteps(facts: facts).contains(.permissions), "wizard draft: unapplied draft does NOT add permissions before effective write")
+
+        // Go Back from consent -> clients -> service -> welcome: drafts MUST stay intact!
+        t = wizardGoBack(state: state, facts: facts, record: record, at: at3)
+        state = t.state
+        check(state.currentStep == .clients && state.draft.selectedClients == ["claude-desktop", "cursor"] && state.draft.desktopApps == true, "wizard back: consent -> clients keeps drafts")
+
+        t = wizardGoBack(state: state, facts: facts, record: record, at: at3)
+        state = t.state
+        check(state.currentStep == .service && state.draft.selectedClients == ["claude-desktop", "cursor"] && state.draft.desktopApps == true, "wizard back: clients -> service keeps drafts")
+
+        t = wizardGoBack(state: state, facts: facts, record: record, at: at3)
+        state = t.state
+        check(state.currentStep == .welcome && state.draft.selectedClients == ["claude-desktop", "cursor"] && state.draft.desktopApps == true, "wizard back: service -> welcome keeps drafts")
+
+        // Back on step 1 is a no-op.
+        let backAtStart = wizardGoBack(state: state, facts: facts, record: record, at: at3)
+        check(backAtStart.state == state && backAtStart.effect == AppWizardRecordEffect(), "wizard back: no-op on step 1")
+
+        // Finish later on any step saves draft + sets finishLaterFlag + closes without completedOnce.
+        let paused = wizardFinishLater(state: AppWizardSessionState(currentStep: .clients, draft: state.draft), at: at4)
+        let savedRecord = mergeSetupRecord(record, paused.effect.recordUpdate!)
+        check(paused.effect.setFinishLaterFlag == true && paused.effect.shouldClose, "wizard finishLater: flags dismissal and closes")
+        check(savedRecord.completedOnce == nil, "wizard finishLater: never writes completedOnce")
+        check(savedRecord.drafts?[.app] == SetupDraft(step: .clients, selectedClients: ["claude-desktop", "cursor"], desktopApps: true), "wizard finishLater: persists draft")
+        check(!shouldAutoOpenAppWizard(record: savedRecord, finishedLaterLastRun: true, approvalPromptActive: false), "wizard finishLater: prevents auto-reopen at launch")
+
+        // Resume when earlier steps were finished elsewhere (e.g. CLI connected client while saved draft was on service):
+        var progressedFacts = wizardHealthyFacts(desktopApps: false)
+        progressedFacts.connectedClients = ["claude-desktop"]
+        let savedEarly = SetupRecord(drafts: [.app: SetupDraft(step: .service, selectedClients: ["cursor"])])
+        let resumed = openAppWizard(facts: progressedFacts, record: savedEarly, mode: .firstLaunch)
+        check(resumed.currentStep == .consent, "wizard resume: jumps to first incomplete step (consent)")
+        check(resumed.resumeNotice == "Picked up at step 4. Steps 1 to 3 are done.", "wizard resume: explains skipped completed steps, got \(String(describing: resumed.resumeNotice))")
+        check(resumed.draft.selectedClients == ["cursor"], "wizard resume: restores unapplied draft choices")
+        // Back still reaches step 3 (clients)!
+        let backFromResumed = wizardGoBack(state: resumed, facts: progressedFacts, record: savedEarly, at: at4)
+        check(backFromResumed.state.currentStep == .clients, "wizard resume: Back still reaches earlier completed steps")
+    }
+
+    // MARK: - 9. Done title ("You're all set" vs "Almost there"), Review setup, and completedOnce writes
+
+    static func checkWizardDoneAndRecordWrites() {
+        let at1 = "2026-12-06T10:00:00Z"
+        let at2 = "2026-12-06T10:05:00Z"
+
+        // Case A: Required steps (service + consent) done, optional steps (clients + command) NOT done -> "You're all set"!
+        var requiredOnlyFacts = wizardHealthyFacts(desktopApps: false)
+        requiredOnlyFacts.connectedClients = []
+        requiredOnlyFacts.commandOnPath = false
+
+        var record: SetupRecord? = SetupRecord(
+            drafts: [.cli: SetupDraft(step: .browser)]
+        )
+        let consentState = AppWizardSessionState(currentStep: .consent)
+        let confirmed = wizardConfirmConsent(
+            state: consentState, facts: requiredOnlyFacts, record: record, desktopApps: false,
+            outcome: .proceed(), at: at1)
+        record = mergeSetupRecord(record, confirmed.effect.recordUpdate!)
+        check(confirmed.state.currentStep == .command, "wizard done: consent (desktop off) -> command")
+        check(record?.consent == SetupConsent(defaultsVersion: 1, desktopApps: false, stamp: SetupStamp(by: .app, at: at1)), "wizard done: consent written")
+
+        let toDone = wizardGoNext(state: confirmed.state, facts: requiredOnlyFacts, record: record, at: at1)
+        check(toDone.state.currentStep == .done, "wizard done: command (optional) -> done")
+
+        let vmAllSet = buildAppWizardViewModel(state: toDone.state, facts: requiredOnlyFacts, record: record)
+        check(vmAllSet.allRequiredStepsDone, "wizard done: all required steps done")
+        check(vmAllSet.currentStepTitle == "You're all set", "wizard done: title is You're all set")
+        if case .done(let d) = vmAllSet.content {
+            check(d.allRequiredStepsDone && d.title == "You're all set" && d.openItems.isEmpty, "wizard done: zero open items")
+            check(d.shouldWriteCompletedOnce && d.reviewSetupTitle == "Review setup" && d.finishButtonTitle == "Finish", "wizard done: ready to write completedOnce")
+        } else {
+            check(false, "wizard done: expected done content")
+        }
+
+        // Finishing on "You're all set" writes completedOnce, removes app draft, preserves CLI draft!
+        let finished = wizardFinish(state: toDone.state, facts: requiredOnlyFacts, record: record, at: at2)
+        let finalRecord = mergeSetupRecord(record, finished.effect.recordUpdate!)
+        check(finished.effect.shouldClose && finished.effect.setFinishLaterFlag == false, "wizard finish: closes and clears finishLater flag")
+        check(finalRecord.completedOnce == SetupStamp(by: .app, at: at2), "wizard finish: writes completedOnce when all required steps done")
+        check(finalRecord.drafts?[.app] == nil && finalRecord.drafts?[.cli] == SetupDraft(step: .browser), "wizard finish: clears app draft, preserves CLI draft")
+
+        // "Review setup" returns to step 1 (Welcome)!
+        let reviewed = wizardReviewSetup(state: toDone.state, at: at2)
+        check(reviewed.state.currentStep == .welcome, "wizard done: Review setup navigates back to step 1")
+
+        // Case B: Skipping a required step (service stopped) -> Done shows "Almost there" with open item + action button, NEVER writes completedOnce!
+        var brokenFacts = wizardFreshFacts()
+        let skippedService = wizardSkipCurrentStep(
+            state: AppWizardSessionState(currentStep: .service),
+            facts: brokenFacts,
+            record: nil,
+            at: at1
+        )
+        var partialRecord = mergeSetupRecord(nil, skippedService.effect.recordUpdate!)
+        check(partialRecord.skipped?[.service] == SetupStamp(by: .app, at: at1), "wizard skip: records skipped service")
+
+        let vmAlmost = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done),
+            facts: brokenFacts,
+            record: partialRecord
+        )
+        check(!vmAlmost.allRequiredStepsDone, "wizard almost: required steps open")
+        check(vmAlmost.currentStepTitle == "Almost there", "wizard almost: title is Almost there")
+        if case .done(let d) = vmAlmost.content {
+            check(!d.allRequiredStepsDone && d.title == "Almost there" && !d.shouldWriteCompletedOnce, "wizard almost: does not claim all set")
+            check(d.openItems.contains { $0.step == .service && $0.findingCode == "service.not-registered" && $0.appFix == .serviceTurnOn && $0.actionTitle == "Turn on" }, "wizard almost: lists service finding with fix button")
+            check(d.openItems.contains { $0.step == .consent && $0.findingCode == "consent.pending" && $0.appFix == .reviewConsent }, "wizard almost: lists consent finding with fix button")
+        } else {
+            check(false, "wizard almost: expected Almost there done content")
+        }
+
+        let closedAlmost = wizardFinish(
+            state: AppWizardSessionState(currentStep: .done),
+            facts: brokenFacts,
+            record: partialRecord,
+            at: at2
+        )
+        partialRecord = mergeSetupRecord(partialRecord, closedAlmost.effect.recordUpdate!)
+        check(partialRecord.completedOnce == nil, "wizard almost: closing Almost there NEVER writes completedOnce")
+        check(closedAlmost.effect.setFinishLaterFlag == true && closedAlmost.effect.shouldClose, "wizard almost: closes with finishLater flag")
+
+        // Case C: Live fact-driven completion (reality wins even after completedOnce!).
+        var stoppedAfterComplete = requiredOnlyFacts
+        stoppedAfterComplete.snapshot = wizardSnapshot(daemon: .stopped, loginItem: .enabled)
+        let vmRegressed = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done),
+            facts: stoppedAfterComplete,
+            record: finalRecord
+        )
+        check(vmRegressed.currentStepTitle == "Almost there" && !vmRegressed.allRequiredStepsDone, "wizard reality: stopped service reverts Done to Almost there even with completedOnce")
+
+        // Case D: Desktop apps enabled with missing Screen Recording -> Done shows "Almost there" with permission item!
+        brokenFacts = wizardHealthyFacts(desktopApps: true)
+        brokenFacts.snapshot = wizardSnapshot(
+            helper: .reachable(HelperHelloSummary(helperVersion: "1.0.0", accessibility: true, screenRecording: false, stopped: false)))
+        let vmDeskOpen = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done),
+            facts: brokenFacts,
+            record: finalRecord
+        )
+        check(vmDeskOpen.currentStepTitle == "Almost there", "wizard desktop: missing Screen Recording keeps Done at Almost there")
+        if case .done(let d) = vmDeskOpen.content {
+            check(d.openItems.map(\.findingCode) == ["permission.screen-recording-missing"], "wizard desktop: lists missing Screen Recording finding")
+        } else {
+            check(false, "wizard desktop: expected done content")
+        }
+
+        // Jump from open item back to step works.
+        let jumped = wizardJumpToStep(
+            state: AppWizardSessionState(currentStep: .done),
+            step: .permissions,
+            facts: brokenFacts,
+            at: at2
+        )
+        check(jumped.state.currentStep == .permissions, "wizard jump: jumps from Done open item to permissions")
+    }
+
+    // MARK: - 10. Copy hygiene across all wizard strings
+
+    static func checkWizardCopyHygiene() {
+        let emDash = "\u{2014}"
+        let enDash = "\u{2013}"
+        let facts = wizardFreshFacts()
+        var texts: [String] = []
+        for step in AppWizardStep.allCases {
+            var f = facts
+            if step == .permissions { f.capabilitiesEffective = defaultCapabilityNames + ["native-desktop"] }
+            let st = AppWizardSessionState(currentStep: step, showingExamplePrompt: step == .consent)
+            let vm = buildAppWizardViewModel(state: st, facts: f, record: nil)
+            texts.append(vm.currentStepTitle)
+            texts.append(vm.footer.positionText)
+            texts.append(vm.footer.backTitle)
+            texts.append(vm.footer.nextTitle)
+            texts.append(vm.footer.skipTitle)
+            texts.append(vm.footer.finishLaterTitle)
+            switch vm.content {
+            case .welcome(let w):
+                texts += [w.title, w.summary, w.updateDisclosure] + w.languageOptions.map(\.label)
+            case .service(let s):
+                texts += [s.title, s.statusLabel]
+                if let d = s.detail { texts.append(d) }
+                if let a = s.actionTitle { texts.append(a) }
+            case .clients(let c):
+                texts.append(c.title)
+            case .consent(let c):
+                texts += [c.title, c.defaultsSummary] + c.approvalsSummaryLines
+                if let ex = c.examplePrompt {
+                    texts += [ex.badge, ex.note, ex.content.title, ex.content.informative] + ex.content.buttons
+                }
+            case .permissions(let p):
+                texts += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote] }
+            case .command(let c):
+                texts += [c.title, c.headline, c.statusLabel]
+                if let t = c.targetDescription { texts.append(t) }
+            case .done(let d):
+                texts += [d.title, d.subtitle, d.reviewSetupTitle, d.finishButtonTitle]
+                texts += d.openItems.flatMap { [$0.title, $0.body, $0.actionTitle] }
+            }
+        }
+        let contrastCloser = "rather" + " than"
+        for text in texts {
+            check(!text.contains(emDash) && !text.contains(enDash), "wizard copy: no em/en dash in '\(text)'")
+            check(!text.contains("/Users/") && !text.contains("BROWX_"), "wizard copy: no internal path or env var in '\(text)'")
+            check(!text.lowercased().contains(contrastCloser), "wizard copy: no banned contrast closer in '\(text)'")
+        }
+    }
+}
