@@ -147,7 +147,8 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "settings.desktopApps.allow.envTag": "Del entorno",
   "settings.desktopApps.allow.lastUsed": "Último uso: {date}",
   "settings.desktopApps.allow.lastUsedNever": "Sin uso todavía",
-  "settings.desktopApps.allow.conflictTag": "Bloqueada (prioridad)",
+  "settings.desktopApps.allow.conflictTag": "Siempre bloqueada",
+  "settings.desktopApps.allow.needsVerifyTag": "Pregunta hasta verificar",
   "settings.desktopApps.allow.add.title": "¿Permitir siempre {appName}?",
   "settings.desktopApps.allow.add.body":
     "Los agentes de IA podrán usar {appName} en cualquier momento sin preguntarte.",
@@ -205,6 +206,17 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "settings.desktopApps.sealBroken.button": "Revisar",
   "settings.desktopApps.liveLater":
     "Guardado. Este cambio se aplicará la próxima vez que se inicie Browxai.",
+  "settings.desktopApps.searchPlaceholder": "Buscar",
+  "settings.desktopApps.searchNoMatches": "No hay apps coincidentes.",
+  "settings.desktopApps.saved": "Guardado.",
+  "settings.desktopApps.reading":
+    "Browxai aún está leyendo los permisos de apps. No se cambió nada.",
+  "settings.desktopApps.applyFailed":
+    "No se pudo aplicar ese cambio de app. Recarga e inténtalo de nuevo.",
+  "settings.desktopApps.authRequired": "Se necesita verificación antes de guardar este cambio.",
+  "settings.desktopApps.signerReverifyFailed":
+    "No se pudo verificar la firma de {appName}. No se guardó nada.",
+  "settings.desktopApps.pickerEmpty": "No se encontraron apps instaladas elegibles.",
   "settings.capability.turnOn.title": "¿Activar {featureName}?",
   "settings.capability.turnOff.title": "¿Desactivar {featureName}?",
   "settings.capability.tier.default":

@@ -107,7 +107,8 @@ extension StatusModelCheck {
                 let viaRaw = obj["via"] as? String,
                 let via = DesktopAllowVia(rawValue: viaRaw)
             else { return nil }
-            return DesktopAlwaysAllowEntry(id: id, added: added, via: via)
+            let teamId = obj["teamId"] as? String
+            return DesktopAlwaysAllowEntry(id: id, added: added, via: via, teamId: teamId)
         }
     }
 
@@ -189,11 +190,11 @@ extension StatusModelCheck {
 
         // 3. Entry cap (256 accepted, 257 refused) & id length cap (1024 accepted, 1025 refused).
         let exact256 = (0..<maxDesktopListEntries).map {
-            DesktopAlwaysAllowEntry(id: "com.example.app\($0)", added: "2026-12-08T10:00:00Z", via: .prompt)
+            DesktopAlwaysAllowEntry(id: "com.example.app\($0)", added: "2026-12-08T10:00:00Z", via: .prompt, teamId: "ABCDE12345")
         }
         let s256 = DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: exact256)
         check((try? encodeDaemonSettings(s256).get()) != nil, "v2 caps: 256 allow entries accepted")
-        let over257 = exact256 + [DesktopAlwaysAllowEntry(id: "com.example.app256", added: "2026-12-08T10:00:00Z", via: .prompt)]
+        let over257 = exact256 + [DesktopAlwaysAllowEntry(id: "com.example.app256", added: "2026-12-08T10:00:00Z", via: .prompt, teamId: "ABCDE12345")]
         let s257 = DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: over257)
         check(encodeDaemonSettings(s257) == .failure(.tooManyApps(257)), "v2 caps: 257 allow entries refused")
 
@@ -408,9 +409,9 @@ extension StatusModelCheck {
             desktopApp: "com.example.evil",
             axTreeApps: ["com.example.notes", "com.example.evil"],
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:00:00Z", via: .prompt),
-                DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:00:00Z", via: .prompt),
-                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:00:00Z", via: .prompt, teamId: "ABCDE12345"),
+                DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:00:00Z", via: .prompt, teamId: "ZZZZZ99999"),
+                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt, teamId: "ABCDE12345"),
             ])
         let sanitized = sanitizeDesktopAllowsForSealedWrite(
             candidateSettings,
@@ -421,7 +422,7 @@ extension StatusModelCheck {
         check(
             sanitized.desktopAlwaysAllow == [
                 DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T10:00:00Z", via: .migrated),
-                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.new", added: "2026-12-08T12:00:00Z", via: .prompt, teamId: "ABCDE12345"),
             ],
             "sanitize allows: keeps verified entry unchanged, keeps authorized new entry, strips unverified evil entry")
         check(sanitized.desktopApp == nil, "sanitize allows: strips unauthorized desktopApp")
@@ -549,7 +550,7 @@ extension StatusModelCheck {
             return
         }
         tamperedSettings.desktopAlwaysAllow = (tamperedSettings.desktopAlwaysAllow ?? []) + [
-            DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:06:00Z", via: .prompt),
+            DesktopAlwaysAllowEntry(id: "com.example.evil", added: "2026-12-08T12:06:00Z", via: .prompt, teamId: "ZZZZZ99999"),
         ]
         guard case .success(let tamperedAllowBytes) = encodeDaemonSettings(tamperedSettings) else {
             check(false, "seal disk: encode tampered allow file")
@@ -618,8 +619,8 @@ extension StatusModelCheck {
             version: daemonSettingsVersionV2,
             desktopApp: "com.example.ok",
             desktopAlwaysAllow: [
-                DesktopAlwaysAllowEntry(id: "com.example.ok", added: "2026-12-08T12:08:00Z", via: .prompt),
-                DesktopAlwaysAllowEntry(id: "com.example.sneaky", added: "2026-12-08T12:08:00Z", via: .prompt),
+                DesktopAlwaysAllowEntry(id: "com.example.ok", added: "2026-12-08T12:08:00Z", via: .prompt, teamId: "ABCDE12345"),
+                DesktopAlwaysAllowEntry(id: "com.example.sneaky", added: "2026-12-08T12:08:00Z", via: .prompt, teamId: "ZZZZZ99999"),
             ])
         let preSeedResA = writeSealedDaemonSettings(
             firstGrant, expected: nil,
@@ -657,7 +658,7 @@ extension StatusModelCheck {
         let recoveryStore = InMemoryDesktopSealKeychainStore(.missing)
         let gen1Settings = DaemonSettings(
             version: daemonSettingsVersionV2,
-            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:10:00Z", via: .prompt)],
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:10:00Z", via: .prompt, teamId: "ABCDE12345")],
             desktopPermaban: [DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:10:00Z")])
         let gen1Res = writeSealedDaemonSettings(
             gen1Settings, expected: nil,

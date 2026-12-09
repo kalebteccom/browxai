@@ -15,6 +15,7 @@ import type {
 import {
   MAX_DESKTOP_ID_CHARS,
   MAX_DESKTOP_LIST_ENTRIES,
+  isValidDesktopSignerTeamId,
 } from "../../../helper/operator-desktop-frames.js";
 import { log } from "../../../util/logging.js";
 import { desktopPlatformOf, type DesktopPlatform } from "../../desktop-types.js";
@@ -25,7 +26,14 @@ import type { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
 export type DesktopListsValidationCode = "self-app" | "built-in-ban" | "invalid-desktop-lists";
 
 export type DesktopListsValidation =
-  | { ok: true; alwaysAllow: DesktopIdentity[]; permaban: DesktopIdentity[] }
+  | {
+      ok: true;
+      alwaysAllow: DesktopIdentity[];
+      permaban: DesktopIdentity[];
+      /** Present when the frame carried `alwaysAllowTeams`; undefined when omitted
+       *  so `replaceLiveLists` preserves existing bindings for retained entries. */
+      alwaysAllowTeams: Map<string, string> | undefined;
+    }
   | { ok: false; code: DesktopListsValidationCode };
 
 function parseValidatedList(
@@ -64,6 +72,46 @@ function parseValidatedList(
   return { ok: true, ids };
 }
 
+function parseValidatedTeams(
+  platform: DesktopPlatform,
+  rawTeams: Readonly<Record<string, string>> | undefined,
+  allowedIds: readonly DesktopIdentity[],
+): { ok: true; teams: Map<string, string> } | { ok: false; code: DesktopListsValidationCode } {
+  const teams = new Map<string, string>();
+  if (rawTeams === undefined) return { ok: true, teams };
+  const entries = Object.entries(rawTeams);
+  if (entries.length > MAX_DESKTOP_LIST_ENTRIES) {
+    return { ok: false, code: "invalid-desktop-lists" };
+  }
+  const allowedKeys = new Set(allowedIds.map((id) => desktopIdentityKey(id)));
+  for (const [rawId, rawTeam] of entries) {
+    if (
+      typeof rawId !== "string" ||
+      rawId.length === 0 ||
+      rawId.length > MAX_DESKTOP_ID_CHARS ||
+      rawId.trim() !== rawId
+    ) {
+      return { ok: false, code: "invalid-desktop-lists" };
+    }
+    let id: DesktopIdentity;
+    try {
+      id = parseIdentity(platform, rawId);
+    } catch {
+      return { ok: false, code: "invalid-desktop-lists" };
+    }
+    const ban = builtInBan(id);
+    if (ban) {
+      return { ok: false, code: ban.self ? "self-app" : "built-in-ban" };
+    }
+    const key = desktopIdentityKey(id);
+    if (!allowedKeys.has(key) || teams.has(key) || !isValidDesktopSignerTeamId(rawTeam)) {
+      return { ok: false, code: "invalid-desktop-lists" };
+    }
+    teams.set(key, rawTeam);
+  }
+  return { ok: true, teams };
+}
+
 /** Validate a wire-checked `desktop-lists` payload against `platform`'s
  *  identity rules and built-in Permaban seed. An entry present in both
  *  `alwaysAllow` and `permaban` is accepted (Permaban wins in R3). Any
@@ -76,7 +124,17 @@ export function validateDesktopListsUpdate(
   if (!allow.ok) return allow;
   const ban = parseValidatedList(platform, raw.permaban);
   if (!ban.ok) return ban;
-  return { ok: true, alwaysAllow: allow.ids, permaban: ban.ids };
+  const teams =
+    raw.alwaysAllowTeams === undefined
+      ? { ok: true as const, teams: undefined }
+      : parseValidatedTeams(platform, raw.alwaysAllowTeams, allow.ids);
+  if (!teams.ok) return teams;
+  return {
+    ok: true,
+    alwaysAllow: allow.ids,
+    permaban: ban.ids,
+    alwaysAllowTeams: teams.teams,
+  };
 }
 
 /** Subscribe `runtime` to validated `desktop-lists` frames arriving on
@@ -91,7 +149,12 @@ export function wireOperatorDesktopLists(
   return operator.onDesktopLists((raw) => {
     const validated = validateDesktopListsUpdate(platform, raw);
     if (!validated.ok) return validated;
-    const applied = runtime.replaceLiveLists(platform, validated.alwaysAllow, validated.permaban);
+    const applied = runtime.replaceLiveLists(
+      platform,
+      validated.alwaysAllow,
+      validated.permaban,
+      validated.alwaysAllowTeams,
+    );
     if (!applied) return { ok: false, code: "invalid-desktop-lists" };
     log.info("desktop: applied live permission lists", {
       platform,

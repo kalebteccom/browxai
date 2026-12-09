@@ -40,25 +40,59 @@ const MACOS: Table = {
     "com.apple.Terminal",
     "com.googlecode.iterm2",
     "dev.warp.Warp-Stable",
+    "dev.warp.Warp-Preview",
     "net.kovidgoyal.kitty",
     "org.alacritty",
     "com.github.wez.wezterm",
+    "com.mitchellh.ghostty",
+    "co.zeit.hyper",
+    "org.tabby",
   ],
-  "script-editor": ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"],
+  "script-editor": [
+    "com.apple.ScriptEditor2",
+    "com.apple.Automator",
+    "com.apple.shortcuts",
+    "com.microsoft.VSCode",
+    "com.microsoft.VSCodeInsiders",
+    "com.todesktop.230313mzl4w4u92",
+    "dev.zed.Zed",
+    "dev.zed.Zed-Preview",
+    "com.apple.dt.Xcode",
+  ],
   browser: [
     "com.apple.Safari",
     "com.google.Chrome",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "com.google.Chrome.canary",
     "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "org.mozilla.nightly",
+    "org.torproject.torbrowser",
     "com.microsoft.edgemac",
+    "com.microsoft.edgemac.Beta",
+    "com.microsoft.edgemac.Dev",
+    "com.microsoft.edgemac.Canary",
     "com.brave.Browser",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
     "org.chromium.Chromium",
     "company.thebrowser.Browser",
+    "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+    "com.kagi.kagimacOS",
+    "com.duckduckgo.macos.browser",
   ],
   "password-manager": [
     "com.apple.keychainaccess",
     "com.apple.Passwords",
     "com.1password.1password",
+    "com.agilebits.onepassword7",
     "com.bitwarden.desktop",
+    "org.keepassxc.keepassxc",
+    "me.proton.pass.electron",
+    "com.dashlane.dashlanephonefinal",
+    "com.dashlane.Dashlane",
   ],
   // System Settings itself is on the built-in block list (desktop-permaban.ts).
   "system-settings": ["com.apple.ActivityMonitor"],
@@ -68,11 +102,33 @@ const MACOS: Table = {
     "com.apple.RemoteDesktop",
     "com.teamviewer.TeamViewer",
     "com.microsoft.rdc.macos",
+    "com.philandro.anydesk",
+    "com.carriez.RustDesk",
+    "tv.parsec.www",
   ],
   security: ["com.apple.DirectoryUtility", "com.apple.Console"],
   // Finder opens any file, and opening a `.command` file runs a shell script.
   "file-manager": ["com.apple.finder"],
 };
+
+/** Structural macOS Info.plist `LSApplicationCategoryType` UTIs that fail safe
+ *  as high-reach even when a bundle ID is not listed in `MACOS` above.
+ *  Strictly excludes `public.app-category.utilities` (which covers Calculator
+ *  and other non-high-reach apps). */
+export const MACOS_HIGH_REACH_APP_CATEGORIES: Readonly<Record<string, HighReachCategory>> = {
+  "public.app-category.developer-tools": "script-editor",
+};
+
+/** Structural high-reach category inferred from a macOS bundle's
+ *  `LSApplicationCategoryType` Info.plist value, or undefined. */
+export function highReachCategoryFromMacosAppCategory(
+  raw: string | null | undefined,
+): HighReachCategory | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return MACOS_HIGH_REACH_APP_CATEGORIES[trimmed];
+}
 
 /** Windows: image file names for `path:` and package family names for `aumid:`. */
 const WINDOWS: Table = {

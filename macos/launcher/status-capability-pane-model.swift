@@ -122,10 +122,17 @@ private func tableOrdered(_ names: Set<String>) -> [String] {
 enum CapabilityPaneAction: Equatable {
     case toggle(String, on: Bool)
     case removeSavedList
-    /// Opens the sheet that asks which app to add.
+    /// Opens the sheet that asks which app to add (legacy v1 flow).
     case addDesktopApp
     case removeDesktopApp(String)
     case makeDefaultDesktopApp(String)
+    /// RFC 0025 P7 Settings > Desktop Apps two-list controls.
+    case addAlwaysAllowApp
+    case removeAlwaysAllowApp(String)
+    case revokeAllAlwaysAllowApps
+    case addPermabanApp
+    case removePermabanApp(String)
+    case reviewSealState
     case reload
 }
 

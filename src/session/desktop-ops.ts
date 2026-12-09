@@ -22,6 +22,7 @@ import {
   unlockableWindowError,
 } from "../engine/adapters/desktop/desktop-fence.js";
 import { isConfirmDenial, type ConfirmDecision } from "../policy/confirm.js";
+import { createMacosSignerVerifyOperation } from "../engine/adapters/desktop/desktop-signer-verify.js";
 import { log } from "../util/logging.js";
 
 /** Asks a person about one app. `facts.category` is the app's built-in
@@ -58,8 +59,37 @@ export async function launchDesktopApp(
   confirm: DesktopConfirm,
 ): Promise<DesktopApp> {
   const identity = identityArg(handle, raw);
-  const verdict = handle.guard.verdict("launch", identity);
+  let verdict = handle.guard.verdict("launch", identity);
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
+  // RFC 0025 P7: Re-verify macOS code signature and bound signer teamId before
+  // permitting a silent R4/R5 launch. Pre-launch and post-launch PID checks
+  // share ONE 20 s overall deadline and intra-operation (realpath, mtimeMs)
+  // bundle cache. Fail closed to a non-rememberable prompt on any error.
+  const r4VerifyOp =
+    verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner
+      ? createMacosSignerVerifyOperation()
+      : undefined;
+  if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const signerCheck = await handle.guard.verifySavedAllowSigner(
+      "launch",
+      identity,
+      undefined,
+      r4VerifyOp,
+    );
+    if (!signerCheck.ok) {
+      log.warn("desktop-allow-signer-mismatch", {
+        platform: handle.platform,
+        verb: "launch",
+        reason: signerCheck.reason,
+      });
+      verdict = {
+        kind: "confirm",
+        identity,
+        why: "saved signer verification failed, so every launch asks a person",
+        ...(verdict.category ? { category: verdict.category } : {}),
+      };
+    }
+  }
   if (verdict.kind === "allow" && verdict.audit) {
     log.info(`desktop launch ${identity} via always-allow (${verdict.category})`);
   }
@@ -98,6 +128,28 @@ export async function launchDesktopApp(
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);
+  // RFC 0025 P7: Post-launch kernel-backed PID signer verification before
+  // reporting success on a silent R4/R5 launch, so Launch Services picking an
+  // unindexed impostor copy fails closed (kills nothing).
+  if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const pidCheck = await handle.guard.verifySavedAllowSigner(
+      "launch",
+      identity,
+      app.pid,
+      r4VerifyOp,
+    );
+    if (!pidCheck.ok) {
+      log.warn("desktop-allow-signer-mismatch", {
+        platform: handle.platform,
+        verb: "launch",
+        reason: pidCheck.reason,
+      });
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.needsPerson,
+        `Launched process for "${identity}" failed saved signer verification; a person must approve using it.`,
+      );
+    }
+  }
   handle.guard.notifySavedAllowOpen?.(identity, verdict);
   log.info("desktop: launch", { engine: handle.engine, app: identity, pid: app.pid });
   return app;

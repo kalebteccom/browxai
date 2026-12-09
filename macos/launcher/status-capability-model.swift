@@ -158,28 +158,61 @@ func isBuiltInPermabanned(_ id: String) -> Bool {
 /// The macOS high-reach table in desktop-high-reach.ts, in its category order.
 let desktopHighReachMacos: [(category: String, ids: [String])] = [
     ("terminal", [
-        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable",
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview",
         "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
+        "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby",
     ]),
-    ("script-editor", ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"]),
+    ("script-editor", [
+        "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts",
+        "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
+        "dev.zed.Zed", "dev.zed.Zed-Preview", "com.apple.dt.Xcode",
+    ]),
     ("browser", [
-        "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox",
-        "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium", "company.thebrowser.Browser",
+        "com.apple.Safari", "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
+        "com.google.Chrome.canary", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly", "org.torproject.torbrowser", "com.microsoft.edgemac",
+        "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
+        "com.brave.Browser", "com.brave.Browser.beta", "com.brave.Browser.nightly",
+        "org.chromium.Chromium", "company.thebrowser.Browser", "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser",
     ]),
     ("password-manager", [
-        "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop",
+        "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password",
+        "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+        "me.proton.pass.electron", "com.dashlane.dashlanephonefinal", "com.dashlane.Dashlane",
     ]),
     ("system-settings", ["com.apple.ActivityMonitor"]),
     ("installer", ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"]),
     ("remote-access", [
-        "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer", "com.microsoft.rdc.macos",
+        "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer",
+        "com.microsoft.rdc.macos", "com.philandro.anydesk", "com.carriez.RustDesk",
+        "tv.parsec.www",
     ]),
     ("security", ["com.apple.DirectoryUtility", "com.apple.Console"]),
     ("file-manager", ["com.apple.finder"]),
 ]
 
-func desktopHighReachCategory(_ bundleId: String) -> String? {
-    desktopHighReachMacos.first(where: { row in row.ids.contains(where: { sameBundleId($0, bundleId) }) })?.category
+/// Structural macOS `LSApplicationCategoryType` UTIs that fail safe as high-reach
+/// even when the bundle ID is not listed in `desktopHighReachMacos`.
+/// Strictly excludes `public.app-category.utilities` (Calculator, etc.).
+let desktopHighReachAppCategoryTypes: [String: String] = [
+    "public.app-category.developer-tools": "script-editor",
+]
+
+func desktopHighReachCategoryFromAppCategoryType(_ raw: String?) -> String? {
+    guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+        return nil
+    }
+    return desktopHighReachAppCategoryTypes[raw]
+}
+
+func desktopHighReachCategory(_ bundleId: String, appCategoryType: String? = nil) -> String? {
+    if let direct = desktopHighReachMacos.first(where: { row in
+        row.ids.contains(where: { sameBundleId($0, bundleId) })
+    })?.category {
+        return direct
+    }
+    return desktopHighReachCategoryFromAppCategoryType(appCategoryType)
 }
 
 // MARK: - JSON helpers
@@ -440,13 +473,32 @@ enum DesktopAllowVia: String, CaseIterable, Equatable {
     case migrated
 }
 
-/// One Permanent Allow entry in a version 2 settings file (RFC 0025 section 3.1).
+/// Canonical signer binding value for Apple platform-signed apps (`anchor apple`).
+let desktopSignerApple = "apple"
+
+/// Strict signer `teamId` validation (RFC 0025 P7): `"apple"` for Apple-signed
+/// platform apps or an exact 10-character uppercase Apple Team ID (`[A-Z0-9]{10}`).
+func isValidDesktopSignerTeamId(_ raw: String) -> Bool {
+    raw == desktopSignerApple || isAppleTeamID(raw)
+}
+
+/// One Permanent Allow entry in a version 2 settings file (RFC 0025 section 3.1, P7).
 /// No expiry field exists (owner ruling 2026-12-07).
+/// `teamId` binds the verified code signer (`"apple"` or 10-char `[A-Z0-9]{10}`):
+/// required for `via: .prompt` and `via: .settings`; optional for `via: .migrated`.
 struct DesktopAlwaysAllowEntry: Equatable {
     let id: String
     /// Strict UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     let added: String
     let via: DesktopAllowVia
+    let teamId: String?
+
+    init(id: String, added: String, via: DesktopAllowVia, teamId: String? = nil) {
+        self.id = id
+        self.added = added
+        self.via = via
+        self.teamId = teamId
+    }
 }
 
 /// One person Permaban entry in a version 2 settings file (RFC 0025 section 3.1).
@@ -706,7 +758,7 @@ private let daemonSettingsV2Keys: Set<String> = [
     "settings",
 ]
 
-private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via"]
+private let desktopAlwaysAllowEntryKeys: Set<String> = ["id", "added", "via", "teamId"]
 private let desktopPermabanEntryKeys: Set<String> = ["id", "added"]
 
 private func validateSingleDesktopId(_ id: String) -> DaemonSettingsError? {
@@ -736,8 +788,18 @@ private func parseAlwaysAllowList(_ raw: Any) -> Result<[DesktopAlwaysAllowEntry
         guard let viaRaw = obj["via"].flatMap(jsonString), let via = DesktopAllowVia(rawValue: viaRaw) else {
             return .failure(.invalidEntry("via"))
         }
+        var teamId: String? = nil
+        if let rawTeam = obj["teamId"] {
+            guard let parsedTeam = jsonString(rawTeam), isValidDesktopSignerTeamId(parsedTeam) else {
+                return .failure(.invalidEntry("teamId"))
+            }
+            teamId = parsedTeam
+        }
+        if (via == .prompt || via == .settings) && teamId == nil {
+            return .failure(.invalidEntry("teamId"))
+        }
         seen.append(id)
-        out.append(DesktopAlwaysAllowEntry(id: id, added: added, via: via))
+        out.append(DesktopAlwaysAllowEntry(id: id, added: added, via: via, teamId: teamId))
     }
     return .success(out)
 }

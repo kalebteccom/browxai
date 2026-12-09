@@ -102,8 +102,8 @@
     },
     {
       "name": "desktop.axTreeApps: adding web accessibility tree app requires owner gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.axTreeApps"],
       "expectedInvalid": false,
@@ -111,8 +111,8 @@
     },
     {
       "name": "desktop.axTreeApps: case-only bundle id change does not widen",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"COMPANY.THEBROWSER.BROWSER\"]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"COMPANY.THEBROWSER.BROWSER\"]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -120,8 +120,8 @@
     },
     {
       "name": "desktop.axTreeApps: removing web accessibility tree app narrows with no gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -129,8 +129,8 @@
     },
     {
       "name": "desktop.axEnhancedApps: adding screen-reader app requires owner gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.axEnhancedApps"],
       "expectedInvalid": false,
@@ -138,8 +138,8 @@
     },
     {
       "name": "desktop.axEnhancedApps: removing screen-reader app narrows with no gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"],\"settings\":{\"desktop.axEnhancedApps\":[\"company.thebrowser.Browser\"]}}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"axTreeApps\":[\"company.thebrowser.Browser\"]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -148,7 +148,7 @@
     {
       "name": "desktop.apps: adding desktopAlwaysAllow entry requires owner gate",
       "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.apps"],
       "expectedInvalid": false,
@@ -156,7 +156,7 @@
     },
     {
       "name": "desktop.apps: removing desktopAlwaysAllow entry narrows with no gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "after": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
@@ -165,8 +165,8 @@
     },
     {
       "name": "desktop.apps: case-only bundle id spelling change in desktopAlwaysAllow does not widen",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -184,7 +184,7 @@
     {
       "name": "desktop.apps: promoting migrated high-reach app to via settings widens with owner gate",
       "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.Terminal\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.apps"],
       "expectedInvalid": false,
@@ -193,7 +193,7 @@
     {
       "name": "desktop.apps: promoting v1 high-reach desktopApps directly to via prompt widens with owner gate",
       "before": "{\"version\":1,\"desktopApps\":[\"com.apple.Terminal\"]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.APPLE.TERMINAL\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"prompt\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"COM.APPLE.TERMINAL\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"prompt\",\"teamId\":\"apple\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.apps"],
       "expectedInvalid": false,
@@ -228,8 +228,8 @@
     },
     {
       "name": "desktop.defaultApp: changing default desktop app is operational with no gate",
-      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.example.A\"}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.example.B\"}",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.example.A\"}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.A\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"com.example.B\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.example.B\"}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -855,7 +855,7 @@
     {
       "name": "batch: removing permaban while adding desktopAlwaysAllow widens both under Desktop Apps",
       "before": "{\"version\":2,\"desktopAlwaysAllow\":[],\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"settings\"}],\"desktopPermaban\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[]}",
       "expectedGate": "owner",
       "expectedWideningIds": ["desktop.apps", "desktop.permaban"],
       "expectedInvalid": false,
@@ -864,7 +864,7 @@
     {
       "name": "desktop.apps: promoting migrated non-high-reach app to via settings does not widen",
       "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "expectedGate": "none",
       "expectedWideningIds": [],
       "expectedInvalid": false,
@@ -909,7 +909,7 @@
     {
       "name": "fail-closed: case-insensitive duplicate desktopAlwaysAllow entry in after fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"},{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:01:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"},{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:01:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,
@@ -918,7 +918,7 @@
     {
       "name": "fail-closed: Browxai self-app in desktopAlwaysAllow fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.kalebtec.browxai\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.kalebtec.browxai\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,
@@ -927,7 +927,7 @@
     {
       "name": "fail-closed: built-in ban in desktopAlwaysAllow fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.systempreferences\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.systempreferences\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,
@@ -936,7 +936,7 @@
     {
       "name": "fail-closed: built-in ban family in desktopAlwaysAllow fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.settings.Privacy\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.settings.Privacy\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"apple\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,
@@ -945,7 +945,7 @@
     {
       "name": "fail-closed: Browxai self-app in desktopApp fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.kalebtec.browxai.desktop-helper\"}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.kalebtec.browxai.desktop-helper\"}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,
@@ -954,7 +954,25 @@
     {
       "name": "fail-closed: built-in ban in desktopApp fails closed to owner",
       "before": null,
-      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.apple.SecurityAgent\"}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopApp\":\"com.apple.SecurityAgent\"}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: desktopAlwaysAllow via settings missing teamId fails closed to owner",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: desktopAlwaysAllow with malformed teamId fails closed to owner",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"bad-team\"}]}",
       "expectedGate": "owner",
       "expectedWideningIds": [],
       "expectedInvalid": true,

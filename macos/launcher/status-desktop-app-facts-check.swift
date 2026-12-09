@@ -143,31 +143,40 @@ extension StatusModelCheck {
     static func checkPrepareAlwaysAllowModel() {
         let now = Date(timeIntervalSince1970: 1_796_724_120)
         // Fresh file (nil current).
-        if case .success(let fresh) = prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", now: now) {
+        if case .success(let fresh) = prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: "ABCDE12345", now: now) {
             check(
                 fresh.version == daemonSettingsVersionV2
                     && fresh.desktopAlwaysAllow == [
-                        DesktopAlwaysAllowEntry(id: "com.example.Notes", added: formatDesktopTimestamp(now), via: .prompt)
+                        DesktopAlwaysAllowEntry(id: "com.example.Notes", added: formatDesktopTimestamp(now), via: .prompt, teamId: "ABCDE12345")
                     ],
-                "prepare always-allow: creates v2 entry with via=prompt")
+                "prepare always-allow: creates v2 entry with via=prompt and teamId")
         } else {
             check(false, "prepare always-allow: fresh file succeeds")
         }
+
+        // Refuses missing or malformed teamId.
+        check(
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: nil, now: now) == .failure(.unverifiedSigner),
+            "prepare always-allow: refuses nil teamId")
+        check(
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.example.Notes", teamId: "bad-team", now: now) == .failure(.unverifiedSigner),
+            "prepare always-allow: refuses malformed teamId")
 
         // Migrates v1 settings and preserves capabilities + existing allows.
         let v1 = DaemonSettings(
             version: daemonSettingsVersion,
             capabilities: ["read", "navigation", "action", "human", "native-desktop"],
             desktopApps: ["com.example.Calc"])
-        if case .success(let migrated) = prepareAlwaysAllowSettingsWrite(current: v1, bundleID: "com.example.Notes", now: now) {
+        if case .success(let migrated) = prepareAlwaysAllowSettingsWrite(current: v1, bundleID: "com.example.Notes", teamId: "apple", now: now) {
             check(
                 migrated.version == daemonSettingsVersionV2
                     && migrated.desktopApps == nil
                     && migrated.capabilities == v1.capabilities
                     && migrated.desktopAlwaysAllow?.map(\.id) == ["com.example.Calc", "com.example.Notes"]
                     && migrated.desktopAlwaysAllow?[0].via == .migrated
-                    && migrated.desktopAlwaysAllow?[1].via == .prompt,
-                "prepare always-allow: migrates v1 and appends new prompt entry")
+                    && migrated.desktopAlwaysAllow?[1].via == .prompt
+                    && migrated.desktopAlwaysAllow?[1].teamId == "apple",
+                "prepare always-allow: migrates v1 and appends new prompt entry with teamId")
         } else {
             check(false, "prepare always-allow: v1 migration succeeds")
         }
@@ -177,45 +186,45 @@ extension StatusModelCheck {
             version: daemonSettingsVersionV2,
             desktopAlwaysAllow: [],
             desktopPermaban: [DesktopPermabanEntry(id: "com.example.Bank", added: "2026-12-08T00:00:00Z")])
-        if case .success(let keptBan) = prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.Notes", now: now) {
+        if case .success(let keptBan) = prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.Notes", teamId: "apple", now: now) {
             check(keptBan.permabannedDesktopIds == ["com.example.Bank"], "prepare always-allow: keeps existing permaban")
         } else {
             check(false, "prepare always-allow: preserves bans")
         }
         check(
-            prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.bank", now: now) == .failure(.permabanned),
+            prepareAlwaysAllowSettingsWrite(current: withBan, bundleID: "com.example.bank", teamId: "apple", now: now) == .failure(.permabanned),
             "prepare always-allow: refuses user-permabanned app (case-insensitive)")
 
-        // Refuses invalid bundle ID, Browxai self, built-in permaban, and high-reach in P5.
+        // Refuses invalid bundle ID, Browxai self, built-in permaban, and high-reach in P5/P7.
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "not-a-bundle-id", now: now) == .failure(.invalidBundleId),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "not-a-bundle-id", teamId: "apple", now: now) == .failure(.invalidBundleId),
             "prepare always-allow: refuses invalid bundle ID")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai", teamId: "FPXHC732KA", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses Browxai self")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai.updater", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.kalebtec.browxai.updater", teamId: "FPXHC732KA", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses Browxai family")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.systempreferences", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.systempreferences", teamId: "apple", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses System Settings")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.SecurityAgent", now: now) == .failure(.builtInBan),
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.SecurityAgent", teamId: "apple", now: now) == .failure(.builtInBan),
             "prepare always-allow: refuses SecurityAgent")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Terminal in P5")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.Terminal", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Terminal in P5/P7")
         check(
-            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", now: now) == .failure(.highReachNotRememberable),
-            "prepare always-allow: refuses high-reach Finder in P5")
+            prepareAlwaysAllowSettingsWrite(current: nil, bundleID: "com.apple.finder", teamId: "apple", now: now) == .failure(.highReachNotRememberable),
+            "prepare always-allow: refuses high-reach Finder in P5/P7")
 
         // Enforces 256-entry cap.
         let fullEntries = (0..<maxDesktopListEntries).map {
-            DesktopAlwaysAllowEntry(id: "com.example.App\($0)", added: "2026-12-08T00:00:00Z", via: .prompt)
+            DesktopAlwaysAllowEntry(id: "com.example.App\($0)", added: "2026-12-08T00:00:00Z", via: .prompt, teamId: "ABCDE12345")
         }
         let full = DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: fullEntries)
         check(
-            prepareAlwaysAllowSettingsWrite(current: full, bundleID: "com.example.Extra", now: now) == .failure(.tooManyEntries),
+            prepareAlwaysAllowSettingsWrite(current: full, bundleID: "com.example.Extra", teamId: "ABCDE12345", now: now) == .failure(.tooManyEntries),
             "prepare always-allow: enforces 256-entry cap")
     }
 
@@ -282,7 +291,7 @@ extension StatusModelCheck {
         let settingsPath1 = daemonSettingsPath(home: home1)
         if case .valid(var tampered) = readDaemonSettings(home: home1) {
             tampered.desktopAlwaysAllow?.append(
-                DesktopAlwaysAllowEntry(id: "com.evil.Spy", added: "2026-12-08T00:00:00Z", via: .prompt))
+                DesktopAlwaysAllowEntry(id: "com.evil.Spy", added: "2026-12-08T00:00:00Z", via: .prompt, teamId: "ZZZZZ99999"))
             if case .success(let tamperedData) = encodeDaemonSettings(tampered) {
                 try? tamperedData.write(to: URL(fileURLWithPath: settingsPath1))
             }
@@ -331,12 +340,17 @@ extension StatusModelCheck {
             keychain: kcRO, facts: signedFacts, home: homeRO, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRO.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: read-only dir returns .failed")
 
-        // 7. Refuses built-in permaban and high-reach without touching keychain.
+        // 7. Refuses built-in permaban, high-reach table, and structural developer-tools category without touching keychain.
+        signedFacts.factsByBundleID["com.example.UnlistedIDE"] = DesktopAppFacts(
+            displayName: "UnlistedIDE",
+            signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
+            appCategoryType: "public.app-category.developer-tools")
         let kcRefuse = InMemoryDesktopSealKeychainStore(.missing)
         let writerRefuse = SealedDesktopAlwaysAllowWriter(
             keychain: kcRefuse, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer: refuses System Settings")
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .failed, "sealed writer: refuses high-reach Terminal in P5")
+        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer: refuses structural developer-tools app in P7")
         check(kcRefuse.writes.isEmpty && kcRefuse.replaceUntrustedCalls.isEmpty, "sealed writer: refused ids never touch keychain")
 
         // 8. Refuses unsigned or missing/unverifiable bundle right before persisting (TOCTOU defense).
@@ -444,5 +458,82 @@ extension StatusModelCheck {
         check(mismatch.signer == .unsigned && mismatch.displayName == nil, "real bundle: bundle ID mismatch fails closed to unsigned")
         let signerMismatch = inspectAppBundleSigner(at: calcURL, expectedBundleID: "com.example.Fake")
         check(signerMismatch == .unsigned && !signerMismatch.isRememberable, "real bundle: signed kSecCodeInfoIdentifier mismatch fails closed to unsigned")
+
+        // Uncached Info.plist read: prime Foundation's Bundle(url:) cache, then
+        // overwrite Info.plist on disk and confirm inspectAppBundleFacts sees the
+        // updated displayName and LSApplicationCategoryType immediately.
+        let fm = FileManager.default
+        if let dir = makeTempHome("p7-uncached-plist") {
+            defer { try? fm.removeItem(atPath: dir) }
+            let appURL = URL(fileURLWithPath: dir).appendingPathComponent("Mutable.app", isDirectory: true)
+            let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+            let plistURL = contentsURL.appendingPathComponent("Info.plist")
+            try? fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+            let v1: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Mutable",
+                "CFBundleDisplayName": "Mutable V1",
+                "LSApplicationCategoryType": "public.app-category.productivity",
+            ]
+            let v2: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Mutable",
+                "CFBundleDisplayName": "Mutable V2",
+                "LSApplicationCategoryType": "public.app-category.developer-tools",
+            ]
+            if let d1 = try? PropertyListSerialization.data(fromPropertyList: v1, format: .xml, options: 0) {
+                try? d1.write(to: plistURL)
+                _ = Bundle(url: appURL)?.infoDictionary // prime Foundation's process cache
+                let f1 = inspectAppBundleFacts(at: appURL, expectedBundleID: "com.example.Mutable")
+                check(
+                    f1.displayName == "Mutable V1" && f1.appCategoryType == "public.app-category.productivity",
+                    "uncached plist: reads initial Info.plist from disk")
+                if let d2 = try? PropertyListSerialization.data(fromPropertyList: v2, format: .xml, options: 0) {
+                    try? d2.write(to: plistURL)
+                    let f2 = inspectAppBundleFacts(at: appURL, expectedBundleID: "com.example.Mutable")
+                    check(
+                        f2.displayName == "Mutable V2" && f2.appCategoryType == "public.app-category.developer-tools",
+                        "uncached plist: immediately sees updated Info.plist on disk despite Bundle cache")
+                }
+            }
+
+            // Localized display name preservation: localizedInfoDictionary provides
+            // the localized display name ONLY, while CFBundleIdentifier and
+            // LSApplicationCategoryType still come strictly from uncached Info.plist.
+            let locAppURL = URL(fileURLWithPath: dir).appendingPathComponent("Localized.app", isDirectory: true)
+            let locContentsURL = locAppURL.appendingPathComponent("Contents", isDirectory: true)
+            let locEnURL = locContentsURL.appendingPathComponent("Resources/en.lproj", isDirectory: true)
+            try? fm.createDirectory(at: locEnURL, withIntermediateDirectories: true)
+            let locPlist: [String: Any] = [
+                "CFBundleIdentifier": "com.example.Localized",
+                "CFBundleDisplayName": "Unlocalized Name",
+                "LSApplicationCategoryType": "public.app-category.productivity",
+            ]
+            if let ld = try? PropertyListSerialization.data(fromPropertyList: locPlist, format: .xml, options: 0) {
+                try? ld.write(to: locContentsURL.appendingPathComponent("Info.plist"))
+                try? Data("\"CFBundleDisplayName\" = \"Localized Sheet Name\";\n".utf8)
+                    .write(to: locEnURL.appendingPathComponent("InfoPlist.strings"))
+                let locFacts = inspectAppBundleFacts(at: locAppURL, expectedBundleID: "com.example.Localized")
+                check(
+                    locFacts.displayName == "Localized Sheet Name"
+                        && locFacts.appCategoryType == "public.app-category.productivity",
+                    "uncached plist: preserves localized display name while keeping uncached id and category")
+            }
+
+            // Planted FIFO at Contents/Info.plist MUST return nil immediately
+            // without blocking (O_NONBLOCK + S_IFREG check).
+            let fifoAppURL = URL(fileURLWithPath: dir).appendingPathComponent("Fifo.app", isDirectory: true)
+            let fifoContentsURL = fifoAppURL.appendingPathComponent("Contents", isDirectory: true)
+            let fifoPath = fifoContentsURL.appendingPathComponent("Info.plist").path
+            try? fm.createDirectory(at: fifoContentsURL, withIntermediateDirectories: true)
+            if mkfifo(fifoPath, 0o600) == 0 {
+                let t0 = Date()
+                let fifoPlist = readUncachedInfoPlist(bundleURL: fifoAppURL)
+                let elapsed = Date().timeIntervalSince(t0)
+                check(
+                    fifoPlist == nil && elapsed < 1.0,
+                    "uncached plist: planted FIFO returns nil immediately without blocking")
+            } else {
+                check(false, "uncached plist: mkfifo succeeded for FIFO refusal test")
+            }
+        }
     }
 }

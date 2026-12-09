@@ -18,6 +18,7 @@
 //   unless post-write re-read + seal verification + entry presence all pass.
 
 import AppKit
+import Darwin
 import Foundation
 import Security
 
@@ -113,23 +114,75 @@ func inspectAppBundleSigner(at url: URL, expectedBundleID: String? = nil) -> Des
             expectedBundleID: expectedBundleID))
 }
 
-/// Inspect an app bundle URL for display name, code signer, and icon path.
+private let maxUncachedInfoPlistBytes = 1 << 20
+
+/// Read `<bundleURL>/Contents/Info.plist` directly from disk via
+/// `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat` regular-file
+/// check + `PropertyListSerialization`, bypassing Foundation's process-lifetime
+/// `Bundle.infoDictionary` cache so write-time re-inspection always observes
+/// current on-disk `CFBundleIdentifier` and `LSApplicationCategoryType` and a
+/// planted FIFO never blocks the UI thread.
+func readUncachedInfoPlist(bundleURL: URL) -> [String: Any]? {
+    let plistPath = bundleURL.appendingPathComponent("Contents/Info.plist").path
+    let fd = open(plistPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_size > 0,
+        st.st_size <= maxUncachedInfoPlistBytes
+    else { return nil }
+    let size = Int(st.st_size)
+    var buffer = Data(count: size)
+    var totalRead = 0
+    let ok = buffer.withUnsafeMutableBytes { raw -> Bool in
+        guard let base = raw.baseAddress else { return false }
+        while totalRead < size {
+            let n = read(fd, base.advanced(by: totalRead), size - totalRead)
+            if n < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if n == 0 { break }
+            totalRead += n
+        }
+        return totalRead == size
+    }
+    guard ok,
+        let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) as? [String: Any]
+    else { return nil }
+    return plist
+}
+
+/// Inspect an app bundle URL for display name, code signer, structural
+/// `LSApplicationCategoryType`, and icon path. Reads `Contents/Info.plist`
+/// uncached from disk so updates or bundle swaps are always observed.
 /// Verifies both the bundle's `CFBundleIdentifier` and its signed code directory
 /// identifier (`kSecCodeInfoIdentifier`) match `expectedBundleID` when supplied.
 func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> DesktopAppFacts {
-    guard let bundle = Bundle(url: url) else {
+    guard let info = readUncachedInfoPlist(bundleURL: url) else {
         return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
     }
+    let actualBundleId = info["CFBundleIdentifier"] as? String
     if let expected = expectedBundleID {
-        guard let actual = bundle.bundleIdentifier, sameBundleId(actual, expected) else {
+        guard let actual = actualBundleId, sameBundleId(actual, expected) else {
             return DesktopAppFacts(displayName: nil, signer: .unsigned, bundlePath: nil)
         }
     }
-    let name = desktopAppDisplayName(
-        localizedInfo: bundle.localizedInfoDictionary,
-        info: bundle.infoDictionary)
+    // Preserve localized display names for the sheet (`localizedInfo` ONLY),
+    // while reading CFBundleIdentifier and LSApplicationCategoryType strictly
+    // from the uncached on-disk Info.plist above.
+    let localizedInfo = Bundle(url: url)?.localizedInfoDictionary
+    let name = desktopAppDisplayName(localizedInfo: localizedInfo, info: info)
+    let appCategoryType = (info["LSApplicationCategoryType"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     let signer = inspectAppBundleSigner(at: url, expectedBundleID: expectedBundleID)
-    return DesktopAppFacts(displayName: name, signer: signer, bundlePath: url.path)
+    return DesktopAppFacts(
+        displayName: name,
+        signer: signer,
+        bundlePath: url.path,
+        appCategoryType: (appCategoryType?.isEmpty == false) ? appCategoryType : nil)
 }
 
 /// Production `DesktopAppFactsProvider` backed by LaunchServices and Security.framework.
@@ -260,8 +313,18 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         if cancel.isCancelled { return .cancelled }
         guard isValidBundleId(bundleID), !isBuiltInPermabanned(bundleID) else { return .failed }
         if !allowHighReach, desktopHighReachCategory(bundleID) != nil { return .failed }
-        // TOCTOU defense: re-verify the installed bundle's signature right before persisting.
-        guard facts.appFacts(bundleID: bundleID).signer.isRememberable else { return .failed }
+        // TOCTOU defense: re-verify the installed bundle's signature and structural
+        // Info.plist category right before persisting, binding its verified signer
+        // teamId onto the sealed entry (RFC 0025 P7).
+        let verifiedFacts = facts.appFacts(bundleID: bundleID)
+        if !allowHighReach,
+            desktopHighReachCategory(bundleID, appCategoryType: verifiedFacts.appCategoryType) != nil
+        {
+            return .failed
+        }
+        guard verifiedFacts.signer.isRememberable,
+            let teamId = verifiedFacts.signer.boundTeamId
+        else { return .failed }
         // Defense against ban bypass: refuse any app mirrored as permabanned in the keychain.
         if keychain.read().mirroredPermaban.contains(where: { sameBundleId($0, bundleID) }) {
             return .failed
@@ -286,7 +349,8 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
 
         let stamp = now()
         guard case .success(let next) = prepareAlwaysAllowSettingsWrite(
-            current: current, bundleID: bundleID, now: stamp, allowHighReach: allowHighReach)
+            current: current, bundleID: bundleID, teamId: teamId, via: .prompt,
+            now: stamp, allowHighReach: allowHighReach)
         else { return .failed }
 
         // Final cancellation check immediately before mutating keychain or disk.
@@ -303,19 +367,22 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         guard case .written = writeResult else { return .failed }
 
         // RFC 0025 section 3.6 step 3: re-read, re-parse, verify seal against
-        // keychain, and verify the newly authorized entry is present on disk.
+        // keychain, and verify the newly authorized entry and its teamId are present on disk.
         guard case .valid(let reread) = readDaemonSettings(home: home) else { return .failed }
         let rereadKeychain = keychain.read()
         guard verifyDesktopListsSeal(settings: reread, keychain: rereadKeychain) == .verified else {
             return .failed
         }
-        guard reread.desktopAlwaysAllow?.contains(where: { sameBundleId($0.id, bundleID) }) == true else {
+        guard reread.desktopAlwaysAllow?.contains(where: {
+            sameBundleId($0.id, bundleID) && $0.teamId == teamId
+        }) == true else {
             return .failed
         }
         onListsWritten?(
             OperatorDesktopLists(
                 alwaysAllow: liveDesktopAlwaysAllowIds(for: reread),
-                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban)))
+                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban),
+                alwaysAllowTeams: liveDesktopAlwaysAllowTeams(for: reread)))
         return .saved
     }
 }

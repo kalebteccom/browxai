@@ -98,6 +98,8 @@
 //     macos/launcher/status-desktop-app-facts-check.swift \
 //     macos/launcher/status-desktop-usage-model.swift macos/launcher/status-desktop-usage-io.swift \
 //     macos/launcher/status-desktop-usage-check.swift \
+//     macos/launcher/status-desktop-lists-pane-model.swift macos/launcher/status-desktop-lists-pane-io.swift \
+//     macos/launcher/status-desktop-lists-pane-check.swift \
 //     macos/launcher/status-approval-model.swift macos/launcher/status-prompt-model.swift \
 //     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
 //     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
@@ -1614,6 +1616,8 @@ enum StatusModelCheck {
         checkDesktopAppFacts()
         // Desktop app usage file and saved-allow open notices (status-desktop-usage-check.swift)
         checkDesktopUsageAndNotices()
+        // Settings > Desktop Apps two-list pane, picker, owner-auth gating, and live sync (status-desktop-lists-pane-check.swift)
+        checkDesktopListsPane()
         // The approval alert and its flow, end to end (status-approval-check.swift)
         checkApprovals()
         // Every prompt kind and scope, against prompts.json and end to end (status-prompt-check.swift)

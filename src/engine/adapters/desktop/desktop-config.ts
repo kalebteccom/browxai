@@ -6,6 +6,7 @@
 //
 //   BROWX_DESKTOP_APPS            the allowlist, comma-separated identities
 //   BROWX_DESKTOP_APPS_SOURCE     launcher handoff: ids from the settings file
+//   BROWX_DESKTOP_APPS_TEAMS      launcher handoff: `id=teamId` signer bindings
 //   BROWX_DESKTOP_APPS_EXPIRES    launcher handoff: `id=unix-seconds` expiry pairs
 //   BROWX_DESKTOP_PERMABAN        blocked apps (additive over built-in bans)
 //   BROWX_DESKTOP_APP             the default target, which must be on the list
@@ -23,6 +24,7 @@
 //                                 (AXEnhancedUserInterface, RFC 0021 Q5) until
 //                                 it closes, comma-separated identities
 
+import { isValidDesktopSignerTeamId } from "../../../helper/operator-desktop-frames.js";
 import type { DesktopPlatform } from "../../desktop-types.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import {
@@ -34,6 +36,7 @@ import {
 
 export const APPS_ENV = "BROWX_DESKTOP_APPS";
 export const APPS_SOURCE_ENV = "BROWX_DESKTOP_APPS_SOURCE";
+export const APPS_TEAMS_ENV = "BROWX_DESKTOP_APPS_TEAMS";
 export const APPS_EXPIRES_ENV = "BROWX_DESKTOP_APPS_EXPIRES";
 export const PERMABAN_ENV = "BROWX_DESKTOP_PERMABAN";
 export const APP_ENV = "BROWX_DESKTOP_APP";
@@ -122,6 +125,65 @@ export function desktopAppsSourceFrom(
       );
     }
     if (!onDesktopList(out, id)) out.push(id);
+  }
+  return out;
+}
+
+/** BROWX_DESKTOP_APPS_TEAMS for `platform` (RFC 0025 P7): comma-separated
+ *  `id=teamId` pairs handed off by the launcher for verified file-sourced
+ *  Permanent Allow entries (`"apple"` or 10-char `[A-Z0-9]{10}`). Returns a
+ *  map keyed by `desktopIdentityKey(id)`. Any malformed pair, invalid identity,
+ *  identity missing from `fileAllows`, invalid teamId, or duplicate identity
+ *  throws `desktop-setting-invalid` (fail closed). */
+export function desktopAppsTeamsFrom(
+  env: NodeJS.ProcessEnv,
+  platform: DesktopPlatform,
+  fileAllows: readonly DesktopIdentity[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of (env[APPS_TEAMS_ENV] ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed === "") continue;
+    const eq = trimmed.lastIndexOf("=");
+    if (eq <= 0) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_TEAMS_ENV} entry "${trimmed}" must have the form "id=teamId".`,
+      );
+    }
+    const rawId = trimmed.slice(0, eq).trim();
+    const rawTeam = trimmed.slice(eq + 1).trim();
+    let id: DesktopIdentity;
+    try {
+      id = parseIdentity(platform, rawId);
+    } catch (err) {
+      const detail =
+        err instanceof DesktopError ? err.message.slice(err.code.length + 2) : String(err);
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_TEAMS_ENV} contains an invalid identity: ${detail}`,
+      );
+    }
+    if (!onDesktopList(fileAllows, id)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_TEAMS_ENV} names "${rawId}", which is not on ${APPS_SOURCE_ENV}.`,
+      );
+    }
+    if (!isValidDesktopSignerTeamId(rawTeam)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_TEAMS_ENV} signer for "${rawId}" is invalid. Expected "apple" or a 10-character Apple Team ID.`,
+      );
+    }
+    const key = desktopIdentityKey(id);
+    if (out.has(key)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.settingInvalid,
+        `${APPS_TEAMS_ENV} lists "${rawId}" more than once.`,
+      );
+    }
+    out.set(key, rawTeam);
   }
   return out;
 }
