@@ -573,6 +573,16 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "settings-write.saved-restarted": "Guardado. {restart}",
   "settings-write.saved-after-restart":
     "Guardado. Se aplica después de reiniciar el servicio de Browxai.",
+  "settings-write.unusual-format-tag": "Formato inusual",
+  "settings-write.unusual-inherited-notice":
+    "El valor del entorno de inicio usa un formato inusual ({code}) y no se puede editar aquí de forma segura. Quítalo o corrígelo en tu entorno de inicio.",
+  "settings-write.unusual-inherited-refused":
+    "El valor del entorno de inicio usa un formato inusual ({code}), así que las ediciones están desactivadas aquí para evitar sobrescribirlo. No se cambió nada.",
+  "settings-write.sheet.stripped-unverified.one":
+    "Esto también quita {count} ajuste no verificado de otros paneles.",
+  "settings-write.sheet.stripped-unverified.other":
+    "Esto también quita {count} ajustes no verificados de otros paneles.",
+  "settings-write.restart-refused": "Reinicio rechazado (etiqueta de servicio inesperada).",
 
   ...DESKTOP_ES,
 };

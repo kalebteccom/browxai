@@ -41,7 +41,10 @@ describe("RFC 0023 S7 Approvals and Sites panes parity and build wiring", () => 
     expect(model).toContain("authenticateForOwnerProof(");
     expect(model).toContain("authorizedSettingValues");
     expect(model).toContain("expectedBeforeBytes");
+    expect(model).toContain("sanitizedBeforeBytes");
     expect(model).toContain("proposedAfterBytes");
+    expect(model).toContain("unusualInheritedEnv");
+    expect(model).toContain("effectiveLaunchEnvironment(");
     expect(model).toContain("configReadonlyFromEnvironment(");
 
     expect(io).toContain("func performSettingsPaneWrite(");
@@ -49,6 +52,7 @@ describe("RFC 0023 S7 Approvals and Sites panes parity and build wiring", () => 
     expect(io).toContain("authorizedSettings: prepared.authorizedSettingValues");
     expect(io).toContain("proof.consume(expectedDigest: prepared.changeDigest)");
     expect(io).toContain("prepared.expectedBeforeBytes != currentBytes");
+    expect(io).toContain("prepared.sanitizedBeforeBytes");
 
     expect(companionModel).toContain("case approvals");
     expect(companionModel).toContain("case sites");

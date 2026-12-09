@@ -45,7 +45,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(wizardKeys.length).toBe(44);
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
-    expect(settingsWriteKeys.length).toBe(36);
+    expect(settingsWriteKeys.length).toBe(42);
     expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 

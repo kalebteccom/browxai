@@ -387,4 +387,10 @@ let promptStringsEnglishFallback: [String: String] = [
     "settings-write.sheet.cancel": "Cancel",
     "settings-write.saved-restarted": "Saved. {restart}",
     "settings-write.saved-after-restart": "Saved. Applies after the Browxai service restarts.",
+    "settings-write.unusual-format-tag": "Unusual format",
+    "settings-write.unusual-inherited-notice": "The launch environment value uses an unusual format ({code}) and cannot be edited here safely. Remove or fix it in your launch environment.",
+    "settings-write.unusual-inherited-refused": "The launch environment value uses an unusual format ({code}), so edits are disabled here to avoid overwriting it. Nothing was changed.",
+    "settings-write.sheet.stripped-unverified.one": "This also removes {count} unverified setting from other panes.",
+    "settings-write.sheet.stripped-unverified.other": "This also removes {count} unverified settings from other panes.",
+    "settings-write.restart-refused": "Restart refused (unexpected service label).",
 ]

@@ -1182,11 +1182,12 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         }
 
         var metaParts: [String] = [pane.sourceLabel]
+        if let unusual = pane.unusualFormatTag { metaParts.append(unusual) }
         if let pending = pane.pendingLabel { metaParts.append(pending) }
         let metaLine = makeLabel(
             metaParts.joined(separator: "  |  "),
             font: .systemFont(ofSize: 12),
-            color: pane.pendingRestart ? .systemOrange : .secondaryLabelColor)
+            color: (pane.pendingRestart || pane.unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor)
         var headerViews: [NSView] = [metaLine, spacerView()]
         if let resetBtn = pane.resetButton {
             headerViews.append(smallButton(resetBtn))
@@ -1235,6 +1236,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
         for section in pane.sections {
             var metaParts: [String] = [section.sourceLabel]
+            if let unusual = section.unusualFormatTag { metaParts.append(unusual) }
             if let pending = section.pendingLabel { metaParts.append(pending) }
             let headerRow = NSStackView(views: [
                 makeLabel(section.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
@@ -1242,7 +1244,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 makeLabel(
                     metaParts.joined(separator: "  |  "),
                     font: .systemFont(ofSize: 11),
-                    color: section.pendingRestart ? .systemOrange : .secondaryLabelColor),
+                    color: (section.pendingRestart || section.unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor),
             ])
             headerRow.orientation = .horizontal
             headerRow.alignment = .centerY

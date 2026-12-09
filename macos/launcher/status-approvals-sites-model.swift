@@ -7,13 +7,23 @@
 // - Every origin, scheme, and confirm-hook list is validated strictly through
 //   `validateSettingValue` (`status-settings-validator-model.swift`).
 // - `prepareSettingsPaneWrite` encodes the proposed version 2 settings bytes,
-//   evaluates RFC 0023 S4's `evaluateSettingsBytesGate(beforeData:afterData:)`,
-//   carries `expectedBeforeBytes` and `proposedAfterBytes`, restricts
-//   `authorizedSettingValues` strictly to the single modified setting (never
-//   blessing tampered unrelated settings on disk), and binds owner auth to a
-//   canonical SHA-256 `changeDigest`.
-// - Never copies an inherited `BROWX_CONFIRM_REQUIRED` or Sites env value into
-//   the settings file without running the S4 gate on the real before -> after diff.
+//   evaluates the STRICTEST of:
+//     1. RFC 0023 S4 `evaluateSettingsBytesGate(beforeData: rawExpectedBytes, afterData: proposedAfterBytes)`,
+//     2. RFC 0023 S4 `evaluateSettingsBytesGate(beforeData: sanitizedBaseBytes, afterData: proposedAfterBytes)`,
+//     3. `evaluateSettingChange(spec:, before: effectiveItems, after: proposedValue)`,
+//   blocking any unverified-seal raw-before-bytes gate bypass.
+// - Restricts `authorizedSettingValues` strictly to the single modified setting
+//   (never blessing tampered unrelated settings on disk) and binds owner auth
+//   to a canonical SHA-256 `changeDigest`.
+// - When an inherited launch-environment value fails the strict validator
+//   (for example trailing slash/path origins, uppercase/colon schemes, duplicates,
+//   or >64 entries that the daemon's lenient reader accepts), displays the daemon's
+//   normalized view with an "Unusual format" tag when safe and REFUSES edits
+//   fail-closed (Reset only when a file value exists) so an edit can never
+//   silently overwrite an inherited list.
+// - Resolves inherited environment values from a fresh PID-matched
+//   `daemon-effective.json` record when available, falling back to the app
+//   process environment only when no fresh record exists.
 // - Respects `BROWX_CONFIG_READONLY` (disables edits and refuses writes fail-closed).
 
 import CryptoKit
@@ -32,9 +42,78 @@ let orderedConfirmHooks: [String] = [
     "file_upload",
 ]
 
+private let builtinNonExtraSchemes: Set<String> = ["http", "https", "data"]
+private let capabilityGatedExtraSchemes: Set<String> = [
+    "file", "javascript", "chrome-extension", "moz-extension",
+]
+private let defaultOriginPorts: [String: Int] = [
+    "http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21,
+]
+
 /// All settable registry specs assigned to `pane`, in registry order.
 func settingSpecsForPane(_ pane: SettingPane) -> [SettingSpec] {
     settingSpecs.filter { $0.pane == pane && $0.status == .settable }
+}
+
+// MARK: - Fresh effective-record and launch-env helpers
+
+/// True when `effectiveRecord` is `.valid` and matches the live running daemon PID.
+func isEffectiveRecordFreshForRunningDaemon(
+    _ effectiveRecord: DaemonEffectiveRecordRead,
+    daemonState: DaemonState
+) -> Bool {
+    guard case .valid(let record) = effectiveRecord,
+        case .running(let livePid) = daemonState,
+        let pid = livePid,
+        let recordedPid = record.daemonPid
+    else {
+        return false
+    }
+    return pid == recordedPid
+}
+
+/// Build the best-known launch environment for the Approvals and Sites panes,
+/// preferring a fresh PID-matched `daemon-effective.json` record and falling back
+/// to `fallbackEnvironment` (`ProcessInfo.processInfo.environment`) only when no
+/// fresh record exists.
+func effectiveLaunchEnvironment(
+    effectiveRecord: DaemonEffectiveRecordRead,
+    daemonState: DaemonState,
+    fallbackEnvironment: [String: String]
+) -> [String: String] {
+    guard isEffectiveRecordFreshForRunningDaemon(effectiveRecord, daemonState: daemonState),
+        case .valid(let record) = effectiveRecord
+    else {
+        return fallbackEnvironment
+    }
+    var env = fallbackEnvironment
+    let trackedSpecs =
+        settingSpecsForPane(.approvals)
+        + settingSpecsForPane(.sites)
+        + (settingSpec(id: "advanced.configReadonly").map { [$0] } ?? [])
+
+    for spec in trackedSpecs {
+        guard let envKey = spec.env, let entry = record.entries[spec.id] else { continue }
+        if spec.id == "advanced.configReadonly" {
+            if let v = entry.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                v == "1" || v == "true"
+            {
+                env[envKey] = "1"
+            }
+            continue
+        }
+        switch entry.source {
+        case .launchEnvironment:
+            if !entry.redacted, let val = entry.value, !val.isEmpty {
+                env[envKey] = val
+            }
+        case .default:
+            env.removeValue(forKey: envKey)
+        case .file, .failClosed, .launcher:
+            break
+        }
+    }
+    return env
 }
 
 // MARK: - Shared pane input and source resolution
@@ -57,7 +136,16 @@ struct SettingsPaneInput: Equatable {
     var lastNotice: String? = nil
 
     var configReadonly: Bool {
-        configReadonlyFromEnvironment(environment)
+        if configReadonlyFromEnvironment(environment) { return true }
+        if isEffectiveRecordFreshForRunningDaemon(effectiveRecord, daemonState: daemonState),
+            case .valid(let record) = effectiveRecord,
+            let entry = record.entries["advanced.configReadonly"],
+            let raw = entry.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            raw == "1" || raw == "true"
+        {
+            return true
+        }
+        return false
     }
 }
 
@@ -69,8 +157,19 @@ private struct ResolvedListSettingState {
     let isSetInFile: Bool
     let hasRawInheritedEnv: Bool
     let validInheritedItems: [String]?
+    /// Non-nil when the inherited env value failed strict validation (or was
+    /// redacted/credential-stripped in the fresh effective record).
     let invalidInheritedCode: String?
+    /// True when the daemon's lenient reader accepts an unusual inherited env value
+    /// (such as trailing slash/path origins, uppercase/colon schemes, duplicates, or >64 items).
+    let hasUnusualInheritedFormat: Bool
     let pendingRestart: Bool
+
+    /// True when the setting currently runs from an inherited env value that failed
+    /// strict validation; edits MUST be refused fail-closed so we never silently overwrite it.
+    var blocksEditsDueToInheritedEnv: Bool {
+        !isSetInFile && hasRawInheritedEnv && invalidInheritedCode != nil
+    }
 }
 
 private func defaultStringList(for spec: SettingSpec) -> [String] {
@@ -80,26 +179,215 @@ private func defaultStringList(for spec: SettingSpec) -> [String] {
     return []
 }
 
+// MARK: - Lenient daemon-parity display parsers (read-only display; never enable edits)
+
+private func hasUnsafeDisplayControlChar(_ s: String) -> Bool {
+    for scalar in s.unicodeScalars {
+        let c = scalar.value
+        if c <= 0x1F || c == 0x7F || (c >= 0x80 && c <= 0x9F) { return true }
+        if c == 0x2028 || c == 0x2029 { return true }
+        if c == 0x061C || c == 0x200E || c == 0x200F
+            || (c >= 0x202A && c <= 0x202E)
+            || (c >= 0x2066 && c <= 0x2069)
+            || (c >= 0x200B && c <= 0x200D)
+            || c == 0xFEFF
+        {
+            return true
+        }
+    }
+    return false
+}
+
+private func isAsciiSchemeToken(_ s: String) -> Bool {
+    let scalars = Array(s.unicodeScalars)
+    guard let first = scalars.first, first.value >= 0x61 && first.value <= 0x7A else { return false }
+    for sc in scalars.dropFirst() {
+        let v = sc.value
+        let ok =
+            (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39)
+            || v == 0x2B || v == 0x2D || v == 0x2E
+        if !ok { return false }
+    }
+    return true
+}
+
+/// Mirror `parsePattern` in `src/policy/origin.ts` for read-only display:
+/// splits on commas, parses each URL with scheme and host, strips userinfo/path/query/fragment,
+/// lowercases scheme & host, strips trailing host dots, and keeps explicit non-default port.
+private func parseLenientInheritedOrigins(_ raw: String) -> [String]? {
+    let parts = raw.split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+    guard !parts.isEmpty else { return nil }
+    var out: [String] = []
+    var seen = Set<String>()
+    for entry in parts {
+        guard !hasUnsafeDisplayControlChar(entry),
+            entry.utf16.count <= maxSettingStringLength,
+            !entry.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }),
+            let comps = URLComponents(string: entry),
+            let schemeRaw = comps.scheme?.lowercased(),
+            isAsciiSchemeToken(schemeRaw),
+            let hostRaw = comps.host, !hostRaw.isEmpty
+        else {
+            return nil
+        }
+        var host = hostRaw.lowercased()
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return nil }
+        let portSuffix: String
+        if let port = comps.port {
+            guard port >= 0 && port <= 65535 else { return nil }
+            portSuffix = (defaultOriginPorts[schemeRaw] == port) ? "" : ":\(port)"
+        } else {
+            portSuffix = ""
+        }
+        let formatted = "\(schemeRaw)://\(host)\(portSuffix)"
+        if seen.insert(formatted).inserted {
+            out.append(formatted)
+        }
+    }
+    return out
+}
+
+/// Mirror `resolveNavigateExtraSchemes` in `src/policy/navigation-scheme.ts` for read-only display:
+/// splits on commas, trims, lowercases, strips trailing `:` or `://`, rejects invalid or
+/// capability-gated schemes, omits always-open web/data schemes, and deduplicates.
+private func parseLenientInheritedSchemes(_ raw: String) -> [String]? {
+    let parts = raw.split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+    guard !parts.isEmpty else { return nil }
+    var out: [String] = []
+    var seen = Set<String>()
+    for part in parts {
+        guard !hasUnsafeDisplayControlChar(part), part.utf16.count <= maxSettingStringLength else {
+            return nil
+        }
+        var scheme = part.lowercased()
+        if scheme.hasSuffix("://") {
+            scheme = String(scheme.dropLast(3))
+        } else if scheme.hasSuffix(":") {
+            scheme = String(scheme.dropLast(1))
+        }
+        guard isAsciiSchemeToken(scheme), !capabilityGatedExtraSchemes.contains(scheme) else {
+            return nil
+        }
+        if builtinNonExtraSchemes.contains(scheme) { continue }
+        if seen.insert(scheme).inserted {
+            out.append(scheme)
+        }
+    }
+    return out
+}
+
+/// Mirror `resolveConfirmHooks` in `src/util/capabilities.ts` for read-only display:
+/// splits on commas, trims, skips empty, verifies every hook is known, and deduplicates
+/// in canonical order (accepting duplicates and >64 entries).
+private func parseLenientInheritedConfirmHooks(_ raw: String) -> [String]? {
+    let parts = raw.split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+    guard !parts.isEmpty else { return nil }
+    let known = Set(orderedConfirmHooks)
+    var seen = Set<String>()
+    for part in parts {
+        guard known.contains(part) else { return nil }
+        seen.insert(part)
+    }
+    return orderedConfirmHooks.filter { seen.contains($0) }
+}
+
+private func parseLenientInheritedList(spec: SettingSpec, raw: String) -> [String]? {
+    switch spec.id {
+    case "approvals.confirmRequired":
+        return parseLenientInheritedConfirmHooks(raw)
+    case "sites.allowedOrigins", "sites.blockedOrigins":
+        return parseLenientInheritedOrigins(raw)
+    case "sites.extraSchemes":
+        return parseLenientInheritedSchemes(raw)
+    default:
+        return nil
+    }
+}
+
+private struct InheritedListResolution {
+    let hasRaw: Bool
+    let strictValid: [String]?
+    let lenientDisplay: [String]?
+    let invalidCode: String?
+}
+
 private func parseInheritedStringList(
     spec: SettingSpec,
-    environment: [String: String]
-) -> (hasRaw: Bool, valid: [String]?, invalidCode: String?) {
-    guard let envKey = spec.env,
-        let raw = environment[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-        !raw.isEmpty
-    else {
-        return (false, nil, nil)
+    input: SettingsPaneInput
+) -> InheritedListResolution {
+    guard let envKey = spec.env else {
+        return InheritedListResolution(hasRaw: false, strictValid: nil, lenientDisplay: nil, invalidCode: nil)
     }
+
+    let freshRecord = isEffectiveRecordFreshForRunningDaemon(
+        input.effectiveRecord, daemonState: input.daemonState)
+    let fallbackRaw = input.environment[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nonEmptyFallback = (fallbackRaw?.isEmpty == false) ? fallbackRaw : nil
+
+    var effectiveRaw: String? = nonEmptyFallback
+    var forcedInvalidCode: String? = nil
+
+    if freshRecord, case .valid(let record) = input.effectiveRecord, let entry = record.entries[spec.id] {
+        switch entry.source {
+        case .launchEnvironment:
+            if entry.redacted && entry.isSet == true {
+                // The running daemon received a launch-environment value that daemon-effective.json
+                // default-denied because it failed strict validation or carried stripped credentials.
+                forcedInvalidCode = entry.containsCredentials ? "url-userinfo-not-allowed" : "unusual-inherited-format"
+                effectiveRaw = nonEmptyFallback
+            } else if entry.containsCredentials {
+                forcedInvalidCode = "url-userinfo-not-allowed"
+                effectiveRaw = entry.value ?? nonEmptyFallback
+            } else if let val = entry.value?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
+                effectiveRaw = val
+            } else {
+                effectiveRaw = nil
+            }
+        case .default:
+            // Running daemon confirmed no launch-environment value applied.
+            effectiveRaw = nil
+        case .file, .failClosed, .launcher:
+            effectiveRaw = nonEmptyFallback
+        }
+    }
+
+    if let forced = forcedInvalidCode {
+        let lenient = effectiveRaw.flatMap { parseLenientInheritedList(spec: spec, raw: $0) }
+        return InheritedListResolution(
+            hasRaw: true,
+            strictValid: nil,
+            lenientDisplay: lenient,
+            invalidCode: forced)
+    }
+
+    guard let raw = effectiveRaw, !raw.isEmpty else {
+        return InheritedListResolution(hasRaw: false, strictValid: nil, lenientDisplay: nil, invalidCode: nil)
+    }
+
     let items = raw.split(separator: ",")
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
     guard let validator = spec.validator else {
-        return (true, nil, "unknown-validator")
+        return InheritedListResolution(
+            hasRaw: true, strictValid: nil, lenientDisplay: nil, invalidCode: "unknown-validator")
     }
     if let code = validateSettingValue(validator: validator, value: .stringList(items)) {
-        return (true, nil, code)
+        let lenient = parseLenientInheritedList(spec: spec, raw: raw)
+        return InheritedListResolution(
+            hasRaw: true,
+            strictValid: nil,
+            lenientDisplay: lenient,
+            invalidCode: code)
     }
-    return (true, items, nil)
+    return InheritedListResolution(
+        hasRaw: true, strictValid: items, lenientDisplay: nil, invalidCode: nil)
 }
 
 private func inspectSettingsFileForPane(
@@ -133,6 +421,9 @@ private func isListSettingPendingRestart(
     if record.settingsFile.handoffStatus == .failClosed {
         return source == .file || entry.source == .failClosed
     }
+    if entry.redacted {
+        return source == .file
+    }
     let expectedSerialized = effectiveItems.joined(separator: ",")
     let recordedSerialized = entry.value ?? ""
     if expectedSerialized != recordedSerialized {
@@ -153,7 +444,7 @@ private func resolveListSettingState(
     fileSettings: DaemonSettings?,
     seal: DesktopSealVerification
 ) -> ResolvedListSettingState {
-    let inherited = parseInheritedStringList(spec: spec, environment: input.environment)
+    let inherited = parseInheritedStringList(spec: spec, input: input)
     let defaultItems = defaultStringList(for: spec)
 
     let fileList: [String]?
@@ -168,15 +459,25 @@ private func resolveListSettingState(
 
     let effectiveItems: [String]
     let source: SettingsPaneSource
+    let hasUnusualFormat: Bool
     if let items = fileList {
         effectiveItems = items
         source = .file
-    } else if let inheritedValid = inherited.valid {
+        hasUnusualFormat = false
+    } else if let inheritedValid = inherited.strictValid {
         effectiveItems = inheritedValid
         source = .launchEnvironment
+        hasUnusualFormat = false
+    } else if let lenientItems = inherited.lenientDisplay {
+        // Mirror the daemon's lenient normalization for read-only display,
+        // while keeping `invalidInheritedCode != nil` so edits stay refused.
+        effectiveItems = lenientItems
+        source = .launchEnvironment
+        hasUnusualFormat = true
     } else {
         effectiveItems = defaultItems
         source = .default
+        hasUnusualFormat = false
     }
 
     let pending = isListSettingPendingRestart(
@@ -191,8 +492,9 @@ private func resolveListSettingState(
         source: source,
         isSetInFile: fileList != nil,
         hasRawInheritedEnv: inherited.hasRaw,
-        validInheritedItems: inherited.valid,
+        validInheritedItems: inherited.strictValid,
         invalidInheritedCode: inherited.invalidCode,
+        hasUnusualInheritedFormat: hasUnusualFormat,
         pendingRestart: pending)
 }
 
@@ -232,6 +534,7 @@ struct ApprovalsPane: Equatable {
     let settingId: String
     let source: SettingsPaneSource
     let sourceLabel: String
+    let unusualFormatTag: String?
     let pendingRestart: Bool
     let pendingLabel: String?
     let configReadonly: Bool
@@ -314,6 +617,17 @@ private func commonPaneNotices(
     return notices
 }
 
+private func inheritedEnvNotice(
+    resolved: ResolvedListSettingState,
+    strings: AppStrings
+) -> String? {
+    guard let badCode = resolved.invalidInheritedCode else { return nil }
+    if resolved.hasUnusualInheritedFormat {
+        return strings.text("settings-write.unusual-inherited-notice", ["code": badCode])
+    }
+    return strings.text("settings-write.invalid-inherited", ["code": badCode])
+}
+
 /// Build the pure view model for the Approvals pane (RFC 0023 section 5.1 #5).
 func buildApprovalsPane(
     _ input: SettingsPaneInput,
@@ -330,12 +644,13 @@ func buildApprovalsPane(
 
     let activeSet = Set(resolved.effectiveItems)
     let exceptions = Set(spec.widensExceptions)
-    let canEdit = !input.busy && !input.configReadonly && !inspected.fileUnusable
+    let baseCanEdit = !input.busy && !input.configReadonly && !inspected.fileUnusable
+    let canEditRows = baseCanEdit && !resolved.blocksEditsDueToInheritedEnv
 
     var notices = commonPaneNotices(
         input: input, fileUnusable: inspected.fileUnusable, seal: inspected.seal, strings: strings)
-    if let badCode = resolved.invalidInheritedCode {
-        notices.append(strings.text("settings-write.invalid-inherited", ["code": badCode]))
+    if let envNotice = inheritedEnvNotice(resolved: resolved, strings: strings) {
+        notices.append(envNotice)
     }
 
     let rows: [ApprovalHookRow] = orderedConfirmHooks.map { hook in
@@ -349,7 +664,7 @@ func buildApprovalsPane(
             riskHint: copy.riskHint,
             isOn: isOn,
             isStricterWhenAbsent: exceptions.contains(hook),
-            enabled: canEdit && !isLastOn,
+            enabled: canEditRows && !isLastOn,
             toggleAction: .approvalsSitesSetting(.toggleConfirmHook(hook, on: !isOn)))
     }
 
@@ -357,7 +672,7 @@ func buildApprovalsPane(
         ? CompanionButton(
             title: settingsPaneResetTitle(hasInheritedEnv: resolved.hasRawInheritedEnv, strings: strings),
             action: .approvalsSitesSetting(.resetSetting(spec.id)),
-            enabled: canEdit)
+            enabled: baseCanEdit)
         : nil
 
     let sourceText = settingsPaneSourceText(resolved.source, strings: strings)
@@ -368,6 +683,8 @@ func buildApprovalsPane(
         settingId: spec.id,
         source: resolved.source,
         sourceLabel: strings.text("settings-write.source.label", ["source": sourceText]),
+        unusualFormatTag: resolved.hasUnusualInheritedFormat
+            ? strings.text("settings-write.unusual-format-tag") : nil,
         pendingRestart: resolved.pendingRestart,
         pendingLabel: resolved.pendingRestart ? strings.text("settings-write.pending-restart") : nil,
         configReadonly: input.configReadonly,
@@ -395,6 +712,7 @@ struct SitesSectionModel: Equatable {
     let emptyText: String
     let source: SettingsPaneSource
     let sourceLabel: String
+    let unusualFormatTag: String?
     let pendingRestart: Bool
     let pendingLabel: String?
     let invalidInheritedNotice: String?
@@ -450,7 +768,7 @@ func buildSitesPane(
 ) -> SitesPane {
     let specs = settingSpecsForPane(.sites)
     let inspected = inspectSettingsFileForPane(input)
-    let canEdit = !input.busy && !input.configReadonly && !inspected.fileUnusable
+    let baseCanEdit = !input.busy && !input.configReadonly && !inspected.fileUnusable
     let notices = commonPaneNotices(
         input: input, fileUnusable: inspected.fileUnusable, seal: inspected.seal, strings: strings)
 
@@ -463,6 +781,7 @@ func buildSitesPane(
         let copy = sitesSectionCopy(spec: spec, strings: strings)
         let sourceText = settingsPaneSourceText(resolved.source, strings: strings)
         let removeTitle = strings.text("sites.button.remove")
+        let canEditSection = baseCanEdit && !resolved.blocksEditsDueToInheritedEnv
         let rows: [SitesItemRow] = resolved.effectiveItems.map { value in
             let removeAction: ApprovalsSitesAction = spec.id == "sites.extraSchemes"
                 ? .removeExtraScheme(value)
@@ -473,7 +792,7 @@ func buildSitesPane(
                 removeButton: CompanionButton(
                     title: removeTitle,
                     action: .approvalsSitesSetting(removeAction),
-                    enabled: canEdit))
+                    enabled: canEditSection))
         }
         let addAction: ApprovalsSitesAction = spec.id == "sites.extraSchemes"
             ? .promptAddExtraScheme
@@ -482,11 +801,9 @@ func buildSitesPane(
             ? CompanionButton(
                 title: settingsPaneResetTitle(hasInheritedEnv: resolved.hasRawInheritedEnv, strings: strings),
                 action: .approvalsSitesSetting(.resetSetting(spec.id)),
-                enabled: canEdit)
+                enabled: baseCanEdit)
             : nil
-        let invalidNotice = resolved.invalidInheritedCode.map {
-            strings.text("settings-write.invalid-inherited", ["code": $0])
-        }
+        let invalidNotice = inheritedEnvNotice(resolved: resolved, strings: strings)
         return SitesSectionModel(
             settingId: spec.id,
             title: copy.title,
@@ -494,6 +811,8 @@ func buildSitesPane(
             emptyText: copy.empty,
             source: resolved.source,
             sourceLabel: strings.text("settings-write.source.label", ["source": sourceText]),
+            unusualFormatTag: resolved.hasUnusualInheritedFormat
+                ? strings.text("settings-write.unusual-format-tag") : nil,
             pendingRestart: resolved.pendingRestart,
             pendingLabel: resolved.pendingRestart ? strings.text("settings-write.pending-restart") : nil,
             invalidInheritedNotice: invalidNotice,
@@ -501,7 +820,7 @@ func buildSitesPane(
             addButton: CompanionButton(
                 title: copy.addButton,
                 action: .approvalsSitesSetting(addAction),
-                enabled: canEdit && resolved.effectiveItems.count < maxSettingListItems),
+                enabled: canEditSection && resolved.effectiveItems.count < maxSettingListItems),
             resetButton: resetBtn)
     }
 
@@ -533,6 +852,9 @@ enum SettingsPaneWriteRefusal: Error, Equatable {
     case configReadonly
     case fileUnusable
     case unknownSetting(String)
+    /// Inherited env value failed strict validation; edits are disabled fail-closed
+    /// so we never silently replace a list the daemon's lenient reader enforces.
+    case unusualInheritedEnv(code: String)
     case validationFailed(code: String, message: String)
     case noChange
     case encodeFailed(DaemonSettingsError)
@@ -548,6 +870,8 @@ enum SettingsPaneWriteRefusal: Error, Equatable {
             return strings.text("settings-write.file-unusable")
         case .unknownSetting(let id):
             return strings.text("settings-write.invalid-proposal", ["code": id])
+        case .unusualInheritedEnv(let code):
+            return strings.text("settings-write.unusual-inherited-refused", ["code": code])
         case .validationFailed(_, let message):
             return message
         case .noChange:
@@ -566,19 +890,26 @@ struct PreparedSettingsPaneWrite: Equatable {
     let pane: SettingPane
     let confirmation: CapabilityConfirmation
     let nextSettings: DaemonSettings
+    /// Exact raw bytes read from disk for compare-before-write TOCTOU verification.
     let expectedBeforeBytes: Data?
+    /// Sanitized/verified baseline bytes (unverified fields stripped when seal failed)
+    /// used alongside `expectedBeforeBytes` to prevent unverified-seal gate bypasses.
+    let sanitizedBeforeBytes: Data?
     let proposedAfterBytes: Data
     /// Per-setting authorized values passed to `writeSealedDaemonSettings`.
     /// Carries ONLY the setting edited by this action (empty on reset), so
     /// tampered unrelated disk entries are never blessed.
     let authorizedSettingValues: [String: SettingValue]
-    /// Raw RFC 0023 S4 bytes-gate decision on `expectedBeforeBytes -> proposedAfterBytes`.
+    /// Combined RFC 0023 S4 gate decision (strictest of raw-file, sanitized-base,
+    /// and displayed effective-list evaluations).
     let decision: SettingsGateDecision
-    /// Strictest gate combining the S4 bytes-gate decision and any inherited-env widening.
+    /// Effective required gate (`owner > sheet > none`).
     let effectiveGate: SettingGate
     /// Canonical SHA-256 fingerprint binding a single-use `OwnerAuthProof` to this exact change.
     let changeDigest: String
     let authenticationReason: String?
+    /// Number of unverified widening `settings.*` entries from other panes removed by sanitization.
+    let strippedUnverifiedOtherPaneCount: Int
     let warns: Bool
     let isReset: Bool
 
@@ -593,14 +924,18 @@ enum SettingsPaneGateOutcome: Equatable {
 }
 
 /// Canonical SHA-256 hex digest binding a single-use `OwnerAuthProof` to the
-/// exact setting ID, effective gate, expected before-bytes, and proposed after-bytes.
+/// exact setting ID, effective gate, raw expected before-bytes, sanitized
+/// baseline bytes, and proposed after-bytes.
 func settingsPaneChangeDigest(
     settingId: String,
     gate: SettingGate,
     expectedBeforeBytes: Data?,
+    sanitizedBeforeBytes: Data? = nil,
     proposedAfterBytes: Data
 ) -> String {
     let beforeHash = SHA256.hash(data: expectedBeforeBytes ?? Data())
+        .map { String(format: "%02x", $0) }.joined()
+    let sanitizedHash = SHA256.hash(data: sanitizedBeforeBytes ?? Data())
         .map { String(format: "%02x", $0) }.joined()
     let afterHash = SHA256.hash(data: proposedAfterBytes)
         .map { String(format: "%02x", $0) }.joined()
@@ -609,6 +944,7 @@ func settingsPaneChangeDigest(
         "id:\(settingId)",
         "gate:\(gate.rawValue)",
         "before:\(beforeHash)",
+        "sanitized:\(sanitizedHash)",
         "after:\(afterHash)",
     ].joined(separator: "\n") + "\n"
     return SHA256.hash(data: Data(payload.utf8))
@@ -703,6 +1039,27 @@ private func wideningRiskParagraphs(
     }
 }
 
+private func mergeWideningChanges(
+    _ primary: [SettingsGateChange],
+    _ secondary: [SettingsGateChange]
+) -> [SettingsGateChange] {
+    var out = primary
+    for change in secondary {
+        if let idx = out.firstIndex(where: { $0.id == change.id }) {
+            let existing = out[idx]
+            let gate = SettingGate.strictest(existing.gate, change.gate)
+            var items = existing.ownerItems
+            for item in change.ownerItems where !items.contains(item) {
+                items.append(item)
+            }
+            out[idx] = SettingsGateChange(id: existing.id, pane: existing.pane, gate: gate, ownerItems: items)
+        } else {
+            out.append(change)
+        }
+    }
+    return out
+}
+
 /// Prepare one Approvals or Sites mutation for confirmation, owner authentication
 /// (when required by RFC 0023 S4), and sealed compare-before-write persistence.
 func prepareSettingsPaneWrite(
@@ -755,7 +1112,20 @@ func prepareSettingsPaneWrite(
         fileSettings: inspected.settings,
         seal: inspected.seal)
 
+    let isResetMutation: Bool
+    if case .resetSetting = mutation { isResetMutation = true } else { isResetMutation = false }
+
+    // SECURITY (HIGH #2): When an inherited launch-environment value fails strict
+    // validation (for example trailing slash/path origins, uppercase/colon schemes,
+    // duplicates, or >64 entries accepted by the daemon's lenient reader), refuse
+    // every non-reset edit fail-closed so writing a settings file entry can never
+    // silently replace and drop the inherited env list.
+    if !isResetMutation, resolved.blocksEditsDueToInheritedEnv, let badCode = resolved.invalidInheritedCode {
+        return .failure(.unusualInheritedEnv(code: badCode))
+    }
+
     let timestamp = formatDesktopTimestamp(now)
+    var strippedOtherPaneCount = 0
     let migratedBase: DaemonSettings
     if let existing = inspected.settings {
         let migrated = migrateDaemonSettingsToV2(existing, addedTimestamp: timestamp)
@@ -764,15 +1134,34 @@ func prepareSettingsPaneWrite(
         } else {
             // SECURITY: Strip unverified allows and widening settings from a tampered
             // or unsealed disk file so proposed bytes and saved settings never bless them.
-            migratedBase = sanitizeDesktopAllowsForSealedWrite(
+            let cleaned = sanitizeDesktopAllowsForSealedWrite(
                 migrated,
                 verifiedPriorAllows: [:],
                 verifiedPriorDesktopApp: nil,
                 verifiedPriorAxTree: [],
                 verifiedPriorSettings: [:])
+            strippedOtherPaneCount = migrated.settings.keys.filter { key in
+                settingSpec(id: key)?.pane != spec.pane && cleaned.settings[key] == nil
+            }.count
+            migratedBase = cleaned
         }
     } else {
         migratedBase = DaemonSettings(version: daemonSettingsVersionV2)
+    }
+
+    var sanitizedBaseline = migratedBase
+    sanitizedBaseline.desktopListsGeneration = nil
+    sanitizedBaseline.desktopListsSeal = nil
+    let sanitizedBaseBytes: Data?
+    if inspected.settings != nil {
+        switch encodeDaemonSettings(sanitizedBaseline) {
+        case .failure(let err):
+            return .failure(.encodeFailed(err))
+        case .success(let encoded):
+            sanitizedBaseBytes = encoded
+        }
+    } else {
+        sanitizedBaseBytes = nil
     }
 
     var nextSettings = migratedBase
@@ -799,7 +1188,6 @@ func prepareSettingsPaneWrite(
             }
             nextList.removeAll { $0 == hook }
         }
-        // Keep canonical confirm-hook order for deterministic file output.
         let nextSet = Set(nextList)
         let orderedNext = orderedConfirmHooks.filter { nextSet.contains($0) }
         let value = SettingValue.stringList(orderedNext)
@@ -906,36 +1294,47 @@ func prepareSettingsPaneWrite(
         proposedAfterBytes = encoded
     }
 
-    // Evaluate RFC 0023 S4 gate on the real before -> after file bytes.
-    let fileDecision = evaluateSettingsBytesGate(
+    // SECURITY (HIGH #1): Evaluate ALL THREE gates and take the STRICTEST
+    // (`owner > sheet > none`), so an unverified/unsealed/stale-seal planted file
+    // can NEVER make a widening write look like a no-op:
+    //   1. `rawFileDecision`: raw on-disk bytes -> proposed bytes
+    //   2. `sanitizedDecision`: verified/sanitized baseline -> proposed bytes
+    //   3. `effectiveEval`: displayed/effective list -> proposed setting value
+    let rawFileDecision = evaluateSettingsBytesGate(
         beforeData: inspected.expectedBytes,
         afterData: proposedAfterBytes)
-    if let invalidCode = fileDecision.invalidCode {
+    if let invalidCode = rawFileDecision.invalidCode {
         return .failure(.invalidProposal(code: invalidCode))
     }
 
-    // Also guard against loosening a stricter valid inherited env value when
-    // copying it into the file on an explicit edit.
-    var effectiveGate = fileDecision.gate
-    var wideningChanges = fileDecision.wideningChanges
-    if !isReset, resolved.source == .launchEnvironment,
-        let inheritedItems = resolved.validInheritedItems,
-        let newVal = nextSettings.settings[spec.id]
-    {
-        let inheritedEval = evaluateSettingChange(
-            spec: spec,
-            before: .stringList(inheritedItems),
-            after: newVal)
-        if inheritedEval.widens {
-            effectiveGate = SettingGate.strictest(effectiveGate, inheritedEval.gate)
-            if !wideningChanges.contains(where: { $0.id == spec.id }) {
-                wideningChanges.append(SettingsGateChange(
-                    id: spec.id, pane: spec.pane, gate: inheritedEval.gate, ownerItems: inheritedEval.ownerItems))
-            }
-        }
+    let sanitizedDecision = evaluateSettingsBytesGate(
+        beforeData: sanitizedBaseBytes,
+        afterData: proposedAfterBytes)
+    if let invalidCode = sanitizedDecision.invalidCode {
+        return .failure(.invalidProposal(code: invalidCode))
     }
 
-    let effectiveDecision = SettingsGateDecision(
+    var effectiveGate = SettingGate.strictest(rawFileDecision.gate, sanitizedDecision.gate)
+    var wideningChanges = mergeWideningChanges(
+        rawFileDecision.wideningChanges, sanitizedDecision.wideningChanges)
+
+    let afterEffectiveVal: SettingValue =
+        isReset
+        ? .stringList(defaultStringList(for: spec))
+        : (nextSettings.settings[spec.id] ?? .stringList(defaultStringList(for: spec)))
+    let effectiveEval = evaluateSettingChange(
+        spec: spec,
+        before: .stringList(resolved.effectiveItems),
+        after: afterEffectiveVal)
+    if effectiveEval.widens {
+        effectiveGate = SettingGate.strictest(effectiveGate, effectiveEval.gate)
+        wideningChanges = mergeWideningChanges(
+            wideningChanges,
+            [SettingsGateChange(
+                id: spec.id, pane: spec.pane, gate: effectiveEval.gate, ownerItems: effectiveEval.ownerItems)])
+    }
+
+    let combinedDecision = SettingsGateDecision(
         gate: effectiveGate,
         wideningChanges: wideningChanges,
         invalidCode: nil)
@@ -955,37 +1354,29 @@ func prepareSettingsPaneWrite(
     ]
 
     if effectiveGate != .none {
-        let riskBefore: [String]
-        let riskAfter: [String]
-        if isReset {
-            riskBefore = resolved.effectiveItems
-            riskAfter = defaultStringList(for: spec)
+        let riskAfter = isReset ? defaultStringList(for: spec) : afterDisplayList
+        let sanitizedBeforeList: [String]
+        if case .stringList(let list) = sanitizedBaseline.settings[spec.id] {
+            sanitizedBeforeList = list
         } else {
-            // Compare against both the displayed effective list and the file's previous list
-            // (default when unset in file) so inherited env adoption clearly states every risk.
-            let fileBefore: [String]
-            if let existing = inspected.settings,
-                case .stringList(let list) = existing.settings[spec.id],
-                inspected.seal == .verified
-            {
-                fileBefore = list
-            } else {
-                fileBefore = defaultStringList(for: spec)
-            }
-            riskBefore = fileBefore
-            riskAfter = afterDisplayList
+            sanitizedBeforeList = defaultStringList(for: spec)
         }
         var risks = wideningRiskParagraphs(
-            spec: spec, beforeList: riskBefore, afterList: riskAfter, strings: strings)
-        if !isReset, resolved.source == .launchEnvironment {
-            for r in wideningRiskParagraphs(
-                spec: spec, beforeList: resolved.effectiveItems, afterList: afterDisplayList, strings: strings)
-                where !risks.contains(r)
-            {
-                risks.append(r)
-            }
+            spec: spec, beforeList: resolved.effectiveItems, afterList: riskAfter, strings: strings)
+        for r in wideningRiskParagraphs(
+            spec: spec, beforeList: sanitizedBeforeList, afterList: riskAfter, strings: strings)
+            where !risks.contains(r)
+        {
+            risks.append(r)
         }
         paragraphs.append(contentsOf: risks)
+    }
+
+    if strippedOtherPaneCount > 0 {
+        let strippedKey = strippedOtherPaneCount == 1
+            ? "settings-write.sheet.stripped-unverified.one"
+            : "settings-write.sheet.stripped-unverified.other"
+        paragraphs.append(strings.text(strippedKey, ["count": String(strippedOtherPaneCount)]))
     }
 
     if isReset && resolved.hasRawInheritedEnv {
@@ -1015,10 +1406,11 @@ func prepareSettingsPaneWrite(
         settingId: spec.id,
         gate: effectiveGate,
         expectedBeforeBytes: inspected.expectedBytes,
+        sanitizedBeforeBytes: sanitizedBaseBytes,
         proposedAfterBytes: proposedAfterBytes)
 
     let authReason: String? = effectiveGate == .owner
-        ? settingsOwnerAuthenticationReason(effectiveDecision)
+        ? settingsOwnerAuthenticationReason(combinedDecision)
         : nil
 
     return .success(PreparedSettingsPaneWrite(
@@ -1027,12 +1419,14 @@ func prepareSettingsPaneWrite(
         confirmation: confirmation,
         nextSettings: nextSettings,
         expectedBeforeBytes: inspected.expectedBytes,
+        sanitizedBeforeBytes: sanitizedBaseBytes,
         proposedAfterBytes: proposedAfterBytes,
         authorizedSettingValues: authorizedValues,
-        decision: fileDecision,
+        decision: combinedDecision,
         effectiveGate: effectiveGate,
         changeDigest: digest,
         authenticationReason: authReason,
+        strippedUnverifiedOtherPaneCount: strippedOtherPaneCount,
         warns: effectiveGate != .none,
         isReset: isReset))
 }

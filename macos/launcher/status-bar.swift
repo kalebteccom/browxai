@@ -1377,7 +1377,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 strings: strings,
                 restartDaemon: {
                     label.map { performDaemonRestart(label: $0) }
-                        ?? "Restart refused (unexpected agent label)"
+                        ?? strings.text("settings-write.restart-refused")
                 })
             switch outcome {
             case .refused(let message):

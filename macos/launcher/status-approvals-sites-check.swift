@@ -624,6 +624,13 @@ extension StatusModelCheck {
             input: tamperedInput, strings: enStrings, now: fixedNow)
         {
             check(
+                legitSave.strippedUnverifiedOtherPaneCount == 2,
+                "s7: strippedUnverifiedOtherPaneCount counts 2 tampered keys from other panes")
+            check(
+                legitSave.confirmation.paragraphs.contains(
+                    "This also removes 2 unverified settings from other panes."),
+                "s7: sheet notes plural unverified keys stripped from other panes")
+            check(
                 legitSave.authorizedSettingValues == ["sites.blockedOrigins": .stringList(["https://evil.example"])],
                 "s7: authorizedSettingValues contains ONLY the user's edited Sites setting")
             let saveOut = performSettingsPaneWrite(
@@ -732,6 +739,357 @@ extension StatusModelCheck {
         } else {
             check(false, "s7: Spanish scheme write should prepare cleanly")
         }
+        // 13. HIGH #1: Unverified-seal raw-before-bytes gate bypasses (unsealed, stale-generation, missing-key)
+        let bypassHome = tempRoot.appendingPathComponent("bypass-home", isDirectory: true).path
+        try? fm.createDirectory(
+            atPath: bypassHome + "/Library/Application Support/Browxai",
+            withIntermediateDirectories: true, attributes: nil)
+        let bypassPath = daemonSettingsPath(home: bypassHome)
+
+        // 13a. Unsealed planted approvals.confirmRequired missing byob_action + unsealed sites.extraSchemes = ["chrome"]
+        let plantedUnsealed = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            settings: [
+                "approvals.confirmRequired": .stringList([
+                    "navigate_off_allowlist", "native_device_app", "native_desktop_app",
+                ]),
+                "sites.extraSchemes": .stringList(["chrome"]),
+            ])
+        if case .success(let plantedBytes) = encodeDaemonSettings(plantedUnsealed) {
+            try? plantedBytes.write(to: URL(fileURLWithPath: bypassPath))
+        } else {
+            check(false, "s7: encoding planted unsealed file should succeed")
+        }
+
+        // Keychain has a key (so seal fails with .sealMissing)
+        let bypassKc = makeKeychain()
+        _ = bypassKc.write(DesktopSealKeychainRecord(key: fixedKey, generation: 2, lastGoodPermaban: []))
+        let unsealedInput = readSettingsPaneInput(
+            environment: [:], daemonState: .stopped, keychain: bypassKc, home: bypassHome)
+        let unsealedApprovalsPane = buildApprovalsPane(unsealedInput, strings: enStrings)
+        check(
+            unsealedApprovalsPane.source == .default
+                && unsealedApprovalsPane.rows.first(where: { $0.hook == "byob_action" })?.isOn == true,
+            "s7: unsealed planted approvals falls back to default (byob_action ON)")
+
+        if case .success(let toggleByobOff) = prepareSettingsPaneWrite(
+            .toggleConfirmHook(hook: "byob_action", enabled: false),
+            input: unsealedInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                toggleByobOff.effectiveGate == .owner && toggleByobOff.needsOwnerAuthentication,
+                "s7 HIGH#1: turning byob_action off over unsealed planted file MUST require .owner")
+            check(
+                toggleByobOff.authenticationReason == "change Approvals in its settings file",
+                "s7 HIGH#1: unsealed planted approvals carries proper Approvals auth reason")
+            check(
+                toggleByobOff.strippedUnverifiedOtherPaneCount == 1,
+                "s7 LOW#4: singular stripped other-pane count when 1 unverified Sites key is dropped")
+            check(
+                toggleByobOff.confirmation.paragraphs.contains(
+                    "This also removes 1 unverified setting from other panes."),
+                "s7 LOW#4: singular English stripped-unverified line shown in sheet")
+            let noAuthRes = performSettingsPaneWrite(
+                toggleByobOff,
+                authProof: nil,
+                environment: [:],
+                daemonState: .stopped,
+                strings: enStrings,
+                keychain: bypassKc,
+                home: bypassHome,
+                now: fixedNow,
+                generateKey: { fixedKey },
+                restartDaemon: { "" })
+            check(
+                noAuthRes == .refused(enStrings.text("settings-write.auth-required")),
+                "s7 HIGH#1: performSettingsPaneWrite refuses nil proof on unsealed planted approvals")
+        } else {
+            check(false, "s7 HIGH#1: preparing byob_action off over unsealed file should succeed")
+        }
+
+        if case .success(let addPlantedScheme) = prepareSettingsPaneWrite(
+            .addExtraScheme(scheme: "chrome"),
+            input: unsealedInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                addPlantedScheme.effectiveGate == .owner && addPlantedScheme.needsOwnerAuthentication,
+                "s7 HIGH#1: adding chrome over unsealed planted sites.extraSchemes MUST require .owner")
+            check(
+                addPlantedScheme.authenticationReason == "change Sites in its settings file",
+                "s7 HIGH#1: unsealed planted scheme carries proper Sites auth reason")
+            let noAuthRes = performSettingsPaneWrite(
+                addPlantedScheme,
+                authProof: nil,
+                environment: [:],
+                daemonState: .stopped,
+                strings: enStrings,
+                keychain: bypassKc,
+                home: bypassHome,
+                now: fixedNow,
+                generateKey: { fixedKey },
+                restartDaemon: { "" })
+            check(
+                noAuthRes == .refused(enStrings.text("settings-write.auth-required")),
+                "s7 HIGH#1: performSettingsPaneWrite refuses nil proof on unsealed planted scheme")
+        } else {
+            check(false, "s7 HIGH#1: preparing chrome scheme over unsealed file should succeed")
+        }
+
+        // 13b. Missing keychain key with planted file also demands .owner
+        let missingKeyInput = readSettingsPaneInput(
+            environment: [:], daemonState: .stopped, keychain: makeKeychain(), home: bypassHome)
+        if case .success(let missingKeyScheme) = prepareSettingsPaneWrite(
+            .addExtraScheme(scheme: "chrome"),
+            input: missingKeyInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                missingKeyScheme.effectiveGate == .owner && missingKeyScheme.needsOwnerAuthentication,
+                "s7 HIGH#1: missing-key planted sites.extraSchemes MUST require .owner")
+        } else {
+            check(false, "s7 HIGH#1: missing-key scheme prepare should succeed")
+        }
+
+        // 13c. Stale-generation sealed file (file.gen=1 < keychain.gen=5) also demands .owner
+        let staleHome = tempRoot.appendingPathComponent("stale-seal-home", isDirectory: true).path
+        try? fm.createDirectory(
+            atPath: staleHome + "/Library/Application Support/Browxai",
+            withIntermediateDirectories: true, attributes: nil)
+        if case .success(let staleSealed) = sealDaemonSettings(plantedUnsealed, key: fixedKey, generation: 1),
+            case .success(let staleBytes) = encodeDaemonSettings(staleSealed)
+        {
+            try? staleBytes.write(to: URL(fileURLWithPath: daemonSettingsPath(home: staleHome)))
+        } else {
+            check(false, "s7 HIGH#1: sealing gen-1 file should succeed")
+        }
+        let newerKc = makeKeychain()
+        _ = newerKc.write(DesktopSealKeychainRecord(key: fixedKey, generation: 5, lastGoodPermaban: []))
+        let staleSealInput = readSettingsPaneInput(
+            environment: [:], daemonState: .stopped, keychain: newerKc, home: staleHome)
+        if case .success(let staleByobOff) = prepareSettingsPaneWrite(
+            .toggleConfirmHook(hook: "byob_action", enabled: false),
+            input: staleSealInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                staleByobOff.effectiveGate == .owner && staleByobOff.needsOwnerAuthentication,
+                "s7 HIGH#1: stale-generation planted approvals MUST require .owner")
+        } else {
+            check(false, "s7 HIGH#1: stale-generation approvals prepare should succeed")
+        }
+        if case .success(let staleScheme) = prepareSettingsPaneWrite(
+            .addExtraScheme(scheme: "chrome"),
+            input: staleSealInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                staleScheme.effectiveGate == .owner && staleScheme.needsOwnerAuthentication,
+                "s7 HIGH#1: stale-generation planted scheme MUST require .owner")
+        } else {
+            check(false, "s7 HIGH#1: stale-generation scheme prepare should succeed")
+        }
+
+        // Spanish singular & plural stripped-unverified sheet lines
+        if case .success(let esSingularStripped) = prepareSettingsPaneWrite(
+            .toggleConfirmHook(hook: "byob_action", enabled: false),
+            input: unsealedInput, strings: esStrings, now: fixedNow)
+        {
+            check(
+                esSingularStripped.confirmation.paragraphs.contains(
+                    "Esto también quita 1 ajuste no verificado de otros paneles."),
+                "s7 LOW#4: singular Spanish stripped-unverified line shown in sheet")
+        }
+        if case .success(let esPluralStripped) = prepareSettingsPaneWrite(
+            .addOrigin(settingId: "sites.blockedOrigins", origin: "https://evil.example"),
+            input: tamperedInput, strings: esStrings, now: fixedNow)
+        {
+            check(
+                esPluralStripped.confirmation.paragraphs.contains(
+                    "Esto también quita 2 ajustes no verificados de otros paneles."),
+                "s7 LOW#4: plural Spanish stripped-unverified line shown in sheet")
+        }
+
+        // 14. HIGH #2: Lenient daemon env values (trailing slash, path, uppercase/colon scheme,
+        //     duplicates, >64 items) display normalized daemon view with "Unusual format" tag
+        //     and REFUSE edits fail-closed so they are never silently overwritten!
+        // 14a. Trailing slash on blocked origins
+        let trailingSlashInput = SettingsPaneInput(
+            settingsFile: .absent,
+            environment: ["BROWX_BLOCKED_ORIGINS": "https://ads.example.com/,https://evil.test"])
+        let trailingSlashPane = buildSitesPane(trailingSlashInput, strings: enStrings)
+        let blockedSec = trailingSlashPane.sections.first(where: { $0.settingId == "sites.blockedOrigins" })
+        check(
+            blockedSec?.source == .launchEnvironment
+                && blockedSec?.rows.map(\.value) == ["https://ads.example.com", "https://evil.test"],
+            "s7 HIGH#2: trailing-slash blocked env displays daemon-normalized origins")
+        check(
+            blockedSec?.unusualFormatTag == "Unusual format" && blockedSec?.addButton.enabled == false,
+            "s7 HIGH#2: trailing-slash blocked env shows Unusual format tag and disables edits")
+        check(
+            prepareSettingsPaneWrite(
+                .addOrigin(settingId: "sites.blockedOrigins", origin: "https://tracker.test"),
+                input: trailingSlashInput, strings: enStrings, now: fixedNow)
+                == .failure(.unusualInheritedEnv(code: "invalid-origin")),
+            "s7 HIGH#2: adding origin over trailing-slash env refuses fail-closed")
+
+        // 14b. Path on allowed origins
+        let pathOriginInput = SettingsPaneInput(
+            settingsFile: .absent,
+            environment: ["BROWX_ALLOWED_ORIGINS": "https://x.com/login"])
+        let pathOriginPane = buildSitesPane(pathOriginInput, strings: enStrings)
+        let allowedSec = pathOriginPane.sections.first(where: { $0.settingId == "sites.allowedOrigins" })
+        check(
+            allowedSec?.source == .launchEnvironment
+                && allowedSec?.rows.map(\.value) == ["https://x.com"]
+                && allowedSec?.unusualFormatTag == "Unusual format"
+                && allowedSec?.addButton.enabled == false,
+            "s7 HIGH#2: path origin env displays normalized host with Unusual format tag and disables edits")
+        check(
+            prepareSettingsPaneWrite(
+                .addOrigin(settingId: "sites.allowedOrigins", origin: "https://y.com"),
+                input: pathOriginInput, strings: enStrings, now: fixedNow)
+                == .failure(.unusualInheritedEnv(code: "invalid-origin")),
+            "s7 HIGH#2: adding origin over path-origin env refuses fail-closed")
+
+        // 14c. Uppercase / colon scheme
+        let colonSchemeInput = SettingsPaneInput(
+            settingsFile: .absent,
+            environment: ["BROWX_NAVIGATE_EXTRA_SCHEMES": "Chrome,chrome:"])
+        let colonSchemePane = buildSitesPane(colonSchemeInput, strings: enStrings)
+        let schemeSec = colonSchemePane.sections.first(where: { $0.settingId == "sites.extraSchemes" })
+        check(
+            schemeSec?.source == .launchEnvironment
+                && schemeSec?.rows.map(\.value) == ["chrome"]
+                && schemeSec?.unusualFormatTag == "Unusual format"
+                && schemeSec?.addButton.enabled == false,
+            "s7 HIGH#2: uppercase/colon scheme env displays normalized chrome with Unusual format tag")
+        check(
+            prepareSettingsPaneWrite(
+                .addExtraScheme(scheme: "mailto"),
+                input: colonSchemeInput, strings: enStrings, now: fixedNow)
+                == .failure(.unusualInheritedEnv(code: "invalid-scheme")),
+            "s7 HIGH#2: adding scheme over uppercase/colon env refuses fail-closed")
+
+        // 14d. Duplicate confirm hooks
+        let dupHooksInput = SettingsPaneInput(
+            settingsFile: .absent,
+            environment: ["BROWX_CONFIRM_REQUIRED": "byob_action,byob_action"])
+        let dupHooksPane = buildApprovalsPane(dupHooksInput, strings: enStrings)
+        check(
+            dupHooksPane.source == .launchEnvironment
+                && dupHooksPane.unusualFormatTag == "Unusual format"
+                && dupHooksPane.rows.allSatisfy { !$0.enabled }
+                && dupHooksPane.rows.first(where: { $0.hook == "byob_action" })?.isOn == true,
+            "s7 HIGH#2: duplicate confirm hooks env displays deduplicated state and disables switches")
+        check(
+            prepareSettingsPaneWrite(
+                .toggleConfirmHook(hook: "native_secret_type", enabled: true),
+                input: dupHooksInput, strings: enStrings, now: fixedNow)
+                == .failure(.unusualInheritedEnv(code: "duplicate-item")),
+            "s7 HIGH#2: toggling hook over duplicate env refuses fail-closed")
+
+        // 14e. 65 entries (> 64 cap)
+        let sixtyFiveOrigins = (0..<65).map { "https://o\($0).example" }.joined(separator: ",")
+        let overCapInput = SettingsPaneInput(
+            settingsFile: .absent,
+            environment: ["BROWX_BLOCKED_ORIGINS": sixtyFiveOrigins])
+        let overCapPane = buildSitesPane(overCapInput, strings: enStrings)
+        let overCapSec = overCapPane.sections.first(where: { $0.settingId == "sites.blockedOrigins" })
+        check(
+            overCapSec?.source == .launchEnvironment
+                && overCapSec?.rows.count == 65
+                && overCapSec?.unusualFormatTag == "Unusual format"
+                && overCapSec?.addButton.enabled == false,
+            "s7 HIGH#2: 65-entry env displays all 65 origins with Unusual format tag and disables edits")
+        check(
+            prepareSettingsPaneWrite(
+                .addOrigin(settingId: "sites.blockedOrigins", origin: "https://extra.example"),
+                input: overCapInput, strings: enStrings, now: fixedNow)
+                == .failure(.unusualInheritedEnv(code: "too-many-items")),
+            "s7 HIGH#2: editing over 65-entry env refuses fail-closed")
+
+        // 14f. Reset STILL allowed when file explicitly sets the key alongside an unusual env var
+        let resetUnusualHome = tempRoot.appendingPathComponent("reset-unusual-home", isDirectory: true).path
+        try? fm.createDirectory(
+            atPath: resetUnusualHome + "/Library/Application Support/Browxai",
+            withIntermediateDirectories: true, attributes: nil)
+        let resetUnusualKc = makeKeychain()
+        let resetUnusualSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            settings: ["sites.allowedOrigins": .stringList(["https://example.com"])])
+        _ = writeSealedDaemonSettings(
+            resetUnusualSettings,
+            expected: nil,
+            authorizedSettings: ["sites.allowedOrigins": .stringList(["https://example.com"])],
+            keychain: resetUnusualKc,
+            home: resetUnusualHome,
+            now: fixedNow,
+            generateKey: { fixedKey })
+        let fileWithUnusualEnv = readSettingsPaneInput(
+            environment: ["BROWX_ALLOWED_ORIGINS": "https://x.com/login"],
+            daemonState: .stopped,
+            keychain: resetUnusualKc,
+            home: resetUnusualHome)
+        if case .success(let resetOverUnusual) = prepareSettingsPaneWrite(
+            .resetSetting(id: "sites.allowedOrigins"),
+            input: fileWithUnusualEnv, strings: enStrings, now: fixedNow)
+        {
+            check(resetOverUnusual.isReset && resetOverUnusual.effectiveGate == .sheet,
+                "s7 HIGH#2: Reset remains allowed when file sets key alongside unusual inherited env")
+        } else {
+            check(false, "s7 HIGH#2: Reset over unusual inherited env must remain allowed")
+        }
+
+        // 15. MED #3: Fresh PID-matched daemon-effective.json preferred over app environment
+        let freshDaemonRecord = DaemonEffectiveRecord(
+            version: daemonEffectiveVersion,
+            daemonPid: 777,
+            daemonStartedAtEpochMs: 1_765_000_000_000,
+            recordedAt: "2026-12-06T00:00:00Z",
+            settingsFile: EffectiveSettingsFileMetadata(
+                path: daemonSettingsDisplayPath, version: nil, lastWrite: nil,
+                handoffStatus: .applied, failClosedCode: nil, sealFailureCode: nil),
+            entries: [
+                "sites.blockedOrigins": EffectiveSettingEntry(
+                    id: "sites.blockedOrigins",
+                    source: .launchEnvironment,
+                    redacted: false,
+                    value: "https://from-daemon.example",
+                    isSet: nil),
+                "advanced.configReadonly": EffectiveSettingEntry(
+                    id: "advanced.configReadonly",
+                    source: .launchEnvironment,
+                    redacted: false,
+                    value: "1",
+                    isSet: nil),
+            ])
+        let freshHome = tempRoot.appendingPathComponent("fresh-eff-home", isDirectory: true).path
+        try? fm.createDirectory(
+            atPath: freshHome + "/Library/Application Support/Browxai",
+            withIntermediateDirectories: true, attributes: nil)
+        check(
+            writeDaemonEffectiveRecord(freshDaemonRecord, home: freshHome) == .written,
+            "s7 MED#3: wrote fresh daemon-effective.json")
+        let freshRead = readSettingsPaneInput(
+            environment: [:], daemonState: .running(pid: 777), keychain: makeKeychain(), home: freshHome)
+        let freshSites = buildSitesPane(freshRead, strings: enStrings)
+        check(
+            freshSites.sections.first(where: { $0.settingId == "sites.blockedOrigins" })?.rows.map(\.value)
+                == ["https://from-daemon.example"],
+            "s7 MED#3: fresh PID-matched daemon-effective.json supplies launch env even when app env is empty")
+        check(
+            freshSites.configReadonly,
+            "s7 MED#3: fresh PID-matched daemon-effective.json enforces BROWX_CONFIG_READONLY=1")
+
+        // Stale PID record falls back to app process environment
+        let stalePidRead = readSettingsPaneInput(
+            environment: ["BROWX_BLOCKED_ORIGINS": "https://from-app.example"],
+            daemonState: .running(pid: 888),
+            keychain: makeKeychain(),
+            home: freshHome)
+        let stalePidSites = buildSitesPane(stalePidRead, strings: enStrings)
+        check(
+            stalePidSites.sections.first(where: { $0.settingId == "sites.blockedOrigins" })?.rows.map(\.value)
+                == ["https://from-app.example"] && !stalePidSites.configReadonly,
+            "s7 MED#3: stale PID daemon-effective.json falls back to app process environment")
+
         let _ = settingsPath
     }
 }
