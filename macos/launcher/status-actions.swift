@@ -276,19 +276,37 @@ func performStopDesktopHelper(socketPath: String, pollTimeoutSec: TimeInterval =
 }
 
 /// Stop and restart the nested desktop helper so newly granted Screen Recording takes effect.
+/// If the running helper was started outside `--managed` and does not stop, clears the Stop
+/// marker before returning so future daemon launches are not blocked by a stale Stop marker.
 func performRestartDesktopHelper(
     appBundleURL: URL,
     socketPath: String,
-    pollTimeoutSec: TimeInterval = 5.0
+    pollTimeoutSec: TimeInterval = 5.0,
+    strings: AppStrings = .mainBundle
 ) -> String {
-    let stopLine = performStopDesktopHelper(socketPath: socketPath, pollTimeoutSec: pollTimeoutSec)
-    guard stopLine == desktopHelperStoppedLine else {
-        return stopLine
-    }
-    return performStartDesktopHelper(
-        appBundleURL: appBundleURL,
-        socketPath: socketPath,
-        pollTimeoutSec: pollTimeoutSec
+    let markerPath = desktopHelperStopMarkerPath(socketPath: socketPath)
+    return restartDesktopHelperWithSeams(
+        stopMarkerPath: markerPath,
+        writeStopMarker: { writeDesktopHelperStopMarker(at: $0) },
+        clearStopMarker: { clearDesktopHelperStopMarker(at: $0) },
+        waitForStop: {
+            let deadline = CFAbsoluteTimeGetCurrent() + pollTimeoutSec
+            while CFAbsoluteTimeGetCurrent() < deadline {
+                if case .notRunning = probeDesktopHelperHello(socketPath: socketPath, timeoutSec: 0.75) {
+                    return true
+                }
+                usleep(200_000)
+            }
+            return false
+        },
+        startHelper: {
+            performStartDesktopHelper(
+                appBundleURL: appBundleURL,
+                socketPath: socketPath,
+                pollTimeoutSec: pollTimeoutSec
+            )
+        },
+        strings: strings
     )
 }
 
@@ -333,23 +351,24 @@ func requestHelperPermissionsDetailed(
 func performRequestHelperPermissions(
     socketPath: String,
     kind: AppWizardPermissionKind? = nil,
-    timeoutSec: TimeInterval = 2.0
+    timeoutSec: TimeInterval = 2.0,
+    strings: AppStrings = .mainBundle
 ) -> String {
     switch requestHelperPermissionsDetailed(socketPath: socketPath, kind: kind, timeoutSec: timeoutSec) {
     case .notRunning:
-        return "Helper is not running (start helper first)"
+        return strings.text("wizard.permissions.helper-not-running")
     case .error(let reason):
-        return "Permission request failed: \(reason)"
+        return strings.text("wizard.permissions.request-failed", ["reason": reason])
     case .ok(let perms):
         switch kind {
         case .accessibility?:
             return perms.accessibility
-                ? "Accessibility allowed"
-                : "Prompt sent for Accessibility (finish granting in System Settings)"
+                ? strings.text("wizard.permissions.accessibility-allowed")
+                : strings.text("wizard.permissions.accessibility-prompted")
         case .screenRecording?:
             return perms.screenRecording
-                ? "Screen Recording allowed"
-                : "Prompt sent for Screen Recording (finish granting in System Settings)"
+                ? strings.text("wizard.permissions.screen-recording-allowed")
+                : strings.text("wizard.permissions.screen-recording-prompted")
         case nil:
             if perms.accessibility && perms.screenRecording {
                 return "Accessibility and Screen Recording granted"

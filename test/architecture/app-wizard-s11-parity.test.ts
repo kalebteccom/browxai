@@ -83,24 +83,38 @@ describe("RFC 0024 S11 app wizard model parity and build wiring", () => {
     }
   });
 
-  it("S12: consent settings writer compares on-disk bytes against proposal.expectedBeforeBytes before writing proposal.proposedAfterBytes", () => {
+  it("S12: consent settings writer reuses Capabilities pane base-list and two-step toggle with expectedBeforeBytes compare-before-write", () => {
     const wizardIo = read("macos/launcher/status-wizard-io.swift");
+    const wizardModel = read("macos/launcher/status-wizard-model.swift");
+    const capRows = read("macos/launcher/status-capability-rows.swift");
+    const capPaneModel = read("macos/launcher/status-capability-pane-model.swift");
     const statusBar = read("macos/launcher/status-bar.swift");
+    const statusActions = read("macos/launcher/status-actions.swift");
     const buildScript = read("scripts/macos/build-app.sh");
     const runner = read("macos/launcher/status-model-check.swift");
 
+    // Shared base-list helper used by both Capabilities pane and wizard (no parallel copy).
+    expect(capRows).toContain("func capabilityToggleNextList(");
+    expect(capPaneModel).toContain("capabilityToggleNextList(");
+    expect(wizardModel).toContain("capabilityToggleNextList(");
+
+    // Compare-before-write + two-step toggle + post-write effective verification.
     expect(wizardIo).toContain("func writeWizardDesktopAppsChecked(");
     expect(wizardIo).toContain("expectedBeforeBytes: Data?");
     expect(wizardIo).toContain("proposedAfterBytes: Data?");
     expect(wizardIo).toContain("expectedBeforeBytes != currentBytes");
     expect(wizardIo).toContain("replaceSettingsFile(");
     expect(wizardIo).toContain("expected: expectedBeforeBytes");
+    expect(wizardIo).toContain("func prepareWizardDesktopAppsTwoStep(");
+    expect(wizardIo).toContain("func executeWizardDesktopAppsTwoStep(");
+    expect(wizardIo).toContain("wizardEffectiveDesktopAppsEnabled(");
+    expect(wizardIo).toContain("func restartDesktopHelperWithSeams(");
 
-    expect(statusBar).toContain("runWizardDesktopAppsToggleGate(");
-    expect(statusBar).toContain("writeWizardDesktopAppsChecked(");
-    expect(statusBar).toContain("expectedBeforeBytes: proposal.expectedBeforeBytes");
-    expect(statusBar).toContain("proposedAfterBytes: proposal.proposedAfterBytes");
+    expect(statusBar).toContain("prepareWizardDesktopAppsTwoStep(");
+    expect(statusBar).toContain("runWizardDesktopAppsTwoStepGate(");
+    expect(statusBar).toContain("executeWizardDesktopAppsTwoStep(");
     expect(statusBar).toContain("wizardConfirmConsent(");
+    expect(statusActions).toContain("restartDesktopHelperWithSeams(");
 
     // Build and self-check wiring for status-wizard-io.swift (zero *-check.swift in build-app.sh).
     expect(buildScript).toContain("launcher/status-wizard-io.swift");

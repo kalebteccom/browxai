@@ -33,10 +33,12 @@ export const STRINGS_PATHS: Readonly<Record<AppStringsLang, string>> = {
 
 const DESKTOP_KEYS: ReadonlySet<string> = new Set(Object.keys(DESKTOP_EN));
 
-/** True for every catalog key the macOS app reads: doctor findings/text and
- *  all person-facing prompt, notice, and Settings slots (agent.* stays TS-only). */
+/** True for every catalog key the macOS app reads: doctor findings/text,
+ *  app wizard sheet/feedback keys, and all person-facing prompt, notice,
+ *  and Settings slots (agent.* stays TS-only). */
 export function isAppStringKey(key: string): boolean {
   if (key.startsWith("doctor.")) return true;
+  if (key.startsWith("wizard.")) return true;
   if (DESKTOP_KEYS.has(key) && !key.startsWith("agent.")) return true;
   return false;
 }

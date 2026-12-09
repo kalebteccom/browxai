@@ -9,18 +9,26 @@
 //   then routes through W1-W8 `replaceSettingsFile` (which checks `expected` again right
 //   before `rename(2)`). Refuses fail-closed with a friendly retry message on any TOCTOU
 //   mismatch or invalid settings bytes.
+// - Two-step capability toggle (`prepareWizardDesktopAppsTwoStep` /
+//   `executeWizardDesktopAppsTwoStep`): reuses the Capabilities pane's exact base-list
+//   computation (`capabilityToggleNextList`: `file -> BROWX_CAPABILITIES -> defaults`),
+//   reuses `prepareCapabilityChange` / `performCapabilityWriteSteps` for step (i)
+//   `user.capabilities` in `config.json` + step (ii) compare-before-write on
+//   `daemon-settings.json`, and verifies the resulting EFFECTIVE capability set after
+//   writing before returning `.proceed`.
 // - Standalone Example prompt model (`AppWizardExampleSheetModel`): built directly from
-//   `buildWizardExamplePrompt`, carrying `badge == "Example"`, `sendsNothing == true`,
-//   and `recordsNothing == true`. Completely separate from the live approval pipeline.
+//   `buildWizardExamplePrompt`, carrying `badge` ("Example" / "Ejemplo"),
+//   `sendsNothing == true`, and `recordsNothing == true`. Completely separate from the
+//   live approval pipeline.
+// - Restart desktop helper (`restartDesktopHelperWithSeams`): clears the Stop marker on
+//   disk whenever an unmanaged helper refuses to stop, so no stale Stop marker blocks
+//   future daemon launches.
 // - Command-link probing and result wording use S13 (`probeLoginShellPath`,
 //   `probeCommandLinkInput`, `decideCommandLink`, `buildCommandLinkStepModel`) and
 //   surface `recordResult` failures cleanly without leaking internal paths.
 
 import Darwin
 import Foundation
-
-let wizardSettingsChangedRetryMessage =
-    "The Browxai settings file changed while you were reviewing this step. Nothing was changed. Try again."
 
 // MARK: - Compare-before-write consent settings writer
 
@@ -35,37 +43,39 @@ func writeWizardDesktopAppsChecked(
     expectedBeforeBytes: Data?,
     proposedAfterBytes: Data?,
     home: String = NSHomeDirectory(),
-    now: Date = Date()
+    now: Date = Date(),
+    strings: AppStrings = .englishFallback
 ) -> AppWizardConsentOutcome {
     guard let afterData = proposedAfterBytes else {
-        return .failed(message: "The Browxai settings file cannot be updated safely. Nothing was changed.")
+        return .failed(message: strings.text("wizard.consent.cannot-update"))
     }
 
     switch parseDaemonSettings(afterData) {
     case .failure:
-        return .failed(message: "The proposed Browxai settings could not be checked. Nothing was changed.")
+        return .failed(message: strings.text("wizard.consent.cannot-check"))
     case .success(let parsed):
         guard parsed.settingDiagnostics.isEmpty else {
-            return .failed(message: "The proposed Browxai settings contain an invalid value. Nothing was changed.")
+            return .failed(message: strings.text("wizard.consent.invalid-value"))
         }
     }
 
     let gateCheck = evaluateSettingsBytesGate(beforeData: expectedBeforeBytes, afterData: afterData)
     if gateCheck.invalidCode != nil {
-        return .failed(message: "The Browxai settings file cannot be updated safely. Nothing was changed.")
+        return .failed(message: strings.text("wizard.consent.cannot-update"))
     }
 
     let settingsPath = daemonSettingsPath(home: home)
+    let changedRetryMessage = strings.text("wizard.consent.settings-changed")
     switch readCapabilityFile(path: settingsPath, home: home) {
     case .unreadable(let why):
-        return .failed(message: "\(why) Nothing was changed.")
+        return .failed(message: "\(why) \(strings.text("wizard.consent.cancelled"))")
     case .absent:
         if expectedBeforeBytes != nil {
-            return .failed(message: wizardSettingsChangedRetryMessage)
+            return .failed(message: changedRetryMessage)
         }
     case .bytes(let currentBytes):
         if expectedBeforeBytes != currentBytes {
-            return .failed(message: wizardSettingsChangedRetryMessage)
+            return .failed(message: changedRetryMessage)
         }
     }
 
@@ -91,16 +101,246 @@ func writeWizardDesktopAppsChecked(
 func writeWizardDesktopAppsProposal(
     _ proposal: AppWizardDesktopAppsProposal,
     home: String = NSHomeDirectory(),
-    now: Date = Date()
+    now: Date = Date(),
+    strings: AppStrings = .englishFallback
 ) -> AppWizardConsentOutcome {
     guard proposal.decision.invalidCode == nil else {
-        return .failed(message: "The Browxai settings file cannot be updated safely. Nothing was changed.")
+        return .failed(message: strings.text("wizard.consent.cannot-update"))
     }
     return writeWizardDesktopAppsChecked(
         expectedBeforeBytes: proposal.expectedBeforeBytes,
         proposedAfterBytes: proposal.proposedAfterBytes,
         home: home,
-        now: now
+        now: now,
+        strings: strings
+    )
+}
+
+// MARK: - Effective capability set & two-step toggle (reuses Capabilities pane rules)
+
+/// Compute the effective capability set from `CapabilityPaneFiles`:
+/// - When the daemon is running and its live set is known, returns the live set in table order.
+/// - Otherwise computes the expected effective set (`capabilityCeiling` intersected with
+///   the winning `config.json` saved list via `buildCapabilityRows`).
+func wizardEffectiveCapabilities(from files: CapabilityPaneFiles, home: String = NSHomeDirectory()) -> [String] {
+    if case .known(let liveSet) = files.live {
+        let ordered = capabilityTierTable.map(\.name).filter { liveSet.contains($0) }
+        let extra = liveSet.subtracting(Set(capabilityTierTable.map(\.name))).sorted()
+        return ordered + extra
+    }
+    let configLabel = paneConfigLabel(files, home: home)
+    let inputs = capabilityRowInputs(files, busy: false, configLabel: configLabel)
+    return buildCapabilityRows(inputs).filter(\.expected).map(\.name)
+}
+
+func wizardEffectiveDesktopAppsEnabled(from files: CapabilityPaneFiles, home: String = NSHomeDirectory()) -> Bool {
+    wizardEffectiveCapabilities(from: files, home: home).contains("native-desktop")
+}
+
+/// Plan for the wizard's `native-desktop` toggle, reusing both `prepareCapabilityChange`
+/// (two-step `config.json` + `daemon-settings.json` rules) and `evaluateWizardDesktopAppsToggle`
+/// (RFC 0023 S4 bytes gate carrying `expectedBeforeBytes` and `proposedAfterBytes`).
+struct WizardDesktopAppsTwoStepPlan: Equatable {
+    let enableDesktopApps: Bool
+    /// Step (i) on `config.json` (nil when turning off).
+    let savedListStep: SavedListStep?
+    /// True when step (ii) writes `daemon-settings.json`.
+    let needsSettingsWrite: Bool
+    /// RFC 0023 S4 proposal carrying `expectedBeforeBytes` and `proposedAfterBytes`.
+    let proposal: AppWizardDesktopAppsProposal
+    /// Confirmation sheet / owner-auth gate requirements.
+    let needsSheet: Bool
+    let needsOwnerAuthentication: Bool
+    let restartsDaemon: Bool
+    /// Target metadata for reusing `capabilitySwitchWriteFailure` wording.
+    let target: CapabilitySwitchTarget
+}
+
+/// Prepare the wizard's `native-desktop` toggle through the Capabilities pane's two-step
+/// planner (`prepareCapabilityChange`) and RFC 0023 S4's `evaluateWizardDesktopAppsToggle`.
+/// Refuses immediately (before any sheet, auth, or write) when `project.capabilities`,
+/// `BROWX_CONFIG_READONLY`, malformed/unreadable `config.json`, or unusable
+/// `daemon-settings.json` blocks the change.
+func prepareWizardDesktopAppsTwoStep(
+    files: CapabilityPaneFiles,
+    enableDesktopApps: Bool,
+    home: String = NSHomeDirectory(),
+    strings: AppStrings = .englishFallback
+) -> Result<WizardDesktopAppsTwoStepPlan, SettingsEditRefusal> {
+    let prepared: PreparedCapabilityChange
+    switch prepareCapabilityChange(
+        .toggle("native-desktop", on: enableDesktopApps),
+        files: files,
+        busy: false,
+        home: home
+    ) {
+    case .failure(let refusal):
+        return .failure(SettingsEditRefusal(message: refusal.message))
+    case .success(let p):
+        prepared = p
+    }
+
+    let beforeBytes: Data?
+    switch files.settings {
+    case .absent:
+        beforeBytes = nil
+    case .bytes(let data):
+        beforeBytes = data
+    case .unreadable(let why):
+        return .failure(SettingsEditRefusal(message: "\(why) \(strings.text("wizard.consent.cancelled"))"))
+    }
+
+    let proposal = evaluateWizardDesktopAppsToggle(
+        currentSettingsData: beforeBytes,
+        enableDesktopApps: enableDesktopApps,
+        inheritedCapabilities: files.inheritedCapabilities
+    )
+    if proposal.decision.invalidCode != nil || proposal.proposedAfterBytes == nil {
+        return .failure(SettingsEditRefusal(message: strings.text("wizard.consent.cannot-update")))
+    }
+
+    let savedListStep: SavedListStep?
+    let needsSettingsWrite: Bool
+    switch prepared.write {
+    case .turnOn(_, let savedStep, let settings, _):
+        savedListStep = savedStep
+        needsSettingsWrite = (settings != nil)
+    case .settingsFile:
+        savedListStep = nil
+        needsSettingsWrite = true
+    case .removeSavedList:
+        return .failure(SettingsEditRefusal(message: strings.text("wizard.consent.cannot-update")))
+    }
+
+    let needsSheet = proposal.decision.needsSheet || (enableDesktopApps && (savedListStep?.writes == true))
+    let needsOwnerAuth = proposal.decision.needsOwnerAuthentication
+    let target = prepared.target
+        ?? CapabilitySwitchTarget(
+            name: "native-desktop", on: enableDesktopApps, configLabel: paneConfigLabel(files, home: home))
+
+    return .success(
+        WizardDesktopAppsTwoStepPlan(
+            enableDesktopApps: enableDesktopApps,
+            savedListStep: savedListStep,
+            needsSettingsWrite: needsSettingsWrite,
+            proposal: proposal,
+            needsSheet: needsSheet,
+            needsOwnerAuthentication: needsOwnerAuth,
+            restartsDaemon: prepared.restartsDaemon,
+            target: target
+        )
+    )
+}
+
+/// Drive the gate (confirmation sheet + optional owner auth) for a prepared two-step
+/// wizard desktop-apps toggle.
+func runWizardDesktopAppsTwoStepGate(
+    plan: WizardDesktopAppsTwoStepPlan,
+    confirm: (AppWizardDesktopAppsProposal) -> Bool,
+    authenticator: OwnerAuthenticator,
+    strings: AppStrings = .englishFallback,
+    authenticating: () -> Void = {},
+    completion: @escaping (CapabilityChangeGateOutcome) -> Void
+) {
+    if plan.proposal.decision.invalidCode != nil || plan.proposal.proposedAfterBytes == nil {
+        completion(.refused(strings.text("wizard.consent.cannot-update")))
+        return
+    }
+    if plan.needsSheet {
+        guard confirm(plan.proposal) else {
+            completion(.cancelled)
+            return
+        }
+    }
+    guard plan.needsOwnerAuthentication else {
+        completion(.proceed(authenticated: false))
+        return
+    }
+    authenticating()
+    var answered = false
+    authenticator.authenticate(reason: settingsOwnerAuthenticationReason(plan.proposal.decision)) { result in
+        guard !answered else { return }
+        answered = true
+        if let refusal = settingsOwnerAuthenticationRefusal(result, decision: plan.proposal.decision) {
+            completion(.refused(refusal))
+        } else {
+            completion(.proceed(authenticated: true))
+        }
+    }
+}
+
+/// Execute a confirmed two-step wizard desktop-apps toggle:
+/// 1. Step (i): update or verify `config.json` via `performCapabilityWriteSteps`.
+/// 2. Step (ii): if needed, write `daemon-settings.json` strictly through
+///    `writeWizardDesktopAppsChecked(expectedBeforeBytes:proposedAfterBytes:)`.
+/// 3. Restart the daemon when `plan.restartsDaemon` and anything changed.
+/// 4. Re-read `CapabilityPaneFiles` and verify the resulting EFFECTIVE capability set
+///    actually matches `plan.enableDesktopApps` before returning `.proceed`.
+func executeWizardDesktopAppsTwoStep(
+    plan: WizardDesktopAppsTwoStepPlan,
+    home: String = NSHomeDirectory(),
+    now: Date = Date(),
+    strings: AppStrings = .englishFallback,
+    restart: () -> String,
+    reread: () -> CapabilityPaneFiles
+) -> AppWizardConsentOutcome {
+    var steps = CapabilityWriteSteps()
+
+    // Step (i): `config.json` (`user.capabilities` addMissing or keep-check).
+    if let savedStep = plan.savedListStep {
+        let stepOne = performCapabilityWriteSteps(
+            .turnOn("native-desktop", savedList: savedStep, settings: nil, expected: plan.proposal.expectedBeforeBytes),
+            home: home,
+            now: now
+        )
+        steps.savedList = stepOne.savedList
+        steps.savedListCheckFailed = stepOne.savedListCheckFailed
+        if let failure = capabilitySwitchWriteFailure(plan.target, steps: steps) {
+            return .failed(message: failure.line)
+        }
+    }
+
+    // Step (ii): `daemon-settings.json` compare-before-write.
+    if plan.needsSettingsWrite {
+        let settingsOutcome = writeWizardDesktopAppsChecked(
+            expectedBeforeBytes: plan.proposal.expectedBeforeBytes,
+            proposedAfterBytes: plan.proposal.proposedAfterBytes,
+            home: home,
+            now: now,
+            strings: strings
+        )
+        switch settingsOutcome {
+        case .proceed:
+            steps.settings = .written(hadBackup: plan.proposal.expectedBeforeBytes != nil)
+        case .failed(let message):
+            steps.settings = .refused(message)
+            if let failure = capabilitySwitchWriteFailure(plan.target, steps: steps) {
+                return .failed(message: failure.line)
+            }
+            return .failed(message: message)
+        case .cancelled(let message):
+            return .cancelled(message: message)
+        }
+    }
+
+    // Restart running daemon if any file changed so the new capabilities become effective.
+    if plan.restartsDaemon && steps.wroteSomething {
+        _ = restart()
+    }
+
+    // Re-read and verify the resulting EFFECTIVE capability set matches the requested state.
+    let refreshed = reread()
+    let effectiveOn = wizardEffectiveDesktopAppsEnabled(from: refreshed, home: home)
+    if plan.enableDesktopApps && !effectiveOn {
+        return .failed(message: strings.text("wizard.consent.desktop-still-off"))
+    }
+    if !plan.enableDesktopApps && effectiveOn {
+        return .failed(message: strings.text("wizard.consent.desktop-still-on"))
+    }
+
+    return .proceed(
+        expectedBeforeBytes: plan.proposal.expectedBeforeBytes,
+        proposedAfterBytes: plan.proposal.proposedAfterBytes
     )
 }
 
@@ -114,22 +354,24 @@ struct WizardDesktopAppsConfirmCopy: Equatable {
     let warns: Bool
 }
 
-func wizardDesktopAppsConfirmationCopy(_ proposal: AppWizardDesktopAppsProposal) -> WizardDesktopAppsConfirmCopy {
+func wizardDesktopAppsConfirmationCopy(
+    _ proposal: AppWizardDesktopAppsProposal,
+    strings: AppStrings = .englishFallback
+) -> WizardDesktopAppsConfirmCopy {
     if proposal.enableDesktopApps {
         return WizardDesktopAppsConfirmCopy(
-            title: "Turn on desktop apps?",
-            body:
-                "Agents connected to Browxai will be able to ask to read or control Mac apps you allow. Browxai still asks before opening an app, and the next step guides you through Accessibility and Screen Recording.",
-            confirmTitle: "Turn on",
-            cancelTitle: "Cancel",
+            title: strings.text("wizard.consent.confirm-on.title"),
+            body: strings.text("wizard.consent.confirm-on.body"),
+            confirmTitle: strings.text("wizard.consent.confirm-on.confirm"),
+            cancelTitle: strings.text("wizard.consent.confirm.cancel"),
             warns: proposal.decision.needsOwnerAuthentication
         )
     }
     return WizardDesktopAppsConfirmCopy(
-        title: "Turn off desktop apps?",
-        body: "Agents connected to Browxai will only drive browsers until you turn desktop apps back on.",
-        confirmTitle: "Turn off",
-        cancelTitle: "Cancel",
+        title: strings.text("wizard.consent.confirm-off.title"),
+        body: strings.text("wizard.consent.confirm-off.body"),
+        confirmTitle: strings.text("wizard.consent.confirm-off.confirm"),
+        cancelTitle: strings.text("wizard.consent.confirm.cancel"),
         warns: false
     )
 }
@@ -154,16 +396,40 @@ struct AppWizardExampleSheetModel: Equatable {
 func buildWizardExampleSheetModel(strings: AppStrings = .englishFallback) -> AppWizardExampleSheetModel {
     let example = buildWizardExamplePrompt(strings: strings)
     return AppWizardExampleSheetModel(
-        windowTitle: "Example approval prompt",
+        windowTitle: strings.text("wizard.example.window-title"),
         badge: example.badge,
         title: example.content.title,
         body: example.content.informative,
         note: example.note,
         sampleButtons: example.content.buttons,
-        dismissTitle: "Close example",
+        dismissTitle: strings.text("wizard.example.close"),
         sendsNothing: example.sendsNothing,
         recordsNothing: example.recordsNothing
     )
+}
+
+// MARK: - Desktop helper restart seam (clears Stop marker if unmanaged helper stays up)
+
+/// Restart the desktop helper safely without leaving a stale Stop marker on disk if the
+/// running helper was started unmanaged (outside `--managed`).
+func restartDesktopHelperWithSeams(
+    stopMarkerPath: String,
+    writeStopMarker: (String) -> String?,
+    clearStopMarker: (String) -> String?,
+    waitForStop: () -> Bool,
+    startHelper: () -> String,
+    strings: AppStrings = .englishFallback
+) -> String {
+    if writeStopMarker(stopMarkerPath) != nil {
+        return strings.text("wizard.permissions.stop-failed")
+    }
+    guard waitForStop() else {
+        // Unmanaged helper did not exit: clear the Stop marker immediately so a future
+        // daemon launch is never blocked by a stale Stop marker.
+        _ = clearStopMarker(stopMarkerPath)
+        return strings.text("wizard.permissions.restart-unmanaged")
+    }
+    return startHelper()
 }
 
 // MARK: - Per-permission request & Screen Recording relaunch state tracker
@@ -236,31 +502,38 @@ func readWizardSettingsBytes(home: String = NSHomeDirectory()) -> Result<Data?, 
     }
 }
 
-/// Read the effective capability set for `AppWizardFacts`:
-/// 1. When the daemon is running and `daemon-effective.json` is valid, applied, and matches
-///    the running PID (or has no PID mismatch), read `capabilities.enabled` from it.
-/// 2. Otherwise fall back to `daemon-settings.json` (`capabilities`).
-/// 3. Otherwise fall back to `defaultCapabilityNames`.
+/// Read the effective capability set for `AppWizardFacts`, honoring `daemon-settings.json`,
+/// inherited `BROWX_CAPABILITIES`, `config.json` (`user.capabilities` / `project.capabilities`),
+/// and `daemon-effective.json` / live daemon set when running.
 func readWizardEffectiveCapabilities(
     daemon: DaemonState,
-    home: String = NSHomeDirectory()
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    home: String = NSHomeDirectory(),
+    live: LiveCapabilities? = nil
 ) -> [String] {
-    if case .running(let runningPid) = daemon,
+    let resolvedLive: LiveCapabilities
+    if let live = live {
+        resolvedLive = live
+    } else if case .running(let runningPid) = daemon,
         case .valid(let effective) = readDaemonEffectiveRecord(home: home),
         effective.settingsFile.handoffStatus == .applied,
         runningPid == nil || effective.daemonPid == nil || effective.daemonPid == runningPid,
         let rawCaps = effective.entries["capabilities.enabled"]?.value,
         let parsed = splitCapabilityList(rawCaps)
     {
+        // Intersect daemon-effective ceiling with any active saved config list so
+        // `user.capabilities` / `project.capabilities` narrowing is never hidden.
+        let files = readCapabilityPaneFiles(environment: environment, home: home, live: .stopped)
+        let saved = savedLists(files).winning
+        if let winning = saved {
+            return parsed.filter { winning.list.contains($0) }
+        }
         return parsed
+    } else {
+        resolvedLive = (daemon == .stopped) ? .stopped : .unknown
     }
-    if case .bytes(let data) = readCapabilityFile(path: daemonSettingsPath(home: home), home: home),
-        case .success(let settings) = parseDaemonSettings(data),
-        let caps = settings.capabilities
-    {
-        return caps
-    }
-    return defaultCapabilityNames
+    let files = readCapabilityPaneFiles(environment: environment, home: home, live: resolvedLive)
+    return wizardEffectiveCapabilities(from: files, home: home)
 }
 
 /// Summarize connected, stale, and own-server MCP client IDs from live detections.
@@ -380,40 +653,41 @@ func probeWizardCommandLinkSnapshot(
     )
 }
 
-/// Format a friendly, path-free result line for a `CommandLinkInstallResult` (S13 -> S12).
+/// Format a friendly, localized, path-free result line for a `CommandLinkInstallResult` (S13 -> S12).
 /// Surfaces `targetRefusal`, `linkResult` refusals, `recordResult` failures (never silent!),
 /// and the `hash -r` hint when an older link was replaced.
 func formatWizardCommandLinkInstallResult(
     _ result: CommandLinkInstallResult,
     decision: CommandLinkDecision,
-    home: String = NSHomeDirectory()
+    home: String = NSHomeDirectory(),
+    strings: AppStrings = .englishFallback
 ) -> String {
     if let targetRefusal = result.targetRefusal {
         switch targetRefusal {
         case .notInstalledLocation:
-            return "Move Browxai.app to Applications before installing the command line tool."
+            return strings.text("wizard.command.move-to-applications")
         case .signatureInvalid:
-            return "Only the signed Browxai.app can install the command line tool."
+            return strings.text("wizard.command.signed-required")
         case .untrustedBundleChain:
-            return "Browxai.app is in a folder other users can change, so the command was not installed."
+            return strings.text("wizard.command.untrusted-app-folder")
         case .bundleIdentityMismatch, .wrapperMissingOrInvalid:
-            return "This copy of Browxai.app cannot install the command line tool."
+            return strings.text("wizard.command.cannot-install-copy")
         }
     }
     guard let linkResult = result.linkResult else {
-        return "The command line tool could not be installed."
+        return strings.text("wizard.command.install-failed")
     }
     switch linkResult {
     case .refused(let refusal, _):
         switch refusal {
         case .notALink, .foreignLink:
-            return "Another browxai already sits in that folder, so Browxai left it alone."
+            return strings.text("wizard.command.shadowed")
         case .changedSinceDecision, .directoryChanged:
-            return "The target folder changed while installing. Try again."
+            return strings.text("wizard.command.folder-changed")
         case .notWritable, .otherOwner, .groupWritable, .worldWritable, .ancestorWritable, .symlinkInPath:
-            return "That folder is not safe to write right now, so Browxai left it alone."
+            return strings.text("wizard.command.folder-unsafe")
         case .relativePath, .missing, .notDirectory, .ioError:
-            return "The command line tool could not be installed in that folder."
+            return strings.text("wizard.command.folder-failed")
         }
     case .ok(let outcome, _):
         let whereText: String
@@ -430,17 +704,17 @@ func formatWizardCommandLinkInstallResult(
         var base: String
         switch outcome {
         case .created:
-            base = "Installed browxai \(whereText)."
+            base = strings.text("wizard.command.installed", ["location": whereText])
         case .replaced:
-            base = "Replaced the old browxai link \(whereText). \(commandLinkPostReplaceHint)"
+            base = strings.text("wizard.command.replaced", ["location": whereText])
         case .unchanged:
-            base = "browxai is already installed \(whereText)."
+            base = strings.text("wizard.command.already-installed", ["location": whereText])
         }
         if case .noSafeDirectory = decision {
-            base += " Paste the export line above in Terminal to use it right away."
+            base += " " + strings.text("wizard.command.paste-export-hint")
         }
         if result.linkSucceededButRecordFailed {
-            base += " Browxai could not update its uninstall record, so automatic removal later may skip this link."
+            base += " " + strings.text("wizard.command.record-failed")
         }
         return base
     }

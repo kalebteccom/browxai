@@ -499,7 +499,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             cliClientDetections: lastMcp,
             jsonClientDetections: lastMcpJson,
             wrapperPath: wrapper,
-            currentSettingsData: wizardSettingsData
+            currentSettingsData: wizardSettingsData,
+            inheritedCapabilities: splitCapabilityList(ProcessInfo.processInfo.environment["BROWX_CAPABILITIES"])
         )
     }
 
@@ -644,6 +645,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             updateOnboarding()
         case .request(let kind):
             let socketPath = resolveDesktopHelperSocketPath()
+            let strings = AppStrings.mainBundle
             var grantedNow = false
             runAsyncAction(.requestPermissions, then: { [weak self] in
                 self?.wizardPermissionTracker.noteRequested(kind, grantedNow: grantedNow)
@@ -656,22 +658,23 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     switch kind {
                     case .accessibility:
                         return perms.accessibility
-                            ? "Accessibility allowed"
-                            : "Prompt sent for Accessibility (finish granting in System Settings)"
+                            ? strings.text("wizard.permissions.accessibility-allowed")
+                            : strings.text("wizard.permissions.accessibility-prompted")
                     case .screenRecording:
                         return perms.screenRecording
-                            ? "Screen Recording allowed"
-                            : "Prompt sent for Screen Recording (finish granting in System Settings)"
+                            ? strings.text("wizard.permissions.screen-recording-allowed")
+                            : strings.text("wizard.permissions.screen-recording-prompted")
                     }
                 case .notRunning:
-                    return "Helper is not running (start helper first)"
+                    return strings.text("wizard.permissions.helper-not-running")
                 case .error(let reason):
-                    return "Permission request failed: \(reason)"
+                    return strings.text("wizard.permissions.request-failed", ["reason": reason])
                 }
             }
         case .restartHelper:
             let appBundleURL = layout.contents.deletingLastPathComponent()
             let socketPath = resolveDesktopHelperSocketPath()
+            let strings = AppStrings.mainBundle
             runAsyncAction(.startHelper, then: { [weak self] in
                 guard let self = self else { return }
                 let srGranted: Bool = {
@@ -683,7 +686,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.wizardPermissionTracker.noteHelperRestarted(screenRecordingGrantedNow: srGranted)
                 self.updateOnboarding()
             }) {
-                performRestartDesktopHelper(appBundleURL: appBundleURL, socketPath: socketPath)
+                performRestartDesktopHelper(
+                    appBundleURL: appBundleURL, socketPath: socketPath, strings: strings)
             }
         }
     }
@@ -692,9 +696,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard pendingAction == nil, let cmdSnap = wizardCommandLink else { return }
         let stepModel = cmdSnap.stepModel
         guard stepModel.canInstall else { return }
+        let strings = AppStrings.mainBundle
         if stepModel.needsReplaceConfirmation {
-            let title = stepModel.confirmationTitle ?? "Replace the old link?"
-            let body = stepModel.confirmationBody ?? "Browxai can replace the old link so it points to this app instead."
+            let title = stepModel.confirmationTitle ?? strings.text("wizard.command.replace-confirm.title")
+            let body = stepModel.confirmationBody ?? strings.text("wizard.command.replace-confirm.body")
             guard onboarding.runReplaceCommandLinkConfirmation(title: title, body: body) else {
                 return
             }
@@ -703,7 +708,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let decision = cmdSnap.outcome.decision
         let bundleURL = layout.contents.deletingLastPathComponent()
         let home = NSHomeDirectory()
-        wizardState.commandFeedback = "Installing..."
+        wizardState.commandFeedback = strings.text("wizard.command.installing")
         updateOnboarding()
 
         probeQueue.async { [weak self] in
@@ -719,7 +724,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             case .alreadyLinked, .caskManaged, .shadowed:
                 return
             }
-            let message = formatWizardCommandLinkInstallResult(installResult, decision: decision, home: home)
+            let message = formatWizardCommandLinkInstallResult(
+                installResult, decision: decision, home: home, strings: strings)
             let updatedSnap = probeWizardCommandLinkSnapshot(
                 appBundleURL: bundleURL,
                 wrapperPath: resolvedPackagedWrapper(appContents: bundleURL.appendingPathComponent("Contents")),
@@ -778,25 +784,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func handleWizardConsentContinue(snapshot: StatusSnapshot) {
         guard pendingAction == nil else { return }
+        let strings = AppStrings.mainBundle
         let facts = buildWizardFacts(snapshot: snapshot)
         let desiredDesktop = appWizardConsentSwitchState(facts: facts, draft: wizardState.draft)
 
-        // If `daemon-settings.json` was unreadable when probed, fail closed instead of
-        // treating it as absent.
-        if let readErr = wizardSettingsReadError, desiredDesktop != facts.effectiveDesktopAppsEnabled {
-            let t = wizardConfirmConsent(
-                state: wizardState,
-                facts: facts,
-                record: setupRecord,
-                desktopApps: desiredDesktop,
-                outcome: .failed(message: "\(readErr) Nothing was changed."),
-                at: setupStamp(Date())
-            )
-            applyWizardTransition(t)
-            return
-        }
-
-        // No change to `native-desktop`: record consent directly.
+        // No change to effective `native-desktop`: record consent directly.
         if desiredDesktop == facts.effectiveDesktopAppsEnabled {
             let t = wizardConfirmConsent(
                 state: wizardState,
@@ -810,103 +802,186 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
 
-        // Turning `native-desktop` on or off: route through RFC 0023 S4's gate,
-        // then compare-before-write (`writeWizardDesktopAppsChecked`) against
-        // `proposal.expectedBeforeBytes` before writing `proposal.proposedAfterBytes`.
-        runWizardDesktopAppsToggleGate(
-            currentSettingsData: facts.currentSettingsData,
-            enableDesktopApps: desiredDesktop,
-            confirm: { [weak self] proposal in
-                self?.onboarding.runDesktopAppsConfirmation(proposal) ?? false
-            },
-            authenticator: ownerAuthenticator,
-            authenticating: { [weak self] in
+        // Turning `native-desktop` on or off: read fresh CapabilityPaneFiles (`config.json`,
+        // `daemon-settings.json`, `BROWX_CAPABILITIES`, `BROWX_CONFIG_READONLY`, and live
+        // daemon set) so the wizard shares the Capabilities pane's exact two-step rules +
+        // RFC 0023 S4 bytes gate + compare-before-write + post-write effective verification.
+        pendingAction = .capabilityWrite
+        renderCurrentState()
+        let layoutCopy = layout
+        let daemon = snapshot.daemon
+        let socket = snapshot.daemonSocketPath
+        let env = ProcessInfo.processInfo.environment
+        probeQueue.async { [weak self] in
+            let live = probeLiveCapabilities(
+                daemon: daemon, nodePath: layoutCopy.node, cliPath: layoutCopy.cli, socketPath: socket)
+            let files = readCapabilityPaneFiles(environment: env, live: live)
+            DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.pendingAction = .capabilityAuthentication
-                self.renderCurrentState()
-            }
-        ) { [weak self] gateOutcome, proposal in
-            guard let self = self else { return }
-            if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
-            switch gateOutcome {
-            case .cancelled:
-                let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? facts
-                let t = wizardConfirmConsent(
-                    state: self.wizardState,
-                    facts: currentFacts,
-                    record: self.setupRecord,
-                    desktopApps: desiredDesktop,
-                    outcome: .cancelled(message: "Nothing was changed."),
-                    at: setupStamp(Date())
-                )
-                self.applyWizardTransition(t)
-            case .refused(let message):
-                let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? facts
-                let t = wizardConfirmConsent(
-                    state: self.wizardState,
-                    facts: currentFacts,
-                    record: self.setupRecord,
-                    desktopApps: desiredDesktop,
-                    outcome: .failed(message: message),
-                    at: setupStamp(Date())
-                )
-                self.applyWizardTransition(t)
-            case .proceed:
-                self.commitWizardDesktopAppsProposal(proposal, desiredDesktop: desiredDesktop)
+                self.pendingAction = nil
+                self.capabilityFiles = files
+                self.wizardCapabilitiesEffective = wizardEffectiveCapabilities(from: files)
+                switch files.settings {
+                case .absent:
+                    self.wizardSettingsData = nil
+                    self.wizardSettingsReadError = nil
+                case .bytes(let data):
+                    self.wizardSettingsData = data
+                    self.wizardSettingsReadError = nil
+                case .unreadable(let why):
+                    self.wizardSettingsData = nil
+                    self.wizardSettingsReadError = why
+                }
+                let freshFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? facts
+                if desiredDesktop == freshFacts.effectiveDesktopAppsEnabled {
+                    let t = wizardConfirmConsent(
+                        state: self.wizardState,
+                        facts: freshFacts,
+                        record: self.setupRecord,
+                        desktopApps: desiredDesktop,
+                        outcome: .proceed(),
+                        at: setupStamp(Date())
+                    )
+                    self.applyWizardTransition(t)
+                    return
+                }
+                switch prepareWizardDesktopAppsTwoStep(
+                    files: files, enableDesktopApps: desiredDesktop, strings: strings
+                ) {
+                case .failure(let refusal):
+                    let t = wizardConfirmConsent(
+                        state: self.wizardState,
+                        facts: freshFacts,
+                        record: self.setupRecord,
+                        desktopApps: desiredDesktop,
+                        outcome: .failed(message: refusal.message),
+                        at: setupStamp(Date())
+                    )
+                    self.applyWizardTransition(t)
+                case .success(let plan):
+                    runWizardDesktopAppsTwoStepGate(
+                        plan: plan,
+                        confirm: { [weak self] proposal in
+                            self?.onboarding.runDesktopAppsConfirmation(proposal) ?? false
+                        },
+                        authenticator: self.ownerAuthenticator,
+                        strings: strings,
+                        authenticating: { [weak self] in
+                            guard let self = self else { return }
+                            self.pendingAction = .capabilityAuthentication
+                            self.renderCurrentState()
+                        }
+                    ) { [weak self] gateOutcome in
+                        guard let self = self else { return }
+                        if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
+                        switch gateOutcome {
+                        case .cancelled:
+                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? freshFacts
+                            let t = wizardConfirmConsent(
+                                state: self.wizardState,
+                                facts: currentFacts,
+                                record: self.setupRecord,
+                                desktopApps: desiredDesktop,
+                                outcome: .cancelled(message: strings.text("wizard.consent.cancelled")),
+                                at: setupStamp(Date())
+                            )
+                            self.applyWizardTransition(t)
+                        case .refused(let message):
+                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? freshFacts
+                            let t = wizardConfirmConsent(
+                                state: self.wizardState,
+                                facts: currentFacts,
+                                record: self.setupRecord,
+                                desktopApps: desiredDesktop,
+                                outcome: .failed(message: message),
+                                at: setupStamp(Date())
+                            )
+                            self.applyWizardTransition(t)
+                        case .proceed:
+                            self.commitWizardDesktopAppsTwoStep(plan)
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func commitWizardDesktopAppsProposal(
-        _ proposal: AppWizardDesktopAppsProposal,
-        desiredDesktop: Bool
-    ) {
+    private func commitWizardDesktopAppsTwoStep(_ plan: WizardDesktopAppsTwoStepPlan) {
         pendingAction = .capabilityWrite
         renderCurrentState()
         let layoutCopy = layout
         let validatedLabel = validatedCurrentAgentLabel()
+        let env = ProcessInfo.processInfo.environment
+        let strings = AppStrings.mainBundle
         probeQueue.async { [weak self] in
-            let writeOutcome = writeWizardDesktopAppsChecked(
-                expectedBeforeBytes: proposal.expectedBeforeBytes,
-                proposedAfterBytes: proposal.proposedAfterBytes
+            var didRestart = false
+            var latestSnapshot: StatusSnapshot? = nil
+            var latestFiles: CapabilityPaneFiles? = nil
+            let outcome = executeWizardDesktopAppsTwoStep(
+                plan: plan,
+                strings: strings,
+                restart: {
+                    guard let label = validatedLabel, case .running = probeDaemonStatus(label: label) else {
+                        return ""
+                    }
+                    didRestart = true
+                    return performDaemonRestart(label: label)
+                },
+                reread: {
+                    let snap = collectStatusSnapshot(layoutCopy)
+                    latestSnapshot = snap
+                    let live = didRestart
+                        ? probeLiveCapabilitiesAfterRestart(
+                            daemon: snap.daemon, nodePath: layoutCopy.node, cliPath: layoutCopy.cli,
+                            socketPath: snap.daemonSocketPath)
+                        : probeLiveCapabilities(
+                            daemon: snap.daemon, nodePath: layoutCopy.node, cliPath: layoutCopy.cli,
+                            socketPath: snap.daemonSocketPath)
+                    let files = readCapabilityPaneFiles(environment: env, live: live)
+                    latestFiles = files
+                    return files
+                }
             )
-            if case .proceed = writeOutcome,
-                let label = validatedLabel,
-                case .running = probeDaemonStatus(label: label)
-            {
-                _ = performDaemonRestart(label: label)
-            }
-            let freshSnapshot = collectStatusSnapshot(layoutCopy)
+            let freshSnapshot = latestSnapshot ?? collectStatusSnapshot(layoutCopy)
+            let freshFiles = latestFiles ?? readCapabilityPaneFiles(
+                environment: env,
+                live: probeLiveCapabilities(
+                    daemon: freshSnapshot.daemon, nodePath: layoutCopy.node, cliPath: layoutCopy.cli,
+                    socketPath: freshSnapshot.daemonSocketPath)
+            )
             let freshAnswering: Bool? = {
                 if case .running = freshSnapshot.daemon {
                     return probeDaemonSocketAnswering(socketPath: freshSnapshot.daemonSocketPath)
                 }
                 return false
             }()
-            let freshCaps = readWizardEffectiveCapabilities(daemon: freshSnapshot.daemon)
-            let freshSettings = readWizardSettingsBytes()
+            let freshCaps = wizardEffectiveCapabilities(from: freshFiles)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.pendingAction = nil
                 self.lastSnapshot = freshSnapshot
                 self.lastDaemonSocketPath = freshSnapshot.daemonSocketPath
+                self.capabilityFiles = freshFiles
                 self.wizardServiceAnswering = freshAnswering
                 self.wizardCapabilitiesEffective = freshCaps
-                switch freshSettings {
-                case .success(let data):
+                switch freshFiles.settings {
+                case .absent:
+                    self.wizardSettingsData = nil
+                    self.wizardSettingsReadError = nil
+                case .bytes(let data):
                     self.wizardSettingsData = data
                     self.wizardSettingsReadError = nil
-                case .failure(let err):
+                case .unreadable(let why):
                     self.wizardSettingsData = nil
-                    self.wizardSettingsReadError = err.message
+                    self.wizardSettingsReadError = why
                 }
                 let updatedFacts = self.buildWizardFacts(snapshot: freshSnapshot)
                 let t = wizardConfirmConsent(
                     state: self.wizardState,
                     facts: updatedFacts,
                     record: self.setupRecord,
-                    desktopApps: desiredDesktop,
-                    outcome: writeOutcome,
+                    desktopApps: plan.enableDesktopApps,
+                    outcome: outcome,
                     at: setupStamp(Date())
                 )
                 self.applyWizardTransition(t)

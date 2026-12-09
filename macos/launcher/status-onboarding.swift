@@ -260,7 +260,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     /// Present the RFC 0023 S4 confirmation dialog for turning `native-desktop` on or off.
     /// Cancel is the first (default) button; returns true only when the user confirms.
     func runDesktopAppsConfirmation(_ proposal: AppWizardDesktopAppsProposal) -> Bool {
-        let copy = wizardDesktopAppsConfirmationCopy(proposal)
+        let copy = wizardDesktopAppsConfirmationCopy(proposal, strings: .mainBundle)
         let alert = NSAlert()
         alert.alertStyle = copy.warns ? .warning : .informational
         alert.messageText = copy.title
@@ -274,12 +274,13 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     /// Present the "Replace the old link?" confirmation dialog for S13 `.replace`.
     /// Cancel is the first (default) button; returns true only when the user confirms.
     func runReplaceCommandLinkConfirmation(title: String, body: String) -> Bool {
+        let strings = AppStrings.mainBundle
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = title
         alert.informativeText = body
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Replace the old link")
+        alert.addButton(withTitle: strings.text("wizard.consent.confirm.cancel"))
+        alert.addButton(withTitle: strings.text("wizard.command.replace-confirm.confirm"))
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertSecondButtonReturn
     }
