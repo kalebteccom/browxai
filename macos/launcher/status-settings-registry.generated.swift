@@ -334,7 +334,7 @@ private func settingSpecsPart1() -> [SettingSpec] {
         gate: .none, ownerValues: [],
         onInvalid: .ignore, restart: .daemon,
         pane: .tools, control: "picker",
-        title: "Tool profile", keywords: ["tools", "profile", "core", "full"],
+        title: "Tool profile", keywords: ["tools", "profile", "core", "full", "agy-compact"],
         exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
         id: "tools.unstable", env: nil, configKey: "unstable", fileKey: nil,

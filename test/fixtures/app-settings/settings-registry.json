@@ -703,6 +703,10 @@
         {
           "value": "core",
           "env": "core"
+        },
+        {
+          "value": "agy-compact",
+          "env": "agy-compact"
         }
       ],
       "refused": [

@@ -1287,10 +1287,15 @@ capabilities are read once at start, so the listing does not change while the se
 0.18.0 the default was `all`.
 
 `toolProfile` is not in this table either, and it is read once at start the same way. `core`
-lists 24 core tools, the plugin tools and the `tool_catalog` discovery tool, and leaves the rest
-out of `tools/list`. It grants no capability and removes no tool: a call by name to a tool left
-out runs through the same handler and gets the same gate refusal. `tool_catalog` belongs to no
-capability, reads no page and no session, and only names registered tools with their summaries. Its one optional argument, `capability`, narrows the reply to a single group and grants nothing: an unknown value is an error that lists the group names.
+and `agy-compact` list 24 core tools, the plugin tools and the `tool_catalog` discovery tool,
+and leave the rest out of `tools/list` (`agy-compact` also strips prose descriptions from the
+listed descriptors without changing schema validation). Neither profile grants any capability,
+removes any tool, or alters any gate: a call by name to a tool left out runs through the same
+handler and gets the same gate refusal, and `browxai bridge` client-side projection only
+filters the daemon's own `tools/list` response so daemon capability gates stay authoritative.
+`tool_catalog` belongs to no capability, reads no page and no session, and only names registered
+tools with their summaries. Its one optional argument, `capability`, narrows the reply to a
+single group and grants nothing: an unknown value is an error that lists the group names.
 
 `set_config` refuses a loosening patch (`capabilities-not-widenable` or
 `policy-not-loosenable`, naming the keys), and at every start the saved layers are

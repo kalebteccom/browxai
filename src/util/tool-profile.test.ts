@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { CORE_TOOLS, isCoreTool, parseToolProfile, TOOL_CATALOG_TOOL } from "./tool-profile.js";
+import {
+  CORE_TOOLS,
+  isCompactProfile,
+  isCoreSetProfile,
+  isCoreTool,
+  parseToolProfile,
+  TOOL_CATALOG_TOOL,
+} from "./tool-profile.js";
 
 describe("parseToolProfile", () => {
   it("returns undefined for unset and blank, and the profile otherwise", () => {
@@ -7,15 +14,25 @@ describe("parseToolProfile", () => {
     expect(parseToolProfile("  ")).toBeUndefined();
     expect(parseToolProfile("full")).toBe("full");
     expect(parseToolProfile(" CORE ")).toBe("core");
+    expect(parseToolProfile(" AGY-COMPACT ")).toBe("agy-compact");
   });
 
   it("throws on anything else, naming the source and the valid values", () => {
     expect(() => parseToolProfile("lean")).toThrow(
-      /BROWX_TOOL_PROFILE: unknown value "lean"\. Valid: full, core/,
+      /BROWX_TOOL_PROFILE: unknown value "lean"\. Valid: full, core, agy-compact/,
     );
     expect(() => parseToolProfile("lean", "user.toolProfile")).toThrow(
       /^user\.toolProfile: unknown value/,
     );
+  });
+
+  it("classifies narrow and compact profiles accurately", () => {
+    expect(isCoreSetProfile("full")).toBe(false);
+    expect(isCoreSetProfile("core")).toBe(true);
+    expect(isCoreSetProfile("agy-compact")).toBe(true);
+    expect(isCompactProfile("full")).toBe(false);
+    expect(isCompactProfile("core")).toBe(false);
+    expect(isCompactProfile("agy-compact")).toBe(true);
   });
 });
 

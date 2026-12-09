@@ -10,7 +10,7 @@
   ],
   "modes": {
     "toolList": ["all", "enabled"],
-    "toolProfile": ["full", "core"],
+    "toolProfile": ["full", "core", "agy-compact"],
     "chromiumSandbox": ["auto", "on", "off"]
   },
   "cases": [

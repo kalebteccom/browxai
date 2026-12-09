@@ -8,8 +8,10 @@ import { createServer as createNetServer, type Server, type Socket } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { z } from "zod";
 import type { ToolRegistration, ToolResponse } from "../tools/host.js";
 import { SocketTransport } from "../transport/socket-transport.js";
+import { AGY_COMPACT_MAX_TOOL_BYTES, toolDescriptorBytes } from "../util/tool-compact.js";
 import {
   BRIDGE_USAGE,
   ignoredSettings,
@@ -108,11 +110,12 @@ describe("browxai bridge: arguments and the socket path", () => {
 });
 
 describe("browxai bridge: settings it ignores", () => {
-  it("names every BROWX_ variable but BROWX_SOCKET", () => {
+  it("names every BROWX_ variable but BROWX_SOCKET and BROWX_TOOL_PROFILE", () => {
     expect(
       ignoredSettings({
         BROWX_WORKSPACE: "/w",
         BROWX_SOCKET: "/s",
+        BROWX_TOOL_PROFILE: "agy-compact",
         BROWX_CAPABILITIES: "eval",
         BROWX_UNSET: undefined,
         PATH: "/bin",
@@ -528,5 +531,169 @@ describe.skipIf(process.platform === "win32")("browxai bridge against a daemon",
     expect(verbose.err()).toContain("is not a socket");
     expect(verbose.err()).toContain(file);
     expect(verbose.messages()).toEqual([]);
+  });
+});
+
+describe("browxai bridge: client-side tool profile projection", () => {
+  let dir: string;
+  let socketPath: string;
+  let netServer: Server;
+  const sockets = new Set<Socket>();
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "browx-bridge-profile-"));
+    socketPath = join(dir, "d.sock");
+    const echo = (args: unknown): Promise<ToolResponse> =>
+      Promise.resolve({ content: [{ type: "text", text: JSON.stringify(args) }] });
+    const handlers = {
+      handlers: {
+        click: echo,
+        snapshot: echo,
+        eval_js: echo,
+        "acme.lookup": echo,
+      },
+      wireHandlers: {
+        click: echo,
+        snapshot: echo,
+        eval_js: echo,
+        "acme.lookup": echo,
+      },
+      // Simulate daemon capability gating: `click` is disabled on the daemon (not advertised).
+      isToolListed: (name: string) => name !== "click",
+      registrations: new Map<string, ToolRegistration>([
+        [
+          "snapshot",
+          {
+            description: `Read the page as a compact tree. ${"Detailed prose. ".repeat(40)}`,
+            capability: "read",
+            inputSchema: {
+              session: z.string().optional().describe("Long session description ".repeat(20)),
+              maxNodes: z.number().int().min(1).max(2000).optional().describe("Node cap prose."),
+            },
+          },
+        ],
+        [
+          "eval_js",
+          {
+            description: "Run JavaScript in the page.",
+            capability: "eval",
+            inputSchema: { expr: z.string().describe("Expression to evaluate.") },
+          },
+        ],
+      ]),
+    } as unknown as ClientHandlers;
+    netServer = createNetServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      void createClientServer(handlers).connect(new SocketTransport(socket));
+    });
+    await listenPrivate(netServer, socketPath);
+  });
+
+  afterAll(async () => {
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((resolve) => netServer.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const initialize: Msg = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "bridge-profile-test", version: "0.0.0" },
+    },
+  };
+
+  it("exits 2 on an unknown --tool-profile or BROWX_TOOL_PROFILE value", async () => {
+    const pFlag = fakeProcess();
+    expect(await runBridge(["--socket", socketPath, "--tool-profile", "bogus"], pFlag.io)).toBe(2);
+    expect(pFlag.err()).toContain('unknown value "bogus"');
+
+    const pEnv = fakeProcess({ env: { BROWX_SOCKET: socketPath, BROWX_TOOL_PROFILE: "bogus" } });
+    expect(await runBridge([], pEnv.io)).toBe(2);
+    expect(pEnv.err()).toContain('unknown value "bogus"');
+  });
+
+  it("projects tools/list under BROWX_TOOL_PROFILE=agy-compact without adding disabled daemon tools", async () => {
+    const p = fakeProcess({
+      env: { BROWX_SOCKET: socketPath, BROWX_TOOL_PROFILE: "agy-compact" },
+    });
+    const exit = runBridge([], p.io);
+
+    p.send(initialize);
+    await until(() => p.messages().length === 1, "initialize");
+    p.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    p.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    p.send({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "eval_js", arguments: { expr: "1+1" } },
+    });
+    await until(() => p.messages().length === 3, "list and call");
+
+    const byId = new Map(p.messages().map((m) => [m.id, m]));
+    const listed = (byId.get(2)!.result as { tools: Array<Record<string, unknown>> }).tools;
+    // `eval_js` dropped by profile, `click` never re-added because daemon omitted it,
+    // `snapshot` (core) and `acme.lookup` (plugin) kept and compacted.
+    expect(listed.map((t) => t.name).sort()).toEqual(["acme.lookup", "snapshot"]);
+    for (const tool of listed) {
+      expect(toolDescriptorBytes(tool)).toBeLessThanOrEqual(AGY_COMPACT_MAX_TOOL_BYTES);
+      expect(tool).not.toHaveProperty("_meta");
+    }
+    const snap = listed.find((t) => t.name === "snapshot")!;
+    expect(snap.description).toBe("Read the page as a compact tree.");
+    expect(snap.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        session: { type: "string" },
+        maxNodes: { type: "integer", minimum: 1, maximum: 2000 },
+      },
+    });
+    // tools/call still relays untouched (including for omitted tools)
+    const called = byId.get(3)!.result as { content: Array<{ text: string }> };
+    expect(JSON.parse(called.content[0]!.text)).toEqual({ expr: "1+1" });
+
+    p.stdin.end();
+    expect(await exit).toBe(0);
+    expect(p.err()).toBe("");
+  });
+
+  it("supports --tool-profile agy-compact and leaves bridge without profile unchanged", async () => {
+    const compact = fakeProcess();
+    const compactExit = runBridge(
+      ["--socket", socketPath, "--tool-profile", "agy-compact"],
+      compact.io,
+    );
+    compact.send(initialize);
+    await until(() => compact.messages().length === 1, "compact init");
+    compact.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    await until(() => compact.messages().length === 2, "compact list");
+    const compactTools = (
+      compact.messages().find((m) => m.id === 2)!.result as {
+        tools: Array<Record<string, unknown>>;
+      }
+    ).tools;
+    expect(compactTools.map((t) => t.name).sort()).toEqual(["acme.lookup", "snapshot"]);
+    compact.stdin.end();
+    expect(await compactExit).toBe(0);
+
+    const plain = fakeProcess();
+    const plainExit = runBridge(["--socket", socketPath], plain.io);
+    plain.send(initialize);
+    await until(() => plain.messages().length === 1, "plain init");
+    plain.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    await until(() => plain.messages().length === 2, "plain list");
+    const plainTools = (
+      plain.messages().find((m) => m.id === 2)!.result as { tools: Array<Record<string, unknown>> }
+    ).tools;
+    expect(plainTools.map((t) => t.name).sort()).toEqual(["acme.lookup", "eval_js", "snapshot"]);
+    const plainSnap = plainTools.find((t) => t.name === "snapshot")!;
+    expect(String(plainSnap.description)).toContain("Detailed prose.");
+    plain.stdin.end();
+    expect(await plainExit).toBe(0);
   });
 });

@@ -295,6 +295,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     line: "masked.slice(0, max)",
     why: "`capMasked`, the cut of the masked window",
   },
+  {
+    file: "src/util/tool-compact.ts",
+    line: "chars.slice(0, mid)",
+    why: "static MCP tool-registration description prose for tools/list compaction, never page text or secrets",
+  },
 ];
 
 function headCuts(): Array<{ file: string; line: string }> {

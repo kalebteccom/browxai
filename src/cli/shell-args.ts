@@ -2,9 +2,13 @@
 // file, the environment or standard input. The caller passes the environment in, and
 // `shell-input.ts` turns the parsed values into a JSON object.
 
+import { parseToolProfile, type ToolProfile } from "../util/tool-profile.js";
+
 /** Where `browxai call`, `browxai tools` and `browxai bridge` look for the daemon's
  *  socket when no `--socket` is given. There is no default path and no search. */
 export const SOCKET_ENV = "BROWX_SOCKET";
+/** Client-side tool listing profile honored by `browxai bridge` (and the server). */
+export const TOOL_PROFILE_ENV = "BROWX_TOOL_PROFILE";
 /** The session id `browxai call` adds to the arguments when neither `--session` nor
  *  the arguments carry one. */
 export const SESSION_ENV = "BROWX_SESSION";
@@ -194,13 +198,15 @@ export interface BridgeArgs {
   readonly socket: string | undefined;
   /** How long to keep trying the socket at start. 0 tries once. */
   readonly connectTimeoutMs: number;
+  /** Optional client-side tool listing projection (`full`, `core`, or `agy-compact`). */
+  readonly toolProfile: ToolProfile | undefined;
   /** Ask the Browxai app's launcher to start its login agent when no daemon answers. */
   readonly start: boolean;
   readonly verbose: boolean;
 }
 
 const BRIDGE_FLAGS: FlagSpec = {
-  values: ["--socket", "--connect-timeout"],
+  values: ["--socket", "--connect-timeout", "--tool-profile"],
   bools: ["--start", "--verbose"],
 };
 
@@ -218,12 +224,24 @@ export function parseBridgeArgs(
   if (raw !== undefined && !/^\d+$/.test(raw)) {
     return { ok: false, message: "--connect-timeout takes whole milliseconds (0 tries once)" };
   }
+  const flagProfile = values.get("--tool-profile");
+  const rawProfile = flagProfile !== undefined ? clean(flagProfile) : clean(env[TOOL_PROFILE_ENV]);
+  let toolProfile: ToolProfile | undefined;
+  try {
+    toolProfile = parseToolProfile(
+      rawProfile,
+      flagProfile !== undefined ? "--tool-profile" : TOOL_PROFILE_ENV,
+    );
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
   return {
     ok: true,
     value: {
       socket: clean(values.get("--socket")) ?? clean(env[SOCKET_ENV]),
       connectTimeoutMs:
         raw === undefined ? DEFAULT_CONNECT_TIMEOUT_MS : Math.min(Number(raw), MAX_TIMEOUT_MS),
+      toolProfile,
       start: bools.has("--start"),
       verbose: bools.has("--verbose"),
     },

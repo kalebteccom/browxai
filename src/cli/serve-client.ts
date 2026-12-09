@@ -15,13 +15,16 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import { NAME, VERSION, type createServer } from "../server.js";
+import { isCompactProfile, type ToolProfile } from "../util/tool-profile.js";
 import { listedTool } from "./serve-listing.js";
 
 /** What a client connection needs from `createServer`'s result. */
 export type ClientHandlers = Pick<
   Awaited<ReturnType<typeof createServer>>,
   "handlers" | "wireHandlers" | "isToolListed" | "registrations"
->;
+> & {
+  readonly toolProfile?: ToolProfile;
+};
 
 /** A new MCP server for one client connection, not yet connected to a transport. */
 export function createClientServer(browxai: ClientHandlers): McpServer {
@@ -37,10 +40,14 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
   // The full description, the input schema and the capability of each tool (see
   // `listedTool`). The schema is for the client to read: the call handler below does
   // not apply it.
+  const listOpts =
+    browxai.toolProfile !== undefined && isCompactProfile(browxai.toolProfile)
+      ? { compact: true }
+      : undefined;
   mcp.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: Object.keys(browxai.handlers)
       .filter((name) => browxai.isToolListed(name))
-      .map((name) => listedTool(name, browxai.registrations.get(name))),
+      .map((name) => listedTool(name, browxai.registrations.get(name), listOpts)),
   }));
   mcp.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     // The wire form masks a thrown error's message for registered secrets, as the stdio

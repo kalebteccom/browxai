@@ -30,7 +30,7 @@ export function toolProfileRow(
       name: "tool-profile",
       ok: false,
       detail: e instanceof Error ? e.message : String(e),
-      fix: `set BROWX_TOOL_PROFILE or the toolProfile config key to full or core, see ${docsUrl.toolReference}`,
+      fix: `set BROWX_TOOL_PROFILE or the toolProfile config key to full, core or agy-compact, see ${docsUrl.toolReference}`,
     };
   }
   if (profile === "core") {
@@ -38,6 +38,13 @@ export function toolProfileRow(
       name: "tool-profile",
       ok: true,
       detail: `core: tools/list reports ${CORE_TOOLS.length} core tools, plugin tools and tool_catalog. Every other tool stays callable by name.`,
+    };
+  }
+  if (profile === "agy-compact") {
+    return {
+      name: "tool-profile",
+      ok: true,
+      detail: `agy-compact: tools/list reports ${CORE_TOOLS.length} core tools, plugin tools and tool_catalog with compact descriptions and schemas (<= 1,100 bytes each). Every other tool stays callable by name.`,
     };
   }
   return {
