@@ -374,7 +374,7 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
       }),
     ).toMatchObject({ kind: "confirm", category: "browser" });
 
-    // Before expiry, post-P8: allows with audit flag.
+    // Before expiry, post-P8: allows with audit flag and R5 open notice metadata.
     expect(
       desktopAppVerdict("open", mac("company.thebrowser.Browser"), apps, "macos", {
         fileAllows: apps,
@@ -386,6 +386,7 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
     ).toEqual({
       kind: "allow",
       identity: "company.thebrowser.Browser",
+      openNoticeVia: "always-allow-high-reach",
       audit: true,
       category: "browser",
     });

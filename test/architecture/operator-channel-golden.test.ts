@@ -34,6 +34,14 @@ import {
   requestFrame,
   type OperatorPrompt,
 } from "../../src/helper/operator-frames.js";
+import {
+  MAX_DESKTOP_ID_CHARS,
+  MAX_DESKTOP_LIST_ENTRIES,
+  checkDesktopListsFrame,
+  checkDesktopOpenNoticeFrame,
+  desktopOpenNoticeFrame,
+} from "../../src/helper/operator-desktop-frames.js";
+import { validateDesktopListsUpdate } from "../../src/engine/adapters/desktop/desktop-live-lists.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GOLDEN = join(ROOT, "test", "fixtures", "operator-channel");
@@ -44,13 +52,19 @@ function golden<T>(name: string): T {
 
 type Frame = Record<string, unknown>;
 
-/** `{ "$repeat": s, "times": n }` is `s` repeated `n` times, anywhere in a value. */
+/** Expand golden shorthands:
+ *  - `{ "$repeat": s, "times": n, "$prefix"?: p }` -> `(p ?? "") + s.repeat(n)`
+ *  - `{ "$seq": prefix, "count": n }` -> `[prefix + 0, ..., prefix + (n - 1)]` */
 function expand(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(expand);
   if (typeof value !== "object" || value === null) return value;
   const o = value as Record<string, unknown>;
   if (typeof o.$repeat === "string" && typeof o.times === "number") {
-    return o.$repeat.repeat(o.times);
+    const prefix = typeof o.$prefix === "string" ? o.$prefix : "";
+    return prefix + o.$repeat.repeat(o.times);
+  }
+  if (typeof o.$seq === "string" && typeof o.count === "number") {
+    return Array.from({ length: o.count }, (_, i) => `${o.$seq}${i}`);
   }
   return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, expand(v)]));
 }
@@ -63,6 +77,8 @@ interface Limits {
   maxInputChars: number;
   maxChoices: number;
   maxPending: number;
+  maxDesktopListEntries: number;
+  maxDesktopIdChars: number;
   classLimit: Record<string, number>;
   sessionLimit: Record<string, number>;
   personOnlyScopes: string[];
@@ -105,11 +121,29 @@ interface WireCase {
   expect: { parse: string; decision?: string };
 }
 
+interface DesktopListsCase {
+  name: string;
+  frame: Frame;
+  wireOk: boolean;
+  macos: { ok: boolean; code?: string };
+}
+
+interface DesktopOpenNoticeCase {
+  name: string;
+  frame: Frame;
+  wireOk: boolean;
+  macosOk: boolean;
+}
+
 const limits = golden<Limits>("limits.json");
 const requests = golden<{ cases: RequestCase[] }>("requests.json").cases;
 const answers = golden<{ cases: AnswerCase[] }>("answers.json").cases;
 const wire = golden<{ cases: WireCase[] }>("wire.json").cases;
 const prompts = golden<{ cases: PromptCase[] }>("prompts.json").cases;
+const desktopListsCases = golden<{ cases: DesktopListsCase[] }>("desktop-lists.json").cases;
+const desktopNoticeCases = golden<{ cases: DesktopOpenNoticeCase[] }>(
+  "desktop-open-notice.json",
+).cases;
 
 describe("operator channel golden files", () => {
   it("limits match the TypeScript constants", () => {
@@ -118,6 +152,8 @@ describe("operator channel golden files", () => {
     expect(limits.maxGrantTtlSeconds).toBe(MAX_GRANT_TTL_SECONDS);
     expect(limits.minTokenLength).toBe(MIN_TOKEN_LENGTH);
     expect(limits.maxPending).toBe(MAX_PENDING);
+    expect(limits.maxDesktopListEntries).toBe(MAX_DESKTOP_LIST_ENTRIES);
+    expect(limits.maxDesktopIdChars).toBe(MAX_DESKTOP_ID_CHARS);
     expect(limits.classLimit).toEqual(CLASS_LIMIT);
     expect(limits.sessionLimit).toEqual(SESSION_LIMIT);
   });
@@ -263,6 +299,37 @@ describe("operator channel golden files", () => {
         const offered = Array.isArray(c.frame.answers) ? (c.frame.answers as string[]) : [];
         // A refusal is only ever a decision the frame offered, or the fallback.
         if (offered.length > 0) expect(offered, c.name).toContain(c.expect.decision);
+      }
+    }
+  });
+
+  it("desktop-lists cases match wire and macOS domain validation", () => {
+    expect(desktopListsCases.length).toBeGreaterThan(20);
+    for (const c of desktopListsCases) {
+      const frame = expand(c.frame) as Frame;
+      const wireCheck = checkDesktopListsFrame(frame);
+      expect(wireCheck.ok, `${c.name} (wire)`).toBe(c.wireOk);
+      if (!wireCheck.ok) {
+        expect(c.macos.ok, `${c.name} (macos)`).toBe(false);
+        expect(wireCheck.code, `${c.name} (wire code)`).toBe(c.macos.code);
+        continue;
+      }
+      const mac = validateDesktopListsUpdate("macos", wireCheck.lists);
+      expect(mac.ok, `${c.name} (macos)`).toBe(c.macos.ok);
+      if (!mac.ok) {
+        expect(mac.code, `${c.name} (macos code)`).toBe(c.macos.code);
+      }
+    }
+  });
+
+  it("desktop-open-notice cases match wire validation and frame builder", () => {
+    expect(desktopNoticeCases.length).toBeGreaterThan(10);
+    for (const c of desktopNoticeCases) {
+      const frame = expand(c.frame) as Frame;
+      const wireCheck = checkDesktopOpenNoticeFrame(frame);
+      expect(wireCheck.ok, `${c.name} (wire)`).toBe(c.wireOk);
+      if (wireCheck.ok) {
+        expect(desktopOpenNoticeFrame(wireCheck.notice), `${c.name} (builder)`).toEqual(frame);
       }
     }
   });

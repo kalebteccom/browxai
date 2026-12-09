@@ -1,0 +1,301 @@
+{
+  "comment": "Wire and macOS domain validation cases for `desktop-lists` frames (RFC 0025 Slice P6). `wireOk` is what `checkDesktopListsFrame` in src/helper/operator-desktop-frames.ts returns; `macos` is what `validateDesktopListsUpdate('macos', ...)` in TS and `operatorCheckDesktopLists` in Swift agree on. `{ \"$repeat\": s, \"times\": n }` expands in strings; `{ \"$seq\": prefix, \"count\": n }` expands to `[prefix + 0, ..., prefix + (n - 1)]`.",
+  "cases": [
+    {
+      "name": "empty lists",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "normal allow and permaban entries",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes", "com.example.mail"],
+        "permaban": ["com.example.bank"]
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "same app on both lists is accepted (permaban wins in policy)",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.bank"],
+        "permaban": ["COM.EXAMPLE.BANK"]
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "alwaysAllow at 256-entry cap",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": { "$seq": "com.example.app", "count": 256 },
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "alwaysAllow over 256-entry cap (257)",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": { "$seq": "com.example.app", "count": 257 },
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "permaban over 256-entry cap (257)",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": { "$seq": "com.example.ban", "count": 257 }
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "id at 1024-char cap",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [{ "$prefix": "com.", "$repeat": "a", "times": 1020 }],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": true }
+    },
+    {
+      "name": "id over 1024-char cap (1025)",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [{ "$prefix": "com.", "$repeat": "a", "times": 1021 }],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "unknown extra field rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes"],
+        "permaban": [],
+        "extra": true
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "missing permaban field rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes"]
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "missing alwaysAllow field rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "non-array alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": "com.example.notes",
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "non-string element in permaban rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": [42]
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "empty string entry rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [""],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "whitespace-padded entry rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [" com.example.notes"],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "control character in entry rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes\n"],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "exact duplicate in alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes", "com.example.notes"],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "case-insensitive duplicate in alwaysAllow rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.notes", "COM.EXAMPLE.NOTES"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "case-insensitive duplicate in permaban rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": ["com.example.bank", "Com.Example.Bank"]
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "malformed macOS bundle id rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.example.*"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    },
+    {
+      "name": "Browxai self in alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.kalebtec.browxai"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "self-app" }
+    },
+    {
+      "name": "Browxai self family child in alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["COM.KALEBTEC.BROWXAI.desktop-helper"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "self-app" }
+    },
+    {
+      "name": "Browxai self in permaban rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": ["com.kalebtec.browxai"]
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "self-app" }
+    },
+    {
+      "name": "built-in permaban seed in alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.apple.systempreferences"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "built-in-ban" }
+    },
+    {
+      "name": "built-in permaban family child in alwaysAllow rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": ["com.apple.settings.PrivacySecurity.extension"],
+        "permaban": []
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "built-in-ban" }
+    },
+    {
+      "name": "built-in permaban seed in permaban rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": ["com.apple.SecurityAgent"]
+      },
+      "wireOk": true,
+      "macos": { "ok": false, "code": "built-in-ban" }
+    },
+    {
+      "name": "wrong protocol version rejected",
+      "frame": {
+        "v": 2,
+        "type": "desktop-lists",
+        "alwaysAllow": [],
+        "permaban": []
+      },
+      "wireOk": false,
+      "macos": { "ok": false, "code": "invalid-desktop-lists" }
+    }
+  ]
+}

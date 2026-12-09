@@ -56,6 +56,7 @@ import { ReplaySession } from "../replay/session.js";
 import { FeedbackMemory } from "../page/learning.js";
 import { log } from "../util/logging.js";
 import { DesktopPolicyRuntime } from "../engine/adapters/desktop/desktop-prompt-cooldown.js";
+import { wireOperatorDesktopLists } from "../engine/adapters/desktop/desktop-live-lists.js";
 import {
   capabilitiesAssignment,
   capabilityMissing,
@@ -138,6 +139,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
   // impossible: every session this registry opens wires with exactly these deps.
   const serverPostWireDeps: PostWireDeps = { caps, configStore, workspace };
   const desktopRuntime = new DesktopPolicyRuntime();
+  wireOperatorDesktopLists(operator, desktopRuntime);
   // The substrate deps the registry resolves its substrates with. It holds none
   // of the server's host config (`ctxFor` / `describeTarget` / `save` are
   // host-build's), so each of those throws if reached — lazily, when called. The

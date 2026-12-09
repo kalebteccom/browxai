@@ -285,6 +285,7 @@ struct OperatorSystemPeerInspector: OperatorPeerInspector {
 enum OperatorServerNotice: Equatable {
     case present(OperatorRequest)
     case dismiss(id: String, cause: OperatorAbandonCause)
+    case desktopOpenNotice(OperatorDesktopOpenNotice)
     case event(OperatorServerEvent)
     case peerRefused(OperatorPeerRefusal)
     case secondConnectionRefused
@@ -349,6 +350,23 @@ final class OperatorServer {
     /// The person's answer to the prompt on screen.
     func answer(id: String, _ answer: OperatorUIAnswer) {
         queue.async { [self] in apply(machine.answer(id: id, answer, now: clock.nowMs())) }
+    }
+
+    /// Push verified file-derived desktop allow and permaban lists to the
+    /// connected daemon. Returns true when queued onto a ready connection.
+    @discardableResult
+    func sendDesktopLists(_ lists: OperatorDesktopLists) -> Bool {
+        queue.sync {
+            let result = machine.sendDesktopLists(lists)
+            if !result.effects.isEmpty { apply(result.effects) }
+            return result.sent
+        }
+    }
+
+    /// True when the daemon rejected a `desktop-lists` frame or a push failed
+    /// while disconnected.
+    var desktopListsOutOfSync: Bool {
+        queue.sync { machine.desktopListsOutOfSync }
     }
 
     /// Run the timers now. The real clock schedules this itself; a test with a
@@ -453,6 +471,8 @@ final class OperatorServer {
                 notify(.present(request))
             case .dismiss(let id, let cause):
                 notify(.dismiss(id: id, cause: cause))
+            case .desktopOpenNotice(let notice):
+                notify(.desktopOpenNotice(notice))
             case .event(let event):
                 notify(.event(event))
             }

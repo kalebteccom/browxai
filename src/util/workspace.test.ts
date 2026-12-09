@@ -167,6 +167,8 @@ describe("protected workspace paths", () => {
       "Daemon-Settings.JSON",
       "daemon-effective.json",
       "Daemon-Effective.JSON",
+      "desktop-app-usage.json",
+      "Desktop-App-Usage.JSON",
       "extensions/helper/background.js",
       "Extensions/helper/manifest.json",
     ])
@@ -195,6 +197,7 @@ describe("protected workspace paths", () => {
       ".daemon-effective.json.browxai-tmp-ffffffff",
       "Daemon-Effective.JSON.BROWXAI-BAK-x",
       ".DAEMON-EFFECTIVE.JSON.browxai-tmp-",
+      ".desktop-app-usage.json.browxai-tmp-01234567",
       "Daemon-Settings.json.BROWXAI-BAK-x",
       ".DAEMON-SETTINGS.JSON.browxai-tmp-",
       "plugins.json.browxai-tmp-1",
@@ -225,6 +228,9 @@ describe("protected workspace paths", () => {
     expect(protectedFileCopy(".daemon-settings.json.browxai-tmp-00")).toBe("daemon-settings.json");
     expect(protectedFileCopy(".daemon-effective.json.browxai-tmp-00")).toBe(
       "daemon-effective.json",
+    );
+    expect(protectedFileCopy(".desktop-app-usage.json.browxai-tmp-00")).toBe(
+      "desktop-app-usage.json",
     );
     expect(protectedFileCopy("config.json")).toBeNull();
     expect(protectedFileCopy("notes.txt")).toBeNull();

@@ -206,6 +206,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
     private let now: () -> Date
     private let generateKey: () -> Data?
     private let allowHighReach: Bool
+    private let onListsWritten: ((OperatorDesktopLists) -> Void)?
     private let ioQueue = DispatchQueue(label: "com.kalebtec.browxai.desktop-always-allow", qos: .userInitiated)
     private let deliver: (@escaping () -> Void) -> Void
 
@@ -216,6 +217,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         now: @escaping () -> Date = Date.init,
         generateKey: @escaping () -> Data? = generateDesktopSealKey,
         allowHighReach: Bool = false,
+        onListsWritten: ((OperatorDesktopLists) -> Void)? = nil,
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }
     ) {
         self.keychain = keychain
@@ -224,6 +226,7 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         self.now = now
         self.generateKey = generateKey
         self.allowHighReach = allowHighReach
+        self.onListsWritten = onListsWritten
         self.deliver = deliver
     }
 
@@ -309,6 +312,10 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         guard reread.desktopAlwaysAllow?.contains(where: { sameBundleId($0.id, bundleID) }) == true else {
             return .failed
         }
+        onListsWritten?(
+            OperatorDesktopLists(
+                alwaysAllow: liveDesktopAlwaysAllowIds(for: reread),
+                permaban: unionDesktopLists(reread.permabannedDesktopIds, rereadKeychain.mirroredPermaban)))
         return .saved
     }
 }

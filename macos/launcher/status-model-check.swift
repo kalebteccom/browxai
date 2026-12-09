@@ -94,6 +94,8 @@
 //     macos/launcher/status-strings-model.swift \
 //     macos/launcher/status-desktop-app-facts-model.swift macos/launcher/status-desktop-app-facts-io.swift \
 //     macos/launcher/status-desktop-app-facts-check.swift \
+//     macos/launcher/status-desktop-usage-model.swift macos/launcher/status-desktop-usage-io.swift \
+//     macos/launcher/status-desktop-usage-check.swift \
 //     macos/launcher/status-approval-model.swift macos/launcher/status-prompt-model.swift \
 //     macos/launcher/status-prompt-flow-model.swift macos/launcher/status-prompt-coordinator.swift \
 //     macos/launcher/status-approval-check.swift macos/launcher/status-prompt-check.swift \
@@ -1605,6 +1607,8 @@ enum StatusModelCheck {
         checkOperatorHost()
         // Installed app display name, code-signer facts, and sealed Always-Allow writer (status-desktop-app-facts-check.swift)
         checkDesktopAppFacts()
+        // Desktop app usage file and saved-allow open notices (status-desktop-usage-check.swift)
+        checkDesktopUsageAndNotices()
         // The approval alert and its flow, end to end (status-approval-check.swift)
         checkApprovals()
         // Every prompt kind and scope, against prompts.json and end to end (status-prompt-check.swift)

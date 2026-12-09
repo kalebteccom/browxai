@@ -190,6 +190,8 @@ const PROTECTED_FILES = [
   // written beside daemon-settings.json. The daemon never reads it and no tool
   // path may write or overwrite it.
   "daemon-effective.json",
+  // The Browxai.app desktop app last-used usage file, beside daemon-settings.json.
+  "desktop-app-usage.json",
 ];
 
 /** Infixes of the sibling files a safe writer creates for a protected file:
