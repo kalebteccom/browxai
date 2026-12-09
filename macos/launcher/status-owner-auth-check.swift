@@ -43,7 +43,6 @@ extension StatusModelCheck {
     static func checkOwnerAuthentication() {
         checkOwnerAuthReason()
         checkOwnerAuthNeeds()
-        checkSettingsGateGoldens()
         checkOwnerAuthSheets()
         checkOwnerAuthGate()
         checkOwnerAuthWrites()
@@ -126,56 +125,6 @@ extension StatusModelCheck {
         check(humanGateCapabilitiesReleased(ceiling: ceiling, saved: Data(#"{"user":{"capabilities":["read","self-approval"]}}"#.utf8)).isEmpty, "auth needs: the saved list already holds it")
         check(humanGateCapabilitiesReleased(ceiling: ceiling, saved: Data(#"{"user":{"capabilities":["read"]},"project":{"capabilities":["read"]}}"#.utf8)).isEmpty, "auth needs: a project list wins, so nothing is released")
         check(humanGateCapabilitiesReleased(ceiling: ["read", "eval"], saved: Data(#"{"user":{"capabilities":["read"]}}"#.utf8)).isEmpty, "auth needs: no human-gate name in the ceiling")
-    }
-
-    /// Run every case from the shared TS+Swift golden file `test/fixtures/app-settings/settings-gate.json`.
-    static func checkSettingsGateGoldens() {
-        let doc = golden("settings-gate.json")
-        check(doc["version"] as? Int == 1, "s4 gate golden: version is 1")
-        let cases = doc["cases"] as? [[String: Any]] ?? []
-        check(cases.count >= 50, "s4 gate golden: at least 50 cases populated, got \(cases.count)")
-
-        let bannedWords = ["secure", "security", "verify", "required", "must", "please", "!", "\u{2013}", "\u{2014}", "apple", "touch id", "password", "browxai"]
-
-        for c in cases {
-            let name = c["name"] as? String ?? "?"
-            let beforeText = c["before"] as? String
-            let afterText = c["after"] as? String ?? ""
-            let expectedGateRaw = c["expectedGate"] as? String ?? ""
-            let expectedIds = c["expectedWideningIds"] as? [String] ?? []
-            let expectedInvalid = c["expectedInvalid"] as? Bool ?? false
-            let expectedReason = c["expectedReason"] as? String
-
-            let decision = evaluateSettingsBytesGate(
-                beforeData: beforeText.map { Data($0.utf8) },
-                afterData: Data(afterText.utf8))
-
-            check(
-                decision.gate.rawValue == expectedGateRaw,
-                "s4 gate golden: \(name) gate got \(decision.gate.rawValue), expected \(expectedGateRaw)")
-            check(
-                decision.wideningChanges.map(\.id) == expectedIds,
-                "s4 gate golden: \(name) widening ids got \(decision.wideningChanges.map(\.id)), expected \(expectedIds)")
-            check(
-                (decision.invalidCode != nil) == expectedInvalid,
-                "s4 gate golden: \(name) invalid got \(decision.invalidCode ?? "nil"), expected \(expectedInvalid)")
-
-            if decision.needsOwnerAuthentication {
-                let reason = settingsOwnerAuthenticationReason(decision)
-                check(
-                    reason == expectedReason,
-                    "s4 gate golden: \(name) reason got '\(reason)', expected '\(expectedReason ?? "nil")'")
-                check(
-                    reason.first?.isLowercase == true && !reason.hasSuffix(".") && reason.count <= 80,
-                    "s4 gate golden: \(name) reason fits macOS sentence: '\(reason)'")
-                let lower = reason.lowercased()
-                for word in bannedWords {
-                    check(!lower.contains(word), "s4 gate golden: \(name) reason has no \"\(word)\"")
-                }
-            } else {
-                check(expectedReason == nil, "s4 gate golden: \(name) non-owner gate expects nil reason")
-            }
-        }
     }
 
     static func checkOwnerAuthSheets() {

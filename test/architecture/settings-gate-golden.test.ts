@@ -7,14 +7,13 @@
 //   promotion, multi-key batched edits (`owner > sheet > none`), owner auth
 //   reason formatting, and fail-closed invalid/unknown handling,
 // - Swift source parity checks proving `humanGateCapabilitiesTurnedOn` is gone
-//   and `status-owner-auth-check.swift` drives the exact same golden file.
+//   and `status-model-check.swift` directly loads and runs the exact same golden file.
 
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { highReachEntries } from "../../src/engine/adapters/desktop/desktop-high-reach.js";
 import {
   evaluateSettingsTextGate,
   settingsOwnerAuthReason,
@@ -41,13 +40,6 @@ interface GateGoldenDoc {
 
 const GOLDEN = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as GateGoldenDoc;
 const REGISTRY = loadSettingsRegistry();
-const MACOS_HIGH_REACH_IDS = new Set(
-  Object.values(highReachEntries("macos"))
-    .flat()
-    .map((id) => id.toLowerCase()),
-);
-const IS_HIGH_REACH = (bundleId: string): boolean =>
-  MACOS_HIGH_REACH_IDS.has(bundleId.toLowerCase());
 
 const BANNED_REASON_WORDS = [
   "secure",
@@ -68,7 +60,7 @@ const BANNED_REASON_WORDS = [
 describe("settings-gate.json shared gate goldens (RFC 0023 S4)", () => {
   it("covers all gate levels, widening directions, critical settings, batching, and fail-closed cases", () => {
     expect(GOLDEN.version).toBe(1);
-    expect(GOLDEN.cases.length).toBeGreaterThanOrEqual(50);
+    expect(GOLDEN.cases.length).toBeGreaterThanOrEqual(100);
 
     const gates = new Set(GOLDEN.cases.map((c) => c.expectedGate));
     expect(gates).toEqual(new Set(["none", "sheet", "owner"]));
@@ -83,6 +75,8 @@ describe("settings-gate.json shared gate goldens (RFC 0023 S4)", () => {
       "browser.disableWebSecurity",
       "browser.chromiumSandbox",
       "tools.plugins",
+      "storage.workspace",
+      "storage.extensionsDir",
       "attach.cdpEndpoint",
       "attach.claimExisting",
       "desktop.apps",
@@ -93,12 +87,17 @@ describe("settings-gate.json shared gate goldens (RFC 0023 S4)", () => {
       "desktop.maxInputsPerSecond",
       "phones.iosTarget",
       "phones.iosWdaUrl",
+      "phones.iosDeviceAllowlist",
+      "phones.androidDeviceAllowlist",
       "credentials.requireMaskedInput",
+      "credentials.provider",
       "credentials.origins",
       "credentials.oathtoolBin",
       "credentials.onePasswordBin",
       "credentials.bitwardenBin",
       "credentials.lastpassBin",
+      "credentials.captchaProvider",
+      "credentials.captchaApiBase",
     ]) {
       expect(coveredIds.has(requiredId), `missing golden coverage for ${requiredId}`).toBe(true);
     }
@@ -116,9 +115,8 @@ describe("settings-gate.json shared gate goldens (RFC 0023 S4)", () => {
   it.each(GOLDEN.cases.map((c) => [c.name, c] as const))(
     "evaluates expected gate, widening ids, invalid state, and auth reason: %s",
     (_name, c) => {
-      const decision = evaluateSettingsTextGate(REGISTRY, c.before, c.after, {
-        isHighReachDesktopApp: IS_HIGH_REACH,
-      });
+      // Omit options to verify evaluateSettingsTextGate defaults to the real macOS high-reach classifier.
+      const decision = evaluateSettingsTextGate(REGISTRY, c.before, c.after);
 
       expect(decision.gate, c.name).toBe(c.expectedGate);
       expect(
@@ -161,11 +159,11 @@ describe("RFC 0023 S4 Swift replacement and self-check wiring", () => {
     expect(ownerAuth).toContain("func settingsOwnerAuthenticationReason(");
   });
 
-  it("wires settings-gate.json into status-owner-auth-check.swift and status-model-check.swift", () => {
-    const check = read("macos/launcher/status-owner-auth-check.swift");
+  it("wires settings-gate.json directly into status-model-check.swift", () => {
     const runner = read("macos/launcher/status-model-check.swift");
-    expect(check).toContain("settings-gate.json");
-    expect(check).toContain("checkSettingsGateGoldens()");
+    expect(runner).toContain("test/fixtures/app-settings/settings-gate.json");
+    expect(runner).toContain("evaluateSettingsBytesGate(");
+    expect(runner).toMatch(/\n\s+checkSettingsGateGoldens\(\)\n/);
     expect(runner).toMatch(/\n\s+checkOwnerAuthentication\(\)\n/);
   });
 });

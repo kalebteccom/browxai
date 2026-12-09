@@ -1579,6 +1579,8 @@ enum StatusModelCheck {
         checkDesktopSealAndHandoff()
         // Owner authentication before a human-gate capability turns on (status-owner-auth-check.swift)
         checkOwnerAuthentication()
+        // Shared RFC 0023 S4 settings-gate goldens (test/fixtures/app-settings/settings-gate.json)
+        checkSettingsGateGoldens()
         // A capability switch changes the effective set (status-capability-toggle-check.swift)
         checkCapabilityToggle()
         // The update check models (status-update-check.swift)
@@ -1627,5 +1629,71 @@ enum StatusModelCheck {
             exit(1)
         }
         print("status-model-check: all \(checks) assertions passed")
+    }
+
+    /// Run every case from the shared TS+Swift gate golden file
+    /// (`test/fixtures/app-settings/settings-gate.json`), resolved relative to
+    /// `#filePath` so `status-model-check` executes all shared RFC 0023 S4
+    /// gate goldens from any working directory.
+    static func checkSettingsGateGoldens() {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let path = repoRoot.appendingPathComponent("test/fixtures/app-settings/settings-gate.json").path
+        guard let data = FileManager.default.contents(atPath: path),
+            let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            check(false, "s4 gate golden: cannot read \(path)")
+            return
+        }
+        check(doc["version"] as? Int == 1, "s4 gate golden: version is 1")
+        let cases = doc["cases"] as? [[String: Any]] ?? []
+        check(cases.count >= 100, "s4 gate golden: at least 100 cases populated, got \(cases.count)")
+
+        let bannedWords = [
+            "secure", "security", "verify", "required", "must", "please", "!",
+            "\u{2013}", "\u{2014}", "apple", "touch id", "password", "browxai",
+        ]
+
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            let beforeText = c["before"] as? String
+            let afterText = c["after"] as? String ?? ""
+            let expectedGateRaw = c["expectedGate"] as? String ?? ""
+            let expectedIds = c["expectedWideningIds"] as? [String] ?? []
+            let expectedInvalid = c["expectedInvalid"] as? Bool ?? false
+            let expectedReason = c["expectedReason"] as? String
+
+            let decision = evaluateSettingsBytesGate(
+                beforeData: beforeText.map { Data($0.utf8) },
+                afterData: Data(afterText.utf8))
+
+            check(
+                decision.gate.rawValue == expectedGateRaw,
+                "s4 gate golden: \(name) gate got \(decision.gate.rawValue), expected \(expectedGateRaw)")
+            check(
+                decision.wideningChanges.map(\.id) == expectedIds,
+                "s4 gate golden: \(name) widening ids got \(decision.wideningChanges.map(\.id)), expected \(expectedIds)")
+            check(
+                (decision.invalidCode != nil) == expectedInvalid,
+                "s4 gate golden: \(name) invalid got \(decision.invalidCode ?? "nil"), expected \(expectedInvalid)")
+
+            if decision.needsOwnerAuthentication {
+                let reason = settingsOwnerAuthenticationReason(decision)
+                check(
+                    reason == expectedReason,
+                    "s4 gate golden: \(name) reason got '\(reason)', expected '\(expectedReason ?? "nil")'")
+                check(
+                    reason.first?.isLowercase == true && !reason.hasSuffix(".") && reason.count <= 80,
+                    "s4 gate golden: \(name) reason fits macOS sentence: '\(reason)'")
+                let lower = reason.lowercased()
+                for word in bannedWords {
+                    check(!lower.contains(word), "s4 gate golden: \(name) reason has no \"\(word)\"")
+                }
+            } else {
+                check(expectedReason == nil, "s4 gate golden: \(name) non-owner gate expects nil reason")
+            }
+        }
     }
 }

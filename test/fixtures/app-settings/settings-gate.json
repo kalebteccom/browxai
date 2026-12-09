@@ -734,6 +734,231 @@
       "expectedWideningIds": [],
       "expectedInvalid": true,
       "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "swap in add list: replacing one allowed origin with another widens with sheet gate",
+      "before": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://a.example.com\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://b.example.com\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.allowedOrigins"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "swap in add list: replacing one plugin with another widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"plugin-a\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"tools.plugins\":[\"plugin-b\"]}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["tools.plugins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Tools in its settings file"
+    },
+    {
+      "name": "credentials.origins map: adding a new account widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct1\":[\"https://a.example.com\"]}}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.origins\":{\"acct1\":[\"https://a.example.com\"],\"acct2\":[\"https://b.example.com\"]}}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.origins"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.provider: switching from default oathtool to 1password widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.provider\":\"1password\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.provider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.provider: resetting from none to absent restores oathtool and widens with owner gate",
+      "before": "{\"version\":2,\"settings\":{\"credentials.provider\":\"none\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.provider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.captchaProvider: setting 2captcha widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.captchaProvider\":\"2captcha\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.captchaProvider"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "credentials.captchaApiBase: setting endpoint widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"credentials.captchaApiBase\":\"https://api.2captcha.com\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["credentials.captchaApiBase"],
+      "expectedInvalid": false,
+      "expectedReason": "change Credentials in its settings file"
+    },
+    {
+      "name": "storage.workspace: setting workspace path widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"storage.workspace\":\"/tmp/browxai-work\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["storage.workspace"],
+      "expectedInvalid": false,
+      "expectedReason": "change Storage in its settings file"
+    },
+    {
+      "name": "storage.workspace: clearing workspace path narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"storage.workspace\":\"/tmp/browxai-work\"}}",
+      "after": "{\"version\":2}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "storage.extensionsDir: setting extensions dir widens with owner gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"storage.extensionsDir\":\"/tmp/browxai-ext\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["storage.extensionsDir"],
+      "expectedInvalid": false,
+      "expectedReason": "change Storage in its settings file"
+    },
+    {
+      "name": "phones.iosDeviceAllowlist: adding an iOS device widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.iosDeviceAllowlist\":[\"00008110-001234567890001E\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["phones.iosDeviceAllowlist"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "phones.androidDeviceAllowlist: adding a physical Android serial widens with sheet gate",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[\"R58M123456A\"]}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["phones.androidDeviceAllowlist"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "phones.androidDeviceAllowlist: removing a physical Android serial narrows with no gate",
+      "before": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[\"R58M123456A\"]}}",
+      "after": "{\"version\":2,\"settings\":{\"phones.androidDeviceAllowlist\":[]}}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "batch: removing permaban while adding desktopAlwaysAllow widens both under Desktop Apps",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[],\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:05:00Z\",\"via\":\"settings\"}],\"desktopPermaban\":[]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.apps", "desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "desktop.apps: promoting migrated non-high-reach app to via settings does not widen",
+      "before": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"migrated\"}]}",
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "before with ignored invalid key preserves valid desktopPermaban and gates removal as owner",
+      "before": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}],\"settings\":{\"browser.headless\":\"yes\"}}",
+      "after": "{\"version\":2,\"desktopPermaban\":[]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.permaban"],
+      "expectedInvalid": false,
+      "expectedReason": "change Desktop Apps in its settings file"
+    },
+    {
+      "name": "before with strictest invalid key coerces requireMaskedInput to true and gates disabling as sheet",
+      "before": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":\"yes\"}}",
+      "after": "{\"version\":2,\"settings\":{\"credentials.requireMaskedInput\":false}}",
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["credentials.requireMaskedInput"],
+      "expectedInvalid": false,
+      "expectedReason": null
+    },
+    {
+      "name": "fail-closed: after with ignored invalid key still fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"settings\":{\"browser.headless\":\"yes\"}}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: duplicate capability entry in after fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"capabilities\":[\"read\",\"read\"]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: case-insensitive duplicate desktopAlwaysAllow entry in after fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"},{\"id\":\"COM.EXAMPLE.NOTES\",\"added\":\"2026-12-08T10:01:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: Browxai self-app in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.kalebtec.browxai\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.systempreferences\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban family in desktopAlwaysAllow fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.apple.settings.Privacy\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}]}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: Browxai self-app in desktopApp fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.kalebtec.browxai.desktop-helper\"}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
+    },
+    {
+      "name": "fail-closed: built-in ban in desktopApp fails closed to owner",
+      "before": null,
+      "after": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\"}],\"desktopApp\":\"com.apple.SecurityAgent\"}",
+      "expectedGate": "owner",
+      "expectedWideningIds": [],
+      "expectedInvalid": true,
+      "expectedReason": "change settings in its settings file"
     }
   ]
 }

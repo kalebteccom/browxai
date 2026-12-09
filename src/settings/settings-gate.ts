@@ -6,6 +6,8 @@
 // `evaluateSettingsBytesGate` in `macos/launcher/status-owner-auth-model.swift`
 // through the shared golden file `test/fixtures/app-settings/settings-gate.json`.
 
+import { highReachEntries } from "../engine/adapters/desktop/desktop-high-reach.js";
+import { builtInPermabanEntries } from "../engine/adapters/desktop/desktop-permaban.js";
 import {
   evaluateSettingChange,
   settingPaneDisplayName,
@@ -43,6 +45,34 @@ const NOT_OFFERED_CAPABILITIES = new Set([
 const RETIRED_CAPABILITIES = new Set(["unstable"]);
 const ISO_UTC_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
+const MACOS_HIGH_REACH_IDS = new Set(
+  Object.values(highReachEntries("macos"))
+    .flat()
+    .map((id) => id.toLowerCase()),
+);
+const MACOS_BUILT_IN_BANS = builtInPermabanEntries("macos");
+
+function defaultIsHighReachDesktopApp(bundleId: string): boolean {
+  return MACOS_HIGH_REACH_IDS.has(bundleId.toLowerCase());
+}
+
+function builtInBanErrorCode(bundleId: string): "self-app" | "built-in-ban" | null {
+  const lower = bundleId.toLowerCase();
+  for (const entry of MACOS_BUILT_IN_BANS) {
+    const root = entry.key.toLowerCase();
+    if (lower === root || (entry.family && lower.startsWith(`${root}.`))) {
+      return entry.self ? "self-app" : "built-in-ban";
+    }
+  }
+  return null;
+}
+
+export interface SettingDiagnostic {
+  id: string;
+  code: string;
+  action: "ignored" | "strictest";
+}
+
 export interface SettingsGateChange {
   id: string;
   pane: SettingPane | null;
@@ -58,7 +88,7 @@ export interface SettingsGateDecision {
 }
 
 export interface SettingsGateOptions {
-  /** Predicate identifying high-reach desktop bundle IDs (RFC 0025 section 3.1). */
+  /** Predicate identifying high-reach desktop bundle IDs (defaults to the real macOS table). */
   isHighReachDesktopApp?: (bundleId: string) => boolean;
 }
 
@@ -75,6 +105,7 @@ interface ParsedSettingsDoc {
   desktopApp?: string;
   axTreeApps?: string[];
   settings: Record<string, unknown>;
+  settingDiagnostics: SettingDiagnostic[];
 }
 
 type Obj = Record<string, unknown>;
@@ -83,6 +114,14 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 
 function failClosed(code: string): SettingsGateDecision {
   return { gate: "owner", wideningChanges: [], invalidCode: code };
+}
+
+function strictestSettingValue(spec: SettingSpec): unknown {
+  if (spec.type === "bool") {
+    if (spec.widens === "false") return true;
+    if (spec.widens === "true") return false;
+  }
+  return undefined;
 }
 
 function validateDesktopEntryList(
@@ -121,6 +160,10 @@ function validateDesktopEntryList(
   }
   const idCheck = validateSettingValue("macos-bundle-id-list", ids);
   if (!idCheck.ok) return { ok: false, code: idCheck.code };
+  for (const id of ids) {
+    const banErr = builtInBanErrorCode(id);
+    if (banErr !== null) return { ok: false, code: banErr };
+  }
   return { ok: true, entries };
 }
 
@@ -146,16 +189,19 @@ function parseSettingsObject(
     return { ok: false, code: "invalid-file" };
   }
 
-  const doc: ParsedSettingsDoc = { version: raw.version, settings: {} };
+  const doc: ParsedSettingsDoc = { version: raw.version, settings: {}, settingDiagnostics: [] };
 
   if (raw.capabilities !== undefined) {
     if (!Array.isArray(raw.capabilities) || !raw.capabilities.every(isStr)) {
       return { ok: false, code: "wrong-type" };
     }
     if (raw.capabilities.length === 0) return { ok: false, code: "empty-capabilities" };
+    const seenCaps = new Set<string>();
     for (const cap of raw.capabilities) {
       if (RETIRED_CAPABILITIES.has(cap)) return { ok: false, code: "retired-capability" };
       if (NOT_OFFERED_CAPABILITIES.has(cap)) return { ok: false, code: "capability-not-offered" };
+      if (seenCaps.has(cap)) return { ok: false, code: "duplicate-capability" };
+      seenCaps.add(cap);
     }
     const check = validateSettingValue("capability-list", raw.capabilities);
     if (!check.ok) return { ok: false, code: check.code };
@@ -169,6 +215,10 @@ function parseSettingsObject(
     if (raw.desktopApps.length > 64) return { ok: false, code: "too-many-apps" };
     const check = validateSettingValue("macos-bundle-id-list", raw.desktopApps);
     if (!check.ok) return { ok: false, code: check.code };
+    for (const id of raw.desktopApps) {
+      const banErr = builtInBanErrorCode(id);
+      if (banErr !== null) return { ok: false, code: banErr };
+    }
     doc.desktopApps = raw.desktopApps;
   }
 
@@ -207,6 +257,8 @@ function parseSettingsObject(
     if (!isStr(raw.desktopApp)) return { ok: false, code: "wrong-type" };
     const check = validateSettingValue("macos-bundle-id", raw.desktopApp);
     if (!check.ok) return { ok: false, code: check.code };
+    const banErr = builtInBanErrorCode(raw.desktopApp);
+    if (banErr !== null) return { ok: false, code: banErr };
     const lower = raw.desktopApp.toLowerCase();
     if (!allowedLower.has(lower) || bannedLower.has(lower)) {
       return { ok: false, code: "default-not-listed" };
@@ -223,6 +275,8 @@ function parseSettingsObject(
     const check = validateSettingValue("macos-bundle-id-list", raw.axTreeApps);
     if (!check.ok) return { ok: false, code: check.code };
     for (const id of raw.axTreeApps) {
+      const banErr = builtInBanErrorCode(id);
+      if (banErr !== null) return { ok: false, code: banErr };
       if (!allowedLower.has(id.toLowerCase())) {
         return { ok: false, code: "ax-tree-app-not-listed" };
       }
@@ -239,17 +293,29 @@ function parseSettingsObject(
       if (spec.status !== "settable") return { ok: false, code: "unknown-key" };
       if (spec.fileKey !== null) return { ok: false, code: "top-level-key-in-settings" };
       if (spec.env === null) return { ok: false, code: "store-only-key" };
-      if (!spec.validator) return { ok: false, code: "unknown-key" };
+      if (!spec.validator || !spec.onInvalid) return { ok: false, code: "unknown-key" };
       const val = raw.settings[id];
       const check = validateSettingValue(spec.validator, val);
-      if (!check.ok) return { ok: false, code: "invalid-setting-value" };
-      doc.settings[id] = val;
+      if (check.ok) {
+        doc.settings[id] = val;
+      } else if (spec.onInvalid === "ignore") {
+        doc.settingDiagnostics.push({ id, code: check.code, action: "ignored" });
+      } else if (spec.onInvalid === "strictest") {
+        const strict = strictestSettingValue(spec);
+        if (strict === undefined) return { ok: false, code: "invalid-setting-value" };
+        doc.settings[id] = strict;
+        doc.settingDiagnostics.push({ id, code: check.code, action: "strictest" });
+      } else {
+        return { ok: false, code: "invalid-setting-value" };
+      }
     }
     const enhanced = doc.settings["desktop.axEnhancedApps"];
     if (Array.isArray(enhanced)) {
       const treeLower = new Set((doc.axTreeApps ?? []).map((id) => id.toLowerCase()));
       for (const id of enhanced) {
         if (!isStr(id)) return { ok: false, code: "invalid-setting-value" };
+        const banErr = builtInBanErrorCode(id);
+        if (banErr !== null) return { ok: false, code: banErr };
         const lower = id.toLowerCase();
         if (!allowedLower.has(lower) || !treeLower.has(lower)) {
           return { ok: false, code: "ax-enhanced-app-not-listed" };
@@ -307,8 +373,12 @@ function promotesMigratedHighReachAllow(
 }
 
 /** Evaluate the required gate (`none`, `sheet`, `owner`) for writing `afterText`
- *  over `beforeText` (null or unparseable `beforeText` falls back to registry
- *  defaults per RFC 0023 section 2.6; invalid `afterText` fails closed to `owner`). */
+ *  over `beforeText`. Matches Swift's `evaluateSettingsBytesGate` semantics:
+ *  - A valid `beforeText` with `onInvalid: ignore` or `strictest` diagnostics keeps
+ *    every other valid key (and applies strictest coercions), matching what the
+ *    launcher runs. A malformed or `fail-closed` `beforeText` falls back to registry
+ *    defaults (RFC 0023 section 2.6).
+ *  - Any validation error or diagnostic in `afterText` fails closed to `owner`. */
 export function evaluateSettingsTextGate(
   registry: SettingsRegistry,
   beforeText: string | null,
@@ -325,8 +395,11 @@ export function evaluateSettingsTextGate(
   }
   const afterParsed = parseSettingsObject(afterRaw, specById);
   if (!afterParsed.ok) return failClosed(afterParsed.code);
+  if (afterParsed.doc.settingDiagnostics.length > 0) {
+    return failClosed("invalid-setting-value");
+  }
 
-  let beforeDoc: ParsedSettingsDoc = { version: 2, settings: {} };
+  let beforeDoc: ParsedSettingsDoc = { version: 2, settings: {}, settingDiagnostics: [] };
   if (beforeText !== null) {
     try {
       const beforeRaw: unknown = JSON.parse(beforeText);
@@ -346,7 +419,7 @@ function evaluateParsedSettingsGate(
   after: ParsedSettingsDoc,
   options: SettingsGateOptions,
 ): SettingsGateDecision {
-  const isHighReach = options.isHighReachDesktopApp ?? (() => false);
+  const isHighReach = options.isHighReachDesktopApp ?? defaultIsHighReachDesktopApp;
   let gate: SettingGate = "none";
   const wideningChanges: SettingsGateChange[] = [];
 
