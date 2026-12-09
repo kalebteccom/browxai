@@ -2,6 +2,7 @@
 // block list, expiry map, channel mode and limits: the `DesktopGuard` a desktop
 // handle carries. The tools ask it before they reach the helper.
 
+import type { OperatorDesktopOpenNotice } from "../../../helper/operator-desktop-frames.js";
 import type {
   DesktopAppVerb,
   DesktopAppVerdict,
@@ -16,11 +17,14 @@ import {
   desktopIdentityKey,
   formatIdentity,
   parseIdentity,
-  sameIdentity,
   type DesktopIdentity,
 } from "./desktop-identity.js";
 import { DesktopRateLimiter, type DesktopLimits } from "./desktop-limits.js";
-import type { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
+import {
+  resolveEffectiveDesktopLists,
+  type DesktopPolicyRuntime,
+  type EffectiveDesktopLists,
+} from "./desktop-prompt-cooldown.js";
 
 export interface SessionDesktopGuardOptions {
   permaban?: readonly DesktopIdentity[];
@@ -32,29 +36,32 @@ export interface SessionDesktopGuardOptions {
   highReachAlwaysAllow?: boolean;
   approvedForSession?: DesktopIdentity;
   runtime?: DesktopPolicyRuntime;
+  /** Callback delivering `desktop-open-notice` frames for R4/R5 saved allows. */
+  onOpenNotice?: (notice: OperatorDesktopOpenNotice) => void;
 }
 
 export class SessionDesktopGuard implements DesktopGuard {
   private readonly limiter: DesktopRateLimiter;
   private readonly now: () => number;
-  private readonly permaban: readonly DesktopIdentity[];
+  private readonly startupPermaban: readonly DesktopIdentity[];
   private readonly initialFileAllows: readonly DesktopIdentity[];
   private readonly expires?: ReadonlyMap<string, number>;
   private readonly isAppChannel: () => boolean;
   private readonly highReachAlwaysAllow: boolean;
   private approvedForSession?: DesktopIdentity;
   private readonly runtime?: DesktopPolicyRuntime;
+  private readonly onOpenNotice?: (notice: OperatorDesktopOpenNotice) => void;
 
   constructor(
     private readonly platform: DesktopPlatform,
-    private readonly apps: readonly DesktopIdentity[],
+    private readonly startupApps: readonly DesktopIdentity[],
     limits: DesktopLimits,
     now?: () => number,
     options: SessionDesktopGuardOptions = {},
   ) {
     this.now = now ?? Date.now;
     this.limiter = new DesktopRateLimiter(limits, this.now);
-    this.permaban = options.permaban ?? [];
+    this.startupPermaban = options.permaban ?? [];
     this.initialFileAllows = options.fileAllows ?? [];
     this.expires = options.expires;
     const ch = options.appChannel;
@@ -62,6 +69,7 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.highReachAlwaysAllow = options.highReachAlwaysAllow === true;
     this.approvedForSession = options.approvedForSession;
     this.runtime = options.runtime;
+    this.onOpenNotice = options.onOpenNotice;
   }
 
   /** Record the identity this session was explicitly approved for at open, so
@@ -70,24 +78,14 @@ export class SessionDesktopGuard implements DesktopGuard {
     this.approvedForSession = id;
   }
 
-  private effectiveFileAllows(): readonly DesktopIdentity[] {
-    const live = this.runtime?.fileAllowsFor(this.platform) ?? [];
-    if (live.length === 0) return this.initialFileAllows;
-    const merged: DesktopIdentity[] = [...this.initialFileAllows];
-    for (const id of live) {
-      if (!merged.some((existing) => sameIdentity(existing, id))) merged.push(id);
-    }
-    return merged;
-  }
-
-  private effectiveApps(): readonly DesktopIdentity[] {
-    const live = this.runtime?.fileAllowsFor(this.platform) ?? [];
-    if (live.length === 0) return this.apps;
-    const merged: DesktopIdentity[] = [...this.apps];
-    for (const id of live) {
-      if (!merged.some((existing) => sameIdentity(existing, id))) merged.push(id);
-    }
-    return merged;
+  private effectiveLists(): EffectiveDesktopLists {
+    return resolveEffectiveDesktopLists(
+      this.platform,
+      this.startupApps,
+      this.initialFileAllows,
+      this.startupPermaban,
+      this.runtime,
+    );
   }
 
   canonical(raw: string): string {
@@ -96,15 +94,15 @@ export class SessionDesktopGuard implements DesktopGuard {
 
   /** An identity that does not parse is not on the list, and neither is an app
    *  on the built-in block list (Browxai itself included), an app on the
-   *  person's permaban list, or an expired file-only high-reach entry. */
+   *  person's permaban list (startup env or live), or an expired file-only
+   *  high-reach entry. */
   listed(identity: string): boolean {
     try {
       const id = parseIdentity(this.platform, identity);
-      if (isBuiltInBanned(id) || onDesktopList(this.permaban, id)) return false;
-      const apps = this.effectiveApps();
-      if (!onDesktopList(apps, id)) return false;
-      const fileAllows = this.effectiveFileAllows();
-      if (onDesktopList(fileAllows, id) && highReachCategory(id) !== undefined) {
+      const lists = this.effectiveLists();
+      if (isBuiltInBanned(id) || onDesktopList(lists.permaban, id)) return false;
+      if (!onDesktopList(lists.apps, id)) return false;
+      if (onDesktopList(lists.fileAllows, id) && highReachCategory(id) !== undefined) {
         const exp = this.expires?.get(desktopIdentityKey(id));
         if (exp !== undefined && this.now() >= exp) return false;
       }
@@ -116,13 +114,13 @@ export class SessionDesktopGuard implements DesktopGuard {
 
   verdict(verb: DesktopAppVerb, identity: string): DesktopAppVerdict {
     const id = parseIdentity(this.platform, identity);
+    const lists = this.effectiveLists();
     // Live bundle code-signature (`unsigned`) inspection runs in the macOS app
-    // in slice P5 (RFC 0025 section 4), which hides the "Always allow" box for
-    // unsigned apps before presenting the prompt. Daemon-side `unsigned` facts
-    // are not available yet and will be wired here once P5 lands.
-    return desktopAppVerdict(verb, id, this.effectiveApps(), this.platform, {
-      permaban: this.permaban,
-      fileAllows: this.effectiveFileAllows(),
+    // (RFC 0025 section 4), which hides the "Always allow" box for unsigned
+    // apps before presenting the prompt.
+    return desktopAppVerdict(verb, id, lists.apps, this.platform, {
+      permaban: lists.permaban,
+      fileAllows: lists.fileAllows,
       expires: this.expires,
       nowMs: this.now(),
       appChannel: this.isAppChannel(),
@@ -154,7 +152,13 @@ export class SessionDesktopGuard implements DesktopGuard {
   addLiveFileAllow(identity: string): void {
     if (!this.runtime) return;
     const id = parseIdentity(this.platform, identity);
-    if (onDesktopList(this.permaban, id)) return;
+    const lists = this.effectiveLists();
+    if (onDesktopList(lists.permaban, id)) return;
     this.runtime.addFileAllow(id);
+  }
+
+  notifySavedAllowOpen(identity: string, verdict: DesktopAppVerdict): void {
+    if (!this.onOpenNotice || verdict.kind !== "allow" || !verdict.openNoticeVia) return;
+    this.onOpenNotice({ app: identity, via: verdict.openNoticeVia });
   }
 }

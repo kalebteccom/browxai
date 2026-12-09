@@ -351,5 +351,83 @@ extension StatusModelCheck {
         check(opAnswers(down) == ["s1=deny", "s2=abort"] && opDismissed(down) == ["s1:shutdown"], "shutdown: everything open is refused")
         check(opClosed(down) == .shutdown && down.last == .close && !s.hasConnection, "shutdown: the connection closes")
         check(s.received(opLine(opRequestFields(.approval, id: "s3")), now: 2).isEmpty, "shutdown: nothing is read after")
+
+        // RFC 0025 Slice P6: outbound `desktop-lists`, rejection handling, and inbound `desktop-open-notice`.
+        var disconnected = OperatorServerMachine(token: opToken, support: .everyKind)
+        check(!disconnected.desktopListsOutOfSync, "desktop-lists: starts in sync")
+        let notReadySend = disconnected.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
+        check(!notReadySend.sent && notReadySend.effects.isEmpty && disconnected.desktopListsOutOfSync, "desktop-lists: returns sent=false and marks out-of-sync when disconnected")
+
+        var live = opReadyMachine()
+        let okSend = live.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: ["com.example.bank"]))
+        check(okSend.sent && opSent(okSend.effects).count == 1 && !live.desktopListsOutOfSync, "desktop-lists: valid lists sent when ready and clears out-of-sync")
+        if let sentFrame = opSent(okSend.effects).first {
+            check(
+                sentFrame["type"] as? String == "desktop-lists"
+                    && sentFrame["alwaysAllow"] as? [String] == ["com.example.notes"]
+                    && sentFrame["permaban"] as? [String] == ["com.example.bank"],
+                "desktop-lists: encoded wire payload matches")
+        }
+        let selfSend = live.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.kalebtec.browxai"], permaban: []))
+        check(!selfSend.sent && selfSend.effects.isEmpty && live.desktopListsOutOfSync, "desktop-lists: Browxai self refused and never sent")
+        let builtInSend = live.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.apple.systempreferences"], permaban: []))
+        check(!builtInSend.sent && builtInSend.effects.isEmpty && live.desktopListsOutOfSync, "desktop-lists: built-in ban refused and never sent")
+
+        // Daemon `error` replies for desktop-lists mark desktopListsOutOfSync and emit value-free event.
+        for code in ["self-app", "built-in-ban", "invalid-desktop-lists"] {
+            let resync = live.sendDesktopLists(
+                OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
+            check(resync.sent && !live.desktopListsOutOfSync, "desktop-lists: valid resend clears out-of-sync before \(code)")
+            let errEffects = live.received(opLine(["type": "error", "code": code]), now: 9)
+            check(
+                errEffects == [.event(.desktopListsRejected(code: code))] && live.desktopListsOutOfSync,
+                "desktop-lists: daemon error \(code) emits desktopListsRejected and marks out-of-sync")
+            check(
+                operatorHostState(after: .desktopListsRejected(code: code), from: .ready) == .ready,
+                "desktop-lists: rejection keeps host state ready")
+        }
+        let afterErrorResend = live.sendDesktopLists(
+            OperatorDesktopLists(alwaysAllow: ["com.example.notes"], permaban: []))
+        check(afterErrorResend.sent && !live.desktopListsOutOfSync, "desktop-lists: next valid send clears desktopListsOutOfSync")
+
+        let r4Effects = live.received(
+            opLine(["type": "desktop-open-notice", "app": "com.example.notes", "via": "always-allow"]),
+            now: 10)
+        check(
+            r4Effects == [.desktopOpenNotice(OperatorDesktopOpenNotice(app: "com.example.notes", via: .alwaysAllow))],
+            "desktop-open-notice: valid R4 frame emits desktopOpenNotice effect")
+        let r5Effects = live.received(
+            opLine(["type": "desktop-open-notice", "app": "company.thebrowser.Browser", "via": "always-allow-high-reach"]),
+            now: 11)
+        check(
+            r5Effects == [.desktopOpenNotice(OperatorDesktopOpenNotice(app: "company.thebrowser.Browser", via: .alwaysAllowHighReach))],
+            "desktop-open-notice: valid R5 frame emits desktopOpenNotice effect")
+        check(
+            live.received(
+                opLine(["type": "desktop-open-notice", "app": "com.example.notes", "via": "always-allow", "title": "secret"]),
+                now: 12).isEmpty,
+            "desktop-open-notice: extra key ignored")
+        check(
+            live.received(
+                opLine(["type": "desktop-open-notice", "app": "com.apple.systempreferences", "via": "always-allow"]),
+                now: 13).isEmpty,
+            "desktop-open-notice: built-in banned app ignored")
+        check(
+            live.received(
+                opLine(["type": "desktop-open-notice", "app": "com.example.notes\u{0007}", "via": "always-allow"]),
+                now: 14).isEmpty,
+            "desktop-open-notice: control char ignored")
+
+        // Pre-handshake desktop-open-notice closes connection as out-of-order.
+        var preAuth = OperatorServerMachine(token: opToken, support: .everyKind)
+        _ = preAuth.connect(now: 0, peerPid: 77, nonce: opNonce)
+        let preNotice = preAuth.received(
+            opLine(["type": "desktop-open-notice", "app": "com.example.notes", "via": "always-allow"]),
+            now: 1)
+        check(opClosed(preNotice) == .handshakeOutOfOrder && !preAuth.hasConnection, "desktop-open-notice: pre-auth closes connection")
     }
 }

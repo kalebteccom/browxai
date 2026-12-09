@@ -1,0 +1,169 @@
+{
+  "comment": "Wire and macOS receipt validation cases for `desktop-open-notice` frames (RFC 0025 Slice P6). `wireOk` is what `checkDesktopOpenNoticeFrame` in src/helper/operator-desktop-frames.ts returns; `macosOk` is what `parseOperatorDesktopOpenNotice` in Swift returns.",
+  "cases": [
+    {
+      "name": "R4 saved allow notice",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes",
+        "via": "always-allow"
+      },
+      "wireOk": true,
+      "macosOk": true
+    },
+    {
+      "name": "R5 saved high-reach allow notice",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "company.thebrowser.Browser",
+        "via": "always-allow-high-reach"
+      },
+      "wireOk": true,
+      "macosOk": true
+    },
+    {
+      "name": "unknown via rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes",
+        "via": "prompt"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "missing via rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "missing app rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "empty app rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "",
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "non-string app rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": 123,
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "control char in app rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes\u0007",
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "whitespace-padded app rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes ",
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "overlong app (1025 chars) rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": { "$prefix": "com.", "$repeat": "a", "times": 1021 },
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "unknown extra field rejected",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes",
+        "via": "always-allow",
+        "title": "Secret Window"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "wrong protocol version rejected",
+      "frame": {
+        "v": 2,
+        "type": "desktop-open-notice",
+        "app": "com.example.notes",
+        "via": "always-allow"
+      },
+      "wireOk": false,
+      "macosOk": false
+    },
+    {
+      "name": "non-bundle macOS id rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "exe:/usr/bin/gedit",
+        "via": "always-allow"
+      },
+      "wireOk": true,
+      "macosOk": false
+    },
+    {
+      "name": "built-in permabanned app rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.apple.systempreferences",
+        "via": "always-allow"
+      },
+      "wireOk": true,
+      "macosOk": false
+    },
+    {
+      "name": "Browxai self app rejected on macOS",
+      "frame": {
+        "v": 1,
+        "type": "desktop-open-notice",
+        "app": "com.kalebtec.browxai",
+        "via": "always-allow-high-reach"
+      },
+      "wireOk": true,
+      "macosOk": false
+    }
+  ]
+}

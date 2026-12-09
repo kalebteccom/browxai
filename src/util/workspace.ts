@@ -186,6 +186,8 @@ const PROTECTED_FILES = [
   // directory, outside the default workspace; this covers a workspace pointed
   // at that directory.
   "daemon-settings.json",
+  // The Browxai.app desktop app last-used usage file, beside daemon-settings.json.
+  "desktop-app-usage.json",
 ];
 
 /** Infixes of the sibling files a safe writer creates for a protected file:

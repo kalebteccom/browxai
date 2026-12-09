@@ -165,14 +165,22 @@ export function desktopAppVerdict(
 
   // R4: Permanent Allow from the file, not high-reach.
   if (inFile && category === undefined) {
-    return { kind: "allow", identity };
+    return verb === "quit"
+      ? { kind: "allow", identity }
+      : { kind: "allow", identity, openNoticeVia: "always-allow" };
   }
 
   // R5: Permanent Allow from the file, high-reach, not expired.
   if (inFile && category !== undefined && !fileHighReachExpired) {
     if (verb === "quit") return { kind: "allow", identity };
     if (highReachAlwaysAllow) {
-      return { kind: "allow", identity, audit: true, category };
+      return {
+        kind: "allow",
+        identity,
+        openNoticeVia: "always-allow-high-reach",
+        audit: true,
+        category,
+      };
     }
     return {
       kind: "confirm",
