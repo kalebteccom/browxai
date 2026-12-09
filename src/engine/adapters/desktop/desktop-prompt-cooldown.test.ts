@@ -146,18 +146,21 @@ describe("DesktopPromptCooldown", () => {
 });
 
 describe("DesktopPolicyRuntime", () => {
-  it("records live file allows, deduplicates, refuses built-in bans and enforces the cap", () => {
+  it("records live file allows with teamId on macOS, refuses unbound/built-in bans and enforces the cap", () => {
     const rt = new DesktopPolicyRuntime();
-    expect(rt.addFileAllow(mac("com.kalebtec.browxai"))).toBe(false);
-    expect(rt.addFileAllow(mac("com.apple.systempreferences"))).toBe(false);
-    expect(rt.addFileAllow(mac("com.example.notes"))).toBe(true);
-    expect(rt.addFileAllow(mac("COM.EXAMPLE.NOTES"))).toBe(true);
+    expect(rt.addFileAllow(mac("com.kalebtec.browxai"), "ABCDE12345")).toBe(false);
+    expect(rt.addFileAllow(mac("com.apple.systempreferences"), "apple")).toBe(false);
+    // Unbound macOS allow (missing or malformed teamId) is refused fail-closed (RFC 0025 P7).
+    expect(rt.addFileAllow(mac("com.example.notes"))).toBe(false);
+    expect(rt.addFileAllow(mac("com.example.notes"), "bad-team")).toBe(false);
+    expect(rt.addFileAllow(mac("com.example.notes"), "ABCDE12345")).toBe(true);
+    expect(rt.addFileAllow(mac("COM.EXAMPLE.NOTES"), "ABCDE12345")).toBe(true);
     expect(rt.fileAllowsFor("macos")).toHaveLength(1);
 
     for (let i = 1; i < MAX_LIVE_FILE_ALLOWS; i++) {
-      expect(rt.addFileAllow(mac(`com.example.a${i}`))).toBe(true);
+      expect(rt.addFileAllow(mac(`com.example.a${i}`), "ABCDE12345")).toBe(true);
     }
     expect(rt.fileAllowsFor("macos")).toHaveLength(MAX_LIVE_FILE_ALLOWS);
-    expect(rt.addFileAllow(mac("com.example.overflow"))).toBe(false);
+    expect(rt.addFileAllow(mac("com.example.overflow"), "ABCDE12345")).toBe(false);
   });
 });

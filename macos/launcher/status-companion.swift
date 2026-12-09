@@ -817,10 +817,12 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         return iconView
     }
 
-    private func desktopListSearchField(value: String, action: Selector, width: CGFloat) -> NSSearchField {
+    private func desktopListSearchField(
+        value: String, placeholder: String, action: Selector, width: CGFloat
+    ) -> NSSearchField {
         let field = NSSearchField()
         field.stringValue = value
-        field.placeholderString = "Search"
+        field.placeholderString = placeholder
         field.sendsWholeSearchString = true
         field.target = self
         field.action = action
@@ -886,7 +888,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let allowHeader = NSStackView(views: [
             makeLabel(lists.allowTitle, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
             spacerView(),
-            desktopListSearchField(value: lists.allowSearch, action: #selector(allowSearchChanged(_:)), width: width),
+            desktopListSearchField(
+                value: lists.allowSearch, placeholder: lists.searchPlaceholder,
+                action: #selector(allowSearchChanged(_:)), width: width),
         ])
         allowHeader.orientation = .horizontal
         allowHeader.alignment = .centerY
@@ -897,7 +901,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         if lists.allowRows.isEmpty {
             let emptyText = lists.totalAllowCount == 0
                 ? lists.allowEmptyText
-                : "No matching apps."
+                : lists.searchNoMatchesText
             stack.addArrangedSubview(groupedCard([
                 fixedWidth(wrapped(emptyText, size: 12, color: .secondaryLabelColor, width: rowWidth, lines: 3), rowWidth),
             ], width: width))
@@ -907,6 +911,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 if let signer = row.signerLine { meta.append(signer) }
                 if let envTag = row.envTag { meta.append(envTag) }
                 if let conflictTag = row.conflictTag { meta.append(conflictTag) }
+                if let needsVerifyTag = row.needsVerifyTag { meta.append(needsVerifyTag) }
                 meta.append(row.lastUsedText)
                 return desktopListsRowView(
                     iconPath: row.iconPath,
@@ -930,7 +935,9 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let banHeader = NSStackView(views: [
             makeLabel(lists.banTitle, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
             spacerView(),
-            desktopListSearchField(value: lists.banSearch, action: #selector(banSearchChanged(_:)), width: width),
+            desktopListSearchField(
+                value: lists.banSearch, placeholder: lists.searchPlaceholder,
+                action: #selector(banSearchChanged(_:)), width: width),
         ])
         banHeader.orientation = .horizontal
         banHeader.alignment = .centerY
@@ -941,7 +948,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         if lists.banRows.isEmpty {
             let emptyText = lists.totalBanCount == 0
                 ? lists.banEmptyText
-                : "No matching apps."
+                : lists.searchNoMatchesText
             stack.addArrangedSubview(groupedCard([
                 fixedWidth(wrapped(emptyText, size: 12, color: .secondaryLabelColor, width: rowWidth, lines: 3), rowWidth),
             ], width: width))

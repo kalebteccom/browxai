@@ -158,28 +158,56 @@ func isBuiltInPermabanned(_ id: String) -> Bool {
 /// The macOS high-reach table in desktop-high-reach.ts, in its category order.
 let desktopHighReachMacos: [(category: String, ids: [String])] = [
     ("terminal", [
-        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable",
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview",
         "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
+        "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby",
     ]),
-    ("script-editor", ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"]),
+    ("script-editor", [
+        "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts",
+        "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
+        "dev.zed.Zed", "dev.zed.Zed-Preview", "com.apple.dt.Xcode",
+    ]),
     ("browser", [
-        "com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox",
-        "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium", "company.thebrowser.Browser",
+        "com.apple.Safari", "com.google.Chrome", "com.google.Chrome.canary",
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
+        "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium",
+        "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     ]),
     ("password-manager", [
-        "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop",
+        "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password",
+        "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
     ]),
     ("system-settings", ["com.apple.ActivityMonitor"]),
     ("installer", ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"]),
     ("remote-access", [
-        "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer", "com.microsoft.rdc.macos",
+        "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer",
+        "com.microsoft.rdc.macos", "com.philandro.anydesk",
     ]),
     ("security", ["com.apple.DirectoryUtility", "com.apple.Console"]),
     ("file-manager", ["com.apple.finder"]),
 ]
 
-func desktopHighReachCategory(_ bundleId: String) -> String? {
-    desktopHighReachMacos.first(where: { row in row.ids.contains(where: { sameBundleId($0, bundleId) }) })?.category
+/// Structural macOS `LSApplicationCategoryType` UTIs that fail safe as high-reach
+/// even when the bundle ID is not listed in `desktopHighReachMacos`.
+/// Strictly excludes `public.app-category.utilities` (Calculator, etc.).
+let desktopHighReachAppCategoryTypes: [String: String] = [
+    "public.app-category.developer-tools": "script-editor",
+]
+
+func desktopHighReachCategoryFromAppCategoryType(_ raw: String?) -> String? {
+    guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+        return nil
+    }
+    return desktopHighReachAppCategoryTypes[raw]
+}
+
+func desktopHighReachCategory(_ bundleId: String, appCategoryType: String? = nil) -> String? {
+    if let direct = desktopHighReachMacos.first(where: { row in
+        row.ids.contains(where: { sameBundleId($0, bundleId) })
+    })?.category {
+        return direct
+    }
+    return desktopHighReachCategoryFromAppCategoryType(appCategoryType)
 }
 
 // MARK: - JSON helpers

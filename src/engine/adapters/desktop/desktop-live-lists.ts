@@ -30,7 +30,9 @@ export type DesktopListsValidation =
       ok: true;
       alwaysAllow: DesktopIdentity[];
       permaban: DesktopIdentity[];
-      alwaysAllowTeams: Map<string, string>;
+      /** Present when the frame carried `alwaysAllowTeams`; undefined when omitted
+       *  so `replaceLiveLists` preserves existing bindings for retained entries. */
+      alwaysAllowTeams: Map<string, string> | undefined;
     }
   | { ok: false; code: DesktopListsValidationCode };
 
@@ -122,7 +124,10 @@ export function validateDesktopListsUpdate(
   if (!allow.ok) return allow;
   const ban = parseValidatedList(platform, raw.permaban);
   if (!ban.ok) return ban;
-  const teams = parseValidatedTeams(platform, raw.alwaysAllowTeams, allow.ids);
+  const teams =
+    raw.alwaysAllowTeams === undefined
+      ? { ok: true as const, teams: undefined }
+      : parseValidatedTeams(platform, raw.alwaysAllowTeams, allow.ids);
   if (!teams.ok) return teams;
   return {
     ok: true,

@@ -183,10 +183,14 @@ export class SessionDesktopGuard implements DesktopGuard {
     const id = parseIdentity(this.platform, identity);
     const lists = this.effectiveLists();
     const expectedTeamId = lists.fileAllowTeams.get(desktopIdentityKey(id));
-    if (!expectedTeamId) return { ok: true };
+    // RFC 0025 P7 fail-closed: on macOS, any file-sourced Permanent Allow entry
+    // without a verified signer teamId binding MUST NOT open or launch silently
+    // under R4; downgrade to a non-rememberable interactive prompt.
+    if (!expectedTeamId) return { ok: false, reason: "missing-team-binding" };
     return this.verifySigner({
       bundleId: formatIdentity(id),
       expectedTeamId,
+      allowHighReach: this.highReachAlwaysAllow,
       ...(pid !== undefined ? { pid } : {}),
     });
   }

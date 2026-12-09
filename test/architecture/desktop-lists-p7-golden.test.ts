@@ -66,6 +66,17 @@ describe("RFC 0025 Slice P7: Settings lists UI, teamId binding, and security inv
     // High-reach apps stay non-addable until P8.
     expect(listsModel).toContain("var allowHighReach: Bool = false");
     expect(listsModel).toContain("settings.desktopApps.ban.builtInLine");
+
+    // Kernel-backed PID verification (never ps -o comm=), 8s budget, and non-forgeable OwnerAuthProof.
+    const signerVerify = read("src/engine/adapters/desktop/desktop-signer-verify.ts");
+    const ownerAuth = read("macos/launcher/status-owner-auth-model.swift");
+    const listsIO = read("macos/launcher/status-desktop-lists-pane-io.swift");
+    expect(signerVerify).not.toContain("/bin/ps");
+    expect(signerVerify).toContain("OVERALL_VERIFY_BUDGET_MS = 8_000");
+    expect(signerVerify).toContain("MAX_FALLBACK_SCAN_BUNDLES = 128");
+    expect(ownerAuth).toContain("fileprivate init(reason: String)");
+    expect(listsIO).toContain("authProof: OwnerAuthProof?");
+    expect(cap).toContain('"public.app-category.developer-tools"');
   });
 
   it("keeps both desktopAlwaysAllow and desktopPermaban excluded from settings import/export", () => {

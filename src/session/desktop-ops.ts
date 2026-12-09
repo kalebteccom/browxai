@@ -116,6 +116,23 @@ export async function launchDesktopApp(
   }
   handle.guard.take("launch");
   const app = await handle.driver.launch(identity);
+  // RFC 0025 P7: Post-launch kernel-backed PID signer verification before
+  // reporting success on a silent R4/R5 launch, so Launch Services picking an
+  // unindexed impostor copy fails closed (kills nothing).
+  if (verdict.kind === "allow" && verdict.openNoticeVia && handle.guard.verifySavedAllowSigner) {
+    const pidCheck = await handle.guard.verifySavedAllowSigner("launch", identity, app.pid);
+    if (!pidCheck.ok) {
+      log.warn("desktop-allow-signer-mismatch", {
+        platform: handle.platform,
+        verb: "launch",
+        reason: pidCheck.reason,
+      });
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.needsPerson,
+        `Launched process for "${identity}" failed saved signer verification; a person must approve using it.`,
+      );
+    }
+  }
   handle.guard.notifySavedAllowOpen?.(identity, verdict);
   log.info("desktop: launch", { engine: handle.engine, app: identity, pid: app.pid });
   return app;

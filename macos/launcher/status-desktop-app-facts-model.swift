@@ -68,11 +68,20 @@ struct DesktopAppFacts: Equatable {
     /// Optional resolved bundle path used only to load the app icon in AppKit.
     /// Never displayed in prompt text.
     let bundlePath: String?
+    /// Optional `LSApplicationCategoryType` UTI from the bundle's Info.plist
+    /// (used for structural high-reach classification, e.g. developer tools).
+    let appCategoryType: String?
 
-    init(displayName: String? = nil, signer: DesktopAppSigner = .unsigned, bundlePath: String? = nil) {
+    init(
+        displayName: String? = nil,
+        signer: DesktopAppSigner = .unsigned,
+        bundlePath: String? = nil,
+        appCategoryType: String? = nil
+    ) {
         self.displayName = displayName
         self.signer = signer
         self.bundlePath = bundlePath
+        self.appCategoryType = appCategoryType
     }
 }
 

@@ -26,6 +26,51 @@ enum OwnerAuthenticationResult: Equatable {
     case unavailable
 }
 
+/// Non-forgeable proof token minted ONLY when `OwnerAuthenticator.authenticate`
+/// returns `.authenticated`. Because `init` is `fileprivate` to this file, no
+/// external caller or write coordinator can synthesize an `OwnerAuthProof`
+/// without running `authenticateForOwnerProof`.
+struct OwnerAuthProof: Equatable {
+    let reason: String
+
+    fileprivate init(reason: String) {
+        self.reason = reason
+    }
+}
+
+/// Result of authenticating the Mac owner for a widening write that requires a
+/// non-forgeable `OwnerAuthProof`.
+enum OwnerAuthProofResult: Equatable {
+    case authenticated(OwnerAuthProof)
+    case cancelled
+    case failed
+    case unavailable
+}
+
+/// Run `authenticator.authenticate(reason:)` and mint a non-forgeable
+/// `OwnerAuthProof` ONLY when the system sheet reports `.authenticated`.
+func authenticateForOwnerProof(
+    authenticator: OwnerAuthenticator,
+    reason: String,
+    completion: @escaping (OwnerAuthProofResult) -> Void
+) {
+    var answered = false
+    authenticator.authenticate(reason: reason) { result in
+        guard !answered else { return }
+        answered = true
+        switch result {
+        case .authenticated:
+            completion(.authenticated(OwnerAuthProof(reason: reason)))
+        case .cancelled:
+            completion(.cancelled)
+        case .failed:
+            completion(.failed)
+        case .unavailable:
+            completion(.unavailable)
+        }
+    }
+}
+
 /// Asks the person at the Mac to authenticate as its owner (Touch ID, a paired
 /// Apple Watch or the login password). `completion` runs once, on the main thread.
 protocol OwnerAuthenticator {

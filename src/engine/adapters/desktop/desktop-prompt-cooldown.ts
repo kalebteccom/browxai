@@ -241,12 +241,23 @@ export class DesktopPolicyRuntime {
       return false;
     }
     const nextTeams = new Map<string, string>();
-    if (alwaysAllowTeams) {
+    const allowKeys = new Set(alwaysAllow.map((id) => desktopIdentityKey(id)));
+    if (alwaysAllowTeams !== undefined) {
       if (alwaysAllowTeams.size > MAX_LIVE_FILE_ALLOWS) return false;
-      const allowKeys = new Set(alwaysAllow.map((id) => desktopIdentityKey(id)));
       for (const [key, teamId] of alwaysAllowTeams) {
         if (!allowKeys.has(key) || !isValidDesktopSignerTeamId(teamId)) return false;
         nextTeams.set(key, teamId);
+      }
+    } else {
+      // A desktop-lists frame omitting `alwaysAllowTeams` must never silently
+      // clear existing team bindings for entries retained in `alwaysAllow`.
+      const priorTeams = this.liveFileAllowTeams.get(platform);
+      if (priorTeams) {
+        for (const [key, teamId] of priorTeams) {
+          if (allowKeys.has(key) && isValidDesktopSignerTeamId(teamId)) {
+            nextTeams.set(key, teamId);
+          }
+        }
       }
     }
     this.liveFileAllows.set(platform, [...alwaysAllow]);
@@ -258,15 +269,27 @@ export class DesktopPolicyRuntime {
 
   /** Record a file-derived allow after the app confirmed `remember: "saved"`.
    *  Never admits a built-in banned identity, a live-permabanned identity, or
-   *  more than the list cap. */
-  addFileAllow(id: DesktopIdentity): boolean {
+   *  more than the list cap. On macOS, refuses to create an unbound allow
+   *  without a valid signer `teamId` (relying on the verified `desktop-lists`
+   *  frame carrying `alwaysAllowTeams`). */
+  addFileAllow(id: DesktopIdentity, teamId?: string): boolean {
     if (builtInBan(id)) return false;
     if (this.permabanFor(id.platform).some((b) => sameIdentity(b, id))) return false;
+    if (id.platform === "macos") {
+      if (!teamId || !isValidDesktopSignerTeamId(teamId)) return false;
+    }
     const list = this.liveFileAllows.get(id.platform) ?? [];
-    if (list.some((existing) => sameIdentity(existing, id))) return true;
-    if (list.length >= MAX_LIVE_FILE_ALLOWS) return false;
-    list.push(id);
-    this.liveFileAllows.set(id.platform, list);
+    const existing = list.some((entry) => sameIdentity(entry, id));
+    if (!existing) {
+      if (list.length >= MAX_LIVE_FILE_ALLOWS) return false;
+      list.push(id);
+      this.liveFileAllows.set(id.platform, list);
+    }
+    if (teamId && isValidDesktopSignerTeamId(teamId)) {
+      const teams = this.liveFileAllowTeams.get(id.platform) ?? new Map<string, string>();
+      teams.set(desktopIdentityKey(id), teamId);
+      this.liveFileAllowTeams.set(id.platform, teams);
+    }
     return true;
   }
 }

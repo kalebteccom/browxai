@@ -65,8 +65,9 @@ extension StatusModelCheck {
         check(pane.allowRows[0].envTag == "From environment", "lists pane: envTag shown")
         check(pane.allowRows[0].lastUsedText.hasPrefix("Last used ") && !pane.allowRows[0].lastUsedText.contains("Never"), "lists pane: last-used date/time formatted")
         check(pane.allowRows[0].removeButton != nil, "lists pane: file+env allow has Remove button")
-        check(pane.allowRows[1].displayName == "Bank" && pane.allowRows[1].isConflicted && pane.allowRows[1].conflictTag == "Blocked (overrides)", "lists pane: conflict tag shown when app on both lists")
+        check(pane.allowRows[1].displayName == "Bank" && pane.allowRows[1].isConflicted && pane.allowRows[1].conflictTag == "Always blocked", "lists pane: conflict tag shown when app on both lists")
         check(pane.allowRows[1].lastUsedText == "Not used yet", "lists pane: unused app shows Not used yet")
+        check(pane.searchPlaceholder == "Search" && pane.searchNoMatchesText == "No matching apps.", "lists pane: localized search strings")
         check(pane.allowRows[2].displayName == "EnvTool" && !pane.allowRows[2].fromFile && pane.allowRows[2].fromEnv && pane.allowRows[2].removeButton == nil, "lists pane: env-only allow is non-removable")
         check(pane.revokeAllButton.enabled, "lists pane: Revoke all enabled when file entries exist")
 
@@ -116,18 +117,40 @@ extension StatusModelCheck {
             InstalledAppCandidate(bundleId: "com.kalebtec.browxai", displayName: "Browxai", bundlePath: "/Applications/Browxai.app", signer: .identifiedDeveloper(name: "Kalebtec", teamID: "FPXHC732KA")),
             InstalledAppCandidate(bundleId: "com.apple.systempreferences", displayName: "System Settings", bundlePath: "/System/Applications/System Settings.app", signer: .apple),
             InstalledAppCandidate(bundleId: "com.apple.SecurityAgent", displayName: "SecurityAgent", bundlePath: "/System/Library/CoreServices/SecurityAgent.app", signer: .apple),
+            InstalledAppCandidate(bundleId: "com.mitchellh.ghostty", displayName: "Ghostty", bundlePath: "/Applications/Ghostty.app", signer: .identifiedDeveloper(name: "Ghostty", teamID: "GGGG111111")),
+            InstalledAppCandidate(bundleId: "com.microsoft.VSCode", displayName: "VS Code", bundlePath: "/Applications/Visual Studio Code.app", signer: .identifiedDeveloper(name: "Microsoft", teamID: "UBF8T346G9")),
+            InstalledAppCandidate(
+                bundleId: "com.example.UnlistedIDE", displayName: "UnlistedIDE", bundlePath: "/Applications/UnlistedIDE.app",
+                signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
+                appCategoryType: "public.app-category.developer-tools"),
+            InstalledAppCandidate(
+                bundleId: "com.example.CalcUtil", displayName: "CalcUtil", bundlePath: "/Applications/CalcUtil.app",
+                signer: .identifiedDeveloper(name: "UtilCo", teamID: "UUUU111111"),
+                appCategoryType: "public.app-category.utilities"),
         ]
 
-        // Allow picker: refuses Browxai, System Settings, SecurityAgent, high-reach Terminal/Finder (until P8), unsigned, and already-listed Notes.
+        // Allow picker: refuses Browxai, System Settings, SecurityAgent, high-reach (Terminal/Finder/Ghostty/VSCode + structural developer-tools),
+        // unsigned, and bound duplicates; ALLOWS non-high-reach utilities and re-binding migrated unbound Notes!
         let allowChoices = filterInstalledAppsForAllowPicker(
             candidates: candidates, existingFileAllows: ["com.apple.Notes"], allowHighReach: false)
-        check(allowChoices.map(\.bundleId) == ["com.example.Acme"], "picker allow: excludes self, built-in bans, high-reach, unsigned, and duplicates")
+        check(
+            allowChoices.map(\.bundleId) == ["com.example.Acme", "com.example.CalcUtil"],
+            "picker allow: excludes self, built-in bans, high-reach table & developer-tools category, unsigned, and bound duplicates; allows utilities")
+
+        let rebindChoices = filterInstalledAppsForAllowPicker(
+            candidates: candidates, existingFileAllows: ["com.apple.Notes"], unboundFileAllows: ["com.apple.Notes"], allowHighReach: false)
+        check(
+            rebindChoices.map(\.bundleId) == ["com.apple.Notes", "com.example.Acme", "com.example.CalcUtil"],
+            "picker allow: permits re-binding migrated unbound entry")
 
         // Ban picker: refuses Browxai, built-in bans, and already-banned apps; allows unsigned and high-reach.
         let banChoices = filterInstalledAppsForBanPicker(
             candidates: candidates, existingFileBans: ["com.example.Acme"])
         check(
-            banChoices.map(\.bundleId) == ["com.apple.Notes", "com.example.Unsigned", "com.apple.Terminal", "com.apple.finder"],
+            banChoices.map(\.bundleId) == [
+                "com.apple.Notes", "com.example.Unsigned", "com.apple.Terminal", "com.apple.finder",
+                "com.mitchellh.ghostty", "com.microsoft.VSCode", "com.example.UnlistedIDE", "com.example.CalcUtil",
+            ],
             "picker ban: excludes self, built-in bans, and duplicates; permits unsigned and high-reach")
     }
 
@@ -186,16 +209,50 @@ extension StatusModelCheck {
             check(false, "mutation addAllow conflict: prepares with conflict warning")
         }
 
-        // Refuses unsigned, high-reach, and built-in ban for Permanent Allow.
+        // Refuses unsigned, high-reach (table + structural developer-tools), and built-in ban for Permanent Allow.
         let unsignedApp = InstalledAppCandidate(
             bundleId: "com.example.Unsigned", displayName: "Unsigned", bundlePath: "/Applications/U.app", signer: .unsigned)
         let terminal = InstalledAppCandidate(
             bundleId: "com.apple.Terminal", displayName: "Terminal", bundlePath: "/System/Applications/Utilities/Terminal.app", signer: .apple)
+        let unlistedIDE = InstalledAppCandidate(
+            bundleId: "com.example.UnlistedIDE", displayName: "UnlistedIDE", bundlePath: "/Applications/UnlistedIDE.app",
+            signer: .identifiedDeveloper(name: "Dev", teamID: "DDDD111111"),
+            appCategoryType: "public.app-category.developer-tools")
         let sysSettings = InstalledAppCandidate(
             bundleId: "com.apple.systempreferences", displayName: "System Settings", bundlePath: "/System/Applications/System Settings.app", signer: .apple)
         check(prepareDesktopListsChange(.addAllow(unsignedApp), input: input, strings: .englishFallback) == .failure(.unsignedNotAllowed), "mutation addAllow: refuses unsigned")
         check(prepareDesktopListsChange(.addAllow(terminal), input: input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses high-reach until P8")
+        check(prepareDesktopListsChange(.addAllow(unlistedIDE), input: input, strings: .englishFallback) == .failure(.highReachNotAllowed), "mutation addAllow: refuses structural developer-tools until P8")
         check(prepareDesktopListsChange(.addAllow(sysSettings), input: input, strings: .englishFallback) == .failure(.builtInBan), "mutation addAllow: refuses built-in ban")
+
+        // Re-binding a migrated (unbound, teamId == nil) entry succeeds with owner auth and binds verified teamId!
+        let migratedSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: "com.example.Legacy", added: ts, via: .migrated, teamId: nil)])
+        if case .success(let sealedMig) = sealDaemonSettings(migratedSettings, key: fixedKey, generation: 1),
+            case .success(let migBytes) = encodeDaemonSettings(sealedMig)
+        {
+            let migInput = DesktopListsPaneInput(
+                settingsFile: .bytes(migBytes),
+                keychain: .present(DesktopSealKeychainRecord(key: fixedKey, generation: 1, lastGoodPermaban: [])),
+                usage: nil, inheritedAllows: [], inheritedBans: [], appFacts: [:], liveChannelConnected: true)
+            let migPane = buildDesktopListsPane(migInput, strings: .englishFallback)
+            check(migPane.allowRows.first?.needsVerifyTag == "Asks until verified", "lists pane: migrated unbound entry shows Asks until verified")
+            let legacyCand = InstalledAppCandidate(
+                bundleId: "com.example.Legacy", displayName: "Legacy", bundlePath: "/Applications/Legacy.app",
+                signer: .identifiedDeveloper(name: "Legacy Co", teamID: "LLLLL12345"))
+            if case .success(let prepRebind) = prepareDesktopListsChange(.addAllow(legacyCand), input: migInput, strings: .englishFallback, now: now) {
+                check(
+                    prepRebind.needsOwnerAuthentication
+                        && prepRebind.authorizedAllowIds == ["com.example.Legacy"]
+                        && prepRebind.nextSettings.desktopAlwaysAllow?.count == 1
+                        && prepRebind.nextSettings.desktopAlwaysAllow?.first?.teamId == "LLLLL12345"
+                        && prepRebind.nextSettings.desktopAlwaysAllow?.first?.via == .settings,
+                    "mutation addAllow rebind: upgrades migrated unbound entry in place with verified teamId")
+            } else {
+                check(false, "mutation addAllow rebind: succeeds for migrated unbound entry")
+            }
+        }
 
         // 2. Remove from Permanent Allow: NO owner auth, notes envStillActive, prunes dependent desktopApp/axTreeApps.
         if case .success(let prepRem) = prepareDesktopListsChange(
@@ -247,7 +304,7 @@ extension StatusModelCheck {
         if case .success(let prepAdd) = prepareDesktopListsChange(.addAllow(acme), input: input, strings: .englishFallback, now: now) {
             for authOutcome in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
                 let auth = FakeApprovalAuthenticator(queue: queue)
-                var gateResult: CapabilityChangeGateOutcome?
+                var gateResult: DesktopListsChangeGateOutcome?
                 runDesktopListsChangeGate(prepAdd, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
                     gateResult = $0
                 }
@@ -259,14 +316,18 @@ extension StatusModelCheck {
                     check(false, "gate (\(authOutcome)): must refuse, got \(String(describing: gateResult))")
                 }
             }
-            // Authenticated succeeds.
+            // Authenticated succeeds with non-nil OwnerAuthProof.
             let authOk = FakeApprovalAuthenticator(queue: queue)
-            var okResult: CapabilityChangeGateOutcome?
+            var okResult: DesktopListsChangeGateOutcome?
             runDesktopListsChangeGate(prepAdd, confirm: { _ in true }, authenticator: authOk, strings: .englishFallback) {
                 okResult = $0
             }
             authOk.finish(.authenticated)
-            check(okResult == .proceed(authenticated: true), "gate (authenticated): proceeds")
+            if case .proceed(let proof) = okResult, proof != nil {
+                check(true, "gate (authenticated): mints non-forgeable OwnerAuthProof")
+            } else {
+                check(false, "gate (authenticated): must return non-nil OwnerAuthProof")
+            }
         }
     }
 
@@ -290,8 +351,20 @@ extension StatusModelCheck {
         fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
             displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
             bundlePath: "/Applications/Acme.app")
+        let queue = DispatchQueue(label: "test.p7.io.auth")
 
-        // Step 1: Add Acme to Permanent Allow -> writes sealed file with teamId + pushes live desktop-lists with alwaysAllowTeams!
+        func mintProof(_ prep: PreparedDesktopListsChange) -> OwnerAuthProof? {
+            let auth = FakeApprovalAuthenticator(queue: queue)
+            var out: DesktopListsChangeGateOutcome?
+            runDesktopListsChangeGate(prep, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
+                out = $0
+            }
+            if prep.needsOwnerAuthentication { auth.finish(.authenticated) }
+            if case .proceed(let proof) = out { return proof }
+            return nil
+        }
+
+        // Step 1: Add Acme to Permanent Allow.
         let input0 = readDesktopListsPaneInput(
             environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)
         let acme = InstalledAppCandidate(
@@ -301,9 +374,50 @@ extension StatusModelCheck {
             check(false, "lists IO: prepare addAllow")
             return
         }
+        // 1a. Missing OwnerAuthProof MUST fail closed without touching disk or keychain!
+        let missingProofOutcome = performDesktopListsWrite(
+            prepAdd, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { _ in true })
+        check(
+            missingProofOutcome == .refused("Verification is required before saving this change.")
+                && readDaemonSettings(home: basePath) == .absent
+                && kc.writes.isEmpty,
+            "lists IO: widening addAllow without OwnerAuthProof fails closed and writes nothing")
+
+        // 1b. Write-time TOCTOU bundle swap (swapped to unsigned or wrong team or developer-tools) MUST fail closed!
+        let validAddProof = mintProof(prepAdd)
+        fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
+            displayName: "Acme", signer: .unsigned, bundlePath: "/Applications/Acme.app")
+        let toctouUnsigned = performDesktopListsWrite(
+            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { _ in true })
+        check(
+            toctouUnsigned == .refused("Could not verify Acme's app signature. Nothing was saved.")
+                && readDaemonSettings(home: basePath) == .absent,
+            "lists IO: write-time TOCTOU unsigned bundle swap fails closed")
+
+        fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
+            displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
+            bundlePath: "/Applications/Acme.app", appCategoryType: "public.app-category.developer-tools")
+        let toctouDevTools = performDesktopListsWrite(
+            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { _ in true })
+        check(
+            toctouDevTools == .refused("Could not verify Acme's app signature. Nothing was saved.")
+                && readDaemonSettings(home: basePath) == .absent,
+            "lists IO: write-time TOCTOU developer-tools category fails closed")
+
+        // Restore valid signed normal Acme facts -> succeeds with proof!
+        fakeFacts.factsByBundleID["com.example.Acme"] = DesktopAppFacts(
+            displayName: "Acme", signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"),
+            bundlePath: "/Applications/Acme.app")
         var pushed: [OperatorDesktopLists] = []
         let outcome1 = performDesktopListsWrite(
-            prepAdd, keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            prepAdd, authProof: validAddProof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { lists in pushed.append(lists); return true })
         check(outcome1 == .saved(liveSynced: true), "lists IO: addAllow writes and syncs live")
         check(
@@ -313,7 +427,7 @@ extension StatusModelCheck {
                 alwaysAllowTeams: ["com.example.Acme": "ABCDE12345"]),
             "lists IO: live desktop-lists carries verified alwaysAllowTeams")
 
-        // Step 2: Add Bank to Permaban while channel is down -> liveSynced == false!
+        // Step 2: Add Bank to Permaban (narrowing -> authProof: nil allowed) while channel is down -> liveSynced == false!
         let input1 = readDesktopListsPaneInput(
             environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: false, home: basePath)
         let bank = InstalledAppCandidate(
@@ -324,12 +438,13 @@ extension StatusModelCheck {
             return
         }
         let outcome2 = performDesktopListsWrite(
-            prepBan, keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            prepBan, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { _ in false })
         check(outcome2 == .saved(liveSynced: false), "lists IO: reports liveSynced=false when channel down")
         check(kc.read().mirroredPermaban == ["com.example.Bank"], "lists IO: ban mirrored in keychain")
 
-        // Step 3: Remove Bank from Permaban -> updates file, updates keychain mirror, pushes live desktop-lists!
+        // Step 3: Remove Bank from Permaban (widening -> requires OwnerAuthProof!).
         let input2 = readDesktopListsPaneInput(
             environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)
         guard case .success(let prepUnban) = prepareDesktopListsChange(
@@ -338,14 +453,23 @@ extension StatusModelCheck {
             check(false, "lists IO: prepare removeBan")
             return
         }
+        let unbanNoProof = performDesktopListsWrite(
+            prepUnban, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { _ in true })
+        check(
+            unbanNoProof == .refused("Verification is required before saving this change.")
+                && kc.read().mirroredPermaban == ["com.example.Bank"],
+            "lists IO: removeBan without OwnerAuthProof fails closed")
         let outcome3 = performDesktopListsWrite(
-            prepUnban, keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            prepUnban, authProof: mintProof(prepUnban), facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { lists in pushed.append(lists); return true })
         check(outcome3 == .saved(liveSynced: true), "lists IO: removeBan writes and syncs live")
         check(kc.read().mirroredPermaban.isEmpty, "lists IO: removeBan syncs keychain ban mirror")
         check(pushed.last?.permaban.isEmpty == true, "lists IO: live desktop-lists drops removed ban")
 
-        // Step 4: Revoke all -> clears file allows while leaving env allows untouched!
+        // Step 4: Revoke all (narrowing -> authProof: nil allowed) clears file allows while leaving env allows untouched!
         let input3 = readDesktopListsPaneInput(
             environment: [desktopAppsEnvKey: "com.example.EnvOnly"], keychain: kc, facts: fakeFacts,
             liveChannelConnected: true, home: basePath)
@@ -354,7 +478,8 @@ extension StatusModelCheck {
             return
         }
         let outcome4 = performDesktopListsWrite(
-            prepRevoke, keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            prepRevoke, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
             sendLiveLists: { lists in pushed.append(lists); return true })
         check(outcome4 == .saved(liveSynced: true), "lists IO: revokeAll writes and syncs live")
         check(

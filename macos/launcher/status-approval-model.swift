@@ -186,7 +186,9 @@ func approvalCanRemember(
     guard approvalIsShowable(request) else { return false }
     guard request.rememberable else { return false }
     guard !isBuiltInPermabanned(request.app) else { return false }
-    guard request.category.isEmpty, desktopHighReachCategory(request.app) == nil else { return false }
+    guard request.category.isEmpty,
+        desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) == nil
+    else { return false }
     guard facts.signer.isRememberable else { return false }
     return true
 }
@@ -260,8 +262,11 @@ func buildApprovalAlert(
     let bodyKey = verb == .launch ? "prompt.desktop.ask.launch.body" : "prompt.desktop.ask.open.body"
     let actionKey = verb == .launch ? "prompt.desktop.actionLine.launch" : "prompt.desktop.actionLine.open"
 
-    // Effective category: prefer daemon fact, fall back to local high-reach table for defense in depth.
-    let effectiveCategory = !request.category.isEmpty ? request.category : (desktopHighReachCategory(request.app) ?? "")
+    // Effective category: prefer daemon fact, fall back to local high-reach table
+    // and structural LSApplicationCategoryType rule for defense in depth.
+    let effectiveCategory = !request.category.isEmpty
+        ? request.category
+        : (desktopHighReachCategory(request.app, appCategoryType: facts.appCategoryType) ?? "")
 
     var lines: [String] = [
         strings.text(bodyKey, ["appName": name]),

@@ -1,8 +1,10 @@
 // Safe IO coordinator for the macOS Settings > Desktop Apps two-list section
 // (RFC 0025 section 8, Slice P7). No AppKit: reads settings, keychain seal,
-// usage timestamps, and installed app facts off the main thread, writes via
-// P4's `writeSealedDaemonSettings`, and pushes live `desktop-lists` frames
-// (including verified signer `teamId` bindings) to the connected daemon.
+// usage timestamps, and installed app facts off the main thread, enforces a
+// non-forgeable `OwnerAuthProof` token on every widening write, re-inspects
+// newly added/re-bound app bundles immediately before sealing (TOCTOU defense),
+// writes via P4's `writeSealedDaemonSettings`, and pushes live `desktop-lists`
+// frames (including verified signer `teamId` bindings) to the connected daemon.
 
 import Foundation
 
@@ -62,14 +64,51 @@ func readDesktopListsPaneInput(
 /// Desktop Apps change through P4's `writeSealedDaemonSettings`, then push the
 /// verified live `desktop-lists` frame (including signer `alwaysAllowTeams`)
 /// to the daemon.
+///
+/// SECURITY:
+/// - Widening writes (`prepared.needsOwnerAuthentication` or non-empty
+///   `authorizedAllowIds`) REQUIRE a non-forgeable `OwnerAuthProof` minted by
+///   `authenticateForOwnerProof`. Calling with `authProof: nil` fails closed
+///   without touching disk or Keychain.
+/// - Every ID in `prepared.authorizedAllowIds` is re-inspected via `facts`
+///   immediately before sealing (closing TOCTOU bundle swap / resigning /
+///   high-reach category shifts between picker and Touch ID completion).
 func performDesktopListsWrite(
     _ prepared: PreparedDesktopListsChange,
+    authProof: OwnerAuthProof?,
+    facts: DesktopAppFactsProvider,
+    strings: AppStrings = .mainBundle,
     keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
     home: String = NSHomeDirectory(),
     now: Date = Date(),
     generateKey: () -> Data? = generateDesktopSealKey,
     sendLiveLists: (OperatorDesktopLists) -> Bool
 ) -> DesktopListsWriteOutcome {
+    if prepared.needsOwnerAuthentication || !prepared.authorizedAllowIds.isEmpty {
+        guard authProof != nil else {
+            return .refused(strings.text("settings.desktopApps.authRequired"))
+        }
+    }
+    // Write-time TOCTOU defense: re-inspect every newly authorized/re-bound
+    // Permanent Allow bundle right before sealing.
+    for bundleId in prepared.authorizedAllowIds {
+        let liveFacts = facts.appFacts(bundleID: bundleId)
+        let name = settingsDesktopAppDisplayName(bundleId: bundleId, facts: liveFacts, strings: strings)
+        let entryTeam = prepared.nextSettings.desktopAlwaysAllow?
+            .first(where: { sameBundleId($0.id, bundleId) })?.teamId
+        guard isValidBundleId(bundleId),
+            !isBuiltInPermabanned(bundleId),
+            prepared.allowHighReach
+                || desktopHighReachCategory(bundleId, appCategoryType: liveFacts.appCategoryType) == nil,
+            liveFacts.signer.isRememberable,
+            let liveTeam = liveFacts.signer.boundTeamId,
+            let expectedTeam = entryTeam,
+            liveTeam == expectedTeam
+        else {
+            return .refused(strings.text("settings.desktopApps.signerReverifyFailed", ["appName": name]))
+        }
+    }
+
     let result = writeSealedDaemonSettings(
         prepared.nextSettings,
         expected: prepared.expected,

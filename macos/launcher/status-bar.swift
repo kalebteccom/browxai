@@ -659,19 +659,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func pickAndRunDesktopListsAdd(isAllow: Bool) {
         guard pendingAction == nil, let input = desktopListsInput else { return }
         let existingAllows: [String]
+        let unboundAllows: [String]
         let existingBans: [String]
         if case .valid(let parsed) = daemonSettingsState(input.settingsFile) {
             existingAllows = parsed.allowedDesktopIds
+            if let v2 = parsed.desktopAlwaysAllow {
+                unboundAllows = v2.filter { $0.teamId == nil }.map(\.id)
+            } else {
+                unboundAllows = parsed.desktopApps ?? []
+            }
             existingBans = parsed.permabannedDesktopIds
         } else {
             existingAllows = []
+            unboundAllows = []
             existingBans = []
         }
         probeQueue.async { [weak self] in
             let installed = discoverInstalledMacosApps()
             let filtered = isAllow
                 ? filterInstalledAppsForAllowPicker(
-                    candidates: installed, existingFileAllows: existingAllows, allowHighReach: input.allowHighReach)
+                    candidates: installed, existingFileAllows: existingAllows,
+                    unboundFileAllows: unboundAllows, allowHighReach: input.allowHighReach)
                 : filterInstalledAppsForBanPicker(
                     candidates: installed, existingFileBans: existingBans)
             DispatchQueue.main.async {
@@ -700,15 +708,15 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func confirmAndRunDesktopListsMutation(_ mutation: DesktopListsMutation) {
         guard pendingAction == nil else { return }
+        let strings = AppStrings.mainBundle
         guard let input = desktopListsInput else {
-            lastFeedback = ActionFeedback(message: "Browxai is still reading desktop app permissions. Nothing was changed.")
+            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.reading"))
             renderCurrentState()
             return
         }
-        let strings = AppStrings.mainBundle
         switch prepareDesktopListsChange(mutation, input: input, strings: strings) {
         case .failure:
-            lastFeedback = ActionFeedback(message: "Could not apply that desktop app change. Reload and try again.")
+            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.applyFailed"))
             renderCurrentState()
         case .success(let prepared):
             runDesktopListsChangeGate(
@@ -731,22 +739,25 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 case .refused(let line):
                     self.lastFeedback = ActionFeedback(message: line)
                     self.renderCurrentState()
-                case .proceed:
-                    self.runDesktopListsWrite(prepared)
+                case .proceed(let authProof):
+                    self.runDesktopListsWrite(prepared, authProof: authProof)
                 }
             }
         }
     }
 
-    private func runDesktopListsWrite(_ prepared: PreparedDesktopListsChange) {
+    private func runDesktopListsWrite(_ prepared: PreparedDesktopListsChange, authProof: OwnerAuthProof?) {
         let host = operatorHost
+        let facts = desktopAppFacts
         let strings = AppStrings.mainBundle
         var savedNotice: String? = nil
         runAsyncAction(.capabilityWrite, then: { [weak self] in
             self?.lastDesktopListsNotice = savedNotice
             self?.refreshCapabilities()
         }) {
-            let outcome = performDesktopListsWrite(prepared) { lists in
+            let outcome = performDesktopListsWrite(
+                prepared, authProof: authProof, facts: facts, strings: strings
+            ) { lists in
                 host?.sendDesktopLists(lists) ?? false
             }
             switch outcome {
@@ -759,7 +770,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     return later
                 }
                 savedNotice = nil
-                return "Saved."
+                return strings.text("settings.desktopApps.saved")
             }
         }
     }

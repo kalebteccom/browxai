@@ -62,7 +62,8 @@ func discoverInstalledMacosApps(home: String = NSHomeDirectory()) -> [InstalledA
             bundleId: pair.id,
             displayName: name,
             bundlePath: facts.bundlePath ?? pair.url.path,
-            signer: facts.signer))
+            signer: facts.signer,
+            appCategoryType: facts.appCategoryType))
     }
     candidates.sort { lhs, rhs in
         let cmp = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
@@ -87,6 +88,7 @@ func promptForInstalledAppPicker(
     alert.informativeText = body
     alert.addButton(withTitle: cancelLabel)
     guard !candidates.isEmpty else {
+        alert.informativeText = strings.text("settings.desktopApps.pickerEmpty")
         NSApp.activate(ignoringOtherApps: true)
         _ = alert.runModal()
         return nil

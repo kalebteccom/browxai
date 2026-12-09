@@ -32,6 +32,7 @@ struct InstalledAppCandidate: Equatable {
     let displayName: String
     let bundlePath: String
     let signer: DesktopAppSigner
+    let appCategoryType: String?
     let highReachCategory: String?
 
     init(
@@ -39,13 +40,15 @@ struct InstalledAppCandidate: Equatable {
         displayName: String,
         bundlePath: String,
         signer: DesktopAppSigner,
+        appCategoryType: String? = nil,
         highReachCategory: String? = nil
     ) {
         self.bundleId = bundleId
         self.displayName = displayName
         self.bundlePath = bundlePath
         self.signer = signer
-        self.highReachCategory = highReachCategory ?? desktopHighReachCategory(bundleId)
+        self.appCategoryType = appCategoryType
+        self.highReachCategory = highReachCategory ?? desktopHighReachCategory(bundleId, appCategoryType: appCategoryType)
     }
 }
 
@@ -98,6 +101,8 @@ struct DesktopListsAllowRow: Equatable {
     let envTag: String?
     let isConflicted: Bool
     let conflictTag: String?
+    /// Shown for migrated / unbound file entries that ask until verified & re-bound.
+    let needsVerifyTag: String?
     let lastUsedText: String
     let detail: String
     let removeButton: CompanionButton?
@@ -121,6 +126,8 @@ struct DesktopListsPane: Equatable {
     let allowSubtitle: String
     let allowEmptyText: String
     let allowSearch: String
+    let searchPlaceholder: String
+    let searchNoMatchesText: String
     let allowRows: [DesktopListsAllowRow]
     let totalAllowCount: Int
     let removableFileAllowCount: Int
@@ -337,6 +344,9 @@ func buildDesktopListsPane(
                 action: .capabilitySetting(.removeAlwaysAllowApp(id)),
                 enabled: canWrite)
             : nil
+        let needsVerifyTag: String? = (fromFile && fileEntry?.teamId == nil)
+            ? strings.text("settings.desktopApps.allow.needsVerifyTag")
+            : nil
         allAllowRows.append(DesktopListsAllowRow(
             bundleId: id,
             displayName: name,
@@ -348,6 +358,7 @@ func buildDesktopListsPane(
             envTag: fromEnv ? strings.text("settings.desktopApps.allow.envTag") : nil,
             isConflicted: isConflicted,
             conflictTag: isConflicted ? strings.text("settings.desktopApps.allow.conflictTag") : nil,
+            needsVerifyTag: needsVerifyTag,
             lastUsedText: lastUsed,
             detail: strings.text("settings.desktopApps.allow.row", ["appName": name]),
             removeButton: removeBtn))
@@ -391,6 +402,8 @@ func buildDesktopListsPane(
         allowSubtitle: strings.text("settings.desktopApps.allow.subtitle"),
         allowEmptyText: strings.text("settings.desktopApps.allow.empty"),
         allowSearch: input.allowSearch,
+        searchPlaceholder: strings.text("settings.desktopApps.searchPlaceholder"),
+        searchNoMatchesText: strings.text("settings.desktopApps.searchNoMatches"),
         allowRows: filteredAllows,
         totalAllowCount: allAllowRows.count,
         removableFileAllowCount: removableFileAllowCount,
@@ -419,14 +432,19 @@ func buildDesktopListsPane(
 
 /// Filter discovered installed apps for the **Permanent Allow** picker:
 /// excludes invalid IDs, built-in Permaban entries (Browxai self, System
-/// Settings, SecurityAgent, etc.), high-reach apps (until P8), unsigned/ad-hoc
-/// apps (`boundTeamId == nil`), and apps already listed in file allows.
+/// Settings, SecurityAgent, etc.), high-reach apps (table + structural
+/// `LSApplicationCategoryType`, until P8), unsigned/ad-hoc apps
+/// (`boundTeamId == nil`), and apps already listed with a verified `teamId`.
+/// Entries listed in `unboundFileAllows` (migrated entries without a `teamId`)
+/// remain selectable so the owner can verify and re-bind them with Touch ID.
 func filterInstalledAppsForAllowPicker(
     candidates: [InstalledAppCandidate],
     existingFileAllows: [String],
+    unboundFileAllows: [String] = [],
     allowHighReach: Bool = false
 ) -> [InstalledAppCandidate] {
-    let existingLower = Set(existingFileAllows.map { $0.lowercased() })
+    let unboundLower = Set(unboundFileAllows.map { $0.lowercased() })
+    let boundExistingLower = Set(existingFileAllows.map { $0.lowercased() }).subtracting(unboundLower)
     var seen = Set<String>()
     return candidates.filter { app in
         guard isValidBundleId(app.bundleId),
@@ -434,11 +452,14 @@ func filterInstalledAppsForAllowPicker(
             app.signer.isRememberable,
             app.signer.boundTeamId != nil
         else { return false }
-        if !allowHighReach && (app.highReachCategory != nil || desktopHighReachCategory(app.bundleId) != nil) {
+        if !allowHighReach
+            && (app.highReachCategory != nil
+                || desktopHighReachCategory(app.bundleId, appCategoryType: app.appCategoryType) != nil)
+        {
             return false
         }
         let lower = app.bundleId.lowercased()
-        guard !existingLower.contains(lower), seen.insert(lower).inserted else { return false }
+        guard !boundExistingLower.contains(lower), seen.insert(lower).inserted else { return false }
         return true
     }
 }
@@ -491,12 +512,23 @@ struct PreparedDesktopListsChange: Equatable {
     let expected: Data?
     /// Explicitly authorized bundle IDs for `writeSealedDaemonSettings`.
     let authorizedAllowIds: Set<String>
+    /// True only when high-reach Always-allow (Slice P8) was explicitly allowed.
+    let allowHighReach: Bool
     /// True ONLY for widening mutations: adding to Permanent Allow and removing
     /// from Permaban (RFC 0025 sections 1.3, 3.3 and 8).
     let needsOwnerAuthentication: Bool
     /// Localized Touch ID reason when `needsOwnerAuthentication` is true.
     let authenticationReason: String?
     let warns: Bool
+}
+
+/// How one confirmed Settings > Desktop Apps change ended before the write.
+enum DesktopListsChangeGateOutcome: Equatable {
+    case cancelled
+    case refused(String)
+    /// Carries a non-forgeable `OwnerAuthProof` when widening (non-nil iff
+    /// `prepared.needsOwnerAuthentication` succeeded); nil only for narrowing writes.
+    case proceed(OwnerAuthProof?)
 }
 
 private func currentWritableSettings(
@@ -569,23 +601,33 @@ func prepareDesktopListsChange(
     case .addAllow(let app):
         guard isValidBundleId(app.bundleId) else { return .failure(.invalidBundleId) }
         guard !isBuiltInPermabanned(app.bundleId) else { return .failure(.builtInBan) }
-        let highReach = app.highReachCategory ?? desktopHighReachCategory(app.bundleId)
+        let highReach = app.highReachCategory ?? desktopHighReachCategory(app.bundleId, appCategoryType: app.appCategoryType)
         if !input.allowHighReach && highReach != nil {
             return .failure(.highReachNotAllowed)
         }
         guard app.signer.isRememberable, let teamId = app.signer.boundTeamId else {
             return .failure(.unsignedNotAllowed)
         }
-        if currentAllows.contains(where: { sameBundleId($0.id, app.bundleId) }) {
-            return .failure(.duplicate)
-        }
-        guard currentAllows.count < maxDesktopListEntries else {
+        let existingIdx = currentAllows.firstIndex(where: { sameBundleId($0.id, app.bundleId) })
+        if let idx = existingIdx {
+            // Entries that already hold a verified signer teamId are duplicates.
+            // Unbound migrated entries (`teamId == nil`) can be re-bound in place
+            // with owner authentication (RFC 0025 P7).
+            if currentAllows[idx].teamId != nil {
+                return .failure(.duplicate)
+            }
+        } else if currentAllows.count >= maxDesktopListEntries {
             return .failure(.tooManyEntries)
         }
         var next = migrated
-        next.desktopAlwaysAllow = currentAllows + [
-            DesktopAlwaysAllowEntry(id: app.bundleId, added: timestamp, via: .settings, teamId: teamId)
-        ]
+        let updatedEntry = DesktopAlwaysAllowEntry(id: app.bundleId, added: timestamp, via: .settings, teamId: teamId)
+        if let idx = existingIdx {
+            var replaced = currentAllows
+            replaced[idx] = updatedEntry
+            next.desktopAlwaysAllow = replaced
+        } else {
+            next.desktopAlwaysAllow = currentAllows + [updatedEntry]
+        }
         if case .failure(let err) = encodeDaemonSettings(next) {
             return .failure(.encodeFailed(err))
         }
@@ -613,6 +655,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [app.bundleId],
+            allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.allowAdd", ["appName": name]),
             warns: highReach != nil || conflicted))
@@ -642,6 +685,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -669,6 +713,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -707,6 +752,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
             warns: false))
@@ -735,6 +781,7 @@ func prepareDesktopListsChange(
             nextSettings: next,
             expected: expected,
             authorizedAllowIds: [],
+            allowHighReach: input.allowHighReach,
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.banRemove", ["appName": name]),
             warns: true))
@@ -743,35 +790,32 @@ func prepareDesktopListsChange(
 
 /// Drive a prepared Settings > Desktop Apps change through its confirmation
 /// sheet and, when `needsOwnerAuthentication` is true, owner authentication
-/// (`LAContext` `.deviceOwnerAuthentication`). Cancelled, failed, or unavailable
-/// authentication writes nothing.
+/// (`LAContext` `.deviceOwnerAuthentication`) returning a non-forgeable
+/// `OwnerAuthProof`. Cancelled, failed, or unavailable authentication writes nothing.
 func runDesktopListsChangeGate(
     _ prepared: PreparedDesktopListsChange,
     confirm: (PreparedDesktopListsChange) -> Bool,
     authenticator: OwnerAuthenticator,
     strings: AppStrings = .mainBundle,
     authenticating: () -> Void = {},
-    completion: @escaping (CapabilityChangeGateOutcome) -> Void
+    completion: @escaping (DesktopListsChangeGateOutcome) -> Void
 ) {
     guard confirm(prepared) else {
         completion(.cancelled)
         return
     }
     guard prepared.needsOwnerAuthentication else {
-        completion(.proceed(authenticated: false))
+        completion(.proceed(nil))
         return
     }
     let reason = prepared.authenticationReason
         ?? strings.text("prompt.scope.authReason.fallback")
     authenticating()
-    var answered = false
-    authenticator.authenticate(reason: reason) { result in
-        guard !answered else { return }
-        answered = true
+    authenticateForOwnerProof(authenticator: authenticator, reason: reason) { result in
         let noun = strings.text("prompt.auth.noun.request")
         switch result {
-        case .authenticated:
-            completion(.proceed(authenticated: true))
+        case .authenticated(let proof):
+            completion(.proceed(proof))
         case .cancelled:
             completion(.refused(strings.text("prompt.auth.cancelled", ["noun": noun])))
         case .failed:

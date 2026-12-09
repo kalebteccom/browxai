@@ -340,12 +340,17 @@ extension StatusModelCheck {
             keychain: kcRO, facts: signedFacts, home: homeRO, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRO.persistAlwaysAllowSync(bundleID: "com.example.Notes") == .failed, "sealed writer: read-only dir returns .failed")
 
-        // 7. Refuses built-in permaban and high-reach without touching keychain.
+        // 7. Refuses built-in permaban, high-reach table, and structural developer-tools category without touching keychain.
+        signedFacts.factsByBundleID["com.example.UnlistedIDE"] = DesktopAppFacts(
+            displayName: "UnlistedIDE",
+            signer: .identifiedDeveloper(name: "DevCo", teamID: "DDDD111111"),
+            appCategoryType: "public.app-category.developer-tools")
         let kcRefuse = InMemoryDesktopSealKeychainStore(.missing)
         let writerRefuse = SealedDesktopAlwaysAllowWriter(
             keychain: kcRefuse, facts: signedFacts, home: home1, now: { fixedNow }, generateKey: { fixedKey }, deliver: { $0() })
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.systempreferences") == .failed, "sealed writer: refuses System Settings")
         check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.apple.Terminal") == .failed, "sealed writer: refuses high-reach Terminal in P5")
+        check(writerRefuse.persistAlwaysAllowSync(bundleID: "com.example.UnlistedIDE") == .failed, "sealed writer: refuses structural developer-tools app in P7")
         check(kcRefuse.writes.isEmpty && kcRefuse.replaceUntrustedCalls.isEmpty, "sealed writer: refused ids never touch keychain")
 
         // 8. Refuses unsigned or missing/unverifiable bundle right before persisting (TOCTOU defense).

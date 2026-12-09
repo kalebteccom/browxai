@@ -128,8 +128,14 @@ func inspectAppBundleFacts(at url: URL, expectedBundleID: String? = nil) -> Desk
     let name = desktopAppDisplayName(
         localizedInfo: bundle.localizedInfoDictionary,
         info: bundle.infoDictionary)
+    let appCategoryType = (bundle.infoDictionary?["LSApplicationCategoryType"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     let signer = inspectAppBundleSigner(at: url, expectedBundleID: expectedBundleID)
-    return DesktopAppFacts(displayName: name, signer: signer, bundlePath: url.path)
+    return DesktopAppFacts(
+        displayName: name,
+        signer: signer,
+        bundlePath: url.path,
+        appCategoryType: (appCategoryType?.isEmpty == false) ? appCategoryType : nil)
 }
 
 /// Production `DesktopAppFactsProvider` backed by LaunchServices and Security.framework.
@@ -260,9 +266,15 @@ final class SealedDesktopAlwaysAllowWriter: DesktopAlwaysAllowWriter {
         if cancel.isCancelled { return .cancelled }
         guard isValidBundleId(bundleID), !isBuiltInPermabanned(bundleID) else { return .failed }
         if !allowHighReach, desktopHighReachCategory(bundleID) != nil { return .failed }
-        // TOCTOU defense: re-verify the installed bundle's signature right before persisting
-        // and bind its verified signer teamId onto the sealed entry (RFC 0025 P7).
+        // TOCTOU defense: re-verify the installed bundle's signature and structural
+        // Info.plist category right before persisting, binding its verified signer
+        // teamId onto the sealed entry (RFC 0025 P7).
         let verifiedFacts = facts.appFacts(bundleID: bundleID)
+        if !allowHighReach,
+            desktopHighReachCategory(bundleID, appCategoryType: verifiedFacts.appCategoryType) != nil
+        {
+            return .failed
+        }
         guard verifiedFacts.signer.isRememberable,
             let teamId = verifiedFacts.signer.boundTeamId
         else { return .failed }
