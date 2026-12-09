@@ -472,6 +472,9 @@ function systemPathDirs(sb: Sandbox): string[] {
         }
       }
     }
+    // Read-only, like /usr/bin: a writable user-owned directory on PATH would be
+    // a place the installer may put the command link.
+    chmodSync(filtered, 0o555);
   }
   return [filtered];
 }
