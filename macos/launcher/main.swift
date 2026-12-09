@@ -252,9 +252,8 @@ func redirectAgentLogs() {
 
 /// The daemon's environment: PATH, the fixed pass-through list, every BROWX_* the
 /// launcher inherited, then the app's settings file (status-daemon-env-model.swift),
-/// which may only set or clear BROWX_CAPABILITIES, BROWX_DESKTOP_APPS,
-/// BROWX_DESKTOP_APPS_SOURCE, BROWX_DESKTOP_PERMABAN, BROWX_DESKTOP_APP and
-/// BROWX_DESKTOP_AX_TREE_APPS. The socket is set last.
+/// driven by the generated settings registry (RFC 0023 section 2.3) and desktop
+/// lists seal (RFC 0025). The socket is set last.
 func agentEnvironment(socket: String, settings: DaemonSettingsHandoff) -> [String: String] {
     let source = ProcessInfo.processInfo.environment
     var environment: [String: String] = ["PATH": agentPath]
@@ -308,7 +307,7 @@ func runDaemon(_ layout: Layout, arguments: [String]) -> Never {
     let sealKeychain = LoginKeychainDesktopSealStore().read()
     let settings = daemonSettingsHandoff(
         readDaemonSettings(home: NSHomeDirectory()), keychain: sealKeychain)
-    if let line = daemonSettingsHandoffLogLine(settings) { note(line) }
+    for line in daemonSettingsHandoffLogLines(settings) { note(line) }
 
     // The operator channel the menu-bar app hosts (status-operator-handoff-model.swift).
     // The token and the socket go on node's environment here and nowhere else: not

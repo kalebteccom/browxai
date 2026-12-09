@@ -421,6 +421,8 @@ func writeSealedDaemonSettings(
     authorizedAllowIds: Set<String> = [],
     authorizedDesktopApp: String? = nil,
     authorizedAxTreeApps: Set<String> = [],
+    authorizedSettings: [String: SettingValue] = [:],
+    authorizedSettingListEntries: [String: Set<String>] = [:],
     keychain: DesktopSealKeychainStore = LoginKeychainDesktopSealStore(),
     home: String = NSHomeDirectory(),
     now: Date = Date(),
@@ -509,6 +511,7 @@ func writeSealedDaemonSettings(
     var verifiedPriorAllows: [String: DesktopAlwaysAllowEntry] = [:]
     var verifiedPriorDesktopApp: String?
     var verifiedPriorAxTree: Set<String> = []
+    var verifiedPriorSettings: [String: SettingValue] = [:]
     if !mustReplaceUntrusted, let prior = parsedCurrent {
         switch verifyDesktopListsSeal(settings: prior, keychain: priorKeychainRead) {
         case .verified:
@@ -517,6 +520,7 @@ func writeSealedDaemonSettings(
             }
             verifiedPriorDesktopApp = prior.desktopApp
             verifiedPriorAxTree = Set(prior.axTreeApps ?? [])
+            verifiedPriorSettings = prior.settings
         case .legacyUnmigratedV1:
             let priorMigrated = migrateDaemonSettingsToV2(prior, addedTimestamp: addedTimestamp)
             for entry in priorMigrated.desktopAlwaysAllow ?? [] {
@@ -534,9 +538,12 @@ func writeSealedDaemonSettings(
         verifiedPriorAllows: verifiedPriorAllows,
         verifiedPriorDesktopApp: verifiedPriorDesktopApp,
         verifiedPriorAxTree: verifiedPriorAxTree,
+        verifiedPriorSettings: verifiedPriorSettings,
         authorizedAllowIds: authorizedAllowIds,
         authorizedDesktopApp: authorizedDesktopApp,
-        authorizedAxTreeApps: authorizedAxTreeApps)
+        authorizedAxTreeApps: authorizedAxTreeApps,
+        authorizedSettings: authorizedSettings,
+        authorizedSettingListEntries: authorizedSettingListEntries)
 
     let baseGeneration = max(oldGeneration, currentFileGeneration)
     guard baseGeneration < maxDesktopListsGeneration else {

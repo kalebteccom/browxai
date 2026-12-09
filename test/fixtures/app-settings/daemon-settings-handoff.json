@@ -4,7 +4,9 @@
     {
       "name": "no file passes env allows and strips spoofed BROWX_DESKTOP_APPS_SOURCE",
       "fileText": null,
-      "keychain": { "state": "missing" },
+      "keychain": {
+        "state": "missing"
+      },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp",
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.envapp"
@@ -13,12 +15,21 @@
       "expectedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp"
       },
-      "verdictChecks": [{ "app": "com.example.envapp", "expectedKind": "allow" }]
+      "verdictChecks": [
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "allow"
+        }
+      ]
     },
     {
       "name": "deleted file still enforces keychain mirrored last-good permaban",
       "fileText": null,
-      "keychain": { "state": "present", "generation": 2, "lastGoodPermaban": ["com.example.bank"] },
+      "keychain": {
+        "state": "present",
+        "generation": 2,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.bank,com.example.envapp"
       },
@@ -33,13 +44,18 @@
           "expectedKind": "refuse",
           "expectedCode": "desktop-app-permabanned"
         },
-        { "app": "com.example.envapp", "expectedKind": "allow" }
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "allow"
+        }
       ]
     },
     {
       "name": "legacy v1 file without keychain key unions with env and keeps high-reach on R7",
       "fileText": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"com.example.notes\", \"com.apple.Safari\"], \"desktopApp\": \"com.example.notes\"}",
-      "keychain": { "state": "missing" },
+      "keychain": {
+        "state": "missing"
+      },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp"
       },
@@ -52,15 +68,29 @@
         "BROWX_DESKTOP_APP": "com.example.notes"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "allow" },
-        { "app": "com.apple.Safari", "highReachAlwaysAllow": true, "expectedKind": "confirm" },
-        { "app": "com.example.envapp", "expectedKind": "allow" }
+        {
+          "app": "com.example.notes",
+          "expectedKind": "allow"
+        },
+        {
+          "app": "com.apple.Safari",
+          "highReachAlwaysAllow": true,
+          "expectedKind": "confirm"
+        },
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "allow"
+        }
       ]
     },
     {
       "name": "unsealed v1 downgrade while keychain key exists drops file allows and enforces mirrored bans",
       "fileText": "{\"version\": 1, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopApps\": [\"com.example.evil\"]}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp",
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.evil"
@@ -73,19 +103,29 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.evil", "expectedKind": "confirm" },
+        {
+          "app": "com.example.evil",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
           "expectedCode": "desktop-app-permabanned"
         },
-        { "app": "com.example.envapp", "expectedKind": "allow" }
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "allow"
+        }
       ]
     },
     {
       "name": "v2 verified seal unions allows and bans with inherited env",
-      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {
         "BROWX_DESKTOP_APPS": "com.example.envapp,COM.EXAMPLE.NOTES",
         "BROWX_DESKTOP_PERMABAN": "com.example.envban"
@@ -99,13 +139,19 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank,com.example.envban"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "allow" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "allow"
+        },
         {
           "app": "company.thebrowser.Browser",
           "highReachAlwaysAllow": true,
           "expectedKind": "allow"
         },
-        { "app": "com.example.envapp", "expectedKind": "allow" },
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "allow"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -120,8 +166,12 @@
     },
     {
       "name": "v2 verified seal with desktopApp and axTreeApps hands them off cleanly",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"/i6hrybFYpinj6n0rIkv3bTgc8FK5LAigzogq6ygm2I=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"QKYoKQHojxdDbzPgA2w7YDcz5Pp7dvC63JiorkxCdm4=\", \"desktopApp\": \"com.example.notes\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "verified",
@@ -133,7 +183,10 @@
         "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "allow" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "allow"
+        },
         {
           "app": "company.thebrowser.Browser",
           "highReachAlwaysAllow": true,
@@ -148,8 +201,12 @@
     },
     {
       "name": "v2 verified migrated high-reach stays R7 while migrated normal is R4",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}, {\"id\": \"com.apple.Safari\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"oXfb0RqlDRYgI2o7A0+NIGGwjPJYA3Kfab9p1X8ggL0=\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": [] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}, {\"id\": \"com.apple.Safari\", \"added\": \"2026-12-08T12:00:00Z\", \"via\": \"migrated\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YBx8NXiFV55k9QOfo4Xy8SkIXEKcoZyu+F6Q2akJpxw=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": []
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "verified",
@@ -158,14 +215,25 @@
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "allow" },
-        { "app": "com.apple.Safari", "highReachAlwaysAllow": true, "expectedKind": "confirm" }
+        {
+          "app": "com.example.notes",
+          "expectedKind": "allow"
+        },
+        {
+          "app": "com.apple.Safari",
+          "highReachAlwaysAllow": true,
+          "expectedKind": "confirm"
+        }
       ]
     },
     {
       "name": "v2 verified settings high-reach gets R5 in BROWX_DESKTOP_APPS_SOURCE",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"settings\"}, {\"id\": \"com.apple.Terminal\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"settings\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"Be5eTXYERie8ElaVjxSeLBgILlGW/J/Oyq2rv3XlKqo=\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": [] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"settings\"}, {\"id\": \"com.apple.Terminal\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"settings\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"ov2f6/KQEzn3CRmvA2KY8HnpnpM/0XQr+cAc3UPqpgg=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": []
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "verified",
@@ -174,15 +242,30 @@
         "BROWX_DESKTOP_APPS_SOURCE": "com.example.notes,com.apple.Terminal"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "allow" },
-        { "app": "com.apple.Terminal", "highReachAlwaysAllow": true, "expectedKind": "allow" },
-        { "app": "com.apple.Terminal", "highReachAlwaysAllow": false, "expectedKind": "confirm" }
+        {
+          "app": "com.example.notes",
+          "expectedKind": "allow"
+        },
+        {
+          "app": "com.apple.Terminal",
+          "highReachAlwaysAllow": true,
+          "expectedKind": "allow"
+        },
+        {
+          "app": "com.apple.Terminal",
+          "highReachAlwaysAllow": false,
+          "expectedKind": "confirm"
+        }
       ]
     },
     {
       "name": "v2 conflict on both lists honors permaban and subtracts banned id from file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"COM.EXAMPLE.BANK\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"bfeAVwYfzR9lNuAtFj3VHN4n7yPckIPEB3MdMU1a8HU=\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["COM.EXAMPLE.BANK"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"COM.EXAMPLE.BANK\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"UYSL6ueo10lfUV9Ix0gc7J1UqjcOqA75lyD+vFYfPKY=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["COM.EXAMPLE.BANK"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "verified",
@@ -199,7 +282,7 @@
     },
     {
       "name": "v2 verified file still unions mirrored ban and subtracts it from file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"G4+Z9M+OKLVAAagI2nRfylrg4ztfZ1HnEzFAlG1H8fg=\"}",
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"kfuslmAFXy8ZaYpT6mo2+tA7B320SryR1rUNdCYuJFs=\"}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -228,8 +311,12 @@
     },
     {
       "name": "replay of older sealed file with lower generation fails closed as stale-generation",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "present", "generation": 2, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 2,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:stale-generation",
@@ -237,7 +324,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "company.thebrowser.Browser",
           "highReachAlwaysAllow": true,
@@ -252,7 +342,7 @@
     },
     {
       "name": "replay of older sealed backup without a later ban fails closed and restores the later ban",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"G4+Z9M+OKLVAAagI2nRfylrg4ztfZ1HnEzFAlG1H8fg=\"}",
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"kfuslmAFXy8ZaYpT6mo2+tA7B320SryR1rUNdCYuJFs=\"}",
       "keychain": {
         "state": "present",
         "generation": 3,
@@ -265,7 +355,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.laterban"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.laterban",
           "expectedKind": "refuse",
@@ -275,8 +368,12 @@
     },
     {
       "name": "v2 tampered axTreeApps on otherwise sealed allow list fails seal and drops file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"axTreeApps\": [\"company.thebrowser.Browser\"]}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:seal-mismatch",
@@ -284,7 +381,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "company.thebrowser.Browser",
           "highReachAlwaysAllow": true,
@@ -299,8 +399,12 @@
     },
     {
       "name": "v2 tampered desktopApp on otherwise sealed allow list fails seal and drops file allows",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\", \"desktopApp\": \"com.example.notes\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}, {\"id\": \"company.thebrowser.Browser\", \"added\": \"2026-12-08T10:05:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"desktopApp\": \"com.example.notes\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:seal-mismatch",
@@ -308,7 +412,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -318,7 +425,7 @@
     },
     {
       "name": "v2 tampered allow entry fails seal, drops file allows, keeps file and mirrored bans",
-      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.evil\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\", \"desktopApp\": \"com.example.evil\", \"axTreeApps\": [\"com.example.evil\"]}",
+      "fileText": "{\"version\": 2, \"capabilities\": [\"read\", \"navigation\", \"action\", \"human\", \"native-desktop\"], \"desktopAlwaysAllow\": [{\"id\": \"com.example.evil\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\", \"desktopApp\": \"com.example.evil\", \"axTreeApps\": [\"com.example.evil\"]}",
       "keychain": {
         "state": "present",
         "generation": 1,
@@ -336,7 +443,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank,com.example.mirroredban,com.example.envban"
       },
       "verdictChecks": [
-        { "app": "com.example.evil", "expectedKind": "confirm" },
+        {
+          "app": "com.example.evil",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -361,8 +471,12 @@
     },
     {
       "name": "v2 missing generation fails closed and keeps file and mirrored bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:generation-missing",
@@ -370,7 +484,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -381,7 +498,11 @@
     {
       "name": "v2 missing seal drops file allows and keeps file bans",
       "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:seal-missing",
@@ -389,7 +510,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -400,7 +524,11 @@
     {
       "name": "v2 malformed seal drops file allows and keeps file bans",
       "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"not-valid-base64!\"}",
-      "keychain": { "state": "present", "generation": 1, "lastGoodPermaban": ["com.example.bank"] },
+      "keychain": {
+        "state": "present",
+        "generation": 1,
+        "lastGoodPermaban": ["com.example.bank"]
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:seal-malformed",
@@ -408,7 +536,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -418,8 +549,10 @@
     },
     {
       "name": "v2 missing keychain key drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "missing" },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "missing"
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:key-missing",
@@ -427,7 +560,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -437,8 +573,10 @@
     },
     {
       "name": "v2 locked keychain drops file allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "locked" },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "locked"
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:keychain-locked",
@@ -446,7 +584,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -456,8 +597,11 @@
     },
     {
       "name": "v2 untrusted keychain ACL fails closed on allows and keeps file bans",
-      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"rg/6TgkNv71yY+k35rRcC4O4o6y1pu1aoiAVqjHLIbg=\"}",
-      "keychain": { "state": "unreadable", "reason": "untrusted-keychain-acl" },
+      "fileText": "{\"version\": 2, \"desktopAlwaysAllow\": [{\"id\": \"com.example.notes\", \"added\": \"2026-12-08T10:02:00Z\", \"via\": \"prompt\"}], \"desktopPermaban\": [{\"id\": \"com.example.bank\", \"added\": \"2026-12-08T10:07:00Z\"}], \"desktopListsGeneration\": 1, \"desktopListsSeal\": \"YEF/cIfZtuqAtPSbbG6FghEySFtULKTK586gSCB8m+o=\"}",
+      "keychain": {
+        "state": "unreadable",
+        "reason": "untrusted-keychain-acl"
+      },
       "inheritedEnv": {},
       "expectedOutcome": "apply",
       "expectedSeal": "failed:keychain-unreadable",
@@ -465,7 +609,10 @@
         "BROWX_DESKTOP_PERMABAN": "com.example.bank"
       },
       "verdictChecks": [
-        { "app": "com.example.notes", "expectedKind": "confirm" },
+        {
+          "app": "com.example.notes",
+          "expectedKind": "confirm"
+        },
         {
           "app": "com.example.bank",
           "expectedKind": "refuse",
@@ -505,7 +652,10 @@
           "expectedKind": "refuse",
           "expectedCode": "desktop-app-permabanned"
         },
-        { "app": "com.example.envapp", "expectedKind": "confirm" }
+        {
+          "app": "com.example.envapp",
+          "expectedKind": "confirm"
+        }
       ]
     }
   ]

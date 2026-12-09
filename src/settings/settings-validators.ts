@@ -5,6 +5,9 @@
 // Canonical enum tables are imported directly from their owning modules so
 // validators cannot drift from runtime readers.
 
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve as resolvePosixPath } from "node:path";
 import { ALL_CAPABILITIES, ALL_CONFIRM_HOOKS } from "../util/capabilities.js";
 import { CHROMIUM_SANDBOX_MODES } from "../util/chromium-sandbox.js";
 import { ACCOUNT_RE, ALL_PROVIDERS } from "../util/credentials-contract.js";
@@ -187,7 +190,22 @@ function checkOrigin(item: string): string | null {
   } catch {
     return "invalid-origin";
   }
-  return parsed.hostname.length > 0 ? null : "invalid-origin";
+  if (parsed.hostname.length === 0) return "invalid-origin";
+  if (hasUrlUserinfo(item, parsed)) return "url-userinfo-not-allowed";
+  // Strict origin form `scheme://host[:port]`: reject any path (including trailing `/`),
+  // query (`?`), or fragment (`#`).
+  const schemeSep = item.indexOf("://");
+  if (schemeSep === -1) return "invalid-origin";
+  const rest = item.slice(schemeSep + 3);
+  if (/[/?#]/.test(rest)) return "invalid-origin";
+  if (
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    (parsed.pathname !== "" && parsed.pathname !== "/")
+  ) {
+    return "invalid-origin";
+  }
+  return null;
 }
 
 function checkNavigateScheme(item: string): string | null {
@@ -204,6 +222,185 @@ function checkBundleId(item: string): string | null {
   return null;
 }
 
+/** Strip macOS Firmlink and volume-mount aliases (`/System/Volumes/Data/...`,
+ *  and `/Volumes/<vol>` mounts pointing at home roots or the Data volume) before
+ *  broad/app-support checks. */
+function stripMacOSVolumeAlias(lower: readonly string[]): readonly string[] {
+  let cur = lower;
+  if (
+    cur.length >= 3 &&
+    cur[0] === "volumes" &&
+    (cur[2] === "users" ||
+      cur[2] === "home" ||
+      (cur.length >= 5 && cur[2] === "system" && cur[3] === "volumes" && cur[4] === "data"))
+  ) {
+    cur = cur.slice(2);
+  }
+  if (cur.length >= 3 && cur[0] === "system" && cur[1] === "volumes" && cur[2] === "data") {
+    cur = cur.slice(3);
+  }
+  return cur;
+}
+
+function isAppSupportRelative(rel: readonly string[]): boolean {
+  if (rel.length === 0 || rel[0] !== "library") return false;
+  if (rel.length === 1) return true;
+  if (rel.length === 2 && rel[1] === "application support") return true;
+  return rel.length >= 3 && rel[1] === "application support" && rel[2] === "browxai";
+}
+
+function runtimeHomeSegmentLists(): string[][] {
+  const out: string[][] = [];
+  const add = (rawPath: string): void => {
+    if (!rawPath.startsWith("/")) return;
+    const segs = stripMacOSVolumeAlias(
+      normalizePosixSegments(rawPath.slice(1).split("/")).map((s) => s.toLowerCase()),
+    );
+    if (segs.length === 0) return;
+    const key = segs.join("/");
+    if (!out.some((existing) => existing.join("/") === key)) {
+      out.push([...segs]);
+    }
+  };
+  const home = homedir();
+  add(home);
+  try {
+    add(realpathSync(home));
+  } catch {
+    // Ignore when the runtime home directory does not exist on disk.
+  }
+  return out;
+}
+
+/** Check normalized lowercased POSIX path segments for overly broad targets or
+ *  Browxai Application Support overlap across macOS, Linux, root, and runtime
+ *  home directories (RFC 0023 section 4). */
+function checkNormalizedDirSegments(rawLower: readonly string[]): string | null {
+  const lower = stripMacOSVolumeAlias(rawLower);
+  if (lower.length === 0) return "path-too-broad";
+  if ((lower[0] === "users" || lower[0] === "home") && lower.length <= 2) {
+    return "path-too-broad";
+  }
+  if (lower[0] === "root" && lower.length === 1) {
+    return "path-too-broad";
+  }
+  if (lower[0] === "var" && lower[1] === "root" && lower.length === 2) {
+    return "path-too-broad";
+  }
+  if (lower[0] === "private" && lower[1] === "var" && lower[2] === "root" && lower.length === 3) {
+    return "path-too-broad";
+  }
+  if ((lower[0] === "users" || lower[0] === "home") && lower.length >= 3) {
+    if (isAppSupportRelative(lower.slice(2))) return "path-app-support";
+  }
+  if (lower[0] === "root" && lower.length >= 2) {
+    if (isAppSupportRelative(lower.slice(1))) return "path-app-support";
+  }
+  if (lower[0] === "var" && lower[1] === "root" && lower.length >= 3) {
+    if (isAppSupportRelative(lower.slice(2))) return "path-app-support";
+  }
+  if (lower[0] === "private" && lower[1] === "var" && lower[2] === "root" && lower.length >= 4) {
+    if (isAppSupportRelative(lower.slice(3))) return "path-app-support";
+  }
+  for (const homeSegs of runtimeHomeSegmentLists()) {
+    if (lower.length < homeSegs.length) continue;
+    let matches = true;
+    for (let i = 0; i < homeSegs.length; i++) {
+      if (lower[i] !== homeSegs[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    if (lower.length === homeSegs.length) return "path-too-broad";
+    if (isAppSupportRelative(lower.slice(homeSegs.length))) return "path-app-support";
+  }
+  return null;
+}
+
+type DiskPathResolution =
+  { kind: "resolved"; path: string } | { kind: "not-found" } | { kind: "symlink-loop" };
+
+/** Resolve an absolute path (or its nearest existing ancestor) through `realpathSync`,
+ *  also following dangling symlinks up to 16 hops so a symlink pointing into
+ *  Application Support is caught even when its leaf target does not exist yet.
+ *  Exceeding 16 hops or hitting a symlink loop fails CLOSED with `symlink-loop`. */
+function resolveOnDiskDirPath(absPath: string): DiskPathResolution {
+  let current = absPath;
+  const visitedLinks = new Set<string>();
+  // cap: 16 symlink hops to prevent symlink loops (exceeding fails closed).
+  for (let hops = 0; hops < 16; hops++) {
+    const tail: string[] = [];
+    let probe = current;
+    let followedDangling = false;
+    // cap: 256 ancestor steps.
+    for (let step = 0; step < 256; step++) {
+      try {
+        const real = realpathSync(probe);
+        const resolved = tail.length === 0 ? real : resolvePosixPath(real, ...tail.reverse());
+        return { kind: "resolved", path: resolved };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+          return { kind: "symlink-loop" };
+        }
+        // Check whether `probe` itself is a dangling symlink before climbing to its parent.
+        try {
+          const st = lstatSync(probe);
+          if (st.isSymbolicLink()) {
+            if (visitedLinks.has(probe)) return { kind: "symlink-loop" };
+            visitedLinks.add(probe);
+            const target = readlinkSync(probe);
+            const joined = resolvePosixPath(dirname(probe), target);
+            current = tail.length === 0 ? joined : resolvePosixPath(joined, ...tail.reverse());
+            followedDangling = true;
+            break;
+          }
+        } catch (lstatErr) {
+          if ((lstatErr as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+            return { kind: "symlink-loop" };
+          }
+          // Does not exist on disk yet; walk up to parent.
+        }
+        const parent = dirname(probe);
+        if (parent === probe) return { kind: "not-found" };
+        const base = probe.slice(parent.endsWith("/") ? parent.length : parent.length + 1);
+        if (base) tail.push(base);
+        probe = parent;
+      }
+    }
+    if (!followedDangling) return { kind: "not-found" };
+  }
+  return { kind: "symlink-loop" };
+}
+
+/** Normalize a validated workspace/profile directory path lexically (resolving `.`
+ *  and `..` so the returned path never carries `..`), or return null when invalid. */
+export function normalizeSettingDirPath(v: string): string | null {
+  if (!isTrimmedNonEmpty(v)) return null;
+  if (v === "~") return null;
+  if (v.startsWith("~/")) {
+    const relRaw = v.slice(2).split("/");
+    const out: string[] = [];
+    for (const seg of relRaw) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (out.length === 0) return null;
+        out.pop();
+        continue;
+      }
+      out.push(seg);
+    }
+    if (out.length === 0) return null;
+    return `~/${out.join("/")}`;
+  }
+  if (v.startsWith("/")) {
+    const segs = normalizePosixSegments(v.slice(1).split("/"));
+    if (segs.length === 0) return null;
+    return `/${segs.join("/")}`;
+  }
+  return null;
+}
+
 function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
   if (typeof v !== "string") return fail("invalid-path");
   if (v.length > MAX_SETTING_STRING_LENGTH) return fail("string-too-long");
@@ -217,33 +414,52 @@ function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
   }
 
   // RFC 0023 section 4 refusals for workspace-path and profile-dir-path:
-  // normalize `.`, `..`, and repeated `/` slashes, expanding leading `~` to a
-  // canonical macOS home prefix so `~/...` and `/Users/<user>/...` share one check.
+  // normalize `.`, `..`, repeated `/`, and macOS Firmlink/volume aliases, then
+  // re-check the realpath-resolved target on disk to block symlinks into App Support.
   let rawSegs: string[];
+  let escapesTilde = false;
+  let expandedAbs: string;
   if (v === "~") {
     rawSegs = ["Users", "__home__"];
+    expandedAbs = homedir();
   } else if (v.startsWith("~/")) {
-    rawSegs = ["Users", "__home__", ...v.slice(2).split("/")];
+    const relSegs = v.slice(2).split("/");
+    rawSegs = ["Users", "__home__", ...relSegs];
+    let depth = 0;
+    for (const seg of relSegs) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (depth === 0) {
+          escapesTilde = true;
+          break;
+        }
+        depth -= 1;
+      } else {
+        depth += 1;
+      }
+    }
+    const homeSegs = homedir().replace(/^\/+/, "").split("/");
+    const normExpanded = normalizePosixSegments([...homeSegs, ...relSegs]);
+    expandedAbs = `/${normExpanded.join("/")}`;
   } else if (v.startsWith("/")) {
     rawSegs = v.slice(1).split("/");
+    const normSegs = normalizePosixSegments(rawSegs);
+    expandedAbs = `/${normSegs.join("/")}`;
   } else {
     return fail("path-not-absolute");
   }
 
   const segs = normalizePosixSegments(rawSegs);
-  const lower = segs.map((s) => s.toLowerCase());
-  // Filesystem root (`/`), `/Users`, `/home`, or home dir (`~`, `/Users/<user>`, `/home/<user>`).
-  if (lower.length === 0) return fail("path-too-broad");
-  if ((lower[0] === "users" || lower[0] === "home") && lower.length <= 2) {
-    return fail("path-too-broad");
-  }
-  // App support directory, any ancestor inside home, or any descendant (case-insensitive on macOS).
-  if (lower[0] === "users" && lower.length >= 3 && lower[2] === "library") {
-    if (lower.length === 3) return fail("path-app-support");
-    if (lower.length === 4 && lower[3] === "application support") return fail("path-app-support");
-    if (lower.length >= 5 && lower[3] === "application support" && lower[4] === "browxai") {
-      return fail("path-app-support");
-    }
+  const lexicalErr = checkNormalizedDirSegments(segs.map((s) => s.toLowerCase()));
+  if (lexicalErr !== null) return fail(lexicalErr);
+  if (escapesTilde) return fail("path-not-normalized");
+
+  const resolution = resolveOnDiskDirPath(expandedAbs);
+  if (resolution.kind === "symlink-loop") return fail("path-not-normalized");
+  if (resolution.kind === "resolved") {
+    const resolvedSegs = normalizePosixSegments(resolution.path.replace(/^\/+/, "").split("/"));
+    const resolvedErr = checkNormalizedDirSegments(resolvedSegs.map((s) => s.toLowerCase()));
+    if (resolvedErr !== null) return fail(resolvedErr);
   }
   return OK;
 }
