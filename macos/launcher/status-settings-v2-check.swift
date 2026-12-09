@@ -235,6 +235,30 @@ extension StatusModelCheck {
             validateSettingJSONValue(validator: "workspace-path", raw: volumeHome)
                 == .invalid(code: "path-too-broad"),
             "s3 path: Volumes/Macintosh HD home refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/root")
+                == .invalid(code: "path-too-broad"),
+            "s3 path: /root refused as path-too-broad")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/var/root")
+                == .invalid(code: "path-too-broad"),
+            "s3 path: /var/root refused as path-too-broad")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/root/Library/Application Support/Browxai")
+                == .invalid(code: "path-app-support"),
+            "s3 path: /root Application Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/home/alice/Library/Application Support/Browxai")
+                == .invalid(code: "path-app-support"),
+            "s3 path: /home/alice Application Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/var/root/Library/Application Support/Browxai")
+                == .invalid(code: "path-app-support"),
+            "s3 path: /var/root Application Support refused")
+        check(
+            validateSettingJSONValue(validator: "workspace-path", raw: "/root/browxai-work")
+                == .valid(.string("/root/browxai-work")),
+            "s3 path: /root/browxai-work accepted")
 
         // Real on-disk symlink (existing and nested non-existent leaf) targeting Application Support.
         let fm = FileManager.default

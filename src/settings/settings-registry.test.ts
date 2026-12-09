@@ -414,6 +414,35 @@ describe("settings registry loader and validator", () => {
       code: "path-too-broad",
     });
 
+    // Root and Linux/non-Users home roots and Application Support trees must also fail closed.
+    expect(validateSettingValue("workspace-path", "/root")).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(validateSettingValue("workspace-path", "/var/root")).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(
+      validateSettingValue("workspace-path", "/root/Library/Application Support/Browxai"),
+    ).toEqual({
+      ok: false,
+      code: "path-app-support",
+    });
+    expect(
+      validateSettingValue("workspace-path", "/home/alice/Library/Application Support/Browxai"),
+    ).toEqual({
+      ok: false,
+      code: "path-app-support",
+    });
+    expect(
+      validateSettingValue("workspace-path", "/var/root/Library/Application Support/Browxai"),
+    ).toEqual({
+      ok: false,
+      code: "path-app-support",
+    });
+    expect(validateSettingValue("workspace-path", "/root/browxai-work")).toEqual({ ok: true });
+
     // Real on-disk symlink (both existing ancestor and dangling leaf) pointing into Application Support.
     const tmp = mkdtempSync(join(tmpdir(), "browxai-path-sym-"));
     try {

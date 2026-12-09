@@ -242,20 +242,78 @@ function stripMacOSVolumeAlias(lower: readonly string[]): readonly string[] {
   return cur;
 }
 
+function isAppSupportRelative(rel: readonly string[]): boolean {
+  if (rel.length === 0 || rel[0] !== "library") return false;
+  if (rel.length === 1) return true;
+  if (rel.length === 2 && rel[1] === "application support") return true;
+  return rel.length >= 3 && rel[1] === "application support" && rel[2] === "browxai";
+}
+
+function runtimeHomeSegmentLists(): string[][] {
+  const out: string[][] = [];
+  const add = (rawPath: string): void => {
+    if (!rawPath.startsWith("/")) return;
+    const segs = stripMacOSVolumeAlias(
+      normalizePosixSegments(rawPath.slice(1).split("/")).map((s) => s.toLowerCase()),
+    );
+    if (segs.length === 0) return;
+    const key = segs.join("/");
+    if (!out.some((existing) => existing.join("/") === key)) {
+      out.push([...segs]);
+    }
+  };
+  const home = homedir();
+  add(home);
+  try {
+    add(realpathSync(home));
+  } catch {
+    // Ignore when the runtime home directory does not exist on disk.
+  }
+  return out;
+}
+
 /** Check normalized lowercased POSIX path segments for overly broad targets or
- *  macOS Browxai Application Support overlap (RFC 0023 section 4). */
+ *  Browxai Application Support overlap across macOS, Linux, root, and runtime
+ *  home directories (RFC 0023 section 4). */
 function checkNormalizedDirSegments(rawLower: readonly string[]): string | null {
   const lower = stripMacOSVolumeAlias(rawLower);
   if (lower.length === 0) return "path-too-broad";
   if ((lower[0] === "users" || lower[0] === "home") && lower.length <= 2) {
     return "path-too-broad";
   }
-  if (lower[0] === "users" && lower.length >= 3 && lower[2] === "library") {
-    if (lower.length === 3) return "path-app-support";
-    if (lower.length === 4 && lower[3] === "application support") return "path-app-support";
-    if (lower.length >= 5 && lower[3] === "application support" && lower[4] === "browxai") {
-      return "path-app-support";
+  if (lower[0] === "root" && lower.length === 1) {
+    return "path-too-broad";
+  }
+  if (lower[0] === "var" && lower[1] === "root" && lower.length === 2) {
+    return "path-too-broad";
+  }
+  if (lower[0] === "private" && lower[1] === "var" && lower[2] === "root" && lower.length === 3) {
+    return "path-too-broad";
+  }
+  if ((lower[0] === "users" || lower[0] === "home") && lower.length >= 3) {
+    if (isAppSupportRelative(lower.slice(2))) return "path-app-support";
+  }
+  if (lower[0] === "root" && lower.length >= 2) {
+    if (isAppSupportRelative(lower.slice(1))) return "path-app-support";
+  }
+  if (lower[0] === "var" && lower[1] === "root" && lower.length >= 3) {
+    if (isAppSupportRelative(lower.slice(2))) return "path-app-support";
+  }
+  if (lower[0] === "private" && lower[1] === "var" && lower[2] === "root" && lower.length >= 4) {
+    if (isAppSupportRelative(lower.slice(3))) return "path-app-support";
+  }
+  for (const homeSegs of runtimeHomeSegmentLists()) {
+    if (lower.length < homeSegs.length) continue;
+    let matches = true;
+    for (let i = 0; i < homeSegs.length; i++) {
+      if (lower[i] !== homeSegs[i]) {
+        matches = false;
+        break;
+      }
     }
+    if (!matches) continue;
+    if (lower.length === homeSegs.length) return "path-too-broad";
+    if (isAppSupportRelative(lower.slice(homeSegs.length))) return "path-app-support";
   }
   return null;
 }

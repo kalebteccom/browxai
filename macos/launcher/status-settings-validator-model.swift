@@ -340,18 +340,76 @@ private func stripMacOSVolumeAlias(_ lower: [String]) -> [String] {
     return cur
 }
 
+private func isAppSupportRelative(_ rel: ArraySlice<String>) -> Bool {
+    guard let first = rel.first, first == "library" else { return false }
+    if rel.count == 1 { return true }
+    let second = rel[rel.index(after: rel.startIndex)]
+    if rel.count == 2 { return second == "application support" }
+    let third = rel[rel.index(rel.startIndex, offsetBy: 2)]
+    return second == "application support" && third == "browxai"
+}
+
+private func runtimeHomeSegmentLists() -> [[String]] {
+    var out: [[String]] = []
+    func add(_ rawPath: String) {
+        guard rawPath.hasPrefix("/") else { return }
+        let segs = stripMacOSVolumeAlias(
+            normalizePosixSegments(
+                rawPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            ).map { $0.lowercased() })
+        guard !segs.isEmpty else { return }
+        if !out.contains(segs) {
+            out.append(segs)
+        }
+    }
+    let home = NSHomeDirectory()
+    add(home)
+    var realBuf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+    if Darwin.realpath(home, &realBuf) != nil {
+        add(String(cString: realBuf))
+    }
+    return out
+}
+
 private func checkNormalizedDirSegments(_ rawLower: [String]) -> String? {
     let lower = stripMacOSVolumeAlias(rawLower)
     if lower.isEmpty { return "path-too-broad" }
     if (lower[0] == "users" || lower[0] == "home") && lower.count <= 2 {
         return "path-too-broad"
     }
-    if lower[0] == "users" && lower.count >= 3 && lower[2] == "library" {
-        if lower.count == 3 { return "path-app-support" }
-        if lower.count == 4 && lower[3] == "application support" { return "path-app-support" }
-        if lower.count >= 5 && lower[3] == "application support" && lower[4] == "browxai" {
-            return "path-app-support"
+    if lower[0] == "root" && lower.count == 1 {
+        return "path-too-broad"
+    }
+    if lower.count == 2 && lower[0] == "var" && lower[1] == "root" {
+        return "path-too-broad"
+    }
+    if lower.count == 3 && lower[0] == "private" && lower[1] == "var" && lower[2] == "root" {
+        return "path-too-broad"
+    }
+    if (lower[0] == "users" || lower[0] == "home") && lower.count >= 3 {
+        if isAppSupportRelative(lower[2...]) { return "path-app-support" }
+    }
+    if lower[0] == "root" && lower.count >= 2 {
+        if isAppSupportRelative(lower[1...]) { return "path-app-support" }
+    }
+    if lower.count >= 3 && lower[0] == "var" && lower[1] == "root" {
+        if isAppSupportRelative(lower[2...]) { return "path-app-support" }
+    }
+    if lower.count >= 4 && lower[0] == "private" && lower[1] == "var" && lower[2] == "root" {
+        if isAppSupportRelative(lower[3...]) { return "path-app-support" }
+    }
+    for homeSegs in runtimeHomeSegmentLists() {
+        guard lower.count >= homeSegs.count else { continue }
+        var matches = true
+        for i in 0..<homeSegs.count {
+            if lower[i] != homeSegs[i] {
+                matches = false
+                break
+            }
         }
+        guard matches else { continue }
+        if lower.count == homeSegs.count { return "path-too-broad" }
+        if isAppSupportRelative(lower[homeSegs.count...]) { return "path-app-support" }
     }
     return nil
 }
