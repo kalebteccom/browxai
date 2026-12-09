@@ -67,6 +67,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var advancedInput: AdvancedPaneInput?
     private var advancedDaemon: DaemonState?
     private var isReadingAdvanced = false
+    /// What the Approvals and Sites panes last read, and the daemon state they asked under.
+    private var settingsPaneInput: SettingsPaneInput?
+    private var settingsPaneDaemon: DaemonState?
+    private var isReadingSettingsPane = false
+    private var lastApprovalsSitesNotice: String?
     /// How the last confirmed capability change ended, shown at the top of the pane.
     private var lastCapabilityReport: CapabilityChangeReport?
     /// Asks for Touch ID, an Apple Watch or the login password before a human-gate capability turns on.
@@ -126,6 +131,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             self?.companionPane = pane
             if pane == .mcpClients { self?.refreshMcp() }
             if pane == .capabilities { self?.refreshCapabilities() }
+            if pane == .approvals || pane == .sites { self?.refreshApprovalsSites() }
             if pane == .settings { self?.updateRunner?.refresh() }
             if pane == .advanced { self?.refreshAdvanced() }
         }
@@ -1021,6 +1027,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.present()
         refreshMcp()
         if companionPane == .capabilities { refreshCapabilities() }
+        if companionPane == .approvals || companionPane == .sites { refreshApprovalsSites() }
         if companionPane == .advanced { refreshAdvanced() }
         triggerRefresh()
         startOpenTimer()
@@ -1208,7 +1215,179 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 current.lastNotice = lastDesktopListsNotice
                 return buildDesktopListsPane(current)
             },
+            approvals: settingsPaneInput.map { input in
+                var current = input
+                current.busy = pendingAction != nil
+                current.daemonState = snapshot.daemon
+                current.lastNotice = lastApprovalsSitesNotice
+                return buildApprovalsPane(current, strings: .mainBundle)
+            },
+            sites: settingsPaneInput.map { input in
+                var current = input
+                current.busy = pendingAction != nil
+                current.daemonState = snapshot.daemon
+                current.lastNotice = lastApprovalsSitesNotice
+                return buildSitesPane(current, strings: .mainBundle)
+            },
             advanced: advancedInput.map { buildAdvancedPane($0) })
+    }
+
+    // MARK: - Approvals and Sites panes (RFC 0023 Slice S7)
+
+    private func refreshApprovalsSites() {
+        guard !isReadingSettingsPane else { return }
+        isReadingSettingsPane = true
+        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
+        let environment = ProcessInfo.processInfo.environment
+        let lastNotice = lastApprovalsSitesNotice
+        probeQueue.async { [weak self] in
+            let input = readSettingsPaneInput(
+                environment: environment,
+                daemonState: daemon,
+                lastNotice: lastNotice)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isReadingSettingsPane = false
+                self.settingsPaneInput = input
+                self.settingsPaneDaemon = daemon
+                self.updateCompanion()
+            }
+        }
+    }
+
+    private func handleApprovalsSitesAction(_ action: ApprovalsSitesAction) {
+        let strings = AppStrings.mainBundle
+        switch action {
+        case .reloadApprovals, .reloadSites:
+            lastApprovalsSitesNotice = nil
+            refreshApprovalsSites()
+        case .toggleConfirmHook(let hook, let on):
+            confirmAndRunSettingsPaneMutation(.toggleConfirmHook(hook: hook, enabled: on))
+        case .resetSetting(let id):
+            confirmAndRunSettingsPaneMutation(.resetSetting(id: id))
+        case .promptAddOrigin(let settingId):
+            guard pendingAction == nil else { return }
+            let isAllowed = settingId == "sites.allowedOrigins"
+            let title = isAllowed
+                ? strings.text("sites.allowed.add-title")
+                : strings.text("sites.blocked.add-title")
+            let body = isAllowed
+                ? strings.text("sites.allowed.add-body")
+                : strings.text("sites.blocked.add-body")
+            guard let raw = promptForSitesEntry(
+                title: title,
+                body: body,
+                placeholder: strings.text("sites.allowed.placeholder"),
+                confirmLabel: strings.text("sites.button.add"),
+                cancelLabel: strings.text("settings-write.sheet.cancel"))
+            else { return }
+            confirmAndRunSettingsPaneMutation(.addOrigin(settingId: settingId, origin: raw))
+        case .removeOrigin(let settingId, let origin):
+            confirmAndRunSettingsPaneMutation(.removeOrigin(settingId: settingId, origin: origin))
+        case .promptAddExtraScheme:
+            guard pendingAction == nil else { return }
+            guard let raw = promptForSitesEntry(
+                title: strings.text("sites.schemes.add-title"),
+                body: strings.text("sites.schemes.add-body"),
+                placeholder: strings.text("sites.schemes.placeholder"),
+                confirmLabel: strings.text("sites.button.add"),
+                cancelLabel: strings.text("settings-write.sheet.cancel"))
+            else { return }
+            confirmAndRunSettingsPaneMutation(.addExtraScheme(scheme: raw))
+        case .removeExtraScheme(let scheme):
+            confirmAndRunSettingsPaneMutation(.removeExtraScheme(scheme: scheme))
+        }
+    }
+
+    private func confirmAndRunSettingsPaneMutation(_ mutation: SettingsPaneMutation) {
+        guard pendingAction == nil else { return }
+        let strings = AppStrings.mainBundle
+        guard var input = settingsPaneInput else {
+            lastFeedback = ActionFeedback(message: strings.text("settings-write.reading"))
+            renderCurrentState()
+            return
+        }
+        input.busy = pendingAction != nil
+        if let daemon = lastSnapshot?.daemon {
+            input.daemonState = daemon
+        }
+        switch prepareSettingsPaneWrite(mutation, input: input, strings: strings) {
+        case .failure(let refusal):
+            let message = refusal.localizedMessage(strings: strings)
+            lastApprovalsSitesNotice = message
+            lastFeedback = ActionFeedback(message: message)
+            renderCurrentState()
+        case .success(let prepared):
+            let validatedLabel = validatedCurrentAgentLabel()
+            if case .running = input.daemonState, validatedLabel == nil {
+                refuseInvalidBundleID()
+                return
+            }
+            runSettingsPaneWriteGate(
+                prepared,
+                confirm: runSettingsPaneConfirmation,
+                authenticator: ownerAuthenticator,
+                strings: strings,
+                authenticating: { [weak self] in
+                    guard let self = self else { return }
+                    self.pendingAction = .capabilityAuthentication
+                    self.lastFeedback = nil
+                    self.renderCurrentState()
+                }
+            ) { [weak self] outcome in
+                guard let self = self else { return }
+                if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
+                switch outcome {
+                case .cancelled:
+                    self.renderCurrentState()
+                case .refused(let line):
+                    self.lastApprovalsSitesNotice = line
+                    self.lastFeedback = ActionFeedback(message: line)
+                    self.renderCurrentState()
+                case .proceed(let authProof):
+                    self.runSettingsPaneWrite(
+                        prepared,
+                        authProof: authProof,
+                        daemonState: input.daemonState,
+                        label: validatedLabel)
+                }
+            }
+        }
+    }
+
+    private func runSettingsPaneWrite(
+        _ prepared: PreparedSettingsPaneWrite,
+        authProof: OwnerAuthProof?,
+        daemonState: DaemonState,
+        label: String?
+    ) {
+        let environment = ProcessInfo.processInfo.environment
+        let strings = AppStrings.mainBundle
+        var notice: String? = nil
+        runAsyncAction(.capabilityWrite, then: { [weak self] in
+            self?.lastApprovalsSitesNotice = notice
+            self?.refreshApprovalsSites()
+            if self?.advancedInput != nil { self?.refreshAdvanced() }
+        }) {
+            let outcome = performSettingsPaneWrite(
+                prepared,
+                authProof: authProof,
+                environment: environment,
+                daemonState: daemonState,
+                strings: strings,
+                restartDaemon: {
+                    label.map { performDaemonRestart(label: $0) }
+                        ?? "Restart refused (unexpected agent label)"
+                })
+            switch outcome {
+            case .refused(let message):
+                notice = message
+                return message
+            case .saved(_, let message):
+                notice = message
+                return message
+            }
+        }
     }
 
     // MARK: - Advanced pane (read-only)
@@ -1593,6 +1772,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .mcpOperation(let client, let operation): confirmAndRunMcp(client, operation)
         case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
         case .capabilitySetting(let action): handleCapabilityAction(action)
+        case .approvalsSitesSetting(let action): handleApprovalsSitesAction(action)
         case .reloadAdvanced: refreshAdvanced()
         case .quit: quitApp(nil)
         }
@@ -1669,6 +1849,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 // The daemon started, stopped or restarted under an open Capabilities or Advanced pane: ask again.
                 if self.companion.isShown, self.companionPane == .capabilities, self.capabilityDaemon != snapshot.daemon {
                     self.refreshCapabilities()
+                }
+                if self.companion.isShown,
+                    self.companionPane == .approvals || self.companionPane == .sites,
+                    self.settingsPaneDaemon != snapshot.daemon
+                {
+                    self.refreshApprovalsSites()
                 }
                 if self.companion.isShown, self.companionPane == .advanced, self.advancedDaemon != snapshot.daemon {
                     self.refreshAdvanced()
@@ -1831,7 +2017,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     title: row.title, action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
                 item.target = self
             case .copyText, .openReleaseNotes, .showOnboarding, .resumeOnboarding, .mcpOperation, .mcpJsonOperation,
-                .capabilitySetting, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
+                .capabilitySetting, .approvalsSitesSetting, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

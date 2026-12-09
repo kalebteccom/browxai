@@ -473,6 +473,18 @@ struct StatusSnapshot: Equatable {
     let daemonSocketPath: String
 }
 
+/// Actions emitted by controls in the Approvals and Sites panes (RFC 0023 Slice S7).
+enum ApprovalsSitesAction: Equatable {
+    case reloadApprovals
+    case toggleConfirmHook(String, on: Bool)
+    case resetSetting(String)
+    case reloadSites
+    case promptAddOrigin(settingId: String)
+    case removeOrigin(settingId: String, origin: String)
+    case promptAddExtraScheme
+    case removeExtraScheme(String)
+}
+
 struct MenuRow: Equatable {
     enum Action: Equatable {
         case none
@@ -511,6 +523,8 @@ struct MenuRow: Equatable {
         case mcpJsonOperation(McpJsonClient, McpOperation)
         /// A control in the Capabilities pane. Every change asks first.
         case capabilitySetting(CapabilityPaneAction)
+        /// A control in the Approvals or Sites pane (RFC 0023 Slice S7). Every change asks first.
+        case approvalsSitesSetting(ApprovalsSitesAction)
         /// Re-read the read-only Advanced pane (effective record, settings file, store config).
         case reloadAdvanced
         case quit
