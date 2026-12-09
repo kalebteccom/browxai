@@ -671,6 +671,17 @@ extension StatusModelCheck {
         check(fm.contents(atPath: target) == Data(#"{"version":1}"#.utf8), "disk writer: the link's target is untouched")
         unlink(path)
 
+        // A hardlink (st_nlink > 1) is neither read nor written through.
+        let hardTarget = real + "/hard-elsewhere.json"
+        try? Data(#"{"version":1}"#.utf8).write(to: URL(fileURLWithPath: hardTarget))
+        chmod(hardTarget, 0o600)
+        check(Darwin.link(hardTarget, path) == 0, "disk hardlink: created test hardlink")
+        check(readSetupRecord(at: path, fs: disk).ignoredReason == .notRegular, "disk reader: a hardlink is refused")
+        check(writeSetupRecord(at: path, update: SetupRecordUpdate(by: .app, at: setupAt), now: setupNow, fs: disk) == .refused(.ignored(.notRegular), detail: "it has multiple hard links"), "disk writer: a hardlink is refused")
+        check(fm.contents(atPath: hardTarget) == Data(#"{"version":1}"#.utf8), "disk writer: the hardlink target is untouched")
+        unlink(path)
+        unlink(hardTarget)
+
         // The folder rules, on read and on write.
         for mode: mode_t in [0o1777, 0o770] {
             try? Data(#"{"version":1}"#.utf8).write(to: URL(fileURLWithPath: path))
