@@ -14,6 +14,7 @@
 
 #![cfg(windows)]
 
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -21,24 +22,17 @@ use std::thread;
 use browxai_desktop_backend_windows::endpoint::{parse_pipe_endpoint_json, PipeEndpointRecord};
 use browxai_desktop_backend_windows::pipe::client::connect_named_pipe_verified_with_start_time;
 use browxai_desktop_backend_windows::pipe::server::{current_user_sid, generate_nonce_hex};
-use browxai_desktop_backend_windows::pipe::{pipe_name_for_role, PipeRole};
-use browxai_desktop_backend_windows::pipe_listener::ListenerEvent;
-
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use browxai_desktop_backend_windows::pipe::{pipe_name_for_role, sid_hash, PipeRole};
+use browxai_desktop_backend_windows::pipe_listener::{parse_listener_event_json, ListenerEvent};
 
 #[test]
 fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_crosstalk() {
     let helper_exe = env!("CARGO_BIN_EXE_browxai-desktop-helper");
     let sid = current_user_sid().expect("current_user_sid");
+    let sid_hash_val = sid_hash(&sid).expect("sid_hash");
     let nonce = generate_nonce_hex().expect("nonce");
     let pipe_name = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce).expect("pipe name");
-    let self_pid = unsafe { GetCurrentProcessId() };
+    let self_pid = std::process::id();
 
     let temp_root = std::env::temp_dir().join(format!("browxai-e2e-stress-{nonce}"));
     let ep_path = temp_root
@@ -74,8 +68,7 @@ fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_c
     stdout_reader
         .read_line(&mut first_line)
         .expect("read Listening event");
-    let listening: ListenerEvent =
-        serde_json::from_str(first_line.trim()).expect("parse Listening JSON");
+    let listening = parse_listener_event_json(first_line.trim()).expect("parse Listening JSON");
     let (listener_pid, listener_start_time) = match listening {
         ListenerEvent::Listening {
             pipe,
@@ -109,7 +102,7 @@ fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_c
         String::from_utf8_lossy(&read_out.stderr)
     );
     let ep_rec: PipeEndpointRecord =
-        parse_pipe_endpoint_json(&String::from_utf8(read_out.stdout).expect("utf8"))
+        parse_pipe_endpoint_json(&read_out.stdout, Some(&sid_hash_val))
             .expect("parse endpoint json");
     assert_eq!(ep_rec.pipe, pipe_name);
     assert_eq!(ep_rec.pid, listener_pid);
@@ -130,7 +123,7 @@ fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_c
                         continue;
                     }
                     if let Ok(ListenerEvent::Accept { pipe, .. }) =
-                        serde_json::from_str::<ListenerEvent>(trimmed)
+                        parse_listener_event_json(trimmed)
                     {
                         workers.push(thread::spawn(move || {
                             let Ok(mut conn) = connect_named_pipe_verified_with_start_time(
@@ -169,22 +162,8 @@ fn real_pipe_listen_handles_early_disconnect_and_12_concurrent_clients_without_c
 
     // 4. Trigger an immediate connect-and-close (ERROR_NO_DATA / early disconnect)
     //    and confirm the listener remains completely healthy afterwards.
-    {
-        let wide: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let flags = FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
-        if let Ok(h) = unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                flags,
-                None,
-            )
-        } {
-            let _ = unsafe { CloseHandle(h) };
-        }
+    if let Ok(early) = OpenOptions::new().read(true).write(true).open(&pipe_name) {
+        drop(early);
     }
 
     // 5. Launch 12 concurrent verified clients exchanging unique tagged payloads simultaneously.

@@ -36,6 +36,11 @@ pub enum ListenerEvent {
     },
 }
 
+/// Parse a JSON line emitted by `pipe-listen` stdout.
+pub fn parse_listener_event_json(line: &str) -> Result<ListenerEvent, String> {
+    serde_json::from_str(line).map_err(|e| format!("failed to parse listener event JSON: {e}"))
+}
+
 /// Validate that a daemon listen pipe matches `\\.\pipe\browxai-daemon-<sid-hash>-<nonce>`
 /// for `owner_sid` (rejecting predictable names or cross-user SID hashes).
 pub fn validate_daemon_listen_pipe(pipe_name: &str, owner_sid: &str) -> Result<String, String> {

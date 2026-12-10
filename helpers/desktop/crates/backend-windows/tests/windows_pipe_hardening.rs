@@ -228,8 +228,7 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
     });
 
     let err = connect_named_pipe_verified(&pipe_name, Some(wrong_pid))
-        .err()
-        .expect("mismatched expected server PID must fail closed");
+        .expect_err("mismatched expected server PID must fail closed");
     assert!(err.contains("windows-app-peer-pid-mismatch"), "got: {err}");
     server_thread.join().expect("server thread");
 
@@ -254,8 +253,7 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
         Some(self_pid),
         Some(self_start.saturating_add(1)),
     )
-    .err()
-    .expect("mismatched start time must fail closed");
+    .expect_err("mismatched start time must fail closed");
     assert!(
         err2.contains("windows-app-peer-start-time-mismatch"),
         "got: {err2}"
@@ -287,8 +285,7 @@ fn live_ntfs_endpoint_file_enforces_dp_acl_stale_listener_refusal_and_cleanup() 
     };
     write_endpoint_file_atomic(&ep_path, &stale_record, &sid).expect("write stale endpoint");
     let stale_err = read_endpoint_file_verified(&ep_path, &sid)
-        .err()
-        .expect("stale endpoint with wrong start time must fail closed");
+        .expect_err("stale endpoint with wrong start time must fail closed");
     assert!(
         stale_err.contains("endpoint-listener-stale"),
         "expected endpoint-listener-stale, got: {stale_err}"
