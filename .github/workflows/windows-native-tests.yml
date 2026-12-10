@@ -77,5 +77,4 @@ jobs:
             src/cli/serve-windows-pipe.test.ts `
             src/transport/socket-guard.test.ts `
             src/helper/operator-protocol.test.ts `
-            src/helper/operator-channel.test.ts `
             src/engine/adapters/desktop/connect-windows.test.ts

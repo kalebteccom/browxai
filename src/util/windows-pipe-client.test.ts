@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
@@ -63,11 +64,12 @@ describe("connectVerifiedWindowsPipe", () => {
   });
 
   it("resolves installed helper only from fixed non-symlink locations", () => {
+    const suffix = join(".browxai-helpers", "bin", "browxai-desktop-helper.exe");
     const found = resolveInstalledWindowsPipeHelper({
       home: "/home/alice",
       packageRoot: "/opt/browxai",
       env: { LOCALAPPDATA: "/local" },
-      isRegularFile: (p) => p.endsWith(".browxai-helpers/bin/browxai-desktop-helper.exe"),
+      isRegularFile: (p) => p.endsWith(suffix),
     });
     expect(found).toContain(".browxai-helpers");
     expect(
