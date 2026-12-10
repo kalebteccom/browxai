@@ -187,14 +187,28 @@ public sealed record HelperSealStatusOutcome(
             InheritedEnvPermabanIds: inheritedEnvPermabanIds);
 }
 
+/// <summary>
+/// Structured outcome of <see cref="HelperSealClient.ResetKeyFamilyAsync"/>.
+/// <list type="bullet">
+/// <item><see cref="UiProtectedKeySigned"/> records that the helper verified a challenge
+/// signature from the highest-generation auth key whose CNG policy carries
+/// <c>NCRYPT_UI_PROTECT_KEY_FLAG</c> invoked without <c>NCRYPT_SILENT_FLAG</c> (this does
+/// not directly prove an interactive OS dialog was rendered).</item>
+/// <item><see cref="PartialReset"/> is <c>true</c> when one or more keys were reported deleted
+/// before a failure or fail-closed refusal.</item>
+/// <item><see cref="Indeterminate"/> is <c>true</c> when the helper timed out and was killed,
+/// so the caller must re-check <c>seal-status</c> before retrying.</item>
+/// </list>
+/// </summary>
 public sealed record SealResetResult(
     bool Ok,
     int DeletedKeyCount = 0,
     ulong? ChallengedGeneration = null,
     string KeyAclPosture = "unknown",
     string? ErrorCode = null,
-    bool ConsentPrompted = false,
-    bool PartialReset = false);
+    bool UiProtectedKeySigned = false,
+    bool PartialReset = false,
+    bool Indeterminate = false);
 
 /// <summary>
 /// Injectable contract for the digest-pinned helper seal client so
@@ -545,6 +559,11 @@ public sealed class HelperSealClient : IHelperSealClient
     /// <see cref="TpmResetAuthorizationPlan.ExpectedResetDigest"/> BEFORE spawning the staged
     /// digest-pinned helper. Missing, cancelled, expired, mismatched, or replayed proofs fail
     /// closed immediately with zero helper invocations.
+    ///
+    /// Note on <c>NCRYPT_WINDOW_HANDLE_PROPERTY</c>: W3c <c>TpmResetDialog</c> parents
+    /// Windows Hello (<see cref="WindowsOwnerAuthenticator"/>), while the zero-argument helper
+    /// runs CNG signing without a caller HWND; in Session 0 / headless sessions without desktop
+    /// access, CNG signing without <c>NCRYPT_SILENT_FLAG</c> fails fast without deleting keys.
     /// </summary>
     public async Task<SealResetResult> ResetKeyFamilyAsync(
         OwnerAuthProof? ownerAuthProof,
@@ -580,15 +599,17 @@ public sealed class HelperSealClient : IHelperSealClient
 
         if (exec.TimedOut)
         {
-            // Timeout kills the helper process mid-operation, so key deletion state may be partial.
+            // Timeout kills the helper process; deletion state is indeterminate (may have
+            // timed out before any deletion or mid-deletion), so caller must re-check seal-status.
             return new SealResetResult(
                 Ok: false,
                 DeletedKeyCount: 0,
                 ChallengedGeneration: null,
                 KeyAclPosture: "unknown",
-                ErrorCode: "seal-reset-partial-timeout",
-                ConsentPrompted: false,
-                PartialReset: true);
+                ErrorCode: "seal-reset-indeterminate-timeout",
+                UiProtectedKeySigned: false,
+                PartialReset: false,
+                Indeterminate: true);
         }
         if (exec.OutputOverflow)
         {
@@ -616,8 +637,8 @@ public sealed class HelperSealClient : IHelperSealClient
         var ok = exec.ExitCode == 0
             && root.TryGetProperty("ok", out var okEl)
             && okEl.ValueKind == JsonValueKind.True;
-        var consentPrompted = root.TryGetProperty("consentPrompted", out var cpEl)
-            && cpEl.ValueKind == JsonValueKind.True;
+        var uiProtectedKeySigned = root.TryGetProperty("uiProtectedKeySigned", out var upEl)
+            && upEl.ValueKind == JsonValueKind.True;
         var partialResetFlag = root.TryGetProperty("partialReset", out var prEl)
             && prEl.ValueKind == JsonValueKind.True;
 
@@ -653,34 +674,38 @@ public sealed class HelperSealClient : IHelperSealClient
                 ChallengedGeneration: challengedGen,
                 KeyAclPosture: keyAclPosture,
                 ErrorCode: errorCode ?? (isPartial ? "seal-reset-partial" : "helper-seal-reset-failed"),
-                ConsentPrompted: consentPrompted,
-                PartialReset: isPartial);
+                UiProtectedKeySigned: uiProtectedKeySigned,
+                PartialReset: isPartial,
+                Indeterminate: false);
         }
 
-        // Fail closed: NEVER accept an ok=true reset unless the helper proves OS user-presence
-        // consent actually ran against a UI-protected key without NCRYPT_SILENT_FLAG!
-        if (!consentPrompted)
+        // Fail closed: refuse any ok=true reset unless the helper confirmed the challenge
+        // signature verified from a UI-protected key (NCRYPT_UI_PROTECT_KEY_FLAG) without
+        // NCRYPT_SILENT_FLAG, while preserving the helper's reported DeletedKeyCount!
+        if (!uiProtectedKeySigned)
         {
             return new SealResetResult(
                 Ok: false,
-                DeletedKeyCount: 0,
+                DeletedKeyCount: deletedCount,
                 ChallengedGeneration: challengedGen,
                 KeyAclPosture: keyAclPosture,
                 ErrorCode: "seal-user-presence-required",
-                ConsentPrompted: false,
-                PartialReset: false);
+                UiProtectedKeySigned: false,
+                PartialReset: deletedCount > 0,
+                Indeterminate: false);
         }
 
         if (deletedCount < 1 || challengedGen is null)
         {
             return new SealResetResult(
                 Ok: false,
-                DeletedKeyCount: 0,
-                ChallengedGeneration: null,
+                DeletedKeyCount: deletedCount,
+                ChallengedGeneration: challengedGen,
                 KeyAclPosture: keyAclPosture,
                 ErrorCode: "helper-seal-malformed-response",
-                ConsentPrompted: consentPrompted,
-                PartialReset: false);
+                UiProtectedKeySigned: uiProtectedKeySigned,
+                PartialReset: false,
+                Indeterminate: false);
         }
 
         return new SealResetResult(
@@ -689,8 +714,9 @@ public sealed class HelperSealClient : IHelperSealClient
             ChallengedGeneration: challengedGen,
             KeyAclPosture: keyAclPosture,
             ErrorCode: null,
-            ConsentPrompted: true,
-            PartialReset: false);
+            UiProtectedKeySigned: true,
+            PartialReset: false,
+            Indeterminate: false);
     }
 
     private async Task<HelperSealMutateOutcome> MutateSealAsync(

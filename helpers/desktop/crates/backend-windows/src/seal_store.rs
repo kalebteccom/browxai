@@ -467,7 +467,13 @@ pub enum ResetTpmProbe {
 pub struct SealResetOutcome {
     pub deleted_key_count: usize,
     pub challenged_generation: u64,
-    pub consent_prompted: bool,
+    /// `true` when the challenge signature verified from the highest-generation
+    /// auth key whose CNG `NCRYPT_UI_POLICY_PROPERTY` carries
+    /// `NCRYPT_UI_PROTECT_KEY_FLAG`, invoked without `NCRYPT_SILENT_FLAG`.
+    /// This does NOT directly prove an interactive OS dialog was rendered (a
+    /// CNG provider could satisfy it silently, and same-user native code can
+    /// invoke CNG directly).
+    pub ui_protected_key_signed: bool,
     pub key_acl_posture: KeyAclPosture,
 }
 
@@ -479,16 +485,44 @@ pub struct SealResetFailure {
     pub error: SealStoreError,
     pub deleted_key_count: usize,
     pub challenged_generation: Option<u64>,
-    pub consent_prompted: bool,
+    /// `true` if challenge-sign succeeded against a verified UI-protected key
+    /// without `NCRYPT_SILENT_FLAG` prior to the failure.
+    pub ui_protected_key_signed: bool,
     pub partial_reset: bool,
     pub key_acl_posture: KeyAclPosture,
 }
 
+/// Derive a deterministic per-user, per-state-directory Win32 named mutex name
+/// (`Local\BrowxaiSealStore_<sha256_16hex>`) used to serialize concurrent
+/// `seal-write`, `seal-rotate`, and `seal-reset-family` mutations across
+/// processes and threads without writing extra lock files to disk.
+pub fn seal_store_mutex_name(owner_sid: &str, state_dir: &Path) -> Result<String, SealStoreError> {
+    if !is_valid_sid(owner_sid) {
+        return Err(SealStoreError::UntrustedSealStore);
+    }
+    let normalized_dir = state_dir
+        .to_string_lossy()
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    if normalized_dir.is_empty() {
+        return Err(SealStoreError::UntrustedSealStore);
+    }
+    let preimage = format!("browxai-seal-store-mutex-v1\0{owner_sid}\0{normalized_dir}");
+    let digest = sha256_bytes(preimage.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(format!("Local\\BrowxaiSealStore_{hex}"))
+}
+
 /// Injectable operations seam for [`reset_seal_store_key_family_with_ops`] so
 /// fail-closed delete-both preconditions, `ProviderUnavailable` refusal,
-/// mandatory OS consent (`NCRYPT_UI_PROTECT_KEY_FLAG`), post-prompt file re-checks,
-/// exact probed-key deletion, and partial-failure reporting are unit-tested on
-/// every OS AND wired directly to live TPM PCP on Windows.
+/// UI-protected challenge signing (`NCRYPT_UI_PROTECT_KEY_FLAG`), post-prompt
+/// file re-checks, exact probed-key deletion order, and partial-failure retry
+/// convergence are unit-tested on every OS AND wired to live TPM PCP on Windows.
 pub trait SealResetOps {
     /// Verify the Browxai state directory carries strict `D:P` owner-only ACL
     /// and zero reparse points.
@@ -507,9 +541,10 @@ pub trait SealResetOps {
     /// Sign and verify `challenge` using the highest-generation
     /// `<pinned_base>.auth.g<generation>` key strictly requiring
     /// `NCRYPT_UI_PROTECT_KEY_FLAG` without `NCRYPT_SILENT_FLAG`.
-    /// Returns `Ok(true)` ONLY when the OS user-presence consent prompt ran
-    /// against a verified UI-protected key. Any key lacking UI protection MUST
-    /// fail closed with `Err(SealStoreError::UserPresenceRequired)`.
+    /// Returns `Ok(true)` ONLY when the signature verified from a key whose CNG
+    /// UI policy includes `NCRYPT_UI_PROTECT_KEY_FLAG` signed without
+    /// `NCRYPT_SILENT_FLAG`. Any key lacking UI protection MUST fail closed
+    /// with `Err(SealStoreError::UserPresenceRequired)`.
     fn sign_challenge_with_auth_key(
         &mut self,
         pinned_base: &str,
@@ -517,9 +552,10 @@ pub trait SealResetOps {
         challenge: &[u8; 32],
     ) -> Result<bool, SealStoreError>;
 
-    /// Delete ONLY the exact `key_names` from the pre-prompt probe plus `<base>.wrap`
-    /// (NO fresh TPM enumeration before delete, so newer generations created during
-    /// the OS prompt are never deleted unchallenged).
+    /// Delete ONLY the exact `key_names` in the caller's exact order, stopping
+    /// immediately at the first deletion error (NO fresh TPM enumeration before
+    /// delete, so newer generations created during the signing step are never
+    /// deleted unchallenged).
     /// Returns `Ok(deleted_count)` on complete success or `Err((err, deleted_so_far))`
     /// on failure so partial deletions are reported honestly.
     fn delete_exact_keys(&mut self, key_names: &[String])
@@ -541,17 +577,22 @@ pub trait SealResetOps {
 ///    least one `<pinned_base>.auth.g*` key exists in TPM PCP.
 /// 4. Generates a fresh 32-byte CSPRNG challenge and signs it with the highest-generation
 ///    `<pinned_base>.auth.g<n>` key strictly requiring `NCRYPT_UI_PROTECT_KEY_FLAG`
-///    without `NCRYPT_SILENT_FLAG` (`consent_prompted == true`). Keys lacking UI
-///    protection or cancelled prompts fail closed with `UserPresenceRequired` and
-///    delete ZERO keys.
+///    without `NCRYPT_SILENT_FLAG` (`ui_protected_key_signed == true`). Keys lacking
+///    UI protection or cancelled operations fail closed with `UserPresenceRequired`
+///    and delete ZERO keys.
 /// 5. Re-checks state directory and `check_files_present` AFTER challenge-sign
-///    succeeds and BEFORE deleting: if either file was recreated during the OS
-///    prompt, aborts with `ResetNotRequired` and deletes ZERO keys.
-/// 6. Deletes ONLY the exact auth key names captured in the initial probe plus
-///    `<pinned_base>.wrap` (never re-enumerating TPM PCP, so any newer generation
-///    created during the prompt is never deleted unchallenged), reporting partial
-///    failures with `SealStoreError::PartialReset` (`seal-reset-partial`) and the
-///    real `deleted_key_count`.
+///    succeeds and BEFORE deleting: if either file was recreated while signing was
+///    in progress, aborts with `ResetNotRequired` and deletes ZERO keys.
+/// 6. Deletes ONLY the exact pre-prompt probed keys in strict retry-convergent order,
+///    stopping at the first error:
+///    - lower-generation `<pinned_base>.auth.g<k>` keys ascending,
+///    - `<pinned_base>.wrap`,
+///    - highest-generation `<pinned_base>.auth.g<highest>` strictly LAST.
+///
+///    Keeping the highest-generation UI-protected auth key last guarantees that any
+///    lower-auth or wrap-key deletion failure leaves the highest auth key intact for
+///    a full UI-protected retry with zero stranded wrap keys. Partial failures return
+///    `SealStoreError::PartialReset` (`seal-reset-partial`) with real `deleted_key_count`.
 pub fn reset_seal_store_key_family_with_ops(
     pinned_base: &str,
     ops: &mut impl SealResetOps,
@@ -560,12 +601,12 @@ pub fn reset_seal_store_key_family_with_ops(
     let fail = |error: SealStoreError,
                 deleted_key_count: usize,
                 challenged_generation: Option<u64>,
-                consent_prompted: bool,
+                ui_protected_key_signed: bool,
                 partial_reset: bool| SealResetFailure {
         error,
         deleted_key_count,
         challenged_generation,
-        consent_prompted,
+        ui_protected_key_signed,
         partial_reset,
         key_acl_posture: posture,
     };
@@ -586,7 +627,7 @@ pub fn reset_seal_store_key_family_with_ops(
         Ok(v) => v,
         Err(err) => return Err(fail(err, 0, None, false, false)),
     };
-    let auth_keys = match ops.probe_tpm_auth_keys(pinned_base) {
+    let mut auth_keys = match ops.probe_tpm_auth_keys(pinned_base) {
         ResetTpmProbe::Unavailable => {
             return Err(fail(
                 SealStoreError::ProviderUnavailable,
@@ -617,7 +658,10 @@ pub fn reset_seal_store_key_family_with_ops(
         ));
     }
 
-    let &(highest_gen, _) = match auth_keys.iter().max_by_key(|(g, _)| *g) {
+    // Sort ascending so lower auth keys delete first and the highest-generation
+    // UI-protected auth key is always deleted strictly LAST (after `<base>.wrap`).
+    auth_keys.sort_by_key(|(g, _)| *g);
+    let &(highest_gen, _) = match auth_keys.last() {
         Some(pair) => pair,
         None => {
             return Err(fail(
@@ -635,7 +679,7 @@ pub fn reset_seal_store_key_family_with_ops(
     };
     let sign_res = ops.sign_challenge_with_auth_key(pinned_base, highest_gen, &challenge);
     zeroize_bytes(&mut challenge);
-    let consent_prompted = match sign_res {
+    let ui_protected_key_signed = match sign_res {
         Ok(true) => true,
         Ok(false) => {
             return Err(fail(
@@ -649,32 +693,54 @@ pub fn reset_seal_store_key_family_with_ops(
         Err(err) => return Err(fail(err, 0, Some(highest_gen), false, false)),
     };
 
-    // Re-verify state dir and file absence AFTER the OS consent prompt completes
-    // so files recreated while the prompt was open abort with ZERO keys deleted.
+    // Re-verify state dir and file absence AFTER challenge signing completes
+    // so files recreated during signing abort with ZERO keys deleted.
     if let Err(err) = ops.verify_state_dir() {
-        return Err(fail(err, 0, Some(highest_gen), consent_prompted, false));
+        return Err(fail(
+            err,
+            0,
+            Some(highest_gen),
+            ui_protected_key_signed,
+            false,
+        ));
     }
     let (post_sealkey_present, post_mirror_present) = match ops.check_files_present() {
         Ok(v) => v,
-        Err(err) => return Err(fail(err, 0, Some(highest_gen), consent_prompted, false)),
+        Err(err) => {
+            return Err(fail(
+                err,
+                0,
+                Some(highest_gen),
+                ui_protected_key_signed,
+                false,
+            ))
+        }
     };
     if post_sealkey_present || post_mirror_present {
         return Err(fail(
             SealStoreError::ResetNotRequired,
             0,
             Some(highest_gen),
-            consent_prompted,
+            ui_protected_key_signed,
             false,
         ));
     }
 
-    // Delete ONLY the exact probed auth key names plus `<pinned_base>.wrap`
-    // (never re-enumerating TPM PCP, so any newer generation created during the
-    // prompt is never deleted unchallenged).
+    // Strict retry-convergent deletion order (never re-enumerates TPM PCP):
+    // 1. Lower-generation auth keys (ascending)
+    // 2. `<pinned_base>.wrap`
+    // 3. Highest-generation UI-protected auth key LAST
+    // Stopping at the first error guarantees that any mid-list auth failure or
+    // wrap-key failure leaves the highest UI-protected auth key intact for retry.
     let mut keys_to_delete = Vec::with_capacity(auth_keys.len() + 1);
+    if auth_keys.len() > 1 {
+        for (_, key_name) in &auth_keys[..auth_keys.len() - 1] {
+            keys_to_delete.push(key_name.clone());
+        }
+    }
     keys_to_delete.push(cng_wrap_key_name(pinned_base));
-    for (_, key_name) in &auth_keys {
-        keys_to_delete.push(key_name.clone());
+    if let Some((_, highest_name)) = auth_keys.last() {
+        keys_to_delete.push(highest_name.clone());
     }
 
     match ops.delete_exact_keys(&keys_to_delete) {
@@ -682,13 +748,13 @@ pub fn reset_seal_store_key_family_with_ops(
             SealStoreError::ProviderUnavailable,
             0,
             Some(highest_gen),
-            consent_prompted,
+            ui_protected_key_signed,
             false,
         )),
         Ok(deleted_key_count) => Ok(SealResetOutcome {
             deleted_key_count,
             challenged_generation: highest_gen,
-            consent_prompted,
+            ui_protected_key_signed,
             key_acl_posture: posture,
         }),
         Err((err, deleted_so_far)) => {
@@ -697,11 +763,17 @@ pub fn reset_seal_store_key_family_with_ops(
                     SealStoreError::PartialReset,
                     deleted_so_far,
                     Some(highest_gen),
-                    consent_prompted,
+                    ui_protected_key_signed,
                     true,
                 ))
             } else {
-                Err(fail(err, 0, Some(highest_gen), consent_prompted, false))
+                Err(fail(
+                    err,
+                    0,
+                    Some(highest_gen),
+                    ui_protected_key_signed,
+                    false,
+                ))
             }
         }
     }
@@ -1196,7 +1268,7 @@ pub mod win32_seal {
     use windows::Win32::Foundation::{
         CloseHandle, FreeLibrary, LocalFree, APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER,
         ERROR_SUCCESS, HANDLE, HLOCAL, HMODULE, NTE_BAD_KEYSET, NTE_NOT_FOUND, NTE_NO_KEY,
-        NTE_NO_MORE_ITEMS,
+        NTE_NO_MORE_ITEMS, WAIT_ABANDONED, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -1221,8 +1293,8 @@ pub mod win32_seal {
         AclSizeInformation, EqualSid, FreeSid, GetAce, GetAclInformation,
         GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, TokenAppContainerSid,
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-        OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_APPCONTAINER_INFORMATION,
-        TOKEN_QUERY,
+        OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     };
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -1233,7 +1305,9 @@ pub mod win32_seal {
     use windows::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::Win32::System::Threading::{
+        CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, WaitForSingleObject,
+    };
 
     use crate::endpoint::win32_fs::{
         verify_path_no_reparse_and_owner_sddl, write_private_file_atomic,
@@ -1250,12 +1324,13 @@ pub mod win32_seal {
         decode_cng_wrapped_payload, encode_cng_wrapped_payload, is_tpm_absent_hresult,
         is_valid_package_sid, parse_cng_auth_key_generation,
         partition_verified_and_unverified_permabans, permaban_mirror_path, plausible_generation,
-        reset_seal_store_key_family_with_ops, sorted_union_permabans, validate_write_policy,
-        zeroize_bytes, KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe,
-        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
-        SealResetOutcome, SealStoreError, SealStoreReadWithMirror, SealStoreWriteOutcome,
-        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION,
-        MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        reset_seal_store_key_family_with_ops, seal_store_mutex_name, sorted_union_permabans,
+        validate_write_policy, zeroize_bytes, KeyAclPosture, PackageIdentityInfo,
+        PermabanMirrorRecord, ResetTpmProbe, SealAuthAlgorithm, SealKeyStoreEnvelope,
+        SealKeyStrength, SealResetFailure, SealResetOps, SealResetOutcome, SealStoreError,
+        SealStoreReadWithMirror, SealStoreWriteOutcome, UserPresencePolicy, ZeroizingKey,
+        CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES,
+        MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
     };
 
@@ -2030,6 +2105,89 @@ pub mod win32_seal {
         Err(SealStoreError::AuthenticationFailed)
     }
 
+    /// Default bounded wait timeout when acquiring the per-state-directory
+    /// cross-process seal-store mutation mutex.
+    pub const DEFAULT_SEAL_STORE_LOCK_TIMEOUT_MS: u32 = 10_000;
+
+    /// RAII guard for the per-user, per-state-directory Win32 named mutex
+    /// (`Local\BrowxaiSealStore_<sha256_16hex>`, `O:<sid>D:P(A;;GA;;;<sid>)`)
+    /// serializing concurrent `seal-write`, `seal-rotate`, and `seal-reset-family`
+    /// mutations across processes and threads.
+    pub struct SealStoreMutationLock {
+        handle: HANDLE,
+    }
+
+    impl Drop for SealStoreMutationLock {
+        fn drop(&mut self) {
+            if !self.handle.is_invalid() {
+                // SAFETY: `self.handle` is owned by this guard after WaitForSingleObject succeeded.
+                let _ = unsafe { ReleaseMutex(self.handle) };
+                let _ = unsafe { CloseHandle(self.handle) };
+            }
+        }
+    }
+
+    /// Acquire the per-user, per-state-directory Win32 named mutex using the
+    /// default bounded timeout (`DEFAULT_SEAL_STORE_LOCK_TIMEOUT_MS`).
+    pub fn acquire_seal_store_mutation_lock(
+        owner_sid: &str,
+        state_dir: &Path,
+    ) -> Result<SealStoreMutationLock, SealStoreError> {
+        acquire_seal_store_mutation_lock_with_timeout(
+            owner_sid,
+            state_dir,
+            DEFAULT_SEAL_STORE_LOCK_TIMEOUT_MS,
+        )
+    }
+
+    /// Acquire the per-user, per-state-directory Win32 named mutex with an
+    /// explicit millisecond timeout, failing closed with `LockedOrUnreadable`
+    /// on contention timeout or mutex creation failure.
+    pub fn acquire_seal_store_mutation_lock_with_timeout(
+        owner_sid: &str,
+        state_dir: &Path,
+        timeout_ms: u32,
+    ) -> Result<SealStoreMutationLock, SealStoreError> {
+        let mutex_name = seal_store_mutex_name(owner_sid, state_dir)?;
+        let (sddl, _) = super::build_cng_key_acl_sddl(owner_sid, None)?;
+        let sddl_wide = to_wide_nul(&sddl);
+        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+        // SAFETY: converts validated user-only SDDL to binary SD freed by LocalSdGuard.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl_wide.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        }
+        .map_err(|_| SealStoreError::UntrustedSealStore)?;
+        let sd_guard = LocalSdGuard(sd);
+
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd_guard.0 .0,
+            bInheritHandle: BOOL(0),
+        };
+        let name_wide = to_wide_nul(&mutex_name);
+        // SAFETY: creates or opens the session-local private-DACL named mutex.
+        let handle = unsafe { CreateMutexW(Some(&sa), false, PCWSTR(name_wide.as_ptr())) }
+            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        if handle.is_invalid() {
+            return Err(SealStoreError::LockedOrUnreadable);
+        }
+
+        // SAFETY: bounded wait on valid mutex handle; WAIT_ABANDONED recovers cleanly from a crashed holder.
+        let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            Ok(SealStoreMutationLock { handle })
+        } else {
+            // SAFETY: mutex not acquired; close handle without releasing.
+            let _ = unsafe { CloseHandle(handle) };
+            Err(SealStoreError::LockedOrUnreadable)
+        }
+    }
+
     /// Sign and verify a fresh 32-byte CSPRNG challenge with the highest-generation
     /// `<base_name>.auth.g<generation>` key in TPM PCP before key-family deletion.
     ///
@@ -2037,10 +2195,19 @@ pub mod win32_seal {
     /// - Strictly requires `NCRYPT_UI_PROTECT_KEY_FLAG` on the highest auth key
     ///   (`verify_ui_protect_policy_on_key`). If the key lacks UI protection, refuses
     ///   immediately with `SealStoreError::UserPresenceRequired` and deletes ZERO keys.
-    /// - Always signs WITHOUT `NCRYPT_SILENT_FLAG` (`UserPresencePolicy::Required`) so
-    ///   Windows CNG enforces an OS user-consent prompt at the TPM layer.
-    /// - Returns `Ok(true)` (`consent_prompted = true`) ONLY after the UI-protected
-    ///   challenge signature succeeds and verifies cleanly.
+    /// - Always signs WITHOUT `NCRYPT_SILENT_FLAG` (`UserPresencePolicy::Required`).
+    /// - Returns `Ok(true)` (`ui_protected_key_signed = true`) ONLY after the
+    ///   signature verifies from that UI-protected key. This records CNG policy +
+    ///   non-silent invocation, NOT direct proof that an interactive OS UI dialog
+    ///   was rendered (a provider could satisfy it silently, and same-user native
+    ///   code can invoke CNG directly).
+    /// - `NCRYPT_WINDOW_HANDLE_PROPERTY` note: `seal-reset-family` accepts zero CLI
+    ///   args, so any CNG UI prompt appears unparented while W3c `TpmResetDialog`
+    ///   parents Windows Hello (`WindowsOwnerAuthenticator`). In Session 0 or
+    ///   headless contexts without interactive desktop access, CNG `NCryptSignHash`
+    ///   without `NCRYPT_SILENT_FLAG` fails fast (e.g. `NTE_SILENT_CONTEXT` /
+    ///   `ERROR_ACCESS_DENIED`) and deletes zero keys; interactive UI-protected
+    ///   key prompting is verified in W3d manual QA.
     fn sign_and_verify_reset_challenge_in_prov(
         prov: &ProvGuard,
         base_name: &str,
@@ -2515,28 +2682,22 @@ pub mod win32_seal {
         cng_ksp_delete_key_family_counted(base_name).map(|_| ())
     }
 
-    /// Delete ONLY the exact `key_names` from TPM PCP (NO re-enumeration), returning
-    /// `Ok(deleted_count)` on full success or `Err((err, deleted_so_far))` if any
-    /// deletion fails so partial resets are reported honestly.
+    /// Delete ONLY the exact `key_names` in caller order (NO re-enumeration),
+    /// stopping immediately at the FIRST error so any lower-auth or wrap-key
+    /// deletion failure leaves the highest-generation UI-protected auth key intact
+    /// for a full UI-protected retry. Returns `Ok(deleted_count)` on full success
+    /// or `Err((err, deleted_so_far))` on failure so partial deletions are reported.
     fn delete_exact_tpm_keys(key_names: &[String]) -> Result<usize, (SealStoreError, usize)> {
         let prov = open_tpm_provider().map_err(|err| (err, 0))?;
-        let mut first_err: Option<SealStoreError> = None;
         let mut deleted_count = 0usize;
         for name in key_names {
             match delete_tpm_key_in_prov(&prov, name) {
                 Ok(true) => deleted_count += 1,
                 Ok(false) => {}
-                Err(err) => {
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                    }
-                }
+                Err(err) => return Err((err, deleted_count)),
             }
         }
-        match first_err {
-            Some(err) => Err((err, deleted_count)),
-            None => Ok(deleted_count),
-        }
+        Ok(deleted_count)
     }
 
     struct Win32SealResetOps<'a> {
@@ -4036,7 +4197,7 @@ mod tests {
             .expect_err("must refuse");
         assert_eq!(err.error, SealStoreError::ResetNotRequired);
         assert_eq!(err.deleted_key_count, 0);
-        assert!(!err.consent_prompted);
+        assert!(!err.ui_protected_key_signed);
         assert!(ops.signed_generation.is_none());
         assert!(ops.deleted_keys.is_none());
 
@@ -4083,54 +4244,67 @@ mod tests {
     }
 
     #[test]
-    fn reset_key_family_requires_ui_consent_rechecks_files_deletes_only_probed_keys_and_reports_partial(
+    fn derives_deterministic_private_seal_store_mutex_names_per_sid_and_state_dir() {
+        let m1 = seal_store_mutex_name(
+            SAMPLE_SID,
+            Path::new(r"C:\Users\Test\AppData\Local\Browxai"),
+        )
+        .expect("mutex 1");
+        let m2 = seal_store_mutex_name(
+            SAMPLE_SID,
+            Path::new(r"c:\users\test\appdata\local\browxai\"),
+        )
+        .expect("mutex 2");
+        assert_eq!(m1, m2);
+        assert!(m1.starts_with("Local\\BrowxaiSealStore_"));
+        assert_eq!(m1.len(), "Local\\BrowxaiSealStore_".len() + 16);
+
+        let m_other_dir =
+            seal_store_mutex_name(SAMPLE_SID, Path::new(r"C:\Temp\OtherDir")).expect("other dir");
+        assert_ne!(m1, m_other_dir);
+        assert_eq!(
+            seal_store_mutex_name("not-a-sid", Path::new(r"C:\Temp")).err(),
+            Some(SealStoreError::UntrustedSealStore)
+        );
+    }
+
+    #[test]
+    fn reset_key_family_requires_ui_key_rechecks_files_deletes_wrap_before_highest_and_converges_on_retry(
     ) {
-        // 1. Key lacking NCRYPT_UI_PROTECT_KEY_FLAG / cancelled consent aborts with ZERO deletes.
+        // 1. Key lacking NCRYPT_UI_PROTECT_KEY_FLAG / cancelled op aborts with ZERO deletes.
         let mut cancelled = MockSealResetOps::delete_both_ready();
         cancelled.sign_result = Err(SealStoreError::UserPresenceRequired);
         let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut cancelled)
             .expect_err("must refuse");
         assert_eq!(err.error, SealStoreError::UserPresenceRequired);
-        assert!(!err.consent_prompted);
+        assert!(!err.ui_protected_key_signed);
         assert_eq!(err.deleted_key_count, 0);
         assert_eq!(cancelled.signed_generation, Some(5));
         assert!(cancelled.deleted_keys.is_none());
 
-        // 1b. Signer claiming Ok(false) (no OS consent prompt) also refuses fail-closed!
+        // 1b. Signer claiming Ok(false) (no UI-protected key signature) also refuses fail-closed!
         let mut no_prompt = MockSealResetOps::delete_both_ready();
         no_prompt.sign_result = Ok(false);
         let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut no_prompt)
-            .expect_err("must refuse when consent not prompted");
+            .expect_err("must refuse when UI-protected key not signed");
         assert_eq!(err.error, SealStoreError::UserPresenceRequired);
-        assert!(!err.consent_prompted);
+        assert!(!err.ui_protected_key_signed);
         assert!(no_prompt.deleted_keys.is_none());
 
-        // 2. File recreated while OS consent prompt was open -> post-prompt re-check aborts
-        //    with ResetNotRequired and ZERO keys deleted!
+        // 2. File recreated during challenge-sign -> post-sign re-check aborts with
+        //    ResetNotRequired and ZERO keys deleted!
         let mut recreated = MockSealResetOps::delete_both_ready();
         recreated.post_sign_files_present = Some(Ok((true, false)));
         let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut recreated)
             .expect_err("recreated sealkey must abort before delete");
         assert_eq!(err.error, SealStoreError::ResetNotRequired);
-        assert!(err.consent_prompted);
+        assert!(err.ui_protected_key_signed);
         assert_eq!(err.deleted_key_count, 0);
         assert!(recreated.deleted_keys.is_none());
         assert_eq!(recreated.check_files_calls, 2);
 
-        // 3. Partial deletion failure reports PartialReset + real deleted_key_count!
-        let mut partial = MockSealResetOps::delete_both_ready();
-        partial.delete_result = Err((SealStoreError::ProviderUnavailable, 2));
-        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut partial)
-            .expect_err("partial delete must report partial error");
-        assert_eq!(err.error, SealStoreError::PartialReset);
-        assert_eq!(err.error.code(), "seal-reset-partial");
-        assert!(err.partial_reset);
-        assert!(err.consent_prompted);
-        assert_eq!(err.deleted_key_count, 2);
-        assert_eq!(err.challenged_generation, Some(5));
-
-        // 4. Happy path: re-checks files after prompt and deletes ONLY the exact probed keys
-        //    (so a newer generation g6 created during the prompt is NEVER passed to delete!).
+        // 3. Exact delete order: lower auth keys ascending (g2, g3) -> wrap -> highest auth key (g5) LAST!
+        //    Also verifies a newer generation g6 created during signing is NEVER deleted unchallenged!
         let mut ok_ops = MockSealResetOps::delete_both_ready();
         ok_ops.posture = KeyAclPosture::MsixPackageAcl;
         let outcome = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ok_ops)
@@ -4140,7 +4314,7 @@ mod tests {
             SealResetOutcome {
                 deleted_key_count: 4,
                 challenged_generation: 5,
-                consent_prompted: true,
+                ui_protected_key_signed: true,
                 key_acl_posture: KeyAclPosture::MsixPackageAcl,
             }
         );
@@ -4148,10 +4322,10 @@ mod tests {
         assert_eq!(
             deleted,
             vec![
-                format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
                 format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2"),
-                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5"),
                 format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5"),
             ]
         );
         assert!(!deleted.contains(&format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g6")));
@@ -4168,5 +4342,148 @@ mod tests {
                 "delete_exact:4".to_string(),
             ]
         );
+    }
+
+    struct StatefulRetryResetOps {
+        remaining_keys: Vec<String>,
+        fail_once_on: Option<String>,
+        attempts: Vec<Vec<String>>,
+    }
+
+    impl StatefulRetryResetOps {
+        fn new(fail_once_on: Option<String>) -> Self {
+            Self {
+                remaining_keys: vec![
+                    format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
+                    format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2"),
+                    format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3"),
+                    format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5"),
+                ],
+                fail_once_on,
+                attempts: Vec::new(),
+            }
+        }
+    }
+
+    impl SealResetOps for StatefulRetryResetOps {
+        fn verify_state_dir(&mut self) -> Result<(), SealStoreError> {
+            Ok(())
+        }
+        fn check_files_present(&mut self) -> Result<(bool, bool), SealStoreError> {
+            Ok((false, false))
+        }
+        fn probe_tpm_auth_keys(&mut self, pinned_base: &str) -> ResetTpmProbe {
+            let mut gens: Vec<(u64, String)> = self
+                .remaining_keys
+                .iter()
+                .filter_map(|k| {
+                    parse_cng_auth_key_generation(pinned_base, k).map(|g| (g, k.clone()))
+                })
+                .collect();
+            gens.sort_by_key(|(g, _)| *g);
+            ResetTpmProbe::Available(gens)
+        }
+        fn generate_challenge(&mut self) -> Result<[u8; 32], SealStoreError> {
+            Ok([0x77u8; 32])
+        }
+        fn sign_challenge_with_auth_key(
+            &mut self,
+            pinned_base: &str,
+            generation: u64,
+            _challenge: &[u8; 32],
+        ) -> Result<bool, SealStoreError> {
+            let expected = cng_auth_key_name(pinned_base, generation);
+            assert!(
+                self.remaining_keys.contains(&expected),
+                "highest UI-protected auth key {expected} must remain intact for retry"
+            );
+            Ok(true)
+        }
+        fn delete_exact_keys(
+            &mut self,
+            key_names: &[String],
+        ) -> Result<usize, (SealStoreError, usize)> {
+            let mut attempted = Vec::new();
+            let mut deleted = 0usize;
+            for name in key_names {
+                attempted.push(name.clone());
+                if self.fail_once_on.as_deref() == Some(name.as_str()) {
+                    self.fail_once_on = None;
+                    self.attempts.push(attempted);
+                    return Err((SealStoreError::ProviderUnavailable, deleted));
+                }
+                if let Some(pos) = self.remaining_keys.iter().position(|k| k == name) {
+                    self.remaining_keys.remove(pos);
+                    deleted += 1;
+                }
+            }
+            self.attempts.push(attempted);
+            Ok(deleted)
+        }
+        fn key_acl_posture(&self) -> KeyAclPosture {
+            KeyAclPosture::UnpackagedSameUser
+        }
+    }
+
+    #[test]
+    fn partial_delete_stops_at_first_error_and_retries_converge_for_auth_wrap_and_highest() {
+        // Case A: Mid-list auth delete failure on g3 -> g2 deleted, stops immediately BEFORE wrap/g5,
+        //         returns PartialReset(deleted=1), and retry signs g5 and deletes remaining 3 keys!
+        let mut mid_auth =
+            StatefulRetryResetOps::new(Some(format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3")));
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut mid_auth)
+            .expect_err("mid-list auth failure");
+        assert_eq!(err.error, SealStoreError::PartialReset);
+        assert!(err.partial_reset);
+        assert!(err.ui_protected_key_signed);
+        assert_eq!(err.deleted_key_count, 1);
+        assert_eq!(
+            mid_auth.attempts[0],
+            vec![
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3"),
+            ]
+        );
+        let retry = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut mid_auth)
+            .expect("retry converges cleanly");
+        assert_eq!(retry.deleted_key_count, 3);
+        assert_eq!(retry.challenged_generation, 5);
+        assert!(retry.ui_protected_key_signed);
+        assert!(mid_auth.remaining_keys.is_empty());
+
+        // Case B: Wrap-key delete failure -> g2 & g3 deleted, stops BEFORE g5 (g5 still alive!),
+        //         returns PartialReset(deleted=2), and retry signs g5 and deletes wrap + g5!
+        let mut wrap_fail =
+            StatefulRetryResetOps::new(Some(format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap")));
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut wrap_fail)
+            .expect_err("wrap failure");
+        assert_eq!(err.error, SealStoreError::PartialReset);
+        assert!(err.partial_reset);
+        assert_eq!(err.deleted_key_count, 2);
+        assert!(wrap_fail
+            .remaining_keys
+            .contains(&format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5")));
+        let retry = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut wrap_fail)
+            .expect("wrap retry converges cleanly");
+        assert_eq!(retry.deleted_key_count, 2);
+        assert_eq!(retry.challenged_generation, 5);
+        assert!(wrap_fail.remaining_keys.is_empty());
+
+        // Case C: Final highest-gen g5 delete failure -> g2, g3, wrap deleted (deleted=3),
+        //         g5 still alive, and retry signs g5 and finishes cleanly with 0 remaining keys!
+        let mut highest_fail =
+            StatefulRetryResetOps::new(Some(format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5")));
+        let err =
+            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut highest_fail)
+                .expect_err("highest auth failure");
+        assert_eq!(err.error, SealStoreError::PartialReset);
+        assert!(err.partial_reset);
+        assert_eq!(err.deleted_key_count, 3);
+        let retry =
+            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut highest_fail)
+                .expect("highest retry converges cleanly");
+        assert_eq!(retry.deleted_key_count, 1);
+        assert_eq!(retry.challenged_generation, 5);
+        assert!(highest_fail.remaining_keys.is_empty());
     }
 }

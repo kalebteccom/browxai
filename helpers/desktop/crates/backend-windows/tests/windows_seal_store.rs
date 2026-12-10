@@ -814,8 +814,8 @@ mod live_seal_tests {
 
         // 5. Because headless CI/SSH creates non-interactive test keys with userPresence:"none"
         //    (lacking NCRYPT_UI_PROTECT_KEY_FLAG), live seal-reset-family MUST refuse fail-closed
-        //    with seal-user-presence-required, consentPrompted=false, and delete ZERO keys!
-        //    (The full UI-protected consentPrompted=true delete path is covered by unit tests
+        //    with seal-user-presence-required, uiProtectedKeySigned=false, and delete ZERO keys!
+        //    (The full UI-protected uiProtectedKeySigned=true delete path is covered by unit tests
         //    through reset_seal_store_key_family_with_ops; Cleanup removes this test prefix.)
         let reset_refused =
             dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
@@ -829,7 +829,7 @@ mod live_seal_tests {
             serde_json::from_str(&reset_refused.stdout_json).expect("parse reset_refused");
         assert!(!reset_parsed.ok);
         assert_eq!(reset_parsed.command, "seal-reset-family");
-        assert!(!reset_parsed.consent_prompted);
+        assert!(!reset_parsed.ui_protected_key_signed);
         assert!(!reset_parsed.partial_reset);
         assert_eq!(reset_parsed.deleted_key_count, 0);
         assert_eq!(reset_parsed.challenged_generation, Some(2));
@@ -846,5 +846,46 @@ mod live_seal_tests {
         let remaining = enumerate_tpm_auth_generations(&key_base).expect("enum after refusal");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].0, 2);
+    }
+
+    #[test]
+    fn live_seal_store_mutation_lock_serializes_concurrent_writers_and_reset() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use browxai_desktop_backend_windows::seal_store::win32_seal::acquire_seal_store_mutation_lock_with_timeout;
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-lock-test-{suffix}"));
+
+        // Hold the per-state-directory private Win32 named mutex on Thread 1.
+        let lock1 = acquire_seal_store_mutation_lock_with_timeout(&sid, &dir, 1_000)
+            .expect("acquire initial lock");
+
+        // Thread 2 attempting to acquire with a short timeout MUST fail closed with LockedOrUnreadable!
+        let sid2 = sid.clone();
+        let dir2 = dir.clone();
+        let contended = thread::spawn(move || {
+            acquire_seal_store_mutation_lock_with_timeout(&sid2, &dir2, 120).err()
+        })
+        .join()
+        .expect("join contended thread");
+        assert_eq!(contended, Some(SealStoreError::LockedOrUnreadable));
+
+        // Thread 3 waits on a barrier then blocks until Thread 1 releases, proving strict serialization.
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_bg = Arc::clone(&barrier);
+        let sid3 = sid.clone();
+        let dir3 = dir.clone();
+        let waiter = thread::spawn(move || {
+            barrier_bg.wait();
+            let _lock3 = acquire_seal_store_mutation_lock_with_timeout(&sid3, &dir3, 3_000)
+                .expect("acquire after holder drops");
+        });
+        barrier.wait();
+        thread::sleep(std::time::Duration::from_millis(80));
+        drop(lock1);
+        waiter.join().expect("waiter acquired cleanly after drop");
     }
 }

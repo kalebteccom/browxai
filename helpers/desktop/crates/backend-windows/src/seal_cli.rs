@@ -379,8 +379,12 @@ pub struct SealResetFamilyResponse {
     pub deleted_key_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub challenged_generation: Option<u64>,
+    /// `true` when the challenge signature verified from the highest-generation
+    /// auth key whose CNG UI policy includes `NCRYPT_UI_PROTECT_KEY_FLAG`,
+    /// invoked without `NCRYPT_SILENT_FLAG` (does not directly prove an
+    /// interactive OS dialog was rendered).
     #[serde(default)]
-    pub consent_prompted: bool,
+    pub ui_protected_key_signed: bool,
     #[serde(default)]
     pub partial_reset: bool,
     pub key_acl_posture: KeyAclPosture,
@@ -389,9 +393,9 @@ pub struct SealResetFamilyResponse {
 }
 
 /// Cross-platform dispatch for `seal-reset-family` using an injectable [`SealResetOps`]
-/// implementation so stdin parsing, delete-both guards, mandatory UI-protected
-/// challenge-sign, post-prompt file re-checks, exact probed-key deletion, partial
-/// failure reporting, and structured JSON output are unit-tested on every OS.
+/// implementation so stdin parsing, delete-both guards, UI-protected key challenge
+/// signing, post-sign file re-checks, exact retry-convergent key deletion order,
+/// partial failure reporting, and structured JSON output are unit-tested on every OS.
 pub fn dispatch_reset_family_with_ops(
     stdin_bytes: &[u8],
     pinned_base: &str,
@@ -405,7 +409,7 @@ pub fn dispatch_reset_family_with_ops(
             ok: true,
             deleted_key_count: outcome.deleted_key_count,
             challenged_generation: Some(outcome.challenged_generation),
-            consent_prompted: outcome.consent_prompted,
+            ui_protected_key_signed: outcome.ui_protected_key_signed,
             partial_reset: false,
             key_acl_posture: outcome.key_acl_posture,
             error_code: None,
@@ -416,7 +420,7 @@ pub fn dispatch_reset_family_with_ops(
             ok: false,
             deleted_key_count: fail.deleted_key_count,
             challenged_generation: fail.challenged_generation,
-            consent_prompted: fail.consent_prompted,
+            ui_protected_key_signed: fail.ui_protected_key_signed,
             partial_reset: fail.partial_reset,
             key_acl_posture: fail.key_acl_posture,
             error_code: Some(seal_error_code(&fail.error)),
@@ -462,10 +466,11 @@ pub mod win32_cli {
     use crate::endpoint::win32_fs::verify_path_no_reparse_and_owner_sddl;
     use crate::pipe::server::current_user_sid;
     use crate::seal_store::win32_seal::{
-        detect_key_acl_posture_for_family, enumerate_tpm_auth_generations, generate_seal_key_bytes,
-        probe_tpm_provider, read_permaban_mirror_verified_with_probe,
-        read_seal_store_verified_with_mirror_with_probe, reset_seal_store_key_family,
-        write_seal_store_next_generation_with_probe, MirrorReadOutcome, TpmProbeResult,
+        acquire_seal_store_mutation_lock, detect_key_acl_posture_for_family,
+        enumerate_tpm_auth_generations, generate_seal_key_bytes, probe_tpm_provider,
+        read_permaban_mirror_verified_with_probe, read_seal_store_verified_with_mirror_with_probe,
+        reset_seal_store_key_family, write_seal_store_next_generation_with_probe,
+        MirrorReadOutcome, TpmProbeResult,
     };
     use crate::seal_store::{
         evaluate_seal_store_read, permaban_mirror_path, SealStoreError, SealStoreReadDecision,
@@ -919,6 +924,11 @@ pub mod win32_cli {
 
             SealSubcommand::ResetFamily => {
                 let _req = parse_reset_family_request(stdin_bytes)?;
+                let _mutation_lock =
+                    match acquire_seal_store_mutation_lock(&ctx.owner_sid, &ctx.state_dir) {
+                        Ok(lock) => lock,
+                        Err(err) => return Ok(failure_output(cmd, &err)),
+                    };
                 let resp = match reset_seal_store_key_family(
                     &store_path,
                     &ctx.owner_sid,
@@ -930,7 +940,7 @@ pub mod win32_cli {
                         ok: true,
                         deleted_key_count: outcome.deleted_key_count,
                         challenged_generation: Some(outcome.challenged_generation),
-                        consent_prompted: outcome.consent_prompted,
+                        ui_protected_key_signed: outcome.ui_protected_key_signed,
                         partial_reset: false,
                         key_acl_posture: outcome.key_acl_posture,
                         error_code: None,
@@ -941,7 +951,7 @@ pub mod win32_cli {
                         ok: false,
                         deleted_key_count: fail.deleted_key_count,
                         challenged_generation: fail.challenged_generation,
-                        consent_prompted: fail.consent_prompted,
+                        ui_protected_key_signed: fail.ui_protected_key_signed,
                         partial_reset: fail.partial_reset,
                         key_acl_posture: fail.key_acl_posture,
                         error_code: Some(seal_error_code(&fail.error)),
@@ -957,6 +967,11 @@ pub mod win32_cli {
 
             SealSubcommand::Write | SealSubcommand::Rotate => {
                 let req = parse_mutate_seal_request(stdin_bytes)?;
+                let _mutation_lock =
+                    match acquire_seal_store_mutation_lock(&ctx.owner_sid, &ctx.state_dir) {
+                        Ok(lock) => lock,
+                        Err(err) => return Ok(failure_output(cmd, &err)),
+                    };
                 let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
@@ -1151,7 +1166,7 @@ pub mod win32_cli {
                 ok: false,
                 deleted_key_count: 0,
                 challenged_generation: None,
-                consent_prompted: false,
+                ui_protected_key_signed: false,
                 partial_reset: false,
                 key_acl_posture,
                 error_code: Some(code),
@@ -1499,7 +1514,7 @@ mod tests {
         let parsed: SealResetFamilyResponse =
             serde_json::from_str(&out.stdout_json).expect("parse");
         assert!(!parsed.ok);
-        assert!(!parsed.consent_prompted);
+        assert!(!parsed.ui_protected_key_signed);
         assert!(!parsed.partial_reset);
         assert_eq!(
             parsed.error_code.as_deref(),
@@ -1536,7 +1551,7 @@ mod tests {
         );
         assert!(!transient_ops.delete_called);
 
-        // 3. Unprotected key or cancelled consent -> seal-user-presence-required, zero delete.
+        // 3. Unprotected key or cancelled op -> seal-user-presence-required, zero delete.
         let mut cancelled_ops = StubCliResetOps {
             files_present: (false, false),
             post_sign_files_present: None,
@@ -1561,7 +1576,7 @@ mod tests {
         assert!(!out.exit_success);
         let parsed: SealResetFamilyResponse =
             serde_json::from_str(&out.stdout_json).expect("parse");
-        assert!(!parsed.consent_prompted);
+        assert!(!parsed.ui_protected_key_signed);
         assert_eq!(
             parsed.error_code.as_deref(),
             Some("seal-user-presence-required")
@@ -1569,7 +1584,7 @@ mod tests {
         assert!(cancelled_ops.sign_called);
         assert!(!cancelled_ops.delete_called);
 
-        // 4. Mirror recreated during OS prompt -> aborts with seal-reset-not-required, zero delete.
+        // 4. Mirror recreated during signing -> aborts with seal-reset-not-required, zero delete.
         let mut recreated_ops = StubCliResetOps {
             files_present: (false, false),
             post_sign_files_present: Some((false, true)),
@@ -1627,12 +1642,12 @@ mod tests {
             serde_json::from_str(&out.stdout_json).expect("parse");
         assert!(!parsed.ok);
         assert!(parsed.partial_reset);
-        assert!(parsed.consent_prompted);
+        assert!(parsed.ui_protected_key_signed);
         assert_eq!(parsed.deleted_key_count, 2);
         assert_eq!(parsed.error_code.as_deref(), Some("seal-reset-partial"));
 
-        // 6. Exact delete-both + UI-protected challenge-sign succeeds -> deletes exact probed keys
-        //    and reports consentPrompted=true and verified posture.
+        // 6. Exact delete-both + UI-protected key signature succeeds -> deletes exact probed keys
+        //    in strict retry-convergent order (g1 -> wrap -> g4) and reports uiProtectedKeySigned=true.
         let mut ok_ops = StubCliResetOps {
             files_present: (false, false),
             post_sign_files_present: None,
@@ -1658,7 +1673,7 @@ mod tests {
         let parsed: SealResetFamilyResponse =
             serde_json::from_str(&out.stdout_json).expect("parse");
         assert!(parsed.ok);
-        assert!(parsed.consent_prompted);
+        assert!(parsed.ui_protected_key_signed);
         assert!(!parsed.partial_reset);
         assert_eq!(parsed.command, "seal-reset-family");
         assert_eq!(parsed.deleted_key_count, 3);
@@ -1666,5 +1681,13 @@ mod tests {
         assert_eq!(parsed.key_acl_posture, KeyAclPosture::MsixPackageAcl);
         assert!(parsed.error_code.is_none());
         assert!(ok_ops.sign_called && ok_ops.delete_called);
+        assert_eq!(
+            ok_ops.deleted_keys,
+            vec![
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g1"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4"),
+            ]
+        );
     }
 }

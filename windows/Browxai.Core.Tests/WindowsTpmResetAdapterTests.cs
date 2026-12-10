@@ -195,15 +195,16 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.False(env.ContainsKey("BROWX_DESKTOP_HELPER_PATH"));
             return new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"msix-package-acl"}""",
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"uiProtectedKeySigned":true,"partialReset":false,"keyAclPosture":"msix-package-acl"}""",
                 "");
         });
         var okClient = new HelperSealClient("staged.exe", okRunner, inheritedEnv);
         var okResult = await okClient.ResetKeyFamilyAsync(proof, plan);
         Assert.True(okResult.Ok, okResult.ErrorCode);
         Assert.True(proof.IsConsumed);
-        Assert.True(okResult.ConsentPrompted);
+        Assert.True(okResult.UiProtectedKeySigned);
         Assert.False(okResult.PartialReset);
+        Assert.False(okResult.Indeterminate);
         Assert.Equal(3, okResult.DeletedKeyCount);
         Assert.Equal(4UL, okResult.ChallengedGeneration);
         Assert.Equal("msix-package-acl", okResult.KeyAclPosture);
@@ -216,92 +217,101 @@ public sealed class WindowsTpmResetAdapterTests
         Assert.Equal("owner-auth-invalid", replay.ErrorCode);
         Assert.Single(okRunner.Calls);
 
-        // 2. Helper error codes, consentPrompted=false refusal, partial reset, and transport errors map accurately.
-        var failureCases = new (HelperCommandExecutionResult Exec, string ExpectedError, string ExpectedPosture, int ExpectedDeleted, bool ExpectedPartial, bool ExpectedConsent)[]
+        // 2. Helper error codes, uiProtectedKeySigned=false refusal (preserving DeletedKeyCount!),
+        //    partial reset, indeterminate timeout-before-delete, and transport errors map accurately.
+        var failureCases = new (HelperCommandExecutionResult Exec, string ExpectedError, string ExpectedPosture, int ExpectedDeleted, bool ExpectedPartial, bool ExpectedUiSigned, bool ExpectedIndeterminate)[]
         {
             (
-                // Finding #1: ok=true with consentPrompted=false MUST fail closed!
+                // ok=true with uiProtectedKeySigned=false MUST fail closed AND preserve helper's DeletedKeyCount!
                 new HelperCommandExecutionResult(
                     0,
-                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"consentPrompted":false,"keyAclPosture":"unpackaged-same-user"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"uiProtectedKeySigned":false,"keyAclPosture":"unpackaged-same-user"}""",
                     ""),
                 "seal-user-presence-required",
                 "unpackaged-same-user",
-                0,
+                3,
+                true,
                 false,
                 false
             ),
             (
-                // Finding #1: ok=true with missing consentPrompted MUST fail closed!
+                // ok=true with missing uiProtectedKeySigned MUST fail closed AND preserve helper's DeletedKeyCount!
                 new HelperCommandExecutionResult(
                     0,
                     """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
                     ""),
                 "seal-user-presence-required",
                 "unpackaged-same-user",
-                0,
+                3,
+                true,
                 false,
                 false
             ),
             (
                 new HelperCommandExecutionResult(
                     1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-not-required"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"uiProtectedKeySigned":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-not-required"}""",
                     ""),
                 "seal-reset-not-required",
                 "unpackaged-same-user",
                 0,
                 false,
+                false,
                 false
             ),
             (
                 new HelperCommandExecutionResult(
                     1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-provider-unavailable"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"uiProtectedKeySigned":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-provider-unavailable"}""",
                     ""),
                 "seal-provider-unavailable",
                 "unpackaged-same-user",
                 0,
                 false,
+                false,
                 false
             ),
             (
                 new HelperCommandExecutionResult(
                     1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-user-presence-required"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"uiProtectedKeySigned":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-user-presence-required"}""",
                     ""),
                 "seal-user-presence-required",
                 "unpackaged-same-user",
                 0,
                 false,
+                false,
                 false
             ),
             (
-                // Finding #4: partial delete failure preserves real DeletedKeyCount + PartialReset=true!
+                // Partial delete failure preserves real DeletedKeyCount + PartialReset=true!
                 new HelperCommandExecutionResult(
                     1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":true,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-partial"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":2,"challengedGeneration":4,"uiProtectedKeySigned":true,"partialReset":true,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-partial"}""",
                     ""),
                 "seal-reset-partial",
                 "unpackaged-same-user",
                 2,
                 true,
-                true
-            ),
-            (
-                // Finding #4: timeout kills helper mid-operation -> reports partial/indeterminate timeout!
-                new HelperCommandExecutionResult(-1, "", "helper-timeout", TimedOut: true),
-                "seal-reset-partial-timeout",
-                "unknown",
-                0,
                 true,
                 false
+            ),
+            (
+                // Timeout before/during delete kills helper -> reports Indeterminate=true (NOT PartialReset)!
+                new HelperCommandExecutionResult(-1, "", "helper-timeout", TimedOut: true),
+                "seal-reset-indeterminate-timeout",
+                "unknown",
+                0,
+                false,
+                false,
+                true
             ),
             (
                 new HelperCommandExecutionResult(-1, "", "helper-output-overflow", OutputOverflow: true),
                 "helper-seal-output-overflow",
                 "unknown",
                 0,
+                false,
                 false,
                 false
             ),
@@ -311,6 +321,7 @@ public sealed class WindowsTpmResetAdapterTests
                 "unknown",
                 0,
                 false,
+                false,
                 false
             ),
             (
@@ -319,23 +330,25 @@ public sealed class WindowsTpmResetAdapterTests
                 "unknown",
                 0,
                 false,
+                false,
                 false
             ),
             (
-                // Claims ok=true, consentPrompted=true with deletedKeyCount=0 -> refused fail-closed as malformed!
+                // Claims ok=true, uiProtectedKeySigned=true with deletedKeyCount=0 -> refused fail-closed as malformed!
                 new HelperCommandExecutionResult(
                     0,
-                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":0,"challengedGeneration":4,"consentPrompted":true,"keyAclPosture":"unpackaged-same-user"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":0,"challengedGeneration":4,"uiProtectedKeySigned":true,"keyAclPosture":"unpackaged-same-user"}""",
                     ""),
                 "helper-seal-malformed-response",
                 "unpackaged-same-user",
                 0,
                 false,
-                true
+                true,
+                false
             ),
         };
 
-        foreach (var (execResult, expectedError, expectedPosture, expectedDeleted, expectedPartial, expectedConsent) in failureCases)
+        foreach (var (execResult, expectedError, expectedPosture, expectedDeleted, expectedPartial, expectedUiSigned, expectedIndeterminate) in failureCases)
         {
             nowMs += 1_000;
             var (caseSession, casePlan) = PrepareValidResetPlan(ref nowMs, status);
@@ -352,9 +365,37 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.Equal(expectedPosture, caseRes.KeyAclPosture);
             Assert.Equal(expectedDeleted, caseRes.DeletedKeyCount);
             Assert.Equal(expectedPartial, caseRes.PartialReset);
-            Assert.Equal(expectedConsent, caseRes.ConsentPrompted);
+            Assert.Equal(expectedUiSigned, caseRes.UiProtectedKeySigned);
+            Assert.Equal(expectedIndeterminate, caseRes.Indeterminate);
             Assert.Single(caseRunner.Calls);
         }
+    }
+
+    [Fact]
+    public async Task ResetKeyFamilyAsyncReportsIndeterminateTimeoutWhenHelperKilledBeforeDelete()
+    {
+        long nowMs = 30_000;
+        var status = DeleteBothObservedStatus();
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, status);
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+
+        var timeoutRunner = new RecordingSealRunner((_, _, _, _) =>
+            new HelperCommandExecutionResult(-1, "", "helper-timeout", TimedOut: true));
+        var client = new HelperSealClient("staged.exe", timeoutRunner, timeout: TimeSpan.FromMilliseconds(150));
+
+        var res = await client.ResetKeyFamilyAsync(proof, plan);
+        Assert.False(res.Ok);
+        Assert.True(res.Indeterminate);
+        Assert.False(res.PartialReset);
+        Assert.False(res.UiProtectedKeySigned);
+        Assert.Equal(0, res.DeletedKeyCount);
+        Assert.Equal("seal-reset-indeterminate-timeout", res.ErrorCode);
+        Assert.True(proof.IsConsumed);
+        Assert.Single(timeoutRunner.Calls);
     }
 
     [Fact]
@@ -425,7 +466,7 @@ public sealed class WindowsTpmResetAdapterTests
 
         var resetRunner = new RecordingSealRunner((_, _, _, _) => new HelperCommandExecutionResult(
             0,
-            """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
+            """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"uiProtectedKeySigned":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
             ""));
         var resetRes = await new HelperSealClient("staged.exe", resetRunner).ResetKeyFamilyAsync(proof, plan);
         Assert.True(resetRes.Ok, resetRes.ErrorCode);
@@ -530,7 +571,7 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.Equal("{\"version\":1}", stdin);
             return new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"uiProtectedKeySigned":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
                 "");
         });
         var client = new HelperSealClient("staged.exe", runner);
@@ -543,8 +584,9 @@ public sealed class WindowsTpmResetAdapterTests
 
         var result = await client.ResetKeyFamilyAsync(proof, plan);
         Assert.True(result.Ok, result.ErrorCode);
-        Assert.True(result.ConsentPrompted);
+        Assert.True(result.UiProtectedKeySigned);
         Assert.False(result.PartialReset);
+        Assert.False(result.Indeterminate);
         Assert.True(spawned);
         Assert.True(proof.IsConsumed);
         Assert.Equal("unpackaged-same-user", result.KeyAclPosture);
