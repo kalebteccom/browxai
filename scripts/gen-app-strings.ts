@@ -62,6 +62,8 @@ export interface AppStringsKeyPlan {
 export function isAppStringKey(key: string): boolean {
   if (key.startsWith("doctor.")) return true;
   if (key.startsWith("wizard.")) return true;
+  if (key.startsWith("first-run.")) return true;
+  if (key.startsWith("health.")) return true;
   if (key.startsWith("approvals.")) return true;
   if (key.startsWith("sites.")) return true;
   if (key.startsWith("settings-write.")) return true;

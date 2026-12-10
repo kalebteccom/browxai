@@ -204,19 +204,21 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     private let footer = NSStackView()
     private var viewModel: AppWizardViewModel?
     private var commandLinkStepModel: CommandLinkStepModel?
+    private var strings: AppStrings = .mainBundle
     private var languageOptions: [AppWizardLanguageChoice] = AppWizardLanguageChoice.allCases
     private var exampleSheetController: AppWizardExampleSheetController?
 
     var isShown: Bool { window?.isVisible ?? false }
 
-    init() {
+    init(strings: AppStrings = .mainBundle) {
+        self.strings = strings
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: wizardWindowSize),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Set up Browxai"
+        window.title = strings.text("wizard.window.title")
         window.minSize = wizardWindowMinSize
         window.isReleasedWhenClosed = false
         window.center()
@@ -237,10 +239,15 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func update(viewModel: AppWizardViewModel, commandLinkStepModel: CommandLinkStepModel?) {
+    func update(
+        viewModel: AppWizardViewModel,
+        commandLinkStepModel: CommandLinkStepModel?,
+        strings: AppStrings = .mainBundle
+    ) {
         self.viewModel = viewModel
         self.commandLinkStepModel = commandLinkStepModel
-        window?.title = "Set up Browxai"
+        self.strings = strings
+        window?.title = strings.text("wizard.window.title")
         if isShown {
             render()
         }
@@ -259,8 +266,12 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
     /// Present the RFC 0023 S4 confirmation dialog for turning `native-desktop` on or off.
     /// Cancel is the first (default) button; returns true only when the user confirms.
-    func runDesktopAppsConfirmation(_ proposal: AppWizardDesktopAppsProposal) -> Bool {
-        let copy = wizardDesktopAppsConfirmationCopy(proposal, strings: .mainBundle)
+    func runDesktopAppsConfirmation(
+        _ proposal: AppWizardDesktopAppsProposal,
+        strings overrideStrings: AppStrings? = nil
+    ) -> Bool {
+        let activeStrings = overrideStrings ?? self.strings
+        let copy = wizardDesktopAppsConfirmationCopy(proposal, strings: activeStrings)
         let alert = NSAlert()
         alert.alertStyle = copy.warns ? .warning : .informational
         alert.messageText = copy.title
@@ -273,14 +284,18 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
     /// Present the "Replace the old link?" confirmation dialog for S13 `.replace`.
     /// Cancel is the first (default) button; returns true only when the user confirms.
-    func runReplaceCommandLinkConfirmation(title: String, body: String) -> Bool {
-        let strings = AppStrings.mainBundle
+    func runReplaceCommandLinkConfirmation(
+        title: String,
+        body: String,
+        strings overrideStrings: AppStrings? = nil
+    ) -> Bool {
+        let activeStrings = overrideStrings ?? self.strings
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = title
         alert.informativeText = body
-        alert.addButton(withTitle: strings.text("wizard.consent.confirm.cancel"))
-        alert.addButton(withTitle: strings.text("wizard.command.replace-confirm.confirm"))
+        alert.addButton(withTitle: activeStrings.text("wizard.consent.confirm.cancel"))
+        alert.addButton(withTitle: activeStrings.text("wizard.command.replace-confirm.confirm"))
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -363,7 +378,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
         guard let vm = viewModel else {
             stack.addArrangedSubview(
-                makeLabel("Checking Browxai...", font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
+                makeLabel(strings.text("wizard.loading"), font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
             return
         }
 
@@ -437,7 +452,11 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
         // Update-check disclosure (RFC 0022 Q1).
         let updateCard = makeCard(width: width) { inner, innerWidth in
-            let title = makeLabel("Automatic update checks", font: .systemFont(ofSize: 12, weight: .medium), color: .labelColor)
+            let title = makeLabel(
+                strings.text("wizard.welcome.update-card-title"),
+                font: .systemFont(ofSize: 12, weight: .medium),
+                color: .labelColor
+            )
             let body = wrappedLabel(w.updateDisclosure, size: 12, color: .secondaryLabelColor, width: innerWidth)
             inner.addArrangedSubview(title)
             inner.addArrangedSubview(body)
@@ -447,10 +466,14 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         // Language picker writing `language` to setup-record.json.
         languageOptions = w.languageOptions
         let langCard = makeCard(width: width) { inner, innerWidth in
-            let label = makeLabel("Language", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+            let label = makeLabel(
+                strings.text("wizard.welcome.language-label"),
+                font: .systemFont(ofSize: 13, weight: .medium),
+                color: .labelColor
+            )
             let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
             for option in w.languageOptions {
-                popUp.addItem(withTitle: option.label)
+                popUp.addItem(withTitle: option.label(strings: strings))
             }
             if let idx = w.languageOptions.firstIndex(of: w.selectedLanguage) {
                 popUp.selectItem(at: idx)
@@ -474,7 +497,11 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         }
 
         let serviceCard = makeCard(width: width) { inner, innerWidth in
-            let title = makeLabel("Browxai service", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+            let title = makeLabel(
+                strings.text("wizard.service.card-title"),
+                font: .systemFont(ofSize: 13, weight: .medium),
+                color: .labelColor
+            )
             let status = makeLabel(s.statusLabel, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, lines: 2)
             let texts = NSStackView(views: [title, status])
             texts.orientation = .vertical
@@ -499,7 +526,12 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
         if s.needsPolling {
             stack.addArrangedSubview(
-                wrappedLabel("Checking automatically until the service is ready.", size: 11, color: .secondaryLabelColor, width: width))
+                wrappedLabel(
+                    strings.text("wizard.service.polling-note"),
+                    size: 11,
+                    color: .secondaryLabelColor,
+                    width: width
+                ))
         }
 
         if let feedback = s.feedback {
@@ -515,10 +547,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
     private func fillClients(_ stack: NSStackView, _ c: AppWizardClientsContent, width: CGFloat) {
         stack.addArrangedSubview(stepHeaderWithOptional(c.title, optional: c.optional))
-        stack.addArrangedSubview(
-            paragraph(
-                "Connect Browxai to an AI tool installed on this Mac, or copy a command below. Nothing changes until you confirm.",
-                width: width))
+        stack.addArrangedSubview(paragraph(strings.text("wizard.clients.intro"), width: width))
 
         if !c.cards.isEmpty {
             let cardsBox = makeGroupedCard(width: width, rows: c.cards.map { card in
@@ -532,11 +561,15 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         }
 
         if !c.terminalSnippets.isEmpty {
-            stack.addArrangedSubview(sectionTitle("TERMINAL COMMANDS"))
+            stack.addArrangedSubview(sectionTitle(strings.text("wizard.clients.terminal-commands")))
             for snippet in c.terminalSnippets {
                 let snippetCard = makeCard(width: width) { inner, innerWidth in
                     let title = makeLabel(snippet.title, font: .systemFont(ofSize: 12, weight: .medium), color: .labelColor)
-                    let copyBtn = ActionButton(title: "Copy", target: self, action: #selector(menuActionClicked(_:)))
+                    let copyBtn = ActionButton(
+                        title: strings.text("wizard.action.copy"),
+                        target: self,
+                        action: #selector(menuActionClicked(_:))
+                    )
                     copyBtn.rowAction = .copyText(snippet.text)
                     copyBtn.bezelStyle = .rounded
                     copyBtn.controlSize = .small
@@ -572,16 +605,21 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         // Default capabilities in plain words.
         let defaultsCard = makeCard(width: width) { inner, innerWidth in
             inner.addArrangedSubview(
-                makeLabel("Browser automation (on by default)", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor))
+                makeLabel(
+                    strings.text("wizard.consent.defaults-title"),
+                    font: .systemFont(ofSize: 13, weight: .medium),
+                    color: .labelColor
+                ))
             inner.addArrangedSubview(wrappedLabel(c.defaultsSummary, size: 12, color: .secondaryLabelColor, width: innerWidth))
         }
         stack.addArrangedSubview(defaultsCard)
 
         // Desktop apps switch (native-desktop, routed through RFC 0023 S4 gate on Continue).
         let desktopCard = makeCard(width: width) { inner, innerWidth in
-            let title = makeLabel("Desktop apps", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+            let desktopTitle = strings.text("wizard.consent.desktop-title")
+            let title = makeLabel(desktopTitle, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
             let subtitle = wrappedLabel(
-                "Let agents read and control Mac apps you allow. Turning this on asks you to confirm and opens Desktop permissions next.",
+                strings.text("wizard.consent.desktop-subtitle"),
                 size: 12,
                 color: .secondaryLabelColor,
                 width: innerWidth - 60
@@ -594,7 +632,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
             toggle.state = c.desktopAppsEnabled ? .on : .off
             toggle.target = self
             toggle.action = #selector(desktopAppsSwitchChanged(_:))
-            toggle.setAccessibilityLabel("Desktop apps")
+            toggle.setAccessibilityLabel(desktopTitle)
             toggle.setContentHuggingPriority(.required, for: .horizontal)
             let row = NSStackView(views: [texts, spacerView(), toggle])
             row.orientation = .horizontal
@@ -607,11 +645,19 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         // Approvals summary + isolated "Show an example" button.
         let approvalsCard = makeCard(width: width) { inner, innerWidth in
             inner.addArrangedSubview(
-                makeLabel("Approvals", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor))
+                makeLabel(
+                    strings.text("wizard.consent.approvals-title"),
+                    font: .systemFont(ofSize: 13, weight: .medium),
+                    color: .labelColor
+                ))
             for line in c.approvalsSummaryLines {
                 inner.addArrangedSubview(wrappedLabel(line, size: 12, color: .secondaryLabelColor, width: innerWidth))
             }
-            let exampleBtn = NSButton(title: "Show an example", target: self, action: #selector(showExampleClicked(_:)))
+            let exampleBtn = NSButton(
+                title: strings.text("wizard.consent.show-example"),
+                target: self,
+                action: #selector(showExampleClicked(_:))
+            )
             exampleBtn.bezelStyle = .rounded
             exampleBtn.controlSize = .small
             inner.addArrangedSubview(exampleBtn)
@@ -652,7 +698,10 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
                 // Open Settings or Restart helper without getting stuck.
                 if row.kind == .screenRecording && row.status == .needsRelaunch {
                     let openBtn = WizardPermissionButton(
-                        title: "Open Settings", target: self, action: #selector(permissionButtonClicked(_:)))
+                        title: strings.text("wizard.permissions.action.open-settings"),
+                        target: self,
+                        action: #selector(permissionButtonClicked(_:))
+                    )
                     openBtn.permissionAction = .openSettings(.screenRecording)
                     openBtn.bezelStyle = .rounded
                     openBtn.controlSize = .small
@@ -660,7 +709,10 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
                     trailingViews.append(openBtn)
                 } else if row.kind == .screenRecording && row.status == .denied {
                     let restartBtn = WizardPermissionButton(
-                        title: "Restart helper", target: self, action: #selector(permissionButtonClicked(_:)))
+                        title: strings.text("wizard.permissions.action.restart-helper"),
+                        target: self,
+                        action: #selector(permissionButtonClicked(_:))
+                    )
                     restartBtn.permissionAction = .restartHelper
                     restartBtn.bezelStyle = .rounded
                     restartBtn.controlSize = .small
@@ -685,7 +737,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
                     inner.addArrangedSubview(hintLabel)
                 } else if row.kind == .screenRecording && row.status == .denied {
                     let note = wrappedLabel(
-                        "If you already allowed Screen Recording in System Settings, restart Browxai Desktop Helper.",
+                        strings.text("wizard.permissions.screen-recording-denied-note"),
                         size: 11,
                         color: .secondaryLabelColor,
                         width: innerWidth
@@ -698,7 +750,12 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
         if p.needsPolling {
             stack.addArrangedSubview(
-                wrappedLabel("This page updates automatically as you allow each permission.", size: 11, color: .secondaryLabelColor, width: width))
+                wrappedLabel(
+                    strings.text("wizard.permissions.polling-note"),
+                    size: 11,
+                    color: .secondaryLabelColor,
+                    width: width
+                ))
         }
     }
 
@@ -715,7 +772,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         if let stepModel = stepModel {
             summary = stepModel.summary
         } else if let target = c.targetDescription {
-            summary = "Adds the browxai command \(target)."
+            summary = strings.text("wizard.command.step.link", ["location": target])
         } else {
             summary = c.statusLabel
         }
@@ -763,7 +820,11 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
                     lines: 2
                 )
                 code.isSelectable = true
-                let copyBtn = ActionButton(title: "Copy", target: self, action: #selector(menuActionClicked(_:)))
+                let copyBtn = ActionButton(
+                    title: strings.text("wizard.action.copy"),
+                    target: self,
+                    action: #selector(menuActionClicked(_:))
+                )
                 copyBtn.rowAction = .copyText(exportLine)
                 copyBtn.bezelStyle = .rounded
                 copyBtn.controlSize = .small
@@ -815,7 +876,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
             title: d.reviewSetupTitle, target: self, action: #selector(reviewSetupClicked(_:)))
         reviewBtn.bezelStyle = .rounded
         let openCompanionBtn = ActionButton(
-            title: "Open Browxai", target: self, action: #selector(menuActionClicked(_:)))
+            title: strings.text("popover.footer.open"), target: self, action: #selector(menuActionClicked(_:)))
         openCompanionBtn.rowAction = .openCompanion
         openCompanionBtn.bezelStyle = .rounded
         let actions = NSStackView(views: [reviewBtn, openCompanionBtn])
@@ -832,7 +893,11 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
     private func stepHeaderWithOptional(_ title: String, optional: Bool) -> NSView {
         guard optional else { return heading(title) }
-        let badge = makeLabel("Optional", font: .systemFont(ofSize: 11, weight: .medium), color: .secondaryLabelColor)
+        let badge = makeLabel(
+            strings.text("wizard.badge.optional"),
+            font: .systemFont(ofSize: 11, weight: .medium),
+            color: .secondaryLabelColor
+        )
         let row = NSStackView(views: [heading(title), badge])
         row.orientation = .horizontal
         row.alignment = .lastBaseline

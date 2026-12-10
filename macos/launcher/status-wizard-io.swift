@@ -595,6 +595,42 @@ struct WizardCommandLinkSnapshot: Equatable {
     let commandOnPath: Bool
     let commandShadowed: Bool
     let targetDescription: String?
+    let home: String
+
+    func localizedStepModel(strings: AppStrings) -> CommandLinkStepModel {
+        buildCommandLinkStepModel(
+            outcome: outcome,
+            home: home,
+            usedFallbackPath: usedFallbackPath,
+            strings: strings
+        )
+    }
+
+    func localizedTargetDescription(strings: AppStrings) -> String? {
+        wizardCommandLinkTargetDescription(outcome.decision, home: home, strings: strings)
+    }
+}
+
+private func wizardCommandLinkTargetDescription(
+    _ decision: CommandLinkDecision,
+    home: String,
+    strings: AppStrings
+) -> String? {
+    switch decision {
+    case .link(let reason, let dir):
+        return commandLinkFriendlyDirectory(
+            dir, home: home, homebrewBin: reason == .linkHomebrewDirectory, strings: strings)
+    case .replace(let dir, _):
+        return commandLinkFriendlyDirectory(
+            dir, home: home, homebrewBin: dir == "/opt/homebrew/bin", strings: strings)
+    case .alreadyLinked(let dir):
+        return commandLinkFriendlyDirectory(
+            dir, home: home, homebrewBin: dir == "/opt/homebrew/bin", strings: strings)
+    case .noSafeDirectory:
+        return strings.text("wizard.command.dir.personal")
+    case .caskManaged, .shadowed:
+        return nil
+    }
 }
 
 /// Probe login-shell PATH and compute S13's `CommandLinkOutcome` and `CommandLinkStepModel`.
@@ -602,7 +638,8 @@ func probeWizardCommandLinkSnapshot(
     appBundleURL: URL,
     wrapperPath: String?,
     home: String = NSHomeDirectory(),
-    environment: [String: String] = ProcessInfo.processInfo.environment
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    strings: AppStrings = .englishFallback
 ) -> WizardCommandLinkSnapshot {
     let pathProbe = probeLoginShellPath(environment: environment, home: home)
     var ownPaths: [String] = []
@@ -624,24 +661,11 @@ func probeWizardCommandLinkSnapshot(
     let stepModel = buildCommandLinkStepModel(
         outcome: outcome,
         home: input.home,
-        usedFallbackPath: pathProbe.usedFallbackPath
+        usedFallbackPath: pathProbe.usedFallbackPath,
+        strings: strings
     )
-    let targetDescription: String?
-    switch outcome.decision {
-    case .link(let reason, let dir):
-        targetDescription = commandLinkFriendlyDirectory(
-            dir, home: input.home, homebrewBin: reason == .linkHomebrewDirectory)
-    case .replace(let dir, _):
-        targetDescription = commandLinkFriendlyDirectory(
-            dir, home: input.home, homebrewBin: dir == "/opt/homebrew/bin")
-    case .alreadyLinked(let dir):
-        targetDescription = commandLinkFriendlyDirectory(
-            dir, home: input.home, homebrewBin: dir == "/opt/homebrew/bin")
-    case .noSafeDirectory:
-        targetDescription = "in your personal bin folder"
-    case .caskManaged, .shadowed:
-        targetDescription = nil
-    }
+    let targetDescription = wizardCommandLinkTargetDescription(
+        outcome.decision, home: input.home, strings: strings)
     return WizardCommandLinkSnapshot(
         outcome: outcome,
         stepModel: stepModel,
@@ -649,7 +673,8 @@ func probeWizardCommandLinkSnapshot(
         caskManaged: input.caskManaged,
         commandOnPath: commandLinkIsOnPath(outcome.decision),
         commandShadowed: commandLinkIsShadowed(outcome.decision),
-        targetDescription: targetDescription
+        targetDescription: targetDescription,
+        home: input.home
     )
 }
 
@@ -693,13 +718,15 @@ func formatWizardCommandLinkInstallResult(
         let whereText: String
         switch decision {
         case .link(let reason, let dir):
-            whereText = commandLinkFriendlyDirectory(dir, home: home, homebrewBin: reason == .linkHomebrewDirectory)
+            whereText = commandLinkFriendlyDirectory(
+                dir, home: home, homebrewBin: reason == .linkHomebrewDirectory, strings: strings)
         case .replace(let dir, _), .alreadyLinked(let dir):
-            whereText = commandLinkFriendlyDirectory(dir, home: home, homebrewBin: dir == "/opt/homebrew/bin")
+            whereText = commandLinkFriendlyDirectory(
+                dir, home: home, homebrewBin: dir == "/opt/homebrew/bin", strings: strings)
         case .noSafeDirectory:
-            whereText = "in your personal bin folder"
+            whereText = strings.text("wizard.command.dir.personal")
         case .caskManaged, .shadowed:
-            whereText = "on your PATH"
+            whereText = strings.text("wizard.command.dir.on-path")
         }
         var base: String
         switch outcome {

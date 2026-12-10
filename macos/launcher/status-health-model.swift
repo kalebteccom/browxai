@@ -358,164 +358,47 @@ struct HealthFindingCopy: Equatable {
     let body: String
 }
 
-/// Plain-English titles and one-line bodies matching `src/i18n/catalog-en.ts`.
-func healthFindingCopy(for code: String) -> HealthFindingCopy {
-    switch code {
-    case "install.node-too-old":
+/// Localized titles and one-line bodies read from `doctorFindingSpecs` (`doctor.*` keys in
+/// `Localizable.strings`, generated from `src/i18n/catalog-{en,es}.ts`).
+func healthFindingCopy(for code: String, strings: AppStrings = .englishFallback) -> HealthFindingCopy {
+    if let spec = doctorFindingSpecs.first(where: { $0.code == code }) {
         return HealthFindingCopy(
-            title: "Node is too old",
-            body: "browxai needs Node 22 or later.")
-    case "install.incomplete":
-        return HealthFindingCopy(
-            title: "The install is incomplete",
-            body: "Some browxai files are missing, so it can't start.")
-    case "install.app-signature-invalid":
-        return HealthFindingCopy(
-            title: "Browxai isn't signed as expected",
-            body: "This copy of Browxai failed its signature check. Download it again from the official page.")
-    case "install.app-not-in-applications":
-        return HealthFindingCopy(
-            title: "Browxai isn't in Applications",
-            body: "Browxai is running from a download or temporary folder. Move it to Applications so it keeps working after a restart.")
-    case "command.not-on-path":
-        return HealthFindingCopy(
-            title: "browxai isn't on your PATH",
-            body: "Typing browxai in a new terminal won't find this install yet.")
-    case "command.shadowed":
-        return HealthFindingCopy(
-            title: "Another browxai comes first",
-            body: "Typing browxai runs a different install, so this one never starts.")
-    case "service.not-registered":
-        return HealthFindingCopy(
-            title: "The background service is off",
-            body: "Browxai's background service isn't turned on, so your AI tools can't reach it.")
-    case "service.needs-approval":
-        return HealthFindingCopy(
-            title: "The background service needs your approval",
-            body: "macOS is waiting for you to allow Browxai in Login Items.")
-    case "service.not-running":
-        return HealthFindingCopy(
-            title: "The background service isn't running",
-            body: "The service is turned on but has stopped.")
-    case "service.not-answering":
-        return HealthFindingCopy(
-            title: "The background service isn't responding",
-            body: "The service is running but didn't answer within 5 seconds.")
-    case "helper.not-running":
-        return HealthFindingCopy(
-            title: "The desktop helper isn't running",
-            body: "Desktop apps are on, but the helper that drives them doesn't respond.")
-    case "permission.accessibility-missing":
-        return HealthFindingCopy(
-            title: "Accessibility permission is missing",
-            body: "Browxai Desktop Helper needs Accessibility to use desktop apps for you.")
-    case "permission.screen-recording-missing":
-        return HealthFindingCopy(
-            title: "Screen Recording permission is missing",
-            body: "Browxai Desktop Helper needs Screen Recording to see desktop apps.")
-    case "permission.screen-recording-relaunch":
-        return HealthFindingCopy(
-            title: "Screen Recording needs a restart",
-            body: "You allowed Screen Recording. The helper sees it after it restarts.")
-    case "approvals.channel-failed":
-        return HealthFindingCopy(
-            title: "Approvals aren't available",
-            body: "Browxai couldn't open the channel it uses to ask you before an action.")
-    case "approvals.another-copy":
-        return HealthFindingCopy(
-            title: "Another copy of Browxai is running",
-            body: "Only one copy can ask you for approvals. Quit the other one.")
-    case "approvals.unsigned-build":
-        return HealthFindingCopy(
-            title: "This copy can't ask for approvals",
-            body: "Approvals need the signed Browxai app, and this copy isn't signed.")
-    case "approvals.token-unreadable":
-        return HealthFindingCopy(
-            title: "Approvals can't start",
-            body: "A file approvals depend on is missing or has the wrong permissions. Restarting Browxai creates it again.")
-    case "owner-auth.unavailable":
-        return HealthFindingCopy(
-            title: "Touch ID and password checks are unavailable",
-            body: "This computer can't confirm it's you, so answers that need Touch ID or your password won't work. Set a login password.")
-    case "client.none-connected":
-        return HealthFindingCopy(
-            title: "No AI tool connected yet",
-            body: "Connect one so it can use browxai.")
-    case "client.entry-stale":
-        return HealthFindingCopy(
-            title: "An AI tool's entry is out of date",
-            body: "One of your AI tools points at a browxai that no longer exists.")
-    case "client.entry-own-server":
-        return HealthFindingCopy(
-            title: "An AI tool starts its own browxai",
-            body: "Switch it to the Browxai service so it uses the app's settings and approvals.")
-    case "consent.pending":
-        return HealthFindingCopy(
-            title: "Review what agents may do",
-            body: "Confirm which actions agents can take with browxai.")
-    case "settings.file-invalid":
-        return HealthFindingCopy(
-            title: "Settings couldn't be read",
-            body: "Browxai started with safe defaults because its settings file isn't valid.")
-    case "settings.saved-list-narrows":
-        return HealthFindingCopy(
-            title: "A saved list turns capabilities off",
-            body: "A saved capability list is narrower than your setup allows, so some capabilities stay off.")
-    case "browser.unavailable":
-        return HealthFindingCopy(
-            title: "No browser found",
-            body: "browxai needs Chrome or its own Chromium to open pages.")
-    case "workspace.not-writable":
-        return HealthFindingCopy(
-            title: "The workspace isn't writable",
-            body: "browxai can't save files in its workspace folder.")
-    case "desktop.no-apps-listed":
-        return HealthFindingCopy(
-            title: "No apps added yet",
-            body: "Add one to let agents use it.")
-    case "desktop.linux-atspi-off":
-        return HealthFindingCopy(
-            title: "Desktop accessibility is off",
-            body: "browxai drives Linux desktop apps through AT-SPI2, and this session doesn't offer it.")
-    case "credentials.provider-missing":
-        return HealthFindingCopy(
-            title: "Password manager tool not found",
-            body: "Credentials are on, but the password manager's command line tool isn't installed.")
-    default:
-        return HealthFindingCopy(
-            title: "Browxai needs attention",
-            body: "Check Details for the finding code.")
+            title: strings.text(spec.titleKey),
+            body: strings.text(spec.bodyKey))
     }
+    return HealthFindingCopy(
+        title: strings.text("health.finding.fallback.title"),
+        body: strings.text("health.finding.fallback.body"))
 }
 
-/// Button title for each closed app fix action in `DoctorAppFixAction`.
-func healthAppFixTitle(_ action: DoctorAppFixAction) -> String {
+/// Localized button title for each closed app fix action in `DoctorAppFixAction`.
+func healthAppFixTitle(_ action: DoctorAppFixAction, strings: AppStrings = .englishFallback) -> String {
     switch action {
-    case .downloadApp: return "Download Browxai"
-    case .moveToApplications: return "Move to Applications"
-    case .installCommandLineTool: return "Install command line tool"
-    case .showCommandInstalls: return "Show command installs"
-    case .serviceTurnOn: return "Turn on"
-    case .openLoginItems: return "Open Login Items"
-    case .serviceStart: return "Start"
-    case .serviceRestart: return "Restart"
-    case .helperStart: return "Start helper"
-    case .helperRestart: return "Restart helper"
-    case .requestAccessibility: return "Allow"
-    case .requestScreenRecording: return "Allow"
-    case .appRestart: return "Restart Browxai"
-    case .showOtherCopy: return "Show other copy"
-    case .openTouchIdSettings: return "Open Touch ID and Password"
-    case .connectClient: return "Connect your AI tool"
-    case .repairClientEntry: return "Repair entry"
-    case .useServiceEntry: return "Use the Browxai service"
-    case .reviewConsent: return "Review what agents may do"
-    case .openAdvanced: return "Open Advanced"
-    case .repairSavedList: return "Repair"
-    case .openChromeDownload: return "Install Chrome"
-    case .openStorage: return "Open Storage"
-    case .openDesktopApps: return "Add an app"
-    case .openCredentials: return "Open Credentials"
+    case .downloadApp: return strings.text("health.fix.download-app")
+    case .moveToApplications: return strings.text("health.fix.move-to-applications")
+    case .installCommandLineTool: return strings.text("health.fix.install-command-line-tool")
+    case .showCommandInstalls: return strings.text("health.fix.show-command-installs")
+    case .serviceTurnOn: return strings.text("health.fix.service-turn-on")
+    case .openLoginItems: return strings.text("health.fix.open-login-items")
+    case .serviceStart: return strings.text("health.fix.service-start")
+    case .serviceRestart: return strings.text("health.fix.service-restart")
+    case .helperStart: return strings.text("health.fix.helper-start")
+    case .helperRestart: return strings.text("health.fix.helper-restart")
+    case .requestAccessibility: return strings.text("health.fix.request-accessibility")
+    case .requestScreenRecording: return strings.text("health.fix.request-screen-recording")
+    case .appRestart: return strings.text("health.fix.app-restart")
+    case .showOtherCopy: return strings.text("health.fix.show-other-copy")
+    case .openTouchIdSettings: return strings.text("health.fix.open-touch-id-settings")
+    case .connectClient: return strings.text("health.fix.connect-client")
+    case .repairClientEntry: return strings.text("health.fix.repair-client-entry")
+    case .useServiceEntry: return strings.text("health.fix.use-service-entry")
+    case .reviewConsent: return strings.text("health.fix.review-consent")
+    case .openAdvanced: return strings.text("health.fix.open-advanced")
+    case .repairSavedList: return strings.text("health.fix.repair-saved-list")
+    case .openChromeDownload: return strings.text("health.fix.open-chrome-download")
+    case .openStorage: return strings.text("health.fix.open-storage")
+    case .openDesktopApps: return strings.text("health.fix.open-desktop-apps")
+    case .openCredentials: return strings.text("health.fix.open-credentials")
     }
 }
 
@@ -627,17 +510,22 @@ private func isHealthProblem(_ state: HealthFindingDisplayState) -> Bool {
 /// - Setup complete with no problems: "All good" (healthy).
 func overviewHealthSummary(
     phase: FirstRunPhase,
-    findings: [HealthFinding]
+    findings: [HealthFinding],
+    strings: AppStrings = .englishFallback
 ) -> OverviewHealthSummary {
     let problems = findings.filter { isHealthProblem($0.displayState) }.count
     if problems > 0 {
-        let text = problems == 1 ? "1 thing needs attention" : "\(problems) things need attention"
+        let text = problems == 1
+            ? strings.text("doctor.attention.one", ["count": "1"])
+            : strings.text("doctor.attention.other", ["count": String(problems)])
         return OverviewHealthSummary(text: text, tone: .attention, problemCount: problems, target: .health)
     }
     if phase == .firstRun {
-        return OverviewHealthSummary(text: "Finish setting up", tone: .neutral, problemCount: 0, target: .setup)
+        return OverviewHealthSummary(
+            text: strings.text("health.overview.finish-setup"), tone: .neutral, problemCount: 0, target: .setup)
     }
-    return OverviewHealthSummary(text: "All good", tone: .healthy, problemCount: 0, target: .health)
+    return OverviewHealthSummary(
+        text: strings.text("health.overview.all-good"), tone: .healthy, problemCount: 0, target: .health)
 }
 
 /// Build the Health pane model from `DoctorFacts` and `FirstRunPhase`.
@@ -646,13 +534,14 @@ func buildHealthModel(
     phase: FirstRunPhase,
     environment: HealthEnvironment = HealthEnvironment(
         appVersion: "unknown", macOSVersion: "unknown", architecture: "unknown"),
-    detailValues: [String: String] = [:]
+    detailValues: [String: String] = [:],
+    strings: AppStrings = .englishFallback
 ) -> HealthModel {
     let matchedSpecs = doctorFindingsFrom(facts: facts, surface: .app)
     let rawFindings: [HealthFinding] = matchedSpecs.compactMap { spec in
         guard let fix = spec.appFix else { return nil }
-        let copy = healthFindingCopy(for: spec.code)
-        var detailLines = ["Code: \(spec.code)"]
+        let copy = healthFindingCopy(for: spec.code, strings: strings)
+        var detailLines = [strings.text("health.detail.code", ["code": spec.code])]
         for key in spec.details {
             if let value = detailValues[key], !value.isEmpty {
                 detailLines.append("\(key): \(value)")
@@ -664,7 +553,7 @@ func buildHealthModel(
             title: copy.title,
             body: copy.body,
             appFix: fix,
-            fixButtonTitle: healthAppFixTitle(fix),
+            fixButtonTitle: healthAppFixTitle(fix, strings: strings),
             details: detailLines
         )
     }
@@ -674,7 +563,7 @@ func buildHealthModel(
             < (healthDisplayRank($1.element.displayState), $1.offset)
     }.map(\.element)
 
-    let summary = overviewHealthSummary(phase: phase, findings: ordered)
+    let summary = overviewHealthSummary(phase: phase, findings: ordered, strings: strings)
     let report = healthCopyReport(
         facts: facts, specs: matchedSpecs, phase: phase, environment: environment)
 
@@ -699,7 +588,8 @@ func buildHealthModel(
     macOSVersion: String = "unknown",
     architecture: String = "unknown",
     detailValues: [String: String] = [:],
-    defaultsVersion: Int? = setupConsentDefaultsVersion
+    defaultsVersion: Int? = setupConsentDefaultsVersion,
+    strings: AppStrings = .englishFallback
 ) -> HealthModel {
     let facts = doctorFactsFrom(
         firstRunFacts: firstRunFacts,
@@ -717,7 +607,8 @@ func buildHealthModel(
         facts: facts,
         phase: firstRunState.phase,
         environment: env,
-        detailValues: detailValues
+        detailValues: detailValues,
+        strings: strings
     )
 }
 

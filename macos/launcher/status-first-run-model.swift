@@ -158,13 +158,29 @@ func firstRunApprovalsFinding(_ state: OperatorHostState) -> String? {
 
 // MARK: - Labels
 
-private let englishMonths = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
-    "December",
-]
+private func localizedMonthName(_ month: Int, strings: AppStrings) -> String {
+    switch month {
+    case 1: return strings.text("first-run.month.1")
+    case 2: return strings.text("first-run.month.2")
+    case 3: return strings.text("first-run.month.3")
+    case 4: return strings.text("first-run.month.4")
+    case 5: return strings.text("first-run.month.5")
+    case 6: return strings.text("first-run.month.6")
+    case 7: return strings.text("first-run.month.7")
+    case 8: return strings.text("first-run.month.8")
+    case 9: return strings.text("first-run.month.9")
+    case 10: return strings.text("first-run.month.10")
+    case 11: return strings.text("first-run.month.11")
+    default: return strings.text("first-run.month.12")
+    }
+}
 
 /// "6 December" for a record stamp, in `timeZone`. Nil for a stamp that is not one.
-func setupStampDay(_ at: String, timeZone: TimeZone) -> String? {
+func setupStampDay(
+    _ at: String,
+    timeZone: TimeZone,
+    strings: AppStrings = .englishFallback
+) -> String? {
     guard isSetupStamp(at) else { return nil }
     let parts = at.dropLast().split(whereSeparator: { $0 == "-" || $0 == "T" || $0 == ":" }).compactMap { Int($0) }
     guard parts.count == 6 else { return nil }
@@ -179,45 +195,65 @@ func setupStampDay(_ at: String, timeZone: TimeZone) -> String? {
     local.timeZone = timeZone
     let c = local.dateComponents([.day, .month], from: date)
     guard let day = c.day, let month = c.month, (1...12).contains(month) else { return nil }
-    return "\(day) \(englishMonths[month - 1])"
+    return strings.text(
+        "first-run.date.day-month",
+        ["day": String(day), "month": localizedMonthName(month, strings: strings)])
 }
 
 /// The status line of a done step seen from `surface`. A step the other surface
 /// finished names it; a fact-backed step (no stamp) is "Done", since the fact is the evidence.
-func setupDoneLabel(_ stamp: SetupStamp?, viewedFrom surface: SetupSurface, timeZone: TimeZone) -> String {
-    guard let stamp = stamp, setupDraftSurface(of: stamp.by) != surface else { return "Done" }
+func setupDoneLabel(
+    _ stamp: SetupStamp?,
+    viewedFrom surface: SetupSurface,
+    timeZone: TimeZone,
+    strings: AppStrings = .englishFallback
+) -> String {
+    guard let stamp = stamp, setupDraftSurface(of: stamp.by) != surface else {
+        return strings.text("first-run.status.done")
+    }
     switch stamp.by {
     case .cli:
-        guard let day = setupStampDay(stamp.at, timeZone: timeZone) else { return "Done in the command line" }
-        return "Done in the command line on \(day)"
+        guard let day = setupStampDay(stamp.at, timeZone: timeZone, strings: strings) else {
+            return strings.text("first-run.status.done-in-cli")
+        }
+        return strings.text("first-run.status.done-in-cli-on", ["date": day])
     case .app, .appLegacy:
-        return "Done in the Browxai app"
+        return strings.text("first-run.status.done-in-app")
     }
 }
 
-let firstRunHeadline = "Finish setting up Browxai"
-let firstRunNotSetUpLabel = "Not set up yet"
-let firstRunSkippedLabel = "Skipped for now"
-let firstRunNeedsAttentionLabel = "Needs attention"
-let firstRunApprovalsBeforeStart = "Approvals: ready when Browxai starts"
+let firstRunHeadline = AppStrings.englishFallback.text("first-run.headline")
+let firstRunNotSetUpLabel = AppStrings.englishFallback.text("first-run.status.not-set-up")
+let firstRunSkippedLabel = AppStrings.englishFallback.text("first-run.status.skipped")
+let firstRunNeedsAttentionLabel = AppStrings.englishFallback.text("first-run.status.needs-attention")
+let firstRunApprovalsBeforeStart = AppStrings.englishFallback.text("first-run.approvals.before-start")
 
 /// The approvals row. Before any daemon connected, waiting is expected, not a fault.
-func firstRunApprovalsTitle(_ state: OperatorHostState, everReady: Bool) -> String {
-    if state == .waiting && !everReady { return firstRunApprovalsBeforeStart }
+func firstRunApprovalsTitle(
+    _ state: OperatorHostState,
+    everReady: Bool,
+    strings: AppStrings = .englishFallback
+) -> String {
+    if state == .waiting && !everReady { return strings.text("first-run.approvals.before-start") }
     return approvalsRowTitle(state)
 }
 
 /// A client card with no entry for this install: neutral "Not added yet" until setup
 /// has completed once, then the usual warning.
-func firstRunUnconnectedClientCard(_ phase: FirstRunPhase) -> (headline: String, state: PopoverRowState) {
-    phase == .firstRun ? ("Not added yet", .off) : ("Not connected", .warning)
+func firstRunUnconnectedClientCard(
+    _ phase: FirstRunPhase,
+    strings: AppStrings = .englishFallback
+) -> (headline: String, state: PopoverRowState) {
+    phase == .firstRun
+        ? (strings.text("first-run.client.not-added"), .off)
+        : (strings.text("first-run.client.not-connected"), .warning)
 }
 
-func attentionCountLine(_ count: Int) -> String? {
+func attentionCountLine(_ count: Int, strings: AppStrings = .englishFallback) -> String? {
     switch count {
     case 0: return nil
-    case 1: return "1 thing needs attention"
-    default: return "\(count) things need attention"
+    case 1: return strings.text("doctor.attention.one", ["count": "1"])
+    default: return strings.text("doctor.attention.other", ["count": String(count)])
     }
 }
 
@@ -246,27 +282,35 @@ private func rank(_ s: DoctorFindingSeverity) -> Int {
 /// Combine facts with the record (nil when absent or ignored; `ignored` says why).
 func buildFirstRunState(
     facts: FirstRunFacts, record: SetupRecord?, ignored: SetupRecordIgnored? = nil,
-    defaultsVersion: Int = setupConsentDefaultsVersion, timeZone: TimeZone = .current
+    defaultsVersion: Int = setupConsentDefaultsVersion, timeZone: TimeZone = .current,
+    strings: AppStrings = .englishFallback
 ) -> FirstRunState {
     let phase: FirstRunPhase = record?.completedOnce == nil ? .firstRun : .setUp
     let serviceCodes = firstRunServiceFindings(facts)
     let serviceDone = firstRunServiceRunning(facts.snapshot.daemon) == true && serviceCodes.isEmpty
     let clients = facts.connectedClients
     var plans = [
-        StepPlan(id: .welcome, title: "Welcome", required: false, factsDone: true, codes: []),
-        StepPlan(id: .service, title: "Background service", required: true, factsDone: serviceDone, codes: serviceCodes),
         StepPlan(
-            id: .clients, title: "Connect your AI tool", required: false, factsDone: clients.map { !$0.isEmpty },
+            id: .welcome, title: strings.text("wizard.step.welcome"), required: false, factsDone: true, codes: []),
+        StepPlan(
+            id: .service, title: strings.text("wizard.step.service"), required: true, factsDone: serviceDone,
+            codes: serviceCodes),
+        StepPlan(
+            id: .clients, title: strings.text("wizard.step.clients"), required: false,
+            factsDone: clients.map { !$0.isEmpty },
             codes: clients?.isEmpty == true ? ["client.none-connected"] : []),
-        StepPlan(id: .consent, title: "What agents may do", required: true, factsDone: nil, codes: []),
+        StepPlan(id: .consent, title: strings.text("wizard.step.consent"), required: true, factsDone: nil, codes: []),
     ]
     if facts.desktopAppsEnabled {
         let codes = firstRunPermissionFindings(facts.snapshot.helper)
-        plans.append(StepPlan(id: .permissions, title: "Desktop permissions", required: true, factsDone: codes.isEmpty, codes: codes))
+        plans.append(
+            StepPlan(
+                id: .permissions, title: strings.text("wizard.step.permissions"), required: true,
+                factsDone: codes.isEmpty, codes: codes))
     }
     plans.append(
         StepPlan(
-            id: .command, title: "Command line tool", required: false, factsDone: facts.commandOnPath,
+            id: .command, title: strings.text("wizard.step.command"), required: false, factsDone: facts.commandOnPath,
             codes: facts.commandOnPath == false ? ["command.not-on-path"] : []))
 
     var steps: [FirstRunStep] = []
@@ -277,17 +321,19 @@ func buildFirstRunState(
         if plan.id == .consent && !state.done { codes = ["consent.pending"] }
         let label: String
         if state.done {
-            label = setupDoneLabel(state.doneBy, viewedFrom: .app, timeZone: timeZone)
+            label = setupDoneLabel(state.doneBy, viewedFrom: .app, timeZone: timeZone, strings: strings)
         } else if state.skipped {
-            label = firstRunSkippedLabel
+            label = strings.text("first-run.status.skipped")
         } else if phase == .setUp && plan.required {
-            label = firstRunNeedsAttentionLabel
+            label = strings.text("first-run.status.needs-attention")
         } else {
-            label = firstRunNotSetUpLabel
+            label = strings.text("first-run.status.not-set-up")
         }
         var detail: String? = nil
         if plan.id == .consent, let consent = effectiveSetupConsent(record, defaultsVersion: defaultsVersion) {
-            detail = consent.desktopApps ? "Desktop apps on" : "Desktop apps off"
+            detail = consent.desktopApps
+                ? strings.text("first-run.consent.desktop-on")
+                : strings.text("first-run.consent.desktop-off")
         }
         steps.append(
             FirstRunStep(
@@ -312,9 +358,11 @@ func buildFirstRunState(
     var progress: String? = nil
     if phase == .firstRun {
         if let resume = resume, let index = steps.firstIndex(of: resume) {
-            progress = "Finish setup (step \(index + 1) of \(steps.count))"
+            progress = strings.text(
+                "first-run.progress.step",
+                ["step": String(index + 1), "total": String(steps.count)])
         } else {
-            progress = "Finish setup"
+            progress = strings.text("first-run.progress.plain")
         }
     }
     var details = steps.flatMap { step in step.findingCodes.map { "\(step.id.rawValue): \($0)" } }
@@ -322,9 +370,10 @@ func buildFirstRunState(
     if let ignored = ignored { details.append("setup record not used: \(ignored.rawValue)") }
     return FirstRunState(
         phase: phase, steps: steps, requiredStepsDone: requiredDone, resumeStep: resume?.id,
-        headline: phase == .firstRun ? firstRunHeadline : nil, progressLine: progress,
-        attentionLine: attentionCountLine(counted), tone: tone, findings: findings,
-        approvalsTitle: firstRunApprovalsTitle(facts.approvals, everReady: facts.approvalsEverReady), details: details)
+        headline: phase == .firstRun ? strings.text("first-run.headline") : nil, progressLine: progress,
+        attentionLine: attentionCountLine(counted, strings: strings), tone: tone, findings: findings,
+        approvalsTitle: firstRunApprovalsTitle(facts.approvals, everReady: facts.approvalsEverReady, strings: strings),
+        details: details)
 }
 
 // MARK: - The old completion flag

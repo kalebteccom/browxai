@@ -88,6 +88,7 @@ extension StatusModelCheck {
         checkWizardNavigationDraftsAndResume()
         checkWizardDoneAndRecordWrites()
         checkWizardS12IOAndSecurity()
+        checkWizardS16Localization()
         checkWizardCopyHygiene()
     }
 
@@ -1539,6 +1540,231 @@ extension StatusModelCheck {
             check(esUnmanaged.contains("fuera de la app") && !desktopHelperStopMarkerPresent(at: markerPath), "wizard s12 fix4: Spanish unmanaged restart message + cleared marker")
         } else {
             check(false, "wizard s12 fix4: could not load \(esStringsPath)")
+        }
+    }
+
+    // MARK: - 11. S16 EN/ES localization across all wizard steps, command link, first-run, and Health
+
+    static func checkWizardS16Localization() {
+        let enTable = readStringsTable("macos/launcher/en.lproj/Localizable.strings")
+        let esTable = readStringsTable("macos/launcher/es.lproj/Localizable.strings")
+        let enStrings = AppStrings.fromTable(enTable)
+        let esStrings = AppStrings.fromTable(esTable)
+        let utc = TimeZone(identifier: "UTC")!
+
+        // Language picker autonyms + localized "Follow system".
+        check(
+            AppWizardLanguageChoice.allCases.map { $0.label(strings: enStrings) } == ["Follow system", "English", "Español"],
+            "wizard s16: EN language options")
+        check(
+            AppWizardLanguageChoice.allCases.map { $0.label(strings: esStrings) } == ["Seguir el sistema", "English", "Español"],
+            "wizard s16: ES language options")
+
+        // AppStrings.forLocaleCode resolves "en", "es", nil, and falls back safely for unknown codes.
+        check(
+            AppStrings.forLocaleCode("en").text("wizard.footer.continue") == "Continue",
+            "wizard s16: forLocaleCode(en) resolves English")
+        check(
+            AppStrings.forLocaleCode("invalid").text("wizard.footer.continue") == "Continue",
+            "wizard s16: forLocaleCode(unknown) falls back safely")
+
+        var esCollected: [String] = []
+        let fresh = wizardFreshFacts()
+        let healthyDesktop = wizardHealthyFacts(desktopApps: true)
+        let cliConsentRecord = SetupRecord(
+            consent: SetupConsent(
+                defaultsVersion: 1, desktopApps: true, stamp: SetupStamp(by: .cli, at: "2026-12-06T10:00:00Z"))
+        )
+
+        // Welcome step (ES)
+        let esWelcome = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .welcome),
+            facts: fresh,
+            record: nil,
+            timeZone: utc,
+            strings: esStrings
+        )
+        check(esWelcome.currentStepTitle == "Bienvenida", "wizard s16: ES welcome step title")
+        check(esWelcome.footer.positionText == "Paso 1 de 6", "wizard s16: ES footer position")
+        check(esWelcome.footer.nextTitle == "Comenzar", "wizard s16: ES Get started button")
+        check(esWelcome.footer.finishLaterTitle == "Terminar después", "wizard s16: ES Finish later button")
+        if case .welcome(let w) = esWelcome.content {
+            check(w.title == "Te damos la bienvenida a Browxai", "wizard s16: ES welcome title")
+            check(w.summary.contains("herramientas de IA"), "wizard s16: ES welcome summary")
+            check(w.updateDisclosure.contains("GitHub") && w.updateDisclosure.contains("Ajustes"), "wizard s16: ES update disclosure")
+            esCollected += [w.title, w.summary, w.updateDisclosure]
+        } else {
+            check(false, "wizard s16: expected welcome content")
+        }
+
+        // Service step in all 4 states (ES)
+        let esServiceStopped = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .service),
+            facts: fresh,
+            record: nil,
+            timeZone: utc,
+            strings: esStrings
+        )
+        check(esServiceStopped.footer.backTitle == "Atrás", "wizard s16: ES Back button")
+        check(esServiceStopped.footer.skipTitle == "Omitir por ahora", "wizard s16: ES Skip button")
+        check(esServiceStopped.footer.nextTitle == "Continuar", "wizard s16: ES Continue button")
+        if case .service(let s) = esServiceStopped.content {
+            check(s.title == "Servicio en segundo plano", "wizard s16: ES service title")
+            check(s.statusLabel == "Detenido" && s.actionTitle == "Iniciar", "wizard s16: ES service stopped")
+            esCollected += [s.title, s.statusLabel, s.detail ?? "", s.actionTitle ?? ""]
+        }
+        var approvalFacts = fresh
+        approvalFacts.snapshot = wizardSnapshot(daemon: .stopped, loginItem: .requiresApproval, helper: .notRunning)
+        if case .service(let s) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .service), facts: approvalFacts, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(s.statusLabel == "Necesita tu aprobación" && s.actionTitle == "Abrir Ítems de inicio", "wizard s16: ES service approval")
+            esCollected += [s.statusLabel, s.detail ?? "", s.actionTitle ?? ""]
+        }
+        var unresponsiveFacts = healthyDesktop
+        unresponsiveFacts.serviceAnswering = false
+        if case .service(let s) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .service), facts: unresponsiveFacts, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(s.statusLabel == "No responde" && s.actionTitle == "Reiniciar", "wizard s16: ES service not responding")
+            esCollected += [s.statusLabel, s.detail ?? "", s.actionTitle ?? ""]
+        }
+        if case .service(let s) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .service), facts: healthyDesktop, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(s.statusLabel == "En marcha", "wizard s16: ES service running")
+            esCollected += [s.statusLabel, s.detail ?? ""]
+        }
+
+        // Clients step (ES)
+        if case .clients(let c) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .clients), facts: healthyDesktop, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(c.title == "Conecta tu herramienta de IA", "wizard s16: ES clients title")
+            check(c.terminalSnippets.allSatisfy { $0.subtitle == "Ejecuta esto una vez en Terminal." }, "wizard s16: ES snippet subtitle")
+            esCollected += [c.title] + c.terminalSnippets.map(\.subtitle)
+        }
+
+        // Consent step with recorded CLI consent + Example prompt (ES)
+        if case .consent(let c) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .consent, showingExamplePrompt: true),
+            facts: healthyDesktop,
+            record: cliConsentRecord,
+            timeZone: utc,
+            strings: esStrings
+        ).content {
+            check(c.title == "Lo que pueden hacer los agentes", "wizard s16: ES consent title")
+            check(c.recordedStatusLabel == "Hecho en la línea de comandos el 6 de diciembre", "wizard s16: ES recorded CLI consent date")
+            check(c.approvalsSummaryLines.count == 2, "wizard s16: ES approvals summary lines")
+            check(c.examplePrompt?.badge == "Ejemplo", "wizard s16: ES example badge")
+            check(c.examplePrompt?.content.informative.contains("Notas") == true, "wizard s16: ES localized example sample app")
+            esCollected += [c.title, c.defaultsSummary, c.recordedStatusLabel ?? ""] + c.approvalsSummaryLines
+        }
+
+        // Permissions step across helper states (ES)
+        var permFacts = healthyDesktop
+        permFacts.snapshot = wizardSnapshot(
+            daemon: .running(pid: 42), loginItem: .enabled,
+            helper: .reachable(HelperHelloSummary(helperVersion: "1.0.0", accessibility: false, screenRecording: false, stopped: false)))
+        permFacts.accessibilityDenied = true
+        permFacts.screenRecordingNeedsRelaunch = true
+        if case .permissions(let p) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .permissions), facts: permFacts, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(p.title == "Permisos de escritorio", "wizard s16: ES permissions title")
+            check(p.rows.count == 2, "wizard s16: ES permissions rows count")
+            check(p.rows[0].title == "Accesibilidad" && p.rows[0].actionTitle == "Abrir Ajustes", "wizard s16: ES Accessibility denied row")
+            check(p.rows[1].title == "Grabación de pantalla" && p.rows[1].actionTitle == "Reiniciar asistente", "wizard s16: ES Screen Recording relaunch row")
+            esCollected += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote, $0.relaunchHint ?? "", $0.actionTitle ?? ""] }
+        }
+
+        // Command step + all 6 CommandLinkStepModel decisions (ES)
+        let cmdHome = "/Users/ana"
+        let cmdDecisions: [CommandLinkDecision] = [
+            .alreadyLinked(dir: "/Users/ana/.local/bin"),
+            .caskManaged,
+            .link(reason: .linkHomeDirectory, dir: "/Users/ana/.local/bin"),
+            .replace(dir: "/opt/homebrew/bin", oldTarget: "/old/Browxai.app/Contents/Resources/bin/browxai"),
+            .shadowed(reason: .shadowedByFile, dir: "/usr/local/bin"),
+            .noSafeDirectory(fallback: "/Users/ana/.local/bin", exportLine: commandLinkFallbackExportLine),
+        ]
+        for decision in cmdDecisions {
+            let outcome = CommandLinkOutcome(decision: decision, entries: [])
+            let stepModel = buildCommandLinkStepModel(outcome: outcome, home: cmdHome, usedFallbackPath: true, strings: esStrings)
+            check(stepModel.title == "Usa browxai en Terminal", "wizard s16: ES command step title")
+            esCollected += [stepModel.title, stepModel.summary, stepModel.detail ?? "", stepModel.primaryButtonTitle ?? "", stepModel.confirmationTitle ?? "", stepModel.confirmationBody ?? ""]
+        }
+
+        // Resume banner (ES)
+        let savedEarly = SetupRecord(
+            drafts: [.app: SetupDraft(step: .welcome)]
+        )
+        var progressed = healthyDesktop
+        progressed.connectedClients = ["claude-desktop"]
+        progressed.capabilitiesEffective = defaultCapabilityNames
+        let esResumed = openAppWizard(facts: progressed, record: savedEarly, mode: .firstLaunch, timeZone: utc, strings: esStrings)
+        check(
+            esResumed.resumeNotice == "Retomado en el paso 4. Los pasos 1 a 3 están hechos.",
+            "wizard s16: ES resume banner, got \(esResumed.resumeNotice ?? "nil")")
+        esCollected.append(esResumed.resumeNotice ?? "")
+
+        // Done step: Almost there + All set (ES)
+        if case .done(let d) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done), facts: fresh, record: nil, timeZone: utc, strings: esStrings
+        ).content {
+            check(d.title == "Ya casi está" && d.finishButtonTitle == "Cerrar", "wizard s16: ES Almost there")
+            check(d.reviewSetupTitle == "Revisar configuración", "wizard s16: ES Review setup")
+            check(!d.openItems.isEmpty, "wizard s16: ES open items populated")
+            esCollected += [d.title, d.subtitle, d.reviewSetupTitle, d.finishButtonTitle]
+                + d.openItems.flatMap { [$0.title, $0.body, $0.actionTitle] }
+        }
+        let allDoneRecord = SetupRecord(
+            consent: SetupConsent(
+                defaultsVersion: 1, desktopApps: true, stamp: SetupStamp(by: .app, at: "2026-12-06T10:00:00Z"))
+        )
+        if case .done(let d) = buildAppWizardViewModel(
+            state: AppWizardSessionState(currentStep: .done), facts: healthyDesktop, record: allDoneRecord, timeZone: utc, strings: esStrings
+        ).content {
+            check(d.title == "Todo listo" && d.finishButtonTitle == "Finalizar", "wizard s16: ES All set")
+            esCollected += [d.title, d.subtitle, d.finishButtonTitle]
+        }
+
+        // First-run state + Health finding copy + Health fix titles (ES)
+        let frFacts = FirstRunFacts(
+            snapshot: fresh.snapshot, serviceAnswering: false, desktopAppsEnabled: false,
+            connectedClients: [], commandOnPath: false, approvals: .waiting, approvalsEverReady: false)
+        let esFirstRun = buildFirstRunState(facts: frFacts, record: nil, timeZone: utc, strings: esStrings)
+        check(esFirstRun.headline == "Termina de configurar Browxai", "wizard s16: ES first-run headline")
+        check(esFirstRun.progressLine == "Terminar configuración (paso 2 de 5)", "wizard s16: ES first-run progress line")
+        check(esFirstRun.approvalsTitle == "Aprobaciones: listas al iniciar Browxai", "wizard s16: ES first-run approvals line")
+        esCollected += [esFirstRun.headline ?? "", esFirstRun.progressLine ?? "", esFirstRun.approvalsTitle]
+            + esFirstRun.steps.flatMap { [$0.title, $0.label] }
+
+        for spec in doctorFindingSpecs {
+            let esCopy = healthFindingCopy(for: spec.code, strings: esStrings)
+            let enCopy = healthFindingCopy(for: spec.code, strings: enStrings)
+            check(esCopy.title != spec.titleKey && esCopy.body != spec.bodyKey, "wizard s16: ES doctor finding \(spec.code) resolves")
+            check(enCopy.title != spec.titleKey && enCopy.body != spec.bodyKey, "wizard s16: EN doctor finding \(spec.code) resolves")
+            esCollected += [esCopy.title, esCopy.body]
+        }
+        for action in DoctorAppFixAction.allCases {
+            let esFix = healthAppFixTitle(action, strings: esStrings)
+            check(!esFix.isEmpty && !esFix.hasPrefix("health.fix."), "wizard s16: ES fix title for \(action.rawValue)")
+            esCollected.append(esFix)
+        }
+        let esOverviewSetup = overviewHealthSummary(phase: .firstRun, findings: [], strings: esStrings)
+        let esOverviewGood = overviewHealthSummary(phase: .setUp, findings: [], strings: esStrings)
+        check(esOverviewSetup.text == "Terminar configuración" && esOverviewGood.text == "Todo en orden", "wizard s16: ES overview summaries")
+        esCollected += [esOverviewSetup.text, esOverviewGood.text]
+
+        // Verify zero raw keys, zero unfilled placeholders, zero em/en dashes across all ES strings.
+        let emDash = "\u{2014}"
+        let enDash = "\u{2013}"
+        for text in esCollected where !text.isEmpty {
+            check(!text.contains("{") && !text.contains("}"), "wizard s16: no unfilled placeholder in ES '\(text)'")
+            check(!text.hasPrefix("wizard.") && !text.hasPrefix("first-run.") && !text.hasPrefix("health.") && !text.hasPrefix("doctor."),
+                  "wizard s16: no raw catalog key in ES '\(text)'")
+            check(!text.contains(emDash) && !text.contains(enDash), "wizard s16: no em/en dash in ES '\(text)'")
         }
     }
 

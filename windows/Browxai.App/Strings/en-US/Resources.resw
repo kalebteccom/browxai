@@ -477,6 +477,513 @@
   <data name="wizard.command.installing" xml:space="preserve">
     <value>Installing...</value>
   </data>
+  <data name="wizard.window.title" xml:space="preserve">
+    <value>Set up Browxai</value>
+  </data>
+  <data name="wizard.loading" xml:space="preserve">
+    <value>Checking Browxai...</value>
+  </data>
+  <data name="wizard.badge.optional" xml:space="preserve">
+    <value>Optional</value>
+  </data>
+  <data name="wizard.action.copy" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="wizard.action.copied" xml:space="preserve">
+    <value>Copied to the clipboard</value>
+  </data>
+  <data name="wizard.step.welcome" xml:space="preserve">
+    <value>Welcome</value>
+  </data>
+  <data name="wizard.step.service" xml:space="preserve">
+    <value>Background service</value>
+  </data>
+  <data name="wizard.step.clients" xml:space="preserve">
+    <value>Connect your AI tool</value>
+  </data>
+  <data name="wizard.step.consent" xml:space="preserve">
+    <value>What agents may do</value>
+  </data>
+  <data name="wizard.step.permissions" xml:space="preserve">
+    <value>Desktop permissions</value>
+  </data>
+  <data name="wizard.step.command" xml:space="preserve">
+    <value>Command line tool</value>
+  </data>
+  <data name="wizard.step.done" xml:space="preserve">
+    <value>Done</value>
+  </data>
+  <data name="wizard.language.system" xml:space="preserve">
+    <value>Follow system</value>
+  </data>
+  <data name="wizard.language.english" xml:space="preserve">
+    <value>English</value>
+  </data>
+  <data name="wizard.language.spanish" xml:space="preserve">
+    <value>Español</value>
+  </data>
+  <data name="wizard.welcome.title" xml:space="preserve">
+    <value>Welcome to Browxai</value>
+  </data>
+  <data name="wizard.welcome.summary" xml:space="preserve">
+    <value>Browxai lets your AI tools use a browser, and with permission, the apps on this Mac.</value>
+  </data>
+  <data name="wizard.welcome.update-card-title" xml:space="preserve">
+    <value>Automatic update checks</value>
+  </data>
+  <data name="wizard.welcome.update-disclosure" xml:space="preserve">
+    <value>Browxai asks GitHub once a day whether a newer version exists and sends nothing about you. You can turn this off in Settings.</value>
+  </data>
+  <data name="wizard.welcome.language-label" xml:space="preserve">
+    <value>Language</value>
+  </data>
+  <data name="wizard.service.card-title" xml:space="preserve">
+    <value>Browxai service</value>
+  </data>
+  <data name="wizard.service.status.running" xml:space="preserve">
+    <value>Running</value>
+  </data>
+  <data name="wizard.service.detail.running" xml:space="preserve">
+    <value>The background service is running and ready for your AI tools.</value>
+  </data>
+  <data name="wizard.service.status.needs-approval" xml:space="preserve">
+    <value>Needs your approval</value>
+  </data>
+  <data name="wizard.service.detail.needs-approval" xml:space="preserve">
+    <value>macOS asks you to allow Browxai in Login Items so the background service can start.</value>
+  </data>
+  <data name="wizard.service.action.open-login-items" xml:space="preserve">
+    <value>Open Login Items</value>
+  </data>
+  <data name="wizard.service.status.not-responding" xml:space="preserve">
+    <value>Not responding</value>
+  </data>
+  <data name="wizard.service.detail.not-responding" xml:space="preserve">
+    <value>The background service is running but did not answer yet.</value>
+  </data>
+  <data name="wizard.service.action.restart" xml:space="preserve">
+    <value>Restart</value>
+  </data>
+  <data name="wizard.service.action.restarting" xml:space="preserve">
+    <value>Restarting...</value>
+  </data>
+  <data name="wizard.service.status.not-running" xml:space="preserve">
+    <value>Not running</value>
+  </data>
+  <data name="wizard.service.status.starting" xml:space="preserve">
+    <value>Starting...</value>
+  </data>
+  <data name="wizard.service.detail.not-running" xml:space="preserve">
+    <value>Start the background service so your AI tools can connect to Browxai.</value>
+  </data>
+  <data name="wizard.service.action.start" xml:space="preserve">
+    <value>Start</value>
+  </data>
+  <data name="wizard.service.polling-note" xml:space="preserve">
+    <value>Checking automatically until the service is ready.</value>
+  </data>
+  <data name="wizard.clients.intro" xml:space="preserve">
+    <value>Connect Browxai to an AI tool installed on this Mac, or copy a command below. Nothing changes until you confirm.</value>
+  </data>
+  <data name="wizard.clients.terminal-commands" xml:space="preserve">
+    <value>TERMINAL COMMANDS</value>
+  </data>
+  <data name="wizard.clients.snippet.run-once" xml:space="preserve">
+    <value>Run this once in Terminal.</value>
+  </data>
+  <data name="wizard.consent.defaults-title" xml:space="preserve">
+    <value>Browser automation (on by default)</value>
+  </data>
+  <data name="wizard.consent.defaults-summary" xml:space="preserve">
+    <value>By default, agents can read pages, navigate, click and type, and ask you for help.</value>
+  </data>
+  <data name="wizard.consent.desktop-title" xml:space="preserve">
+    <value>Desktop apps</value>
+  </data>
+  <data name="wizard.consent.desktop-subtitle" xml:space="preserve">
+    <value>Let agents read and control Mac apps you allow. Turning this on asks you to confirm and opens Desktop permissions next.</value>
+  </data>
+  <data name="wizard.consent.approvals-title" xml:space="preserve">
+    <value>Approvals</value>
+  </data>
+  <data name="wizard.consent.approvals-line-1" xml:space="preserve">
+    <value>Browxai asks you before an agent opens a desktop app or takes a sensitive action.</value>
+  </data>
+  <data name="wizard.consent.approvals-line-2" xml:space="preserve">
+    <value>Some answers and settings ask for Touch ID, Apple Watch, or your Mac password.</value>
+  </data>
+  <data name="wizard.consent.show-example" xml:space="preserve">
+    <value>Show an example</value>
+  </data>
+  <data name="wizard.consent.save-failed" xml:space="preserve">
+    <value>The settings change could not be saved. Nothing was changed.</value>
+  </data>
+  <data name="wizard.example.sample-session" xml:space="preserve">
+    <value>Example assistant</value>
+  </data>
+  <data name="wizard.example.sample-summary" xml:space="preserve">
+    <value>Open Notes to read your meeting checklist</value>
+  </data>
+  <data name="wizard.example.sample-app" xml:space="preserve">
+    <value>Notes</value>
+  </data>
+  <data name="wizard.permissions.summary" xml:space="preserve">
+    <value>macOS prompts name "Browxai Desktop Helper". Allow each permission below.</value>
+  </data>
+  <data name="wizard.permissions.helper-note" xml:space="preserve">
+    <value>The macOS prompt names "Browxai Desktop Helper".</value>
+  </data>
+  <data name="wizard.permissions.accessibility" xml:space="preserve">
+    <value>Accessibility</value>
+  </data>
+  <data name="wizard.permissions.screen-recording" xml:space="preserve">
+    <value>Screen Recording</value>
+  </data>
+  <data name="wizard.permissions.status.helper-not-running" xml:space="preserve">
+    <value>Helper not running</value>
+  </data>
+  <data name="wizard.permissions.action.start-helper" xml:space="preserve">
+    <value>Start helper</value>
+  </data>
+  <data name="wizard.permissions.status.allowed" xml:space="preserve">
+    <value>Allowed</value>
+  </data>
+  <data name="wizard.permissions.status.needs-relaunch" xml:space="preserve">
+    <value>Needs helper restart</value>
+  </data>
+  <data name="wizard.permissions.relaunch-hint" xml:space="preserve">
+    <value>You allowed Screen Recording. Restart Browxai Desktop Helper so it takes effect.</value>
+  </data>
+  <data name="wizard.permissions.action.restart-helper" xml:space="preserve">
+    <value>Restart helper</value>
+  </data>
+  <data name="wizard.permissions.status.denied" xml:space="preserve">
+    <value>Not allowed</value>
+  </data>
+  <data name="wizard.permissions.action.open-settings" xml:space="preserve">
+    <value>Open Settings</value>
+  </data>
+  <data name="wizard.permissions.status.not-asked" xml:space="preserve">
+    <value>Not allowed yet</value>
+  </data>
+  <data name="wizard.permissions.action.allow" xml:space="preserve">
+    <value>Allow</value>
+  </data>
+  <data name="wizard.permissions.action.asking" xml:space="preserve">
+    <value>Asking...</value>
+  </data>
+  <data name="wizard.permissions.screen-recording-denied-note" xml:space="preserve">
+    <value>If you already allowed Screen Recording in System Settings, restart Browxai Desktop Helper.</value>
+  </data>
+  <data name="wizard.permissions.polling-note" xml:space="preserve">
+    <value>This page updates automatically as you allow each permission.</value>
+  </data>
+  <data name="wizard.command.headline" xml:space="preserve">
+    <value>Use browxai in Terminal</value>
+  </data>
+  <data name="wizard.command.status.shadowed" xml:space="preserve">
+    <value>Another browxai comes first on your PATH.</value>
+  </data>
+  <data name="wizard.command.status.linked" xml:space="preserve">
+    <value>browxai runs in Terminal.</value>
+  </data>
+  <data name="wizard.command.status.not-linked" xml:space="preserve">
+    <value>Not installed yet.</value>
+  </data>
+  <data name="wizard.command.action.install" xml:space="preserve">
+    <value>Install</value>
+  </data>
+  <data name="wizard.command.dir.homebrew" xml:space="preserve">
+    <value>in your Homebrew folder</value>
+  </data>
+  <data name="wizard.command.dir.personal" xml:space="preserve">
+    <value>in your personal bin folder</value>
+  </data>
+  <data name="wizard.command.dir.local" xml:space="preserve">
+    <value>in your local bin folder</value>
+  </data>
+  <data name="wizard.command.dir.path" xml:space="preserve">
+    <value>in a folder on your PATH</value>
+  </data>
+  <data name="wizard.command.dir.on-path" xml:space="preserve">
+    <value>on your PATH</value>
+  </data>
+  <data name="wizard.command.old.app" xml:space="preserve">
+    <value>an older copy of Browxai.app</value>
+  </data>
+  <data name="wizard.command.old.runtime" xml:space="preserve">
+    <value>the Browxai command line runtime</value>
+  </data>
+  <data name="wizard.command.old.npm" xml:space="preserve">
+    <value>an npm install of browxai</value>
+  </data>
+  <data name="wizard.command.old.fallback" xml:space="preserve">
+    <value>another Browxai install</value>
+  </data>
+  <data name="wizard.command.post-replace-hint" xml:space="preserve">
+    <value>If an open terminal still runs the old copy, run hash -r.</value>
+  </data>
+  <data name="wizard.command.fallback-path-note" xml:space="preserve">
+    <value>This applies to new terminals.</value>
+  </data>
+  <data name="wizard.command.step.already-linked" xml:space="preserve">
+    <value>browxai is ready to run in Terminal ({location}).</value>
+  </data>
+  <data name="wizard.command.step.cask-managed" xml:space="preserve">
+    <value>Homebrew manages the browxai command for this install.</value>
+  </data>
+  <data name="wizard.command.step.link" xml:space="preserve">
+    <value>Adds the browxai command {location}.</value>
+  </data>
+  <data name="wizard.command.step.replace" xml:space="preserve">
+    <value>Replaces the browxai link {location} that points to {oldInstall}.</value>
+  </data>
+  <data name="wizard.command.step.replace-confirm-body" xml:space="preserve">
+    <value>The browxai link {location} currently points to {oldInstall}. Browxai can replace the old link so it points to this app instead. {hint}</value>
+  </data>
+  <data name="wizard.command.step.shadowed-file" xml:space="preserve">
+    <value>Another browxai file sits {location}, so Browxai left it alone.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-foreign" xml:space="preserve">
+    <value>Another tool's browxai link sits {location}, so Browxai left it alone.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-unsafe" xml:space="preserve">
+    <value>Another browxai sits {location}, which Browxai cannot change safely.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-detail" xml:space="preserve">
+    <value>Remove or move that entry before installing the command line tool.</value>
+  </data>
+  <data name="wizard.command.step.no-safe-dir" xml:space="preserve">
+    <value>No folder on your PATH is safe to write. Install puts browxai in your personal bin folder.</value>
+  </data>
+  <data name="wizard.command.step.no-safe-dir-detail" xml:space="preserve">
+    <value>Paste this line in Terminal to run browxai right away.</value>
+  </data>
+  <data name="wizard.done.title.all-set" xml:space="preserve">
+    <value>You're all set</value>
+  </data>
+  <data name="wizard.done.title.almost-there" xml:space="preserve">
+    <value>Almost there</value>
+  </data>
+  <data name="wizard.done.subtitle.all-set" xml:space="preserve">
+    <value>Browxai is ready for your AI tools.</value>
+  </data>
+  <data name="wizard.done.subtitle.almost-there" xml:space="preserve">
+    <value>Finish the open items below to complete setup.</value>
+  </data>
+  <data name="wizard.done.open-item-body" xml:space="preserve">
+    <value>Finish this step to complete setup.</value>
+  </data>
+  <data name="wizard.done.open-item-action" xml:space="preserve">
+    <value>Go to {step}</value>
+  </data>
+  <data name="wizard.done.open-item-fix" xml:space="preserve">
+    <value>Fix</value>
+  </data>
+  <data name="wizard.done.review-setup" xml:space="preserve">
+    <value>Review setup</value>
+  </data>
+  <data name="wizard.done.finish" xml:space="preserve">
+    <value>Finish</value>
+  </data>
+  <data name="wizard.done.close" xml:space="preserve">
+    <value>Close</value>
+  </data>
+  <data name="wizard.footer.position" xml:space="preserve">
+    <value>Step {step} of {total}</value>
+  </data>
+  <data name="wizard.footer.back" xml:space="preserve">
+    <value>Back</value>
+  </data>
+  <data name="wizard.footer.get-started" xml:space="preserve">
+    <value>Get started</value>
+  </data>
+  <data name="wizard.footer.continue" xml:space="preserve">
+    <value>Continue</value>
+  </data>
+  <data name="wizard.footer.skip" xml:space="preserve">
+    <value>Skip for now</value>
+  </data>
+  <data name="wizard.footer.finish-later" xml:space="preserve">
+    <value>Finish later</value>
+  </data>
+  <data name="wizard.resume.banner" xml:space="preserve">
+    <value>Picked up at step {step}. Steps 1 to {last} are done.</value>
+  </data>
+  <data name="first-run.headline" xml:space="preserve">
+    <value>Finish setting up Browxai</value>
+  </data>
+  <data name="first-run.status.done" xml:space="preserve">
+    <value>Done</value>
+  </data>
+  <data name="first-run.status.done-in-cli" xml:space="preserve">
+    <value>Done in the command line</value>
+  </data>
+  <data name="first-run.status.done-in-cli-on" xml:space="preserve">
+    <value>Done in the command line on {date}</value>
+  </data>
+  <data name="first-run.status.done-in-app" xml:space="preserve">
+    <value>Done in the Browxai app</value>
+  </data>
+  <data name="first-run.status.not-set-up" xml:space="preserve">
+    <value>Not set up yet</value>
+  </data>
+  <data name="first-run.status.skipped" xml:space="preserve">
+    <value>Skipped for now</value>
+  </data>
+  <data name="first-run.status.needs-attention" xml:space="preserve">
+    <value>Needs attention</value>
+  </data>
+  <data name="first-run.approvals.before-start" xml:space="preserve">
+    <value>Approvals: ready when Browxai starts</value>
+  </data>
+  <data name="first-run.client.not-added" xml:space="preserve">
+    <value>Not added yet</value>
+  </data>
+  <data name="first-run.client.not-connected" xml:space="preserve">
+    <value>Not connected</value>
+  </data>
+  <data name="first-run.consent.desktop-on" xml:space="preserve">
+    <value>Desktop apps on</value>
+  </data>
+  <data name="first-run.consent.desktop-off" xml:space="preserve">
+    <value>Desktop apps off</value>
+  </data>
+  <data name="first-run.progress.step" xml:space="preserve">
+    <value>Finish setup (step {step} of {total})</value>
+  </data>
+  <data name="first-run.progress.plain" xml:space="preserve">
+    <value>Finish setup</value>
+  </data>
+  <data name="first-run.date.day-month" xml:space="preserve">
+    <value>{day} {month}</value>
+  </data>
+  <data name="first-run.month.1" xml:space="preserve">
+    <value>January</value>
+  </data>
+  <data name="first-run.month.2" xml:space="preserve">
+    <value>February</value>
+  </data>
+  <data name="first-run.month.3" xml:space="preserve">
+    <value>March</value>
+  </data>
+  <data name="first-run.month.4" xml:space="preserve">
+    <value>April</value>
+  </data>
+  <data name="first-run.month.5" xml:space="preserve">
+    <value>May</value>
+  </data>
+  <data name="first-run.month.6" xml:space="preserve">
+    <value>June</value>
+  </data>
+  <data name="first-run.month.7" xml:space="preserve">
+    <value>July</value>
+  </data>
+  <data name="first-run.month.8" xml:space="preserve">
+    <value>August</value>
+  </data>
+  <data name="first-run.month.9" xml:space="preserve">
+    <value>September</value>
+  </data>
+  <data name="first-run.month.10" xml:space="preserve">
+    <value>October</value>
+  </data>
+  <data name="first-run.month.11" xml:space="preserve">
+    <value>November</value>
+  </data>
+  <data name="first-run.month.12" xml:space="preserve">
+    <value>December</value>
+  </data>
+  <data name="health.finding.fallback.title" xml:space="preserve">
+    <value>Browxai needs attention</value>
+  </data>
+  <data name="health.finding.fallback.body" xml:space="preserve">
+    <value>Check Details for the finding code.</value>
+  </data>
+  <data name="health.overview.finish-setup" xml:space="preserve">
+    <value>Finish setting up</value>
+  </data>
+  <data name="health.overview.all-good" xml:space="preserve">
+    <value>All good</value>
+  </data>
+  <data name="health.detail.code" xml:space="preserve">
+    <value>Code: {code}</value>
+  </data>
+  <data name="health.fix.download-app" xml:space="preserve">
+    <value>Download Browxai</value>
+  </data>
+  <data name="health.fix.move-to-applications" xml:space="preserve">
+    <value>Move to Applications</value>
+  </data>
+  <data name="health.fix.install-command-line-tool" xml:space="preserve">
+    <value>Install command line tool</value>
+  </data>
+  <data name="health.fix.show-command-installs" xml:space="preserve">
+    <value>Show command installs</value>
+  </data>
+  <data name="health.fix.service-turn-on" xml:space="preserve">
+    <value>Turn on</value>
+  </data>
+  <data name="health.fix.open-login-items" xml:space="preserve">
+    <value>Open Login Items</value>
+  </data>
+  <data name="health.fix.service-start" xml:space="preserve">
+    <value>Start</value>
+  </data>
+  <data name="health.fix.service-restart" xml:space="preserve">
+    <value>Restart</value>
+  </data>
+  <data name="health.fix.helper-start" xml:space="preserve">
+    <value>Start helper</value>
+  </data>
+  <data name="health.fix.helper-restart" xml:space="preserve">
+    <value>Restart helper</value>
+  </data>
+  <data name="health.fix.request-accessibility" xml:space="preserve">
+    <value>Allow</value>
+  </data>
+  <data name="health.fix.request-screen-recording" xml:space="preserve">
+    <value>Allow</value>
+  </data>
+  <data name="health.fix.app-restart" xml:space="preserve">
+    <value>Restart Browxai</value>
+  </data>
+  <data name="health.fix.show-other-copy" xml:space="preserve">
+    <value>Show other copy</value>
+  </data>
+  <data name="health.fix.open-touch-id-settings" xml:space="preserve">
+    <value>Open Touch ID and Password</value>
+  </data>
+  <data name="health.fix.connect-client" xml:space="preserve">
+    <value>Connect your AI tool</value>
+  </data>
+  <data name="health.fix.repair-client-entry" xml:space="preserve">
+    <value>Repair entry</value>
+  </data>
+  <data name="health.fix.use-service-entry" xml:space="preserve">
+    <value>Use the Browxai service</value>
+  </data>
+  <data name="health.fix.review-consent" xml:space="preserve">
+    <value>Review what agents may do</value>
+  </data>
+  <data name="health.fix.open-advanced" xml:space="preserve">
+    <value>Open Advanced</value>
+  </data>
+  <data name="health.fix.repair-saved-list" xml:space="preserve">
+    <value>Repair</value>
+  </data>
+  <data name="health.fix.open-chrome-download" xml:space="preserve">
+    <value>Install Chrome</value>
+  </data>
+  <data name="health.fix.open-storage" xml:space="preserve">
+    <value>Open Storage</value>
+  </data>
+  <data name="health.fix.open-desktop-apps" xml:space="preserve">
+    <value>Add an app</value>
+  </data>
+  <data name="health.fix.open-credentials" xml:space="preserve">
+    <value>Open Credentials</value>
+  </data>
   <data name="approvals.pane.title" xml:space="preserve">
     <value>Approvals</value>
   </data>

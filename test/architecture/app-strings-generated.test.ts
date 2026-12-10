@@ -72,6 +72,8 @@ describe("generated macOS Localizable.strings", () => {
     const enGenerated = generateStringsFile(EN, "en");
     const doctorKeys = Object.keys(EN).filter((k) => k.startsWith("doctor."));
     const wizardKeys = Object.keys(EN).filter((k) => k.startsWith("wizard."));
+    const firstRunKeys = Object.keys(EN).filter((k) => k.startsWith("first-run."));
+    const healthKeys = Object.keys(EN).filter((k) => k.startsWith("health."));
     const approvalsKeys = Object.keys(EN).filter((k) => k.startsWith("approvals."));
     const sitesKeys = Object.keys(EN).filter((k) => k.startsWith("sites."));
     const settingsWriteKeys = Object.keys(EN).filter((k) => k.startsWith("settings-write."));
@@ -82,7 +84,9 @@ describe("generated macOS Localizable.strings", () => {
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
-    expect(wizardKeys.length).toBe(44);
+    expect(wizardKeys.length).toBe(155);
+    expect(firstRunKeys.length).toBe(28);
+    expect(healthKeys.length).toBe(30);
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
     expect(settingsWriteKeys.length).toBe(42);
@@ -95,6 +99,8 @@ describe("generated macOS Localizable.strings", () => {
     for (const k of [
       ...doctorKeys,
       ...wizardKeys,
+      ...firstRunKeys,
+      ...healthKeys,
       ...approvalsKeys,
       ...sitesKeys,
       ...settingsWriteKeys,
@@ -170,7 +176,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 517;");
+    expect(cs).toContain("public const int KeyCount = 686;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

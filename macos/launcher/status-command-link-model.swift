@@ -23,9 +23,9 @@ let commandLinkRecordMaxBytes = 16 * 1024
 /// Exact export line shown when no safe PATH directory exists.
 let commandLinkFallbackExportLine = #"export PATH="$HOME/.local/bin:$PATH""#
 /// Post-replace hint for shells that cached the previous `browxai` path.
-let commandLinkPostReplaceHint = "If an open terminal still runs the old copy, run hash -r."
+let commandLinkPostReplaceHint = AppStrings.englishFallback.text("wizard.command.post-replace-hint")
 /// Note shown when the login-shell PATH probe failed and launchd PATH was used.
-let commandLinkFallbackPathNote = "This applies to new terminals."
+let commandLinkFallbackPathNote = AppStrings.englishFallback.text("wizard.command.fallback-path-note")
 
 /// Temporary roots excluded from PATH link eligibility.
 private let commandLinkTempRoots = [
@@ -366,31 +366,39 @@ func isBrowxaiLinkTarget(_ target: String, runtimeDirs: [String] = []) -> Bool {
 // MARK: - Friendly wording and wizard step model
 
 /// Describe a target directory in plain words with no internal path (RFC 0024 sections 3 & 7).
-func commandLinkFriendlyDirectory(_ dir: String, home: String, homebrewBin: Bool = false) -> String {
+func commandLinkFriendlyDirectory(
+    _ dir: String,
+    home: String,
+    homebrewBin: Bool = false,
+    strings: AppStrings = .englishFallback
+) -> String {
     if homebrewBin || dir == "/opt/homebrew/bin" {
-        return "in your Homebrew folder"
+        return strings.text("wizard.command.dir.homebrew")
     }
     if commandLinkWithin(dir, root: home) {
-        return "in your personal bin folder"
+        return strings.text("wizard.command.dir.personal")
     }
     if dir == "/usr/local/bin" {
-        return "in your local bin folder"
+        return strings.text("wizard.command.dir.local")
     }
-    return "in a folder on your PATH"
+    return strings.text("wizard.command.dir.path")
 }
 
 /// Describe an older Browxai install target in plain words for the replace confirmation.
-func commandLinkOldInstallLabel(_ oldTarget: String) -> String {
+func commandLinkOldInstallLabel(
+    _ oldTarget: String,
+    strings: AppStrings = .englishFallback
+) -> String {
     if oldTarget.hasSuffix(appWrapperSuffix) {
-        return "an older copy of Browxai.app"
+        return strings.text("wizard.command.old.app")
     }
     if oldTarget.hasSuffix(runtimeLauncherSuffix) {
-        return "the Browxai command line runtime"
+        return strings.text("wizard.command.old.runtime")
     }
     if oldTarget.hasSuffix(npmBinSuffix) {
-        return "an npm install of browxai"
+        return strings.text("wizard.command.old.npm")
     }
-    return "another Browxai install"
+    return strings.text("wizard.command.old.fallback")
 }
 
 /// Pure presentation model for the app's "Command line tool" wizard step (RFC 0024 section 3).
@@ -413,17 +421,20 @@ struct CommandLinkStepModel: Equatable {
 func buildCommandLinkStepModel(
     outcome: CommandLinkOutcome,
     home: String,
-    usedFallbackPath: Bool = false
+    usedFallbackPath: Bool = false,
+    strings: AppStrings = .englishFallback
 ) -> CommandLinkStepModel {
-    let fallbackNote = usedFallbackPath ? " \(commandLinkFallbackPathNote)" : ""
+    let stepTitle = strings.text("wizard.command.headline")
+    let fallbackNote = usedFallbackPath ? " \(strings.text("wizard.command.fallback-path-note"))" : ""
     switch outcome.decision {
     case .alreadyLinked(let dir):
         let whereText = commandLinkFriendlyDirectory(
             dir, home: home,
-            homebrewBin: outcome.entries.first { $0.entry == dir } != nil && dir == "/opt/homebrew/bin")
+            homebrewBin: outcome.entries.first { $0.entry == dir } != nil && dir == "/opt/homebrew/bin",
+            strings: strings)
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
-            summary: "browxai is ready to run in Terminal (\(whereText)).\(fallbackNote)",
+            title: stepTitle,
+            summary: strings.text("wizard.command.step.already-linked", ["location": whereText]) + fallbackNote,
             detail: nil,
             primaryButtonTitle: nil,
             canInstall: false,
@@ -437,8 +448,8 @@ func buildCommandLinkStepModel(
 
     case .caskManaged:
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
-            summary: "Homebrew manages the browxai command for this install.",
+            title: stepTitle,
+            summary: strings.text("wizard.command.step.cask-managed"),
             detail: nil,
             primaryButtonTitle: nil,
             canInstall: false,
@@ -452,12 +463,12 @@ func buildCommandLinkStepModel(
 
     case .link(let reason, let dir):
         let whereText = commandLinkFriendlyDirectory(
-            dir, home: home, homebrewBin: reason == .linkHomebrewDirectory)
+            dir, home: home, homebrewBin: reason == .linkHomebrewDirectory, strings: strings)
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
-            summary: "Adds the browxai command \(whereText).\(fallbackNote)",
+            title: stepTitle,
+            summary: strings.text("wizard.command.step.link", ["location": whereText]) + fallbackNote,
             detail: nil,
-            primaryButtonTitle: "Install",
+            primaryButtonTitle: strings.text("wizard.command.action.install"),
             canInstall: true,
             isDone: false,
             skippedByCask: false,
@@ -468,38 +479,44 @@ func buildCommandLinkStepModel(
             exportLine: nil)
 
     case .replace(let dir, let oldTarget):
-        let whereText = commandLinkFriendlyDirectory(dir, home: home, homebrewBin: dir == "/opt/homebrew/bin")
-        let oldLabel = commandLinkOldInstallLabel(oldTarget)
+        let whereText = commandLinkFriendlyDirectory(
+            dir, home: home, homebrewBin: dir == "/opt/homebrew/bin", strings: strings)
+        let oldLabel = commandLinkOldInstallLabel(oldTarget, strings: strings)
+        let postReplaceHint = strings.text("wizard.command.post-replace-hint")
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
-            summary: "Replaces the browxai link \(whereText) that points to \(oldLabel).\(fallbackNote)",
-            detail: commandLinkPostReplaceHint,
-            primaryButtonTitle: "Replace the old link",
+            title: stepTitle,
+            summary: strings.text(
+                "wizard.command.step.replace",
+                ["location": whereText, "oldInstall": oldLabel]) + fallbackNote,
+            detail: postReplaceHint,
+            primaryButtonTitle: strings.text("wizard.command.replace-confirm.confirm"),
             canInstall: true,
             isDone: false,
             skippedByCask: false,
             needsReplaceConfirmation: true,
-            confirmationTitle: "Replace the old link?",
-            confirmationBody:
-                "The browxai link \(whereText) currently points to \(oldLabel). Browxai can replace the old link so it points to this app instead. \(commandLinkPostReplaceHint)",
-            postReplaceHint: commandLinkPostReplaceHint,
+            confirmationTitle: strings.text("wizard.command.replace-confirm.title"),
+            confirmationBody: strings.text(
+                "wizard.command.step.replace-confirm-body",
+                ["location": whereText, "oldInstall": oldLabel, "hint": postReplaceHint]),
+            postReplaceHint: postReplaceHint,
             exportLine: nil)
 
     case .shadowed(let reason, let dir):
-        let whereText = commandLinkFriendlyDirectory(dir, home: home, homebrewBin: dir == "/opt/homebrew/bin")
+        let whereText = commandLinkFriendlyDirectory(
+            dir, home: home, homebrewBin: dir == "/opt/homebrew/bin", strings: strings)
         let summary: String
         switch reason {
         case .shadowedByFile:
-            summary = "Another browxai file sits \(whereText), so Browxai left it alone."
+            summary = strings.text("wizard.command.step.shadowed-file", ["location": whereText])
         case .shadowedByForeignLink:
-            summary = "Another tool's browxai link sits \(whereText), so Browxai left it alone."
+            summary = strings.text("wizard.command.step.shadowed-foreign", ["location": whereText])
         case .shadowedInUnsafeDirectory:
-            summary = "Another browxai sits \(whereText), which Browxai cannot change safely."
+            summary = strings.text("wizard.command.step.shadowed-unsafe", ["location": whereText])
         }
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
+            title: stepTitle,
             summary: summary,
-            detail: "Remove or move that entry before installing the command line tool.",
+            detail: strings.text("wizard.command.step.shadowed-detail"),
             primaryButtonTitle: nil,
             canInstall: false,
             isDone: false,
@@ -512,10 +529,10 @@ func buildCommandLinkStepModel(
 
     case .noSafeDirectory(_, let exportLine):
         return CommandLinkStepModel(
-            title: "Use browxai in Terminal",
-            summary: "No folder on your PATH is safe to write. Install puts browxai in your personal bin folder.\(fallbackNote)",
-            detail: "Paste this line in Terminal to run browxai right away.",
-            primaryButtonTitle: "Install",
+            title: stepTitle,
+            summary: strings.text("wizard.command.step.no-safe-dir") + fallbackNote,
+            detail: strings.text("wizard.command.step.no-safe-dir-detail"),
+            primaryButtonTitle: strings.text("wizard.command.action.install"),
             canInstall: true,
             isDone: false,
             skippedByCask: false,

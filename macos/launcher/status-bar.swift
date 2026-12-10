@@ -484,7 +484,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func buildWizardFacts(snapshot: StatusSnapshot) -> AppWizardFacts {
+    private func currentAppStrings() -> AppStrings {
+        AppStrings.forLocaleCode(setupRecord?.language?.value.rawValue)
+    }
+
+    private func buildWizardFacts(snapshot: StatusSnapshot, strings: AppStrings? = nil) -> AppWizardFacts {
+        let activeStrings = strings ?? currentAppStrings()
         let wrapper = packagedWrapperPath()
         let clientFacts = collectWizardClientFacts(
             cliDetections: lastMcp, jsonDetections: lastMcpJson, wrapperPath: wrapper)
@@ -508,7 +513,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             commandOnPath: wizardCommandLink?.commandOnPath,
             commandShadowed: wizardCommandLink?.commandShadowed,
             commandLinkedByCask: wizardCommandLink?.caskManaged ?? false,
-            commandTargetDescription: wizardCommandLink?.targetDescription,
+            commandTargetDescription: wizardCommandLink?.localizedTargetDescription(strings: activeStrings),
             approvals: approvalsState ?? .waiting,
             approvalsEverReady: approvalsEverReady,
             screenRecordingNeedsRelaunch: wizardPermissionTracker.screenRecordingNeedsRelaunch(granted: srGranted),
@@ -536,7 +541,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             approvals: approvalsState ?? .waiting,
             approvalsEverReady: approvalsEverReady
         )
-        let state = buildFirstRunState(facts: firstRunFacts, record: setupRecord)
+        let state = buildFirstRunState(
+            facts: firstRunFacts, record: setupRecord, strings: currentAppStrings())
         return state.progressLine
     }
 
@@ -546,9 +552,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let bundleURL = layout.contents.deletingLastPathComponent()
         let wrapper = packagedWrapperPath()
         let env = ProcessInfo.processInfo.environment
+        let strings = currentAppStrings()
         probeQueue.async { [weak self] in
             let snap = probeWizardCommandLinkSnapshot(
-                appBundleURL: bundleURL, wrapperPath: wrapper, environment: env)
+                appBundleURL: bundleURL, wrapperPath: wrapper, environment: env, strings: strings)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isProbingCommandLink = false
@@ -562,9 +569,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if popoverPanel.isShown { popoverPanel.close() }
         enterDockMode()
         wizardClosedExplicitly = false
+        let strings = currentAppStrings()
         if let snapshot = lastSnapshot {
-            let facts = buildWizardFacts(snapshot: snapshot)
-            wizardState = openAppWizard(facts: facts, record: setupRecord, mode: mode)
+            let facts = buildWizardFacts(snapshot: snapshot, strings: strings)
+            wizardState = openAppWizard(facts: facts, record: setupRecord, mode: mode, strings: strings)
         } else {
             wizardState = AppWizardSessionState(currentStep: .welcome)
         }
@@ -578,7 +586,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func updateOnboarding() {
         guard let snapshot = lastSnapshot else { return }
-        let facts = buildWizardFacts(snapshot: snapshot)
+        let strings = currentAppStrings()
+        let facts = buildWizardFacts(snapshot: snapshot, strings: strings)
         wizardState = wizardRefreshStep(state: wizardState, facts: facts)
         wizardState.pendingAction = pendingAction
         if wizardState.currentStep == .service {
@@ -590,9 +599,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             state: wizardState,
             facts: facts,
             record: setupRecord,
-            strings: .mainBundle
+            strings: strings
         )
-        onboarding.update(viewModel: vm, commandLinkStepModel: wizardCommandLink?.stepModel)
+        let stepModel = wizardCommandLink?.localizedStepModel(strings: strings)
+        onboarding.update(viewModel: vm, commandLinkStepModel: stepModel, strings: strings)
     }
 
     private func applyWizardTransition(_ transition: AppWizardTransition) {
@@ -639,7 +649,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func handleWizardShowExamplePrompt() {
         let t = wizardSetShowingExample(state: wizardState, showing: true)
         wizardState = t.state
-        let model = buildWizardExampleSheetModel(strings: .mainBundle)
+        let model = buildWizardExampleSheetModel(strings: currentAppStrings())
         onboarding.presentExamplePromptSheet(model)
     }
 
@@ -663,7 +673,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             updateOnboarding()
         case .request(let kind):
             let socketPath = resolveDesktopHelperSocketPath()
-            let strings = AppStrings.mainBundle
+            let strings = currentAppStrings()
             var grantedNow = false
             runAsyncAction(.requestPermissions, then: { [weak self] in
                 self?.wizardPermissionTracker.noteRequested(kind, grantedNow: grantedNow)
@@ -692,7 +702,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .restartHelper:
             let appBundleURL = layout.contents.deletingLastPathComponent()
             let socketPath = resolveDesktopHelperSocketPath()
-            let strings = AppStrings.mainBundle
+            let strings = currentAppStrings()
             runAsyncAction(.startHelper, then: { [weak self] in
                 guard let self = self else { return }
                 let srGranted: Bool = {
@@ -712,13 +722,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func handleWizardInstallCommandLink() {
         guard pendingAction == nil, let cmdSnap = wizardCommandLink else { return }
-        let stepModel = cmdSnap.stepModel
+        let strings = currentAppStrings()
+        let stepModel = cmdSnap.localizedStepModel(strings: strings)
         guard stepModel.canInstall else { return }
-        let strings = AppStrings.mainBundle
         if stepModel.needsReplaceConfirmation {
             let title = stepModel.confirmationTitle ?? strings.text("wizard.command.replace-confirm.title")
             let body = stepModel.confirmationBody ?? strings.text("wizard.command.replace-confirm.body")
-            guard onboarding.runReplaceCommandLinkConfirmation(title: title, body: body) else {
+            guard onboarding.runReplaceCommandLinkConfirmation(title: title, body: body, strings: strings) else {
                 return
             }
         }
@@ -747,7 +757,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let updatedSnap = probeWizardCommandLinkSnapshot(
                 appBundleURL: bundleURL,
                 wrapperPath: resolvedPackagedWrapper(appContents: bundleURL.appendingPathComponent("Contents")),
-                home: home
+                home: home,
+                strings: strings
             )
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -802,8 +813,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func handleWizardConsentContinue(snapshot: StatusSnapshot) {
         guard pendingAction == nil else { return }
-        let strings = AppStrings.mainBundle
-        let facts = buildWizardFacts(snapshot: snapshot)
+        let strings = currentAppStrings()
+        let facts = buildWizardFacts(snapshot: snapshot, strings: strings)
         let desiredDesktop = appWizardConsentSwitchState(facts: facts, draft: wizardState.draft)
 
         // No change to effective `native-desktop`: record consent directly.
@@ -814,7 +825,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 record: setupRecord,
                 desktopApps: desiredDesktop,
                 outcome: .proceed(),
-                at: setupStamp(Date())
+                at: setupStamp(Date()),
+                strings: strings
             )
             applyWizardTransition(t)
             return
@@ -850,7 +862,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.wizardSettingsData = nil
                     self.wizardSettingsReadError = why
                 }
-                let freshFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? facts
+                let freshFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0, strings: strings) } ?? facts
                 if desiredDesktop == freshFacts.effectiveDesktopAppsEnabled {
                     let t = wizardConfirmConsent(
                         state: self.wizardState,
@@ -858,7 +870,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                         record: self.setupRecord,
                         desktopApps: desiredDesktop,
                         outcome: .proceed(),
-                        at: setupStamp(Date())
+                        at: setupStamp(Date()),
+                        strings: strings
                     )
                     self.applyWizardTransition(t)
                     return
@@ -873,14 +886,15 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                         record: self.setupRecord,
                         desktopApps: desiredDesktop,
                         outcome: .failed(message: refusal.message),
-                        at: setupStamp(Date())
+                        at: setupStamp(Date()),
+                        strings: strings
                     )
                     self.applyWizardTransition(t)
                 case .success(let plan):
                     runWizardDesktopAppsTwoStepGate(
                         plan: plan,
                         confirm: { [weak self] proposal in
-                            self?.onboarding.runDesktopAppsConfirmation(proposal) ?? false
+                            self?.onboarding.runDesktopAppsConfirmation(proposal, strings: strings) ?? false
                         },
                         authenticator: self.ownerAuthenticator,
                         strings: strings,
@@ -894,25 +908,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                         if self.pendingAction == .capabilityAuthentication { self.pendingAction = nil }
                         switch gateOutcome {
                         case .cancelled:
-                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? freshFacts
+                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0, strings: strings) } ?? freshFacts
                             let t = wizardConfirmConsent(
                                 state: self.wizardState,
                                 facts: currentFacts,
                                 record: self.setupRecord,
                                 desktopApps: desiredDesktop,
                                 outcome: .cancelled(message: strings.text("wizard.consent.cancelled")),
-                                at: setupStamp(Date())
+                                at: setupStamp(Date()),
+                                strings: strings
                             )
                             self.applyWizardTransition(t)
                         case .refused(let message):
-                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0) } ?? freshFacts
+                            let currentFacts = self.lastSnapshot.map { self.buildWizardFacts(snapshot: $0, strings: strings) } ?? freshFacts
                             let t = wizardConfirmConsent(
                                 state: self.wizardState,
                                 facts: currentFacts,
                                 record: self.setupRecord,
                                 desktopApps: desiredDesktop,
                                 outcome: .failed(message: message),
-                                at: setupStamp(Date())
+                                at: setupStamp(Date()),
+                                strings: strings
                             )
                             self.applyWizardTransition(t)
                         case .proceed:
@@ -930,7 +946,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let layoutCopy = layout
         let validatedLabel = validatedCurrentAgentLabel()
         let env = ProcessInfo.processInfo.environment
-        let strings = AppStrings.mainBundle
+        let strings = currentAppStrings()
         probeQueue.async { [weak self] in
             var didRestart = false
             var latestSnapshot: StatusSnapshot? = nil
@@ -993,14 +1009,15 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.wizardSettingsData = nil
                     self.wizardSettingsReadError = why
                 }
-                let updatedFacts = self.buildWizardFacts(snapshot: freshSnapshot)
+                let updatedFacts = self.buildWizardFacts(snapshot: freshSnapshot, strings: strings)
                 let t = wizardConfirmConsent(
                     state: self.wizardState,
                     facts: updatedFacts,
                     record: self.setupRecord,
                     desktopApps: plan.enableDesktopApps,
                     outcome: outcome,
-                    at: setupStamp(Date())
+                    at: setupStamp(Date()),
+                    strings: strings
                 )
                 self.applyWizardTransition(t)
             }
@@ -1049,7 +1066,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
-        lastFeedback = ActionFeedback(message: "Copied to the clipboard")
+        lastFeedback = ActionFeedback(message: currentAppStrings().text("wizard.action.copied"))
         renderCurrentState()
     }
 
@@ -1721,14 +1738,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func updatePopover() {
+        let strings = currentAppStrings()
         let model: PopoverModel
         if let snapshot = lastSnapshot {
             model = buildPopoverModel(
                 snapshot, pendingAction: pendingAction, feedback: lastFeedback,
                 updateHint: updateAvailableHint(updateModel),
-                finishSetupLine: currentFinishSetupLine(snapshot: snapshot))
+                finishSetupLine: currentFinishSetupLine(snapshot: snapshot),
+                strings: strings)
         } else {
-            model = loadingPopoverModel()
+            model = loadingPopoverModel(strings: strings)
         }
         popoverPanel.update(model)
         updateBadge(model.health)
