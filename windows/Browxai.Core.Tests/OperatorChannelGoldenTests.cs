@@ -12,6 +12,13 @@ namespace Browxai.Core.Tests;
 
 public sealed class OperatorChannelGoldenTests
 {
+    private sealed class StubOwnerAuthenticator : IOwnerAuthenticator
+    {
+        private readonly OwnerAuthenticationResult _result;
+        public StubOwnerAuthenticator(OwnerAuthenticationResult result) => _result = result;
+        public OwnerAuthenticationResult Authenticate(string reason) => _result;
+    }
+
     private static JsonNode? ExpandShorthands(JsonElement el)
     {
         switch (el.ValueKind)
@@ -165,7 +172,7 @@ public sealed class OperatorChannelGoldenTests
             OperatorChannelProtocol.ComputeHandshakeProof(token, OperatorProofRole.Browxai, helloNonce, daemonNonce));
 
         var matches = root.GetProperty("matches").EnumerateArray().ToList();
-        Assert.True(matches.Count > 5);
+        Assert.Equal(9, matches.Count);
         foreach (var m in matches)
         {
             var name = m.GetProperty("name").GetString()!;
@@ -181,6 +188,24 @@ public sealed class OperatorChannelGoldenTests
         Assert.False(OperatorChannelProtocol.IsValidNonce(new string('a', 130)));
         Assert.False(OperatorChannelProtocol.IsValidNonce("A1B2C3D4E5F60718"));
         Assert.False(OperatorChannelProtocol.IsValidNonce("a1b2c3d4e5f6071")); // odd length
+
+        // ComputeHandshakeProof enforces MinTokenLength (16) and never leaks token in exception.
+        const string shortToken = "short-secret-15";
+        Assert.Equal(15, shortToken.Length);
+        var exEmpty = Assert.Throws<ArgumentException>(() =>
+            OperatorChannelProtocol.ComputeHandshakeProof("", OperatorProofRole.Daemon, helloNonce, daemonNonce));
+        Assert.Contains("16", exEmpty.Message, StringComparison.Ordinal);
+
+        var exShort = Assert.Throws<ArgumentException>(() =>
+            OperatorChannelProtocol.ComputeHandshakeProof(shortToken, OperatorProofRole.Daemon, helloNonce, daemonNonce));
+        Assert.DoesNotContain(shortToken, exShort.Message, StringComparison.Ordinal);
+
+        var minLenProof = OperatorChannelProtocol.ComputeHandshakeProof(
+            new string('a', OperatorChannelProtocol.MinTokenLength),
+            OperatorProofRole.Daemon,
+            helloNonce,
+            daemonNonce);
+        Assert.Equal(64, minLenProof.Length);
     }
 
     [Fact]
@@ -188,7 +213,7 @@ public sealed class OperatorChannelGoldenTests
     {
         using var doc = GoldenFixtures.Load("operator-channel", "requests.json");
         var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
-        Assert.True(cases.Count > 10);
+        Assert.Equal(23, cases.Count);
 
         var seenKinds = new HashSet<OperatorPromptKind>();
         foreach (var c in cases)
@@ -240,7 +265,7 @@ public sealed class OperatorChannelGoldenTests
     {
         using var doc = GoldenFixtures.Load("operator-channel", "wire.json");
         var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
-        Assert.True(cases.Count > 10);
+        Assert.Equal(27, cases.Count);
 
         foreach (var c in cases)
         {
@@ -291,7 +316,7 @@ public sealed class OperatorChannelGoldenTests
     {
         using var doc = GoldenFixtures.Load("operator-channel", "answers.json");
         var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
-        Assert.True(cases.Count > 30);
+        Assert.Equal(45, cases.Count);
 
         foreach (var c in cases)
         {
@@ -491,7 +516,11 @@ public sealed class OperatorChannelGoldenTests
 
                 if (afterReturn.Count > 0 && afterReturn[0].Kind == PromptUIEffectKind.Authenticate && auth.HasValue)
                 {
-                    var afterAuth = flow.AuthenticationFinished(req.Id, auth.Value);
+                    var proofResult = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+                        new StubOwnerAuthenticator(auth.Value),
+                        afterReturn[0].AuthReason!,
+                        afterReturn[0].AuthChangeDigest!);
+                    var afterAuth = flow.AuthenticationFinished(req.Id, proofResult);
                     allEffects.AddRange(afterAuth);
                     if (afterAuth.Count > 0 && afterAuth[0].Kind == PromptUIEffectKind.PersistAlwaysAllow && persist.HasValue)
                     {
@@ -546,7 +575,7 @@ public sealed class OperatorChannelGoldenTests
     {
         using var doc = GoldenFixtures.Load("operator-channel", "desktop-lists.json");
         var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
-        Assert.True(cases.Count > 20);
+        Assert.Equal(33, cases.Count);
 
         foreach (var c in cases)
         {
@@ -578,7 +607,7 @@ public sealed class OperatorChannelGoldenTests
     {
         using var doc = GoldenFixtures.Load("operator-channel", "desktop-open-notice.json");
         var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
-        Assert.True(cases.Count > 10);
+        Assert.Equal(15, cases.Count);
 
         foreach (var c in cases)
         {
@@ -604,20 +633,46 @@ public sealed class OperatorChannelGoldenTests
     public void WindowsDesktopListsAndOpenNoticeEnforceWindowsIdentitiesAndRuntimeSelfApp()
     {
         var runtimeSelf = new WindowsRuntimeSelfIdentity(
-            PackageFamilyName: "Kalebtec.Browxai_8wekyb3d8bbwe",
-            PackageRootPath: @"C:\Program Files\WindowsApps\Kalebtec.Browxai_1.0.0.0_x64__8wekyb3d8bbwe");
+            PackageFamilyName: "Example.Browxai_0000000000000",
+            PackageRootPath: @"C:\Program Files\WindowsApps\Example.Browxai_1.0.0.0_x64__0000000000000",
+            InstallRootPath: @"C:\Apps\BrowxaiUnpackaged",
+            BundledExecutablePaths:
+            [
+                @"C:\ProgramData\StagedHelpers\custom-helper.exe",
+            ]);
 
         using var validDoc = JsonDocument.Parse("""
             {
               "v": 1,
               "type": "desktop-lists",
-              "alwaysAllow": ["path:C:\\Program Files\\Notepad++\\notepad++.exe", "aumid:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"],
+              "alwaysAllow": ["path:C:\\Program Files\\Notepad++\\notepad++.exe", "aumid:TestVendor.Notes_0000000000000!App"],
               "permaban": ["path:C:\\Tools\\bank.exe"]
             }
             """);
         var ok = OperatorChannelProtocol.CheckDesktopLists(validDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
         Assert.True(ok.Ok, $"Expected valid Windows desktop-lists, got {ok.InvalidCode}");
         Assert.NotNull(OperatorChannelProtocol.BuildDesktopListsFields(ok.Lists!, DoctorFindingPlatform.Windows, runtimeSelf));
+
+        // Case-insensitive AUMID comparison key and duplicate rejection in Windows desktop-lists.
+        var aumidLower = OperatorChannelProtocol.TryParseWindowsDesktopIdentity("aumid:testvendor.notes_0000000000000!app");
+        var aumidMixed = OperatorChannelProtocol.TryParseWindowsDesktopIdentity("aumid:TestVendor.Notes_0000000000000!App");
+        Assert.NotNull(aumidLower);
+        Assert.NotNull(aumidMixed);
+        Assert.Equal(aumidMixed!.ComparisonKey, aumidLower!.ComparisonKey);
+
+        using var dupAumidDoc = JsonDocument.Parse("""
+            {"v":1,"type":"desktop-lists","alwaysAllow":["aumid:TestVendor.Notes_0000000000000!App","aumid:TESTVENDOR.NOTES_0000000000000!app"],"permaban":[]}
+            """);
+        var dupAumidRes = OperatorChannelProtocol.CheckDesktopLists(dupAumidDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
+        Assert.False(dupAumidRes.Ok);
+        Assert.Equal("invalid-desktop-lists", dupAumidRes.InvalidCode);
+
+        // NTFS case-folding comparison key parity for Windows paths.
+        var pathUpper = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(@"path:C:\Tools\App.EXE");
+        var pathLower = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(@"path:c:\tools\app.exe");
+        Assert.NotNull(pathUpper);
+        Assert.NotNull(pathLower);
+        Assert.Equal(pathUpper!.ComparisonKey, pathLower!.ComparisonKey);
 
         // Rejects built-in Windows permaban (consent.exe, CredentialUIBroker.exe, LogonUI.exe).
         using var uacDoc = JsonDocument.Parse("""
@@ -627,22 +682,29 @@ public sealed class OperatorChannelGoldenTests
         Assert.False(uacRes.Ok);
         Assert.Equal("built-in-ban", uacRes.InvalidCode);
 
-        // Rejects runtime self-app by Package Family Name and by package root path.
-        using var selfPfnDoc = JsonDocument.Parse("""
-            {"v":1,"type":"desktop-lists","alwaysAllow":["aumid:Kalebtec.Browxai_8wekyb3d8bbwe!App"],"permaban":[]}
-            """);
-        var selfPfnRes = OperatorChannelProtocol.CheckDesktopLists(selfPfnDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
-        Assert.False(selfPfnRes.Ok);
-        Assert.Equal("self-app", selfPfnRes.InvalidCode);
+        // Rejects runtime self-app by Package Family Name, package root, unpackaged install root
+        // (including bundled node.exe and helper binaries), and explicit bundled executable paths.
+        string[] selfTargets =
+        [
+            "aumid:Example.Browxai_0000000000000!App",
+            "aumid:EXAMPLE.BROWXAI_0000000000000!app",
+            @"path:C:\Program Files\WindowsApps\Example.Browxai_1.0.0.0_x64__0000000000000\Resources\node\node.exe",
+            @"path:C:\Apps\BrowxaiUnpackaged\Resources\node\node.exe",
+            @"path:C:\Apps\BrowxaiUnpackaged\Resources\helpers\browxai-desktop-helper.exe",
+            @"path:C:\ProgramData\StagedHelpers\custom-helper.exe",
+        ];
+        foreach (var target in selfTargets)
+        {
+            Assert.True(OperatorChannelProtocol.IsWindowsSelfApp(target, runtimeSelf), $"Expected self-app match for '{target}'");
+            var selfJson = $"{{\"v\":1,\"type\":\"desktop-lists\",\"alwaysAllow\":[{StrictJson.EncodeStringLiteral(target)}],\"permaban\":[]}}";
+            using var selfDoc = JsonDocument.Parse(selfJson);
+            var selfRes = OperatorChannelProtocol.CheckDesktopLists(selfDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
+            Assert.False(selfRes.Ok, $"Expected self-app rejection for '{target}'");
+            Assert.Equal("self-app", selfRes.InvalidCode);
+        }
 
-        using var selfRootDoc = JsonDocument.Parse("""
-            {"v":1,"type":"desktop-lists","alwaysAllow":["path:C:\\Program Files\\WindowsApps\\Kalebtec.Browxai_1.0.0.0_x64__8wekyb3d8bbwe\\Resources\\node\\node.exe"],"permaban":[]}
-            """);
-        var selfRootRes = OperatorChannelProtocol.CheckDesktopLists(selfRootDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
-        Assert.False(selfRootRes.Ok);
-        Assert.Equal("self-app", selfRootRes.InvalidCode);
-
-        // Rejects NTFS ADS, 8.3 short names, forward slashes, traversal, UNC paths, and case-insensitive duplicates.
+        // Rejects NTFS ADS, 8.3 short names, forward slashes, traversal, UNC paths, trailing dots,
+        // Windows reserved DOS device names (CON/PRN/AUX/NUL/COM1-9/LPT1-9), and bidi/Cc scalars.
         string[] badPaths =
         [
             @"path:C:\Tools\app.exe::$DATA",
@@ -651,10 +713,22 @@ public sealed class OperatorChannelGoldenTests
             @"path:C:\Tools\..\app.exe",
             @"path:\\server\share\app.exe",
             @"path:C:\Tools\app.exe.",
-            @"aumid:NoBangHere",
+            @"path:C:\Tools\CON",
+            @"path:C:\Tools\nul.exe",
+            @"path:C:\Tools\COM1.exe",
+            @"path:C:\Tools\LPT9.txt",
+            @"path:C:\AUX\app.exe",
+            @"path:C:\PRN.dir\app.exe",
+            "path:C:\\Tools\\app\u202E.exe",
+            "path:C:\\Tools\\app\u2066.exe",
+            "path:C:\\Tools\\app\u0085.exe",
+            "aumid:NoBangHere",
+            "aumid:TestVendor.Notes\u202E_0000000000000!App",
+            "aumid:TestVendor.Notes_0000000000000!App\u009F",
         ];
         foreach (var bad in badPaths)
         {
+            Assert.Null(OperatorChannelProtocol.TryParseWindowsDesktopIdentity(bad));
             var json = $"{{\"v\":1,\"type\":\"desktop-lists\",\"alwaysAllow\":[{StrictJson.EncodeStringLiteral(bad)}],\"permaban\":[]}}";
             using var badDoc = JsonDocument.Parse(json);
             var badRes = OperatorChannelProtocol.CheckDesktopLists(badDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
@@ -664,14 +738,14 @@ public sealed class OperatorChannelGoldenTests
 
         // Windows desktop-open-notice accepts valid Windows path/aumid and rejects self/built-in ban.
         using var okNoticeDoc = JsonDocument.Parse("""
-            {"v":1,"type":"desktop-open-notice","app":"aumid:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App","via":"always-allow"}
+            {"v":1,"type":"desktop-open-notice","app":"aumid:TestVendor.Notes_0000000000000!App","via":"always-allow"}
             """);
         var okNotice = OperatorChannelProtocol.ParseDesktopOpenNotice(okNoticeDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf);
         Assert.NotNull(okNotice);
         Assert.Equal(OperatorDesktopOpenVia.AlwaysAllow, okNotice!.Via);
 
         using var badNoticeDoc = JsonDocument.Parse("""
-            {"v":1,"type":"desktop-open-notice","app":"aumid:Kalebtec.Browxai_8wekyb3d8bbwe!App","via":"always-allow-high-reach"}
+            {"v":1,"type":"desktop-open-notice","app":"aumid:Example.Browxai_0000000000000!App","via":"always-allow-high-reach"}
             """);
         Assert.Null(OperatorChannelProtocol.ParseDesktopOpenNotice(badNoticeDoc.RootElement, DoctorFindingPlatform.Windows, runtimeSelf));
     }

@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 
 namespace Browxai.Core;
 
@@ -308,6 +309,74 @@ public static class TrayFlyoutModel
     public const int ApproxCharWidthDip = 7;
     public const int FooterPaddingDip = 16;
 
+    private static readonly Regex SecretUrlPattern = new(
+        @"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s""'<>]+",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SecretAuthHeaderPattern = new(
+        @"\b(?:authorization\s*[:=]\s*(?:bearer|basic|token)\s+[^\s,;]+|(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,})",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SecretKeyValuePattern = new(
+        @"\b(?:token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|cookie|session[_-]?id)\s*[:=]\s*[^\s,;""']+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SecretJwtPattern = new(
+        @"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SecretHexOrHighEntropyPattern = new(
+        @"\b(?:[0-9a-fA-F]{24,}|[A-Za-z0-9+/_=-]{32,})\b",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Sanitize an untrusted status detail, error reason, or feedback string for display
+    /// in the tray flyout and tooltip: strips bidi/control/escape characters and masks
+    /// secret-shaped tokens, credentials, authorization headers, JWTs, and URL query/userinfo
+    /// components so secrets never leak into tray UI text.
+    /// </summary>
+    public static string SanitizeSafeStatusDetail(string? raw, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || maxChars <= 0)
+        {
+            return "";
+        }
+
+        // Clean bidi/control/escapes over a generous prefix before masking so long
+        // secret tokens at the start are caught cleanly before final truncation.
+        var cleaned = OperatorPromptModel.SanitizeOneLine(raw, Math.Max(maxChars * 4, 256));
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return "";
+        }
+
+        var masked = SecretUrlPattern.Replace(cleaned, match => MaskUrlToken(match.Value));
+        masked = SecretAuthHeaderPattern.Replace(masked, "[redacted]");
+        masked = SecretJwtPattern.Replace(masked, "[redacted]");
+        masked = SecretKeyValuePattern.Replace(masked, "[redacted]");
+        masked = SecretHexOrHighEntropyPattern.Replace(masked, "[redacted]");
+        return OperatorPromptModel.SanitizeOneLine(masked, maxChars);
+    }
+
+    private static string MaskUrlToken(string rawUrl)
+    {
+        if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri)
+            && !string.IsNullOrEmpty(uri.Scheme)
+            && !string.IsNullOrEmpty(uri.Host))
+        {
+            var hasSensitive = !string.IsNullOrEmpty(uri.UserInfo)
+                || !string.IsNullOrEmpty(uri.Query)
+                || !string.IsNullOrEmpty(uri.Fragment);
+            if (!hasSensitive)
+            {
+                return rawUrl;
+            }
+            var port = uri.IsDefaultPort ? "" : $":{uri.Port}";
+            return $"{uri.Scheme}://{uri.Host}{port}{uri.AbsolutePath}[redacted]";
+        }
+        return "[redacted]";
+    }
+
     public static TrayIconStatus ComputeIconStatus(TrayStatusSnapshot snapshot)
     {
         if (!snapshot.FirstRunCompleted)
@@ -377,7 +446,8 @@ public static class TrayFlyoutModel
         var minFooterWidth = ComputeFooterMinimumWidthDip(footerVersion);
         var footerTooltip = FormatFooterTooltip(snapshot);
 
-        var feedbackText = string.IsNullOrWhiteSpace(feedback?.Message) ? null : feedback!.Message;
+        var sanitizedFeedback = SanitizeSafeStatusDetail(feedback?.Message, 160);
+        var feedbackText = string.IsNullOrEmpty(sanitizedFeedback) ? null : sanitizedFeedback;
         var feedbackBtn = feedbackText is null ? null : feedback?.ActionTitle;
 
         return new TrayFlyoutViewModel(
@@ -488,13 +558,13 @@ public static class TrayFlyoutModel
             FormatFooterVersion(snapshot.AppVersion),
         };
 
-        var channel = OperatorPromptModel.SanitizeOneLine(snapshot.ReleaseChannel, 32);
+        var channel = SanitizeSafeStatusDetail(snapshot.ReleaseChannel, 32);
         if (!string.IsNullOrEmpty(channel))
         {
             lines.Add($"Channel: {channel}");
         }
 
-        var node = OperatorPromptModel.SanitizeOneLine(snapshot.NodeVersion, 32);
+        var node = SanitizeSafeStatusDetail(snapshot.NodeVersion, 32);
         if (!string.IsNullOrEmpty(node))
         {
             lines.Add($"Bundled Node: {node}");
@@ -513,7 +583,7 @@ public static class TrayFlyoutModel
         {
             DesktopHelperStatus.Running => string.IsNullOrWhiteSpace(snapshot.Helper.Version)
                 ? "Running"
-                : $"Running (v{OperatorPromptModel.SanitizeOneLine(snapshot.Helper.Version, 24)})",
+                : $"Running (v{SanitizeSafeStatusDetail(snapshot.Helper.Version, 24)})",
             DesktopHelperStatus.Paused => "Paused",
             DesktopHelperStatus.Off => "Off",
             _ => "Not answering",
@@ -522,7 +592,7 @@ public static class TrayFlyoutModel
 
         if (!string.IsNullOrWhiteSpace(snapshot.SealKeyStrength))
         {
-            lines.Add($"Seal store: {OperatorPromptModel.SanitizeOneLine(snapshot.SealKeyStrength, 32)}");
+            lines.Add($"Seal store: {SanitizeSafeStatusDetail(snapshot.SealKeyStrength, 32)}");
         }
 
         if (snapshot.ConfigReadOnly)
@@ -641,7 +711,7 @@ public static class TrayFlyoutModel
             TrayIconStatus.Stopped => snapshot.Daemon.Status == DaemonRuntimeStatus.Error
                 ? ("Stopped (error)", string.IsNullOrWhiteSpace(snapshot.Daemon.Detail)
                     ? "The background service exited unexpectedly"
-                    : OperatorPromptModel.SanitizeOneLine(snapshot.Daemon.Detail, 96))
+                    : SanitizeSafeStatusDetail(snapshot.Daemon.Detail, 96))
                 : ("Stopped", "Turn it on to connect AI tools"),
             TrayIconStatus.Warning => ResolveAttentionHeader(snapshot),
             _ => ("Checking Browxai...", "Reading status"),
@@ -697,7 +767,7 @@ public static class TrayFlyoutModel
                 Title: "Background service",
                 Detail: string.IsNullOrWhiteSpace(daemon.Detail)
                     ? "Error"
-                    : $"Error ({OperatorPromptModel.SanitizeOneLine(daemon.Detail, 60)})",
+                    : $"Error ({SanitizeSafeStatusDetail(daemon.Detail, 60)})",
                 State: TrayRowVisualState.Warning,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
@@ -707,7 +777,7 @@ public static class TrayFlyoutModel
                 Title: "Background service",
                 Detail: string.IsNullOrWhiteSpace(daemon.Detail)
                     ? "Unknown"
-                    : $"Unknown ({OperatorPromptModel.SanitizeOneLine(daemon.Detail, 60)})",
+                    : $"Unknown ({SanitizeSafeStatusDetail(daemon.Detail, 60)})",
                 State: TrayRowVisualState.Unknown,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
@@ -755,7 +825,7 @@ public static class TrayFlyoutModel
                 Title: "Desktop helper",
                 Detail: string.IsNullOrWhiteSpace(helper.Reason)
                     ? "Not answering"
-                    : $"Not answering ({OperatorPromptModel.SanitizeOneLine(helper.Reason, 48)})",
+                    : $"Not answering ({SanitizeSafeStatusDetail(helper.Reason, 48)})",
                 State: TrayRowVisualState.Warning,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
@@ -770,7 +840,7 @@ public static class TrayFlyoutModel
             snapshot.StartupMode,
             snapshot.StartupState,
             busy,
-            snapshot.StartupUnknownDetail);
+            SanitizeSafeStatusDetail(snapshot.StartupUnknownDetail, 60));
 
         var visual = presentation.VisualState switch
         {

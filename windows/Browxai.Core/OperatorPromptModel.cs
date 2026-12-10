@@ -318,15 +318,20 @@ public sealed class DesktopPromptCooldown
         public long CooldownUntilMs { get; set; }
     }
 
-    private readonly Func<long> _utcNowMs;
+    private readonly Func<long> _monotonicNowMs;
     private readonly Dictionary<string, DenialRecord> _records = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _lruOrder = new();
     private readonly Dictionary<string, LinkedListNode<string>> _lruNodes = new(StringComparer.Ordinal);
     private Guid? _pendingLease;
 
-    public DesktopPromptCooldown(Func<long>? utcNowMs = null)
+    /// <summary>
+    /// Create a prompt cooldown gate backed by a monotonic millisecond clock
+    /// (<see cref="Environment.TickCount64"/> by default so wall-clock jumps never
+    /// bypass or stall the 10-minute cooldown window).
+    /// </summary>
+    public DesktopPromptCooldown(Func<long>? monotonicNowMs = null)
     {
-        _utcNowMs = utcNowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        _monotonicNowMs = monotonicNowMs ?? (() => Environment.TickCount64);
     }
 
     public bool IsPending => _pendingLease.HasValue;
@@ -338,7 +343,7 @@ public sealed class DesktopPromptCooldown
         {
             return 0;
         }
-        var now = _utcNowMs();
+        var now = _monotonicNowMs();
         if (rec.CooldownUntilMs > now)
         {
             return rec.CooldownUntilMs - now;
@@ -396,7 +401,7 @@ public sealed class DesktopPromptCooldown
     /// </summary>
     public DesktopCooldownDenialOutcome RecordDenial(string canonicalIdentityKey)
     {
-        var now = _utcNowMs();
+        var now = _monotonicNowMs();
         if (!_records.TryGetValue(canonicalIdentityKey, out var rec))
         {
             rec = new DenialRecord();
@@ -862,10 +867,11 @@ public static class OperatorPromptModel
     }
 
     /// <summary>
-    /// Evaluate whether the "Always allow" checkbox may be offered (R4 to R7, S1):
+    /// Evaluate whether the "Always allow" checkbox may be offered (R4 to R7, S1, RFC 0025 P8):
     /// requires <c>rememberable == true</c> from daemon (keeps R7 env high-reach
-    /// non-rememberable), valid non-permabanned/non-self identity, verified signer
-    /// (unsigned apps NEVER rememberable), and respects P8 high-reach toggle.
+    /// non-rememberable), not in active denial cooldown (<paramref name="inCooldown"/> == false),
+    /// valid non-permabanned/non-self identity, verified signer (unsigned apps NEVER
+    /// rememberable), and respects P8 high-reach toggle.
     /// </summary>
     public static bool CanOfferAlwaysAllow(
         OperatorRequest request,
@@ -873,9 +879,10 @@ public static class OperatorPromptModel
         DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
-        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled)
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false)
     {
-        if (!alwaysAllowOfferEnabled)
+        if (!alwaysAllowOfferEnabled || inCooldown)
         {
             return false;
         }
@@ -1014,7 +1021,8 @@ public static class OperatorPromptModel
         DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
-        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled)
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false)
     {
         if (request.Kind != OperatorPromptKind.Approval)
         {
@@ -1030,7 +1038,8 @@ public static class OperatorPromptModel
                 platform,
                 windowsSelf,
                 alwaysAllowOfferEnabled,
-                highReachAlwaysAllowEnabled);
+                highReachAlwaysAllowEnabled,
+                inCooldown);
         }
 
         return BuildGenericApprovalPrompt(request, platform);
@@ -1042,7 +1051,8 @@ public static class OperatorPromptModel
         DoctorFindingPlatform platform,
         WindowsRuntimeSelfIdentity? windowsSelf,
         bool alwaysAllowOfferEnabled,
-        bool highReachAlwaysAllowEnabled)
+        bool highReachAlwaysAllowEnabled,
+        bool inCooldown)
     {
         var cleanDisplay = SanitizeOneLine(facts.DisplayName, AppNameMaxChars);
         var appName = string.IsNullOrEmpty(cleanDisplay) ? "an unnamed app" : cleanDisplay;
@@ -1098,7 +1108,8 @@ public static class OperatorPromptModel
             platform,
             windowsSelf,
             alwaysAllowOfferEnabled,
-            highReachAlwaysAllowEnabled);
+            highReachAlwaysAllowEnabled,
+            inCooldown);
 
         var accessory = PromptAccessory.None;
         string? alwaysAuthReason = null;
@@ -1301,7 +1312,8 @@ public static class OperatorPromptModel
         DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
-        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled)
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false)
     {
         var refusal = PromptOutcome.FromAnswer(new OperatorUIAnswer(request.Refusal));
         PromptAction action;
@@ -1335,6 +1347,7 @@ public static class OperatorPromptModel
                         || (string.IsNullOrEmpty(request.Category)
                             && EffectiveHighReachCategory(request, DesktopAppFacts.Empty, platform) is null);
                     var remember = alwaysAllowOfferEnabled
+                        && !inCooldown
                         && ret.RememberAlways
                         && content.CanRemember
                         && request.Rememberable
@@ -1394,11 +1407,49 @@ public static class OperatorPromptModel
 
     // --- Digest binding for single-use OwnerAuthProof (S5) ---
 
-    public static string ComputeApprovalAuthDigest(string requestId, string appOrScope, bool rememberAlways)
+    /// <summary>
+    /// Compute canonical length-prefixed SHA-256 digest binding a single-use
+    /// <see cref="OwnerAuthProof"/> to one prompt instance: request ID, scope,
+    /// verb (<c>open</c>/<c>launch</c>), target app/scope, session, remember flag,
+    /// and a per-prompt cryptographic random <paramref name="promptNonce"/> so a
+    /// proof minted for one flow or dismissed prompt can never validate in another.
+    /// </summary>
+    public static string ComputeApprovalAuthDigest(
+        string requestId,
+        string scope,
+        ApprovalVerb verb,
+        string appOrTarget,
+        string session,
+        bool rememberAlways,
+        string promptNonce)
     {
-        var payload = Encoding.UTF8.GetBytes(
-            $"browxai-operator-prompt-auth-v1\nid:{requestId}\ntarget:{appOrScope}\nremember:{(rememberAlways ? "1" : "0")}\n");
-        return Convert.ToHexStringLower(SHA256.HashData(payload));
+        if (string.IsNullOrWhiteSpace(promptNonce) || promptNonce.Length < 16)
+        {
+            throw new ArgumentException("Per-prompt auth nonce must be at least 16 characters.", nameof(promptNonce));
+        }
+        var verbStr = verb == ApprovalVerb.Launch ? "launch" : "open";
+        var remStr = rememberAlways ? "1" : "0";
+        var transcript =
+            "browxai-operator-prompt-auth-v2\n" +
+            $"id:{requestId.Length}:{requestId}\n" +
+            $"scope:{scope.Length}:{scope}\n" +
+            $"verb:{verbStr.Length}:{verbStr}\n" +
+            $"target:{appOrTarget.Length}:{appOrTarget}\n" +
+            $"session:{session.Length}:{session}\n" +
+            $"remember:{remStr.Length}:{remStr}\n" +
+            $"nonce:{promptNonce.Length}:{promptNonce}\n";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(transcript)));
+    }
+
+    public static string CooldownNotice(string appName, int minutes)
+    {
+        var safeName = SanitizeOneLine(appName, AppNameMaxChars);
+        if (string.IsNullOrEmpty(safeName))
+        {
+            safeName = "this app";
+        }
+        var mins = Math.Max(1, minutes);
+        return $"Paused requests for {safeName} for {mins} min after {DesktopPromptCooldown.DenialThreshold} denials.";
     }
 
     // --- Localized notices and passive toasts (S3) ---
@@ -1517,17 +1568,21 @@ public enum PromptFlowPhaseKind
 public sealed class OperatorPromptFlow
 {
     private const int AbandonedPersistingCap = 32;
+    private const int InvalidatedDigestCap = 256;
 
     private readonly DoctorFindingPlatform _platform;
     private readonly WindowsRuntimeSelfIdentity? _windowsSelf;
     private readonly bool _alwaysAllowOfferEnabled;
     private readonly bool _highReachAlwaysAllowEnabled;
     private readonly bool _asyncDesktopFacts;
-    private readonly Func<OperatorRequest, DesktopAppFacts, PromptContent> _buildContent;
+    private readonly DesktopPromptCooldown _cooldown;
+    private readonly Func<OperatorRequest, DesktopAppFacts, bool, PromptContent> _buildContent;
 
     private readonly Queue<OperatorRequest> _waiting = new();
     private readonly Dictionary<string, string> _abandonedPersisting = new(StringComparer.Ordinal);
     private readonly Queue<string> _abandonedOrder = new();
+    private readonly HashSet<string> _invalidatedAuthDigests = new(StringComparer.Ordinal);
+    private readonly Queue<string> _invalidatedDigestOrder = new();
 
     private OperatorRequest? _activeRequest;
     private PromptContent? _activeContent;
@@ -1535,10 +1590,13 @@ public sealed class OperatorPromptFlow
     private bool _authRememberAlways;
     private string? _authAppName;
     private string? _expectedAuthDigest;
+    private Guid? _activeCooldownLease;
+    private string? _activeCooldownKey;
 
     public PromptFlowPhaseKind Phase { get; private set; } = PromptFlowPhaseKind.Idle;
     public int WaitingCount => _waiting.Count;
     public string? ExpectedAuthDigest => _expectedAuthDigest;
+    public DesktopPromptCooldown Cooldown => _cooldown;
 
     public OperatorPromptFlow(
         DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
@@ -1546,20 +1604,58 @@ public sealed class OperatorPromptFlow
         bool alwaysAllowOfferEnabled = OperatorPromptModel.DesktopAlwaysAllowOfferEnabled,
         bool highReachAlwaysAllowEnabled = OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
         bool asyncDesktopFacts = false,
-        Func<OperatorRequest, DesktopAppFacts, PromptContent>? contentBuilder = null)
+        Func<OperatorRequest, DesktopAppFacts, PromptContent>? contentBuilder = null,
+        DesktopPromptCooldown? cooldown = null)
     {
         _platform = platform;
         _windowsSelf = windowsSelf;
         _alwaysAllowOfferEnabled = alwaysAllowOfferEnabled;
         _highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled;
         _asyncDesktopFacts = asyncDesktopFacts;
-        _buildContent = contentBuilder ?? ((req, facts) => OperatorPromptModel.BuildPromptContent(
-            req,
+        _cooldown = cooldown ?? new DesktopPromptCooldown();
+        _buildContent = contentBuilder is not null
+            ? (req, facts, inCooldown) =>
+            {
+                var built = contentBuilder(req, facts);
+                if (inCooldown && built.CanRemember)
+                {
+                    return built with
+                    {
+                        CanRemember = false,
+                        Accessory = built.Accessory.Kind == PromptAccessoryKind.AlwaysAllow
+                            ? PromptAccessory.None
+                            : built.Accessory,
+                        AlwaysAuthenticationReason = null,
+                    };
+                }
+                return built;
+            }
+            : ((req, facts, inCooldown) => OperatorPromptModel.BuildPromptContent(
+                req,
+                facts,
+                _platform,
+                _windowsSelf,
+                _alwaysAllowOfferEnabled,
+                _highReachAlwaysAllowEnabled,
+                inCooldown));
+    }
+
+    /// <summary>
+    /// Check whether Always Allow is eligible for <paramref name="request"/> in this
+    /// flow (strictly false while the identity is in active denial cooldown).
+    /// </summary>
+    public bool AlwaysAllowEligible(OperatorRequest request, DesktopAppFacts facts)
+    {
+        var key = CanonicalCooldownKey(request);
+        var inCooldown = key is not null && _cooldown.IsInCooldown(key);
+        return OperatorPromptModel.CanOfferAlwaysAllow(
+            request,
             facts,
             _platform,
             _windowsSelf,
             _alwaysAllowOfferEnabled,
-            _highReachAlwaysAllowEnabled));
+            _highReachAlwaysAllowEnabled,
+            inCooldown);
     }
 
     public IReadOnlyList<PromptUIEffect> Present(OperatorRequest request)
@@ -1573,13 +1669,38 @@ public sealed class OperatorPromptFlow
             _waiting.Enqueue(request);
             return [];
         }
+
+        var cooldownKey = CanonicalCooldownKey(request);
+        if (cooldownKey is not null)
+        {
+            var begin = _cooldown.BeginPrompt(cooldownKey);
+            if (begin.Status == PromptBeginStatus.Cooldown)
+            {
+                var label = _platform == DoctorFindingPlatform.Windows
+                    ? (OperatorPromptModel.FormatWindowsCanonicalIdentity(request.App) ?? "this app")
+                    : OperatorPromptModel.SanitizeOneLine(request.App, OperatorPromptModel.AppNameMaxChars);
+                return
+                [
+                    PromptUIEffect.FromAnswer(request.Id, new OperatorUIAnswer(OperatorDecision.Deny)),
+                    PromptUIEffect.FromNotice(OperatorPromptModel.CooldownNotice(label, begin.CooldownRemainingMinutes)),
+                ];
+            }
+            if (begin.Status == PromptBeginStatus.Busy)
+            {
+                return [PromptUIEffect.FromAnswer(request.Id, new OperatorUIAnswer(OperatorDecision.Deny))];
+            }
+            _activeCooldownLease = begin.LeaseToken;
+            _activeCooldownKey = cooldownKey;
+        }
+
         if (_asyncDesktopFacts && OperatorPromptModel.IsDesktopApprovalShowable(request, _platform))
         {
             Phase = PromptFlowPhaseKind.ResolvingFacts;
             _activeRequest = request;
             return [PromptUIEffect.ResolveAppFacts(request.Id, request.App)];
         }
-        var shown = _buildContent(request, DesktopAppFacts.Empty);
+        var inCooldown = cooldownKey is not null && _cooldown.IsInCooldown(cooldownKey);
+        var shown = _buildContent(request, DesktopAppFacts.Empty, inCooldown);
         Phase = PromptFlowPhaseKind.Alert;
         _activeRequest = request;
         _activeContent = shown;
@@ -1592,7 +1713,8 @@ public sealed class OperatorPromptFlow
         {
             return [];
         }
-        var shown = _buildContent(_activeRequest, facts);
+        var inCooldown = _activeCooldownKey is not null && _cooldown.IsInCooldown(_activeCooldownKey);
+        var shown = _buildContent(_activeRequest, facts, inCooldown);
         Phase = PromptFlowPhaseKind.Alert;
         _activeContent = shown;
         return [PromptUIEffect.Show(id, shown)];
@@ -1623,6 +1745,7 @@ public sealed class OperatorPromptFlow
         if (Phase == PromptFlowPhaseKind.Alert && _activeRequest?.Id == id)
         {
             var kind = _activeRequest.Kind;
+            ReleaseCooldownLease();
             Phase = PromptFlowPhaseKind.Closing;
             _closingId = id;
             _activeRequest = null;
@@ -1633,6 +1756,9 @@ public sealed class OperatorPromptFlow
         if (Phase == PromptFlowPhaseKind.Authenticating && _activeRequest?.Id == id)
         {
             var kind = _activeRequest.Kind;
+            // Invalidate the in-flight prompt's auth digest so any late proof
+            // arriving after cancel/dismiss cannot validate even on ID reuse.
+            InvalidateDigest(_expectedAuthDigest);
             ResetActive();
             var effects = WithNotice(kind, PromptUIEffect.CancelAuthentication(id));
             effects.AddRange(Promote());
@@ -1689,6 +1815,7 @@ public sealed class OperatorPromptFlow
 
         if (Phase == PromptFlowPhaseKind.Alert && _activeRequest is { } req && req.Id == id && _activeContent is { } shown)
         {
+            var inCooldown = _activeCooldownKey is not null && _cooldown.IsInCooldown(_activeCooldownKey);
             var outcome = OperatorPromptModel.EvaluateOutcome(
                 req,
                 shown,
@@ -1696,12 +1823,21 @@ public sealed class OperatorPromptFlow
                 _platform,
                 _windowsSelf,
                 _alwaysAllowOfferEnabled,
-                _highReachAlwaysAllowEnabled);
+                _highReachAlwaysAllowEnabled,
+                inCooldown);
 
             if (outcome.Kind == PromptOutcomeKind.Authenticate)
             {
                 var target = string.IsNullOrEmpty(req.App) ? req.Scope : req.App;
-                var digest = OperatorPromptModel.ComputeApprovalAuthDigest(req.Id, target, outcome.RememberAlways);
+                var promptNonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+                var digest = OperatorPromptModel.ComputeApprovalAuthDigest(
+                    req.Id,
+                    req.Scope,
+                    OperatorPromptModel.VerbOf(req),
+                    target,
+                    req.Session,
+                    outcome.RememberAlways,
+                    promptNonce);
                 Phase = PromptFlowPhaseKind.Authenticating;
                 _activeContent = null;
                 _authRememberAlways = outcome.RememberAlways;
@@ -1710,11 +1846,26 @@ public sealed class OperatorPromptFlow
                 return [PromptUIEffect.Authenticate(id, outcome.AuthReason!, digest)];
             }
 
+            var cooldownKey = _activeCooldownKey;
+            var appName = shown.AppName ?? "this app";
             ResetActive();
             var effects = new List<PromptUIEffect> { PromptUIEffect.FromAnswer(id, outcome.Answer!) };
             if (outcome.Notice is not null)
             {
                 effects.Add(PromptUIEffect.FromNotice(outcome.Notice));
+            }
+            // Record explicit operator denials (button press or Escape) toward the
+            // 3-denial / 10-minute cooldown; abandoned alerts do not count.
+            if (cooldownKey is not null
+                && outcome.Answer?.Decision == OperatorDecision.Deny
+                && ret.Press.Kind is PromptPressKind.Button or PromptPressKind.Escape)
+            {
+                var denial = _cooldown.RecordDenial(cooldownKey);
+                if (denial.InCooldown)
+                {
+                    var mins = (int)Math.Max(1, Math.Ceiling(DesktopPromptCooldown.DurationMs / 60_000.0));
+                    effects.Add(PromptUIEffect.FromNotice(OperatorPromptModel.CooldownNotice(appName, mins)));
+                }
             }
             effects.AddRange(Promote());
             return effects;
@@ -1725,7 +1876,8 @@ public sealed class OperatorPromptFlow
 
     /// <summary>
     /// Complete authentication using a single-use, digest-bound <see cref="OwnerAuthProofResult"/>
-    /// (RFC 0028 section 4.2, S5). Any missing, replayed, or mismatched proof fails closed to Deny.
+    /// (RFC 0028 section 4.2, S5). Unproved approvals are structurally impossible:
+    /// any missing, invalidated, replayed, or mismatched proof fails closed to Deny.
     /// </summary>
     public IReadOnlyList<PromptUIEffect> AuthenticationFinished(string id, OwnerAuthProofResult proofResult)
     {
@@ -1738,6 +1890,7 @@ public sealed class OperatorPromptFlow
         if (!proofResult.IsAuthenticated
             || proofResult.Proof is null
             || string.IsNullOrEmpty(expected)
+            || _invalidatedAuthDigests.Contains(expected)
             || !proofResult.Proof.Consume(expected))
         {
             var status = proofResult.Status == OwnerAuthenticationResult.Authenticated
@@ -1749,25 +1902,9 @@ public sealed class OperatorPromptFlow
         return CompleteAuthSuccess(req);
     }
 
-    /// <summary>
-    /// Complete authentication from a raw <see cref="OwnerAuthenticationResult"/>
-    /// (for compatibility with shared golden test fixtures).
-    /// </summary>
-    public IReadOnlyList<PromptUIEffect> AuthenticationFinished(string id, OwnerAuthenticationResult result)
-    {
-        if (Phase != PromptFlowPhaseKind.Authenticating || _activeRequest is not { } req || req.Id != id)
-        {
-            return [];
-        }
-        if (result != OwnerAuthenticationResult.Authenticated)
-        {
-            return CompleteAuthFailure(req, result);
-        }
-        return CompleteAuthSuccess(req);
-    }
-
     private IReadOnlyList<PromptUIEffect> CompleteAuthFailure(OperatorRequest req, OwnerAuthenticationResult status)
     {
+        InvalidateDigest(_expectedAuthDigest);
         ResetActive();
         var effects = new List<PromptUIEffect>
         {
@@ -1786,6 +1923,8 @@ public sealed class OperatorPromptFlow
     {
         var rememberAlways = _authRememberAlways;
         var appName = _authAppName ?? "an unnamed app";
+        var cooldownKey = _activeCooldownKey;
+        var inCooldown = cooldownKey is not null && _cooldown.IsInCooldown(cooldownKey);
         var highReachAllowed = _highReachAlwaysAllowEnabled
             || (string.IsNullOrEmpty(req.Category)
                 && OperatorPromptModel.EffectiveHighReachCategory(req, DesktopAppFacts.Empty, _platform) is null);
@@ -1794,6 +1933,7 @@ public sealed class OperatorPromptFlow
             : DesktopIdentity.IsBuiltInPermabanned(req.App, _platform);
 
         if (_alwaysAllowOfferEnabled
+            && !inCooldown
             && rememberAlways
             && req.Rememberable
             && OperatorPromptModel.IsDesktopApprovalShowable(req, _platform)
@@ -1806,6 +1946,10 @@ public sealed class OperatorPromptFlow
             return [PromptUIEffect.PersistAlwaysAllow(req.Id, req.App)];
         }
 
+        if (cooldownKey is not null)
+        {
+            _cooldown.RecordApproval(cooldownKey);
+        }
         ResetActive();
         var effects = new List<PromptUIEffect>
         {
@@ -1820,10 +1964,15 @@ public sealed class OperatorPromptFlow
         if (Phase == PromptFlowPhaseKind.Persisting && _activeRequest is { } req && req.Id == id)
         {
             var appName = _authAppName ?? "an unnamed app";
+            var cooldownKey = _activeCooldownKey;
             ResetActive();
             if (result == DesktopAlwaysAllowPersistResult.Cancelled)
             {
                 return Promote();
+            }
+            if (cooldownKey is not null)
+            {
+                _cooldown.RecordApproval(cooldownKey);
             }
             var remember = result == DesktopAlwaysAllowPersistResult.Saved
                 ? OperatorRemember.Saved
@@ -1851,6 +2000,32 @@ public sealed class OperatorPromptFlow
         return [];
     }
 
+    private string? CanonicalCooldownKey(OperatorRequest request)
+    {
+        if (!OperatorPromptModel.IsDesktopApprovalShowable(request, _platform))
+        {
+            return null;
+        }
+        if (_platform == DoctorFindingPlatform.Windows)
+        {
+            return OperatorChannelProtocol.TryParseWindowsDesktopIdentity(request.App)?.ComparisonKey;
+        }
+        return $"macos:bundle:{request.App.ToLowerInvariant()}";
+    }
+
+    private void InvalidateDigest(string? digest)
+    {
+        if (string.IsNullOrEmpty(digest) || !_invalidatedAuthDigests.Add(digest))
+        {
+            return;
+        }
+        _invalidatedDigestOrder.Enqueue(digest);
+        while (_invalidatedAuthDigests.Count > InvalidatedDigestCap && _invalidatedDigestOrder.Count > 0)
+        {
+            _invalidatedAuthDigests.Remove(_invalidatedDigestOrder.Dequeue());
+        }
+    }
+
     private void RecordAbandonedPersist(string id, string appName)
     {
         _abandonedPersisting[id] = appName;
@@ -1862,8 +2037,19 @@ public sealed class OperatorPromptFlow
         }
     }
 
+    private void ReleaseCooldownLease()
+    {
+        if (_activeCooldownLease is { } lease)
+        {
+            _cooldown.ReleasePrompt(lease);
+            _activeCooldownLease = null;
+        }
+        _activeCooldownKey = null;
+    }
+
     private void ResetActive()
     {
+        ReleaseCooldownLease();
         Phase = PromptFlowPhaseKind.Idle;
         _activeRequest = null;
         _activeContent = null;

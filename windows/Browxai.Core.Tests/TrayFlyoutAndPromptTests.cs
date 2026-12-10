@@ -109,13 +109,13 @@ public sealed class TrayFlyoutAndPromptTests
 
         // MSIX AUMID app shows Package Family Name + Store signer.
         var aumidReq = MakeWindowsDesktopRequest(
-            app: "aumid:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            app: "aumid:TestVendor.Notes_0000000000000!App",
             rememberable: true);
         var storeFacts = new DesktopAppFacts(
             DisplayName: "Notepad",
-            Signer: DesktopAppSigner.Store("Microsoft Corporation", "Microsoft.WindowsNotepad_8wekyb3d8bbwe"));
+            Signer: DesktopAppSigner.Store("Example Vendor", "TestVendor.Notes_0000000000000"));
         var storeContent = OperatorPromptModel.BuildPromptContent(aumidReq, storeFacts, DoctorFindingPlatform.Windows);
-        Assert.Equal("Microsoft.WindowsNotepad_8wekyb3d8bbwe (Signed by Microsoft Corporation)", storeContent.CanonicalIdentityLine);
+        Assert.Equal("TestVendor.Notes_0000000000000 (Signed by Example Vendor)", storeContent.CanonicalIdentityLine);
         Assert.True(storeContent.CanRemember);
 
         // Unsigned Windows app: shows Unsigned + warning slot + strictly hides Always Allow even when rememberable=true.
@@ -135,14 +135,15 @@ public sealed class TrayFlyoutAndPromptTests
     public void WindowsHighReachAndR7AndBuiltInPermabanRulesEnforced()
     {
         var runtimeSelf = new WindowsRuntimeSelfIdentity(
-            PackageFamilyName: "Kalebtec.Browxai_8wekyb3d8bbwe",
-            PackageRootPath: @"C:\Program Files\WindowsApps\Kalebtec.Browxai_1.0.0.0_x64__8wekyb3d8bbwe");
+            PackageFamilyName: "Example.Browxai_0000000000000",
+            PackageRootPath: @"C:\Program Files\WindowsApps\Example.Browxai_1.0.0.0_x64__0000000000000",
+            InstallRootPath: @"C:\Apps\BrowxaiUnpackaged");
 
         // R7: high-reach env-listed app arrives with rememberable=false -> prompts with risk warning, box hidden.
         var r7Terminal = MakeWindowsDesktopRequest(
             app: @"path:C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
             rememberable: false);
-        var signedMs = new DesktopAppFacts("Windows PowerShell", DesktopAppSigner.Authenticode("Microsoft Corporation", "CN=Microsoft"));
+        var signedMs = new DesktopAppFacts("Windows PowerShell", DesktopAppSigner.Authenticode("Example OS Vendor", "CN=ExampleOS"));
 
         var r7Content = OperatorPromptModel.BuildPromptContent(r7Terminal, signedMs, DoctorFindingPlatform.Windows, runtimeSelf);
         Assert.False(r7Terminal.GrantAllowed); // Person-only scope never allows approve_actions grant!
@@ -151,7 +152,10 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.False(r7Content.CanRemember);
         Assert.Equal(PromptAccessoryKind.None, r7Content.Accessory.Kind);
 
-        // P8: signed high-reach app with rememberable=true shows risk warning AND Always Allow checkbox with high-reach help text.
+        // RFC 0025 Slice P8 (owner ruling 2026-12-07, macOS parity): a signed high-reach app
+        // with daemon `rememberable=true` (not R7 env-only) prompts with the category risk
+        // warning, requires owner auth, and offers the unchecked Always Allow checkbox with
+        // high-reach notice-on-use copy.
         var p8Terminal = r7Terminal with { Rememberable = true };
         var p8Content = OperatorPromptModel.BuildPromptContent(p8Terminal, signedMs, DoctorFindingPlatform.Windows, runtimeSelf);
         Assert.Contains("is a terminal", p8Content.Informative, StringComparison.Ordinal);
@@ -163,9 +167,18 @@ public sealed class TrayFlyoutAndPromptTests
             p8Terminal, signedMs, DoctorFindingPlatform.Windows, runtimeSelf, highReachAlwaysAllowEnabled: false);
         Assert.False(preP8Content.CanRemember);
 
-        // Self-app and built-in Permaban entries can NEVER offer Always Allow.
-        var selfReq = MakeWindowsDesktopRequest(app: "aumid:Kalebtec.Browxai_8wekyb3d8bbwe!App", rememberable: true);
+        // Active cooldown always hides Always Allow even on signed rememberable apps.
+        var cooldownContent = OperatorPromptModel.BuildPromptContent(
+            p8Terminal, signedMs, DoctorFindingPlatform.Windows, runtimeSelf, inCooldown: true);
+        Assert.False(cooldownContent.CanRemember);
+        Assert.Equal(PromptAccessoryKind.None, cooldownContent.Accessory.Kind);
+
+        // Self-app (packaged PFN, unpackaged node.exe) and built-in Permaban entries can NEVER offer Always Allow.
+        var selfReq = MakeWindowsDesktopRequest(app: "aumid:Example.Browxai_0000000000000!App", rememberable: true);
         Assert.False(OperatorPromptModel.CanOfferAlwaysAllow(selfReq, signedMs, DoctorFindingPlatform.Windows, runtimeSelf));
+
+        var bundledNodeReq = MakeWindowsDesktopRequest(app: @"path:C:\Apps\BrowxaiUnpackaged\Resources\node\node.exe", rememberable: true);
+        Assert.False(OperatorPromptModel.CanOfferAlwaysAllow(bundledNodeReq, signedMs, DoctorFindingPlatform.Windows, runtimeSelf));
 
         var uacReq = MakeWindowsDesktopRequest(app: @"path:C:\Windows\System32\consent.exe", rememberable: true);
         Assert.False(OperatorPromptModel.CanOfferAlwaysAllow(uacReq, signedMs, DoctorFindingPlatform.Windows, runtimeSelf));
@@ -251,39 +264,81 @@ public sealed class TrayFlyoutAndPromptTests
     // --- S5: Single-use, digest-bound OwnerAuthProof in OperatorPromptFlow ---
 
     [Fact]
-    public void PromptFlowEnforcesSingleUseDigestBoundOwnerAuthProof()
+    public void PromptFlowEnforcesSingleUseDigestBoundNonceScopedOwnerAuthProof()
     {
         var req = MakeWindowsDesktopRequest(rememberable: true);
-        var facts = new DesktopAppFacts("Notepad++", DesktopAppSigner.Authenticode("Don Ho", "CN=DonHo"));
+        var facts = new DesktopAppFacts("Notepad++", DesktopAppSigner.Authenticode("Example Author", "CN=ExampleAuthor"));
 
-        // 1. Wrong digest proof fails closed to Deny.
-        var flowWrong = new OperatorPromptFlow(
+        // 1. Forged Authenticated status with null proof fails closed to Deny (S5: no unproved approval).
+        var flowNoProof = new OperatorPromptFlow(
             platform: DoctorFindingPlatform.Windows,
             contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows));
-        flowWrong.Present(req);
-        var authEffects = flowWrong.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
-        Assert.Single(authEffects);
-        Assert.Equal(PromptUIEffectKind.Authenticate, authEffects[0].Kind);
-        var expectedDigest = authEffects[0].AuthChangeDigest!;
+        flowNoProof.Present(req);
+        var authNoProof = flowNoProof.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        Assert.Single(authNoProof);
+        var forgedResult = new OwnerAuthProofResult(OwnerAuthenticationResult.Authenticated, Proof: null);
+        var forgedFinish = flowNoProof.AuthenticationFinished(req.Id, forgedResult);
+        Assert.Equal(OperatorDecision.Deny, forgedFinish.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+        Assert.DoesNotContain(forgedFinish, e => e.Kind == PromptUIEffectKind.PersistAlwaysAllow);
 
-        var wrongProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+        // 2. Cross-flow proof isolation: proof minted for Flow A is rejected in Flow B even with identical request ID.
+        var flowA = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows));
+        var flowB = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows));
+        flowA.Present(req);
+        flowB.Present(req);
+        var authA = flowA.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        var authB = flowB.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        Assert.NotEqual(authA[0].AuthChangeDigest, authB[0].AuthChangeDigest);
+
+        var proofFromFlowA = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
             new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
-            authEffects[0].AuthReason!,
-            "0000000000000000000000000000000000000000000000000000000000000000");
-        var wrongFinish = flowWrong.AuthenticationFinished(req.Id, wrongProof);
-        Assert.Equal(OperatorDecision.Deny, wrongFinish.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
-        Assert.DoesNotContain(wrongFinish, e => e.Kind == PromptUIEffectKind.PersistAlwaysAllow);
+            authA[0].AuthReason!,
+            authA[0].AuthChangeDigest!);
+        var crossFlowFinish = flowB.AuthenticationFinished(req.Id, proofFromFlowA);
+        Assert.Equal(OperatorDecision.Deny, crossFlowFinish.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+        Assert.DoesNotContain(crossFlowFinish, e => e.Kind == PromptUIEffectKind.PersistAlwaysAllow);
+        Assert.False(proofFromFlowA.Proof!.IsConsumed);
 
-        // 2. Valid proof is consumed once, persists Always Allow, and cannot be replayed.
+        // 3. Dismissed during Authenticating invalidates in-flight proof even if the same request ID is reused.
+        var flowDismiss = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows));
+        flowDismiss.Present(req);
+        var authBeforeDismiss = flowDismiss.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        var staleProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            authBeforeDismiss[0].AuthReason!,
+            authBeforeDismiss[0].AuthChangeDigest!);
+
+        var dismissEffects = flowDismiss.Dismissed(req.Id, OperatorAbandonCause.Cancelled);
+        Assert.Contains(dismissEffects, e => e.Kind == PromptUIEffectKind.CancelAuthentication);
+        Assert.Equal(PromptFlowPhaseKind.Idle, flowDismiss.Phase);
+
+        // Late proof arriving after cancel does nothing.
+        Assert.Empty(flowDismiss.AuthenticationFinished(req.Id, staleProof));
+
+        // Re-presenting a new prompt with the exact same request ID gets a new nonce; stale proof fails closed.
+        flowDismiss.Present(req);
+        var authReused = flowDismiss.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        Assert.NotEqual(authBeforeDismiss[0].AuthChangeDigest, authReused[0].AuthChangeDigest);
+        var staleOnReused = flowDismiss.AuthenticationFinished(req.Id, staleProof);
+        Assert.Equal(OperatorDecision.Deny, staleOnReused.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+        Assert.DoesNotContain(staleOnReused, e => e.Kind == PromptUIEffectKind.PersistAlwaysAllow);
+
+        // 4. Valid proof is consumed once, persists Always Allow, and cannot be replayed.
         var flowGood = new OperatorPromptFlow(
             platform: DoctorFindingPlatform.Windows,
             contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows));
         flowGood.Present(req);
-        var authEffects2 = flowGood.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        var authGood = flowGood.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
         var validProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
             new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
-            authEffects2[0].AuthReason!,
-            expectedDigest);
+            authGood[0].AuthReason!,
+            authGood[0].AuthChangeDigest!);
         Assert.True(validProof.IsAuthenticated);
 
         var persistEffects = flowGood.AuthenticationFinished(req.Id, validProof);
@@ -301,6 +356,146 @@ public sealed class TrayFlyoutAndPromptTests
         flowGood.AlertReturned(req.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
         var replayEffects = flowGood.AuthenticationFinished(req.Id, validProof);
         Assert.Equal(OperatorDecision.Deny, replayEffects.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+    }
+
+    [Fact]
+    public void PromptFlowWiresCooldownHidesAlwaysAllowAndSharesCaseInsensitiveAumidBucket()
+    {
+        var tickMs = 500_000L;
+        var cooldown = new DesktopPromptCooldown(() => tickMs);
+        var facts = new DesktopAppFacts(
+            DisplayName: "Notes",
+            Signer: DesktopAppSigner.Store("Example Vendor", "TestVendor.Notes_0000000000000"));
+        var flow = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, facts, DoctorFindingPlatform.Windows),
+            cooldown: cooldown);
+
+        var reqLower = MakeWindowsDesktopRequest(app: "aumid:testvendor.notes_0000000000000!app", rememberable: true) with { Id = "req_cd_1" };
+        var reqUpper = MakeWindowsDesktopRequest(app: "aumid:TESTVENDOR.NOTES_0000000000000!APP", rememberable: true) with { Id = "req_cd_2" };
+        var reqMixed = MakeWindowsDesktopRequest(app: "aumid:TestVendor.Notes_0000000000000!App", rememberable: true) with { Id = "req_cd_3" };
+        var reqBlocked = MakeWindowsDesktopRequest(app: "aumid:TestVendor.Notes_0000000000000!App", rememberable: true) with { Id = "req_cd_4" };
+
+        Assert.True(flow.AlwaysAllowEligible(reqLower, facts));
+
+        // 3 explicit denials across case-variant AUMIDs engage the shared 10-min cooldown.
+        foreach (var r in new[] { reqLower, reqUpper, reqMixed })
+        {
+            var shown = flow.Present(r);
+            Assert.Contains(shown, e => e.Kind == PromptUIEffectKind.Show);
+            var denied = flow.AlertReturned(r.Id, new PromptReturn(PromptPress.Button(0)));
+            Assert.Equal(OperatorDecision.Deny, denied.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+            tickMs += 30_000;
+        }
+
+        Assert.False(flow.AlwaysAllowEligible(reqBlocked, facts));
+
+        // 4th prompt is immediately denied without showing an alert, with a cooldown notice.
+        var fourth = flow.Present(reqBlocked);
+        Assert.DoesNotContain(fourth, e => e.Kind == PromptUIEffectKind.Show);
+        Assert.Equal(OperatorDecision.Deny, fourth.First(e => e.Kind == PromptUIEffectKind.Answer).Answer!.Decision);
+        Assert.Contains(fourth, e => e.Kind == PromptUIEffectKind.Notice && e.Notice!.Contains("Paused requests", StringComparison.Ordinal));
+        Assert.Equal(PromptFlowPhaseKind.Idle, flow.Phase);
+
+        // Advance monotonic clock past 10 minutes: cooldown expires and Always Allow is eligible again.
+        tickMs += DesktopPromptCooldown.DurationMs;
+        Assert.True(flow.AlwaysAllowEligible(reqBlocked, facts));
+        var fifth = flow.Present(reqBlocked with { Id = "req_cd_5" });
+        Assert.Contains(fifth, e => e.Kind == PromptUIEffectKind.Show);
+    }
+
+    [Fact]
+    public void WindowsPlatformPromptEndToEndSuiteCoversDesktopAndHumanKinds()
+    {
+        var runtimeSelf = new WindowsRuntimeSelfIdentity(
+            PackageFamilyName: "Example.Browxai_0000000000000",
+            InstallRootPath: @"C:\Apps\BrowxaiUnpackaged");
+        var signedFacts = new DesktopAppFacts(
+            DisplayName: "Contoso Writer",
+            Signer: DesktopAppSigner.Authenticode("Contoso Ltd", "CN=Contoso"));
+
+        // 1. Windows desktop launch approval (Allow once via real OwnerAuthProof).
+        var launchReq = MakeWindowsDesktopRequest(
+            app: @"path:C:\Program Files\Contoso\writer.exe",
+            tool: "desktop_app_launch",
+            rememberable: true);
+        var flow = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            windowsSelf: runtimeSelf,
+            contentBuilder: (r, _) => OperatorPromptModel.BuildPromptContent(r, signedFacts, DoctorFindingPlatform.Windows, runtimeSelf));
+
+        var showLaunch = flow.Present(launchReq);
+        var launchContent = showLaunch.Single(e => e.Kind == PromptUIEffectKind.Show).Content!;
+        Assert.Equal("Let AI open Contoso Writer?", launchContent.Title);
+        Assert.Contains("writer.exe (Signed by Contoso Ltd)", launchContent.Informative, StringComparison.Ordinal);
+        Assert.Contains("Windows Hello or your Windows password confirms Allow.", launchContent.Informative, StringComparison.Ordinal);
+        Assert.True(launchContent.CanRemember);
+
+        var authReq = flow.AlertReturned(launchReq.Id, new PromptReturn(PromptPress.Button(1), RememberAlways: false));
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            authReq[0].AuthReason!,
+            authReq[0].AuthChangeDigest!);
+        var approved = flow.AuthenticationFinished(launchReq.Id, proof);
+        var ans = approved.Single(e => e.Kind == PromptUIEffectKind.Answer).Answer!;
+        Assert.Equal(OperatorDecision.Approve, ans.Decision);
+        Assert.Null(ans.Remember);
+        Assert.Null(ans.Grant);
+
+        // 2. Windows await_human secret input: typed secret passes to Answer and never appears in shown text or notices.
+        const string typedSecret = "994-821-secret";
+        var secretInputReq = new OperatorRequest(
+            Id: "req_win_secret",
+            Session: "win-agent",
+            Kind: OperatorPromptKind.Input,
+            Scope: "",
+            Tool: "",
+            Summary: "",
+            Prompt: "Enter one-time code",
+            Choices: [],
+            Answers: [OperatorDecision.Done, OperatorDecision.Abort],
+            GrantScopes: [],
+            Truncated: false,
+            OmittedChoices: 0,
+            DaemonTimeoutMs: 120_000,
+            Secret: true);
+
+        var secretShow = flow.Present(secretInputReq);
+        var secretContent = secretShow.Single(e => e.Kind == PromptUIEffectKind.Show).Content!;
+        Assert.Equal(PromptAccessoryKind.SecretText, secretContent.Accessory.Kind);
+        Assert.Contains("Your text stays hidden as you type.", secretContent.Informative, StringComparison.Ordinal);
+
+        var secretDone = flow.AlertReturned(secretInputReq.Id, new PromptReturn(PromptPress.Button(0), Text: typedSecret));
+        var secretAns = secretDone.Single(e => e.Kind == PromptUIEffectKind.Answer).Answer!;
+        Assert.Equal(OperatorDecision.Done, secretAns.Decision);
+        Assert.Equal(typedSecret, secretAns.EffectiveValue.TextValue);
+        Assert.DoesNotContain(secretDone, e => e.Kind == PromptUIEffectKind.Notice && e.Notice!.Contains(typedSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(typedSecret, secretContent.Informative, StringComparison.Ordinal);
+
+        // 3. Windows await_human choose (> 3 choices uses dropdown accessory) and confirm.
+        var chooseReq = new OperatorRequest(
+            Id: "req_win_choose",
+            Session: "win-agent",
+            Kind: OperatorPromptKind.Choose,
+            Scope: "",
+            Tool: "",
+            Summary: "",
+            Prompt: "Pick environment",
+            Choices: ["Dev", "Stage", "Prod", "DR"],
+            Answers: [OperatorDecision.Done, OperatorDecision.Abort],
+            GrantScopes: [],
+            Truncated: false,
+            OmittedChoices: 0,
+            DaemonTimeoutMs: 60_000);
+        var chooseShow = flow.Present(chooseReq);
+        var chooseContent = chooseShow.Single(e => e.Kind == PromptUIEffectKind.Show).Content!;
+        Assert.Equal(PromptAccessoryKind.Choices, chooseContent.Accessory.Kind);
+        var chooseDone = flow.AlertReturned(chooseReq.Id, new PromptReturn(PromptPress.Button(1), Selected: 2));
+        var chooseAns = chooseDone.Single(e => e.Kind == PromptUIEffectKind.Answer).Answer!;
+        Assert.Equal(OperatorDecision.Done, chooseAns.Decision);
+        Assert.Equal(2, chooseAns.EffectiveValue.IndexValue);
+        var outgoing = OperatorChannelProtocol.BuildOutgoingAnswer(chooseReq, chooseAns);
+        Assert.Equal(OperatorDecision.Done, outgoing.Decision);
     }
 
     // --- S12 & S17: StartupTaskModel ---
@@ -579,5 +774,44 @@ public sealed class TrayFlyoutAndPromptTests
         hookCtrl.OnCrashOrExit();
         Assert.False(hookCtrl.IsVisible);
         Assert.False(hookCtrl.IsMouseHookInstalled);
+    }
+
+    [Fact]
+    public void TrayFlyoutMasksSecretShapesInDetailsFeedbackAndTooltips()
+    {
+        const string hexToken = "6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f6e6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f6e";
+        const string bearerSecret = "Bearer superSecretTokenValue12345";
+        const string jwtSecret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturePayloadXYZ";
+        // Construct a credential-bearing URL dynamically so no literal credential URI appears in source.
+        var credUrl = "https://" + "acct" + ":" + "s3cr3t!" + "@proxy.example.com:8443/api?key=topsecret#frag";
+
+        var errorSnap = new TrayStatusSnapshot(
+            Daemon: DaemonRuntimeState.Error($"pipe failed token={hexToken} {bearerSecret}"),
+            Helper: DesktopHelperRuntimeState.Unreachable($"rejected {credUrl}"),
+            StartupMode: StartupRegistrationMode.MsixStartupTask,
+            StartupState: WindowsStartupState.Unknown,
+            AppVersion: "0.30.0",
+            StartupUnknownDetail: $"jwt {jwtSecret}");
+
+        var vm = TrayFlyoutModel.BuildFlyoutModel(
+            errorSnap,
+            feedback: new TrayActionFeedback($"Start failed password=hunter2 {hexToken}"));
+
+        var allRendered = string.Join("\n", new[]
+        {
+            vm.Headline,
+            vm.Subline,
+            vm.Feedback ?? "",
+            vm.FooterVersionText,
+            vm.FooterTooltipText,
+        }.Concat(vm.Rows.Select(r => r.Detail)));
+
+        Assert.DoesNotContain(hexToken, allRendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("superSecretTokenValue12345", allRendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(jwtSecret, allRendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cr3t!", allRendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("topsecret", allRendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", allRendered, StringComparison.Ordinal);
+        Assert.Contains("[redacted]", allRendered, StringComparison.Ordinal);
     }
 }

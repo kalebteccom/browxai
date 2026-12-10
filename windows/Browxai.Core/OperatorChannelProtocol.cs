@@ -233,12 +233,15 @@ public sealed record OperatorDesktopOpenNoticeCheck(
 
 /// <summary>
 /// Runtime Windows self-app identity resolved via GetCurrentPackageFamilyName /
-/// Package.Current.Id.FamilyName so self-app Permaban checks stay accurate across
-/// versioned WindowsApps upgrades (RFC 0028 section 4.1).
+/// Package.Current.Id.FamilyName (MSIX) or install root and bundled executable
+/// paths (unpackaged mode) so self-app Permaban checks stay accurate across
+/// upgrades and cover bundled node.exe and helper binaries (RFC 0028 section 4.1).
 /// </summary>
 public sealed record WindowsRuntimeSelfIdentity(
     string? PackageFamilyName = null,
-    string? PackageRootPath = null);
+    string? PackageRootPath = null,
+    string? InstallRootPath = null,
+    IReadOnlyList<string>? BundledExecutablePaths = null);
 
 public enum WindowsDesktopIdentityForm
 {
@@ -255,9 +258,16 @@ public sealed record ParsedWindowsDesktopIdentity(
             ? $"aumid:{CanonicalValue}"
             : $"path:{CanonicalValue}";
 
+    /// <summary>
+    /// Canonical comparison key for deduplication, Permaban matching, and cooldown
+    /// bucketing. Both Windows <c>path:</c> and <c>aumid:</c> fold case via invariant
+    /// lower-casing (<see cref="StringComparison.OrdinalIgnoreCase"/> / NTFS upcase
+    /// approximation); the W2c/W2d Win32 adapter resolves junctions and symlinks with
+    /// <c>GetFinalPathNameByHandle</c> before handing paths to <c>Browxai.Core</c>.
+    /// </summary>
     public string ComparisonKey =>
         Form == WindowsDesktopIdentityForm.Aumid
-            ? $"windows:aumid:{CanonicalValue}"
+            ? $"windows:aumid:{CanonicalValue.ToLowerInvariant()}"
             : $"windows:path:{CanonicalValue.ToLowerInvariant()}";
 
     public string MatchKey =>
@@ -615,6 +625,7 @@ public static class OperatorChannelProtocol
     /// <summary>
     /// Compute HMAC-SHA-256 handshake proof keyed by <paramref name="token"/> over
     /// <c>browxai-operator/1\n&lt;role&gt;\n&lt;helloNonce&gt;\n&lt;daemonNonce&gt;</c>.
+    /// Rejects tokens shorter than <see cref="MinTokenLength"/> without echoing the token.
     /// </summary>
     public static string ComputeHandshakeProof(
         string token,
@@ -622,7 +633,19 @@ public static class OperatorChannelProtocol
         string helloNonce,
         string daemonNonce)
     {
+        if (string.IsNullOrEmpty(token) || token.Length < MinTokenLength)
+        {
+            throw new ArgumentException(
+                $"Operator token must be at least {MinTokenLength} characters.",
+                nameof(token));
+        }
         var key = Encoding.UTF8.GetBytes(token);
+        if (key.Length < MinTokenLength)
+        {
+            throw new ArgumentException(
+                $"Operator token must be at least {MinTokenLength} bytes.",
+                nameof(token));
+        }
         var message = Encoding.UTF8.GetBytes(
             $"browxai-operator/{ProtocolVersion}\n{ToWireString(role)}\n{helloNonce}\n{daemonNonce}");
         var mac = HMACSHA256.HashData(key, message);
@@ -1269,15 +1292,78 @@ public static class OperatorChannelProtocol
 
     // --- Windows desktop identity canonicalization and runtime self-app check ---
 
+    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// True when <paramref name="segment"/> matches a Windows DOS reserved device
+    /// name (<c>CON</c>, <c>PRN</c>, <c>AUX</c>, <c>NUL</c>, <c>COM1..COM9</c>,
+    /// <c>LPT1..LPT9</c>), case-insensitively with or without an extension.
+    /// </summary>
+    public static bool IsWindowsReservedDeviceSegment(string segment)
+    {
+        if (string.IsNullOrEmpty(segment))
+        {
+            return false;
+        }
+        var dot = segment.IndexOf('.');
+        var stem = dot >= 0 ? segment[..dot] : segment;
+        return WindowsReservedDeviceNames.Contains(stem);
+    }
+
+    /// <summary>
+    /// True when <paramref name="value"/> contains any Unicode Cc control character
+    /// (C0, DEL, or C1) or any Unicode bidi override/isolate/directional mark
+    /// (U+202A..U+202E, U+2066..U+2069, U+200E, U+200F, U+061C), or lone surrogates.
+    /// </summary>
+    public static bool HasBidiOrControlScalar(string value)
+    {
+        var span = value.AsSpan();
+        var i = 0;
+        while (i < span.Length)
+        {
+            if (Rune.DecodeFromUtf16(span[i..], out var rune, out var consumed)
+                != System.Buffers.OperationStatus.Done)
+            {
+                return true;
+            }
+            i += consumed;
+            var v = rune.Value;
+            if (v < 0x20
+                || (v >= 0x7F && v <= 0x9F)
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069)
+                || v == 0x200E
+                || v == 0x200F
+                || v == 0x061C
+                || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Control)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// Canonicalize a Windows <c>path:</c> value matching
-    /// <c>src/engine/adapters/desktop/desktop-identity.ts</c>: collapses <c>.</c> and
-    /// duplicate backslashes, and rejects UNC paths, forward slashes, colons past
-    /// index 1 (NTFS ADS), <c>..</c>, trailing separators/dots/spaces, and 8.3 short names.
+    /// <c>src/engine/adapters/desktop/desktop-identity.ts</c> with additional Windows
+    /// hardening: collapses <c>.</c> and duplicate backslashes, and rejects UNC paths,
+    /// forward slashes, colons past index 1 (NTFS ADS), <c>..</c>, trailing
+    /// separators/dots/spaces, 8.3 short names, Windows reserved device names
+    /// (<c>CON</c>/<c>PRN</c>/<c>AUX</c>/<c>NUL</c>/<c>COM1..9</c>/<c>LPT1..9</c>),
+    /// and bidi/Cc scalars. Case folding uses <see cref="StringComparison.OrdinalIgnoreCase"/>
+    /// as an NTFS upcase approximation; the W2c/W2d Win32 adapter resolves junctions
+    /// with <c>GetFinalPathNameByHandle</c> prior to passing paths here.
     /// </summary>
     public static string? CanonicalizeWindowsPath(string value)
     {
-        if (string.IsNullOrEmpty(value) || HasAsciiControlChar(value) || !WindowsPathPattern.IsMatch(value))
+        if (string.IsNullOrEmpty(value)
+            || HasBidiOrControlScalar(value)
+            || !WindowsPathPattern.IsMatch(value))
         {
             return null;
         }
@@ -1307,7 +1393,7 @@ public static class OperatorChannelProtocol
             {
                 return null;
             }
-            if (WindowsShortNamePattern.IsMatch(seg))
+            if (WindowsShortNamePattern.IsMatch(seg) || IsWindowsReservedDeviceSegment(seg))
             {
                 return null;
             }
@@ -1323,13 +1409,14 @@ public static class OperatorChannelProtocol
     /// <summary>
     /// Parse a Windows desktop identity (<c>aumid:&lt;AppUserModelID&gt;</c> or
     /// <c>path:&lt;C:\full\path\app.exe&gt;</c>), rejecting wildcards, padding,
-    /// control characters, or invalid path forms.
+    /// bidi overrides/isolates, Cc control characters, reserved device names,
+    /// or invalid path forms.
     /// </summary>
     public static ParsedWindowsDesktopIdentity? TryParseWindowsDesktopIdentity(string? raw)
     {
         if (string.IsNullOrEmpty(raw)
             || raw.Length > MaxDesktopIdChars
-            || HasAsciiControlChar(raw)
+            || HasBidiOrControlScalar(raw)
             || !string.Equals(raw.Trim(), raw, StringComparison.Ordinal))
         {
             return null;
@@ -1361,8 +1448,10 @@ public static class OperatorChannelProtocol
 
     /// <summary>
     /// Check whether a Windows identity matches Browxai itself, combining static
-    /// image-name entries (<c>browxai-desktop-helper.exe</c>, <c>Browxai.exe</c>) with
-    /// runtime Package Family Name and package-root resolution (RFC 0028 section 4.1).
+    /// image-name entries (<c>browxai-desktop-helper.exe</c>, <c>Browxai.exe</c>),
+    /// runtime MSIX Package Family Name and package-root resolution, and unpackaged
+    /// install-root and bundled executable paths (including bundled <c>node.exe</c>
+    /// and staged helper binaries; RFC 0028 section 4.1).
     /// </summary>
     public static bool IsWindowsSelfApp(
         string rawIdentity,
@@ -1394,20 +1483,50 @@ public static class OperatorChannelProtocol
                 return true;
             }
 
-            if (parsed.Form == WindowsDesktopIdentityForm.Path
-                && !string.IsNullOrWhiteSpace(runtimeSelf.PackageRootPath))
+            if (parsed.Form == WindowsDesktopIdentityForm.Path)
             {
-                var rootTrimmed = runtimeSelf.PackageRootPath.Trim().TrimEnd('\\');
-                var canonicalRoot = CanonicalizeWindowsPath(rootTrimmed);
-                if (canonicalRoot is not null
-                    && parsed.CanonicalValue.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase))
+                if (IsPathUnderRoot(parsed.CanonicalValue, runtimeSelf.PackageRootPath)
+                    || IsPathUnderRoot(parsed.CanonicalValue, runtimeSelf.InstallRootPath))
                 {
                     return true;
+                }
+
+                if (runtimeSelf.BundledExecutablePaths is { Count: > 0 } bundledPaths)
+                {
+                    foreach (var bundled in bundledPaths)
+                    {
+                        if (string.IsNullOrWhiteSpace(bundled))
+                        {
+                            continue;
+                        }
+                        var canonicalBundled = CanonicalizeWindowsPath(bundled.Trim());
+                        if (canonicalBundled is not null
+                            && string.Equals(parsed.CanonicalValue, canonicalBundled, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
         }
 
         return false;
+    }
+
+    private static bool IsPathUnderRoot(string canonicalPath, string? rootPath)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath))
+        {
+            return false;
+        }
+        var rootTrimmed = rootPath.Trim().TrimEnd('\\');
+        var canonicalRoot = CanonicalizeWindowsPath(rootTrimmed);
+        if (canonicalRoot is null)
+        {
+            return false;
+        }
+        return string.Equals(canonicalPath, canonicalRoot, StringComparison.OrdinalIgnoreCase)
+            || canonicalPath.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsWindowsBuiltInPermabanned(
