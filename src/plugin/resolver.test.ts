@@ -46,6 +46,81 @@ describe("readDeclaration", () => {
     expect(d.find((p) => p.name === "a")?.trust).toBe("local");
     expect(d.find((p) => p.name === "b")?.enabled).toBe(false);
   });
+
+  it("drops traversal, absolute, backslash, and non-package specifiers from plugins.json", () => {
+    const paths = pluginPaths(workspaceRoot);
+    mkdirSync(paths.root, { recursive: true });
+    writeFileSync(
+      paths.declarationFile,
+      JSON.stringify({
+        plugins: [
+          "good-plugin",
+          "@acme/valid-pkg",
+          "../../downloads/helper",
+          "/etc/passwd",
+          "..\\..\\evil",
+          "file:../local",
+          "git+https://example.com/p.git",
+          "https://example.com/p.tgz",
+          "UpperCase",
+          ".hidden",
+          "_private",
+        ],
+      }),
+    );
+    expect(readDeclaration(paths).map((d) => d.name)).toEqual(["good-plugin", "@acme/valid-pkg"]);
+
+    writeFileSync(
+      paths.declarationFile,
+      JSON.stringify({
+        plugins: {
+          "good-plugin": { enabled: true },
+          "../../evil": { enabled: true },
+          "file:../local": { enabled: true },
+        },
+      }),
+    );
+    expect(readDeclaration(paths).map((d) => d.name)).toEqual(["good-plugin"]);
+  });
+});
+
+describe("resolveDeclaredPlugin package-name hardening", () => {
+  it("refuses traversal names fail-closed even when a valid plugin sits at the traversal target", () => {
+    const paths = pluginPaths(workspaceRoot);
+    mkdirSync(paths.nodeModulesDir, { recursive: true });
+    // Plant a real, runnable plugin directly at `<workspace>/escaped-plugin`
+    // (reachable via `../../escaped-plugin` from `<workspace>/plugins/node_modules`).
+    const escapedDir = join(workspaceRoot, "escaped-plugin");
+    mkdirSync(escapedDir, { recursive: true });
+    writeFileSync(
+      join(escapedDir, "package.json"),
+      JSON.stringify({
+        name: "escaped-plugin",
+        version: "1.0.0",
+        browxai: { apiVersion: "1.0.0", namespace: "esc", register: "index.js" },
+      }),
+    );
+    writeFileSync(join(escapedDir, "index.js"), "export function register(){}");
+
+    for (const bad of [
+      "../../escaped-plugin",
+      "../../../../../../tmp/x",
+      escapedDir,
+      "..\\..\\escaped-plugin",
+      "file:../../escaped-plugin",
+      "git+https://example.com/p.git",
+      "https://example.com/pkg.tgz",
+      "@scope/a/b",
+      ".hidden",
+      "_private",
+    ]) {
+      const res = resolveDeclaredPlugin(paths, { name: bad, enabled: true });
+      expect(res.kind, bad).toBe("invalid-manifest");
+      if (res.kind === "invalid-manifest") {
+        expect(res.error, bad).toMatch(/invalid plugin package name/i);
+      }
+    }
+  });
 });
 
 function writeLockEntry(

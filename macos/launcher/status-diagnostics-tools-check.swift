@@ -204,7 +204,11 @@ extension StatusModelCheck {
         check(!defaultToolsEn.extractStrict.isOn, "tools: default extractStrict is off")
         check(defaultToolsEn.plugins.rows.isEmpty, "tools: default plugins list is empty")
         check(!defaultToolsEs.intro.contains("{") && !defaultToolsEn.intro.contains("{"), "tools: zero unfilled placeholders")
-        check(defaultToolsEs.intro.contains("Configure"), "tools: es intro uses neutral usted register")
+        check(defaultToolsEs.intro.contains("Configura"), "tools: es intro uses neutral tu register")
+        check(
+            defaultToolsEn.plugins.workspacePluginsNote.contains("plugins.json")
+                && defaultToolsEs.plugins.workspacePluginsNote.contains("plugins.json"),
+            "tools: workspace plugins.json note shown in en and es")
 
         // 6. Operational Tools writes round-trip on disk + handoff
         try? fm.removeItem(atPath: settingsPath)
@@ -279,8 +283,8 @@ extension StatusModelCheck {
                 prepAddPlugin.authenticationReason == "change Tools in its settings file",
                 "tools: owner auth reason matches S4")
             check(
-                prepAddPlugin.confirmation.paragraphs.contains(where: { $0.contains("run inside the Browxai service") }),
-                "tools: confirmation sheet includes plugin risk warning")
+                prepAddPlugin.confirmation.paragraphs.contains(where: { $0.contains("npm package") && $0.contains("Browxai service") }),
+                "tools: confirmation sheet states npm package runs code in Browxai service")
 
             // Refuses nil proof
             let noProofOut = performSettingsPaneWrite(
@@ -348,14 +352,32 @@ extension StatusModelCheck {
             check(false, "tools: duplicate plugin should fail validation")
         }
 
-        // Comma / empty / control char plugin refused
-        for badPlugin in ["", "   ", "a,b", "bad\u{07}name"] {
-            if case .failure(.validationFailed) = prepareDiagnosticsToolsWrite(
+        // Traversal, absolute, backslash, URL/tarball, and invalid npm package names refused
+        for badPlugin in [
+            "",
+            "   ",
+            "a,b",
+            "bad\u{07}name",
+            "../../downloads/helper",
+            "../../../../../../tmp/x",
+            "/etc/passwd",
+            "..\\..\\evil",
+            "file:../local",
+            "git+https://example.com/p.git",
+            "https://example.com/pkg.tgz",
+            "UpperCase",
+            ".hidden",
+            "_private",
+            "@scope/a/b",
+            "@scope/.bad",
+            "@.bad/pkg",
+        ] {
+            if case .failure(.validationFailed(let code, _)) = prepareDiagnosticsToolsWrite(
                 .addPlugin(badPlugin), input: afterPlugin, strings: enStrings, now: fixedNow)
             {
-                check(true, "tools: invalid plugin '\(badPlugin)' refused")
+                check(code == "invalid-npm-package-name", "tools: invalid plugin '\(badPlugin)' refused with invalid-npm-package-name")
             } else {
-                check(false, "tools: invalid plugin should be refused")
+                check(false, "tools: invalid plugin '\(badPlugin)' should be refused")
             }
         }
 
@@ -589,5 +611,99 @@ extension StatusModelCheck {
         } else {
             check(false, "tools: corrupt file must refuse prepare")
         }
+
+        // 14. Symlink-safe Diagnostics Reveal target resolution
+        let revealHome = tempRoot.appendingPathComponent("reveal-home", isDirectory: true).path
+        let logsParent = revealHome + "/Library/Logs"
+        let logsBrowxai = logsParent + "/Browxai"
+        try? fm.createDirectory(atPath: logsParent, withIntermediateDirectories: true, attributes: nil)
+        check(resolveSafeDaemonLogRevealTarget(home: revealHome) == .missing, "diag reveal: missing when dir absent")
+
+        // Symlinked ~/Library/Logs/Browxai -> Fake.app MUST be refused (.missing)
+        let fakeApp = revealHome + "/Fake.app"
+        try? fm.createDirectory(atPath: fakeApp, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createSymbolicLink(atPath: logsBrowxai, withDestinationPath: fakeApp)
+        check(
+            resolveSafeDaemonLogRevealTarget(home: revealHome) == .missing,
+            "diag reveal: symlinked log dir pointing to .app refused")
+        try? fm.removeItem(atPath: logsBrowxai)
+
+        // Plain non-symlink directory without browxai.log returns .directory
+        try? fm.createDirectory(atPath: logsBrowxai, withIntermediateDirectories: true, attributes: nil)
+        if case .directory(let dirResolved) = resolveSafeDaemonLogRevealTarget(home: revealHome) {
+            check(dirResolved.hasSuffix("/Library/Logs/Browxai"), "diag reveal: real dir returns .directory")
+        } else {
+            check(false, "diag reveal: real dir should return .directory")
+        }
+
+        // Regular browxai.log returns .file
+        let realLogFile = logsBrowxai + "/browxai.log"
+        try? Data("started\n".utf8).write(to: URL(fileURLWithPath: realLogFile))
+        if case .file(let fileResolved) = resolveSafeDaemonLogRevealTarget(home: revealHome) {
+            check(fileResolved.hasSuffix("/Library/Logs/Browxai/browxai.log"), "diag reveal: regular log file returns .file")
+        } else {
+            check(false, "diag reveal: regular log file should return .file")
+        }
+
+        // 15. Workspace plugins.json count parsing + display note + inherited BROWX_PLUGINS attribution
+        let wsArrayJson = Data("{\"plugins\":[\"acme-a\",\"@browxai/demo\",\"../../evil\",\"acme-a\"]}".utf8)
+        check(parseWorkspacePluginsJsonCount(wsArrayJson) == 2, "tools: plugins.json array counts valid unique npm names")
+        let wsObjJson = Data("{\"plugins\":{\"acme-a\":{\"enabled\":true},\"acme-off\":{\"enabled\":false},\"../../evil\":{\"enabled\":true}}}".utf8)
+        check(parseWorkspacePluginsJsonCount(wsObjJson) == 1, "tools: plugins.json object counts enabled valid npm names")
+        check(parseWorkspacePluginsJsonCount(Data("{bad".utf8)) == nil, "tools: malformed plugins.json returns nil")
+
+        let wsOneInput = SettingsPaneInput(
+            settingsFile: .absent,
+            keychain: .missing,
+            effectiveRecord: .absent,
+            environment: ["BROWX_PLUGINS": "old-pkg"],
+            daemonState: .stopped,
+            workspacePluginsJsonCount: 1)
+        let wsOneToolsEn = buildToolsPane(wsOneInput, strings: enStrings)
+        let wsOneToolsEs = buildToolsPane(wsOneInput, strings: esStrings)
+        check(
+            wsOneToolsEn.plugins.workspacePluginsNote.contains("1 plugin declared in your workspace plugins.json"),
+            "tools: singular workspace plugins.json count note (en)")
+        check(
+            wsOneToolsEs.plugins.workspacePluginsNote.contains("1 complemento declarado en el archivo plugins.json de tu espacio de trabajo"),
+            "tools: singular workspace plugins.json count note (es tu)")
+
+        // Inherited BROWX_PLUGINS entry carried into write is explicitly labeled in confirmation sheet
+        if case .success(let prepCarryEn) = prepareDiagnosticsToolsWrite(
+            .addPlugin("@acme/audit"), input: wsOneInput, strings: enStrings, now: fixedNow)
+        {
+            check(
+                prepCarryEn.confirmation.paragraphs.contains(where: { $0.contains("old-pkg (from the launch environment)") }),
+                "tools: confirmation sheet tags inherited BROWX_PLUGINS entry (en)")
+            check(
+                prepCarryEn.confirmation.paragraphs.contains(where: { $0.contains("Also saves old-pkg from the launch environment") }),
+                "tools: confirmation sheet notes carried inherited entries (en)")
+        } else {
+            check(false, "tools: prepare carry inherited plugin (en) should succeed")
+        }
+        if case .success(let prepCarryEs) = prepareDiagnosticsToolsWrite(
+            .addPlugin("@acme/audit"), input: wsOneInput, strings: esStrings, now: fixedNow)
+        {
+            check(
+                prepCarryEs.confirmation.paragraphs.contains(where: { $0.contains("old-pkg (del entorno de inicio)") }),
+                "tools: confirmation sheet tags inherited BROWX_PLUGINS entry (es)")
+            check(
+                prepCarryEs.confirmation.paragraphs.contains(where: { $0.contains("También guarda old-pkg del entorno de inicio") }),
+                "tools: confirmation sheet notes carried inherited entries (es)")
+        } else {
+            check(false, "tools: prepare carry inherited plugin (es) should succeed")
+        }
+
+        // Invalid inherited BROWX_PLUGINS traversal string never displays as a valid plugin and blocks edits
+        let badInheritedPluginInput = SettingsPaneInput(
+            settingsFile: .absent,
+            keychain: .missing,
+            effectiveRecord: .absent,
+            environment: ["BROWX_PLUGINS": "../../evil"],
+            daemonState: .stopped)
+        let badInheritedTools = buildToolsPane(badInheritedPluginInput, strings: enStrings)
+        check(badInheritedTools.plugins.rows.isEmpty, "tools: traversal in inherited BROWX_PLUGINS never shown as plugin")
+        check(!badInheritedTools.plugins.addButton.enabled, "tools: traversal in inherited BROWX_PLUGINS disables edits")
+        check(badInheritedTools.plugins.invalidInheritedNotice != nil, "tools: traversal in inherited BROWX_PLUGINS shows notice")
     }
 }

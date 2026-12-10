@@ -1165,13 +1165,13 @@
     <value>Diagnóstico</value>
   </data>
   <data name="diagnostics.pane.intro" xml:space="preserve">
-    <value>Gestione cuánto tiempo se conservan los registros de diagnóstico de sesión y abra el archivo de registro del servicio de Browxai.</value>
+    <value>Gestiona cuánto tiempo se conservan los registros de diagnóstico de sesión y abre el archivo de registro del servicio de Browxai.</value>
   </data>
   <data name="diagnostics.retention.title" xml:space="preserve">
     <value>Retención de diagnóstico</value>
   </data>
   <data name="diagnostics.retention.desc" xml:space="preserve">
-    <value>Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Use 0 para conservar todos los archivos de diagnóstico.</value>
+    <value>Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Usa 0 para conservar todos los archivos de diagnóstico.</value>
   </data>
   <data name="diagnostics.retention.keep-all" xml:space="preserve">
     <value>Conservar todo (0 días)</value>
@@ -1189,13 +1189,13 @@
     <value>Establecer retención de diagnóstico</value>
   </data>
   <data name="diagnostics.retention.prompt-body" xml:space="preserve">
-    <value>Introduzca el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.</value>
+    <value>Introduce el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.</value>
   </data>
   <data name="diagnostics.retention.placeholder" xml:space="preserve">
     <value>30</value>
   </data>
   <data name="diagnostics.retention.validation-invalid" xml:space="preserve">
-    <value>Introduzca un número entero de días (0 o mayor).</value>
+    <value>Introduce un número entero de días (0 o mayor).</value>
   </data>
   <data name="diagnostics.log.section" xml:space="preserve">
     <value>REGISTRO DEL SERVICIO</value>
@@ -1222,7 +1222,7 @@
     <value>Herramientas</value>
   </data>
   <data name="tools.pane.intro" xml:space="preserve">
-    <value>Configure qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.</value>
+    <value>Configura qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.</value>
   </data>
   <data name="tools.section.listing" xml:space="preserve">
     <value>LISTA DE HERRAMIENTAS</value>
@@ -1231,7 +1231,7 @@
     <value>Perfil de herramientas</value>
   </data>
   <data name="tools.profile.desc" xml:space="preserve">
-    <value>Elija cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.</value>
+    <value>Elige cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.</value>
   </data>
   <data name="tools.profile.option.full" xml:space="preserve">
     <value>Completo (todas las herramientas)</value>
@@ -1246,7 +1246,7 @@
     <value>Modo de lista de herramientas</value>
   </data>
   <data name="tools.list.desc" xml:space="preserve">
-    <value>Elija si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.</value>
+    <value>Elige si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.</value>
   </data>
   <data name="tools.list.option.enabled" xml:space="preserve">
     <value>Solo herramientas habilitadas</value>
@@ -1273,7 +1273,7 @@
     <value>Complementos habilitados</value>
   </data>
   <data name="tools.plugins.desc" xml:space="preserve">
-    <value>Complementos que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.</value>
+    <value>Nombres de paquetes npm que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.</value>
   </data>
   <data name="tools.plugins.empty" xml:space="preserve">
     <value>No hay complementos habilitados.</value>
@@ -1285,13 +1285,28 @@
     <value>Añadir complemento habilitado</value>
   </data>
   <data name="tools.plugins.add-body" xml:space="preserve">
-    <value>Introduzca el nombre del paquete o complemento para permitir al inicio, como @acme/audit o acme-audit.</value>
+    <value>Introduce un nombre de paquete npm en minúsculas para permitir al inicio, como @acme/audit o acme-audit. Se rechazan rutas, URL y segmentos de recorrido.</value>
   </data>
   <data name="tools.plugins.placeholder" xml:space="preserve">
     <value>@acme/audit</value>
   </data>
   <data name="tools.plugins.widen-risk" xml:space="preserve">
-    <value>Habilitar un complemento permite que su código se ejecute dentro del servicio de Browxai al iniciarse.</value>
+    <value>Cada entrada es un paquete npm cuyo código se ejecuta dentro del servicio de Browxai al iniciarse.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.generic" xml:space="preserve">
+    <value>Los complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.one" xml:space="preserve">
+    <value>{count} complemento declarado en el archivo plugins.json de tu espacio de trabajo también se carga al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.other" xml:space="preserve">
+    <value>{count} complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.inherited-item-tag" xml:space="preserve">
+    <value>{name} (del entorno de inicio)</value>
+  </data>
+  <data name="tools.plugins.inherited-carried-note" xml:space="preserve">
+    <value>También guarda {items} del entorno de inicio en los ajustes de Browxai.</value>
   </data>
   <data name="tools.button.add" xml:space="preserve">
     <value>Añadir</value>
@@ -1300,7 +1315,7 @@
     <value>Quitar</value>
   </data>
   <data name="tools.validation.invalid-plugin" xml:space="preserve">
-    <value>Introduzca un nombre de complemento no vacío sin comas ni caracteres de control.</value>
+    <value>Introduce un nombre de paquete npm válido en minúsculas, como acme-audit o @acme/audit. No se permiten rutas, URL ni segmentos de recorrido.</value>
   </data>
   <data name="tools.validation.duplicate" xml:space="preserve">
     <value>Ese complemento ya está en la lista.</value>

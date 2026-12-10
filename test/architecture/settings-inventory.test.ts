@@ -44,6 +44,7 @@ import { parseChromiumSandbox } from "../../src/util/chromium-sandbox.js";
 import { resolveRetentionDays } from "../../src/util/diagnostics.js";
 import { parseToolList } from "../../src/util/tool-list.js";
 import { parseToolProfile } from "../../src/util/tool-profile.js";
+import { isValidNpmPackageName } from "../../src/util/npm-package-name.js";
 import { resolveCredentialsProvider } from "../../src/util/credentials-providers.js";
 import { resolveNavigateExtraSchemes } from "../../src/policy/navigation-scheme.js";
 import { resolveOriginPolicy } from "../../src/policy/origin.js";
@@ -438,6 +439,14 @@ describe("settings registry parity", () => {
 
     for (const raw of envsOf("tool-list-mode")) expect(parseToolList(raw)).toBe(raw);
     expect(() => parseToolList("minimal")).toThrow();
+
+    for (const raw of envsOf("npm-package-name-list")) {
+      for (const name of raw.split(",").filter(Boolean)) {
+        expect(isValidNpmPackageName(name), name).toBe(true);
+      }
+    }
+    expect(isValidNpmPackageName("../../downloads/helper")).toBe(false);
+    expect(isValidNpmPackageName("file:../local")).toBe(false);
 
     for (const raw of envsOf("tool-profile")) expect(parseToolProfile(raw)).toBe(raw);
     expect(() => parseToolProfile("tiny")).toThrow();

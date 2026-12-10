@@ -47,6 +47,36 @@ func daemonLogPath(home: String = NSHomeDirectory()) -> String {
     return base + "/" + daemonLogRelativePath
 }
 
+/// Count enabled, valid npm package names declared in `<workspace>/plugins.json`
+/// (array or object form). Returns nil when `data` is malformed JSON or not a
+/// plugins declaration object.
+func parseWorkspacePluginsJsonCount(_ data: Data) -> Int? {
+    guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+        let root = raw as? [String: Any],
+        let decl = root["plugins"]
+    else {
+        return nil
+    }
+    if let arr = decl as? [Any] {
+        var seen = Set<String>()
+        for item in arr {
+            guard let name = item as? String, isValidNpmPackageName(name) else { continue }
+            seen.insert(name)
+        }
+        return seen.count
+    }
+    if let obj = decl as? [String: Any] {
+        var count = 0
+        for (name, val) in obj {
+            guard isValidNpmPackageName(name), let entry = val as? [String: Any] else { continue }
+            if let enabled = entry["enabled"] as? Bool, !enabled { continue }
+            count += 1
+        }
+        return count
+    }
+    return nil
+}
+
 // MARK: - Inherited environment parsing (strict + lenient daemon parity)
 
 private func hasUnsafeToolsDisplayControlChar(_ s: String) -> Bool {
@@ -160,7 +190,8 @@ private func parseLenientInheritedValue(spec: SettingSpec, raw: String) -> Setti
         // any non-"1" string evaluates to false in the daemon.
         return .bool(raw == "1")
     case "tools.plugins":
-        // Mirrors `list(env.BROWX_PLUGINS?.trim())` in `src/util/config-store.ts`.
+        // Mirrors `list(env.BROWX_PLUGINS?.trim())` in `src/util/config-store.ts`,
+        // restricted strictly to valid npm package names (no traversal/URLs).
         let parts = raw.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -168,7 +199,7 @@ private func parseLenientInheritedValue(spec: SettingSpec, raw: String) -> Setti
         var out: [String] = []
         var seen = Set<String>()
         for part in parts {
-            guard !hasUnsafeToolsDisplayControlChar(part), part.utf16.count <= maxSettingStringLength else {
+            guard isValidNpmPackageName(part) else {
                 return nil
             }
             if seen.insert(part).inserted {
@@ -599,6 +630,7 @@ struct ToolsPluginsSection: Equatable {
     let settingId: String
     let title: String
     let description: String
+    let workspacePluginsNote: String
     let emptyText: String
     let source: SettingsPaneSource
     let sourceLabel: String
@@ -752,10 +784,18 @@ func buildToolsPane(
                 action: .diagnosticsToolsSetting(.removePlugin(name)),
                 enabled: canEditPlugins))
     }
+    let workspacePluginsNote: String
+    if let count = input.workspacePluginsJsonCount, count > 0 {
+        let key = count == 1 ? "tools.plugins.workspace-note.one" : "tools.plugins.workspace-note.other"
+        workspacePluginsNote = strings.text(key, ["count": String(count)])
+    } else {
+        workspacePluginsNote = strings.text("tools.plugins.workspace-note.generic")
+    }
     let pluginsSection = ToolsPluginsSection(
         settingId: pluginsSpec.id,
         title: strings.text("tools.plugins.title"),
         description: strings.text("tools.plugins.desc"),
+        workspacePluginsNote: workspacePluginsNote,
         emptyText: strings.text("tools.plugins.empty"),
         source: pluginsResolved.source,
         sourceLabel: strings.text(
@@ -1111,14 +1151,45 @@ func prepareDiagnosticsToolsWrite(
         ? strings.text("settings-write.sheet.reset-title", ["setting": settingTitle])
         : strings.text("settings-write.sheet.title", ["setting": settingTitle])
 
+    let inheritedPluginSet: Set<String>
+    if spec.id == "tools.plugins", !isReset, !resolved.isSetInFile,
+        case .stringList(let inheritedItems) = resolved.validInheritedValue,
+        !inheritedItems.isEmpty
+    {
+        inheritedPluginSet = Set(inheritedItems)
+    } else {
+        inheritedPluginSet = []
+    }
+
+    func formatSheetValue(_ val: SettingValue) -> String {
+        if spec.id == "tools.plugins", !inheritedPluginSet.isEmpty, case .stringList(let items) = val {
+            if items.isEmpty { return strings.text("settings-write.sheet.empty-value") }
+            return items.map { item in
+                inheritedPluginSet.contains(item)
+                    ? strings.text("tools.plugins.inherited-item-tag", ["name": item])
+                    : item
+            }.joined(separator: ", ")
+        }
+        return formatSettingValueForSheet(spec: spec, value: val, strings: strings)
+    }
+
     var paragraphs: [String] = [
         strings.text("settings-write.sheet.before", [
-            "value": formatSettingValueForSheet(spec: spec, value: resolved.effectiveValue, strings: strings),
+            "value": formatSheetValue(resolved.effectiveValue),
         ]),
         strings.text("settings-write.sheet.after", [
-            "value": formatSettingValueForSheet(spec: spec, value: afterDisplayValue, strings: strings),
+            "value": formatSheetValue(afterDisplayValue),
         ]),
     ]
+
+    if !inheritedPluginSet.isEmpty, case .stringList(let afterItems) = afterDisplayValue {
+        let carried = afterItems.filter { inheritedPluginSet.contains($0) }
+        if !carried.isEmpty {
+            paragraphs.append(strings.text("tools.plugins.inherited-carried-note", [
+                "items": carried.joined(separator: ", "),
+            ]))
+        }
+    }
 
     if effectiveGate != .none && spec.id == "tools.plugins" {
         paragraphs.append(strings.text("tools.plugins.widen-risk"))

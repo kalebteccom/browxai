@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { ZodError } from "zod";
 import { log } from "../util/logging.js";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { readLock } from "./lock-store.js";
 import { parseManifestField, type ResolvedManifest, type TrustTier } from "./manifest.js";
 import { packagePathProblem } from "./package-paths.js";
@@ -124,14 +125,29 @@ export function readDeclaration(paths: PluginPaths): ReadonlyArray<DeclaredPlugi
   // `readonly string[]` branch, leaving the `Object.entries` values below
   // typed as `any`.
   if (isArrayForm(decl)) {
-    return decl
-      .filter((s): s is string => typeof s === "string" && s.length > 0)
-      .map((name) => ({ name, enabled: true }));
+    const out: DeclaredPlugin[] = [];
+    for (const entry of decl) {
+      if (typeof entry !== "string" || entry.length === 0) continue;
+      if (!isValidNpmPackageName(entry)) {
+        log.warn("plugin runtime: ignoring invalid plugin package name in plugins.json", {
+          name: entry,
+        });
+        continue;
+      }
+      out.push({ name: entry, enabled: true });
+    }
+    return out;
   }
   if (typeof decl === "object") {
     const out: DeclaredPlugin[] = [];
     for (const [name, entry] of Object.entries(decl)) {
       if (!entry || typeof entry !== "object") continue;
+      if (!isValidNpmPackageName(name)) {
+        log.warn("plugin runtime: ignoring invalid plugin package name in plugins.json", {
+          name,
+        });
+        continue;
+      }
       out.push({
         name,
         enabled: entry.enabled !== false,
@@ -164,6 +180,13 @@ export type ResolveResult =
  * `kalebtec` only for a verified first-party install (see `./trust.js`).
  */
 export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin): ResolveResult {
+  if (!isValidNpmPackageName(decl.name)) {
+    return {
+      kind: "invalid-manifest",
+      name: decl.name,
+      error: `invalid plugin package name ${JSON.stringify(decl.name)}: must be a valid lowercase npm package name`,
+    };
+  }
   const pkgRoot = join(paths.nodeModulesDir, decl.name);
   const pkgJsonPath = join(pkgRoot, "package.json");
   if (!existsSync(pkgJsonPath)) {

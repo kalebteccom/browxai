@@ -92,7 +92,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
     expect(diagnosticsKeys.length).toBe(19);
-    expect(toolsKeys.length).toBe(30);
+    expect(toolsKeys.length).toBe(35);
     expect(settingsWriteKeys.length).toBe(42);
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(58);
@@ -182,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 735;");
+    expect(cs).toContain("public const int KeyCount = 740;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

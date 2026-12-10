@@ -753,19 +753,28 @@ export const EN = {
   "tools.extract-strict.value.off": "Off",
   "tools.plugins.title": "Enabled plugins",
   "tools.plugins.desc":
-    "Plugins that saved configuration may load at service startup. Plugins run code inside the Browxai service.",
+    "npm package names that saved configuration may load at service startup. Plugins run code inside the Browxai service.",
   "tools.plugins.empty": "No plugins enabled.",
   "tools.plugins.add-button": "Add plugin...",
   "tools.plugins.add-title": "Add enabled plugin",
   "tools.plugins.add-body":
-    "Enter the package or plugin name to allow at startup, such as @acme/audit or acme-audit.",
+    "Enter a lowercase npm package name to allow at startup, such as @acme/audit or acme-audit. Paths, URLs, and traversal segments are refused.",
   "tools.plugins.placeholder": "@acme/audit",
   "tools.plugins.widen-risk":
-    "Enabling a plugin lets its code run inside the Browxai service when the service starts.",
+    "Each entry is an npm package whose code runs inside the Browxai service when the service starts.",
+  "tools.plugins.workspace-note.generic":
+    "Plugins declared in your workspace plugins.json file also load at service startup.",
+  "tools.plugins.workspace-note.one":
+    "{count} plugin declared in your workspace plugins.json file also loads at service startup.",
+  "tools.plugins.workspace-note.other":
+    "{count} plugins declared in your workspace plugins.json file also load at service startup.",
+  "tools.plugins.inherited-item-tag": "{name} (from the launch environment)",
+  "tools.plugins.inherited-carried-note":
+    "Also saves {items} from the launch environment into Browxai settings.",
   "tools.button.add": "Add",
   "tools.button.remove": "Remove",
   "tools.validation.invalid-plugin":
-    "Enter a non-empty plugin name without commas or control characters.",
+    "Enter a valid lowercase npm package name, such as acme-audit or @acme/audit. Paths, URLs, and traversal segments are not allowed.",
   "tools.validation.duplicate": "That plugin is already on the list.",
   "tools.validation.too-many": "This list has reached the maximum number of entries.",
 

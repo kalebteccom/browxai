@@ -1545,6 +1545,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
         stack.addArrangedSubview(fixedWidth(
             wrapped(plugins.description, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(plugins.workspacePluginsNote, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
 
         if let invalidNotice = plugins.invalidInheritedNotice {
             stack.addArrangedSubview(settingsPaneNoticesCard([invalidNotice], width: width))

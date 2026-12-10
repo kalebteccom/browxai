@@ -726,19 +726,19 @@ export const ES: Readonly<Record<MessageKey, string>> = {
 
   "diagnostics.pane.title": "Diagnóstico",
   "diagnostics.pane.intro":
-    "Gestione cuánto tiempo se conservan los registros de diagnóstico de sesión y abra el archivo de registro del servicio de Browxai.",
+    "Gestiona cuánto tiempo se conservan los registros de diagnóstico de sesión y abre el archivo de registro del servicio de Browxai.",
   "diagnostics.retention.title": "Retención de diagnóstico",
   "diagnostics.retention.desc":
-    "Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Use 0 para conservar todos los archivos de diagnóstico.",
+    "Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Usa 0 para conservar todos los archivos de diagnóstico.",
   "diagnostics.retention.keep-all": "Conservar todo (0 días)",
   "diagnostics.retention.days.one": "{count} día",
   "diagnostics.retention.days.other": "{count} días",
   "diagnostics.retention.change-button": "Cambiar...",
   "diagnostics.retention.prompt-title": "Establecer retención de diagnóstico",
   "diagnostics.retention.prompt-body":
-    "Introduzca el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.",
+    "Introduce el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.",
   "diagnostics.retention.placeholder": "30",
-  "diagnostics.retention.validation-invalid": "Introduzca un número entero de días (0 o mayor).",
+  "diagnostics.retention.validation-invalid": "Introduce un número entero de días (0 o mayor).",
   "diagnostics.log.section": "REGISTRO DEL SERVICIO",
   "diagnostics.log.title": "Archivo de registro del servicio",
   "diagnostics.log.desc":
@@ -750,17 +750,17 @@ export const ES: Readonly<Record<MessageKey, string>> = {
 
   "tools.pane.title": "Herramientas",
   "tools.pane.intro":
-    "Configure qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.",
+    "Configura qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.",
   "tools.section.listing": "LISTA DE HERRAMIENTAS",
   "tools.profile.title": "Perfil de herramientas",
   "tools.profile.desc":
-    "Elija cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.",
+    "Elige cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.",
   "tools.profile.option.full": "Completo (todas las herramientas)",
   "tools.profile.option.core": "Básico (conjunto esencial y catálogo)",
   "tools.profile.option.agy-compact": "Compacto (descripciones breves)",
   "tools.list.title": "Modo de lista de herramientas",
   "tools.list.desc":
-    "Elija si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.",
+    "Elige si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.",
   "tools.list.option.enabled": "Solo herramientas habilitadas",
   "tools.list.option.all": "Todas las herramientas registradas",
   "tools.section.behavior": "COMPORTAMIENTO",
@@ -771,19 +771,28 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tools.extract-strict.value.off": "Desactivado",
   "tools.plugins.title": "Complementos habilitados",
   "tools.plugins.desc":
-    "Complementos que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.",
+    "Nombres de paquetes npm que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.",
   "tools.plugins.empty": "No hay complementos habilitados.",
   "tools.plugins.add-button": "Añadir complemento...",
   "tools.plugins.add-title": "Añadir complemento habilitado",
   "tools.plugins.add-body":
-    "Introduzca el nombre del paquete o complemento para permitir al inicio, como @acme/audit o acme-audit.",
+    "Introduce un nombre de paquete npm en minúsculas para permitir al inicio, como @acme/audit o acme-audit. Se rechazan rutas, URL y segmentos de recorrido.",
   "tools.plugins.placeholder": "@acme/audit",
   "tools.plugins.widen-risk":
-    "Habilitar un complemento permite que su código se ejecute dentro del servicio de Browxai al iniciarse.",
+    "Cada entrada es un paquete npm cuyo código se ejecuta dentro del servicio de Browxai al iniciarse.",
+  "tools.plugins.workspace-note.generic":
+    "Los complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.",
+  "tools.plugins.workspace-note.one":
+    "{count} complemento declarado en el archivo plugins.json de tu espacio de trabajo también se carga al iniciar el servicio.",
+  "tools.plugins.workspace-note.other":
+    "{count} complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.",
+  "tools.plugins.inherited-item-tag": "{name} (del entorno de inicio)",
+  "tools.plugins.inherited-carried-note":
+    "También guarda {items} del entorno de inicio en los ajustes de Browxai.",
   "tools.button.add": "Añadir",
   "tools.button.remove": "Quitar",
   "tools.validation.invalid-plugin":
-    "Introduzca un nombre de complemento no vacío sin comas ni caracteres de control.",
+    "Introduce un nombre de paquete npm válido en minúsculas, como acme-audit o @acme/audit. No se permiten rutas, URL ni segmentos de recorrido.",
   "tools.validation.duplicate": "Ese complemento ya está en la lista.",
   "tools.validation.too-many": "Esta lista alcanzó el número máximo de entradas.",
 

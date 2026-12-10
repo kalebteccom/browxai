@@ -1273,7 +1273,7 @@
     <value>Enabled plugins</value>
   </data>
   <data name="tools.plugins.desc" xml:space="preserve">
-    <value>Plugins that saved configuration may load at service startup. Plugins run code inside the Browxai service.</value>
+    <value>npm package names that saved configuration may load at service startup. Plugins run code inside the Browxai service.</value>
   </data>
   <data name="tools.plugins.empty" xml:space="preserve">
     <value>No plugins enabled.</value>
@@ -1285,13 +1285,28 @@
     <value>Add enabled plugin</value>
   </data>
   <data name="tools.plugins.add-body" xml:space="preserve">
-    <value>Enter the package or plugin name to allow at startup, such as @acme/audit or acme-audit.</value>
+    <value>Enter a lowercase npm package name to allow at startup, such as @acme/audit or acme-audit. Paths, URLs, and traversal segments are refused.</value>
   </data>
   <data name="tools.plugins.placeholder" xml:space="preserve">
     <value>@acme/audit</value>
   </data>
   <data name="tools.plugins.widen-risk" xml:space="preserve">
-    <value>Enabling a plugin lets its code run inside the Browxai service when the service starts.</value>
+    <value>Each entry is an npm package whose code runs inside the Browxai service when the service starts.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.generic" xml:space="preserve">
+    <value>Plugins declared in your workspace plugins.json file also load at service startup.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.one" xml:space="preserve">
+    <value>{count} plugin declared in your workspace plugins.json file also loads at service startup.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.other" xml:space="preserve">
+    <value>{count} plugins declared in your workspace plugins.json file also load at service startup.</value>
+  </data>
+  <data name="tools.plugins.inherited-item-tag" xml:space="preserve">
+    <value>{name} (from the launch environment)</value>
+  </data>
+  <data name="tools.plugins.inherited-carried-note" xml:space="preserve">
+    <value>Also saves {items} from the launch environment into Browxai settings.</value>
   </data>
   <data name="tools.button.add" xml:space="preserve">
     <value>Add</value>
@@ -1300,7 +1315,7 @@
     <value>Remove</value>
   </data>
   <data name="tools.validation.invalid-plugin" xml:space="preserve">
-    <value>Enter a non-empty plugin name without commas or control characters.</value>
+    <value>Enter a valid lowercase npm package name, such as acme-audit or @acme/audit. Paths, URLs, and traversal segments are not allowed.</value>
   </data>
   <data name="tools.validation.duplicate" xml:space="preserve">
     <value>That plugin is already on the list.</value>

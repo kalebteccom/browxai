@@ -1619,6 +1619,80 @@
           "code": "invalid-secret-name"
         }
       ]
+    },
+    "npm-package-name-list": {
+      "accepted": [
+        {
+          "value": [],
+          "env": ""
+        },
+        {
+          "value": ["acme-audit", "@browxai/plugin-demo"],
+          "env": "acme-audit,@browxai/plugin-demo"
+        },
+        {
+          "value": ["my_pkg.v2", "@scope-1/sub_pkg.0~beta"],
+          "env": "my_pkg.v2,@scope-1/sub_pkg.0~beta"
+        }
+      ],
+      "refused": [
+        {
+          "value": ["../../downloads/helper"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["../../../../../../tmp/x"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["/etc/passwd"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["..\\..\\evil"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["file:../local"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["git+https://example.com/p.git"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["https://example.com/pkg.tgz"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["UpperCase"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": [".hidden"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["_private"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["@scope/a/b"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["@scope/.bad"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["@.bad/pkg"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": [""],
+          "code": "invalid-npm-package-name"
+        }
+      ]
     }
   }
 }

@@ -110,7 +110,7 @@ public sealed class AppSettingsGoldenTests
     }
 
     [Fact]
-    public void SettingsRegistryGoldenMatchesGeneratedCSharpAndAll36Validators()
+    public void SettingsRegistryGoldenMatchesGeneratedCSharpAndAll37Validators()
     {
         using var doc = GoldenFixtures.Load("app-settings", "settings-registry.json");
         var root = doc.RootElement;
@@ -145,7 +145,7 @@ public sealed class AppSettingsGoldenTests
             Assert.True(eval.Gate == expectedGate, $"{label}: gate expected {expectedGate} got {eval.Gate}");
         }
 
-        // Verify all 36 named validators' accepted and refused cases.
+        // Verify all 37 named validators' accepted and refused cases.
         var validatorsObj = root.GetProperty("validators");
         var validatorCount = 0;
         foreach (var prop in validatorsObj.EnumerateObject())
@@ -175,7 +175,7 @@ public sealed class AppSettingsGoldenTests
                     $"validator {name} on {val}: expected {expectedCode} got {res.ErrorCode}");
             }
         }
-        Assert.Equal(36, validatorCount);
+        Assert.Equal(37, validatorCount);
     }
 
     private static SettingValue? ToSettingValue(JsonElement el, SettingType type)

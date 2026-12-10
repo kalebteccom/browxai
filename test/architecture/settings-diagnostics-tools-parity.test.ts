@@ -47,5 +47,13 @@ describe("RFC 0023 Diagnostics and Tools panes parity and build wiring", () => {
 
     expect(companionModel).toContain("case diagnostics");
     expect(companionModel).toContain("case tools");
+
+    const validatorModel = read("macos/launcher/status-settings-validator-model.swift");
+    const s7Io = read("macos/launcher/status-approvals-sites-io.swift");
+    const statusBar = read("macos/launcher/status-bar.swift");
+    expect(validatorModel).toContain("func isValidNpmPackageName(");
+    expect(validatorModel).toContain('case "npm-package-name-list":');
+    expect(s7Io).toContain("func resolveSafeDaemonLogRevealTarget(");
+    expect(statusBar).toContain("resolveSafeDaemonLogRevealTarget()");
   });
 });

@@ -1392,20 +1392,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             else { return }
             confirmAndRunDiagnosticsToolsMutation(.setRetentionDays(rawText: raw))
         case .revealDaemonLog:
-            let path = daemonLogPath()
-            let fm = FileManager.default
-            if fm.fileExists(atPath: path) {
+            switch resolveSafeDaemonLogRevealTarget() {
+            case .file(let path):
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-            } else {
-                let parent = (path as NSString).deletingLastPathComponent
-                if fm.fileExists(atPath: parent) {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: parent))
-                } else {
-                    let message = strings.text("diagnostics.log.missing")
-                    lastApprovalsSitesNotice = message
-                    lastFeedback = ActionFeedback(message: message)
-                    renderCurrentState()
-                }
+            case .directory(let dirPath):
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: dirPath)])
+            case .missing:
+                let message = strings.text("diagnostics.log.missing")
+                lastApprovalsSitesNotice = message
+                lastFeedback = ActionFeedback(message: message)
+                renderCurrentState()
             }
         case .copyDaemonLogPath:
             let path = daemonLogPath()

@@ -6,7 +6,45 @@
 // digest-bound OwnerAuthProof, exact compare-before-write TOCTOU refusal, and
 // v4 HMAC-sealed persistence via `writeSealedDaemonSettings`.
 
+import Darwin
 import Foundation
+
+/// Safe reveal target for the daemon log file without ever following symlinks
+/// or launching an application bundle.
+enum DaemonLogRevealTarget: Equatable {
+    case file(String)
+    case directory(String)
+    case missing
+}
+
+/// Resolve a symlink-safe Finder reveal target for the daemon log file.
+/// Returns `.file` for a regular non-symlink log file inside `home`, `.directory`
+/// for a real non-symlink plain directory (never a `.app` bundle) inside `home`,
+/// or `.missing` otherwise.
+func resolveSafeDaemonLogRevealTarget(home: String = NSHomeDirectory()) -> DaemonLogRevealTarget {
+    guard let realHome = resolveRealPath(home) else { return .missing }
+    let logPath = daemonLogPath(home: home)
+    var st = stat()
+    if lstat(logPath, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        let realLog = resolveRealPath(logPath),
+        isResolvedPathContained(childPath: realLog, insideBasePath: realHome)
+    {
+        return .file(realLog)
+    }
+    let parentPath = (logPath as NSString).deletingLastPathComponent
+    var pst = stat()
+    if lstat(parentPath, &pst) == 0,
+        (pst.st_mode & S_IFMT) == S_IFDIR,
+        !parentPath.lowercased().hasSuffix(".app"),
+        let realParent = resolveRealPath(parentPath),
+        !realParent.lowercased().hasSuffix(".app"),
+        isResolvedPathContained(childPath: realParent, insideBasePath: realHome)
+    {
+        return .directory(realParent)
+    }
+    return .missing
+}
 
 /// Outcome of persisting a confirmed Approvals or Sites settings change.
 enum SettingsPaneWriteOutcome: Equatable {
@@ -33,6 +71,14 @@ func readSettingsPaneInput(
         effectiveRecord: effective,
         daemonState: daemonState,
         fallbackEnvironment: environment)
+    let workspacePluginsCount: Int?
+    if let ws = capabilityWorkspacePath(environment: resolvedEnv, home: home),
+        case .bytes(let pluginsData) = readCapabilityFile(path: ws + "/plugins.json", home: home)
+    {
+        workspacePluginsCount = parseWorkspacePluginsJsonCount(pluginsData)
+    } else {
+        workspacePluginsCount = nil
+    }
     return SettingsPaneInput(
         settingsFile: settingsFile,
         keychain: kcRead,
@@ -40,7 +86,8 @@ func readSettingsPaneInput(
         environment: resolvedEnv,
         daemonState: daemonState,
         busy: busy,
-        lastNotice: lastNotice)
+        lastNotice: lastNotice,
+        workspacePluginsJsonCount: workspacePluginsCount)
 }
 
 /// Persist a confirmed (and when widening to `.owner`, owner-authenticated)

@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 735;
+    public const int KeyCount = 740;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(735, StringComparer.Ordinal)
+        new Dictionary<string, string>(740, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -438,6 +438,11 @@ public sealed class AppStrings
             ["tools.plugins.add-body"] = "tools.plugins.add-body",
             ["tools.plugins.placeholder"] = "tools.plugins.placeholder",
             ["tools.plugins.widen-risk"] = "tools.plugins.widen-risk",
+            ["tools.plugins.workspace-note.generic"] = "tools.plugins.workspace-note.generic",
+            ["tools.plugins.workspace-note.one"] = "tools.plugins.workspace-note.one",
+            ["tools.plugins.workspace-note.other"] = "tools.plugins.workspace-note.other",
+            ["tools.plugins.inherited-item-tag"] = "tools.plugins.inherited-item-tag",
+            ["tools.plugins.inherited-carried-note"] = "tools.plugins.inherited-carried-note",
             ["tools.button.add"] = "tools.button.add",
             ["tools.button.remove"] = "tools.button.remove",
             ["tools.validation.invalid-plugin"] = "tools.validation.invalid-plugin",
@@ -768,7 +773,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(735, StringComparer.Ordinal)
+        new Dictionary<string, string>(740, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -1181,6 +1186,11 @@ public sealed class AppStrings
             ["tools.plugins.add-body"] = "tools/plugins/add-body",
             ["tools.plugins.placeholder"] = "tools/plugins/placeholder",
             ["tools.plugins.widen-risk"] = "tools/plugins/widen-risk",
+            ["tools.plugins.workspace-note.generic"] = "tools/plugins/workspace-note/generic",
+            ["tools.plugins.workspace-note.one"] = "tools/plugins/workspace-note/one",
+            ["tools.plugins.workspace-note.other"] = "tools/plugins/workspace-note/other",
+            ["tools.plugins.inherited-item-tag"] = "tools/plugins/inherited-item-tag",
+            ["tools.plugins.inherited-carried-note"] = "tools/plugins/inherited-carried-note",
             ["tools.button.add"] = "tools/button/add",
             ["tools.button.remove"] = "tools/button/remove",
             ["tools.validation.invalid-plugin"] = "tools/validation/invalid-plugin",
@@ -1521,7 +1531,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(735, StringComparer.Ordinal)
+        new Dictionary<string, string>(740, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -1927,16 +1937,21 @@ public sealed class AppStrings
             ["tools.extract-strict.value.on"] = "On",
             ["tools.extract-strict.value.off"] = "Off",
             ["tools.plugins.title"] = "Enabled plugins",
-            ["tools.plugins.desc"] = "Plugins that saved configuration may load at service startup. Plugins run code inside the Browxai service.",
+            ["tools.plugins.desc"] = "npm package names that saved configuration may load at service startup. Plugins run code inside the Browxai service.",
             ["tools.plugins.empty"] = "No plugins enabled.",
             ["tools.plugins.add-button"] = "Add plugin...",
             ["tools.plugins.add-title"] = "Add enabled plugin",
-            ["tools.plugins.add-body"] = "Enter the package or plugin name to allow at startup, such as @acme/audit or acme-audit.",
+            ["tools.plugins.add-body"] = "Enter a lowercase npm package name to allow at startup, such as @acme/audit or acme-audit. Paths, URLs, and traversal segments are refused.",
             ["tools.plugins.placeholder"] = "@acme/audit",
-            ["tools.plugins.widen-risk"] = "Enabling a plugin lets its code run inside the Browxai service when the service starts.",
+            ["tools.plugins.widen-risk"] = "Each entry is an npm package whose code runs inside the Browxai service when the service starts.",
+            ["tools.plugins.workspace-note.generic"] = "Plugins declared in your workspace plugins.json file also load at service startup.",
+            ["tools.plugins.workspace-note.one"] = "{count} plugin declared in your workspace plugins.json file also loads at service startup.",
+            ["tools.plugins.workspace-note.other"] = "{count} plugins declared in your workspace plugins.json file also load at service startup.",
+            ["tools.plugins.inherited-item-tag"] = "{name} (from the launch environment)",
+            ["tools.plugins.inherited-carried-note"] = "Also saves {items} from the launch environment into Browxai settings.",
             ["tools.button.add"] = "Add",
             ["tools.button.remove"] = "Remove",
-            ["tools.validation.invalid-plugin"] = "Enter a non-empty plugin name without commas or control characters.",
+            ["tools.validation.invalid-plugin"] = "Enter a valid lowercase npm package name, such as acme-audit or @acme/audit. Paths, URLs, and traversal segments are not allowed.",
             ["tools.validation.duplicate"] = "That plugin is already on the list.",
             ["tools.validation.too-many"] = "This list has reached the maximum number of entries.",
             ["settings-write.source.file"] = "Browxai settings",

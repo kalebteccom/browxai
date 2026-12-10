@@ -15,6 +15,9 @@ import Foundation
 /// Maximum UTF-16 length for any single setting string or list item (env spawn safety).
 let maxSettingStringLength = 4096
 
+/// Maximum length of a valid npm package name (matches `MAX_NPM_PACKAGE_NAME_LENGTH`).
+let maxNpmPackageNameLength = 214
+
 /// Maximum number of items in any setting list or map (except desktop lists, which use `maxDesktopListEntries`).
 let maxSettingListItems = 64
 
@@ -192,6 +195,37 @@ private func isValidSecretName(_ s: String) -> Bool {
         let v = scalar.value
         return isUpperAlpha(v) || isAsciiDigit(v) || v == 0x5F
     }
+}
+
+private func isValidNpmNameSegment(_ s: Substring) -> Bool {
+    let scalars = Array(s.unicodeScalars)
+    guard let first = scalars.first else { return false }
+    let f = first.value
+    let firstOk = isLowerAlpha(f) || isAsciiDigit(f) || f == 0x2D || f == 0x7E
+    guard firstOk else { return false }
+    for scalar in scalars.dropFirst() {
+        let v = scalar.value
+        let ok = isLowerAlpha(v) || isAsciiDigit(v)
+            || v == 0x2D || v == 0x2E || v == 0x5F || v == 0x7E
+        if !ok { return false }
+    }
+    return true
+}
+
+/// Strict npm package-name validator matching `isValidNpmPackageName` in
+/// `src/util/npm-package-name.ts`: lowercase ASCII only, optional single
+/// `@scope/`, characters `[a-z0-9._~-]`, no leading `.` or `_`, length 1..214.
+func isValidNpmPackageName(_ s: String) -> Bool {
+    guard !s.isEmpty, s.utf16.count <= maxNpmPackageNameLength else { return false }
+    if s.hasPrefix("@") {
+        let rest = s.dropFirst()
+        guard let slash = rest.firstIndex(of: "/") else { return false }
+        let scope = rest[..<slash]
+        let name = rest[rest.index(after: slash)...]
+        guard !name.contains("/") else { return false }
+        return isValidNpmNameSegment(scope) && isValidNpmNameSegment(name)
+    }
+    return isValidNpmNameSegment(s[...])
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9 ._@+:/-]{0,127}$`
@@ -756,6 +790,10 @@ func validateSettingJSONValue(validator: String, raw: Any) -> SettingValidationR
     case "non-empty-string-list":
         return validateStringArray(raw) { s in
             (isTrimmedNonEmptySettingString(s) && !s.contains(",")) ? nil : "invalid-list-item"
+        }
+    case "npm-package-name-list":
+        return validateStringArray(raw) { s in
+            isValidNpmPackageName(s) ? nil : "invalid-npm-package-name"
         }
     case "absolute-path":
         return validatePathValue(raw, mode: "absolute")

@@ -136,6 +136,8 @@ struct SettingsPaneInput: Equatable {
     var daemonState: DaemonState = .stopped
     var busy: Bool = false
     var lastNotice: String? = nil
+    /// Count of enabled valid npm package names in `<workspace>/plugins.json`, or nil when absent/unreadable.
+    var workspacePluginsJsonCount: Int? = nil
 
     var configReadonly: Bool {
         if configReadonlyFromEnvironment(environment) { return true }

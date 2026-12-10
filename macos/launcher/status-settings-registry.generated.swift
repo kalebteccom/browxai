@@ -198,7 +198,7 @@ private func settingSpecsPart0() -> [SettingSpec] {
         exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
         id: "tools.plugins", env: "BROWX_PLUGINS", configKey: "plugins", fileKey: nil,
-        kind: [.widening], type: .list, validator: "non-empty-string-list",
+        kind: [.widening], type: .list, validator: "npm-package-name-list",
         defaultValue: .stringList([]), widens: .add, widensExceptions: [], emptyWidens: false,
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
