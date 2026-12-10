@@ -430,5 +430,165 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.command.replace-confirm.confirm": "Reemplazar enlace",
   "wizard.command.installing": "Instalando...",
 
+  "approvals.pane.title": "Aprobaciones",
+  "approvals.pane.intro":
+    "Elige qué acciones piden tu confirmación antes de que un agente de IA continúe. Desactivar una comprobación permite que los agentes actúen sin preguntar.",
+  "approvals.section.hooks": "COMPROBACIONES DE CONFIRMACIÓN",
+  "approvals.hook.navigate-off-allowlist.title": "Sitios fuera de tu lista permitida",
+  "approvals.hook.navigate-off-allowlist.desc":
+    "Pregunta antes de navegar a un sitio web que no está en tu lista permitida.",
+  "approvals.hook.navigate-off-allowlist.off-risk":
+    "Desactivar esto permite a los agentes abrir sitios fuera de tu lista permitida sin preguntar.",
+  "approvals.hook.byob-action.title": "Acciones en el navegador conectado",
+  "approvals.hook.byob-action.desc":
+    "Pregunta antes de actuar en una sesión de navegador conectada, donde puedes tener cuentas abiertas.",
+  "approvals.hook.byob-action.off-risk":
+    "Desactivar esto permite que las sesiones conectadas actúen sin preguntarte antes.",
+  "approvals.hook.native-device-app.title": "Apps del teléfono fuera de tu lista",
+  "approvals.hook.native-device-app.desc":
+    "Pregunta cuando un agente quiere usar una app del teléfono fuera de tu lista. Al desactivarlo, las apps no listadas se rechazan sin preguntar.",
+  "approvals.hook.native-device-app.on-risk":
+    "Activar esto cambia las apps no listadas del teléfono de rechazo automático a una solicitud de aprobación.",
+  "approvals.hook.native-desktop-app.title": "Apps de Mac fuera de tu lista",
+  "approvals.hook.native-desktop-app.desc":
+    "Pregunta cuando un agente quiere usar una app de Mac fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.",
+  "approvals.hook.native-desktop-app.on-risk":
+    "Activar esto cambia las apps de Mac no listadas de rechazo automático a una solicitud de aprobación.",
+  "approvals.hook.native-secret-type.title": "Escribir contraseñas guardadas",
+  "approvals.hook.native-secret-type.desc":
+    "Pregunta antes de rellenar una contraseña guardada en un campo de tu Mac o teléfono.",
+  "approvals.hook.native-secret-type.off-risk":
+    "Desactivar esto permite a los agentes rellenar contraseñas guardadas sin preguntarte antes.",
+  "approvals.hook.file-download.title": "Descargas de archivos (reservado)",
+  "approvals.hook.file-download.desc":
+    "Comprobación reservada para descargas de archivos. Activarla o desactivarla no tiene efecto hasta que las herramientas la consulten.",
+  "approvals.hook.file-download.off-risk":
+    "Desactivar esto quita la comprobación reservada de descargas de archivos de tu configuración guardada.",
+  "approvals.hook.file-upload.title": "Subidas de archivos (reservado)",
+  "approvals.hook.file-upload.desc":
+    "Comprobación reservada para subidas de archivos. Activarla o desactivarla no tiene efecto hasta que las herramientas la consulten.",
+  "approvals.hook.file-upload.off-risk":
+    "Desactivar esto quita la comprobación reservada de subidas de archivos de tu configuración guardada.",
+  "approvals.error.last-hook":
+    "Al menos una comprobación de confirmación debe permanecer activa. No se cambió nada.",
+
+  "sites.pane.title": "Sitios",
+  "sites.pane.intro":
+    "Controla a qué sitios web y esquemas de URL pueden navegar los agentes. Los orígenes bloqueados siempre tienen prioridad sobre los permitidos.",
+  "sites.allowed.title": "Orígenes permitidos",
+  "sites.allowed.desc":
+    "Sitios web que los agentes pueden abrir sin preguntar. Vacío significa que se permite cualquier origen salvo los bloqueados.",
+  "sites.allowed.empty":
+    "No hay orígenes permitidos. Los agentes pueden visitar cualquier sitio que no esté bloqueado.",
+  "sites.allowed.add-button": "Añadir origen...",
+  "sites.allowed.add-title": "Añadir origen permitido",
+  "sites.allowed.add-body":
+    "Introduce un origen con esquema y host, como https://example.com. No se permiten rutas, consultas ni credenciales.",
+  "sites.allowed.placeholder": "https://example.com",
+  "sites.allowed.widen-risk":
+    "Añadir orígenes permitidos permite a los agentes navegar a más sitios web sin preguntar.",
+  "sites.allowed.empty-widen-risk":
+    "Vaciar la lista de orígenes permitidos quita la restricción, de modo que los agentes pueden navegar a cualquier sitio web que no esté bloqueado.",
+  "sites.blocked.title": "Orígenes bloqueados",
+  "sites.blocked.desc":
+    "Sitios web que los agentes nunca pueden abrir. Los orígenes bloqueados siempre prevalecen sobre los permitidos.",
+  "sites.blocked.empty": "No hay orígenes bloqueados.",
+  "sites.blocked.add-button": "Bloquear origen...",
+  "sites.blocked.add-title": "Añadir origen bloqueado",
+  "sites.blocked.add-body":
+    "Introduce un origen para bloquear, como https://example.com. No se permiten rutas, consultas ni credenciales.",
+  "sites.blocked.widen-risk":
+    "Quitar un origen bloqueado permite a los agentes volver a navegar a ese sitio web.",
+  "sites.schemes.title": "Esquemas de URL adicionales",
+  "sites.schemes.desc":
+    "Esquemas de URL adicionales que la navegación puede abrir además de los esquemas web estándar. Esquemas restringidos como file y javascript siguen rechazados.",
+  "sites.schemes.empty":
+    "No hay esquemas de URL adicionales. Solo se permiten esquemas web estándar.",
+  "sites.schemes.add-button": "Añadir esquema...",
+  "sites.schemes.add-title": "Añadir esquema de URL adicional",
+  "sites.schemes.add-body":
+    "Introduce un nombre de esquema de URL en minúsculas, como mailto o custom-app.",
+  "sites.schemes.placeholder": "mailto",
+  "sites.schemes.widen-risk":
+    "Añadir un esquema de URL adicional permite a los agentes abrir enlaces gestionados por apps externas o protocolos.",
+  "sites.button.remove": "Quitar",
+  "sites.button.add": "Añadir",
+  "sites.validation.invalid-origin":
+    "Introduce un origen válido como https://example.com sin ruta, consulta, fragmento ni credenciales.",
+  "sites.validation.userinfo":
+    "Los orígenes no pueden incluir credenciales ni información de usuario.",
+  "sites.validation.invalid-scheme":
+    "Introduce un esquema en minúsculas que empiece con una letra (letras, dígitos, +, - o .).",
+  "sites.validation.gated-scheme": "Ese esquema de URL está restringido y no se puede añadir aquí.",
+  "sites.validation.duplicate": "Esa entrada ya está en la lista.",
+  "sites.validation.too-many": "Esta lista alcanzó el número máximo de entradas.",
+
+  "settings-write.source.file": "Ajustes de Browxai",
+  "settings-write.source.env": "entorno de inicio",
+  "settings-write.source.default": "predeterminado",
+  "settings-write.source.label": "Origen: {source}",
+  "settings-write.pending-restart": "Reinicio pendiente",
+  "settings-write.reset.default": "Restablecer a predeterminado",
+  "settings-write.reset.env-applies": "Restablecer (aplica el valor del entorno de inicio)",
+  "settings-write.reload": "Recargar",
+  "settings-write.readonly.banner":
+    "El modo de solo lectura está activo en el entorno de inicio. Los ajustes no se pueden cambiar desde esta ventana.",
+  "settings-write.readonly.refused":
+    "El modo de solo lectura está activo en el entorno de inicio. No se cambió nada.",
+  "settings-write.file-unusable":
+    "No se pudo leer ni analizar de forma segura el archivo de ajustes de Browxai. Corrígelo o quítalo antes de editar aquí. No se cambió nada.",
+  "settings-write.seal-warning":
+    "No se pudo verificar el sello de los ajustes. Guardar un cambio aquí conserva solo entradas verificadas o recién confirmadas.",
+  "settings-write.invalid-inherited":
+    "El valor del entorno de inicio no es válido ({code}) y no se copió.",
+  "settings-write.busy": "Ya hay otro cambio en curso. No se cambió nada.",
+  "settings-write.reading": "Browxai todavía está leyendo los ajustes. No se cambió nada.",
+  "settings-write.no-change": "No se cambió nada.",
+  "settings-write.invalid-proposal":
+    "El cambio de ajustes propuesto no es válido ({code}). No se cambió nada.",
+  "settings-write.changed-on-disk":
+    "El archivo de ajustes de Browxai cambió mientras editabas. No se cambió nada. Recarga e inténtalo de nuevo.",
+  "settings-write.auth-required":
+    "Se requiere autenticación del propietario antes de guardar este cambio. No se cambió nada.",
+  "settings-write.auth.cancelled": "Se canceló la autenticación. No se cambió nada.",
+  "settings-write.auth.failed": "La autenticación no tuvo éxito. No se cambió nada.",
+  "settings-write.auth.unavailable":
+    "Este Mac no pudo pedir Touch ID ni tu contraseña de inicio de sesión. No se cambió nada.",
+  "settings-write.sheet.title": "¿Guardar cambios en {setting}?",
+  "settings-write.sheet.reset-title": "¿Restablecer {setting}?",
+  "settings-write.sheet.before": "Valor actual: {value}",
+  "settings-write.sheet.after": "Valor nuevo: {value}",
+  "settings-write.sheet.empty-value": "(ninguno)",
+  "settings-write.sheet.restart-running":
+    "Al guardar se reinicia el servicio de Browxai para aplicar este cambio.",
+  "settings-write.sheet.restart-stopped":
+    "Los cambios guardados se aplican la próxima vez que inicie el servicio de Browxai.",
+  "settings-write.sheet.auth-note":
+    "Después de confirmar, macOS pide Touch ID, tu Apple Watch o tu contraseña. No se guarda nada si eso falla.",
+  "settings-write.sheet.reset-env-note":
+    "Quitar este ajuste del archivo hace que se aplique el valor del entorno de inicio.",
+  "settings-write.sheet.confirm": "Guardar",
+  "settings-write.sheet.reset-confirm": "Restablecer",
+  "settings-write.sheet.cancel": "Cancelar",
+  "settings-write.saved-restarted": "Guardado. {restart}",
+  "settings-write.saved-after-restart":
+    "Guardado. Se aplica después de reiniciar el servicio de Browxai.",
+  "settings-write.unusual-format-tag": "Formato inusual",
+  "settings-write.unusual-inherited-notice":
+    "El valor del entorno de inicio usa un formato inusual ({code}) y no se puede editar aquí de forma segura. Quítalo o corrígelo en tu entorno de inicio.",
+  "settings-write.unusual-inherited-refused":
+    "El valor del entorno de inicio usa un formato inusual ({code}), así que las ediciones están desactivadas aquí para evitar sobrescribirlo. No se cambió nada.",
+  "settings-write.sheet.stripped-unverified.one":
+    "Esto también quita {count} ajuste no verificado de otros paneles.",
+  "settings-write.sheet.stripped-unverified.other":
+    "Esto también quita {count} ajustes no verificados de otros paneles.",
+  "settings-write.restart-refused": "Reinicio rechazado (etiqueta de servicio inesperada).",
+
+  // Status bar popover footer (macOS app)
+  "popover.footer.version-with-node": "Versión {version} (Node {node})",
+  "popover.footer.version": "Versión {version}",
+  "popover.footer.open": "Abrir Browxai",
+  "popover.footer.quit": "Salir",
+
   ...DESKTOP_ES,
 };

@@ -25,3 +25,10 @@
 /shots/act-diff.dark.1280.63c43593.webp  /shots/act-diff.dark.1280.63c43593-1280.webp  301
 /shots/act-diff.dark.390.fccebce3.png    /shots/act-diff.dark.390.fccebce3-390.png    301
 /shots/act-diff.dark.390.fccebce3.webp   /shots/act-diff.dark.390.fccebce3-390.webp   301
+
+# Stable Linux/server installer entry points (RFC 0026 section 5).
+# HTTP 302 (never 301) so clients and proxies resolve GitHub's latest stable
+# release at request time. No proxying and no rewrite: the browser or curl
+# follows the redirect to the GitHub Release asset.
+/install.sh         https://github.com/kalebteccom/browxai/releases/latest/download/install.sh         302!
+/install.sh.sha256  https://github.com/kalebteccom/browxai/releases/latest/download/install.sh.sha256  302!

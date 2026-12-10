@@ -33,6 +33,18 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# Installer entry points redirect (website/public/_redirects) to the latest
+# GitHub Release asset (RFC 0026). Never cache the redirect.
+[[headers]]
+  for = "/install.sh"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/install.sh.sha256"
+  [headers.values]
+    Cache-Control = "no-store"
+
 # Baseline security headers for every response.
 [[headers]]
   for = "/*"

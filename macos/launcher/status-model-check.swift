@@ -76,6 +76,8 @@
 //     macos/launcher/status-daemon-env-model.swift macos/launcher/status-daemon-env-check.swift \
 //     macos/launcher/status-effective-record-model.swift macos/launcher/status-effective-record-io.swift \
 //     macos/launcher/status-advanced-model.swift macos/launcher/status-effective-advanced-check.swift \
+//     macos/launcher/status-approvals-sites-model.swift macos/launcher/status-approvals-sites-io.swift \
+//     macos/launcher/status-approvals-sites-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
 //     macos/launcher/status-update-verify-model.swift macos/launcher/status-update-verify-check.swift \
@@ -1090,7 +1092,29 @@ enum StatusModelCheck {
             !shouldDismissPanelOnWindowDidBecomeKey(isPanelWindow: true),
             "panel dismiss: panel itself becoming key does not dismiss")
 
-        // Footer version non-truncation layout check (English & Spanish)
+        // Footer localization and non-truncation layout check (English & Spanish)
+        let popEnStrings = AppStrings.fromTable(readStringsTable("macos/launcher/en.lproj/Localizable.strings"))
+        let popEsStrings = AppStrings.fromTable(readStringsTable("macos/launcher/es.lproj/Localizable.strings"))
+        let popEnModel = buildPopoverModel(popSnap(), strings: popEnStrings)
+        let popEsModel = buildPopoverModel(popSnap(), strings: popEsStrings)
+        check(popEnModel.footer == "Version 1.2.3 (Node 26.0.0)", "popover footer (EN): version with node from catalog")
+        check(popEsModel.footer == "Versión 1.2.3 (Node 26.0.0)", "popover footer (ES): version with node from catalog")
+        check(popEnModel.openButtonTitle == "Open Browxai" && popEnModel.quitButtonTitle == "Quit", "popover footer (EN): button titles from catalog")
+        check(popEsModel.openButtonTitle == "Abrir Browxai" && popEsModel.quitButtonTitle == "Salir", "popover footer (ES): button titles from catalog")
+        let popNoNodeSnap = StatusSnapshot(
+            daemon: .running(pid: 1),
+            loginItem: .notRegistered,
+            helper: .notRunning,
+            appVersion: "0.29.1",
+            nodeVersion: nil,
+            teamID: nil,
+            daemonSocketPath: "/tmp/s.sock"
+        )
+        check(buildPopoverModel(popNoNodeSnap, strings: popEnStrings).footer == "Version 0.29.1", "popover footer (EN): version without node")
+        check(buildPopoverModel(popNoNodeSnap, strings: popEsStrings).footer == "Versión 0.29.1", "popover footer (ES): version without node")
+        let popLoadingEs = loadingPopoverModel(strings: popEsStrings)
+        check(popLoadingEs.openButtonTitle == "Abrir Browxai" && popLoadingEs.quitButtonTitle == "Salir", "popover loading (ES): button titles from catalog")
+
         let footerFont = NSFont.systemFont(ofSize: 11)
         func smallButtonWidth(_ title: String) -> CGFloat {
             let btn = NSButton(title: title, target: nil, action: nil)
@@ -1099,26 +1123,33 @@ enum StatusModelCheck {
             return ceil(btn.fittingSize.width)
         }
         let enFooterAvail = popoverFooterLabelAvailableWidth(
-            openButtonWidth: smallButtonWidth("Open Browxai"),
-            quitButtonWidth: smallButtonWidth("Quit")
+            openButtonWidth: smallButtonWidth(popEnModel.openButtonTitle),
+            quitButtonWidth: smallButtonWidth(popEnModel.quitButtonTitle)
         )
         let esFooterAvail = popoverFooterLabelAvailableWidth(
-            openButtonWidth: smallButtonWidth("Abrir Browxai"),
-            quitButtonWidth: smallButtonWidth("Salir")
+            openButtonWidth: smallButtonWidth(popEsModel.openButtonTitle),
+            quitButtonWidth: smallButtonWidth(popEsModel.quitButtonTitle)
         )
-        for sample in [
-            "Version 0.28.0 (Node 26.13.1)",
-            "Version 0.28.1 (Node 22.14.0)",
-            "Version 10.28.1 (Node 26.13.1)",
-            "Versión 0.28.0 (Node 26.13.1)",
-        ] {
-            let needed = ceil((sample as NSString).size(withAttributes: [.font: footerFont]).width)
+        for (appVer, nodeVer) in [("0.28.0", "26.13.1"), ("0.28.1", "22.14.0"), ("10.28.1", "26.13.1")] {
+            let snap = StatusSnapshot(
+                daemon: .running(pid: 1),
+                loginItem: .notRegistered,
+                helper: .notRunning,
+                appVersion: appVer,
+                nodeVersion: nodeVer,
+                teamID: nil,
+                daemonSocketPath: "/tmp/s.sock"
+            )
+            let enSample = buildPopoverModel(snap, strings: popEnStrings).footer
+            let esSample = buildPopoverModel(snap, strings: popEsStrings).footer
+            let enNeeded = ceil((enSample as NSString).size(withAttributes: [.font: footerFont]).width)
+            let esNeeded = ceil((esSample as NSString).size(withAttributes: [.font: footerFont]).width)
             check(
-                needed <= enFooterAvail,
-                "popover footer (EN): '\(sample)' (\(needed)pt) fits in \(enFooterAvail)pt without truncation")
+                enNeeded <= enFooterAvail,
+                "popover footer (EN): '\(enSample)' (\(enNeeded)pt) fits in \(enFooterAvail)pt without truncation")
             check(
-                needed <= esFooterAvail,
-                "popover footer (ES): '\(sample)' (\(needed)pt) fits in \(esFooterAvail)pt without truncation")
+                esNeeded <= esFooterAvail,
+                "popover footer (ES): '\(esSample)' (\(esNeeded)pt) fits in \(esFooterAvail)pt without truncation")
         }
 
         // Companion window model (macos/launcher/status-companion-model.swift)
@@ -1150,8 +1181,8 @@ enum StatusModelCheck {
 
         // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
         check(
-            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "MCP Clients", "Settings", "Advanced"],
-            "companion: six sidebar panes including Advanced")
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "Approvals", "Sites", "MCP Clients", "Settings", "Advanced"],
+            "companion: eight sidebar panes including Approvals, Sites, and Advanced")
         check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
         check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
         check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")
@@ -1886,6 +1917,8 @@ enum StatusModelCheck {
         checkWizardModel()
         // The "Command line tool" rule (S5 goldens), safe writer, command-link.json, login-shell PATH, and short snippets (status-command-link-check.swift)
         checkCommandLink()
+        // Approvals and Sites panes, gated writes, single-use OwnerAuthProof, TOCTOU, tamper protection, readonly, en/es (status-approvals-sites-check.swift)
+        checkApprovalsAndSitesPanes()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

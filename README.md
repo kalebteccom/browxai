@@ -100,6 +100,8 @@ Prefer the command line on your Mac? Follow the section below.
 
 Needs Node 22 or later.
 
+On Linux `x64` or `arm64` with no Node, a release installer needs no `sudo`: see [Install on Linux and servers](https://browxai.com/getting-started/#install-on-linux-and-servers) (download, check, then run).
+
 ```bash
 npm install -g browxai
 npx playwright-core@1.65.1 install chromium   # only without Google Chrome: Chromium plus headless shell, about 300 MB download, 700 MB on disk

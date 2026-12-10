@@ -107,6 +107,37 @@ stdio transport. Run by hand in a terminal it just waits for a client, so use
 `browxai doctor` to check the machine instead: it reports the Node version, the
 browser, the workspace and your configuration.
 
+### Install on Linux and servers
+
+On Linux (`x64` or `arm64`) a release comes with its own Node, so the machine
+needs neither Node nor `sudo`. Download the script, check it, then run it:
+
+```bash
+curl -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 https://browxai.com/install.sh
+curl -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 https://browxai.com/install.sh.sha256
+sha256sum -c install.sh.sha256
+less install.sh
+sh install.sh
+```
+
+`https://browxai.com/install.sh` redirects to the `install.sh` attached to the
+latest stable GitHub release. The `.sha256` file comes from the same release,
+so `sha256sum -c` catches a damaged download. It does not prove who built the
+script: read the script, and let the installer check the release attestation
+(below). `sh install.sh --dry-run` prints every step and changes nothing.
+
+The installer:
+
+- runs as you and refuses to run as root, in CI, or on a Mac (on a Mac, use the
+  app above);
+- installs into `~/.local/share/browxai` (or `$XDG_DATA_HOME/browxai`) and links
+  `browxai` into a safe directory on your `PATH`, normally `~/.local/bin`. If
+  there is none, it prints the `export` line to add and leaves your shell
+  profile alone;
+- verifies the SHA-256 of the release tarball, and when the GitHub CLI (`gh`) is
+  installed and signed in, also runs `gh attestation verify`. Without `gh` it
+  says so, and only the SHA-256 protected the download.
+
 ## Wire it into an MCP client
 
 If you installed `Browxai.app` on a Mac, open **Browxai** from the menu bar and
