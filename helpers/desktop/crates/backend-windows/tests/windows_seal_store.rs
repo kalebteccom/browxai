@@ -495,7 +495,7 @@ mod live_seal_tests {
             assert!(!read_bad_acl.exit_success);
             let bad_acl_parsed: SealReadResponse =
                 serde_json::from_str(&read_bad_acl.stdout_json).expect("parse bad acl");
-            assert_eq!(bad_acl_parsed.status, "error");
+            assert_eq!(bad_acl_parsed.status, "failed");
             assert!(!bad_acl_parsed.must_rotate_key);
             assert!(bad_acl_parsed.key_base64.is_none());
             assert_eq!(
