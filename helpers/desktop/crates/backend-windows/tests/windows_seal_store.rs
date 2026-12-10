@@ -14,9 +14,9 @@ mod live_seal_tests {
     };
     use browxai_desktop_backend_windows::pipe::server::current_user_sid;
     use browxai_desktop_backend_windows::seal_store::win32_seal::{
-        cng_ksp_delete_key_family, cng_ksp_wrap_key, dpapi_protect_user_only,
-        generate_seal_key_bytes, probe_tpm_provider_available, read_seal_store_verified,
-        write_seal_store_verified,
+        cng_ksp_delete_key_family, cng_ksp_wrap_key, create_tpm_auth_key_for_crash_window_test,
+        dpapi_protect_user_only, generate_seal_key_bytes, probe_tpm_provider_available,
+        read_seal_store_verified_with_mirror, write_seal_store_next_generation,
     };
     use browxai_desktop_backend_windows::seal_store::{
         compute_key_check_value, evaluate_seal_store_read, SealKeyStoreEnvelope, SealKeyStrength,
@@ -44,7 +44,8 @@ mod live_seal_tests {
     }
 
     #[test]
-    fn live_tpm_authenticated_seal_store_blocks_planting_replay_downgrade_and_preseed() {
+    fn live_tpm_authenticated_seal_store_blocks_planting_replay_downgrade_spoofed_family_and_crash_window(
+    ) {
         let sid = current_user_sid().expect("current user SID");
         let suffix = unique_suffix();
         let dir = std::env::temp_dir().join(format!("browxai-seal-test-{suffix}"));
@@ -59,16 +60,16 @@ mod live_seal_tests {
         let bans = vec!["path:c:\\windows\\system32\\consent.exe".to_string()];
 
         let key1 = generate_seal_key_bytes().expect("generate key 1");
-        let (env1, strength1) = write_seal_store_verified(
+        let (env1, strength1) = write_seal_store_next_generation(
             &store_path,
             &sid,
             key1.as_bytes(),
-            1,
             bans.clone(),
             &key_base,
             UserPresencePolicy::None,
         )
         .expect("write generation 1");
+        assert_eq!(env1.generation, 1);
 
         let tpm_available = probe_tpm_provider_available();
         if tpm_available {
@@ -80,8 +81,9 @@ mod live_seal_tests {
         }
 
         // Round-trip verified read at generation 1.
-        let (read_env1, read_key1, read_strength1, tpm_gen1) =
-            read_seal_store_verified(&store_path, &sid, &key_base).expect("read gen 1");
+        let read1 = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+        assert_eq!(read1.mirrored_permaban, bans);
+        let (read_env1, read_key1, read_strength1, tpm_gen1) = read1.result.expect("read gen 1");
         assert_eq!(read_strength1, strength1);
         assert_eq!(read_key1.as_bytes(), key1.as_bytes());
         assert_eq!(read_env1.generation, 1);
@@ -110,7 +112,8 @@ mod live_seal_tests {
 
         if tpm_available {
             // 1. Public-key planting attack: encrypt an attacker key under the public
-            //    RSA wrapping key and plant an unauthenticated / signature-mismatched envelope.
+            //    RSA wrapping key and plant an envelope -> AuthenticationFailed,
+            //    AND mirrored bans STILL returned intact!
             let attacker_key = [0x99u8; 32];
             let attacker_wrapped = cng_ksp_wrap_key(&key_base, &attacker_key).expect("wrap");
             let mut planted = read_env1.clone();
@@ -118,56 +121,75 @@ mod live_seal_tests {
             planted.wrapped_key_b64 = BASE64.encode(&attacker_wrapped);
             let planted_bytes = serde_json::to_vec_pretty(&planted).expect("json");
             write_private_file_atomic(&store_path, &planted_bytes, &sid).expect("plant");
+            let planted_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
             assert_eq!(
-                read_seal_store_verified(&store_path, &sid, &key_base).err(),
+                planted_read.result.err(),
                 Some(SealStoreError::AuthenticationFailed)
             );
+            assert_eq!(planted_read.mirrored_permaban, bans);
 
-            // Restore gen 1 and advance cleanly to generation 2 (deleting .auth.g1 in TPM).
+            // 2. Spoofed cngKeyName attack: envelope pointing at a different key family
+            //    fails closed against the caller's pinned base name.
+            let mut spoofed_family = read_env1.clone();
+            spoofed_family.cng_key_name = Some("AttackerOtherFamily".to_string());
+            let spoofed_bytes = serde_json::to_vec_pretty(&spoofed_family).expect("json");
+            write_private_file_atomic(&store_path, &spoofed_bytes, &sid).expect("spoof family");
+            let spoofed_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(
+                spoofed_read.result.err(),
+                Some(SealStoreError::AuthenticationFailed)
+            );
+            assert_eq!(spoofed_read.mirrored_permaban, bans);
+
+            // 3. Crash-window simulation: restore gen 1 envelope, then create orphaned
+            //    `<base>.auth.g2` in TPM before envelope write -> read fails closed as
+            //    StaleGeneration WHILE preserving mirrored bans, and next write advances
+            //    cleanly past tpm_max_generation (to generation 3!).
             write_private_file_atomic(&store_path, &saved_gen1_bytes, &sid).expect("restore gen1");
-            let key2 = generate_seal_key_bytes().expect("generate key 2");
-            let (_, strength2) = write_seal_store_verified(
+            create_tpm_auth_key_for_crash_window_test(&key_base, 2).expect("create orphaned g2");
+            let crash_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(
+                crash_read.result.err(),
+                Some(SealStoreError::StaleGeneration)
+            );
+            assert_eq!(crash_read.mirrored_permaban, bans);
+
+            let key3 = generate_seal_key_bytes().expect("generate key 3");
+            let (env3, strength3) = write_seal_store_next_generation(
                 &store_path,
                 &sid,
-                key2.as_bytes(),
-                2,
+                key3.as_bytes(),
                 bans.clone(),
                 &key_base,
                 UserPresencePolicy::None,
             )
-            .expect("write generation 2");
-            assert_eq!(strength2, SealKeyStrength::CngKsp);
+            .expect("write recovers cleanly past crash-window g2 to g3");
+            assert_eq!(strength3, SealKeyStrength::CngKsp);
+            assert_eq!(env3.generation, 3);
 
-            // Writing a non-monotonic generation (<= 2) fails closed.
-            assert_eq!(
-                write_seal_store_verified(
-                    &store_path,
-                    &sid,
-                    key2.as_bytes(),
-                    2,
-                    bans.clone(),
-                    &key_base,
-                    UserPresencePolicy::None,
-                )
-                .err(),
-                Some(SealStoreError::StaleGeneration)
-            );
+            let read3 = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(read3.mirrored_permaban, bans);
+            let (read_env3, read_key3, _, _) = read3.result.expect("read gen 3");
+            assert_eq!(read_env3.generation, 3);
+            assert_eq!(read_key3.as_bytes(), key3.as_bytes());
 
-            // 2. Anti-replay attack: restore the genuinely TPM-signed generation 1 envelope.
+            // 4. Anti-replay attack: restore genuinely TPM-signed gen 1 envelope -> StaleGeneration + bans preserved.
             write_private_file_atomic(&store_path, &saved_gen1_bytes, &sid).expect("replay gen1");
+            let replay_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
             assert_eq!(
-                read_seal_store_verified(&store_path, &sid, &key_base).err(),
+                replay_read.result.err(),
                 Some(SealStoreError::StaleGeneration)
             );
+            assert_eq!(replay_read.mirrored_permaban, bans);
 
-            // 3. Anti-downgrade attack: plant a valid DPAPI-fallback envelope on a TPM host.
-            let dpapi_blob = dpapi_protect_user_only(key2.as_bytes()).expect("dpapi protect");
+            // 5. Anti-downgrade attack: plant a valid DPAPI-fallback envelope on a TPM host.
+            let dpapi_blob = dpapi_protect_user_only(key3.as_bytes()).expect("dpapi protect");
             let dpapi_env = SealKeyStoreEnvelope {
                 version: SEAL_STORE_ENVELOPE_VERSION,
                 wrapping_mode: SealKeyStrength::DpapiFallback,
-                generation: 3,
-                key_check_value: compute_key_check_value(key2.as_bytes()).expect("kcv"),
-                last_good_permaban: bans,
+                generation: 4,
+                key_check_value: compute_key_check_value(key3.as_bytes()).expect("kcv"),
+                last_good_permaban: bans.clone(),
                 wrapped_key_b64: BASE64.encode(&dpapi_blob),
                 cng_key_name: None,
                 auth_key_algorithm: None,
@@ -176,10 +198,12 @@ mod live_seal_tests {
             };
             let dpapi_bytes = serde_json::to_vec_pretty(&dpapi_env).expect("dpapi json");
             write_private_file_atomic(&store_path, &dpapi_bytes, &sid).expect("write dpapi");
+            let downgrade_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
             assert_eq!(
-                read_seal_store_verified(&store_path, &sid, &key_base).err(),
+                downgrade_read.result.err(),
                 Some(SealStoreError::DowngradeRefused)
             );
+            assert_eq!(downgrade_read.mirrored_permaban, bans);
         }
     }
 }

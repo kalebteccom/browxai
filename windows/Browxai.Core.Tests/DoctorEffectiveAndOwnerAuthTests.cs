@@ -150,6 +150,92 @@ public sealed class DoctorEffectiveAndOwnerAuthTests
         Assert.Equal("C:\\Users\\alice\\AppData\\Local", scrubbed["LOCALAPPDATA"]);
     }
 
+    [Fact]
+    public void WindowsDefaultHandoffStripsSignerTeamsPerRfc0028Q7AndProtectsMirroredBans()
+    {
+        var key = Convert.FromBase64String("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+        var allow = new List<DesktopAlwaysAllowEntry>
+        {
+            new("com.example.notes", "2026-12-08T10:02:00Z", DesktopAllowVia.Prompt, "ABCDE12345"),
+        };
+        var ban = new List<DesktopPermabanEntry>
+        {
+            new("com.example.bank", "2026-12-08T10:07:00Z"),
+        };
+        var seal = DesktopSealModel.ComputeDesktopListsSeal(1, allow, ban, key);
+        var settings = new DaemonSettings(
+            Version: 2,
+            DesktopAlwaysAllow: allow,
+            DesktopPermaban: ban,
+            DesktopListsGeneration: 1,
+            DesktopListsSeal: seal);
+        var keyStore = SealKeyStoreRead.Present(new SealKeyStoreRecord(key, 1, ["com.example.mirrored"]));
+        var handoff = DaemonEnvHandoffModel.BuildHandoff(DaemonSettingsState.Valid(settings), keyStore);
+
+        var env = DaemonEnvHandoffModel.ApplyHandoff(
+            handoff,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BROWX_DESKTOP_APPS_TEAMS"] = "com.example.spoof=APPLE",
+                ["BROWX_DESKTOP_PERMABAN"] = "com.example.inheritedban",
+            });
+
+        // RFC 0028 section 12.2 Q7: Windows strips inherited BROWX_DESKTOP_APPS_TEAMS and
+        // does not populate signer bindings until package-identity follow-up lands.
+        Assert.False(env.ContainsKey("BROWX_DESKTOP_APPS_TEAMS"));
+        Assert.Equal("com.example.notes", env["BROWX_DESKTOP_APPS"]);
+        Assert.Equal("com.example.notes", env["BROWX_DESKTOP_APPS_SOURCE"]);
+        Assert.Equal("com.example.bank,com.example.mirrored,com.example.inheritedban", env["BROWX_DESKTOP_PERMABAN"]);
+    }
+
+    [Fact]
+    public void FailClosedPreservesStricterInheritedCapabilitiesAndResetsWider()
+    {
+        var handoff = DaemonSettingsHandoff.FailClosed("invalid-json", ["com.example.mirrored"]);
+
+        var stricterEnv = DaemonEnvHandoffModel.ApplyHandoff(
+            handoff,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BROWX_CAPABILITIES"] = "read,navigation",
+            });
+        Assert.Equal("read,navigation", stricterEnv["BROWX_CAPABILITIES"]);
+        Assert.Equal("com.example.mirrored", stricterEnv["BROWX_DESKTOP_PERMABAN"]);
+
+        var widerEnv = DaemonEnvHandoffModel.ApplyHandoff(
+            handoff,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BROWX_CAPABILITIES"] = "read,navigation,action,human,eval",
+            });
+        Assert.Equal("read,navigation,action,human", widerEnv["BROWX_CAPABILITIES"]);
+
+        var invalidEnv = DaemonEnvHandoffModel.ApplyHandoff(
+            handoff,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BROWX_CAPABILITIES"] = "not-a-real-cap",
+            });
+        Assert.Equal("read,navigation,action,human", invalidEnv["BROWX_CAPABILITIES"]);
+    }
+
+    [Fact]
+    public void GeneratedSettingsRegistryListsAndWindowsHighReachTablesArePopulated()
+    {
+        Assert.NotEmpty(SettingsRegistry.WideningEnvSpecs);
+        Assert.NotEmpty(SettingsRegistry.OperationalOrNarrowingEnvKeys);
+        Assert.Contains("BROWX_HEADLESS", SettingsRegistry.OperationalOrNarrowingEnvKeys);
+        Assert.DoesNotContain("BROWX_DISABLE_WEB_SECURITY", SettingsRegistry.OperationalOrNarrowingEnvKeys);
+
+        Assert.Equal("script-editor", DesktopHighReach.CategoryForWindows("path:C:\\Program Files\\VSCode\\code.exe"));
+        Assert.Equal("file-manager", DesktopHighReach.CategoryForWindows("path:C:\\Windows\\explorer.exe"));
+        Assert.Equal("browser", DesktopHighReach.CategoryForWindows("vivaldi.exe"));
+        Assert.Equal("browser", DesktopHighReach.CategoryForWindows("opera.exe"));
+        Assert.Equal("terminal", DesktopHighReach.CategoryForWindows("alacritty.exe"));
+        Assert.Equal("remote-access", DesktopHighReach.CategoryForWindows("rustdesk.exe"));
+        Assert.Equal("security", DesktopHighReach.CategoryForWindows("eventvwr.exe"));
+    }
+
     private static DoctorFacts ParseFacts(JsonElement obj)
     {
         bool? OptBool(string k) => obj.TryGetProperty(k, out var e) && e.ValueKind is JsonValueKind.True or JsonValueKind.False ? e.GetBoolean() : null;

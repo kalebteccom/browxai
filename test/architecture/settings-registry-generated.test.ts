@@ -13,11 +13,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  CSHARP_HIGH_REACH_PATH,
   CSHARP_PATH,
   REGISTRY_PATH,
   SWIFT_PATH,
+  generateHighReachTablesCSharp,
   generateSettingsRegistryCSharp,
   generateSettingsRegistrySwift,
+  readHighReachTables,
   readRegistry,
 } from "../../scripts/gen-settings-registry.mjs";
 import { validateSettingsRegistry } from "../../src/settings/settings-registry.js";
@@ -39,6 +42,13 @@ describe("generated Swift settings registry", () => {
 
   it("the checked-in C# file equals a fresh generation", () => {
     expect(read(CSHARP_PATH)).toBe(generateSettingsRegistryCSharp(readRegistry(ROOT)));
+  });
+
+  it("the checked-in C# high-reach tables file equals a fresh generation from the shared JSON goldens", () => {
+    const tables = readHighReachTables(ROOT);
+    expect(read(CSHARP_HIGH_REACH_PATH)).toBe(
+      generateHighReachTablesCSharp(tables.macos, tables.windows),
+    );
   });
 
   it("the generator refuses values it cannot write safely as Swift or C# literals", () => {

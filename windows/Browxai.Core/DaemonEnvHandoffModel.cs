@@ -397,9 +397,40 @@ public static class DaemonEnvHandoffModel
         return outEnv;
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="rawEnvValue"/> parses as a non-empty list
+    /// whose every capability is within <see cref="Capabilities.Defaults"/> (equal
+    /// or stricter than the default set, never introducing a widening capability).
+    /// </summary>
+    public static bool IsInheritedCapabilitiesEqualOrStricterThanDefault(string rawEnvValue)
+    {
+        var items = SplitEnvDesktopList(rawEnvValue);
+        if (items.Count == 0)
+        {
+            return false;
+        }
+        var defaults = new HashSet<string>(Capabilities.Defaults, StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (!defaults.Contains(item))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Apply a verified or fail-closed handoff onto <paramref name="inheritedEnvironment"/>.
+    /// Per RFC 0028 section 12.2 Q7, <paramref name="includeSignerTeams"/> defaults to
+    /// <c>false</c> on Windows so inherited <c>BROWX_DESKTOP_APPS_TEAMS</c> is stripped and
+    /// Windows signer bindings stay unpopulated until the package-identity follow-up lands.
+    /// Pass <c>includeSignerTeams: true</c> only when replaying macOS golden fixtures.
+    /// </summary>
     public static Dictionary<string, string> ApplyHandoff(
         DaemonSettingsHandoff handoff,
-        IReadOnlyDictionary<string, string> inheritedEnvironment)
+        IReadOnlyDictionary<string, string> inheritedEnvironment,
+        bool includeSignerTeams = false)
     {
         var outEnv = new Dictionary<string, string>(inheritedEnvironment, StringComparer.Ordinal);
         outEnv.Remove(DesktopAppsSourceEnvKey);
@@ -459,13 +490,16 @@ public static class DaemonEnvHandoffModel
                     {
                         outEnv[DesktopAppsSourceEnvKey] = string.Join(",", sourceAllows);
                     }
-                    var teamPairs = FileSourceAllowTeams(settings)
-                        .Where(p => !bannedLower.Contains(p.Id.ToLowerInvariant()))
-                        .Select(p => $"{p.Id}={p.TeamId}")
-                        .ToList();
-                    if (teamPairs.Count > 0)
+                    if (includeSignerTeams)
                     {
-                        outEnv[DesktopAppsTeamsEnvKey] = string.Join(",", teamPairs);
+                        var teamPairs = FileSourceAllowTeams(settings)
+                            .Where(p => !bannedLower.Contains(p.Id.ToLowerInvariant()))
+                            .Select(p => $"{p.Id}={p.TeamId}")
+                            .ToList();
+                        if (teamPairs.Count > 0)
+                        {
+                            outEnv[DesktopAppsTeamsEnvKey] = string.Join(",", teamPairs);
+                        }
                     }
                     if (settings.DesktopApp is not null && !bannedLower.Contains(settings.DesktopApp.ToLowerInvariant()))
                     {
@@ -500,6 +534,13 @@ public static class DaemonEnvHandoffModel
                     {
                         continue;
                     }
+                    // Never allow settings entries to clear or overwrite protected ban/source/team env vars.
+                    if (spec.Env == DesktopPermabanEnvKey
+                        || spec.Env == DesktopAppsSourceEnvKey
+                        || spec.Env == DesktopAppsTeamsEnvKey)
+                    {
+                        continue;
+                    }
                     var value = settings.Settings[id];
                     if (DesktopSealModel.SettingRequiresVerifiedSeal(spec, value) && seal.Kind != DesktopSealVerificationKind.Verified)
                     {
@@ -526,22 +567,32 @@ public static class DaemonEnvHandoffModel
                     if (serialized.Length == 0) outEnv.Remove(spec.Env);
                     else outEnv[spec.Env] = serialized;
                 }
+
+                // Re-assert effective ban union last so no settings entry can ever clear mirrored or inherited bans.
+                if (effectiveBans.Count > 0)
+                {
+                    outEnv[DesktopPermabanEnvKey] = string.Join(",", effectiveBans);
+                }
                 break;
             }
             case DaemonSettingsHandoffKind.FailClosed:
             {
-                outEnv[CapabilitiesEnvKey] = string.Join(",", Capabilities.Defaults);
-                outEnv.Remove(DesktopAppEnvKey);
-                foreach (var spec in SettingsRegistry.Specs)
+                if (!outEnv.TryGetValue(CapabilitiesEnvKey, out var rawInheritedCaps)
+                    || !IsInheritedCapabilitiesEqualOrStricterThanDefault(rawInheritedCaps))
                 {
-                    if (!spec.Kind.Contains(SettingKind.Widening) || spec.Env is null) continue;
-                    if (spec.Env == CapabilitiesEnvKey || spec.Env == DesktopPermabanEnvKey) continue;
-                    if (outEnv.TryGetValue(spec.Env, out var rawInherited)
+                    outEnv[CapabilitiesEnvKey] = string.Join(",", Capabilities.Defaults);
+                }
+                outEnv.Remove(DesktopAppEnvKey);
+                foreach (var spec in SettingsRegistry.WideningEnvSpecs)
+                {
+                    var env = spec.Env!;
+                    if (env == CapabilitiesEnvKey || env == DesktopPermabanEnvKey) continue;
+                    if (outEnv.TryGetValue(env, out var rawInherited)
                         && IsInheritedValueEqualOrStricterThanDefault(spec, rawInherited))
                     {
                         continue;
                     }
-                    outEnv.Remove(spec.Env);
+                    outEnv.Remove(env);
                 }
                 var effectiveBans = UnionDesktopLists(handoff.EffectiveMirroredPermaban, inheritedBans);
                 if (effectiveBans.Count > 0)

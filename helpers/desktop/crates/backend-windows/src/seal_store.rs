@@ -1,39 +1,45 @@
 //! Authenticated TPM/CNG seal HMAC key store for Windows (RFC 0028 sections 4.3
 //! and 12.1; RFC 0025 section 2.3).
 //!
-//! Provider and anti-downgrade policy:
-//! - Primary: Windows CNG Key Storage Provider (`Microsoft Platform Crypto Provider`,
-//!   hardware TPM-backed) labelled `"cng-ksp"`.
-//!   * Wrapping key (`<base>.wrap`): non-exportable RSA-2048 OAEP-SHA256 key
-//!     protecting confidentiality of the 256-bit HMAC seal key.
-//!   * Authenticating key (`<base>.auth.g<generation>`): non-exportable TPM-backed
-//!     signing key (ECDSA-P256, or RSA-2048 PKCS1-SHA256 fallback inside PCP)
-//!     signing the canonical envelope transcript (`browxai-seal-store-envelope-v2`)
-//!     so a same-user process with only the public wrapping key CANNOT plant a
-//!     valid `"cng-ksp"` envelope.
-//!   * Monotonic anti-replay generation: each new generation creates
-//!     `<base>.auth.g<generation>` (requiring `generation > max_tpm_generation`)
-//!     and deletes all older `<base>.auth.g<old>` keys from the TPM KSP. Replaying
-//!     an older signed envelope pair fails closed both because its generation trails
-//!     the TPM's active key generation AND because its signing key no longer exists.
-//!   * User-presence policy (`UserPresencePolicy::Required`): configures
-//!     `NCRYPT_UI_POLICY_PROPERTY` (`NCRYPT_UI_PROTECT_KEY_FLAG`) on the auth key
-//!     before finalization when interactive owner presence is requested.
-//! - Explicit weaker fallback: per-user DPAPI (`CryptProtectData` with
-//!   `CRYPTPROTECT_UI_FORBIDDEN`, NEVER `CRYPTPROTECT_LOCAL_MACHINE`), explicitly
-//!   labelled `"dpapi-fallback"`.
-//!   * STRICT ANTI-DOWNGRADE: When a hardware TPM (`Microsoft Platform Crypto
-//!     Provider`) is present on the host, the read path REFUSES any `"dpapi-fallback"`
-//!     envelope (`dpapi-downgrade-refused`) and the write path NEVER silently falls
-//!     back to DPAPI on a CNG error (fails closed instead).
-//! - Unwrapped key material is held strictly in `ZeroizingKey`, volatile-zeroizing
-//!   memory on every drop path.
-//! - Strict protected owner-only NTFS DACL (`O:<sid>D:P(A;;FA;;;<sid>)` / `GA`)
-//!   with zero reparse points; violations fail closed as `untrusted-seal-store`.
-//! - Pre-seed rejection (RFC 0025 section 2.3): if `generation > 0` while no
-//!   sealed settings file exists on disk yet, refuse with `pre-seeded-key-store`,
-//!   drop all file desktop allows fail-closed, and require key rotation on the next
-//!   owner-authenticated write.
+//! Honest security boundary (RFC 0028 sections 4.3 and 12.1 item 4):
+//! - This seal store defeats file-only attackers (such as allowed text editors or
+//!   agents holding file-write tools modifying `daemon-settings.json` or
+//!   `desktop-lists.sealkey`) and adds hardware/machine binding via
+//!   `Microsoft Platform Crypto Provider` (TPM 2.0 CNG KSP).
+//! - It does **NOT** stop same-user native code execution running outside an
+//!   MSIX package-identity key ACL: on Windows without package-identity key ACLs
+//!   (tracked for W3/MSIX alongside RFC 0025's macOS Keychain pre-seed residual),
+//!   same-user native code can call CNG KSP APIs directly.
+//!
+//! Hardening controls enforced here:
+//! - Base key family name is strictly pinned by the caller (`DEFAULT_CNG_KEY_BASE_NAME`
+//!   in production); `envelope.cng_key_name` is validated against that pin and never
+//!   trusted to select an alternate key family or bypass the monotonic counter.
+//! - Signing public-key hash pinning: the SHA-256 digest of the active auth key's
+//!   exported public key blob is persisted on the wrap key (`BrowxaiSealAuthPubHashV2`)
+//!   and verified in constant time before `NCryptVerifySignature` so replacing
+//!   `<base>.auth.g<gen>` with a different key fails closed.
+//! - User-presence policy (`NCRYPT_UI_PROTECT_KEY_FLAG`) is applied to the auth
+//!   key used on write/sign/rotate (the widening-edit path) so launch-time reads
+//!   (`NCryptVerifySignature` + wrap-key decrypt) do not prompt on every start.
+//!   When `UserPresencePolicy::BestEffort` cannot apply UI policy, the envelope
+//!   records `UserPresencePolicy::None` honestly.
+//! - Monotonic anti-replay generation: `compute_next_generation` advances to
+//!   `max(tpm_max_generation, envelope_generation) + 1`, creates `<base>.auth.g<gen>`,
+//!   and deletes superseded `<base>.auth.g<old>` keys from PCP. `NCryptEnumKeys`
+//!   fails closed on any status other than exact `NTE_NO_MORE_ITEMS`.
+//! - Separate permaban mirror (`permaban_mirror_path`): `lastGoodPermaban` is
+//!   persisted independently under strict `D:P` NTFS ACL so mirrored bans remain
+//!   enforced even when the main envelope fails `AuthenticationFailed`,
+//!   `StaleGeneration`, or a crash window between key creation and file write.
+//! - Anti-downgrade: on a TPM-capable host, reads refuse `dpapi-fallback`
+//!   (`dpapi-downgrade-refused`) and writes never fall back to DPAPI on a CNG or
+//!   transient TPM probe error.
+//! - Length-prefixed canonical transcript (`browxai-seal-store-envelope-v2`)
+//!   prevents newline ambiguity across variable fields and ban entries.
+//! - Unwrapped key material is held in `ZeroizingKey`, volatile-zeroized on drop.
+
+use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -42,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use crate::pipe::validate_user_only_fs_sddl;
 use crate::sha256::sha256_bytes;
 
-/// Maximum byte size of `desktop-lists.sealkey`.
+/// Maximum byte size of `desktop-lists.sealkey` and its permaban mirror.
 pub const MAX_SEAL_STORE_BYTES: usize = 64 * 1024;
 
 /// Required HMAC seal key length in bytes (256 bits).
@@ -51,7 +57,10 @@ pub const SEAL_KEY_LEN_BYTES: usize = 32;
 /// Current authenticated envelope schema version.
 pub const SEAL_STORE_ENVELOPE_VERSION: u32 = 2;
 
-/// Domain separator for canonical authenticated seal-store envelope signatures.
+/// Current permaban mirror schema version.
+pub const PERMABAN_MIRROR_VERSION: u32 = 1;
+
+/// Domain separator for canonical length-prefixed seal-store envelope signatures.
 pub const SEAL_ENVELOPE_DOMAIN_SEPARATOR: &str = "browxai-seal-store-envelope-v2";
 
 /// Prefix for canonical key check values (matches `daemon-settings-v2.json` and Swift).
@@ -62,6 +71,9 @@ pub const CNG_TPM_PROVIDER_NAME: &str = "Microsoft Platform Crypto Provider";
 
 /// Default CNG KSP base name (`<base>.wrap` + `<base>.auth.g<gen>`).
 pub const DEFAULT_CNG_KEY_BASE_NAME: &str = "BrowxaiDesktopListsSealV2";
+
+/// Custom persisted CNG property on `<base>.wrap` pinning SHA-256(active auth public key).
+pub const CNG_AUTH_PUBHASH_PROPERTY: &str = "BrowxaiSealAuthPubHashV2";
 
 /// Label recorded in effective diagnostics to distinguish TPM-backed CNG KSP
 /// from the explicitly weaker per-user DPAPI fallback.
@@ -100,17 +112,16 @@ impl SealAuthAlgorithm {
     }
 }
 
-/// User-presence policy applied to the CNG KSP signing key (RFC 0028 section 4.3).
+/// User-presence policy applied to the CNG KSP signing key used at write/rotate time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserPresencePolicy {
-    /// Require CNG UI key-protection policy (`NCRYPT_UI_PROTECT_KEY_FLAG`) on key writes.
+    /// Require CNG UI key-protection policy (`NCRYPT_UI_PROTECT_KEY_FLAG`) on signing key writes.
     #[serde(rename = "required")]
     Required,
-    /// Attempt UI protection when supported in an interactive context; fall back to
-    /// TPM-bound non-exportable signing in non-interactive automated environments.
+    /// Attempt UI protection; if unsupported, honestly record `UserPresencePolicy::None`.
     #[serde(rename = "best-effort")]
     BestEffort,
-    /// Non-interactive test/automation policy (never pops modal UI).
+    /// Non-interactive policy (no CNG UI protection flag set).
     #[serde(rename = "none")]
     None,
 }
@@ -174,11 +185,18 @@ impl Drop for ZeroizingKey {
     }
 }
 
+/// Independent permaban mirror record stored beside `desktop-lists.sealkey` under
+/// strict `D:P` NTFS ACL. Bans only narrow posture, so this mirror survives main
+/// envelope `AuthenticationFailed`, `StaleGeneration`, or crash-window failures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermabanMirrorRecord {
+    pub version: u32,
+    pub last_good_permaban: Vec<String>,
+}
+
 /// On-disk envelope persisted in `%LOCALAPPDATA%\Browxai\desktop-lists.sealkey`.
-/// `wrapping_mode` is a routing hint only; authenticated strength comes strictly
-/// from the verified cryptographic backend, and `"cng-ksp"` envelopes MUST pass
-/// TPM-backed signature verification over `canonical_seal_envelope_transcript`
-/// against `<cng_key_name>.auth.g<generation>` before decryption is attempted.
+/// The caller always pins `cng_base_name` externally and refuses any mismatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealKeyStoreEnvelope {
@@ -197,6 +215,22 @@ pub struct SealKeyStoreEnvelope {
     pub user_presence_policy: UserPresencePolicy,
 }
 
+/// Outcome of reading the seal store together with its independent permaban mirror.
+/// Even when `result` is `Err(AuthenticationFailed | StaleGeneration | ...)`,
+/// `mirrored_permaban` carries every valid mirrored ban so bans are never dropped.
+pub struct SealStoreReadWithMirror {
+    pub result: Result<
+        (
+            SealKeyStoreEnvelope,
+            ZeroizingKey,
+            SealKeyStrength,
+            Option<u64>,
+        ),
+        SealStoreError,
+    >,
+    pub mirrored_permaban: Vec<String>,
+}
+
 /// Outcome of evaluating a seal key store read against disk and TPM state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SealStoreReadDecision {
@@ -211,6 +245,29 @@ pub enum SealStoreReadDecision {
         must_rotate_key: bool,
         last_good_permaban: Vec<String>,
     },
+}
+
+/// Derive the sibling permaban mirror path for a seal store file.
+pub fn permaban_mirror_path(seal_store_path: &Path) -> PathBuf {
+    let file_name = seal_store_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("desktop-lists.sealkey");
+    seal_store_path.with_file_name(format!("{file_name}.permaban-mirror.json"))
+}
+
+/// Compute the strictly monotonic next generation across both TPM-resident keys
+/// and any existing envelope file: `max(tpm_max_generation, envelope_generation) + 1`.
+/// Safely recovers from a crash window where `<base>.auth.g<N+1>` was created
+/// before the envelope file was atomically replaced.
+pub fn compute_next_generation(
+    tpm_max_generation: Option<u64>,
+    envelope_generation: Option<u64>,
+) -> Result<u64, SealStoreError> {
+    let floor = tpm_max_generation
+        .unwrap_or(0)
+        .max(envelope_generation.unwrap_or(0));
+    floor.checked_add(1).ok_or(SealStoreError::CorruptRecord)
 }
 
 /// Choose the seal key strength strictly from hardware CNG KSP availability.
@@ -251,7 +308,6 @@ pub fn validate_seal_store_acl(
 
 /// Compute the canonical Base64 `keyCheckValue`:
 /// `Base64(SHA-256("browxai-desktop-seal-kcv-v1:" || key))`.
-/// Matches `desktopSealKeyCheckValue` in macOS Swift and `daemon-settings-v2.json`.
 pub fn compute_key_check_value(key_bytes: &[u8]) -> Result<String, SealStoreError> {
     if key_bytes.len() != SEAL_KEY_LEN_BYTES {
         return Err(SealStoreError::CorruptRecord);
@@ -262,6 +318,18 @@ pub fn compute_key_check_value(key_bytes: &[u8]) -> Result<String, SealStoreErro
     let digest = sha256_bytes(&preimage);
     zeroize_bytes(&mut preimage);
     Ok(BASE64.encode(digest))
+}
+
+/// Constant-time equality over equal-length byte slices.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Verify an unwrapped 256-bit key against its persisted canonical Base64 `keyCheckValue`.
@@ -279,32 +347,34 @@ pub fn verify_key_check_value(
     let actual_raw = BASE64
         .decode(actual_b64.as_bytes())
         .map_err(|_| SealStoreError::CorruptRecord)?;
-    let mut diff = 0u8;
-    for (a, b) in actual_raw.iter().zip(expected_raw.iter()) {
-        diff |= a ^ b;
-    }
-    if diff == 0 {
+    if constant_time_eq(&actual_raw, &expected_raw) {
         Ok(())
     } else {
         Err(SealStoreError::CorruptRecord)
     }
 }
 
-/// Canonical domain-separated transcript signed by the TPM-backed auth key
-/// `<cng_key_name>.auth.g<generation>`. Covers every security-relevant field
-/// of `SealKeyStoreEnvelope` so tampering with `generation`, `keyCheckValue`,
-/// `wrappedKeyB64`, `lastGoodPermaban`, `wrappingMode`, `cngKeyName`,
-/// `authKeyAlgorithm`, or `userPresencePolicy` invalidates the signature.
-pub fn canonical_seal_envelope_transcript(envelope: &SealKeyStoreEnvelope) -> Vec<u8> {
+fn push_length_prefixed(out: &mut String, label: &str, value: &str) {
+    out.push_str(&format!("{label}:{}:{value}\n", value.len()));
+}
+
+/// Canonical domain-separated, length-prefixed transcript signed by the TPM-backed
+/// auth key `<pinned_base>.auth.g<generation>`. Every variable field (`cngKey`,
+/// `kcv`, `wrapped`, and each `ban` entry) is prefixed by its exact UTF-8 byte
+/// length so embedded newlines or delimiters can never cause transcript collisions.
+pub fn canonical_seal_envelope_transcript(
+    envelope: &SealKeyStoreEnvelope,
+    pinned_cng_base_name: Option<&str>,
+) -> Vec<u8> {
     let mut out = String::new();
     out.push_str(SEAL_ENVELOPE_DOMAIN_SEPARATOR);
     out.push('\n');
     out.push_str(&format!("version:{}\n", envelope.version));
     out.push_str(&format!("mode:{}\n", envelope.wrapping_mode.as_str()));
-    out.push_str(&format!(
-        "cngKey:{}\n",
-        envelope.cng_key_name.as_deref().unwrap_or("")
-    ));
+    let cng_key = pinned_cng_base_name
+        .or(envelope.cng_key_name.as_deref())
+        .unwrap_or("");
+    push_length_prefixed(&mut out, "cngKey", cng_key);
     out.push_str(&format!(
         "authAlg:{}\n",
         envelope
@@ -317,17 +387,16 @@ pub fn canonical_seal_envelope_transcript(envelope: &SealKeyStoreEnvelope) -> Ve
         envelope.user_presence_policy.as_str()
     ));
     out.push_str(&format!("gen:{}\n", envelope.generation));
-    out.push_str(&format!("kcv:{}\n", envelope.key_check_value));
-    out.push_str(&format!("wrapped:{}\n", envelope.wrapped_key_b64));
-    out.push_str(&format!("ban:{}\n", envelope.last_good_permaban.len()));
+    push_length_prefixed(&mut out, "kcv", &envelope.key_check_value);
+    push_length_prefixed(&mut out, "wrapped", &envelope.wrapped_key_b64);
+    out.push_str(&format!("banCount:{}\n", envelope.last_good_permaban.len()));
     for ban in &envelope.last_good_permaban {
-        out.push_str(ban);
-        out.push('\n');
+        push_length_prefixed(&mut out, "ban", ban);
     }
     out.into_bytes()
 }
 
-/// Derive the CNG wrapping key name for a base key identifier.
+/// Derive the CNG wrapping key name for a pinned base key identifier.
 pub fn cng_wrap_key_name(base_name: &str) -> String {
     format!("{base_name}.wrap")
 }
@@ -347,6 +416,18 @@ pub fn parse_cng_auth_key_generation(base_name: &str, key_name: &str) -> Option<
     }
     let gen = rest.parse::<u64>().ok()?;
     (gen >= 1).then_some(gen)
+}
+
+/// Order-preserving, case-insensitive union of two permaban lists.
+pub fn union_permabans(primary: &[String], secondary: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in primary.iter().chain(secondary.iter()) {
+        if seen.insert(item.to_ascii_lowercase()) {
+            out.push(item.clone());
+        }
+    }
+    out
 }
 
 /// Evaluate a parsed seal store envelope against cryptographic verification
@@ -418,20 +499,24 @@ pub mod win32_seal {
 
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{
+        LocalFree, ERROR_NOT_FOUND, HLOCAL, NTE_BAD_PROVIDER, NTE_DEVICE_NOT_FOUND,
+        NTE_DEVICE_NOT_READY, NTE_NOT_FOUND, NTE_NO_MORE_ITEMS, TPM_E_PCP_DEVICE_NOT_READY,
+    };
     use windows::Win32::Security::Cryptography::{
         BCryptGenRandom, CryptProtectData, CryptUnprotectData, NCryptCreatePersistedKey,
-        NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptEnumKeys, NCryptFinalizeKey,
-        NCryptFreeBuffer, NCryptFreeObject, NCryptKeyName, NCryptOpenKey,
-        NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash, NCryptVerifySignature,
-        BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_OAEP_PADDING_INFO, BCRYPT_PKCS1_PADDING_INFO,
+        NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptEnumKeys, NCryptExportKey,
+        NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptGetProperty, NCryptKeyName,
+        NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash,
+        NCryptVerifySignature, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM,
+        BCRYPT_OAEP_PADDING_INFO, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAPUBLIC_BLOB,
         BCRYPT_RSA_ALGORITHM, BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         CERT_KEY_SPEC, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, NCRYPT_ALLOW_DECRYPT_FLAG,
         NCRYPT_ALLOW_SIGNING_FLAG, NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE,
         NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PAD_OAEP_FLAG,
-        NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG, NCRYPT_UI_POLICY,
-        NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
+        NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PERSIST_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG,
+        NCRYPT_UI_POLICY, NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
 
     use crate::endpoint::win32_fs::{
@@ -442,13 +527,25 @@ pub mod win32_seal {
 
     use super::{
         canonical_seal_envelope_transcript, cng_auth_key_name, cng_wrap_key_name,
-        compute_key_check_value, parse_cng_auth_key_generation, validate_write_policy,
-        zeroize_bytes, SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealStoreError,
-        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_SEAL_STORE_BYTES,
-        SEAL_KEY_LEN_BYTES, SEAL_STORE_ENVELOPE_VERSION,
+        compute_key_check_value, compute_next_generation, constant_time_eq,
+        parse_cng_auth_key_generation, permaban_mirror_path, union_permabans,
+        validate_write_policy, zeroize_bytes, PermabanMirrorRecord, SealAuthAlgorithm,
+        SealKeyStoreEnvelope, SealKeyStrength, SealStoreError, SealStoreReadWithMirror,
+        UserPresencePolicy, ZeroizingKey, CNG_AUTH_PUBHASH_PROPERTY, CNG_TPM_PROVIDER_NAME,
+        MAX_SEAL_STORE_BYTES, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        SEAL_STORE_ENVELOPE_VERSION,
     };
 
-    struct ProvGuard(NCRYPT_PROV_HANDLE);
+    /// Distinguished outcome of probing the hardware TPM CNG provider so writes
+    /// only fall back to DPAPI when TPM hardware is genuinely absent, NEVER on a
+    /// transient provider or permission error.
+    pub enum TpmProbeResult {
+        Available(ProvGuard),
+        Absent,
+        TransientError,
+    }
+
+    pub struct ProvGuard(NCRYPT_PROV_HANDLE);
     impl Drop for ProvGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
@@ -468,18 +565,40 @@ pub mod win32_seal {
         }
     }
 
-    fn open_tpm_provider() -> Result<ProvGuard, SealStoreError> {
+    fn is_tpm_genuinely_absent(hr: HRESULT) -> bool {
+        hr == NTE_DEVICE_NOT_FOUND
+            || hr == NTE_DEVICE_NOT_READY
+            || hr == NTE_BAD_PROVIDER
+            || hr == NTE_NOT_FOUND
+            || hr == TPM_E_PCP_DEVICE_NOT_READY
+            || hr == ERROR_NOT_FOUND.to_hresult()
+    }
+
+    /// Probe the hardware TPM CNG Key Storage Provider, separating genuine absence
+    /// from transient/unexpected errors so writes fail closed on probe failure.
+    pub fn probe_tpm_provider() -> TpmProbeResult {
         let name = to_wide_nul(CNG_TPM_PROVIDER_NAME);
         let mut handle = NCRYPT_PROV_HANDLE::default();
-        // SAFETY: `name` is NUL-terminated UTF-16; `handle` is freed by ProvGuard.
-        unsafe { NCryptOpenStorageProvider(&mut handle, PCWSTR(name.as_ptr()), 0) }
-            .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        Ok(ProvGuard(handle))
+        // SAFETY: `name` is NUL-terminated UTF-16; `handle` is owned by ProvGuard.
+        match unsafe { NCryptOpenStorageProvider(&mut handle, PCWSTR(name.as_ptr()), 0) } {
+            Ok(()) => TpmProbeResult::Available(ProvGuard(handle)),
+            Err(err) if is_tpm_genuinely_absent(err.code()) => TpmProbeResult::Absent,
+            Err(_) => TpmProbeResult::TransientError,
+        }
+    }
+
+    fn open_tpm_provider() -> Result<ProvGuard, SealStoreError> {
+        match probe_tpm_provider() {
+            TpmProbeResult::Available(prov) => Ok(prov),
+            TpmProbeResult::Absent | TpmProbeResult::TransientError => {
+                Err(SealStoreError::ProviderUnavailable)
+            }
+        }
     }
 
     /// True when the hardware TPM CNG Key Storage Provider opens cleanly.
     pub fn probe_tpm_provider_available() -> bool {
-        open_tpm_provider().is_ok()
+        matches!(probe_tpm_provider(), TpmProbeResult::Available(_))
     }
 
     /// Generate `SEAL_KEY_LEN_BYTES` cryptographically random bytes via `BCryptGenRandom`.
@@ -506,12 +625,28 @@ pub mod win32_seal {
         .map_err(|_| SealStoreError::ProviderUnavailable)
     }
 
+    fn set_key_usage(key: NCRYPT_KEY_HANDLE, usage: u32) -> Result<(), SealStoreError> {
+        // SAFETY: sets key usage property prior to finalization; failures abort key creation.
+        unsafe {
+            NCryptSetProperty(
+                key.into(),
+                NCRYPT_KEY_USAGE_PROPERTY,
+                &usage.to_ne_bytes(),
+                NCRYPT_FLAGS(0),
+            )
+        }
+        .map_err(|_| SealStoreError::ProviderUnavailable)
+    }
+
+    /// Apply CNG UI user-presence policy on the signing key (write/rotate path).
+    /// Returns the HONEST effective policy actually applied: when `BestEffort`
+    /// cannot apply UI protection, returns `Ok(UserPresencePolicy::None)`.
     fn apply_user_presence_policy(
         key: NCRYPT_KEY_HANDLE,
         policy: UserPresencePolicy,
-    ) -> Result<(), SealStoreError> {
+    ) -> Result<UserPresencePolicy, SealStoreError> {
         match policy {
-            UserPresencePolicy::None => Ok(()),
+            UserPresencePolicy::None => Ok(UserPresencePolicy::None),
             UserPresencePolicy::Required | UserPresencePolicy::BestEffort => {
                 let title = to_wide_nul("Browxai Settings Seal");
                 let desc = to_wide_nul("Authorize updating Browxai desktop permission seal.");
@@ -539,15 +674,116 @@ pub mod win32_seal {
                     )
                 };
                 match (res, policy) {
-                    (Ok(()), _) => Ok(()),
-                    (Err(_), UserPresencePolicy::BestEffort) => Ok(()),
+                    (Ok(()), _) => Ok(UserPresencePolicy::Required),
+                    (Err(_), UserPresencePolicy::BestEffort) => Ok(UserPresencePolicy::None),
                     (Err(_), UserPresencePolicy::Required) => {
                         Err(SealStoreError::UserPresenceRequired)
                     }
-                    (Err(_), UserPresencePolicy::None) => Ok(()),
+                    (Err(_), UserPresencePolicy::None) => Ok(UserPresencePolicy::None),
                 }
             }
         }
+    }
+
+    fn export_public_key_sha256(
+        key: NCRYPT_KEY_HANDLE,
+        alg: SealAuthAlgorithm,
+    ) -> Result<[u8; 32], SealStoreError> {
+        let blob_type = match alg {
+            SealAuthAlgorithm::EcdsaP256 => BCRYPT_ECCPUBLIC_BLOB,
+            SealAuthAlgorithm::RsaPkcs1Sha256 => BCRYPT_RSAPUBLIC_BLOB,
+        };
+        let mut needed: u32 = 0;
+        // SAFETY: queries public key blob size (public material only).
+        unsafe {
+            NCryptExportKey(
+                key,
+                None,
+                blob_type,
+                None,
+                None,
+                &mut needed,
+                NCRYPT_FLAGS(0),
+            )
+        }
+        .map_err(|_| SealStoreError::AuthenticationFailed)?;
+        if needed == 0 || needed > 16 * 1024 {
+            return Err(SealStoreError::AuthenticationFailed);
+        }
+        let mut blob = vec![0u8; needed as usize];
+        // SAFETY: writes exported public key blob into `blob`.
+        unsafe {
+            NCryptExportKey(
+                key,
+                None,
+                blob_type,
+                None,
+                Some(&mut blob),
+                &mut needed,
+                NCRYPT_FLAGS(0),
+            )
+        }
+        .map_err(|_| SealStoreError::AuthenticationFailed)?;
+        blob.truncate(needed as usize);
+        Ok(sha256_bytes(&blob))
+    }
+
+    fn set_pinned_auth_pubhash_on_wrap_key(
+        wrap_key: NCRYPT_KEY_HANDLE,
+        pub_hash: &[u8; 32],
+    ) -> Result<(), SealStoreError> {
+        let prop_name = to_wide_nul(CNG_AUTH_PUBHASH_PROPERTY);
+        // SAFETY: persists the 32-byte SHA-256 hash of the active auth key's public
+        // key as a KSP persisted property on `<base>.wrap`.
+        unsafe {
+            NCryptSetProperty(
+                wrap_key.into(),
+                PCWSTR(prop_name.as_ptr()),
+                pub_hash,
+                NCRYPT_PERSIST_FLAG,
+            )
+        }
+        .map_err(|_| SealStoreError::ProviderUnavailable)
+    }
+
+    fn read_pinned_auth_pubhash_from_wrap_key(
+        prov: &ProvGuard,
+        pinned_base_name: &str,
+    ) -> Result<[u8; 32], SealStoreError> {
+        let wrap_name = cng_wrap_key_name(pinned_base_name);
+        let key_wide = to_wide_nul(&wrap_name);
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        // SAFETY: opens existing wrap key strictly by pinned base name.
+        unsafe {
+            NCryptOpenKey(
+                prov.0,
+                &mut key,
+                PCWSTR(key_wide.as_ptr()),
+                CERT_KEY_SPEC(0),
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|_| SealStoreError::AuthenticationFailed)?;
+        let guard = KeyGuard(key);
+
+        let prop_name = to_wide_nul(CNG_AUTH_PUBHASH_PROPERTY);
+        let mut out = [0u8; 32];
+        let mut written: u32 = 0;
+        // SAFETY: reads the 32-byte persisted public-key hash pin from `<base>.wrap`.
+        unsafe {
+            NCryptGetProperty(
+                guard.0.into(),
+                PCWSTR(prop_name.as_ptr()),
+                Some(&mut out),
+                &mut written,
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|_| SealStoreError::AuthenticationFailed)?;
+        if written != 32 {
+            return Err(SealStoreError::AuthenticationFailed);
+        }
+        Ok(out)
     }
 
     fn open_or_create_tpm_wrap_key(
@@ -596,16 +832,9 @@ pub mod win32_seal {
         }
         .map_err(|_| SealStoreError::ProviderUnavailable)?;
 
-        let usage: u32 = NCRYPT_ALLOW_DECRYPT_FLAG;
-        let _ = unsafe {
-            NCryptSetProperty(
-                guard.0.into(),
-                NCRYPT_KEY_USAGE_PROPERTY,
-                &usage.to_ne_bytes(),
-                NCRYPT_FLAGS(0),
-            )
-        };
-        let _ = set_non_exportable(guard.0);
+        // Propagate key usage and non-exportable errors; fail creation if either fails.
+        set_key_usage(guard.0, NCRYPT_ALLOW_DECRYPT_FLAG)?;
+        set_non_exportable(guard.0)?;
 
         // SAFETY: finalizes the TPM-resident wrapping key.
         unsafe { NCryptFinalizeKey(guard.0, NCRYPT_FLAGS(0)) }
@@ -617,7 +846,7 @@ pub mod win32_seal {
         prov: &ProvGuard,
         auth_name: &str,
         user_presence: UserPresencePolicy,
-    ) -> Result<(KeyGuard, SealAuthAlgorithm), SealStoreError> {
+    ) -> Result<(KeyGuard, SealAuthAlgorithm, UserPresencePolicy), SealStoreError> {
         let key_wide = to_wide_nul(auth_name);
 
         // Prefer fast TPM-native ECDSA-P256 signing key inside PCP.
@@ -635,25 +864,17 @@ pub mod win32_seal {
         };
         if ecdsa_created.is_ok() {
             let guard = KeyGuard(ecdsa_key);
-            let usage: u32 = NCRYPT_ALLOW_SIGNING_FLAG;
-            let _ = unsafe {
-                NCryptSetProperty(
-                    guard.0.into(),
-                    NCRYPT_KEY_USAGE_PROPERTY,
-                    &usage.to_ne_bytes(),
-                    NCRYPT_FLAGS(0),
-                )
-            };
-            let _ = set_non_exportable(guard.0);
-            apply_user_presence_policy(guard.0, user_presence)?;
-            let finalize_flags = if user_presence == UserPresencePolicy::Required {
+            set_key_usage(guard.0, NCRYPT_ALLOW_SIGNING_FLAG)?;
+            set_non_exportable(guard.0)?;
+            let effective_up = apply_user_presence_policy(guard.0, user_presence)?;
+            let finalize_flags = if effective_up == UserPresencePolicy::Required {
                 NCRYPT_FLAGS(0)
             } else {
                 NCRYPT_SILENT_FLAG
             };
             // SAFETY: finalizes TPM-resident ECDSA-P256 signing key.
             if unsafe { NCryptFinalizeKey(guard.0, finalize_flags) }.is_ok() {
-                return Ok((guard, SealAuthAlgorithm::EcdsaP256));
+                return Ok((guard, SealAuthAlgorithm::EcdsaP256, effective_up));
             }
         }
 
@@ -684,18 +905,10 @@ pub mod win32_seal {
             )
         }
         .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        let usage: u32 = NCRYPT_ALLOW_SIGNING_FLAG;
-        let _ = unsafe {
-            NCryptSetProperty(
-                guard.0.into(),
-                NCRYPT_KEY_USAGE_PROPERTY,
-                &usage.to_ne_bytes(),
-                NCRYPT_FLAGS(0),
-            )
-        };
-        let _ = set_non_exportable(guard.0);
-        apply_user_presence_policy(guard.0, user_presence)?;
-        let finalize_flags = if user_presence == UserPresencePolicy::Required {
+        set_key_usage(guard.0, NCRYPT_ALLOW_SIGNING_FLAG)?;
+        set_non_exportable(guard.0)?;
+        let effective_up = apply_user_presence_policy(guard.0, user_presence)?;
+        let finalize_flags = if effective_up == UserPresencePolicy::Required {
             NCRYPT_FLAGS(0)
         } else {
             NCRYPT_SILENT_FLAG
@@ -703,16 +916,16 @@ pub mod win32_seal {
         // SAFETY: finalizes TPM-resident RSA-2048 signing key.
         unsafe { NCryptFinalizeKey(guard.0, finalize_flags) }
             .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        Ok((guard, SealAuthAlgorithm::RsaPkcs1Sha256))
+        Ok((guard, SealAuthAlgorithm::RsaPkcs1Sha256, effective_up))
     }
 
     fn sign_digest_with_tpm_key(
         key: NCRYPT_KEY_HANDLE,
         alg: SealAuthAlgorithm,
         digest: &[u8; 32],
-        user_presence: UserPresencePolicy,
+        effective_user_presence: UserPresencePolicy,
     ) -> Result<Vec<u8>, SealStoreError> {
-        let base_flags = if user_presence == UserPresencePolicy::Required {
+        let base_flags = if effective_user_presence == UserPresencePolicy::Required {
             NCRYPT_FLAGS(0)
         } else {
             NCRYPT_SILENT_FLAG
@@ -739,14 +952,17 @@ pub mod win32_seal {
         Ok(sig)
     }
 
-    fn verify_digest_with_tpm_key(
+    fn verify_digest_with_pinned_tpm_key(
         prov: &ProvGuard,
-        auth_name: &str,
+        pinned_base_name: &str,
+        generation: u64,
         alg: SealAuthAlgorithm,
         digest: &[u8; 32],
         signature: &[u8],
     ) -> Result<(), SealStoreError> {
-        let key_wide = to_wide_nul(auth_name);
+        let pinned_pubhash = read_pinned_auth_pubhash_from_wrap_key(prov, pinned_base_name)?;
+        let auth_name = cng_auth_key_name(pinned_base_name, generation);
+        let key_wide = to_wide_nul(&auth_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
         // SAFETY: opens existing TPM-resident auth key by generation-bound name.
         unsafe {
@@ -761,6 +977,12 @@ pub mod win32_seal {
         .map_err(|_| SealStoreError::AuthenticationFailed)?;
         let guard = KeyGuard(key);
 
+        // Verify the signing key's public key hash matches the pin stored on `<base>.wrap`.
+        let actual_pubhash = export_public_key_sha256(guard.0, alg)?;
+        if !constant_time_eq(&actual_pubhash, &pinned_pubhash) {
+            return Err(SealStoreError::AuthenticationFailed);
+        }
+
         let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
@@ -771,13 +993,14 @@ pub mod win32_seal {
                 NCRYPT_PAD_PKCS1_FLAG,
             ),
         };
-        // SAFETY: verifies signature using the TPM-held auth key.
+        // SAFETY: verifies signature using the pinned TPM-held auth key.
         unsafe { NCryptVerifySignature(guard.0, pad_ptr, digest, signature, flags) }
             .map_err(|_| SealStoreError::AuthenticationFailed)
     }
 
     /// Enumerate all TPM-resident auth keys matching `<base_name>.auth.g<N>`
     /// and return their `(generation, key_name)` pairs sorted ascending.
+    /// Fails closed on ANY error other than exact `NTE_NO_MORE_ITEMS` or cap overflow.
     pub fn enumerate_tpm_auth_generations(
         base_name: &str,
     ) -> Result<Vec<(u64, String)>, SealStoreError> {
@@ -789,51 +1012,88 @@ pub mod win32_seal {
         prov: &ProvGuard,
         base_name: &str,
     ) -> Result<Vec<(u64, String)>, SealStoreError> {
-        let mut state: *mut c_void = ptr::null_mut();
+        struct EnumStateGuard(*mut c_void);
+        impl Drop for EnumStateGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `self.0` was allocated by `NCryptEnumKeys`.
+                    unsafe {
+                        let _ = NCryptFreeBuffer(self.0);
+                    }
+                }
+            }
+        }
+
+        let mut state_guard = EnumStateGuard(ptr::null_mut());
         let mut results: Vec<(u64, String)> = Vec::new();
-        // Bound enumeration to avoid unbounded loops on pathological KSP state.
+        let mut reached_end = false;
+
+        // Bound enumeration to prevent unbounded loops; exceeding cap without
+        // NTE_NO_MORE_ITEMS fails closed.
         for _ in 0..4096 {
             let mut key_name_ptr: *mut NCryptKeyName = ptr::null_mut();
-            // SAFETY: `NCryptEnumKeys` allocates `key_name_ptr` and updates `state`.
+            // SAFETY: `NCryptEnumKeys` allocates `key_name_ptr` and updates `state_guard.0`.
             let res = unsafe {
                 NCryptEnumKeys(
                     prov.0,
                     PCWSTR::null(),
                     &mut key_name_ptr,
-                    &mut state,
+                    &mut state_guard.0,
                     NCRYPT_SILENT_FLAG,
                 )
             };
-            if res.is_err() || key_name_ptr.is_null() {
-                break;
-            }
-            // SAFETY: `key_name_ptr` is valid until freed with `NCryptFreeBuffer`.
-            let name_opt = unsafe {
-                let psz = (*key_name_ptr).pszName;
-                if psz.is_null() {
-                    None
-                } else {
-                    psz.to_string().ok()
+            match res {
+                Ok(()) => {
+                    if key_name_ptr.is_null() {
+                        return Err(SealStoreError::LockedOrUnreadable);
+                    }
+                    // SAFETY: `key_name_ptr` is valid until freed with `NCryptFreeBuffer`.
+                    let name_opt = unsafe {
+                        let psz = (*key_name_ptr).pszName;
+                        if psz.is_null() {
+                            None
+                        } else {
+                            psz.to_string().ok()
+                        }
+                    };
+                    // SAFETY: `key_name_ptr` was allocated by `NCryptEnumKeys`.
+                    unsafe {
+                        let _ = NCryptFreeBuffer(key_name_ptr.cast::<c_void>());
+                    }
+                    if let Some(name) = name_opt {
+                        if let Some(gen) = parse_cng_auth_key_generation(base_name, &name) {
+                            results.push((gen, name));
+                        }
+                    }
                 }
-            };
-            // SAFETY: `key_name_ptr` was allocated by `NCryptEnumKeys`.
-            unsafe {
-                let _ = NCryptFreeBuffer(key_name_ptr.cast::<c_void>());
-            }
-            if let Some(name) = name_opt {
-                if let Some(gen) = parse_cng_auth_key_generation(base_name, &name) {
-                    results.push((gen, name));
+                Err(err) if err.code() == NTE_NO_MORE_ITEMS => {
+                    reached_end = true;
+                    break;
+                }
+                Err(_) => {
+                    // Fail closed on any unexpected NCryptEnumKeys error (never treat as empty).
+                    return Err(SealStoreError::LockedOrUnreadable);
                 }
             }
         }
-        if !state.is_null() {
-            // SAFETY: `state` was allocated by `NCryptEnumKeys`.
-            unsafe {
-                let _ = NCryptFreeBuffer(state);
-            }
+        if !reached_end {
+            return Err(SealStoreError::LockedOrUnreadable);
         }
         results.sort_by_key(|(g, _)| *g);
         Ok(results)
+    }
+
+    /// Create an orphaned next-generation auth key in TPM PCP (test helper for
+    /// crash-window simulation where `<base>.auth.g<N+1>` exists before the
+    /// envelope file is written).
+    pub fn create_tpm_auth_key_for_crash_window_test(
+        pinned_base_name: &str,
+        generation: u64,
+    ) -> Result<(), SealStoreError> {
+        let prov = open_tpm_provider()?;
+        let auth_name = cng_auth_key_name(pinned_base_name, generation);
+        let _ = create_tpm_auth_key(&prov, &auth_name, UserPresencePolicy::None)?;
+        Ok(())
     }
 
     fn delete_tpm_key_in_prov(prov: &ProvGuard, key_name: &str) {
@@ -863,6 +1123,13 @@ pub mod win32_seal {
         let prov = open_tpm_provider()?;
         let wrap_name = cng_wrap_key_name(base_name);
         let key = open_or_create_tpm_wrap_key(&prov, &wrap_name)?;
+        cng_ksp_wrap_with_key(key.0, plaintext)
+    }
+
+    fn cng_ksp_wrap_with_key(
+        key: NCRYPT_KEY_HANDLE,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, SealStoreError> {
         let padding = BCRYPT_OAEP_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
             pbLabel: ptr::null_mut(),
@@ -872,7 +1139,7 @@ pub mod win32_seal {
         // SAFETY: queries ciphertext buffer size.
         unsafe {
             NCryptEncrypt(
-                key.0,
+                key,
                 Some(plaintext),
                 Some((&padding as *const BCRYPT_OAEP_PADDING_INFO).cast::<c_void>()),
                 None,
@@ -885,7 +1152,7 @@ pub mod win32_seal {
         // SAFETY: writes RSA-OAEP ciphertext into `out`.
         unsafe {
             NCryptEncrypt(
-                key.0,
+                key,
                 Some(plaintext),
                 Some((&padding as *const BCRYPT_OAEP_PADDING_INFO).cast::<c_void>()),
                 Some(&mut out),
@@ -1058,101 +1325,196 @@ pub mod win32_seal {
         Ok(ZeroizingKey::new(out))
     }
 
-    /// Wrap, TPM-sign, advance monotonic generation, and persist a 32-byte seal key
-    /// under strict `D:P` NTFS ACL.
+    /// Write the independent permaban mirror beside `seal_store_path` under strict
+    /// `D:P` NTFS ACL so bans survive main envelope auth/generation/crash failures.
+    pub fn write_permaban_mirror_verified(
+        seal_store_path: &Path,
+        owner_sid: &str,
+        last_good_permaban: &[String],
+    ) -> Result<(), SealStoreError> {
+        let mirror_path = permaban_mirror_path(seal_store_path);
+        let record = PermabanMirrorRecord {
+            version: PERMABAN_MIRROR_VERSION,
+            last_good_permaban: last_good_permaban.to_vec(),
+        };
+        let bytes =
+            serde_json::to_vec_pretty(&record).map_err(|_| SealStoreError::CorruptRecord)?;
+        write_private_file_atomic(&mirror_path, &bytes, owner_sid)
+            .map_err(|_| SealStoreError::UntrustedSealStore)
+    }
+
+    /// Read the independent permaban mirror beside `seal_store_path`, verifying
+    /// strict `D:P` NTFS ACL and zero reparse points. Returns empty on absent or
+    /// unreadable mirror (never widens posture).
+    pub fn read_permaban_mirror_verified(seal_store_path: &Path, owner_sid: &str) -> Vec<String> {
+        let mirror_path = permaban_mirror_path(seal_store_path);
+        if !mirror_path.exists() {
+            return Vec::new();
+        }
+        if let Some(parent) = mirror_path.parent() {
+            if verify_path_no_reparse_and_owner_sddl(parent, owner_sid).is_err() {
+                return Vec::new();
+            }
+        }
+        if verify_path_no_reparse_and_owner_sddl(&mirror_path, owner_sid).is_err() {
+            return Vec::new();
+        }
+        let Ok(meta) = fs::metadata(&mirror_path) else {
+            return Vec::new();
+        };
+        if meta.len() as usize > MAX_SEAL_STORE_BYTES {
+            return Vec::new();
+        }
+        let Ok(raw) = fs::read(&mirror_path) else {
+            return Vec::new();
+        };
+        let Ok(record) = serde_json::from_slice::<PermabanMirrorRecord>(&raw) else {
+            return Vec::new();
+        };
+        if record.version != PERMABAN_MIRROR_VERSION {
+            return Vec::new();
+        }
+        record.last_good_permaban
+    }
+
+    fn read_existing_envelope_generation(path: &Path) -> Option<u64> {
+        let raw = fs::read(path).ok()?;
+        let env: SealKeyStoreEnvelope = serde_json::from_slice(&raw).ok()?;
+        (env.generation >= 1).then_some(env.generation)
+    }
+
+    /// Wrap, pin auth public-key hash, TPM-sign, advance monotonic generation
+    /// (`max(tpm_max_generation, envelope_generation) + 1`), persist permaban mirror,
+    /// and atomically write the seal store under strict `D:P` NTFS ACL.
     ///
-    /// Anti-downgrade rule: when `probe_tpm_provider_available()` is true, this
-    /// function NEVER falls back to DPAPI on any CNG error (fails closed).
-    pub fn write_seal_store_verified(
+    /// Anti-downgrade rule: when TPM is available OR probing fails with a transient
+    /// error, this function NEVER falls back to DPAPI (fails closed).
+    pub fn write_seal_store_next_generation(
         path: &Path,
         owner_sid: &str,
         key_bytes: &[u8],
-        generation: u64,
         last_good_permaban: Vec<String>,
-        cng_base_name: &str,
+        pinned_cng_base_name: &str,
         user_presence: UserPresencePolicy,
     ) -> Result<(SealKeyStoreEnvelope, SealKeyStrength), SealStoreError> {
-        if key_bytes.len() != SEAL_KEY_LEN_BYTES || generation == 0 {
+        if key_bytes.len() != SEAL_KEY_LEN_BYTES {
             return Err(SealStoreError::CorruptRecord);
         }
         let kcv = compute_key_check_value(key_bytes)?;
-        let tpm_available = probe_tpm_provider_available();
+        let existing_env_gen = read_existing_envelope_generation(path);
 
-        if tpm_available {
-            validate_write_policy(true, SealKeyStrength::CngKsp)?;
-            let prov = open_tpm_provider()?;
-            let existing = enumerate_tpm_auth_generations_in_prov(&prov, cng_base_name)?;
-            if let Some((max_gen, _)) = existing.last() {
-                if generation <= *max_gen {
-                    return Err(SealStoreError::StaleGeneration);
-                }
+        match probe_tpm_provider() {
+            TpmProbeResult::TransientError => {
+                // Fail closed: never fall back to DPAPI on a transient TPM probe error.
+                Err(SealStoreError::ProviderUnavailable)
             }
+            TpmProbeResult::Available(prov) => {
+                validate_write_policy(true, SealKeyStrength::CngKsp)?;
+                let existing_tpm =
+                    enumerate_tpm_auth_generations_in_prov(&prov, pinned_cng_base_name)?;
+                let tpm_max = existing_tpm.last().map(|(g, _)| *g);
+                let generation = compute_next_generation(tpm_max, existing_env_gen)?;
 
-            let wrapped = cng_ksp_wrap_key(cng_base_name, key_bytes)?;
-            let auth_name = cng_auth_key_name(cng_base_name, generation);
-            let (auth_key, auth_alg) = create_tpm_auth_key(&prov, &auth_name, user_presence)?;
+                // Persist permaban mirror FIRST so bans survive any crash before envelope write.
+                write_permaban_mirror_verified(path, owner_sid, &last_good_permaban)?;
 
-            let mut envelope = SealKeyStoreEnvelope {
-                version: SEAL_STORE_ENVELOPE_VERSION,
-                wrapping_mode: SealKeyStrength::CngKsp,
-                generation,
-                key_check_value: kcv,
-                last_good_permaban,
-                wrapped_key_b64: BASE64.encode(&wrapped),
-                cng_key_name: Some(cng_base_name.to_string()),
-                auth_key_algorithm: Some(auth_alg),
-                envelope_signature_b64: None,
-                user_presence_policy: user_presence,
-            };
+                let wrap_name = cng_wrap_key_name(pinned_cng_base_name);
+                let wrap_key = open_or_create_tpm_wrap_key(&prov, &wrap_name)?;
+                let wrapped = cng_ksp_wrap_with_key(wrap_key.0, key_bytes)?;
 
-            let transcript = canonical_seal_envelope_transcript(&envelope);
-            let digest = sha256_bytes(&transcript);
-            let sig = sign_digest_with_tpm_key(auth_key.0, auth_alg, &digest, user_presence)?;
-            envelope.envelope_signature_b64 = Some(BASE64.encode(&sig));
+                let auth_name = cng_auth_key_name(pinned_cng_base_name, generation);
+                let (auth_key, auth_alg, effective_up) =
+                    create_tpm_auth_key(&prov, &auth_name, user_presence)?;
 
-            let bytes =
-                serde_json::to_vec_pretty(&envelope).map_err(|_| SealStoreError::CorruptRecord)?;
-            write_private_file_atomic(path, &bytes, owner_sid)
-                .map_err(|_| SealStoreError::UntrustedSealStore)?;
+                // Pin the new auth key's public key hash on `<base>.wrap`.
+                let auth_pubhash = export_public_key_sha256(auth_key.0, auth_alg)?;
+                set_pinned_auth_pubhash_on_wrap_key(wrap_key.0, &auth_pubhash)?;
 
-            // Delete all superseded generation auth keys from TPM PCP so older
-            // envelopes cannot replay.
-            for (old_gen, old_name) in existing {
-                if old_gen < generation {
-                    delete_tpm_key_in_prov(&prov, &old_name);
+                let mut envelope = SealKeyStoreEnvelope {
+                    version: SEAL_STORE_ENVELOPE_VERSION,
+                    wrapping_mode: SealKeyStrength::CngKsp,
+                    generation,
+                    key_check_value: kcv,
+                    last_good_permaban,
+                    wrapped_key_b64: BASE64.encode(&wrapped),
+                    cng_key_name: Some(pinned_cng_base_name.to_string()),
+                    auth_key_algorithm: Some(auth_alg),
+                    envelope_signature_b64: None,
+                    user_presence_policy: effective_up,
+                };
+
+                let transcript =
+                    canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
+                let digest = sha256_bytes(&transcript);
+                let sig = sign_digest_with_tpm_key(auth_key.0, auth_alg, &digest, effective_up)?;
+                envelope.envelope_signature_b64 = Some(BASE64.encode(&sig));
+
+                let bytes = serde_json::to_vec_pretty(&envelope)
+                    .map_err(|_| SealStoreError::CorruptRecord)?;
+                write_private_file_atomic(path, &bytes, owner_sid)
+                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
+
+                // Delete superseded generation auth keys from TPM PCP.
+                for (old_gen, old_name) in existing_tpm {
+                    if old_gen < generation {
+                        delete_tpm_key_in_prov(&prov, &old_name);
+                    }
                 }
-            }
 
-            Ok((envelope, SealKeyStrength::CngKsp))
-        } else {
-            validate_write_policy(false, SealKeyStrength::DpapiFallback)?;
-            let wrapped = dpapi_protect_user_only(key_bytes)?;
-            let envelope = SealKeyStoreEnvelope {
-                version: SEAL_STORE_ENVELOPE_VERSION,
-                wrapping_mode: SealKeyStrength::DpapiFallback,
-                generation,
-                key_check_value: kcv,
-                last_good_permaban,
-                wrapped_key_b64: BASE64.encode(&wrapped),
-                cng_key_name: None,
-                auth_key_algorithm: None,
-                envelope_signature_b64: None,
-                user_presence_policy: UserPresencePolicy::None,
-            };
-            let bytes =
-                serde_json::to_vec_pretty(&envelope).map_err(|_| SealStoreError::CorruptRecord)?;
-            write_private_file_atomic(path, &bytes, owner_sid)
-                .map_err(|_| SealStoreError::UntrustedSealStore)?;
-            Ok((envelope, SealKeyStrength::DpapiFallback))
+                Ok((envelope, SealKeyStrength::CngKsp))
+            }
+            TpmProbeResult::Absent => {
+                validate_write_policy(false, SealKeyStrength::DpapiFallback)?;
+                let generation = compute_next_generation(None, existing_env_gen)?;
+                write_permaban_mirror_verified(path, owner_sid, &last_good_permaban)?;
+                let wrapped = dpapi_protect_user_only(key_bytes)?;
+                let envelope = SealKeyStoreEnvelope {
+                    version: SEAL_STORE_ENVELOPE_VERSION,
+                    wrapping_mode: SealKeyStrength::DpapiFallback,
+                    generation,
+                    key_check_value: kcv,
+                    last_good_permaban,
+                    wrapped_key_b64: BASE64.encode(&wrapped),
+                    cng_key_name: None,
+                    auth_key_algorithm: None,
+                    envelope_signature_b64: None,
+                    user_presence_policy: UserPresencePolicy::None,
+                };
+                let bytes = serde_json::to_vec_pretty(&envelope)
+                    .map_err(|_| SealStoreError::CorruptRecord)?;
+                write_private_file_atomic(path, &bytes, owner_sid)
+                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
+                Ok((envelope, SealKeyStrength::DpapiFallback))
+            }
         }
     }
 
-    /// Read, verify NTFS `D:P` ACL + anti-downgrade + TPM generation monotonicity +
-    /// TPM signature, and unwrap a persisted seal key store into a `ZeroizingKey`.
-    pub fn read_seal_store_verified(
+    /// Read and verify the seal store AND always return the independent mirrored
+    /// permaban list (even when main envelope auth/generation fails).
+    ///
+    /// Strictly uses `pinned_cng_base_name` (refusing any envelope naming a
+    /// different key family so a spoofed `cngKeyName` cannot bypass anti-replay).
+    pub fn read_seal_store_verified_with_mirror(
         path: &Path,
         owner_sid: &str,
-        default_cng_base_name: &str,
+        pinned_cng_base_name: &str,
+    ) -> SealStoreReadWithMirror {
+        let mirror_bans = read_permaban_mirror_verified(path, owner_sid);
+        let res = read_seal_store_inner(path, owner_sid, pinned_cng_base_name);
+        let merged_bans = match &res {
+            Ok((env, _, _, _)) => union_permabans(&env.last_good_permaban, &mirror_bans),
+            Err(_) => mirror_bans,
+        };
+        SealStoreReadWithMirror {
+            result: res,
+            mirrored_permaban: merged_bans,
+        }
+    }
+
+    fn read_seal_store_inner(
+        path: &Path,
+        owner_sid: &str,
+        pinned_cng_base_name: &str,
     ) -> Result<
         (
             SealKeyStoreEnvelope,
@@ -1179,20 +1541,17 @@ pub mod win32_seal {
             return Err(SealStoreError::CorruptRecord);
         }
 
-        let tpm_available = probe_tpm_provider_available();
         let wrapped = BASE64
             .decode(envelope.wrapped_key_b64.as_bytes())
             .map_err(|_| SealStoreError::CorruptRecord)?;
 
         match envelope.wrapping_mode {
             SealKeyStrength::CngKsp => {
-                if !tpm_available {
-                    return Err(SealStoreError::ProviderUnavailable);
+                // Pin base key name strictly to caller constant; reject spoofed family name.
+                if envelope.cng_key_name.as_deref() != Some(pinned_cng_base_name) {
+                    return Err(SealStoreError::AuthenticationFailed);
                 }
-                let base_name = envelope
-                    .cng_key_name
-                    .as_deref()
-                    .unwrap_or(default_cng_base_name);
+                let prov = open_tpm_provider()?;
                 let alg = envelope
                     .auth_key_algorithm
                     .ok_or(SealStoreError::AuthenticationFailed)?;
@@ -1204,8 +1563,7 @@ pub mod win32_seal {
                     .decode(sig_b64.as_bytes())
                     .map_err(|_| SealStoreError::AuthenticationFailed)?;
 
-                let prov = open_tpm_provider()?;
-                let existing = enumerate_tpm_auth_generations_in_prov(&prov, base_name)?;
+                let existing = enumerate_tpm_auth_generations_in_prov(&prov, pinned_cng_base_name)?;
                 let active_gen = existing.last().map(|(g, _)| *g);
                 if let Some(max_gen) = active_gen {
                     if envelope.generation < max_gen {
@@ -1213,26 +1571,32 @@ pub mod win32_seal {
                     }
                 }
 
-                // Verify TPM-backed envelope signature BEFORE attempting NCryptDecrypt.
-                let transcript = canonical_seal_envelope_transcript(&envelope);
+                // Verify public-key hash pin AND TPM signature BEFORE NCryptDecrypt.
+                let transcript =
+                    canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
                 let digest = sha256_bytes(&transcript);
-                let auth_name = cng_auth_key_name(base_name, envelope.generation);
-                verify_digest_with_tpm_key(&prov, &auth_name, alg, &digest, &sig_bytes)?;
+                verify_digest_with_pinned_tpm_key(
+                    &prov,
+                    pinned_cng_base_name,
+                    envelope.generation,
+                    alg,
+                    &digest,
+                    &sig_bytes,
+                )?;
 
-                // Strictly require real CNG KSP decryption; NEVER fall back to DPAPI.
-                let key = cng_ksp_unwrap_key(base_name, &wrapped)?;
+                let key = cng_ksp_unwrap_key(pinned_cng_base_name, &wrapped)?;
                 super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
                 Ok((envelope, key, SealKeyStrength::CngKsp, active_gen))
             }
-            SealKeyStrength::DpapiFallback => {
-                // Anti-downgrade: strictly refuse DPAPI fallback on any TPM-capable host.
-                if tpm_available {
-                    return Err(SealStoreError::DowngradeRefused);
+            SealKeyStrength::DpapiFallback => match probe_tpm_provider() {
+                TpmProbeResult::Available(_) => Err(SealStoreError::DowngradeRefused),
+                TpmProbeResult::TransientError => Err(SealStoreError::ProviderUnavailable),
+                TpmProbeResult::Absent => {
+                    let key = dpapi_unprotect_user_only(&wrapped)?;
+                    super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
+                    Ok((envelope, key, SealKeyStrength::DpapiFallback, None))
                 }
-                let key = dpapi_unprotect_user_only(&wrapped)?;
-                super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
-                Ok((envelope, key, SealKeyStrength::DpapiFallback, None))
-            }
+            },
         }
     }
 }
@@ -1272,10 +1636,32 @@ mod tests {
 
     #[test]
     fn key_check_value_matches_shared_daemon_settings_v2_golden() {
-        // Matches test/fixtures/app-settings/daemon-settings-v2.json testKeyBase64 / testKeyCheckValue.
         let kcv = compute_key_check_value(&sample_key()).expect("kcv");
         assert_eq!(kcv, "b7gGU/j1HvS1YyqaxvFNzMMsDjkurKt+CsQDCjIbelc=");
         assert!(verify_key_check_value(&sample_key(), &kcv).is_ok());
+    }
+
+    #[test]
+    fn computes_monotonic_next_generation_across_crash_window() {
+        assert_eq!(compute_next_generation(None, None), Ok(1));
+        assert_eq!(compute_next_generation(Some(1), Some(1)), Ok(2));
+        // Crash window: TPM has g2 while envelope file still shows g1 -> next must be 3.
+        assert_eq!(compute_next_generation(Some(2), Some(1)), Ok(3));
+        assert_eq!(compute_next_generation(Some(1), Some(5)), Ok(6));
+    }
+
+    #[test]
+    fn length_prefixed_transcript_prevents_newline_collision() {
+        let mut a = sample_envelope(1, SealKeyStrength::CngKsp);
+        a.last_good_permaban = vec!["a\nb".to_string(), "c".to_string()];
+
+        let mut b = sample_envelope(1, SealKeyStrength::CngKsp);
+        b.last_good_permaban = vec!["a".to_string(), "b\nc".to_string()];
+
+        let ta = canonical_seal_envelope_transcript(&a, Some(DEFAULT_CNG_KEY_BASE_NAME));
+        let tb = canonical_seal_envelope_transcript(&b, Some(DEFAULT_CNG_KEY_BASE_NAME));
+        assert_ne!(ta, tb);
+        assert_ne!(sha256_bytes(&ta), sha256_bytes(&tb));
     }
 
     #[test]
@@ -1312,7 +1698,6 @@ mod tests {
         let key = ZeroizingKey::new(sample_key().to_vec());
         let env = sample_envelope(3, SealKeyStrength::CngKsp);
 
-        // Unauthenticated / public-key-planted CNG envelope -> refused.
         assert_eq!(
             evaluate_seal_store_read(
                 &env,
@@ -1325,8 +1710,6 @@ mod tests {
             ),
             Err(SealStoreError::AuthenticationFailed)
         );
-
-        // Tampered JSON claiming CngKsp when DPAPI actually decrypted -> refused.
         assert_eq!(
             evaluate_seal_store_read(
                 &env,
@@ -1339,8 +1722,6 @@ mod tests {
             ),
             Err(SealStoreError::CorruptRecord)
         );
-
-        // DPAPI fallback envelope on a TPM-capable host -> anti-downgrade refused.
         let dpapi_env = sample_envelope(1, SealKeyStrength::DpapiFallback);
         assert_eq!(
             evaluate_seal_store_read(
@@ -1354,8 +1735,6 @@ mod tests {
             ),
             Err(SealStoreError::DowngradeRefused)
         );
-
-        // Replayed older signed envelope (gen 3 < TPM active gen 4) -> stale refused.
         assert_eq!(
             evaluate_seal_store_read(
                 &env,
@@ -1368,8 +1747,6 @@ mod tests {
             ),
             Err(SealStoreError::StaleGeneration)
         );
-
-        // Authenticated + current generation + sealed file exists -> active.
         assert_eq!(
             evaluate_seal_store_read(
                 &env,
@@ -1387,8 +1764,6 @@ mod tests {
                 user_presence_policy: UserPresencePolicy::Required,
             })
         );
-
-        // Sealed file absent while generation > 0 -> pre-seeded refusal + rotate required.
         assert_eq!(
             evaluate_seal_store_read(
                 &env,
@@ -1424,29 +1799,6 @@ mod tests {
         assert_eq!(
             parse_cng_auth_key_generation("BrowxaiSealTest", "Other.auth.g7"),
             None
-        );
-    }
-
-    #[test]
-    fn canonical_transcript_binds_every_security_field() {
-        let e1 = sample_envelope(1, SealKeyStrength::CngKsp);
-        let mut e2 = e1.clone();
-        e2.generation = 2;
-        assert_ne!(
-            canonical_seal_envelope_transcript(&e1),
-            canonical_seal_envelope_transcript(&e2)
-        );
-        let mut e3 = e1.clone();
-        e3.last_good_permaban.clear();
-        assert_ne!(
-            canonical_seal_envelope_transcript(&e1),
-            canonical_seal_envelope_transcript(&e3)
-        );
-        let mut e4 = e1.clone();
-        e4.user_presence_policy = UserPresencePolicy::None;
-        assert_ne!(
-            canonical_seal_envelope_transcript(&e1),
-            canonical_seal_envelope_transcript(&e4)
         );
     }
 

@@ -250,7 +250,9 @@ public sealed class SettingsAndSealGoldenTests
             Assert.Equal(sealEl.GetString(), actualSeal);
         }
 
-        var actualEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, inherited);
+        // Shared golden fixtures exercise macOS signer-team handoff; Windows runtime
+        // callers leave includeSignerTeams at its RFC 0028 section 12.2 Q7 default (false).
+        var actualEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, inherited, includeSignerTeams: true);
         var expectedEnv = c.GetProperty("expectedEnv")
             .EnumerateObject()
             .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);

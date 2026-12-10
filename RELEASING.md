@@ -124,6 +124,7 @@ When cutting a helper release (separate from `release.yml`):
 2. Record the exact byte length and SHA-256 digest (`sha256sum` / `shasum -a 256`) of each binary and upload the binary plus its `.sha256` file to the GitHub Release over HTTPS.
 3. Update the matching slot in `src/engine/adapters/desktop/helper-pins.ts` (`version`, `url`, `sha256`, `bytes`) in a reviewed PR before publishing the npm package that references it. The URL must use `https:`.
 4. Verify `browxai desktop helper install` and `browxai desktop helper status` on a clean directory (`BROWX_DESKTOP_HELPER_DIR`), confirming the digest matches before spawning.
+5. Before cutting a Windows helper or Windows native app release tag, run the hardware TPM seal-store suite (`cargo test --locked -p browxai-desktop-backend-windows --test windows_seal_store`) on the Windows dev host. GitHub-hosted `windows-latest` runners have no hardware TPM, so CI verifies the non-TPM paths while the hardware TPM branch is verified on the Windows dev host before tagging (RFC 0028 section 11.1).
 
 ## Documentation site
 

@@ -1125,6 +1125,39 @@ public static class SettingsRegistry
             Exportable: false, Status: SettingStatus.NotASetting, HardLine: null),
     ];
 
+    public static readonly IReadOnlyList<SettingSpec> WideningEnvSpecs =
+        Specs.Where(s => s.Env is not null && s.Kind.Contains(SettingKind.Widening)).ToList();
+
+    public static readonly IReadOnlyList<string> OperationalOrNarrowingEnvKeys = [
+        "BROWX_CONFIG_READONLY",
+        "BROWX_ENGINE",
+        "BROWX_CHANNEL",
+        "BROWX_FIREFOX_CHANNEL",
+        "BROWX_HEADLESS",
+        "BROWX_AUTOMATION_SWITCH",
+        "BROWX_TEST_ATTRIBUTES",
+        "BROWX_HIDE_OVERLAY_SELECTORS",
+        "BROWX_EXTRACT_STRICT",
+        "BROWX_TOOL_LIST",
+        "BROWX_TOOL_PROFILE",
+        "BROWX_DEFAULT_PROFILE",
+        "BROWX_DIAGNOSTICS_RETENTION_DAYS",
+        "BROWX_ATTACH_POOL_MAX",
+        "BROWX_ATTACH_LEASE_TTL_MS",
+        "BROWX_DESKTOP_APP",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE",
+        "BROWX_DESKTOP_MAX_NODES",
+        "BROWX_DESKTOP_MAX_SNAPSHOT_MS",
+        "BROWX_IOS_DEVICE",
+        "BROWX_IOS_APP_ID",
+        "BROWX_ANDROID_APP_SERIAL",
+        "BROWX_ANDROID_SERIAL",
+        "BROWX_ANDROID_APP_ID",
+        "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT",
+        "BROWX_CAPTCHA_POLL_MS",
+        "BROWX_CAPTCHA_TIMEOUT_MS",
+    ];
+
     private static readonly Dictionary<string, SettingSpec> ById =
         Specs.ToDictionary(s => s.Id, StringComparer.Ordinal);
 

@@ -299,73 +299,20 @@ public static class DesktopIdentity
     }
 }
 
-public sealed record HighReachCategoryRow(string Category, IReadOnlyList<string> Entries);
-
-/// <summary>Built-in high-reach app tables pinned to high-reach-macos.json and high-reach-windows.json.</summary>
+/// <summary>
+/// Built-in high-reach app lookup backed by generated <see cref="HighReachTables"/>
+/// (emitted from <c>high-reach-macos.json</c> and <c>high-reach-windows.json</c> by
+/// <c>scripts/gen-settings-registry.mjs</c>).
+/// </summary>
 public static class DesktopHighReach
 {
-    public static readonly IReadOnlyList<HighReachCategoryRow> Macos =
-    [
-        new("terminal", [
-            "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview",
-            "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
-            "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby",
-        ]),
-        new("script-editor", [
-            "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts",
-            "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
-            "dev.zed.Zed", "dev.zed.Zed-Preview", "com.apple.dt.Xcode",
-        ]),
-        new("browser", [
-            "com.apple.Safari", "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
-            "com.google.Chrome.canary", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
-            "org.mozilla.nightly", "org.torproject.torbrowser", "com.microsoft.edgemac",
-            "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
-            "com.brave.Browser", "com.brave.Browser.beta", "com.brave.Browser.nightly",
-            "org.chromium.Chromium", "company.thebrowser.Browser", "com.vivaldi.Vivaldi",
-            "com.operasoftware.Opera", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser",
-        ]),
-        new("password-manager", [
-            "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password",
-            "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
-            "me.proton.pass.electron", "com.dashlane.dashlanephonefinal", "com.dashlane.Dashlane",
-        ]),
-        new("system-settings", ["com.apple.ActivityMonitor"]),
-        new("installer", ["com.apple.installer", "com.apple.AppStore", "com.apple.DiskUtility"]),
-        new("remote-access", [
-            "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.teamviewer.TeamViewer",
-            "com.microsoft.rdc.macos", "com.philandro.anydesk", "com.carriez.RustDesk",
-            "tv.parsec.www",
-        ]),
-        new("security", ["com.apple.DirectoryUtility", "com.apple.Console"]),
-        new("file-manager", ["com.apple.finder"]),
-    ];
+    public static IReadOnlyList<HighReachCategoryRow> Macos => HighReachTables.Macos;
 
-    public static readonly IReadOnlyList<HighReachCategoryRow> Windows =
-    [
-        new("terminal", [
-            "cmd.exe", "powershell.exe", "pwsh.exe", "wt.exe", "conhost.exe", "bash.exe", "wsl.exe",
-            "microsoft.windowsterminal_8wekyb3d8bbwe",
-        ]),
-        new("script-editor", ["powershell_ise.exe", "wscript.exe", "cscript.exe", "mshta.exe"]),
-        new("browser", ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "iexplore.exe"]),
-        new("password-manager", ["1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe"]),
-        new("system-settings", [
-            "control.exe", "mmc.exe", "regedit.exe", "taskmgr.exe", "systemsettings.exe",
-            "windows.immersivecontrolpanel_cw5n1h2txyewy",
-        ]),
-        new("installer", ["msiexec.exe", "winget.exe", "appinstaller.exe"]),
-        new("remote-access", ["mstsc.exe", "teamviewer.exe", "anydesk.exe", "msra.exe"]),
-        new("security", [
-            "microsoft.sechealthui_8wekyb3d8bbwe", "netplwiz.exe",
-            "useraccountcontrolsettings.exe", "credwiz.exe",
-        ]),
-        new("file-manager", []),
-    ];
+    public static IReadOnlyList<HighReachCategoryRow> Windows => HighReachTables.Windows;
 
     public static string? CategoryForMacos(string bundleId)
     {
-        foreach (var row in Macos)
+        foreach (var row in HighReachTables.Macos)
         {
             if (row.Entries.Any(e => DesktopIdentity.SameId(e, bundleId)))
             {
@@ -379,7 +326,7 @@ public static class DesktopHighReach
     {
         var key = DesktopIdentity.WindowsIdentityMatchKey(identityOrMatchKey)
             ?? identityOrMatchKey.ToLowerInvariant();
-        foreach (var row in Windows)
+        foreach (var row in HighReachTables.Windows)
         {
             if (row.Entries.Any(e => DesktopIdentity.SameId(e, key)))
             {
