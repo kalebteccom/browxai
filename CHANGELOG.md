@@ -8,10 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+## [0.29.1] - 2026-12-10
+
+**Upgrading from 0.29.0.** Default behavior is unchanged. `Browxai.app` gains Approvals and Sites panes in its window, and the status panel footer (version, Open Browxai, Quit) follows the app language, English or Spanish. `https://browxai.com/install.sh` now redirects to the Linux and server installer of the latest release, and the getting-started pages show it as download, check, then run. The Windows app design (RFC 0028) now targets Microsoft Store MSIX. It is a design draft only, and nothing for Windows ships in this release.
+
 ### Added
 
 - `Browxai.app` Approvals and Sites panes (RFC 0023 Slice S7): manage confirm hooks (`confirmHooks`) in the Approvals pane and allowed origins (`allowedOrigins`), blocked origins (`blockedOrigins`), and extra navigation schemes (`navigateExtraSchemes`) in the Sites pane with plain English and Spanish labels, read-only inherited launch environment tags, source indicators, and live daemon-effective state. Every write runs through the registry write gate (strictest across raw file bytes, sanitized base bytes, and effective displayed lists) with single-use digest-bound `OwnerAuthProof` (Touch ID or login password) for widening changes, fail-closed refusal when inherited launch environment values fail strict validation or the Keychain seal cannot be read, and atomic mode `0600` settings writes with backup and daemon restart.
-- Architecture design for a signed Windows native app and system tray (`docs/rfcs/0028-windows-native-app.md`) and baseline smoke verification notes for the Windows dev host (`docs/ai-context/investigations/2026-12-09-windows-dev-host-baseline.md`).
+- Design only, no code: a Windows native app and system tray, written up in `docs/rfcs/0028-windows-native-app.md`, distributed as a Microsoft Store MSIX. Microsoft signs the package on submission, so browxai holds no Windows signing certificate for the app, and updates come through the Store. Baseline smoke verification notes for the Windows dev host are in `docs/ai-context/investigations/2026-12-09-windows-dev-host-baseline.md`. Nothing here has run against the Store yet.
 - `https://browxai.com/install.sh` and `https://browxai.com/install.sh.sha256` now redirect (HTTP `302`, never cached, no proxying) to the `install.sh` and `install.sh.sha256` attached to the latest stable GitHub release, which is the stable address RFC 0026 planned for the Linux and server installer. The getting-started pages, in English and Spanish, gain an "Install on Linux and servers" section that shows the download, check (`sha256sum -c install.sh.sha256`), then run form and says what the installer does: no `sudo`, an install into `~/.local/share/browxai`, a `browxai` link on `PATH`, and SHA-256 plus `gh attestation verify` checks when `gh` is available. The pipe-to-shell one-liner is not advertised, and macOS keeps using the app. The 0.29.0 installer entry said the script was not advertised yet, and this entry supersedes that line.
 
 ### Changed
