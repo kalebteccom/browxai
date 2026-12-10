@@ -14,6 +14,7 @@ import { unwrapResult, type SdkTransport } from "./transport.js";
 import { registerTransport } from "./transport-registry.js";
 import type { BrowxaiContentItem } from "./types.js";
 import { NAME, VERSION } from "../server.js";
+import { scrubWindowsChildEnv } from "../util/windows-env-handoff.js";
 
 export interface StdioChildOptions {
   /** Defaults to "browxai" — the bin entrypoint. Override for local dev. */
@@ -25,10 +26,14 @@ export interface StdioChildOptions {
 }
 
 export async function openStdioChildTransport(opts: StdioChildOptions = {}): Promise<SdkTransport> {
+  const childEnv =
+    process.platform === "win32"
+      ? { ...scrubWindowsChildEnv(process.env), ...(opts.env ?? {}) }
+      : opts.env;
   const transport = new StdioClientTransport({
     command: opts.command ?? "browxai",
     args: opts.args ? [...opts.args] : [],
-    env: opts.env,
+    env: childEnv,
     cwd: opts.cwd,
     // Surface child stderr to the parent so a misconfiguration is visible.
     stderr: "inherit",

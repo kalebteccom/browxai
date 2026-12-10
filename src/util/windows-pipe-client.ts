@@ -3,15 +3,34 @@
 // Node's built-in `net.createConnection` cannot pass
 // `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` or call
 // `GetNamedPipeServerProcessId` before transmitting bytes. This connector
-// spawns the verified native Rust helper (`browxai-desktop-helper pipe-connect`)
+// spawns the installed native Rust helper (`browxai-desktop-helper pipe-connect`)
 // with a scrubbed child environment, waits for the helper's `verified` signal
-// (confirming server PID, logon session, and user SID match before any byte
-// leaves Node), and returns a standard Node `Duplex` stream.
+// (confirming server PID, process creation time, logon session, user SID,
+// integrity level, and non-sandboxed token posture before any byte leaves Node),
+// and returns a standard Node `Duplex` stream.
+//
+// SECURITY: Never allows an environment variable to choose the helper binary
+// that performs identity verification.
 
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import {
+  execFile as nodeExecFile,
+  execFileSync as nodeExecFileSync,
+  spawn as nodeSpawn,
+  type ChildProcess,
+} from "node:child_process";
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { scrubWindowsChildEnv } from "./windows-env-handoff.js";
 import { validateWindowsPipePathStrict } from "./windows-pipe.js";
+import {
+  defaultWindowsPipeEndpointPath,
+  isValidProcessStartTime,
+  parsePipeEndpointJson,
+  type PipeEndpointRecord,
+} from "./windows-pipe-endpoint.js";
 
 /** Marker written to stderr by `browxai-desktop-helper pipe-connect` after server SID verification. */
 export const WINDOWS_PIPE_VERIFIED_MARKER = "browxai-pipe-connect: verified";
@@ -21,6 +40,7 @@ export const WINDOWS_PIPE_CLIENT_UNAVAILABLE =
   "refusing to connect to Windows named pipe without verified server SID client connector";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
+const HELPER_EXE_NAME = "browxai-desktop-helper.exe";
 
 export type PipeConnectorSpawn = (
   binary: string,
@@ -29,10 +49,12 @@ export type PipeConnectorSpawn = (
 ) => ChildProcess;
 
 export interface WindowsPipeClientOptions {
-  /** Path to the verified `browxai-desktop-helper.exe` binary. */
+  /** Verified helper binary path (explicit DI for pinned callers or tests; never read from env). */
   readonly helperBinary?: string;
-  /** Optional server PID pinned from `pipe-endpoint.json`. */
+  /** Optional listener PID pinned from `pipe-endpoint.json`. */
   readonly expectedServerPid?: number;
+  /** Optional listener process creation time (u64 100ns ticks) pinned from `pipe-endpoint.json`. */
+  readonly expectedServerStartTime?: string;
   /** Timeout in ms waiting for server SID verification. */
   readonly timeoutMs?: number;
   /** Inherited environment (scrubbed before spawn). */
@@ -106,18 +128,56 @@ function defaultConnectorSpawn(
   });
 }
 
+function isRegularNonSymlinkFile(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the installed Windows pipe verifier binary strictly from fixed
+ * installation locations (never from an environment variable). Rejects symlinks.
+ */
+export function resolveInstalledWindowsPipeHelper(
+  opts: {
+    readonly home?: string;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly packageRoot?: string;
+    readonly isRegularFile?: (path: string) => boolean;
+  } = {},
+): string | undefined {
+  const checkFile = opts.isRegularFile ?? isRegularNonSymlinkFile;
+  const home = opts.home ?? homedir();
+  const localAppData = (opts.env ?? process.env).LOCALAPPDATA?.trim();
+  const pkgRoot = opts.packageRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+  const candidates: string[] = [
+    join(pkgRoot, "helpers", "desktop", "bin", HELPER_EXE_NAME),
+    join(home, ".browxai-helpers", "bin", HELPER_EXE_NAME),
+  ];
+  if (localAppData) {
+    candidates.push(join(localAppData, "Browxai", "bin", HELPER_EXE_NAME));
+  }
+  for (const candidate of candidates) {
+    if (checkFile(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function resolveHelperBinary(opts: WindowsPipeClientOptions): string | undefined {
   const direct = opts.helperBinary?.trim();
   if (direct) return direct;
-  const fromEnv = (opts.env ?? process.env).BROWX_DESKTOP_HELPER_PATH?.trim();
-  return fromEnv || undefined;
+  return resolveInstalledWindowsPipeHelper({ env: opts.env });
 }
 
 /**
  * Connect to a Windows named pipe through the native `pipe-connect` helper,
  * enforcing `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and server
- * PID/session/SID verification before returning a Duplex stream.
- * Fails closed when no verified helper binary is available.
+ * PID/creation-time/session/SID/IL verification before returning a Duplex stream.
+ * Fails closed when no installed helper binary is available.
  */
 export function connectVerifiedWindowsPipe(
   pipePath: string,
@@ -135,11 +195,114 @@ export function connectVerifiedWindowsPipe(
   if (opts.expectedServerPid !== undefined) {
     args.push("--expected-pid", String(opts.expectedServerPid));
   }
+  if (opts.expectedServerStartTime !== undefined) {
+    if (!isValidProcessStartTime(opts.expectedServerStartTime)) {
+      return Promise.reject(
+        new Error("expectedServerStartTime must be a positive u64 decimal string"),
+      );
+    }
+    args.push("--expected-start-time", opts.expectedServerStartTime);
+  }
   const childEnv = scrubWindowsChildEnv(opts.env ?? process.env);
   const child = (opts.spawn ?? defaultConnectorSpawn)(binary, args, childEnv);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
 
   return waitForVerifiedHelper(child, timeoutMs);
+}
+
+export interface ReadEndpointHelperOptions {
+  readonly helperBinary?: string;
+  readonly endpointPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly execSync?: (
+    binary: string,
+    args: readonly string[],
+    env: Record<string, string>,
+  ) => string;
+  readonly execAsync?: (
+    binary: string,
+    args: readonly string[],
+    env: Record<string, string>,
+  ) => Promise<string>;
+}
+
+function buildReadEndpointArgs(opts: ReadEndpointHelperOptions): string[] {
+  const args = ["pipe-read-endpoint"];
+  const epPath =
+    opts.endpointPath?.trim() ??
+    (() => {
+      try {
+        return defaultWindowsPipeEndpointPath(opts.env ?? process.env);
+      } catch {
+        return undefined;
+      }
+    })();
+  if (epPath) args.push("--path", epPath);
+  return args;
+}
+
+/**
+ * Synchronously read and validate `%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json`
+ * via `browxai-desktop-helper pipe-read-endpoint` (which checks full directory
+ * chain ACLs, zero reparse points, and live listener PID + start time).
+ * Returns `undefined` when absent, stale, or unverified.
+ */
+export function readVerifiedWindowsPipeEndpointSync(
+  opts: ReadEndpointHelperOptions = {},
+): PipeEndpointRecord | undefined {
+  const binary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ env: opts.env });
+  if (!binary) return undefined;
+  const args = buildReadEndpointArgs(opts);
+  const env = scrubWindowsChildEnv(opts.env ?? process.env);
+  try {
+    const out = opts.execSync
+      ? opts.execSync(binary, args, env)
+      : nodeExecFileSync(binary, args, {
+          env,
+          encoding: "utf8",
+          timeout: opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+          maxBuffer: 16_384,
+          windowsHide: true,
+        });
+    return parsePipeEndpointJson(out.trim());
+  } catch {
+    return undefined;
+  }
+}
+
+/** Async counterpart to {@link readVerifiedWindowsPipeEndpointSync}. */
+export async function readVerifiedWindowsPipeEndpoint(
+  opts: ReadEndpointHelperOptions = {},
+): Promise<PipeEndpointRecord | undefined> {
+  const binary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ env: opts.env });
+  if (!binary) return undefined;
+  const args = buildReadEndpointArgs(opts);
+  const env = scrubWindowsChildEnv(opts.env ?? process.env);
+  try {
+    const out = opts.execAsync
+      ? await opts.execAsync(binary, args, env)
+      : await new Promise<string>((resolveOut, rejectOut) => {
+          nodeExecFile(
+            binary,
+            args,
+            {
+              env,
+              encoding: "utf8",
+              timeout: opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+              maxBuffer: 16_384,
+              windowsHide: true,
+            },
+            (err, stdout) => {
+              if (err) rejectOut(new Error(err.message));
+              else resolveOut(stdout);
+            },
+          );
+        });
+    return parsePipeEndpointJson(out.trim());
+  } catch {
+    return undefined;
+  }
 }
 
 function waitForVerifiedHelper(child: ChildProcess, timeoutMs: number): Promise<Duplex> {

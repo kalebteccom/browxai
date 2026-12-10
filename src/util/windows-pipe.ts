@@ -195,3 +195,13 @@ export function validateUserOnlyFsSddl(sddl: string, expectedSid: string): SddlV
     reason: "NTFS SDDL is not a strict protected owner-only D:P descriptor",
   };
 }
+
+/**
+ * Redact a Windows named-pipe path for logs and error strings: emits only role
+ * plus an 8-hex digest (never the raw pipe name, nonce, or SID).
+ */
+export function redactedWindowsPipeLabel(path: string): string {
+  const parsed = parseHardenedWindowsPipeName(path);
+  const digest = createHash("sha256").update(path, "utf8").digest().subarray(0, 4).toString("hex");
+  return parsed ? `pipe:${parsed.role}#${digest}` : `pipe:custom#${digest}`;
+}

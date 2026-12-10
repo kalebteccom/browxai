@@ -1,11 +1,18 @@
 //! Hardened multi-client Windows daemon named-pipe listener (RFC 0028 section 5.2).
 //!
 //! Creates the external daemon pipe with strict `O:<sid>D:P(A;;GA;;;<sid>)`,
-//! `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE` (anti-squat),
-//! verifies every connecting client via `GetNamedPipeClientProcessId` + same
-//! logon session + user SID match BEFORE reading a single byte, and bridges each
-//! verified client to the parent Node daemon over a one-shot private relay pipe
-//! restricted strictly to `daemon_pid` (zero TCP ports, zero unhardened pipes).
+//! `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE` (anti-squat),
+//! and `FILE_FLAG_OVERLAPPED`, verifies every connecting client via
+//! `GetNamedPipeClientProcessId` (with OpenProcess + re-query TOCTOU guard,
+//! SID, logon session, integrity level, non-restricted token, and
+//! non-AppContainer checks) BEFORE reading a single byte, records the
+//! listener's own PID and creation timestamp in `pipe-endpoint.json`, and
+//! relays each verified client to the parent Node daemon over a one-shot
+//! private relay pipe restricted strictly to `daemon_pid`.
+//!
+//! Relay concurrency safety: both relay threads share `Arc<HandleGuard>` and
+//! wake peers with `CancelIoEx` before joining; handles are disconnected and
+//! closed ONLY after both threads exit (zero UAF or handle-reuse cross-talk).
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +24,10 @@ use crate::pipe::{parse_hardened_pipe_name, sid_hash, PipeRole};
 pub enum ListenerEvent {
     Listening {
         pipe: String,
+        #[serde(rename = "listenerPid")]
+        listener_pid: u32,
+        #[serde(rename = "processStartTime")]
+        process_start_time: String,
     },
     Accept {
         pipe: String,
@@ -43,16 +54,13 @@ pub fn validate_daemon_listen_pipe(pipe_name: &str, owner_sid: &str) -> Result<S
 
 #[cfg(windows)]
 pub mod win32_listener {
-    use std::ffi::c_void;
     use std::io::{self, Read, Write};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::thread;
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{
-        DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
-    };
+    use windows::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
     use windows::Win32::Security::SECURITY_ATTRIBUTES;
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
@@ -61,15 +69,17 @@ pub mod win32_listener {
         CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
-    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::System::IO::CancelIoEx;
 
     use crate::endpoint::win32_fs::{write_endpoint_file_atomic, EndpointFileGuard};
     use crate::endpoint::{PipeEndpointRecord, PIPE_ENDPOINT_VERSION};
     use crate::pipe::server::{
-        build_owner_only_sd, connect_named_pipe_overlapped, current_user_sid, generate_nonce_hex,
-        to_wide_nul, verify_client_sid, HandleGuard, OverlappedPipeStream,
+        build_owner_only_sd, connect_named_pipe_overlapped, current_process_creation_time_100ns,
+        current_user_sid, generate_nonce_hex, new_manual_event, signal_stop_event, to_wide_nul,
+        verify_client_sid, HandleGuard, OverlappedAcceptOutcome, OverlappedPipeStream,
     };
-    use crate::pipe::{pipe_name_for_role, PipeRole};
+    use crate::pipe::{pipe_name_for_role, redacted_pipe_label, PipeRole};
 
     use super::{validate_daemon_listen_pipe, ListenerEvent};
 
@@ -107,31 +117,13 @@ pub mod win32_listener {
         drop(sd_guard);
         if handle == INVALID_HANDLE_VALUE || handle.is_invalid() {
             let err = unsafe { GetLastError() };
+            let label = redacted_pipe_label(pipe_name);
             return Err(format!(
-                "windows-app-pipe-error: CreateNamedPipeW failed (err={}).",
+                "windows-app-pipe-error: CreateNamedPipeW({label}) failed (err={}).",
                 err.0
             ));
         }
         Ok(HandleGuard(handle))
-    }
-
-    fn duplicate_pipe_handle(handle: HANDLE) -> Result<HandleGuard, String> {
-        let mut dup = HANDLE::default();
-        // SAFETY: duplicating an owned pipe handle within the current process.
-        let current = unsafe { GetCurrentProcess() };
-        unsafe {
-            DuplicateHandle(
-                current,
-                handle,
-                current,
-                &mut dup,
-                0,
-                false,
-                DUPLICATE_SAME_ACCESS,
-            )
-        }
-        .map_err(|e| format!("DuplicateHandle failed: {e}"))?;
-        Ok(HandleGuard(dup))
     }
 
     fn emit_event(stdout_lock: &Arc<Mutex<()>>, event: &ListenerEvent) -> Result<(), String> {
@@ -147,12 +139,12 @@ pub mod win32_listener {
             .map_err(|e| format!("failed to emit listener event: {e}"))
     }
 
-    fn copy_loop(src: HANDLE, dst: HANDLE) {
-        let mut reader = OverlappedPipeStream(src);
-        let mut writer = OverlappedPipeStream(dst);
+    fn copy_loop(src: &Arc<HandleGuard>, dst: &Arc<HandleGuard>, stop: &Arc<HandleGuard>) {
+        let mut reader = OverlappedPipeStream(src.0);
+        let mut writer = OverlappedPipeStream(dst.0);
         let mut buf = [0u8; 16 * 1024];
         loop {
-            match reader.read(&mut buf) {
+            match reader.read_with_stop(&mut buf, stop.0) {
                 Ok(0) => break,
                 Ok(n) => {
                     if writer.write_all(&buf[..n]).is_err() || writer.flush().is_err() {
@@ -195,40 +187,57 @@ pub mod win32_listener {
         {
             return;
         }
-        if connect_named_pipe_overlapped(daemon_pipe.0).is_err() {
-            return;
+        match connect_named_pipe_overlapped(daemon_pipe.0) {
+            Ok(OverlappedAcceptOutcome::Connected) => {}
+            _ => return,
         }
-        // Strictly require the internal relay peer to be `daemon_pid` with matching user SID.
-        if verify_client_sid(daemon_pipe.0, &owner_sid, Some(daemon_pid)).is_err() {
+        // Strictly require the internal relay peer to be `daemon_pid` with matching user SID/IL.
+        if verify_client_sid(daemon_pipe.0, Some(daemon_pid)).is_err() {
             let _ = unsafe { DisconnectNamedPipe(daemon_pipe.0) };
             return;
         }
 
-        let (Ok(client_dup), Ok(daemon_dup)) = (
-            duplicate_pipe_handle(client_pipe.0),
-            duplicate_pipe_handle(daemon_pipe.0),
-        ) else {
-            return;
+        // Wrap both owned handles and a shared manual-reset stop event in Arc<HandleGuard>:
+        // handles CANNOT be closed or reused until BOTH relay threads have exited and joined.
+        let client_arc = Arc::new(client_pipe);
+        let daemon_arc = Arc::new(daemon_pipe);
+        let stop_event = match new_manual_event() {
+            Ok(ev) => Arc::new(ev),
+            Err(_) => {
+                let _ = unsafe { DisconnectNamedPipe(client_arc.0) };
+                let _ = unsafe { DisconnectNamedPipe(daemon_arc.0) };
+                return;
+            }
         };
 
-        let c_in = client_pipe.0 .0 as usize;
-        let d_out = daemon_pipe.0 .0 as usize;
-        let d_in = daemon_dup.0 .0 as usize;
-        let c_out = client_dup.0 .0 as usize;
-
+        let c1 = Arc::clone(&client_arc);
+        let d1 = Arc::clone(&daemon_arc);
+        let s1 = Arc::clone(&stop_event);
         let t1 = thread::spawn(move || {
-            copy_loop(HANDLE(c_in as *mut c_void), HANDLE(d_out as *mut c_void));
-        });
-        let t2 = thread::spawn(move || {
-            copy_loop(HANDLE(d_in as *mut c_void), HANDLE(c_out as *mut c_void));
+            copy_loop(&c1, &d1, &s1);
+            // Signal manual-reset stop event + CancelIoEx so the reverse thread exits
+            // deterministically without closing any handle.
+            signal_stop_event(s1.0);
+            let _ = unsafe { CancelIoEx(d1.0, None) };
         });
 
+        let c2 = Arc::clone(&client_arc);
+        let d2 = Arc::clone(&daemon_arc);
+        let s2 = Arc::clone(&stop_event);
+        let t2 = thread::spawn(move || {
+            copy_loop(&d2, &c2, &s2);
+            signal_stop_event(s2.0);
+            let _ = unsafe { CancelIoEx(c2.0, None) };
+        });
+
+        // Join BOTH threads BEFORE disconnecting or dropping either HandleGuard.
         let _ = t1.join();
-        let _ = unsafe { DisconnectNamedPipe(client_pipe.0) };
-        let _ = unsafe { DisconnectNamedPipe(daemon_pipe.0) };
-        drop(client_dup);
-        drop(daemon_dup);
         let _ = t2.join();
+        let _ = unsafe { DisconnectNamedPipe(client_arc.0) };
+        let _ = unsafe { DisconnectNamedPipe(daemon_arc.0) };
+        drop(client_arc);
+        drop(daemon_arc);
+        drop(stop_event);
     }
 
     /// Run the hardened multi-client daemon pipe listener until the parent daemon
@@ -245,14 +254,20 @@ pub mod win32_listener {
         let own_sid = current_user_sid()?;
         validate_daemon_listen_pipe(pipe_name, &own_sid)?;
 
+        let listener_pid = unsafe { GetCurrentProcessId() };
+        let listener_start_time = current_process_creation_time_100ns()?.to_string();
+
         let mut current_pipe =
             create_hardened_pipe_instance(pipe_name, &own_sid, true, PIPE_UNLIMITED_INSTANCES)?;
 
         let _endpoint_guard = if let Some(ep) = endpoint_path {
+            // Record the Rust listener's own PID + process start time so client
+            // GetNamedPipeServerProcessId pinning matches this exact process.
             let record = PipeEndpointRecord {
                 version: PIPE_ENDPOINT_VERSION,
                 pipe: pipe_name.to_string(),
-                pid: daemon_pid,
+                pid: listener_pid,
+                process_start_time: listener_start_time.clone(),
                 started_at: started_at.to_string(),
             };
             write_endpoint_file_atomic(ep, &record, &own_sid)?;
@@ -281,11 +296,13 @@ pub mod win32_listener {
             &stdout_lock,
             &ListenerEvent::Listening {
                 pipe: pipe_name.to_string(),
+                listener_pid,
+                process_start_time: listener_start_time,
             },
         )?;
 
         loop {
-            connect_named_pipe_overlapped(current_pipe.0)?;
+            let accept = connect_named_pipe_overlapped(current_pipe.0)?;
             let connected = current_pipe;
             current_pipe = create_hardened_pipe_instance(
                 pipe_name,
@@ -294,13 +311,26 @@ pub mod win32_listener {
                 PIPE_UNLIMITED_INSTANCES,
             )?;
 
-            match verify_client_sid(connected.0, &own_sid, None) {
-                Ok(client_pid) => {
+            // Treat ERROR_NO_DATA / early disconnect as per-connection (never DoS the listener).
+            if matches!(
+                accept,
+                OverlappedAcceptOutcome::ClientDisconnectedBeforeAccept
+            ) {
+                let _ = unsafe { DisconnectNamedPipe(connected.0) };
+                continue;
+            }
+
+            match verify_client_sid(connected.0, None) {
+                Ok(peer_sec) => {
                     let sid_clone = own_sid.clone();
                     let out_clone = Arc::clone(&stdout_lock);
                     thread::spawn(move || {
                         relay_client_to_daemon(
-                            connected, client_pid, sid_clone, daemon_pid, out_clone,
+                            connected,
+                            peer_sec.pid,
+                            sid_clone,
+                            daemon_pid,
+                            out_clone,
                         );
                     });
                 }
@@ -335,10 +365,11 @@ mod tests {
 
     #[test]
     fn serializes_listener_events_cleanly() {
-        let ev = ListenerEvent::Accept {
+        let ev = ListenerEvent::Listening {
             pipe: r"\\.\pipe\browxai-daemon-0123456789abcdef-abcdef0123456789abcdef0123456789"
                 .to_string(),
-            client_pid: 4242,
+            listener_pid: 4242,
+            process_start_time: "133800000000000000".to_string(),
         };
         let raw = serde_json::to_string(&ev).unwrap();
         let parsed: ListenerEvent = serde_json::from_str(&raw).unwrap();

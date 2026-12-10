@@ -4,8 +4,10 @@
 // Keeps secret values, `NODE_OPTIONS`, inherited operator-channel credentials,
 // and spoofed `BROWX_DESKTOP_APPS_SOURCE` / `BROWX_DESKTOP_APPS_TEAMS` out of
 // spawned Windows processes while preserving row R7 prompt behavior for
-// inherited high-reach allows and stricter-than-default inherited limits on
-// fail-closed handoff.
+// inherited high-reach allows and enforcing macOS-parity fail-closed widening
+// checks (`isInheritedWindowsValueEqualOrStricterThanDefault`).
+
+import { ALL_CONFIRM_HOOKS, DEFAULT_CAPABILITIES } from "./capabilities.js";
 
 /** Essential Windows system variables retained in scrubbed child environments. */
 export const WINDOWS_SYSTEM_ALLOWED_ENV = [
@@ -34,6 +36,96 @@ export const STRIPPED_INHERITED_ENV_KEYS = [
   "BROWX_DESKTOP_APPS_TEAMS",
 ] as const;
 
+/** Non-widening operational and narrowing env keys safe to forward across daemon handoff. */
+const OPERATIONAL_OR_NARROWING_ENV_KEYS = [
+  "BROWX_CONFIG_READONLY",
+  "BROWX_ENGINE",
+  "BROWX_CHANNEL",
+  "BROWX_FIREFOX_CHANNEL",
+  "BROWX_HEADLESS",
+  "BROWX_AUTOMATION_SWITCH",
+  "BROWX_TEST_ATTRIBUTES",
+  "BROWX_HIDE_OVERLAY_SELECTORS",
+  "BROWX_EXTRACT_STRICT",
+  "BROWX_TOOL_LIST",
+  "BROWX_TOOL_PROFILE",
+  "BROWX_DIAGNOSTICS_RETENTION_DAYS",
+  "BROWX_ATTACH_POOL_MAX",
+  "BROWX_ATTACH_LEASE_TTL_MS",
+  "BROWX_DESKTOP_QUIT_ON_CLOSE",
+  "BROWX_DESKTOP_MAX_NODES",
+  "BROWX_DESKTOP_MAX_SNAPSHOT_MS",
+  "BROWX_NATIVE_SECRET_REQUIRE_MASKED_INPUT",
+] as const;
+
+const CONFIRM_HOOK_SET = new Set<string>(ALL_CONFIRM_HOOKS);
+const DEFAULT_CONFIRM_REQUIRED = new Set<string>([
+  "navigate_off_allowlist",
+  "byob_action",
+  "native_device_app",
+  "native_desktop_app",
+]);
+const CONFIRM_WIDENS_EXCEPTIONS = new Set<string>(["native_device_app", "native_desktop_app"]);
+const MAX_CONFIRM_LIST_ITEMS = 64;
+
+type WideningRule =
+  | { readonly kind: "nonEmptyList" }
+  | { readonly kind: "confirmHooks" }
+  | { readonly kind: "intMax"; readonly defaultValue: number }
+  | { readonly kind: "intMin"; readonly defaultValue: number }
+  | { readonly kind: "order"; readonly order: readonly string[]; readonly defaultValue: string }
+  | { readonly kind: "boolTrue" }
+  | { readonly kind: "alwaysClear" };
+
+const WIDENING_RULES: Readonly<Record<string, WideningRule>> = {
+  BROWX_ALLOWED_ORIGINS: { kind: "nonEmptyList" },
+  BROWX_BLOCKED_ORIGINS: { kind: "nonEmptyList" },
+  BROWX_CONFIRM_REQUIRED: { kind: "confirmHooks" },
+  BROWX_CHROMIUM_SANDBOX: { kind: "order", order: ["on", "auto", "off"], defaultValue: "auto" },
+  BROWX_IOS_TARGET: { kind: "order", order: ["simulator", "device"], defaultValue: "simulator" },
+  BROWX_DISABLE_WEB_SECURITY: { kind: "boolTrue" },
+  BROWX_ATTACH_CLAIM_EXISTING: { kind: "boolTrue" },
+  BROWX_DESKTOP_HUMAN_IDLE_MS: { kind: "intMin", defaultValue: 1500 },
+  BROWX_DESKTOP_MAX_INPUTS_PER_SECOND: { kind: "intMax", defaultValue: 10 },
+  BROWX_DESKTOP_MAX_INPUTS: { kind: "intMax", defaultValue: 5000 },
+  BROWX_DESKTOP_MAX_LAUNCHES: { kind: "intMax", defaultValue: 20 },
+  BROWX_DESKTOP_MAX_FOCUS: { kind: "intMax", defaultValue: 60 },
+  BROWX_IOS_DEVICE_MAX_INSTALLS: { kind: "intMax", defaultValue: 5 },
+  BROWX_IOS_DEVICE_MAX_LAUNCHES: { kind: "intMax", defaultValue: 30 },
+  BROWX_IOS_DEVICE_MAX_DEEP_LINKS: { kind: "intMax", defaultValue: 20 },
+  BROWX_IOS_DEVICE_MAX_INPUTS: { kind: "intMax", defaultValue: 3000 },
+  BROWX_IOS_DEVICE_MAX_INPUTS_PER_SECOND: { kind: "intMax", defaultValue: 5 },
+  BROWX_ANDROID_DEVICE_MAX_INSTALLS: { kind: "intMax", defaultValue: 5 },
+  BROWX_ANDROID_DEVICE_MAX_LAUNCHES: { kind: "intMax", defaultValue: 30 },
+  BROWX_ANDROID_DEVICE_MAX_DEEP_LINKS: { kind: "intMax", defaultValue: 20 },
+  BROWX_ANDROID_DEVICE_MAX_INPUTS: { kind: "intMax", defaultValue: 3000 },
+  BROWX_ANDROID_DEVICE_MAX_INPUTS_PER_SECOND: { kind: "intMax", defaultValue: 5 },
+  BROWX_NAVIGATE_EXTRA_SCHEMES: { kind: "alwaysClear" },
+  BROWX_PLUGINS: { kind: "alwaysClear" },
+  BROWX_WORKSPACE: { kind: "alwaysClear" },
+  BROWX_EXTENSIONS_DIR: { kind: "alwaysClear" },
+  BROWX_ATTACH_CDP: { kind: "alwaysClear" },
+  BROWX_DESKTOP_APPS: { kind: "alwaysClear" },
+  BROWX_DESKTOP_AX_TREE_APPS: { kind: "alwaysClear" },
+  BROWX_DESKTOP_AX_ENHANCED_APPS: { kind: "alwaysClear" },
+  BROWX_IOS_APP_PATH: { kind: "alwaysClear" },
+  BROWX_IOS_WDA_URL: { kind: "alwaysClear" },
+  BROWX_IOS_DEVICE_ALLOWLIST: { kind: "alwaysClear" },
+  BROWX_IOS_DEVICE_APPS: { kind: "alwaysClear" },
+  BROWX_IOS_DEVICE_URL_SCHEMES: { kind: "alwaysClear" },
+  BROWX_ANDROID_DEVICE_ALLOWLIST: { kind: "alwaysClear" },
+  BROWX_ANDROID_DEVICE_APPS: { kind: "alwaysClear" },
+  BROWX_ANDROID_DEVICE_URL_SCHEMES: { kind: "alwaysClear" },
+  BROWX_ANDROID_WEBVIEW_APP: { kind: "alwaysClear" },
+  BROWX_ANDROID_TARGET_ID: { kind: "alwaysClear" },
+  BROWX_ANDROID_TARGET_URL: { kind: "alwaysClear" },
+  BROWX_CREDENTIALS_PROVIDER: { kind: "alwaysClear" },
+  BROWX_CREDENTIAL_ORIGINS: { kind: "alwaysClear" },
+  BROWX_CAPTCHA_PROVIDER: { kind: "alwaysClear" },
+  BROWX_NATIVE_SECRET_NAMES: { kind: "alwaysClear" },
+  BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER: { kind: "alwaysClear" },
+};
+
 const STRIPPED_UPPER = new Set(STRIPPED_INHERITED_ENV_KEYS.map((k) => k.toUpperCase()));
 const SYSTEM_ALLOWED_UPPER = new Set(WINDOWS_SYSTEM_ALLOWED_ENV.map((k) => k.toUpperCase()));
 
@@ -55,6 +147,13 @@ function splitCsv(raw: string | undefined): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+function parseStrictWholeInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 function unionCaseInsensitive(primary: readonly string[], secondary: readonly string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -65,6 +164,65 @@ function unionCaseInsensitive(primary: readonly string[], secondary: readonly st
     out.push(item);
   }
   return out;
+}
+
+function checkConfirmHooksEqualOrStricter(rawValue: string): boolean {
+  const items = splitCsv(rawValue);
+  if (items.length === 0 || items.length > MAX_CONFIRM_LIST_ITEMS) return false;
+  for (const hook of items) {
+    if (!CONFIRM_HOOK_SET.has(hook)) return false;
+  }
+  const inheritedSet = new Set(items);
+  for (const hook of DEFAULT_CONFIRM_REQUIRED) {
+    if (!CONFIRM_WIDENS_EXCEPTIONS.has(hook) && !inheritedSet.has(hook)) {
+      return false;
+    }
+  }
+  for (const hook of inheritedSet) {
+    if (CONFIRM_WIDENS_EXCEPTIONS.has(hook) && !DEFAULT_CONFIRM_REQUIRED.has(hook)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * True iff an inherited env string for `envKey` is valid and proven
+ * equal-or-stricter than the registry default (mirrors macOS
+ * `isInheritedValueEqualOrStricterThanDefault`, RFC 0023 section 2.4).
+ * Wider or unparseable values return `false` so fail-closed clears them.
+ */
+export function isInheritedWindowsValueEqualOrStricterThanDefault(
+  envKey: string,
+  rawEnvValue: string,
+): boolean {
+  const rule = WIDENING_RULES[envKey.toUpperCase()];
+  if (!rule) return false;
+  switch (rule.kind) {
+    case "nonEmptyList":
+      return splitCsv(rawEnvValue).length > 0;
+    case "confirmHooks":
+      return checkConfirmHooksEqualOrStricter(rawEnvValue);
+    case "intMax": {
+      const n = parseStrictWholeInt(rawEnvValue);
+      return n !== null && n <= rule.defaultValue;
+    }
+    case "intMin": {
+      const n = parseStrictWholeInt(rawEnvValue);
+      return n !== null && n >= rule.defaultValue;
+    }
+    case "order": {
+      const defIdx = rule.order.indexOf(rule.defaultValue);
+      const rawIdx = rule.order.indexOf(rawEnvValue.trim());
+      return defIdx >= 0 && rawIdx >= 0 && rawIdx <= defIdx;
+    }
+    case "boolTrue": {
+      const lower = rawEnvValue.trim().toLowerCase();
+      return lower === "0" || lower === "false";
+    }
+    case "alwaysClear":
+      return false;
+  }
 }
 
 /**
@@ -109,21 +267,39 @@ export interface WindowsDaemonHandoffInput {
   readonly fileDesktopPermaban?: readonly string[];
   /** Key-store mirrored last-good permabans (always enforced). */
   readonly mirroredPermaban?: readonly string[];
-  /** Optional stricter inherited capability ceiling preserved on fail-closed. */
-  readonly stricterInheritedVars?: Readonly<Record<string, string>>;
+}
+
+function forwardSafeOperationalAndStrictWideningEnv(
+  inheritedEnv: NodeJS.ProcessEnv,
+  out: Record<string, string>,
+): void {
+  for (const key of OPERATIONAL_OR_NARROWING_ENV_KEYS) {
+    const val = getCaseInsensitive(inheritedEnv, key)?.trim();
+    if (val) out[key] = val;
+  }
+  for (const key of Object.keys(WIDENING_RULES)) {
+    const val = getCaseInsensitive(inheritedEnv, key);
+    if (val !== undefined && isInheritedWindowsValueEqualOrStricterThanDefault(key, val)) {
+      out[key] = val;
+    }
+  }
 }
 
 /**
  * Build the child daemon environment for Windows with RFC 0028 R7 and
- * fail-closed parity:
+ * macOS-parity fail-closed posture rules:
  * - Unconditionally strips inherited `NODE_OPTIONS`, `BROWX_OPERATOR_SOCKET`,
- *   `BROWX_OPERATOR_TOKEN`, `BROWX_DESKTOP_APPS_SOURCE`, `BROWX_DESKTOP_APPS_TEAMS`.
+ *   `BROWX_OPERATOR_TOKEN`, `BROWX_DESKTOP_APPS_SOURCE`, `BROWX_DESKTOP_APPS_TEAMS`,
+ *   and secrets.
+ * - Preserves equal-or-stricter inherited widening values (`BROWX_ALLOWED_ORIGINS`,
+ *   `BROWX_BLOCKED_ORIGINS`, `BROWX_CONFIRM_REQUIRED`, `BROWX_CHROMIUM_SANDBOX`,
+ *   caps, idle pause) while clearing wider or unparseable inherited values.
  * - Populates `BROWX_DESKTOP_APPS_SOURCE` strictly from verified sealed file
- *   allows minus effective permabans (so inherited `BROWX_DESKTOP_APPS` stays
- *   on row R7 and always prompts for high-reach apps).
- * - On fail-closed (`sealedFileValid === false`), drops all file desktop allows
- *   and unverified wider inherited vars while keeping mirrored/file/inherited
- *   permabans, `BROWX_CONFIG_READONLY`, and explicitly verified stricter inherited vars.
+ *   allows minus effective permabans so inherited `BROWX_DESKTOP_APPS` stays on
+ *   row R7.
+ * - On fail-closed (`sealedFileValid === false`), resets `BROWX_CAPABILITIES`
+ *   to default capabilities, drops all file desktop allows, and preserves
+ *   mirrored/file/inherited permabans plus validated stricter restrictions.
  */
 export function buildWindowsDaemonHandoffEnv(
   input: WindowsDaemonHandoffInput,
@@ -136,8 +312,7 @@ export function buildWindowsDaemonHandoffEnv(
     out.BROWX_OPERATOR_TOKEN = input.operatorChannel.token;
   }
 
-  const readOnly = getCaseInsensitive(input.inheritedEnv, "BROWX_CONFIG_READONLY")?.trim();
-  if (readOnly) out.BROWX_CONFIG_READONLY = readOnly;
+  forwardSafeOperationalAndStrictWideningEnv(input.inheritedEnv, out);
 
   const inheritedBans = splitCsv(getCaseInsensitive(input.inheritedEnv, "BROWX_DESKTOP_PERMABAN"));
   const effectiveBans = unionCaseInsensitive(
@@ -148,14 +323,8 @@ export function buildWindowsDaemonHandoffEnv(
     out.BROWX_DESKTOP_PERMABAN = effectiveBans.join(",");
   }
 
-  if (input.stricterInheritedVars) {
-    for (const [key, val] of Object.entries(input.stricterInheritedVars)) {
-      if (STRIPPED_UPPER.has(key.toUpperCase())) continue;
-      if (val.trim().length > 0) out[key] = val;
-    }
-  }
-
   if (!input.sealedFileValid) {
+    out.BROWX_CAPABILITIES = DEFAULT_CAPABILITIES.join(",");
     return out;
   }
 
@@ -180,6 +349,21 @@ export function buildWindowsDaemonHandoffEnv(
     out.BROWX_DESKTOP_APPS_SOURCE = eligibleSource.join(",");
   }
   return out;
+}
+
+export interface WindowsDaemonSpawnSpec {
+  readonly args: readonly string[];
+  readonly env: Record<string, string>;
+}
+
+/** Build the scrubbed argv and environment for spawning `browxai serve` on Windows. */
+export function buildWindowsDaemonSpawnSpec(
+  input: WindowsDaemonHandoffInput,
+): WindowsDaemonSpawnSpec {
+  return {
+    args: ["serve", "--socket", input.daemonPipe],
+    env: buildWindowsDaemonHandoffEnv(input),
+  };
 }
 
 /** Return sorted env key names only (zero values) for safe diagnostics/logging. */

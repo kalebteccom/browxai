@@ -1,0 +1,81 @@
+name: windows-native-tests
+
+# Path-filtered Windows native verification workflow (RFC 0028 section 11.1).
+#
+# Runs ONLY on Windows / helper path changes and `helpers-v*` tags, with zero
+# secrets, pinned actions, and read-only repository permissions.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "helpers-v*"
+    paths:
+      - "helpers/desktop/**"
+      - "src/util/windows-*"
+      - "src/cli/serve*"
+      - "src/cli/shell-connect.ts"
+      - "src/transport/socket-guard*"
+      - "src/helper/operator-*"
+      - "src/engine/adapters/desktop/connect-windows*"
+      - "test/fixtures/app-settings/settings-v2-handoff.json"
+      - ".github/workflows/windows-native-tests.yml"
+  pull_request:
+    paths:
+      - "helpers/desktop/**"
+      - "src/util/windows-*"
+      - "src/cli/serve*"
+      - "src/cli/shell-connect.ts"
+      - "src/transport/socket-guard*"
+      - "src/helper/operator-*"
+      - "src/engine/adapters/desktop/connect-windows*"
+      - "test/fixtures/app-settings/settings-v2-handoff.json"
+      - ".github/workflows/windows-native-tests.yml"
+
+permissions: {}
+
+concurrency:
+  group: windows-native-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-windows-x64:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run Windows Rust formatting, clippy, and live named-pipe tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location helpers/desktop
+          try {
+            $want = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+            if (-not $want) { throw "rust-toolchain.toml missing channel" }
+            rustup toolchain install $want --profile minimal --component rustfmt --component clippy
+            rustup show active-toolchain
+            cargo fmt --check
+            cargo clippy --locked --all-targets -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings
+            cargo test --locked -p browxai-desktop-backend-windows -p browxai-desktop-helper
+          } finally {
+            Pop-Location
+          }
+      - name: Run Windows TypeScript named-pipe and handoff suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run `
+            src/util/windows-pipe.test.ts `
+            src/util/windows-pipe-client.test.ts `
+            src/util/windows-env-handoff.test.ts `
+            src/cli/serve-windows-pipe.test.ts `
+            src/transport/socket-guard.test.ts `
+            src/helper/operator-protocol.test.ts `
+            src/helper/operator-channel.test.ts `
+            src/engine/adapters/desktop/connect-windows.test.ts

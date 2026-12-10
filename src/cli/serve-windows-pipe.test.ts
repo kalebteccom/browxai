@@ -12,7 +12,7 @@ import {
   WINDOWS_UNHARDENED_PIPE_REFUSAL,
   type HardenedWindowsPipeListener,
 } from "./serve-socket.js";
-import { WindowsNativePipeListener } from "./serve-windows-pipe.js";
+import { spawnWindowsHardenedDaemon, WindowsNativePipeListener } from "./serve-windows-pipe.js";
 
 const SAMPLE_SID = "S-1-5-21-3623811015-3361044348-30300820-1013";
 const DAEMON_PIPE = formatHardenedWindowsPipeName(
@@ -131,7 +131,14 @@ describe("WindowsNativePipeListener", () => {
         capturedArgs = args;
         capturedEnv = env;
         queueMicrotask(() => {
-          fake.stdout.write(`${JSON.stringify({ event: "listening", pipe: DAEMON_PIPE })}\n`);
+          fake.stdout.write(
+            `${JSON.stringify({
+              event: "listening",
+              pipe: DAEMON_PIPE,
+              listenerPid: 9191,
+              processStartTime: "133800000000000000",
+            })}\n`,
+          );
         });
         return fake.child;
       },
@@ -143,6 +150,10 @@ describe("WindowsNativePipeListener", () => {
 
     await listener.start(DAEMON_PIPE, (stream) => accepted.push(stream));
     expect(listener.isActive()).toBe(true);
+    expect(listener.listenerIdentity()).toEqual({
+      pid: 9191,
+      processStartTime: "133800000000000000",
+    });
     expect(capturedEnv).toEqual({ SYSTEMROOT: "C:\\Windows" });
     expect(capturedEnv.NODE_OPTIONS).toBeUndefined();
     expect(capturedEnv.BROWX_OPERATOR_TOKEN).toBeUndefined();
@@ -160,5 +171,64 @@ describe("WindowsNativePipeListener", () => {
     await listener.close();
     expect(listener.isActive()).toBe(false);
     expect(fake.killed()).toBe(true);
+  });
+
+  it("invokes onUnexpectedExit fail-closed when the listener helper dies after startup", async () => {
+    const fake = fakeListenerChild();
+    const exits: Array<number | null> = [];
+    const listener = new WindowsNativePipeListener({
+      helperBinary: "C:\\helper.exe",
+      onUnexpectedExit: (code) => exits.push(code),
+      spawn: () => {
+        queueMicrotask(() => {
+          fake.stdout.write(
+            `${JSON.stringify({
+              event: "listening",
+              pipe: DAEMON_PIPE,
+              listenerPid: 9292,
+              processStartTime: "133800000000000000",
+            })}\n`,
+          );
+        });
+        return fake.child;
+      },
+    });
+
+    await listener.start(DAEMON_PIPE, () => undefined);
+    expect(listener.isActive()).toBe(true);
+    fake.child.emit("exit", 17, null);
+    expect(listener.isActive()).toBe(false);
+    expect(exits).toEqual([17]);
+  });
+
+  it("spawns the Windows daemon through buildWindowsDaemonHandoffEnv", () => {
+    let seenCmd = "";
+    let seenArgs: readonly string[] = [];
+    let seenEnv: Record<string, string> = {};
+    spawnWindowsHardenedDaemon(
+      "C:\\Program Files\\Browxai\\browxai.exe",
+      {
+        inheritedEnv: {
+          SYSTEMROOT: "C:\\Windows",
+          NODE_OPTIONS: "--require evil.js",
+          BROWX_ALLOWED_ORIGINS: "https://safe.example.com",
+          BROWX_DISABLE_WEB_SECURITY: "1",
+        },
+        daemonPipe: DAEMON_PIPE,
+        sealedFileValid: false,
+      },
+      (cmd, args, env) => {
+        seenCmd = cmd;
+        seenArgs = args;
+        seenEnv = env;
+        return fakeListenerChild().child;
+      },
+    );
+    expect(seenCmd).toBe("C:\\Program Files\\Browxai\\browxai.exe");
+    expect(seenArgs).toEqual(["serve", "--socket", DAEMON_PIPE]);
+    expect(seenEnv.NODE_OPTIONS).toBeUndefined();
+    expect(seenEnv.BROWX_DISABLE_WEB_SECURITY).toBeUndefined();
+    expect(seenEnv.BROWX_ALLOWED_ORIGINS).toBe("https://safe.example.com");
+    expect(seenEnv.BROWX_SOCKET).toBe(DAEMON_PIPE);
   });
 });

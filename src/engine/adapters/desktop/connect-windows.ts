@@ -19,6 +19,7 @@ import { userInfo } from "node:os";
 import type { Duplex } from "node:stream";
 import {
   formatHardenedWindowsPipeName,
+  redactedWindowsPipeLabel,
   WINDOWS_PIPE_PREFIX as SHARED_WINDOWS_PIPE_PREFIX,
 } from "../../../util/windows-pipe.js";
 import { connectVerifiedWindowsPipe } from "../../../util/windows-pipe-client.js";
@@ -381,7 +382,7 @@ async function connectExistingPipe(
     if (err instanceof DesktopError) throw err;
     throw new DesktopError(
       "windows-app-helper-missing",
-      `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
+      `${MISSING_HINT} (${redactedWindowsPipeLabel(pipePath)}: ${err instanceof Error ? err.message : String(err)})`,
     );
   }
 }
@@ -427,7 +428,7 @@ async function spawnAndConnectWindowsHelper(
     if (err instanceof DesktopError) throw err;
     throw new DesktopError(
       "windows-app-helper-missing",
-      `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
+      `${MISSING_HINT} (${redactedWindowsPipeLabel(pipePath)}: ${err instanceof Error ? err.message : String(err)})`,
     );
   }
 }

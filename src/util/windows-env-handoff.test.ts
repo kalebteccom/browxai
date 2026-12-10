@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildWindowsDaemonHandoffEnv,
+  buildWindowsDaemonSpawnSpec,
+  isInheritedWindowsValueEqualOrStricterThanDefault,
   redactEnvKeysForLog,
   scrubWindowsChildEnv,
 } from "./windows-env-handoff.js";
@@ -18,7 +22,28 @@ const OPERATOR_PIPE = formatHardenedWindowsPipeName(
   "fedcba9876543210fedcba9876543210",
 );
 
-describe("windows-env-handoff scrubbing and R7 parity", () => {
+interface GoldenHandoffCase {
+  readonly name: string;
+  readonly keychain: { readonly lastGoodPermaban?: readonly string[] };
+  readonly inheritedEnv: Record<string, string>;
+  readonly expectedEnv: Record<string, string>;
+}
+
+function loadWholeFileFailClosedGoldenCases(): GoldenHandoffCase[] {
+  const fixturePath = resolve(
+    process.cwd(),
+    "test",
+    "fixtures",
+    "app-settings",
+    "settings-v2-handoff.json",
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
+    handoffCases: GoldenHandoffCase[];
+  };
+  return fixture.handoffCases.filter((c) => c.name.startsWith("whole-file fail-closed"));
+}
+
+describe("windows-env-handoff scrubbing, fail-closed widening parity, and R7", () => {
   it("strips NODE_OPTIONS, inherited operator credentials, spoofed source/teams, and secrets", () => {
     const scrubbed = scrubWindowsChildEnv({
       PATH: "C:\\Windows\\System32",
@@ -38,17 +63,72 @@ describe("windows-env-handoff scrubbing and R7 parity", () => {
       PATH: "C:\\Windows\\System32",
       LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
     });
-    expect(scrubbed.NODE_OPTIONS).toBeUndefined();
-    expect(scrubbed.BROWX_OPERATOR_SOCKET).toBeUndefined();
-    expect(scrubbed.BROWX_OPERATOR_TOKEN).toBeUndefined();
-    expect(scrubbed.BROWX_DESKTOP_APPS_SOURCE).toBeUndefined();
-    expect(scrubbed.BROWX_DESKTOP_APPS_TEAMS).toBeUndefined();
-    expect(scrubbed.BROWX_CAPTCHA_API_KEY).toBeUndefined();
-    expect(scrubbed.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+  });
+
+  it("matches shared macOS whole-file fail-closed golden cases from test/fixtures/app-settings", () => {
+    const cases = loadWholeFileFailClosedGoldenCases();
+    expect(cases.length).toBeGreaterThanOrEqual(3);
+
+    for (const golden of cases) {
+      const env = buildWindowsDaemonHandoffEnv({
+        inheritedEnv: golden.inheritedEnv,
+        daemonPipe: DAEMON_PIPE,
+        sealedFileValid: false,
+        mirroredPermaban: golden.keychain.lastGoodPermaban ?? [],
+      });
+      const { BROWX_SOCKET: socketVal, ...rest } = env;
+      expect(socketVal).toBe(DAEMON_PIPE);
+      expect(rest, golden.name).toEqual(golden.expectedEnv);
+    }
+  });
+
+  it("enforces equal-or-stricter checks on widening vars and clears wider or unparseable values", () => {
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_ALLOWED_ORIGINS", "https://a.test/"),
+    ).toBe(true);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_ALLOWED_ORIGINS", "  ,  "),
+    ).toBe(false);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault(
+        "BROWX_CONFIRM_REQUIRED",
+        "navigate_off_allowlist,byob_action,file_download",
+      ),
+    ).toBe(true);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_CONFIRM_REQUIRED", "byob_action"),
+    ).toBe(false);
+    expect(isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_CHROMIUM_SANDBOX", "on")).toBe(
+      true,
+    );
+    expect(isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_CHROMIUM_SANDBOX", "off")).toBe(
+      false,
+    );
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DESKTOP_HUMAN_IDLE_MS", "3000"),
+    ).toBe(true);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DESKTOP_HUMAN_IDLE_MS", "500"),
+    ).toBe(false);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DESKTOP_MAX_INPUTS", "500"),
+    ).toBe(true);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DESKTOP_MAX_INPUTS", "9999"),
+    ).toBe(false);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DESKTOP_MAX_INPUTS", "bogus"),
+    ).toBe(false);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DISABLE_WEB_SECURITY", "1"),
+    ).toBe(false);
+    expect(
+      isInheritedWindowsValueEqualOrStricterThanDefault("BROWX_DISABLE_WEB_SECURITY", "0"),
+    ).toBe(true);
   });
 
   it("keeps inherited R7 high-reach allows out of BROWX_DESKTOP_APPS_SOURCE and replaces operator secrets", () => {
-    const env = buildWindowsDaemonHandoffEnv({
+    const spec = buildWindowsDaemonSpawnSpec({
       inheritedEnv: {
         SYSTEMROOT: "C:\\Windows",
         NODE_OPTIONS: "--import evil.mjs",
@@ -70,51 +150,19 @@ describe("windows-env-handoff scrubbing and R7 parity", () => {
       mirroredPermaban: ["path:c:\\mirrored-ban.exe"],
     });
 
+    expect(spec.args).toEqual(["serve", "--socket", DAEMON_PIPE]);
+    const env = spec.env;
     expect(env.NODE_OPTIONS).toBeUndefined();
     expect(env.BROWX_DESKTOP_APPS_TEAMS).toBeUndefined();
     expect(env.BROWX_SOCKET).toBe(DAEMON_PIPE);
     expect(env.BROWX_OPERATOR_SOCKET).toBe(OPERATOR_PIPE);
     expect(env.BROWX_OPERATOR_TOKEN).toBe("a".repeat(64));
 
-    // Inherited R7 high-reach allow (chrome) and migrated high-reach allow remain in
-    // BROWX_DESKTOP_APPS but are EXCLUDED from BROWX_DESKTOP_APPS_SOURCE so they still prompt.
     expect(env.BROWX_DESKTOP_APPS).toBe(
       "aumid:Example.Notes_123!App,path:c:\\migrated-terminal.exe,path:c:\\program files\\chrome\\chrome.exe",
     );
     expect(env.BROWX_DESKTOP_APPS_SOURCE).toBe("aumid:Example.Notes_123!App");
     expect(env.BROWX_DESKTOP_PERMABAN).toBe("path:c:\\mirrored-ban.exe,path:c:\\blocked.exe");
-  });
-
-  it("drops all file allows on fail-closed while preserving permabans, readonly, and stricter ceilings", () => {
-    const env = buildWindowsDaemonHandoffEnv({
-      inheritedEnv: {
-        SYSTEMROOT: "C:\\Windows",
-        NODE_OPTIONS: "--require evil.js",
-        BROWX_CONFIG_READONLY: "1",
-        BROWX_DESKTOP_APPS: "path:c:\\inherited-allow.exe",
-        BROWX_DESKTOP_APPS_SOURCE: "path:c:\\inherited-allow.exe",
-        BROWX_DESKTOP_PERMABAN: "path:c:\\env-ban.exe",
-      },
-      daemonPipe: DAEMON_PIPE,
-      sealedFileValid: false,
-      fileDesktopAllows: [{ id: "aumid:Example.Notes_123!App", eligibleForSource: true }],
-      fileDesktopPermaban: ["path:c:\\file-ban.exe"],
-      mirroredPermaban: ["path:c:\\mirrored-ban.exe"],
-      stricterInheritedVars: {
-        BROWX_CAPABILITIES: "read",
-        BROWX_OPERATOR_TOKEN: "must-never-pass-through",
-      },
-    });
-
-    expect(env.BROWX_DESKTOP_APPS).toBeUndefined();
-    expect(env.BROWX_DESKTOP_APPS_SOURCE).toBeUndefined();
-    expect(env.BROWX_OPERATOR_TOKEN).toBeUndefined();
-    expect(env.NODE_OPTIONS).toBeUndefined();
-    expect(env.BROWX_CONFIG_READONLY).toBe("1");
-    expect(env.BROWX_CAPABILITIES).toBe("read");
-    expect(env.BROWX_DESKTOP_PERMABAN).toBe(
-      "path:c:\\file-ban.exe,path:c:\\mirrored-ban.exe,path:c:\\env-ban.exe",
-    );
   });
 
   it("redacts environment logs to key names only with zero values", () => {

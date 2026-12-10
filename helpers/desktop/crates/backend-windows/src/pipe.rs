@@ -1,13 +1,16 @@
-//! Windows named-pipe naming, SDDL DACL builder, peer SID/PID verification,
-//! hardened client connector (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
-//! and `GetNamedPipeServerProcessId`), and Windows `CreateNamedPipeW` servers
-//! (RFC 0016 section 6.4, RFC 0028 sections 5.1 and 5.2).
+//! Windows named-pipe naming, SDDL DACL builder, peer SID/IL/token/PID
+//! verification, hardened client connector (`SECURITY_SQOS_PRESENT |
+//! SECURITY_IDENTIFICATION` and `GetNamedPipeServerProcessId`), and Windows
+//! `CreateNamedPipeW` servers (RFC 0016 section 6.4, RFC 0028 sections 5.1
+//! and 5.2).
 //!
-//! Pure helpers (`pipe_name_for_role`, `parse_hardened_pipe_name`, `sid_hash`,
-//! `is_valid_pipe_nonce`, `validate_pipe_name`, `build_user_only_sddl`,
-//! `build_owner_and_dacl_sddl`, `validate_user_only_sddl`, `is_valid_sid`,
-//! `client_sid_matches`, `verify_peer_identity`) compile and run tests on Linux
-//! and macOS CI too.
+//! Security note: Windows pipe names under `\Device\NamedPipe` are enumerable
+//! by local same-user processes, so the per-run 128-bit nonce prevents
+//! collisions and squatting while the real access boundary is the strict
+//! `O:<sid>D:P(A;;GA;;;<sid>)` DACL combined with peer SID, logon session,
+//! integrity level, non-restricted token, and non-AppContainer verification.
+//!
+//! Pure helpers compile and run unit tests on Linux and macOS CI too.
 
 use crate::sha256::sha256_hex;
 
@@ -22,6 +25,12 @@ pub const PIPE_SID_HASH_HEX_LEN: usize = 16;
 
 /// Length of the 128-bit cryptographic random lowercase hex nonce in hardened pipe names.
 pub const PIPE_NONCE_HEX_LEN: usize = 32;
+
+/// Well-known Windows integrity level RIDs.
+pub const SECURITY_MANDATORY_UNTRUSTED_RID: u32 = 0x0000;
+pub const SECURITY_MANDATORY_LOW_RID: u32 = 0x1000;
+pub const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+pub const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
 
 /// Logical role of a hardened browxai Windows named pipe (RFC 0028 section 5.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +59,16 @@ impl PipeRole {
     }
 }
 
+/// Non-sensitive diagnostic label for a pipe path (`role:<8-hex>` or `pipe:<8-hex>`),
+/// avoiding raw pipe paths or SIDs in stderr logs and error strings.
+pub fn redacted_pipe_label(pipe_name: &str) -> String {
+    let short_hash = &sha256_hex(pipe_name.as_bytes())[..8];
+    match parse_hardened_pipe_name(pipe_name) {
+        Ok((role, _, _)) => format!("{}:{short_hash}", role.as_str()),
+        Err(_) => format!("pipe:{short_hash}"),
+    }
+}
+
 /// Derive `\\.\pipe\browxai-desktop-<user>` with a safe ASCII leaf.
 pub fn pipe_name_for_user(username: &str) -> Result<String, String> {
     let trimmed = username.trim();
@@ -67,9 +86,9 @@ pub fn pipe_name_for_user(username: &str) -> Result<String, String> {
         })
         .collect();
     if sanitized.is_empty() || sanitized.chars().all(|c| c == '.' || c == '_') {
-        return Err(format!(
-            "Windows username '{trimmed}' has no usable ASCII characters for pipe derivation."
-        ));
+        return Err(
+            "Windows username has no usable ASCII characters for pipe derivation.".to_string(),
+        );
     }
     let path = format!("{PIPE_PREFIX}{HELPER_PIPE_STEM}{sanitized}");
     validate_pipe_name(&path)?;
@@ -85,9 +104,7 @@ pub fn pipe_name_with_nonce(nonce: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(format!(
-            "Windows pipe nonce must be 8..=64 ASCII alphanumeric characters, got '{trimmed}'."
-        ));
+        return Err("Windows pipe nonce must be 8..=64 ASCII alphanumeric characters.".to_string());
     }
     let path = format!("{PIPE_PREFIX}{HELPER_PIPE_STEM}{trimmed}");
     validate_pipe_name(&path)?;
@@ -168,9 +185,7 @@ pub fn parse_hardened_pipe_name(path: &str) -> Result<(PipeRole, String, String)
 /// Validate a Windows named pipe path (`\\.\pipe\<leaf>`).
 pub fn validate_pipe_name(path: &str) -> Result<(), String> {
     let Some(leaf) = path.strip_prefix(PIPE_PREFIX) else {
-        return Err(format!(
-            "Windows pipe path must start with {PIPE_PREFIX}, got '{path}'."
-        ));
+        return Err("Windows pipe path must start with local pipe prefix.".to_string());
     };
     if leaf.is_empty() {
         return Err("Windows pipe name is empty after prefix.".to_string());
@@ -182,9 +197,7 @@ pub fn validate_pipe_name(path: &str) -> Result<(), String> {
         return Err("Windows pipe name must contain printable ASCII characters only.".to_string());
     }
     if leaf.contains('\\') || leaf.contains('/') || leaf.contains("..") {
-        return Err(format!(
-            "Windows pipe name '{leaf}' must not contain path separators or '..'."
-        ));
+        return Err("Windows pipe name must not contain path separators or '..'.".to_string());
     }
     Ok(())
 }
@@ -212,7 +225,7 @@ pub fn is_valid_sid(sid: &str) -> bool {
 pub fn build_user_only_sddl(user_sid: &str) -> Result<String, String> {
     let trimmed = user_sid.trim();
     if !is_valid_sid(trimmed) {
-        return Err(format!("invalid Windows SID for pipe DACL: '{trimmed}'"));
+        return Err("invalid Windows SID for pipe DACL.".to_string());
     }
     let canonical = trimmed.to_ascii_uppercase();
     Ok(format!("D:P(A;;GA;;;{canonical})"))
@@ -232,7 +245,7 @@ pub fn build_owner_and_dacl_sddl(user_sid: &str) -> Result<String, String> {
 pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
-        return Err(format!("invalid expected Windows SID: '{sid}'"));
+        return Err("invalid expected Windows SID.".to_string());
     }
     let canonical = sid.to_ascii_uppercase();
     let expected_dacl = format!("D:P(A;;GA;;;{canonical})");
@@ -240,23 +253,19 @@ pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), Str
     if sddl == expected_dacl || sddl == expected_owned {
         return Ok(());
     }
-    Err(format!(
-        "refusing non-owner-only pipe SDDL '{sddl}' (expected protected owner-only DACL for {canonical})."
-    ))
+    Err("refusing non-owner-only pipe SDDL (expected strict protected D:P DACL).".to_string())
 }
 
 /// Verify an NTFS file/directory read-back SDDL string grants access exclusively
 /// to `expected_sid` with a protected (`D:P`, never `D:PAI`) DACL and no
-/// inherited, wildcard, group, or secondary ACEs. On NTFS, the kernel expands
-/// `GA` (Generic All) on files and directories to `FA` (File All Access), so
-/// read-back accepts `FA` or `GA` with strict `D:P` and exact owner SID match.
+/// inherited, wildcard, group, or secondary ACEs.
 pub fn validate_user_only_fs_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
     if validate_user_only_sddl(sddl, expected_sid).is_ok() {
         return Ok(());
     }
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
-        return Err(format!("invalid expected Windows SID: '{sid}'"));
+        return Err("invalid expected Windows SID.".to_string());
     }
     let canonical = sid.to_ascii_uppercase();
     let expected_fa = format!("D:P(A;;FA;;;{canonical})");
@@ -264,9 +273,7 @@ pub fn validate_user_only_fs_sddl(sddl: &str, expected_sid: &str) -> Result<(), 
     if sddl == expected_fa || sddl == expected_owned_fa {
         return Ok(());
     }
-    Err(format!(
-        "refusing non-owner-only NTFS SDDL '{sddl}' (expected protected owner-only DACL for {canonical})."
-    ))
+    Err("refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string())
 }
 
 /// Constant-format check that the connecting peer's SID equals our user SID.
@@ -276,8 +283,85 @@ pub fn client_sid_matches(expected_sid: &str, client_sid: &str) -> bool {
     is_valid_sid(a) && is_valid_sid(b) && a.eq_ignore_ascii_case(b)
 }
 
-/// Verify a peer process's PID, logon session ID, and user SID before any byte
-/// is sent or read (used by both pipe servers and pipe clients).
+/// Security attributes extracted from a peer process and its primary token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerTokenSecurity {
+    pub pid: u32,
+    pub session_id: u32,
+    pub sid: String,
+    pub creation_time_100ns: u64,
+    pub integrity_rid: u32,
+    pub is_restricted: bool,
+    pub is_app_container: bool,
+}
+
+/// Expected peer security policy enforced on every pipe server and client connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedPeerPolicy<'a> {
+    pub expected_sid: &'a str,
+    pub expected_session: u32,
+    pub min_integrity_rid: u32,
+    pub expected_pid: Option<u32>,
+    pub expected_creation_time_100ns: Option<u64>,
+}
+
+/// Verify a peer process's PID, process creation time, logon session, user SID,
+/// Integrity Level (`>= min_integrity_rid`), non-restricted token, and
+/// non-AppContainer posture BEFORE sending or reading a single byte.
+pub fn verify_peer_security(
+    policy: &ExpectedPeerPolicy<'_>,
+    peer: &PeerTokenSecurity,
+) -> Result<(), String> {
+    if peer.pid == 0 {
+        return Err("windows-app-peer-verify-failed: peer process ID is 0.".to_string());
+    }
+    if let Some(wanted_pid) = policy.expected_pid {
+        if peer.pid != wanted_pid {
+            return Err(format!(
+                "windows-app-peer-pid-mismatch: peer pid {} does not match expected pid {wanted_pid}.",
+                peer.pid
+            ));
+        }
+    }
+    if let Some(wanted_start) = policy.expected_creation_time_100ns {
+        if peer.creation_time_100ns == 0 || peer.creation_time_100ns != wanted_start {
+            return Err(
+                "windows-app-peer-start-mismatch: peer process creation time does not match."
+                    .to_string(),
+            );
+        }
+    }
+    if peer.session_id != policy.expected_session {
+        return Err(
+            "windows-app-client-sid-mismatch: peer process is outside this logon session."
+                .to_string(),
+        );
+    }
+    if !client_sid_matches(policy.expected_sid, &peer.sid) {
+        return Err(
+            "windows-app-client-sid-mismatch: peer SID does not match current user.".to_string(),
+        );
+    }
+    if peer.is_app_container {
+        return Err(
+            "windows-app-peer-sandbox-rejected: AppContainer peers are refused.".to_string(),
+        );
+    }
+    if peer.is_restricted {
+        return Err(
+            "windows-app-peer-restricted-rejected: restricted-token peers are refused.".to_string(),
+        );
+    }
+    if peer.integrity_rid < policy.min_integrity_rid {
+        return Err(
+            "windows-app-peer-integrity-too-low: peer integrity level is below required floor."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Backwards-compatible wrapper checking PID, session, and SID at medium integrity.
 pub fn verify_peer_identity(
     expected_sid: &str,
     peer_sid: &str,
@@ -286,27 +370,23 @@ pub fn verify_peer_identity(
     expected_pid: Option<u32>,
     peer_pid: u32,
 ) -> Result<(), String> {
-    if peer_pid == 0 {
-        return Err("windows-app-peer-verify-failed: peer process ID is 0.".to_string());
-    }
-    if let Some(wanted_pid) = expected_pid {
-        if peer_pid != wanted_pid {
-            return Err(format!(
-                "windows-app-peer-pid-mismatch: peer pid {peer_pid} does not match expected pid {wanted_pid}."
-            ));
-        }
-    }
-    if peer_session != expected_session {
-        return Err(format!(
-            "windows-app-client-sid-mismatch: peer pid {peer_pid} is outside this logon session."
-        ));
-    }
-    if !client_sid_matches(expected_sid, peer_sid) {
-        return Err(format!(
-            "windows-app-client-sid-mismatch: peer pid {peer_pid} SID does not match current user."
-        ));
-    }
-    Ok(())
+    let policy = ExpectedPeerPolicy {
+        expected_sid,
+        expected_session,
+        min_integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+        expected_pid,
+        expected_creation_time_100ns: None,
+    };
+    let peer = PeerTokenSecurity {
+        pid: peer_pid,
+        session_id: peer_session,
+        sid: peer_sid.to_string(),
+        creation_time_100ns: 1,
+        integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+        is_restricted: false,
+        is_app_container: false,
+    };
+    verify_peer_security(&policy, &peer)
 }
 
 #[cfg(windows)]
@@ -318,7 +398,8 @@ pub mod server {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+        ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, FILETIME, HANDLE, HLOCAL,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -328,8 +409,9 @@ pub mod server {
         BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     };
     use windows::Win32::Security::{
-        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-        TOKEN_USER,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
+        TokenIntegrityLevel, TokenIsAppContainer, TokenUser, PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -340,10 +422,11 @@ pub mod server {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+        CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
+        OpenProcessToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     use browxai_desktop_core::{dispatch_line, DesktopBackend};
     use browxai_desktop_protocol::MAX_FRAME_BYTES;
@@ -351,12 +434,27 @@ pub mod server {
     use crate::sha256::encode_lower_hex;
 
     use super::{
-        build_owner_and_dacl_sddl, validate_pipe_name, validate_user_only_sddl,
-        verify_peer_identity,
+        build_owner_and_dacl_sddl, redacted_pipe_label, validate_pipe_name,
+        validate_user_only_sddl, verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity,
+        SECURITY_MANDATORY_MEDIUM_RID,
     };
 
     pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// RAII guard for Win32 `LocalAlloc` buffers (`ConvertSidToStringSidW`, SDDL strings, SDs).
+    pub(crate) struct LocalAllocGuard(pub HLOCAL);
+
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.0 .0.is_null() {
+                // SAFETY: owned LocalAlloc pointer freed once on drop.
+                unsafe {
+                    let _ = LocalFree(Some(self.0));
+                }
+            }
+        }
     }
 
     /// Generate 128 cryptographically random bits as 32 lowercase hex characters
@@ -370,98 +468,204 @@ pub mod server {
         Ok(encode_lower_hex(&bytes))
     }
 
-    /// Read the string SID (`S-1-5-21-...`) of a process handle.
-    pub(crate) fn token_user_sid(process: HANDLE) -> Result<String, String> {
+    /// Allocate an 8-byte aligned buffer (`Vec<usize>`) for `GetTokenInformation`
+    /// structs such as `TOKEN_USER` and `TOKEN_MANDATORY_LABEL`.
+    fn query_token_info_aligned(
+        token: HANDLE,
+        class: windows::Win32::Security::TOKEN_INFORMATION_CLASS,
+    ) -> Result<Vec<usize>, String> {
+        let mut needed: u32 = 0;
+        // SAFETY: querying required buffer size with null buffer is documented Win32 behavior.
+        let _ = unsafe { GetTokenInformation(token, class, None, 0, &mut needed) };
+        if needed == 0 {
+            return Err("GetTokenInformation returned zero length.".to_string());
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let byte_cap = (words * std::mem::size_of::<usize>()) as u32;
+        // SAFETY: `buf` is usize-aligned and sized to at least `needed` bytes.
+        unsafe {
+            GetTokenInformation(
+                token,
+                class,
+                Some(buf.as_mut_ptr().cast::<c_void>()),
+                byte_cap,
+                &mut needed,
+            )
+        }
+        .map_err(|e| format!("GetTokenInformation failed: {e}"))?;
+        Ok(buf)
+    }
+
+    /// Read process creation time as 64-bit 100ns FILETIME ticks.
+    pub(crate) fn process_creation_time_100ns(process: HANDLE) -> Result<u64, String> {
+        let mut creation = FILETIME::default();
+        let mut exit_t = FILETIME::default();
+        let mut kernel_t = FILETIME::default();
+        let mut user_t = FILETIME::default();
+        // SAFETY: `process` is a valid queryable handle and all FILETIME pointers are valid.
+        unsafe {
+            GetProcessTimes(
+                process,
+                &mut creation,
+                &mut exit_t,
+                &mut kernel_t,
+                &mut user_t,
+            )
+        }
+        .map_err(|e| format!("GetProcessTimes failed: {e}"))?;
+        Ok(((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64))
+    }
+
+    /// Current process creation time as 64-bit 100ns FILETIME ticks.
+    pub fn current_process_creation_time_100ns() -> Result<u64, String> {
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
+        process_creation_time_100ns(unsafe { GetCurrentProcess() })
+    }
+
+    /// Read full token security attributes (SID, integrity RID, restricted, AppContainer)
+    /// for an already-open `process` handle.
+    pub(crate) fn inspect_process_security(
+        process: HANDLE,
+        pid: u32,
+    ) -> Result<PeerTokenSecurity, String> {
+        let mut session_id: u32 = 0;
+        // SAFETY: `ProcessIdToSessionId` writes a u32 session ID.
+        unsafe { ProcessIdToSessionId(pid, &mut session_id) }
+            .map_err(|e| format!("ProcessIdToSessionId failed: {e}"))?;
+        let creation_time_100ns = process_creation_time_100ns(process)?;
+
         let mut token = HANDLE::default();
-        // SAFETY: `process` is a valid process handle and `token` receives the opened token handle.
+        // SAFETY: `process` is open and `token` receives the query-only token handle.
         unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
             .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
         let _token_guard = HandleGuard(token);
 
-        let mut needed: u32 = 0;
-        // SAFETY: querying required buffer size with null buffer is documented Win32 behavior.
-        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
-        if needed == 0 {
-            return Err("GetTokenInformation(TokenUser) returned zero length.".to_string());
-        }
-        let mut buf = vec![0u8; needed as usize];
-        // SAFETY: `buf` is sized to `needed` bytes returned by the size query above.
-        unsafe {
-            GetTokenInformation(
-                token,
-                TokenUser,
-                Some(buf.as_mut_ptr().cast::<c_void>()),
-                needed,
-                &mut needed,
-            )
-        }
-        .map_err(|e| format!("GetTokenInformation(TokenUser) failed: {e}"))?;
-
-        // SAFETY: `buf` contains a valid `TOKEN_USER` struct populated by Win32.
-        let token_user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+        let user_buf = query_token_info_aligned(token, TokenUser)?;
+        // SAFETY: `user_buf` is usize-aligned and populated by `GetTokenInformation(TokenUser)`.
+        let token_user = unsafe { &*(user_buf.as_ptr().cast::<TOKEN_USER>()) };
         let mut sid_wide = PWSTR::null();
-        // SAFETY: `token_user.User.Sid` is valid for the lifetime of `buf`; freed with `LocalFree`.
+        // SAFETY: `token_user.User.Sid` is valid for `user_buf`'s lifetime; guarded by LocalAllocGuard.
         unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wide) }
             .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
-        let sid_str = unsafe { sid_wide.to_string() }
+        let _sid_guard = LocalAllocGuard(HLOCAL(sid_wide.0.cast::<c_void>()));
+        // SAFETY: `sid_wide` is NUL-terminated UTF-16 and freed by `_sid_guard` even on error.
+        let sid = unsafe { sid_wide.to_string() }
             .map_err(|e| format!("SID UTF-16 decode failed: {e}"))?;
-        // SAFETY: `sid_wide` was allocated by `ConvertSidToStringSidW`.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(sid_wide.0.cast::<c_void>())));
+
+        let il_buf = query_token_info_aligned(token, TokenIntegrityLevel)?;
+        // SAFETY: `il_buf` is usize-aligned and populated by `GetTokenInformation(TokenIntegrityLevel)`.
+        let label = unsafe { &*(il_buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+        let integrity_rid = unsafe {
+            let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
+            if count_ptr.is_null() || *count_ptr == 0 {
+                return Err("TokenIntegrityLevel SID has zero subauthorities.".to_string());
+            }
+            let last_idx = (*count_ptr as u32) - 1;
+            let rid_ptr = GetSidSubAuthority(label.Label.Sid, last_idx);
+            if rid_ptr.is_null() {
+                return Err("GetSidSubAuthority returned null.".to_string());
+            }
+            *rid_ptr
+        };
+
+        // SAFETY: `token` is a valid TOKEN_QUERY handle.
+        let is_restricted = unsafe { IsTokenRestricted(token) }.as_bool();
+
+        let mut is_app_container_raw: u32 = 0;
+        let mut ret_len: u32 = 0;
+        // SAFETY: queries u32 TokenIsAppContainer flag into stack variable.
+        let is_app_container = unsafe {
+            GetTokenInformation(
+                token,
+                TokenIsAppContainer,
+                Some((&mut is_app_container_raw as *mut u32).cast::<c_void>()),
+                std::mem::size_of::<u32>() as u32,
+                &mut ret_len,
+            )
         }
-        Ok(sid_str)
+        .map(|()| is_app_container_raw != 0)
+        .unwrap_or(true); // Fail closed if AppContainer status cannot be determined.
+
+        Ok(PeerTokenSecurity {
+            pid,
+            session_id,
+            sid,
+            creation_time_100ns,
+            integrity_rid,
+            is_restricted,
+            is_app_container,
+        })
     }
 
     pub fn current_user_sid() -> Result<String, String> {
-        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that requires no close.
-        token_user_sid(unsafe { GetCurrentProcess() })
+        let self_pid = unsafe { GetCurrentProcessId() };
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
+        Ok(inspect_process_security(unsafe { GetCurrentProcess() }, self_pid)?.sid)
     }
 
-    pub(crate) fn verify_pid_same_user_and_session(
-        peer_pid: u32,
-        expected_sid: &str,
+    pub(crate) fn current_process_security() -> Result<PeerTokenSecurity, String> {
+        let self_pid = unsafe { GetCurrentProcessId() };
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
+        inspect_process_security(unsafe { GetCurrentProcess() }, self_pid)
+    }
+
+    /// Open `peer_pid`, re-verify via `recheck_pid` to close PID-reuse TOCTOU,
+    /// then inspect and enforce SID + session + IL + non-restricted + non-AppContainer.
+    pub(crate) fn verify_pipe_peer_with_toctou_recheck<F>(
+        initial_pid: u32,
+        recheck_pid: F,
         expected_pid: Option<u32>,
-    ) -> Result<(), String> {
-        if peer_pid == 0 {
+        expected_creation_time_100ns: Option<u64>,
+    ) -> Result<PeerTokenSecurity, String>
+    where
+        F: FnOnce() -> Result<u32, String>,
+    {
+        if initial_pid == 0 {
             return Err("windows-app-peer-verify-failed: peer pid is 0.".to_string());
         }
-        let mut self_session: u32 = 0;
-        let mut peer_session: u32 = 0;
-        // SAFETY: `GetCurrentProcessId` and `ProcessIdToSessionId` write u32 session IDs.
-        unsafe {
-            let self_pid = GetCurrentProcessId();
-            ProcessIdToSessionId(self_pid, &mut self_session)
-                .map_err(|e| format!("ProcessIdToSessionId(self) failed: {e}"))?;
-            ProcessIdToSessionId(peer_pid, &mut peer_session)
-                .map_err(|e| format!("ProcessIdToSessionId({peer_pid}) failed: {e}"))?;
-        }
-        // SAFETY: opens the peer process with query-only rights to read its token user SID.
+        let self_sec = current_process_security()?;
+        // 1. Open process handle FIRST so the kernel holds the process object alive.
+        // SAFETY: opens peer process with query-only rights.
         let proc_handle =
-            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, peer_pid) }
-                .map_err(|e| format!("OpenProcess({peer_pid}) failed: {e}"))?;
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, initial_pid) }
+                .map_err(|e| format!("OpenProcess failed: {e}"))?;
         let _proc_guard = HandleGuard(proc_handle);
-        let peer_sid = token_user_sid(proc_handle)?;
-        verify_peer_identity(
-            expected_sid,
-            &peer_sid,
-            self_session,
-            peer_session,
+
+        // 2. Re-query pipe peer PID AFTER holding the handle to defeat PID reuse TOCTOU.
+        let confirmed_pid = recheck_pid()?;
+        if confirmed_pid != initial_pid {
+            return Err(
+                "windows-app-peer-toctou-mismatch: pipe peer PID changed during verification."
+                    .to_string(),
+            );
+        }
+
+        let peer_sec = inspect_process_security(proc_handle, confirmed_pid)?;
+        let policy = ExpectedPeerPolicy {
+            expected_sid: &self_sec.sid,
+            expected_session: self_sec.session_id,
+            min_integrity_rid: self_sec.integrity_rid.max(SECURITY_MANDATORY_MEDIUM_RID),
             expected_pid,
-            peer_pid,
-        )
+            expected_creation_time_100ns,
+        };
+        verify_peer_security(&policy, &peer_sec)?;
+        Ok(peer_sec)
     }
 
     pub(crate) fn verify_client_sid(
         pipe: HANDLE,
-        expected_sid: &str,
         expected_pid: Option<u32>,
-    ) -> Result<u32, String> {
-        let mut client_pid: u32 = 0;
-        // SAFETY: `pipe` is a connected server-side named pipe handle.
-        unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) }
-            .map_err(|e| format!("GetNamedPipeClientProcessId failed: {e}"))?;
-        verify_pid_same_user_and_session(client_pid, expected_sid, expected_pid)?;
-        Ok(client_pid)
+    ) -> Result<PeerTokenSecurity, String> {
+        let query = || -> Result<u32, String> {
+            let mut client_pid: u32 = 0;
+            // SAFETY: `pipe` is a connected server-side named pipe handle.
+            unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) }
+                .map_err(|e| format!("GetNamedPipeClientProcessId failed: {e}"))?;
+            Ok(client_pid)
+        };
+        let initial_pid = query()?;
+        verify_pipe_peer_with_toctou_recheck(initial_pid, query, expected_pid, None)
     }
 
     pub(crate) struct SecurityDescriptorGuard(pub PSECURITY_DESCRIPTOR);
@@ -496,8 +700,9 @@ pub mod server {
     }
 
     pub(crate) struct HandleGuard(pub HANDLE);
-    // SAFETY: Win32 kernel HANDLEs are process-wide object handles safe to move across threads.
+    // SAFETY: Win32 kernel HANDLEs are process-wide object handles safe to move and share across threads.
     unsafe impl Send for HandleGuard {}
+    unsafe impl Sync for HandleGuard {}
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
@@ -512,33 +717,124 @@ pub mod server {
     /// concurrently on two threads).
     pub(crate) struct OverlappedPipeStream(pub HANDLE);
 
-    fn new_manual_event() -> io::Result<HandleGuard> {
+    pub(crate) fn new_manual_event() -> io::Result<HandleGuard> {
         // SAFETY: creates an unnamed manual-reset unsignaled event handle owned by HandleGuard.
         let ev = unsafe { CreateEventW(None, true, false, None) }
             .map_err(|e| io::Error::other(format!("CreateEventW failed: {e}")))?;
         Ok(HandleGuard(ev))
     }
 
-    pub(crate) fn connect_named_pipe_overlapped(pipe: HANDLE) -> Result<(), String> {
+    pub(crate) fn signal_stop_event(event: HANDLE) {
+        // SAFETY: `event` is a valid manual-reset event handle owned by an Arc<HandleGuard>.
+        let _ = unsafe { SetEvent(event) };
+    }
+
+    impl OverlappedPipeStream {
+        /// Perform an overlapped read that also wakes deterministically when
+        /// `stop_event` is signaled, cancelling the pending I/O and waiting for
+        /// kernel completion before returning so `OVERLAPPED` and `buf` never UAF.
+        pub(crate) fn read_with_stop(
+            &mut self,
+            buf: &mut [u8],
+            stop_event: HANDLE,
+        ) -> io::Result<usize> {
+            // SAFETY: polling a valid event handle with timeout 0.
+            if unsafe { WaitForSingleObject(stop_event, 0) } == WAIT_OBJECT_0 {
+                return Ok(0);
+            }
+            let ev = new_manual_event()?;
+            let mut ov = OVERLAPPED {
+                hEvent: ev.0,
+                ..Default::default()
+            };
+            let mut read_bytes: u32 = 0;
+            // SAFETY: `self.0` was opened with FILE_FLAG_OVERLAPPED; `buf` and `ov` outlive completion.
+            let res = unsafe { ReadFile(self.0, Some(buf), None, Some(&mut ov)) };
+            match res {
+                Ok(()) => {
+                    // SAFETY: completed synchronously; query transferred byte count.
+                    unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) }
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    Ok(read_bytes as usize)
+                }
+                Err(err) if err.code() == ERROR_IO_PENDING.into() => {
+                    let handles = [ev.0, stop_event];
+                    // SAFETY: both handles stay alive across WaitForMultipleObjects.
+                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                    if wait == WAIT_OBJECT_0 {
+                        // SAFETY: `ev.0` signaled; read completed.
+                        match unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) } {
+                            Ok(()) => Ok(read_bytes as usize),
+                            Err(wait_err)
+                                if wait_err.code() == ERROR_BROKEN_PIPE.into()
+                                    || wait_err.code() == ERROR_OPERATION_ABORTED.into() =>
+                            {
+                                Ok(0)
+                            }
+                            Err(wait_err) => Err(io::Error::other(wait_err.to_string())),
+                        }
+                    } else {
+                        // `stop_event` signaled: cancel this specific OVERLAPPED read and
+                        // wait for completion so the kernel drops references to `ov` and `buf`.
+                        // SAFETY: `self.0` and `ov` remain valid until GetOverlappedResult returns.
+                        let _ = unsafe { CancelIoEx(self.0, Some(&ov)) };
+                        let _ = unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) };
+                        Ok(0)
+                    }
+                }
+                Err(err)
+                    if err.code() == ERROR_BROKEN_PIPE.into()
+                        || err.code() == ERROR_OPERATION_ABORTED.into() =>
+                {
+                    Ok(0)
+                }
+                Err(err) => Err(io::Error::other(err.to_string())),
+            }
+        }
+    }
+
+    /// Connect outcome distinguishing transient client disconnects (`ERROR_NO_DATA`
+    /// or `ERROR_BROKEN_PIPE`) from fatal listener errors.
+    pub(crate) enum OverlappedAcceptOutcome {
+        Connected,
+        ClientDisconnectedBeforeAccept,
+    }
+
+    pub(crate) fn connect_named_pipe_overlapped(
+        pipe: HANDLE,
+    ) -> Result<OverlappedAcceptOutcome, String> {
         let ev = new_manual_event().map_err(|e| e.to_string())?;
         let mut ov = OVERLAPPED {
             hEvent: ev.0,
             ..Default::default()
         };
+        const ERROR_NO_DATA_HR: u32 = 0x8007_00e8;
         // SAFETY: `pipe` was opened with FILE_FLAG_OVERLAPPED and `ov` stays pinned until GetOverlappedResult.
         match unsafe { ConnectNamedPipe(pipe, Some(&mut ov)) } {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(OverlappedAcceptOutcome::Connected),
             Err(err) => {
+                let code_u32 = err.code().0 as u32;
                 if err.code() == ERROR_PIPE_CONNECTED.into() {
-                    return Ok(());
+                    return Ok(OverlappedAcceptOutcome::Connected);
+                }
+                if code_u32 == ERROR_NO_DATA_HR || err.code() == ERROR_BROKEN_PIPE.into() {
+                    return Ok(OverlappedAcceptOutcome::ClientDisconnectedBeforeAccept);
                 }
                 if err.code() == ERROR_IO_PENDING.into() {
                     let mut transferred: u32 = 0;
                     // SAFETY: waits for overlapped ConnectNamedPipe completion on `ov`.
-                    unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) }.map_err(
-                        |e| format!("GetOverlappedResult(ConnectNamedPipe) failed: {e}"),
-                    )?;
-                    return Ok(());
+                    return match unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) } {
+                        Ok(()) => Ok(OverlappedAcceptOutcome::Connected),
+                        Err(wait_err)
+                            if (wait_err.code().0 as u32) == ERROR_NO_DATA_HR
+                                || wait_err.code() == ERROR_BROKEN_PIPE.into() =>
+                        {
+                            Ok(OverlappedAcceptOutcome::ClientDisconnectedBeforeAccept)
+                        }
+                        Err(wait_err) => Err(format!(
+                            "GetOverlappedResult(ConnectNamedPipe) failed: {wait_err}"
+                        )),
+                    };
                 }
                 Err(format!("ConnectNamedPipe failed: {err}"))
             }
@@ -566,11 +862,21 @@ pub mod server {
                     // SAFETY: wait for overlapped ReadFile to complete.
                     match unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) } {
                         Ok(()) => Ok(read_bytes as usize),
-                        Err(wait_err) if wait_err.code() == ERROR_BROKEN_PIPE.into() => Ok(0),
+                        Err(wait_err)
+                            if wait_err.code() == ERROR_BROKEN_PIPE.into()
+                                || wait_err.code() == ERROR_OPERATION_ABORTED.into() =>
+                        {
+                            Ok(0)
+                        }
                         Err(wait_err) => Err(io::Error::other(wait_err.to_string())),
                     }
                 }
-                Err(err) if err.code() == ERROR_BROKEN_PIPE.into() => Ok(0),
+                Err(err)
+                    if err.code() == ERROR_BROKEN_PIPE.into()
+                        || err.code() == ERROR_OPERATION_ABORTED.into() =>
+                {
+                    Ok(0)
+                }
                 Err(err) => Err(io::Error::other(err.to_string())),
             }
         }
@@ -619,8 +925,7 @@ pub mod server {
             match res {
                 Ok(()) => Ok(read_bytes as usize),
                 Err(err) => {
-                    // ERROR_BROKEN_PIPE (109) signals clean client disconnect.
-                    if err.code().0 as u32 == 0x8007_006d {
+                    if err.code() == ERROR_BROKEN_PIPE.into() {
                         Ok(0)
                     } else {
                         Err(io::Error::other(err.to_string()))
@@ -678,10 +983,11 @@ pub mod server {
     }
 
     /// Create an owner-only DACL named pipe (`O:<sid>D:P(A;;GA;;;<sid>)`), accept
-    /// one local same-session client, verify its process SID, and serve JSON-RPC
-    /// requests until disconnect or `close`.
+    /// one local same-session client, verify its SID/IL/non-restricted/non-AppContainer
+    /// token, and serve JSON-RPC requests until disconnect or `close`.
     pub fn serve_named_pipe<B: DesktopBackend>(pipe_name: &str, backend: &B) -> Result<(), String> {
         validate_pipe_name(pipe_name)?;
+        let label = redacted_pipe_label(pipe_name);
         let own_sid = current_user_sid()?;
         let sd_guard = build_owner_only_sd(&own_sid)?;
         let pipe_wide = to_wide_nul(pipe_name);
@@ -710,22 +1016,22 @@ pub mod server {
         if pipe == INVALID_HANDLE_VALUE || pipe.is_invalid() {
             let err = unsafe { GetLastError() };
             return Err(format!(
-                "windows-app-pipe-error: CreateNamedPipeW({pipe_name}) failed (err={}).",
+                "windows-app-pipe-error: CreateNamedPipeW({label}) failed (err={}).",
                 err.0
             ));
         }
         let _pipe_guard = HandleGuard(pipe);
 
-        eprintln!("browxai-desktop-helper: listening");
+        eprintln!("browxai-desktop-helper: listening ({label})");
 
         // SAFETY: blocks until one local client connects; ERROR_PIPE_CONNECTED is success.
         if let Err(err) = unsafe { ConnectNamedPipe(pipe, None) } {
             if err.code() != ERROR_PIPE_CONNECTED.into() {
-                return Err(format!("ConnectNamedPipe failed: {err}"));
+                return Err(format!("ConnectNamedPipe({label}) failed: {err}"));
             }
         }
 
-        if let Err(err) = verify_client_sid(pipe, &own_sid, None) {
+        if let Err(err) = verify_client_sid(pipe, None) {
             let _ = unsafe { DisconnectNamedPipe(pipe) };
             return Err(err);
         }
@@ -763,31 +1069,32 @@ pub mod server {
 #[cfg(windows)]
 pub mod client {
     use std::io::{self, Read, Write};
+    use std::sync::Arc;
     use std::thread;
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{
-        DuplicateHandle, DUPLICATE_SAME_ACCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    };
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
         OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
-    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::IO::CancelIoEx;
 
     use super::server::{
-        current_user_sid, to_wide_nul, verify_pid_same_user_and_session, HandleGuard,
-        OverlappedPipeStream,
+        new_manual_event, signal_stop_event, to_wide_nul, verify_pipe_peer_with_toctou_recheck,
+        HandleGuard, OverlappedPipeStream,
     };
-    use super::validate_pipe_name;
+    use super::{redacted_pipe_label, validate_pipe_name};
 
     /// Verified client handle to a local Windows named pipe opened with
-    /// `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` after confirming the
-    /// server's PID, logon session, and user SID via `GetNamedPipeServerProcessId`.
+    /// `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED`
+    /// after confirming the server's PID (with TOCTOU re-check), creation time,
+    /// logon session, user SID, integrity level, and non-sandboxed token posture.
     pub struct VerifiedPipeClient {
-        handle: HandleGuard,
+        handle: Arc<HandleGuard>,
         server_pid: u32,
+        server_creation_time_100ns: u64,
     }
 
     impl VerifiedPipeClient {
@@ -795,27 +1102,12 @@ pub mod client {
             self.server_pid
         }
 
-        pub fn raw_handle(&self) -> HANDLE {
-            self.handle.0
+        pub fn server_creation_time_100ns(&self) -> u64 {
+            self.server_creation_time_100ns
         }
 
-        pub(crate) fn try_clone_handle(&self) -> Result<HandleGuard, String> {
-            let mut dup = HANDLE::default();
-            // SAFETY: duplicating an owned pipe handle within the current process.
-            let current = unsafe { GetCurrentProcess() };
-            unsafe {
-                DuplicateHandle(
-                    current,
-                    self.handle.0,
-                    current,
-                    &mut dup,
-                    0,
-                    false,
-                    DUPLICATE_SAME_ACCESS,
-                )
-            }
-            .map_err(|e| format!("DuplicateHandle failed: {e}"))?;
-            Ok(HandleGuard(dup))
+        pub(crate) fn shared_handle(&self) -> Arc<HandleGuard> {
+            Arc::clone(&self.handle)
         }
     }
 
@@ -836,14 +1128,25 @@ pub mod client {
     }
 
     /// Open `pipe_name` with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
-    /// and verify `GetNamedPipeServerProcessId` + same session + current user SID
-    /// BEFORE returning the handle or sending a single byte (RFC 0028 section 5.2).
+    /// and verify `GetNamedPipeServerProcessId` (with OpenProcess + PID re-query
+    /// TOCTOU guard, creation time, session, SID, IL, non-restricted, and
+    /// non-AppContainer checks) BEFORE returning the handle or sending any byte.
     pub fn connect_named_pipe_verified(
         pipe_name: &str,
         expected_server_pid: Option<u32>,
     ) -> Result<VerifiedPipeClient, String> {
+        connect_named_pipe_verified_with_start_time(pipe_name, expected_server_pid, None)
+    }
+
+    /// Same as [`connect_named_pipe_verified`], additionally pinning the server
+    /// process's 64-bit FILETIME creation timestamp from `pipe-endpoint.json`.
+    pub fn connect_named_pipe_verified_with_start_time(
+        pipe_name: &str,
+        expected_server_pid: Option<u32>,
+        expected_server_start_time_100ns: Option<u64>,
+    ) -> Result<VerifiedPipeClient, String> {
         validate_pipe_name(pipe_name)?;
-        let own_sid = current_user_sid()?;
+        let label = redacted_pipe_label(pipe_name);
         let wide = to_wide_nul(pipe_name);
         let flags = FILE_FLAGS_AND_ATTRIBUTES(
             SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0 | FILE_FLAG_OVERLAPPED.0,
@@ -861,42 +1164,61 @@ pub mod client {
                 None,
             )
         }
-        .map_err(|e| format!("windows-app-pipe-error: CreateFileW failed: {e}"))?;
+        .map_err(|e| format!("windows-app-pipe-error: CreateFileW({label}) failed: {e}"))?;
 
-        let guard = HandleGuard(handle);
-        let mut server_pid: u32 = 0;
-        // SAFETY: `guard.0` is an open client named-pipe handle.
-        unsafe { GetNamedPipeServerProcessId(guard.0, &mut server_pid) }
-            .map_err(|e| format!("GetNamedPipeServerProcessId failed: {e}"))?;
-
-        verify_pid_same_user_and_session(server_pid, &own_sid, expected_server_pid)?;
+        let guard = Arc::new(HandleGuard(handle));
+        let query = || -> Result<u32, String> {
+            let mut server_pid: u32 = 0;
+            // SAFETY: `guard.0` is an open client named-pipe handle.
+            unsafe { GetNamedPipeServerProcessId(guard.0, &mut server_pid) }
+                .map_err(|e| format!("GetNamedPipeServerProcessId({label}) failed: {e}"))?;
+            Ok(server_pid)
+        };
+        let initial_pid = query()?;
+        let peer_sec = verify_pipe_peer_with_toctou_recheck(
+            initial_pid,
+            query,
+            expected_server_pid,
+            expected_server_start_time_100ns,
+        )?;
 
         Ok(VerifiedPipeClient {
             handle: guard,
-            server_pid,
+            server_pid: peer_sec.pid,
+            server_creation_time_100ns: peer_sec.creation_time_100ns,
         })
     }
 
-    /// Connect to `pipe_name` with full `SECURITY_IDENTIFICATION` + server SID/PID
-    /// verification, emit `browxai-pipe-connect: verified` on stderr, and relay
-    /// stdin/stdout over the verified pipe handle.
+    /// Connect to `pipe_name` with full server verification, emit
+    /// `browxai-pipe-connect: verified` on stderr, and relay stdin/stdout.
+    ///
+    /// Both threads share an `Arc<HandleGuard>` and `CancelIoEx` wakes the
+    /// reader before `join()`, guaranteeing `CloseHandle` NEVER runs while any
+    /// thread still references the handle (zero UAF / handle-reuse leak).
     pub fn relay_verified_pipe_stdio(
         pipe_name: &str,
         expected_server_pid: Option<u32>,
+        expected_server_start_time_100ns: Option<u64>,
     ) -> Result<(), String> {
-        let client = connect_named_pipe_verified(pipe_name, expected_server_pid)?;
-        let reader_handle = client.try_clone_handle()?;
-        let writer_raw = client.raw_handle().0 as usize;
-        let reader_raw = reader_handle.0 .0 as usize;
+        let client = connect_named_pipe_verified_with_start_time(
+            pipe_name,
+            expected_server_pid,
+            expected_server_start_time_100ns,
+        )?;
+        let shared = client.shared_handle();
+        let stop_event = Arc::new(new_manual_event().map_err(|e| e.to_string())?);
+        let reader_handle = Arc::clone(&shared);
+        let reader_stop = Arc::clone(&stop_event);
+        let writer_handle = Arc::clone(&shared);
 
         eprintln!("browxai-pipe-connect: verified");
 
         let reader_thread = thread::spawn(move || {
-            let mut pipe_in = OverlappedPipeStream(HANDLE(reader_raw as *mut std::ffi::c_void));
+            let mut pipe_in = OverlappedPipeStream(reader_handle.0);
             let mut stdout = io::stdout().lock();
             let mut buf = [0u8; 16 * 1024];
             loop {
-                match pipe_in.read(&mut buf) {
+                match pipe_in.read_with_stop(&mut buf, reader_stop.0) {
                     Ok(0) => break,
                     Ok(n) => {
                         if stdout.write_all(&buf[..n]).is_err() || stdout.flush().is_err() {
@@ -908,7 +1230,7 @@ pub mod client {
             }
         });
 
-        let mut pipe_out = OverlappedPipeStream(HANDLE(writer_raw as *mut std::ffi::c_void));
+        let mut pipe_out = OverlappedPipeStream(writer_handle.0);
         let mut stdin = io::stdin().lock();
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -923,9 +1245,16 @@ pub mod client {
             }
         }
 
-        drop(client);
-        drop(reader_handle);
+        // Signal stop_event + cancel any pending overlapped ReadFile BEFORE joining;
+        // `HandleGuard::drop` runs only after both threads exit and all Arcs drop.
+        signal_stop_event(stop_event.0);
+        // SAFETY: `writer_handle.0` is kept alive by `shared` until after `reader_thread.join()`.
+        let _ = unsafe { CancelIoEx(writer_handle.0, None) };
         let _ = reader_thread.join();
+        drop(writer_handle);
+        drop(shared);
+        drop(client);
+        drop(stop_event);
         Ok(())
     }
 }
@@ -967,6 +1296,11 @@ mod tests {
             assert_eq!(parsed_role, role);
             assert_eq!(parsed_hash, hash);
             assert_eq!(parsed_nonce, SAMPLE_NONCE);
+
+            let label = redacted_pipe_label(&path);
+            assert!(label.starts_with(&format!("{}:", role.as_str())));
+            assert!(!label.contains(SAMPLE_SID));
+            assert!(!label.contains(SAMPLE_NONCE));
         }
 
         assert!(pipe_name_for_role(PipeRole::Daemon, "not-a-sid", SAMPLE_NONCE).is_err());
@@ -1006,14 +1340,10 @@ mod tests {
         assert!(validate_user_only_sddl(&owned, SAMPLE_SID).is_ok());
         assert!(validate_user_only_fs_sddl(&owned, SAMPLE_SID).is_ok());
 
-        // NTFS read-back maps GA to FA on files/directories, still strictly D:P.
         let owned_fa = format!("O:{SAMPLE_SID}D:P(A;;FA;;;{SAMPLE_SID})");
         assert!(validate_user_only_fs_sddl(&owned_fa, SAMPLE_SID).is_ok());
         assert!(validate_user_only_sddl(&owned_fa, SAMPLE_SID).is_err());
 
-        // Reject D:PAI (auto-inherited), unprotected DACL, extra ACEs, Everyone (WD),
-        // Users (BU), Administrators (BA), SYSTEM (SY), Authenticated Users (AU),
-        // wrong Owner (O:BA / O:SY), or mismatched SID.
         let rejected = [
             format!("D:PAI(A;;GA;;;{SAMPLE_SID})"),
             format!("O:{SAMPLE_SID}D:PAI(A;;GA;;;{SAMPLE_SID})"),
@@ -1030,14 +1360,9 @@ mod tests {
             format!("D:P(A;OICI;GA;;;{SAMPLE_SID})"),
         ];
         for bad in rejected {
-            assert!(
-                validate_user_only_sddl(&bad, SAMPLE_SID).is_err(),
-                "pipe SDDL must reject: {bad}"
-            );
-            assert!(
-                validate_user_only_fs_sddl(&bad, SAMPLE_SID).is_err(),
-                "fs SDDL must reject: {bad}"
-            );
+            let err_pipe = validate_user_only_sddl(&bad, SAMPLE_SID).unwrap_err();
+            assert!(!err_pipe.contains(SAMPLE_SID));
+            assert!(validate_user_only_fs_sddl(&bad, SAMPLE_SID).is_err());
         }
 
         assert!(build_user_only_sddl("S-1-5-21-1)(A;;GA;;;WD").is_err());
@@ -1067,9 +1392,63 @@ mod tests {
     }
 
     #[test]
-    fn verifies_peer_identity_across_sid_session_and_pid() {
-        assert!(verify_peer_identity(SAMPLE_SID, SAMPLE_SID, 1, 1, Some(4242), 4242).is_ok());
-        assert!(verify_peer_identity(SAMPLE_SID, SAMPLE_SID, 1, 1, None, 4242).is_ok());
+    fn enforces_peer_sid_session_pid_start_time_integrity_restricted_and_appcontainer() {
+        let base_peer = PeerTokenSecurity {
+            pid: 4242,
+            session_id: 1,
+            sid: SAMPLE_SID.to_string(),
+            creation_time_100ns: 133_800_000_000_000_000,
+            integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+            is_restricted: false,
+            is_app_container: false,
+        };
+        let policy = ExpectedPeerPolicy {
+            expected_sid: SAMPLE_SID,
+            expected_session: 1,
+            min_integrity_rid: SECURITY_MANDATORY_MEDIUM_RID,
+            expected_pid: Some(4242),
+            expected_creation_time_100ns: Some(133_800_000_000_000_000),
+        };
+        assert!(verify_peer_security(&policy, &base_peer).is_ok());
+
+        // High-IL peer satisfies Medium-IL floor.
+        let mut high_il = base_peer.clone();
+        high_il.integrity_rid = SECURITY_MANDATORY_HIGH_RID;
+        assert!(verify_peer_security(&policy, &high_il).is_ok());
+
+        // Low-IL / Untrusted-IL rejected.
+        let mut low_il = base_peer.clone();
+        low_il.integrity_rid = SECURITY_MANDATORY_LOW_RID;
+        assert!(verify_peer_security(&policy, &low_il)
+            .unwrap_err()
+            .contains("integrity-too-low"));
+
+        let mut untrusted_il = base_peer.clone();
+        untrusted_il.integrity_rid = SECURITY_MANDATORY_UNTRUSTED_RID;
+        assert!(verify_peer_security(&policy, &untrusted_il).is_err());
+
+        // Restricted token rejected.
+        let mut restricted = base_peer.clone();
+        restricted.is_restricted = true;
+        assert!(verify_peer_security(&policy, &restricted)
+            .unwrap_err()
+            .contains("restricted-rejected"));
+
+        // AppContainer rejected.
+        let mut appcontainer = base_peer.clone();
+        appcontainer.is_app_container = true;
+        assert!(verify_peer_security(&policy, &appcontainer)
+            .unwrap_err()
+            .contains("sandbox-rejected"));
+
+        // Creation time mismatch (PID reuse!) rejected.
+        let mut reused_pid = base_peer.clone();
+        reused_pid.creation_time_100ns += 1;
+        assert!(verify_peer_security(&policy, &reused_pid)
+            .unwrap_err()
+            .contains("start-mismatch"));
+
+        // Cross-session, wrong SID, wrong PID, PID 0 all rejected.
         assert!(verify_peer_identity(SAMPLE_SID, SAMPLE_SID, 1, 1, None, 0).is_err());
         assert!(verify_peer_identity(SAMPLE_SID, SAMPLE_SID, 1, 1, Some(4242), 9999).is_err());
         assert!(verify_peer_identity(SAMPLE_SID, SAMPLE_SID, 1, 2, None, 4242).is_err());

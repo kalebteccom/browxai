@@ -2,10 +2,12 @@
 //! (`%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json`, RFC 0028 section 5.1).
 //!
 //! Pure JSON schema validation and serialization run on every OS; Windows-only
-//! I/O enforces zero reparse points (`FILE_ATTRIBUTE_REPARSE_POINT`), strict
+//! I/O enforces zero reparse points (`FILE_ATTRIBUTE_REPARSE_POINT`) across
+//! the full `Browxai\` and `Browxai\run\` directory chain, strict
 //! `O:<sid>D:P(A;;GA;;;<sid>)` / `O:<sid>D:P(A;;FA;;;<sid>)` owner-only DACLs,
-//! `FlushFileBuffers`, and atomic replacement (`MoveFileExW` with
-//! `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`).
+//! stale-endpoint deletion before atomic rewrite, `FlushFileBuffers`, atomic
+//! replacement (`MoveFileExW`), and live listener liveness verification
+//! (`pid` + `processStartTime` + owner SID).
 
 use std::path::PathBuf;
 
@@ -20,13 +22,39 @@ pub const MAX_PIPE_ENDPOINT_BYTES: usize = 4096;
 pub const PIPE_ENDPOINT_VERSION: u32 = 1;
 
 /// Contents of `%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json` (zero secrets).
+/// `pid` and `processStartTime` identify the hardened pipe listener process so
+/// clients can pin `GetNamedPipeServerProcessId` and reject stale/dead files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PipeEndpointRecord {
     pub version: u32,
     pub pipe: String,
     pub pid: u32,
+    pub process_start_time: String,
     pub started_at: String,
+}
+
+impl PipeEndpointRecord {
+    /// Parse `process_start_time` as a positive 64-bit Win32 FILETIME tick count.
+    pub fn parsed_process_start_time(&self) -> Result<u64, String> {
+        parse_process_start_time_str(&self.process_start_time)
+    }
+}
+
+/// Parse a decimal u64 process creation timestamp (100ns FILETIME ticks, > 0).
+pub fn parse_process_start_time_str(raw: &str) -> Result<u64, String> {
+    if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(
+            "pipe-endpoint.json processStartTime must be a positive decimal u64.".to_string(),
+        );
+    }
+    let val = raw
+        .parse::<u64>()
+        .map_err(|_| "pipe-endpoint.json processStartTime overflows u64.".to_string())?;
+    if val == 0 {
+        return Err("pipe-endpoint.json processStartTime must be non-zero.".to_string());
+    }
+    Ok(val)
 }
 
 /// Default location of the daemon pipe endpoint discovery file on Windows.
@@ -76,6 +104,7 @@ pub fn validate_endpoint_record(
     if record.pid == 0 {
         return Err("pipe-endpoint.json pid must be positive.".to_string());
     }
+    let _ = parse_process_start_time_str(&record.process_start_time)?;
     if !is_valid_iso_timestamp(&record.started_at) {
         return Err("pipe-endpoint.json startedAt must be a UTC ISO-8601 timestamp.".to_string());
     }
@@ -134,7 +163,8 @@ pub mod win32_fs {
 
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        GetLastError, LocalFree, ERROR_ALREADY_EXISTS, GENERIC_WRITE, HLOCAL, INVALID_HANDLE_VALUE,
+        GetLastError, ERROR_ALREADY_EXISTS, GENERIC_WRITE, HLOCAL, INVALID_HANDLE_VALUE,
+        STILL_ACTIVE,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -150,9 +180,18 @@ pub mod win32_fs {
         FILE_SHARE_NONE, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
         MOVEFILE_WRITE_THROUGH,
     };
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
-    use crate::pipe::server::{build_owner_only_sd, generate_nonce_hex, to_wide_nul, HandleGuard};
-    use crate::pipe::{sid_hash, validate_user_only_fs_sddl};
+    use crate::pipe::server::{
+        build_owner_only_sd, current_process_security, generate_nonce_hex,
+        inspect_process_security, to_wide_nul, HandleGuard, LocalAllocGuard,
+    };
+    use crate::pipe::{
+        sid_hash, validate_user_only_fs_sddl, verify_peer_security, ExpectedPeerPolicy,
+        SECURITY_MANDATORY_MEDIUM_RID,
+    };
 
     use super::{
         parse_pipe_endpoint_json, serialize_pipe_endpoint_json, PipeEndpointRecord,
@@ -178,7 +217,7 @@ pub mod win32_fs {
         let wide = to_wide_nul(&path.to_string_lossy());
         let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
         let flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-        // SAFETY: `wide` is NUL-terminated UTF-16; `sd` is allocated by Win32 and freed below.
+        // SAFETY: `wide` is NUL-terminated UTF-16; `sd` is guarded by LocalAllocGuard.
         let status = unsafe {
             GetNamedSecurityInfoW(
                 PCWSTR(wide.as_ptr()),
@@ -194,9 +233,10 @@ pub mod win32_fs {
         if status.0 != 0 {
             return Err(format!("GetNamedSecurityInfoW failed (err={}).", status.0));
         }
+        let _sd_guard = LocalAllocGuard(HLOCAL(sd.0));
         let mut sddl_wide = PWSTR::null();
-        // SAFETY: `sd` is valid until `LocalFree`; `sddl_wide` is freed below.
-        let conv = unsafe {
+        // SAFETY: `sd` is valid while `_sd_guard` lives; `sddl_wide` is guarded by LocalAllocGuard.
+        unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 sd,
                 SDDL_REVISION_1,
@@ -204,21 +244,11 @@ pub mod win32_fs {
                 &mut sddl_wide,
                 None,
             )
-        };
-        // SAFETY: `sd.0` was allocated by `GetNamedSecurityInfoW`.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(sd.0)));
         }
-        conv.map_err(|e| {
-            format!("ConvertSecurityDescriptorToStringSecurityDescriptorW failed: {e}")
-        })?;
-        let sddl = unsafe { sddl_wide.to_string() }
-            .map_err(|e| format!("SDDL UTF-16 decode failed: {e}"))?;
-        // SAFETY: `sddl_wide` was allocated by ConvertSecurityDescriptorToStringSecurityDescriptorW.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(sddl_wide.0.cast::<c_void>())));
-        }
-        Ok(sddl)
+        .map_err(|e| format!("ConvertSecurityDescriptorToStringSecurityDescriptorW failed: {e}"))?;
+        let _sddl_guard = LocalAllocGuard(HLOCAL(sddl_wide.0.cast::<c_void>()));
+        // SAFETY: `sddl_wide` is NUL-terminated UTF-16 and freed by `_sddl_guard` even on error.
+        unsafe { sddl_wide.to_string() }.map_err(|e| format!("SDDL UTF-16 decode failed: {e}"))
     }
 
     /// Verify `path` has zero reparse points and carries a strict protected
@@ -232,6 +262,25 @@ pub mod win32_fs {
         validate_user_only_fs_sddl(&sddl, expected_sid)
     }
 
+    /// Verify the full `Browxai\` and `Browxai\run\` parent chain (when present)
+    /// carries zero reparse points and strict owner-only `D:P` DACLs.
+    pub fn verify_endpoint_dir_chain(path: &Path, expected_sid: &str) -> Result<(), String> {
+        let Some(run_dir) = path.parent() else {
+            return Err("endpoint path has no parent directory.".to_string());
+        };
+        verify_path_no_reparse_and_owner_sddl(run_dir, expected_sid)?;
+        if let Some(app_dir) = run_dir.parent() {
+            if let Some(name) = app_dir.file_name().and_then(|n| n.to_str()) {
+                if name.eq_ignore_ascii_case("Browxai") {
+                    verify_path_no_reparse_and_owner_sddl(app_dir, expected_sid)?;
+                } else {
+                    reject_reparse_point(app_dir)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Create a private directory with `O:<sid>D:P(A;;GA;;;<sid>)` (or verify an
     /// existing directory has zero reparse points and strict owner-only DACL).
     pub fn ensure_private_dir(dir: &Path, owner_sid: &str) -> Result<(), String> {
@@ -240,6 +289,13 @@ pub mod win32_fs {
                 ensure_private_dir(parent, owner_sid)?;
             } else if !parent.as_os_str().is_empty() {
                 reject_reparse_point(parent)?;
+                if parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Browxai"))
+                {
+                    verify_path_no_reparse_and_owner_sddl(parent, owner_sid)?;
+                }
             }
         }
         let sd_guard = build_owner_only_sd(owner_sid)?;
@@ -351,25 +407,63 @@ pub mod win32_fs {
         verify_path_no_reparse_and_owner_sddl(path, owner_sid)
     }
 
-    /// Write `pipe-endpoint.json` atomically under an owner-only `D:P` DACL.
+    /// Delete any stale `pipe-endpoint.json` first, then atomically write the
+    /// fresh record under an owner-only `D:P` DACL.
     pub fn write_endpoint_file_atomic(
         path: &Path,
         record: &PipeEndpointRecord,
         owner_sid: &str,
     ) -> Result<(), String> {
         let json = serialize_pipe_endpoint_json(record)?;
+        if path.exists() {
+            verify_path_no_reparse_and_owner_sddl(path, owner_sid)?;
+            let _ = fs::remove_file(path);
+        }
         write_private_file_atomic(path, json.as_bytes(), owner_sid)
     }
 
-    /// Read and verify `pipe-endpoint.json`, refusing reparse points, bad ACLs,
-    /// oversized files (> 4 KiB), or pipes belonging to a different SID hash.
+    /// Confirm the listener process recorded in `pipe-endpoint.json` is STILL
+    /// ALIVE with matching PID, creation time, session, SID, IL, and token posture.
+    pub fn verify_endpoint_listener_alive(
+        record: &PipeEndpointRecord,
+        expected_sid: &str,
+    ) -> Result<(), String> {
+        let wanted_start = record.parsed_process_start_time()?;
+        let self_sec = current_process_security()?;
+        // SAFETY: opens listener PID with query-only rights to verify liveness and token security.
+        let proc_handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, record.pid) }.map_err(
+                |_| "stale-endpoint: listener process is no longer running.".to_string(),
+            )?;
+        let _guard = HandleGuard(proc_handle);
+
+        let mut exit_code: u32 = 0;
+        // SAFETY: queries process exit code; STILL_ACTIVE (259) proves process has not exited.
+        unsafe { GetExitCodeProcess(proc_handle, &mut exit_code) }
+            .map_err(|e| format!("GetExitCodeProcess failed: {e}"))?;
+        if exit_code != STILL_ACTIVE.0 as u32 {
+            return Err("stale-endpoint: listener process has already exited.".to_string());
+        }
+
+        let peer_sec = inspect_process_security(proc_handle, record.pid)?;
+        let policy = ExpectedPeerPolicy {
+            expected_sid,
+            expected_session: self_sec.session_id,
+            min_integrity_rid: self_sec.integrity_rid.max(SECURITY_MANDATORY_MEDIUM_RID),
+            expected_pid: Some(record.pid),
+            expected_creation_time_100ns: Some(wanted_start),
+        };
+        verify_peer_security(&policy, &peer_sec)
+    }
+
+    /// Read and verify `pipe-endpoint.json`, refusing reparse points across the
+    /// full directory chain, bad ACLs, oversized files (> 4 KiB), wrong SID hash,
+    /// or stale/dead listener processes (PID + start time).
     pub fn read_endpoint_file_verified(
         path: &Path,
         expected_sid: &str,
     ) -> Result<PipeEndpointRecord, String> {
-        if let Some(parent) = path.parent() {
-            verify_path_no_reparse_and_owner_sddl(parent, expected_sid)?;
-        }
+        verify_endpoint_dir_chain(path, expected_sid)?;
         verify_path_no_reparse_and_owner_sddl(path, expected_sid)?;
         let meta =
             fs::metadata(path).map_err(|e| format!("failed to stat pipe-endpoint.json: {e}"))?;
@@ -381,7 +475,9 @@ pub mod win32_fs {
         let bytes =
             fs::read(path).map_err(|e| format!("failed to read pipe-endpoint.json: {e}"))?;
         let expected_hash = sid_hash(expected_sid)?;
-        parse_pipe_endpoint_json(&bytes, Some(&expected_hash))
+        let record = parse_pipe_endpoint_json(&bytes, Some(&expected_hash))?;
+        verify_endpoint_listener_alive(&record, expected_sid)?;
+        Ok(record)
     }
 
     /// RAII cleanup guard that removes `pipe-endpoint.json` on daemon shutdown.
@@ -408,6 +504,7 @@ mod tests {
             version: 1,
             pipe: pipe_name_for_role(PipeRole::Daemon, SAMPLE_SID, SAMPLE_NONCE).unwrap(),
             pid: 4242,
+            process_start_time: "133800000000000000".to_string(),
             started_at: "2026-12-10T09:00:00Z".to_string(),
         }
     }
@@ -415,6 +512,10 @@ mod tests {
     #[test]
     fn round_trips_valid_endpoint_record_and_verifies_sid_hash() {
         let rec = sample_record();
+        assert_eq!(
+            rec.parsed_process_start_time().unwrap(),
+            133_800_000_000_000_000
+        );
         let json = serialize_pipe_endpoint_json(&rec).unwrap();
         let expected_hash = sid_hash(SAMPLE_SID).unwrap();
         let parsed = parse_pipe_endpoint_json(json.as_bytes(), Some(&expected_hash)).unwrap();
@@ -423,28 +524,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_unknown_fields_wrong_role_and_bad_pid() {
+    fn rejects_oversized_unknown_fields_wrong_role_bad_pid_and_bad_start_time() {
         let rec = sample_record();
-        // Reject unknown secret/token fields.
         let with_secret = format!(
-            r#"{{"version":1,"pipe":"{}","pid":4242,"startedAt":"2026-12-10T09:00:00Z","token":"leak"}}"#,
+            r#"{{"version":1,"pipe":"{}","pid":4242,"processStartTime":"133800000000000000","startedAt":"2026-12-10T09:00:00Z","token":"leak"}}"#,
             rec.pipe.replace('\\', "\\\\")
         );
         assert!(parse_pipe_endpoint_json(with_secret.as_bytes(), None).is_err());
 
-        // Reject > 4 KiB payload.
         let huge = vec![b' '; MAX_PIPE_ENDPOINT_BYTES + 1];
         assert!(parse_pipe_endpoint_json(&huge, None).is_err());
 
-        // Reject operator pipe in daemon endpoint file.
         let mut wrong_role = rec.clone();
         wrong_role.pipe = pipe_name_for_role(PipeRole::Operator, SAMPLE_SID, SAMPLE_NONCE).unwrap();
         assert!(serialize_pipe_endpoint_json(&wrong_role).is_err());
 
-        // Reject pid 0 or wrong version.
         let mut zero_pid = rec.clone();
         zero_pid.pid = 0;
         assert!(serialize_pipe_endpoint_json(&zero_pid).is_err());
+
+        let mut bad_start = rec.clone();
+        bad_start.process_start_time = "0".to_string();
+        assert!(serialize_pipe_endpoint_json(&bad_start).is_err());
 
         let mut bad_ver = rec;
         bad_ver.version = 2;

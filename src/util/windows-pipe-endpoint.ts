@@ -2,8 +2,9 @@
 // (`%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json`, RFC 0028 section 5.1).
 //
 // Contains zero secrets or tokens: only schema version, hardened daemon pipe
-// name (`\\.\pipe\browxai-daemon-<sid-hash>-<nonce>`), daemon PID, and UTC
-// `startedAt` timestamp (capped at 4 KiB).
+// name (`\\.\pipe\browxai-daemon-<sid-hash>-<nonce>`), listener PID, listener
+// process creation timestamp (`processStartTime`, 64-bit 100ns FILETIME ticks),
+// and UTC `startedAt` timestamp (capped at 4 KiB).
 
 import { win32 } from "node:path";
 import { parseHardenedWindowsPipeName } from "./windows-pipe.js";
@@ -15,12 +16,16 @@ export const MAX_PIPE_ENDPOINT_BYTES = 4096;
 export const PIPE_ENDPOINT_VERSION = 1;
 
 const UTC_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]00:00)$/;
-const ALLOWED_KEYS = new Set(["version", "pipe", "pid", "startedAt"]);
+const POSITIVE_U64_RE = /^[1-9]\d{0,19}$/;
+const ALLOWED_KEYS = new Set(["version", "pipe", "pid", "processStartTime", "startedAt"]);
 
 export interface PipeEndpointRecord {
   readonly version: 1;
   readonly pipe: string;
+  /** Rust listener PID (matched against `GetNamedPipeServerProcessId`). */
   readonly pid: number;
+  /** Listener process creation time in 100ns FILETIME ticks (defeats PID reuse). */
+  readonly processStartTime: string;
   readonly startedAt: string;
 }
 
@@ -35,6 +40,17 @@ export function defaultWindowsPipeEndpointPath(env: NodeJS.ProcessEnv = process.
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when `value` is a positive unsigned 64-bit decimal timestamp string. */
+export function isValidProcessStartTime(value: string): boolean {
+  if (!POSITIVE_U64_RE.test(value)) return false;
+  try {
+    const parsed = BigInt(value);
+    return parsed > 0n && parsed <= 0xffff_ffff_ffff_ffffn;
+  } catch {
+    return false;
+  }
 }
 
 export interface ParsePipeEndpointOptions {
@@ -65,7 +81,7 @@ export function parsePipeEndpointJson(
       throw new Error(`pipe-endpoint.json contains unexpected field "${key}"`);
     }
   }
-  const { version, pipe, pid, startedAt } = parsed;
+  const { version, pipe, pid, processStartTime, startedAt } = parsed;
   if (version !== PIPE_ENDPOINT_VERSION) {
     throw new Error("pipe-endpoint.json has unsupported schema version");
   }
@@ -80,10 +96,13 @@ export function parsePipeEndpointJson(
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
     throw new Error("pipe-endpoint.json pid must be a positive integer");
   }
+  if (typeof processStartTime !== "string" || !isValidProcessStartTime(processStartTime)) {
+    throw new Error("pipe-endpoint.json processStartTime must be a positive u64 decimal string");
+  }
   if (typeof startedAt !== "string" || !UTC_ISO_RE.test(startedAt)) {
     throw new Error("pipe-endpoint.json startedAt must be a UTC ISO-8601 timestamp");
   }
-  return { version: 1, pipe, pid, startedAt };
+  return { version: 1, pipe, pid, processStartTime, startedAt };
 }
 
 /** Serialize a validated `PipeEndpointRecord` to JSON (<= 4 KiB). */
@@ -92,9 +111,9 @@ export function serializePipeEndpointJson(record: PipeEndpointRecord): string {
     version: record.version,
     pipe: record.pipe,
     pid: record.pid,
+    processStartTime: record.processStartTime,
     startedAt: record.startedAt,
   });
-  // Re-validate round-trip constraints (size, schema, hardened daemon pipe).
   parsePipeEndpointJson(json);
   return json;
 }

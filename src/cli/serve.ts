@@ -20,10 +20,12 @@ import { resolveEngineSelection, UnknownEngineError, type EngineKind } from "../
 import { SocketTransport } from "../transport/socket-transport.js";
 import { log } from "../util/logging.js";
 import { isHeadlessEnv } from "../util/config-store.js";
+import { redactedWindowsPipeLabel } from "../util/windows-pipe.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
 import { createClientServer } from "./serve-client.js";
 import { serveExit } from "./serve-exit.js";
+import { createDefaultWindowsPipeListener } from "./serve-windows-pipe.js";
 import {
   drainSetting,
   startDrain,
@@ -124,8 +126,29 @@ export async function runServe(rawArgs: string[]): Promise<number> {
     }
     throw err;
   }
+  const isWindowsTarget = isPipePath(socketPath) || process.platform === "win32";
+  const hardenedWindowsListener = isWindowsTarget
+    ? createDefaultWindowsPipeListener({
+        env: process.env,
+        onUnexpectedExit: (code) => {
+          log.error(
+            "browxai serve: hardened Windows pipe listener exited unexpectedly; exiting fail-closed",
+            {
+              exitCode: code,
+            },
+          );
+          process.exit(1);
+        },
+      })
+    : undefined;
   try {
-    return await startServe({ socketPath, attachCdp, headless, browserType });
+    return await startServe({
+      socketPath,
+      attachCdp,
+      headless,
+      browserType,
+      hardenedWindowsListener,
+    });
   } catch (err) {
     if (err instanceof SocketPathError) {
       process.stderr.write(`${err.message}\n`);
@@ -279,7 +302,10 @@ async function startServe(opts: ServeOptions): Promise<number> {
     drain: { env: process.env, onDrain: exit.drain },
   });
   started.shutdown = shutdown;
-  log.info("serve listening", { socket: opts.socketPath });
+  const loggedSocket = isPipePath(opts.socketPath)
+    ? redactedWindowsPipeLabel(opts.socketPath)
+    : opts.socketPath;
+  log.info("serve listening", { socket: loggedSocket });
 
   // Keep the process alive until a signal. A signal always ends in exit 0
   // within 10 seconds (serve-exit.ts).

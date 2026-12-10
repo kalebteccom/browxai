@@ -8,6 +8,7 @@ import {
   isValidPipeNonce,
   isValidWindowsSid,
   parseHardenedWindowsPipeName,
+  redactedWindowsPipeLabel,
   sidHashForWindowsPipe,
   validateUserOnlyFsSddl,
   validateUserOnlySddl,
@@ -136,20 +137,26 @@ describe("windows-pipe-endpoint discovery schema", () => {
       version: 1,
       pipe,
       pid: 4242,
+      processStartTime: "133800000000000000",
       startedAt: "2026-12-10T09:00:00Z",
     });
     expect(parsePipeEndpointJson(json, { expectedSidHash: hash })).toEqual({
       version: 1,
       pipe,
       pid: 4242,
+      processStartTime: "133800000000000000",
       startedAt: "2026-12-10T09:00:00Z",
     });
     expect(() => parsePipeEndpointJson(json, { expectedSidHash: "deadbeefcafebabe" })).toThrow(
       /SID hash/,
     );
+    const label = redactedWindowsPipeLabel(pipe);
+    expect(label).toMatch(/^pipe:daemon#[0-9a-f]{8}$/);
+    expect(label).not.toContain(SAMPLE_NONCE);
+    expect(label).not.toContain(hash);
   });
 
-  it("rejects unknown token fields, oversized files, non-daemon pipes, and invalid pid", () => {
+  it("rejects unknown token fields, oversized files, non-daemon pipes, invalid pid, and bad start time", () => {
     const daemonPipe = formatHardenedWindowsPipeName("daemon", SAMPLE_SID, SAMPLE_NONCE);
     const operatorPipe = formatHardenedWindowsPipeName("operator", SAMPLE_SID, SAMPLE_NONCE);
 
@@ -159,6 +166,7 @@ describe("windows-pipe-endpoint discovery schema", () => {
           version: 1,
           pipe: daemonPipe,
           pid: 4242,
+          processStartTime: "133800000000000000",
           startedAt: "2026-12-10T09:00:00Z",
           token: "should-never-exist",
         }),
@@ -172,6 +180,7 @@ describe("windows-pipe-endpoint discovery schema", () => {
           version: 1,
           pipe: operatorPipe,
           pid: 4242,
+          processStartTime: "133800000000000000",
           startedAt: "2026-12-10T09:00:00Z",
         }),
       ),
@@ -182,10 +191,22 @@ describe("windows-pipe-endpoint discovery schema", () => {
           version: 1,
           pipe: daemonPipe,
           pid: 0,
+          processStartTime: "133800000000000000",
           startedAt: "2026-12-10T09:00:00Z",
         }),
       ),
     ).toThrow(/pid/);
+    expect(() =>
+      parsePipeEndpointJson(
+        JSON.stringify({
+          version: 1,
+          pipe: daemonPipe,
+          pid: 4242,
+          processStartTime: "0",
+          startedAt: "2026-12-10T09:00:00Z",
+        }),
+      ),
+    ).toThrow(/processStartTime/);
   });
 
   it("resolves default Windows endpoint path from LOCALAPPDATA", () => {

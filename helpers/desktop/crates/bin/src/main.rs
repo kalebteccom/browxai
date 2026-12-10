@@ -16,7 +16,7 @@ use browxai_desktop_core::{dispatch_line, DesktopBackend};
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
-    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
+    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
 }
 
 fn main() -> ExitCode {
@@ -115,9 +115,22 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
                 }
                 None => None,
             };
+            let expected_start_time = match parse_flag_value(args, "--expected-start-time") {
+                Some(raw) => match raw.parse::<u64>() {
+                    Ok(t) if t > 0 => Some(t),
+                    _ => {
+                        eprintln!(
+                            "browxai-desktop-helper: --expected-start-time must be a positive integer."
+                        );
+                        return ExitCode::from(2);
+                    }
+                },
+                None => None,
+            };
             browxai_desktop_backend_windows::pipe::client::relay_verified_pipe_stdio(
                 &pipe,
                 expected_pid,
+                expected_start_time,
             )
         }
         "pipe-listen" => {
