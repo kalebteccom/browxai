@@ -402,16 +402,14 @@ mod live_seal_tests {
         };
 
         let sid = current_user_sid().expect("current_user_sid");
-        let dir = unique_test_dir("seal-cli");
-        let _dir_guard = DirGuard(dir.clone());
-        let key_base = format!(
-            "BrowxaiTestSealCli{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        );
-        let _key_guard = TpmKeyFamilyGuard(key_base.clone());
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-cli-test-{suffix}"));
+        let key_base = format!("BrowxaiTestSealCli_{suffix}");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            key_base: key_base.clone(),
+        };
+        ensure_private_dir(&dir, &sid).expect("private dir");
 
         let ctx = SealCliContext {
             state_dir: dir.clone(),
