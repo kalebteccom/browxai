@@ -705,14 +705,19 @@ public static class WindowsSecurityPrimitives
         var buffer = Marshal.AllocHGlobal(sizeof(uint));
         try
         {
+            Marshal.WriteInt32(buffer, 0);
             if (!NativeMethods.GetTokenInformation(
                     token.DangerousGetHandle(),
                     infoClass,
                     buffer,
                     sizeof(uint),
-                    out _))
+                    out var retLen))
             {
                 throw new InvalidOperationException($"GetTokenInformation({infoClass}) failed (err={Marshal.GetLastWin32Error()}).");
+            }
+            if (retLen == 1)
+            {
+                return Marshal.ReadByte(buffer);
             }
             return (uint)Marshal.ReadInt32(buffer);
         }
