@@ -16,7 +16,7 @@ use browxai_desktop_core::{dispatch_line, DesktopBackend};
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
-    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | seal-read | seal-write | seal-rotate | seal-status | --version | --help]\n"
+    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | seal-read | seal-write | seal-rotate | seal-status | seal-reset-family | --version | --help]\n"
 }
 
 fn main() -> ExitCode {
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         }
         if matches!(
             sub,
-            "seal-read" | "seal-write" | "seal-rotate" | "seal-status"
+            "seal-read" | "seal-write" | "seal-rotate" | "seal-status" | "seal-reset-family"
         ) {
             return run_seal_subcommand(sub, &args[1..]);
         }

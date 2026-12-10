@@ -226,8 +226,40 @@ public sealed class TpmResetStateMachine
         Phase = TpmResetDialogPhase.Cancelled;
     }
 
+    /// <summary>
+    /// Validate eligibility, 750 ms accidental-click guard, constant-time dialog nonce match,
+    /// and unchanged observed status snapshot, burning the dialog nonce and returning the
+    /// <see cref="TpmResetAuthorizationPlan"/> WITHOUT consuming <see cref="OwnerAuthProof"/>.
+    /// Callers pass the returned plan together with the unconsumed <see cref="OwnerAuthProof"/>
+    /// directly to <c>HelperSealClient.ResetKeyFamilyAsync</c>, which atomically consumes the
+    /// single-use proof immediately before spawning <c>seal-reset-family</c>.
+    /// </summary>
+    public TpmResetAuthorizeResult PrepareResetPlan(
+        string submittedNonceHex,
+        TpmResetObservedStatus currentObservedStatus)
+    {
+        return ValidateAndBuildPlan(
+            proof: null,
+            consumeProof: false,
+            submittedNonceHex: submittedNonceHex,
+            currentObservedStatus: currentObservedStatus);
+    }
+
     public TpmResetAuthorizeResult AuthorizeReset(
         OwnerAuthProof? proof,
+        string submittedNonceHex,
+        TpmResetObservedStatus currentObservedStatus)
+    {
+        return ValidateAndBuildPlan(
+            proof: proof,
+            consumeProof: true,
+            submittedNonceHex: submittedNonceHex,
+            currentObservedStatus: currentObservedStatus);
+    }
+
+    private TpmResetAuthorizeResult ValidateAndBuildPlan(
+        OwnerAuthProof? proof,
+        bool consumeProof,
         string submittedNonceHex,
         TpmResetObservedStatus currentObservedStatus)
     {
@@ -269,8 +301,11 @@ public sealed class TpmResetStateMachine
         if (!string.Equals(expectedDigest, active.ResetDigest, StringComparison.Ordinal))
             return BurnAndFail("reset-status-changed");
 
-        if (proof is null) return BurnAndFail("owner-auth-required");
-        if (!proof.Consume(expectedDigest)) return BurnAndFail("owner-auth-invalid");
+        if (consumeProof)
+        {
+            if (proof is null) return BurnAndFail("owner-auth-required");
+            if (!proof.Consume(expectedDigest)) return BurnAndFail("owner-auth-invalid");
+        }
 
         _consumedNonces.Add(active.DialogNonceHex);
         _activeSession = null;

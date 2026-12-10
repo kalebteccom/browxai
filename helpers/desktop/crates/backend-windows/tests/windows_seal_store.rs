@@ -731,4 +731,127 @@ mod live_seal_tests {
             }
         }
     }
+
+    #[test]
+    fn live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix() {
+        use browxai_desktop_backend_windows::seal_cli::{
+            win32_cli::{dispatch_seal_command, SealCliContext},
+            SealMutateResponse, SealResetFamilyResponse, SealStatusResponse, SealSubcommand,
+        };
+        use browxai_desktop_backend_windows::seal_store::win32_seal::enumerate_tpm_auth_generations;
+        use browxai_desktop_backend_windows::seal_store::KeyAclPosture;
+
+        if !require_live_tpm_or_skip(
+            "live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix",
+        ) {
+            return;
+        }
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-reset-smoke-{suffix}"));
+        let key_base = format!("BrowxaiTestResetSmoke_{suffix}");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            key_base: key_base.clone(),
+        };
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let ctx = SealCliContext {
+            state_dir: dir.clone(),
+            owner_sid: sid.clone(),
+            pinned_cng_base_name: key_base.clone(),
+        };
+
+        // 1. Seed gen 1 and rotate to gen 2 under the isolated test-only prefix.
+        let write1_req = br#"{"version":1,"lastGoodPermaban":["path:c:\\windows\\system32\\consent.exe"],"userPresence":"none"}"#;
+        let write1 = dispatch_seal_command(SealSubcommand::Write, write1_req, &ctx)
+            .expect("seal-write gen 1");
+        assert!(write1.exit_success);
+        let write2 = dispatch_seal_command(SealSubcommand::Rotate, write1_req, &ctx)
+            .expect("seal-rotate gen 2");
+        assert!(write2.exit_success);
+        let write2_parsed: SealMutateResponse =
+            serde_json::from_str(&write2.stdout_json).expect("parse write2");
+        assert_eq!(write2_parsed.generation, Some(2));
+
+        // 2. While store & mirror exist, seal-reset-family MUST refuse seal-reset-not-required.
+        let refuse_active =
+            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
+                .expect("refuse active");
+        assert!(!refuse_active.exit_success);
+        let refuse_active_parsed: SealResetFamilyResponse =
+            serde_json::from_str(&refuse_active.stdout_json).expect("parse refuse_active");
+        assert!(!refuse_active_parsed.ok);
+        assert_eq!(
+            refuse_active_parsed.error_code.as_deref(),
+            Some("seal-reset-not-required")
+        );
+        assert_eq!(refuse_active_parsed.deleted_key_count, 0);
+
+        // 3. Delete BOTH desktop-lists.sealkey and permaban-mirror.json -> exact delete-both state.
+        let store_path = ctx.seal_store_path();
+        let mirror_path = permaban_mirror_path(&store_path);
+        fs::remove_file(&store_path).expect("delete sealkey");
+        fs::remove_file(&mirror_path).expect("delete mirror");
+
+        // 4. seal-status reports exact delete-both state + honest unpackaged keyAclPosture.
+        let status_db = dispatch_seal_command(SealSubcommand::Status, b"{}", &ctx)
+            .expect("seal-status delete-both");
+        assert!(!status_db.exit_success);
+        let status_db_parsed: SealStatusResponse =
+            serde_json::from_str(&status_db.stdout_json).expect("parse status_db");
+        assert!(!status_db_parsed.ok);
+        assert!(status_db_parsed.tpm_available);
+        assert_eq!(status_db_parsed.tpm_probe_state, "available");
+        assert!(!status_db_parsed.store_present);
+        assert!(!status_db_parsed.mirror_present);
+        assert!(status_db_parsed.tpm_auth_keys_present);
+        assert_eq!(status_db_parsed.highest_auth_key_generation, Some(2));
+        assert_eq!(
+            status_db_parsed.key_acl_posture,
+            KeyAclPosture::UnpackagedSameUser
+        );
+
+        // 5. seal-reset-family performs live TPM challenge-sign on g2 and deletes the test family.
+        let reset_ok =
+            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
+                .expect("seal-reset-family delete-both");
+        assert!(reset_ok.exit_success, "stdout={}", reset_ok.stdout_json);
+        let reset_parsed: SealResetFamilyResponse =
+            serde_json::from_str(&reset_ok.stdout_json).expect("parse reset_ok");
+        assert!(reset_parsed.ok);
+        assert_eq!(reset_parsed.command, "seal-reset-family");
+        assert_eq!(reset_parsed.challenged_generation, Some(2));
+        assert!(reset_parsed.deleted_key_count >= 2);
+        assert_eq!(
+            reset_parsed.key_acl_posture,
+            KeyAclPosture::UnpackagedSameUser
+        );
+        assert!(reset_parsed.error_code.is_none());
+
+        // Zero stray test keys remain in TPM PCP after reset.
+        let remaining = enumerate_tpm_auth_generations(&key_base).expect("enum after reset");
+        assert!(remaining.is_empty());
+
+        // 6. Calling seal-reset-family again refuses seal-reset-not-required (0 TPM keys).
+        let reset_again =
+            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
+                .expect("seal-reset-family second call");
+        assert!(!reset_again.exit_success);
+        let reset_again_parsed: SealResetFamilyResponse =
+            serde_json::from_str(&reset_again.stdout_json).expect("parse reset_again");
+        assert_eq!(
+            reset_again_parsed.error_code.as_deref(),
+            Some("seal-reset-not-required")
+        );
+
+        // 7. Next clean seal-write seeds fresh generation 1 cleanly.
+        let write_fresh = dispatch_seal_command(SealSubcommand::Write, write1_req, &ctx)
+            .expect("seal-write fresh gen 1 after reset");
+        assert!(write_fresh.exit_success);
+        let fresh_parsed: SealMutateResponse =
+            serde_json::from_str(&write_fresh.stdout_json).expect("parse fresh");
+        assert!(fresh_parsed.ok);
+        assert_eq!(fresh_parsed.generation, Some(1));
+    }
 }

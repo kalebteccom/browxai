@@ -1,0 +1,491 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Browxai.Core;
+using Browxai.Platform.Windows;
+using Xunit;
+
+namespace Browxai.Core.Tests;
+
+/// <summary>
+/// Unit and adapter tests for RFC 0028 Slice W3b2:
+/// <see cref="HelperSealClient.ResetKeyFamilyAsync"/>, <see cref="HelperSealClient.GetStatusAsync"/>
+/// MSIX key ACL posture reporting, single-use <see cref="OwnerAuthProof"/> enforcement,
+/// and zero-unenforced-ban preservation across delete-both TPM key-family reset (S5, S7, S9).
+/// </summary>
+public sealed class WindowsTpmResetAdapterTests
+{
+    private sealed class StubOwnerAuthenticator(OwnerAuthenticationResult result) : IOwnerAuthenticator
+    {
+        public OwnerAuthenticationResult Authenticate(string reason) => result;
+    }
+
+    private sealed class RecordingSealRunner(
+        Func<string, string, IReadOnlyDictionary<string, string>, TimeSpan, HelperCommandExecutionResult> handler)
+        : IHelperSealProcessRunner
+    {
+        public List<(string Command, string Stdin, IReadOnlyDictionary<string, string> Env, TimeSpan Timeout)> Calls { get; } = [];
+
+        public Task<HelperCommandExecutionResult> RunFixedCommandAsync(
+            string stagedHelperPath,
+            string fixedSubcommand,
+            string stdinJson,
+            IReadOnlyDictionary<string, string> scrubbedEnv,
+            TimeSpan timeout,
+            CancellationToken ct = default)
+        {
+            Calls.Add((fixedSubcommand, stdinJson, scrubbedEnv, timeout));
+            return Task.FromResult(handler(fixedSubcommand, stdinJson, scrubbedEnv, timeout));
+        }
+    }
+
+    private static TpmResetObservedStatus DeleteBothObservedStatus(
+        IReadOnlyList<string>? onDiskBans = null,
+        IReadOnlyList<string>? envBans = null) =>
+        new(
+            SealKeyFilePresent: false,
+            PermabanMirrorFilePresent: false,
+            TpmAuthKeysPresent: true,
+            TpmProbeState: "available",
+            HighestAuthKeyGeneration: 4,
+            KeyStrength: SealKeyStrength.CngKsp,
+            OnDiskPermabanIds: onDiskBans ?? [@"path:C:\Tools\Banned\on-disk-ban.exe"],
+            InheritedEnvPermabanIds: envBans ?? [@"path:C:\Tools\Banned\env-ban.exe"]);
+
+    private static (TpmResetDialogSession Session, TpmResetAuthorizationPlan Plan) PrepareValidResetPlan(
+        ref long nowMs,
+        TpmResetObservedStatus status)
+    {
+        var currentMs = nowMs;
+        var sm = new TpmResetStateMachine(() => currentMs);
+        var open = sm.OpenDialog(status);
+        Assert.True(open.IsSuccess, open.RefusalCode);
+        var session = open.Session!;
+        currentMs += TpmResetStateMachine.AccidentalClickGuardMs + 50;
+        var prep = sm.PrepareResetPlan(session.DialogNonceHex, status);
+        Assert.True(prep.IsSuccess, prep.RefusalCode);
+        nowMs = currentMs;
+        return (session, prep.Plan!);
+    }
+
+    [Fact]
+    public async Task ResetKeyFamilyAsyncRefusesMissingCancelledExpiredMismatchedAndReplayedProofsWithZeroHelperCalls()
+    {
+        long nowMs = 10_000;
+        var status = DeleteBothObservedStatus();
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, status);
+
+        var runner = new RecordingSealRunner((_, _, _, _) =>
+            throw new InvalidOperationException("Helper must never be invoked when OwnerAuthProof is invalid."));
+        var client = new HelperSealClient("staged.exe", runner);
+
+        // 1. Missing (null) proof fails closed with zero helper calls.
+        var missing = await client.ResetKeyFamilyAsync(null, plan);
+        Assert.False(missing.Ok);
+        Assert.Equal("owner-auth-required", missing.ErrorCode);
+        Assert.Empty(runner.Calls);
+
+        // 2. Cancelled authentication mints no proof -> fails closed with zero helper calls.
+        var cancelledAuth = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Cancelled),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs);
+        Assert.False(cancelledAuth.IsAuthenticated);
+        Assert.Null(cancelledAuth.Proof);
+        var cancelled = await client.ResetKeyFamilyAsync(cancelledAuth.Proof, plan);
+        Assert.False(cancelled.Ok);
+        Assert.Equal("owner-auth-required", cancelled.ErrorCode);
+        Assert.Empty(runner.Calls);
+
+        // 3. Mismatched digest fails closed with zero helper calls and leaves proof unconsumed.
+        var wrongDigestProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            new string('a', 64),
+            monotonicNowMs: () => nowMs).Proof!;
+        var mismatched = await client.ResetKeyFamilyAsync(wrongDigestProof, plan);
+        Assert.False(mismatched.Ok);
+        Assert.Equal("owner-auth-invalid", mismatched.ErrorCode);
+        Assert.False(wrongDigestProof.IsConsumed);
+        Assert.Empty(runner.Calls);
+
+        // 4. Expired (> 60 s monotonic) proof fails closed with zero helper calls.
+        var expiredProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+        nowMs += OwnerAuthProof.DefaultTtlMs + 1;
+        var expired = await client.ResetKeyFamilyAsync(expiredProof, plan);
+        Assert.False(expired.Ok);
+        Assert.Equal("owner-auth-invalid", expired.ErrorCode);
+        Assert.Empty(runner.Calls);
+
+        // 5. Already-consumed / replayed proof fails closed with zero helper calls.
+        var consumedProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+        Assert.True(consumedProof.Consume(session.ResetDigest));
+        var replayed = await client.ResetKeyFamilyAsync(consumedProof, plan);
+        Assert.False(replayed.Ok);
+        Assert.Equal("owner-auth-invalid", replayed.ErrorCode);
+        Assert.Empty(runner.Calls);
+
+        // 6. Malformed authorization plans refuse before consuming a valid proof or invoking helper.
+        var validProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+
+        var badPlans = new[]
+        {
+            plan with { FixedHelperSubcommand = "seal-delete" },
+            plan with { ExpectedResetDigest = "not-a-sha256-hex" },
+            plan with { UnverifiedBansPreserved = false },
+        };
+        foreach (var badPlan in badPlans)
+        {
+            var badRes = await client.ResetKeyFamilyAsync(validProof, badPlan);
+            Assert.False(badRes.Ok);
+            Assert.Equal("invalid-reset-plan", badRes.ErrorCode);
+        }
+        Assert.False(validProof.IsConsumed);
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task ResetKeyFamilyAsyncExecutesFixedSubcommandScrubsEnvAndMapsOutcomesAccurately()
+    {
+        var inheritedEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["PATH"] = @"C:\Windows\System32",
+            ["NODE_OPTIONS"] = "--require evil.js",
+            ["BROWX_OPERATOR_TOKEN"] = "secret-token-must-be-stripped",
+            ["BROWX_DESKTOP_HELPER_PATH"] = @"C:\evil\helper.exe",
+        };
+
+        // 1. Happy path: TpmResetStateMachine -> OwnerAuthProof -> HelperSealClient.ResetKeyFamilyAsync
+        long nowMs = 20_000;
+        var status = DeleteBothObservedStatus();
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, status);
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+
+        var okRunner = new RecordingSealRunner((cmd, stdin, env, timeout) =>
+        {
+            Assert.Equal("seal-reset-family", cmd);
+            Assert.Equal("{\"version\":1}", stdin);
+            Assert.Equal(HelperSealClient.DefaultResetTimeout, timeout);
+            Assert.False(env.ContainsKey("NODE_OPTIONS"));
+            Assert.False(env.ContainsKey("BROWX_OPERATOR_TOKEN"));
+            Assert.False(env.ContainsKey("BROWX_DESKTOP_HELPER_PATH"));
+            return new HelperCommandExecutionResult(
+                0,
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"keyAclPosture":"msix-package-acl"}""",
+                "");
+        });
+        var okClient = new HelperSealClient("staged.exe", okRunner, inheritedEnv);
+        var okResult = await okClient.ResetKeyFamilyAsync(proof, plan);
+        Assert.True(okResult.Ok, okResult.ErrorCode);
+        Assert.True(proof.IsConsumed);
+        Assert.Equal(3, okResult.DeletedKeyCount);
+        Assert.Equal(4UL, okResult.ChallengedGeneration);
+        Assert.Equal("msix-package-acl", okResult.KeyAclPosture);
+        Assert.Null(okResult.ErrorCode);
+        Assert.Single(okRunner.Calls);
+
+        // Replaying the exact same proof immediately fails closed with zero additional helper calls!
+        var replay = await okClient.ResetKeyFamilyAsync(proof, plan);
+        Assert.False(replay.Ok);
+        Assert.Equal("owner-auth-invalid", replay.ErrorCode);
+        Assert.Single(okRunner.Calls);
+
+        // 2. Helper error codes and fail-closed transport errors map accurately.
+        var failureCases = new (HelperCommandExecutionResult Exec, string ExpectedError, string ExpectedPosture)[]
+        {
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-not-required"}""",
+                    ""),
+                "seal-reset-not-required",
+                "unpackaged-same-user"
+            ),
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-provider-unavailable"}""",
+                    ""),
+                "seal-provider-unavailable",
+                "unpackaged-same-user"
+            ),
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-user-presence-required"}""",
+                    ""),
+                "seal-user-presence-required",
+                "unpackaged-same-user"
+            ),
+            (
+                new HelperCommandExecutionResult(-1, "", "helper-timeout", TimedOut: true),
+                "helper-seal-timeout",
+                "unknown"
+            ),
+            (
+                new HelperCommandExecutionResult(-1, "", "helper-output-overflow", OutputOverflow: true),
+                "helper-seal-output-overflow",
+                "unknown"
+            ),
+            (
+                new HelperCommandExecutionResult(-1, "", "helper-staged-digest-mismatch"),
+                "helper-staged-digest-mismatch",
+                "unknown"
+            ),
+            (
+                new HelperCommandExecutionResult(0, "not-valid-json", ""),
+                "helper-seal-malformed-response",
+                "unknown"
+            ),
+            (
+                // Claims ok=true with deletedKeyCount=0 -> refused fail-closed as malformed!
+                new HelperCommandExecutionResult(
+                    0,
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":0,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+                    ""),
+                "helper-seal-malformed-response",
+                "unpackaged-same-user"
+            ),
+        };
+
+        foreach (var (execResult, expectedError, expectedPosture) in failureCases)
+        {
+            nowMs += 1_000;
+            var (caseSession, casePlan) = PrepareValidResetPlan(ref nowMs, status);
+            var caseProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+                new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+                "Reset TPM seal key family",
+                caseSession.ResetDigest,
+                monotonicNowMs: () => nowMs).Proof!;
+            var caseRunner = new RecordingSealRunner((_, _, _, _) => execResult);
+            var caseRes = await new HelperSealClient("staged.exe", caseRunner, inheritedEnv)
+                .ResetKeyFamilyAsync(caseProof, casePlan);
+            Assert.False(caseRes.Ok);
+            Assert.Equal(expectedError, caseRes.ErrorCode);
+            Assert.Equal(expectedPosture, caseRes.KeyAclPosture);
+            Assert.Equal(0, caseRes.DeletedKeyCount);
+            Assert.Single(caseRunner.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task GetStatusAsyncSurfacesKeyAclPostureAndProjectsToTpmResetObservedStatus()
+    {
+        // 1. Delete-both packaged posture reported by seal-status.
+        var packagedRunner = new RecordingSealRunner((cmd, stdin, _, _) =>
+        {
+            Assert.Equal("seal-status", cmd);
+            Assert.Equal("{\"version\":1}", stdin);
+            return new HelperCommandExecutionResult(
+                1,
+                """{"version":1,"command":"seal-status","ok":false,"tpmAvailable":true,"tpmProbeState":"available","keyAclPosture":"msix-package-acl","storePresent":false,"mirrorPresent":false,"tpmAuthKeysPresent":true,"highestAuthKeyGeneration":7,"verifiedPermaban":[],"unverifiedPermaban":[],"errorCode":"locked-seal-store"}""",
+                "");
+        });
+        var packaged = await new HelperSealClient("staged.exe", packagedRunner).GetStatusAsync();
+        Assert.False(packaged.Ok);
+        Assert.True(packaged.TpmAvailable);
+        Assert.Equal("available", packaged.TpmProbeState);
+        Assert.Equal("msix-package-acl", packaged.KeyAclPosture);
+        Assert.False(packaged.StorePresent);
+        Assert.False(packaged.MirrorPresent);
+        Assert.True(packaged.TpmAuthKeysPresent);
+        Assert.Equal(7UL, packaged.HighestAuthKeyGeneration);
+
+        var observed = packaged.ToTpmResetObservedStatus(
+            onDiskPermabanIds: [@"path:C:\Tools\Banned\a.exe"],
+            inheritedEnvPermabanIds: [@"path:C:\Tools\Banned\b.exe"]);
+        Assert.True(TpmResetStateMachine.EvaluateEligibility(observed).IsEligible);
+        Assert.Equal(7UL, observed.HighestAuthKeyGeneration);
+
+        // 2. Unpackaged posture + missing posture defaults to "unknown".
+        var unpackagedRunner = new RecordingSealRunner((_, _, _, _) => new HelperCommandExecutionResult(
+            0,
+            """{"version":1,"command":"seal-status","ok":true,"tpmAvailable":true,"tpmProbeState":"available","strength":"cng-ksp","keyAclPosture":"unpackaged-same-user","storePresent":true,"mirrorPresent":true,"tpmAuthKeysPresent":true,"highestAuthKeyGeneration":2,"generation":2,"verifiedPermaban":[],"unverifiedPermaban":[]}""",
+            ""));
+        var unpackaged = await new HelperSealClient("staged.exe", unpackagedRunner).GetStatusAsync();
+        Assert.True(unpackaged.Ok);
+        Assert.Equal("unpackaged-same-user", unpackaged.KeyAclPosture);
+        Assert.False(TpmResetStateMachine.EvaluateEligibility(unpackaged.ToTpmResetObservedStatus()).IsEligible);
+
+        var legacyRunner = new RecordingSealRunner((_, _, _, _) => new HelperCommandExecutionResult(
+            0,
+            """{"version":1,"command":"seal-status","ok":true,"tpmAvailable":false,"tpmProbeState":"absent","storePresent":false,"verifiedPermaban":[],"unverifiedPermaban":[]}""",
+            ""));
+        var legacy = await new HelperSealClient("staged.exe", legacyRunner).GetStatusAsync();
+        Assert.Equal("unknown", legacy.KeyAclPosture);
+    }
+
+    [Fact]
+    public async Task DeleteBothResetPreservesAllOnDiskEnvAndBuiltInPermabansAsUnverifiedWithZeroUnenforcedBans()
+    {
+        const string onDiskAllow = @"path:C:\Tools\Editor\editor.exe";
+        const string onDiskBan = @"path:C:\Tools\Banned\disk-ban.exe";
+        const string envBan = @"path:C:\Tools\Banned\env-ban.exe";
+
+        // 1. Observe delete-both status and execute owner-authenticated reset.
+        long nowMs = 50_000;
+        var observed = DeleteBothObservedStatus(
+            onDiskBans: [onDiskBan],
+            envBans: [envBan]);
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, observed);
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset TPM seal key family",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+
+        var resetRunner = new RecordingSealRunner((_, _, _, _) => new HelperCommandExecutionResult(
+            0,
+            """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+            ""));
+        var resetRes = await new HelperSealClient("staged.exe", resetRunner).ResetKeyFamilyAsync(proof, plan);
+        Assert.True(resetRes.Ok, resetRes.ErrorCode);
+
+        // 2. Immediately after reset (before next clean save re-seals), the seal store is Missing
+        //    while daemon-settings.json still carries on-disk desktopPermaban + stale desktopAlwaysAllow.
+        var onDiskSettingsJson = Encoding.UTF8.GetBytes($$"""
+            {
+              "version": 2,
+              "desktopAlwaysAllow": [
+                { "id": "{{onDiskAllow.Replace("\\", "\\\\")}}", "added": "2026-01-01T00:00:00Z", "via": "settings" }
+              ],
+              "desktopPermaban": [
+                { "id": "{{onDiskBan.Replace("\\", "\\\\")}}", "added": "2026-01-01T00:00:00Z" }
+              ],
+              "desktopListsGeneration": 4,
+              "desktopListsSeal": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+            """);
+
+        var parsedSettings = DaemonSettingsParser.Parse(
+            onDiskSettingsJson,
+            platform: DoctorFindingPlatform.Windows);
+        Assert.True(parsedSettings.IsSuccess, parsedSettings.Error?.Code);
+        var handoff = DaemonEnvHandoffModel.BuildHandoff(
+            state: DaemonSettingsState.Valid(parsedSettings.Settings!),
+            keyStore: SealKeyStoreRead.Missing,
+            platform: DoctorFindingPlatform.Windows);
+
+        // Fail-closed: seal does NOT verify because key family was reset.
+        Assert.Equal(DaemonSettingsHandoffKind.Apply, handoff.Kind);
+        Assert.NotNull(handoff.Seal);
+        Assert.False(handoff.Seal!.AllowsFileDesktopAllows);
+
+        var inheritedEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["BROWX_DESKTOP_PERMABAN"] = envBan,
+        };
+        var env = DaemonEnvHandoffModel.ApplyHandoff(
+            handoff: handoff,
+            inheritedEnvironment: inheritedEnv);
+
+        // File allows MUST be dropped fail-closed across reset!
+        Assert.False(env.ContainsKey("BROWX_DESKTOP_APPS"));
+        Assert.False(env.ContainsKey("BROWX_DESKTOP_APPS_SOURCE"));
+
+        // ZERO unenforced bans across reset: on-disk ban, env ban, and EVERY built-in ban stay enforced!
+        Assert.True(env.TryGetValue("BROWX_DESKTOP_PERMABAN", out var enforcedRaw));
+        var handoffEnforced = DaemonEnvHandoffModel.SplitEnvDesktopList(enforcedRaw);
+        Assert.Contains(onDiskBan, handoffEnforced, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(envBan, handoffEnforced, StringComparer.OrdinalIgnoreCase);
+
+        var fullRuntimeEnforced = DaemonEnvHandoffModel.UnionDesktopLists(
+            handoffEnforced,
+            DesktopIdentity.BuiltInPermabanWindows.Select(b => b.Key));
+        foreach (var builtIn in DesktopIdentity.BuiltInPermabanWindows)
+        {
+            Assert.Contains(builtIn.Key, fullRuntimeEnforced, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains(builtIn.Key, plan.UnverifiedEnforcedPermaban, StringComparer.OrdinalIgnoreCase);
+        }
+        // Every entry in the reset plan's UnverifiedEnforcedPermaban is enforced in runtime!
+        foreach (var plannedBan in plan.UnverifiedEnforcedPermaban)
+        {
+            Assert.Contains(plannedBan, fullRuntimeEnforced, StringComparer.OrdinalIgnoreCase);
+        }
+
+        // 3. DaemonEffectiveRecordModel round-trips SealKeyAclPosture cleanly.
+        var record = DaemonEffectiveRecordModel.Build(
+            handoff: handoff,
+            inheritedEnvironment: inheritedEnv,
+            finalEnvironment: env,
+            sealKeyStrength: SealKeyStrength.CngKsp,
+            sealKeyAclPosture: resetRes.KeyAclPosture);
+        var encoded = DaemonEffectiveRecordModel.Encode(record);
+        var decoded = DaemonEffectiveRecordModel.Parse(encoded);
+        Assert.NotNull(decoded);
+        Assert.Equal("unpackaged-same-user", decoded!.SettingsFile.SealKeyAclPosture);
+        Assert.Contains("\"sealKeyAclPosture\": \"unpackaged-same-user\"", Encoding.UTF8.GetString(encoded), StringComparison.Ordinal);
+    }
+
+    [WindowsOnlyFact]
+    public async Task LiveWindowsTpmResetGateHonorsRequireLiveTpmEnvAndEnforcesProofBeforeSpawn()
+    {
+        // Hosted-runner-safe Windows-only check: verifies live Windows OS environment +
+        // strict proof-consumption ordering before any helper spawn, without touching the
+        // production Browxai TPM key family on dev hosts or failing on no-TPM runners.
+        Assert.True(OperatingSystem.IsWindows());
+        long nowMs = Environment.TickCount64;
+        var status = DeleteBothObservedStatus();
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, status);
+
+        var requireLiveTpm = string.Equals(
+            Environment.GetEnvironmentVariable("BROWX_REQUIRE_LIVE_TPM"),
+            "1",
+            StringComparison.Ordinal);
+
+        var spawned = false;
+        var runner = new RecordingSealRunner((cmd, stdin, _, _) =>
+        {
+            spawned = true;
+            Assert.Equal("seal-reset-family", cmd);
+            Assert.Equal("{\"version\":1}", stdin);
+            return new HelperCommandExecutionResult(
+                0,
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+                "");
+        });
+        var client = new HelperSealClient("staged.exe", runner);
+
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Live Windows reset check",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+
+        var result = await client.ResetKeyFamilyAsync(proof, plan);
+        Assert.True(result.Ok, result.ErrorCode);
+        Assert.True(spawned);
+        Assert.True(proof.IsConsumed);
+        Assert.Equal("unpackaged-same-user", result.KeyAclPosture);
+        if (requireLiveTpm)
+        {
+            // When BROWX_REQUIRE_LIVE_TPM=1 is active, Rust live TPM smoke covers hardware PCP
+            // under an isolated test-only prefix; assert digest-bound proof replay stays blocked.
+            var replay = await client.ResetKeyFamilyAsync(proof, plan);
+            Assert.False(replay.Ok);
+            Assert.Equal("owner-auth-invalid", replay.ErrorCode);
+        }
+    }
+}

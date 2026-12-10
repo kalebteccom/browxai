@@ -212,7 +212,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         LastEnforcedPermaban = sealOutcome.EnforcedPermaban;
 
         // 3. Evaluate handoff & build scrubbed child environment (S8, S10).
-        var handoff = DaemonEnvHandoffModel.BuildHandoff(settingsState, sealOutcome.StoreRead);
+        var handoff = DaemonEnvHandoffModel.BuildHandoff(
+            settingsState,
+            sealOutcome.StoreRead,
+            platform: DoctorFindingPlatform.Windows);
         // Zero any unwrapped seal key bytes immediately after BuildHandoff finishes verifying the seal!
         if (sealOutcome.StoreRead.Record is { Key: { } unwrappedKey })
         {
@@ -315,7 +318,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
             proc.Exited += OnDaemonProcessExited;
 
-            // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction & sealKeyStrength (S9).
+            // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction, sealKeyStrength & sealKeyAclPosture (S9).
             var effectiveRecord = DaemonEffectiveRecordModel.Build(
                 handoff: handoff,
                 inheritedEnvironment: inheritedEnv,
@@ -325,7 +328,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                 settingsFilePath: DaemonEffectiveRecordModel.WindowsDefaultSettingsDisplayPath,
                 settingsFileLastWrite: settingsLastWriteIso,
                 sealKeyStrength: sealOutcome.Strength,
-                daemonPid: proc.Pid > 0 ? proc.Pid : null);
+                daemonPid: proc.Pid > 0 ? proc.Pid : null,
+                sealKeyAclPosture: string.Equals(sealOutcome.KeyAclPosture, "unknown", StringComparison.Ordinal)
+                    ? null
+                    : sealOutcome.KeyAclPosture);
 
             var effectiveBytes = DaemonEffectiveRecordModel.Encode(effectiveRecord);
             var effectivePath = Path.Combine(_config.StateDirectory, "daemon-effective.json");

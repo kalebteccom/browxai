@@ -139,7 +139,8 @@ public sealed record HelperSealReadOutcome(
     VerifiedPermabanSet VerifiedPermaban,
     IReadOnlyList<string> UnverifiedPermaban,
     IReadOnlyList<string> EnforcedPermaban,
-    string? ErrorCode);
+    string? ErrorCode,
+    string KeyAclPosture = "unknown");
 
 public sealed record HelperSealMutateOutcome(
     bool Ok,
@@ -162,13 +163,43 @@ public sealed record HelperSealStatusOutcome(
     VerifiedPermabanSet VerifiedPermaban,
     IReadOnlyList<string> UnverifiedPermaban,
     IReadOnlyList<string> EnforcedPermaban,
-    string? ErrorCode);
+    string? ErrorCode,
+    string KeyAclPosture = "unknown",
+    bool MirrorPresent = false,
+    bool TpmAuthKeysPresent = false,
+    ulong? HighestAuthKeyGeneration = null)
+{
+    /// <summary>
+    /// Project this status probe snapshot into a <see cref="TpmResetObservedStatus"/>
+    /// for <see cref="TpmResetStateMachine"/> eligibility and digest binding.
+    /// </summary>
+    public TpmResetObservedStatus ToTpmResetObservedStatus(
+        IReadOnlyList<string>? onDiskPermabanIds = null,
+        IReadOnlyList<string>? inheritedEnvPermabanIds = null) =>
+        new(
+            SealKeyFilePresent: StorePresent,
+            PermabanMirrorFilePresent: MirrorPresent,
+            TpmAuthKeysPresent: TpmAuthKeysPresent,
+            TpmProbeState: TpmProbeState,
+            HighestAuthKeyGeneration: HighestAuthKeyGeneration,
+            KeyStrength: Strength ?? (TpmAvailable ? SealKeyStrength.CngKsp : null),
+            OnDiskPermabanIds: onDiskPermabanIds,
+            InheritedEnvPermabanIds: inheritedEnvPermabanIds);
+}
+
+public sealed record SealResetResult(
+    bool Ok,
+    int DeletedKeyCount = 0,
+    ulong? ChallengedGeneration = null,
+    string KeyAclPosture = "unknown",
+    string? ErrorCode = null);
 
 /// <summary>
 /// Injectable contract for the digest-pinned helper seal client so
-/// <see cref="DaemonSettingsWriter"/> can work with both live <see cref="HelperSealClient"/>
-/// and deterministic crash-after-seal test doubles while preserving compile-time
-/// <see cref="VerifiedPermabanSet"/> enforcement on all write/rotate calls (RFC 0028 W3 S7).
+/// <see cref="DaemonSettingsWriter"/> and delete-both TPM reset flows can work with
+/// both live <see cref="HelperSealClient"/> and deterministic test doubles while
+/// preserving compile-time <see cref="VerifiedPermabanSet"/> and single-use
+/// <see cref="OwnerAuthProof"/> enforcement (RFC 0028 W3 S5, S7).
 /// </summary>
 public interface IHelperSealClient
 {
@@ -185,12 +216,17 @@ public interface IHelperSealClient
         CancellationToken ct = default);
 
     Task<HelperSealStatusOutcome> GetStatusAsync(CancellationToken ct = default);
+
+    Task<SealResetResult> ResetKeyFamilyAsync(
+        OwnerAuthProof? ownerAuthProof,
+        TpmResetAuthorizationPlan authorizationPlan,
+        CancellationToken ct = default);
 }
 
 /// <summary>
 /// Fail-closed C# client for the digest-pinned <c>browxai-desktop-helper.exe</c>
 /// narrow fixed seal command surface (<c>seal-read</c>, <c>seal-write</c>,
-/// <c>seal-rotate</c>, <c>seal-status</c>; RFC 0028 section 4.3, S7).
+/// <c>seal-rotate</c>, <c>seal-status</c>, <c>seal-reset-family</c>; RFC 0028 section 4.3, S7).
 ///
 /// Security invariants:
 /// - Zero path or key-name arguments are ever passed to the helper binary.
@@ -198,6 +234,9 @@ public interface IHelperSealClient
 /// - Scrubbed child environment strips <c>NODE_OPTIONS</c> and <c>BROWX_*</c> overrides.
 /// - <see cref="WriteSealAsync"/> and <see cref="RotateSealAsync"/> accept ONLY
 ///   <see cref="VerifiedPermabanSet"/> so unverified bans cannot be promoted into a TPM-signed write.
+/// - <see cref="ResetKeyFamilyAsync"/> validates <see cref="TpmResetAuthorizationPlan"/> and
+///   atomically consumes the single-use 60 s monotonic <see cref="OwnerAuthProof"/> bound to
+///   <see cref="TpmResetAuthorizationPlan.ExpectedResetDigest"/> BEFORE spawning <c>seal-reset-family</c>.
 /// - Any non-zero exit code, timeout, oversized stdout (&gt; 64 KiB, failing immediately with
 ///   child process kill), or malformed JSON fails closed without silently regenerating keys.
 /// - Memory residual note: decoded <c>byte[]</c> seal keys are zeroized by callers after use,
@@ -209,6 +248,7 @@ public sealed class HelperSealClient : IHelperSealClient
     public const int WireVersion = 1;
     public const int MaxStdoutBytes = 64 * 1024;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan DefaultResetTimeout = TimeSpan.FromSeconds(60);
 
     private static readonly HashSet<string> AllowedSubcommands = new(StringComparer.Ordinal)
     {
@@ -216,6 +256,7 @@ public sealed class HelperSealClient : IHelperSealClient
         "seal-write",
         "seal-rotate",
         "seal-status",
+        "seal-reset-family",
     };
 
     private readonly StagedHelperBinary? _stagedHelper;
@@ -223,6 +264,7 @@ public sealed class HelperSealClient : IHelperSealClient
     private readonly IHelperSealProcessRunner _runner;
     private readonly IReadOnlyDictionary<string, string> _inheritedEnv;
     private readonly TimeSpan _timeout;
+    private readonly TimeSpan _resetTimeout;
 
     public HelperSealClient(
         StagedHelperBinary stagedHelper,
@@ -236,6 +278,7 @@ public sealed class HelperSealClient : IHelperSealClient
         _runner = runner ?? DefaultHelperSealProcessRunner.Instance;
         _inheritedEnv = inheritedEnv ?? SnapshotProcessEnvironment();
         _timeout = timeout ?? DefaultTimeout;
+        _resetTimeout = timeout ?? DefaultResetTimeout;
     }
 
     internal HelperSealClient(
@@ -249,6 +292,7 @@ public sealed class HelperSealClient : IHelperSealClient
         _runner = runner;
         _inheritedEnv = inheritedEnv ?? new Dictionary<string, string>(StringComparer.Ordinal);
         _timeout = timeout ?? DefaultTimeout;
+        _resetTimeout = timeout ?? DefaultResetTimeout;
     }
 
     public async Task<HelperSealReadOutcome> ReadSealAsync(CancellationToken ct = default)
@@ -297,6 +341,7 @@ public sealed class HelperSealClient : IHelperSealClient
         var enforced = VerifiedPermabanSet.MergeEnforcedPermaban(verified, unverified);
         var errorCode = ReadOptionalString(root, "errorCode");
         var strength = SealKeyStrengthExtensions.Parse(ReadOptionalString(root, "strength"));
+        var keyAclPosture = NormalizeKeyAclPosture(ReadOptionalString(root, "keyAclPosture"));
         var status = ReadOptionalString(root, "status");
 
         if (exec.ExitCode != 0)
@@ -308,7 +353,8 @@ public sealed class HelperSealClient : IHelperSealClient
                 VerifiedPermaban: verified,
                 UnverifiedPermaban: unverified,
                 EnforcedPermaban: enforced,
-                ErrorCode: errorCode ?? "helper-seal-exit-nonzero");
+                ErrorCode: errorCode ?? "helper-seal-exit-nonzero",
+                KeyAclPosture: keyAclPosture);
         }
 
         switch (status)
@@ -321,7 +367,8 @@ public sealed class HelperSealClient : IHelperSealClient
                     VerifiedPermaban: verified,
                     UnverifiedPermaban: unverified,
                     EnforcedPermaban: enforced,
-                    ErrorCode: null);
+                    ErrorCode: null,
+                    KeyAclPosture: keyAclPosture);
 
             case "pre-seeded-refused":
                 return new HelperSealReadOutcome(
@@ -331,7 +378,8 @@ public sealed class HelperSealClient : IHelperSealClient
                     VerifiedPermaban: verified,
                     UnverifiedPermaban: unverified,
                     EnforcedPermaban: enforced,
-                    ErrorCode: errorCode ?? "pre-seeded-key-store");
+                    ErrorCode: errorCode ?? "pre-seeded-key-store",
+                    KeyAclPosture: keyAclPosture);
 
             case "active":
             {
@@ -356,7 +404,8 @@ public sealed class HelperSealClient : IHelperSealClient
                         VerifiedPermaban: verified,
                         UnverifiedPermaban: unverified,
                         EnforcedPermaban: enforced,
-                        ErrorCode: "helper-seal-malformed-response");
+                        ErrorCode: "helper-seal-malformed-response",
+                        KeyAclPosture: keyAclPosture);
                 }
 
                 // Store ONLY TPM-verified entries in SealKeyStoreRecord.LastGoodPermaban (never unverified!).
@@ -372,7 +421,8 @@ public sealed class HelperSealClient : IHelperSealClient
                     VerifiedPermaban: verified,
                     UnverifiedPermaban: unverified,
                     EnforcedPermaban: enforced,
-                    ErrorCode: null);
+                    ErrorCode: null,
+                    KeyAclPosture: keyAclPosture);
             }
 
             default:
@@ -383,7 +433,8 @@ public sealed class HelperSealClient : IHelperSealClient
                     VerifiedPermaban: verified,
                     UnverifiedPermaban: unverified,
                     EnforcedPermaban: enforced,
-                    ErrorCode: errorCode ?? "helper-seal-failed");
+                    ErrorCode: errorCode ?? "helper-seal-failed",
+                    KeyAclPosture: keyAclPosture);
         }
     }
 
@@ -446,7 +497,17 @@ public sealed class HelperSealClient : IHelperSealClient
         var tpmAvail = root.TryGetProperty("tpmAvailable", out var taEl) && taEl.ValueKind == JsonValueKind.True;
         var probeState = ReadOptionalString(root, "tpmProbeState") ?? "transient-error";
         var strength = SealKeyStrengthExtensions.Parse(ReadOptionalString(root, "strength"));
+        var keyAclPosture = NormalizeKeyAclPosture(ReadOptionalString(root, "keyAclPosture"));
         var storePresent = root.TryGetProperty("storePresent", out var spEl) && spEl.ValueKind == JsonValueKind.True;
+        var mirrorPresent = root.TryGetProperty("mirrorPresent", out var mpEl) && mpEl.ValueKind == JsonValueKind.True;
+        var tpmAuthKeysPresent = root.TryGetProperty("tpmAuthKeysPresent", out var akEl) && akEl.ValueKind == JsonValueKind.True;
+        ulong? highestAuthGen = null;
+        if (root.TryGetProperty("highestAuthKeyGeneration", out var hgEl)
+            && StrictJson.TryGetSafeInt64(hgEl, out var hg)
+            && hg >= 1)
+        {
+            highestAuthGen = (ulong)hg;
+        }
         ulong? gen = null;
         if (root.TryGetProperty("generation", out var genEl) && StrictJson.TryGetSafeInt64(genEl, out var g) && g >= 1)
         {
@@ -462,7 +523,8 @@ public sealed class HelperSealClient : IHelperSealClient
         {
             return new HelperSealStatusOutcome(
                 false, tpmAvail, probeState, strength, storePresent, gen,
-                VerifiedPermabanSet.Empty, [], [], "helper-seal-permaban-bounds-exceeded");
+                VerifiedPermabanSet.Empty, [], [], "helper-seal-permaban-bounds-exceeded",
+                keyAclPosture, mirrorPresent, tpmAuthKeysPresent, highestAuthGen);
         }
         var unverified = ReadStringArray(root, "unverifiedPermaban");
         var enforced = VerifiedPermabanSet.MergeEnforcedPermaban(verified, unverified);
@@ -470,7 +532,128 @@ public sealed class HelperSealClient : IHelperSealClient
         return new HelperSealStatusOutcome(
             ok, tpmAvail, probeState, strength, storePresent, gen,
             verified, unverified, enforced,
-            ok ? null : (err ?? "helper-seal-status-failed"));
+            ok ? null : (err ?? "helper-seal-status-failed"),
+            keyAclPosture, mirrorPresent, tpmAuthKeysPresent, highestAuthGen);
+    }
+
+    /// <summary>
+    /// Execute the hardened delete-both TPM key-family reset (<c>seal-reset-family</c>).
+    /// Validates <paramref name="authorizationPlan"/> and atomically consumes the single-use
+    /// 60 s monotonic <paramref name="ownerAuthProof"/> bound to
+    /// <see cref="TpmResetAuthorizationPlan.ExpectedResetDigest"/> BEFORE spawning the staged
+    /// digest-pinned helper. Missing, cancelled, expired, mismatched, or replayed proofs fail
+    /// closed immediately with zero helper invocations.
+    /// </summary>
+    public async Task<SealResetResult> ResetKeyFamilyAsync(
+        OwnerAuthProof? ownerAuthProof,
+        TpmResetAuthorizationPlan authorizationPlan,
+        CancellationToken ct = default)
+    {
+        if (authorizationPlan is null
+            || !string.Equals(
+                authorizationPlan.FixedHelperSubcommand,
+                TpmResetStateMachine.FixedHelperSubcommand,
+                StringComparison.Ordinal)
+            || !IsLowerSha256Hex(authorizationPlan.ExpectedResetDigest)
+            || !authorizationPlan.UnverifiedBansPreserved)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "invalid-reset-plan");
+        }
+
+        if (ownerAuthProof is null)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "owner-auth-required");
+        }
+
+        if (!ownerAuthProof.Consume(authorizationPlan.ExpectedResetDigest))
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "owner-auth-invalid");
+        }
+
+        var exec = await InvokeFixedAsync(
+            TpmResetStateMachine.FixedHelperSubcommand,
+            "{\"version\":1}",
+            ct,
+            timeoutOverride: _resetTimeout).ConfigureAwait(false);
+
+        if (exec.TimedOut)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "helper-seal-timeout");
+        }
+        if (exec.OutputOverflow)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "helper-seal-output-overflow");
+        }
+        if (string.Equals(exec.Stderr, "helper-staged-digest-mismatch", StringComparison.Ordinal))
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "helper-staged-digest-mismatch");
+        }
+        if (string.IsNullOrWhiteSpace(exec.Stdout) || Encoding.UTF8.GetByteCount(exec.Stdout) > MaxStdoutBytes)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "helper-seal-malformed-response");
+        }
+
+        using var doc = StrictJson.ParseStrict(Encoding.UTF8.GetBytes(exec.Stdout));
+        if (doc is null
+            || doc.RootElement.ValueKind != JsonValueKind.Object
+            || !ValidateCommonHeader(doc.RootElement, TpmResetStateMachine.FixedHelperSubcommand))
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "helper-seal-malformed-response");
+        }
+
+        var root = doc.RootElement;
+        var keyAclPosture = NormalizeKeyAclPosture(ReadOptionalString(root, "keyAclPosture"));
+        var ok = exec.ExitCode == 0
+            && root.TryGetProperty("ok", out var okEl)
+            && okEl.ValueKind == JsonValueKind.True;
+
+        var deletedCount = 0;
+        if (root.TryGetProperty("deletedKeyCount", out var dcEl))
+        {
+            if (!StrictJson.TryGetSafeInt64(dcEl, out var dcLong) || dcLong < 0 || dcLong > int.MaxValue)
+            {
+                return new SealResetResult(Ok: false, KeyAclPosture: keyAclPosture, ErrorCode: "helper-seal-malformed-response");
+            }
+            deletedCount = (int)dcLong;
+        }
+
+        ulong? challengedGen = null;
+        if (root.TryGetProperty("challengedGeneration", out var cgEl) && cgEl.ValueKind != JsonValueKind.Null)
+        {
+            if (!StrictJson.TryGetSafeInt64(cgEl, out var cgLong) || cgLong < 1)
+            {
+                return new SealResetResult(Ok: false, KeyAclPosture: keyAclPosture, ErrorCode: "helper-seal-malformed-response");
+            }
+            challengedGen = (ulong)cgLong;
+        }
+
+        var errorCode = ReadOptionalString(root, "errorCode");
+        if (!ok)
+        {
+            return new SealResetResult(
+                Ok: false,
+                DeletedKeyCount: 0,
+                ChallengedGeneration: challengedGen,
+                KeyAclPosture: keyAclPosture,
+                ErrorCode: errorCode ?? "helper-seal-reset-failed");
+        }
+
+        if (deletedCount < 1 || challengedGen is null)
+        {
+            return new SealResetResult(
+                Ok: false,
+                DeletedKeyCount: 0,
+                ChallengedGeneration: null,
+                KeyAclPosture: keyAclPosture,
+                ErrorCode: "helper-seal-malformed-response");
+        }
+
+        return new SealResetResult(
+            Ok: true,
+            DeletedKeyCount: deletedCount,
+            ChallengedGeneration: challengedGen,
+            KeyAclPosture: keyAclPosture,
+            ErrorCode: null);
     }
 
     private async Task<HelperSealMutateOutcome> MutateSealAsync(
@@ -567,7 +750,11 @@ public sealed class HelperSealClient : IHelperSealClient
             ErrorCode: null);
     }
 
-    private Task<HelperCommandExecutionResult> InvokeFixedAsync(string subcommand, string stdinJson, CancellationToken ct)
+    private Task<HelperCommandExecutionResult> InvokeFixedAsync(
+        string subcommand,
+        string stdinJson,
+        CancellationToken ct,
+        TimeSpan? timeoutOverride = null)
     {
         if (!AllowedSubcommands.Contains(subcommand))
         {
@@ -580,7 +767,36 @@ public sealed class HelperSealClient : IHelperSealClient
         }
         // Scrub child environment strictly: keep only minimal Windows system variables, zero BROWX_* or NODE_OPTIONS.
         var scrubbedEnv = DaemonEnvHandoffModel.ScrubWindowsChildEnv(_inheritedEnv);
-        return _runner.RunFixedCommandAsync(_stagedHelperPath, subcommand, stdinJson, scrubbedEnv, _timeout, ct);
+        return _runner.RunFixedCommandAsync(
+            _stagedHelperPath,
+            subcommand,
+            stdinJson,
+            scrubbedEnv,
+            timeoutOverride ?? _timeout,
+            ct);
+    }
+
+    private static string NormalizeKeyAclPosture(string? raw) => raw switch
+    {
+        "msix-package-acl" => "msix-package-acl",
+        "unpackaged-same-user" => "unpackaged-same-user",
+        _ => "unknown",
+    };
+
+    private static bool IsLowerSha256Hex(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length != 64)
+        {
+            return false;
+        }
+        foreach (var ch in value)
+        {
+            if (ch is not ((>= '0' and <= '9') or (>= 'a' and <= 'f')))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool ValidateCommonHeader(JsonElement root, string expectedCommand) =>

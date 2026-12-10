@@ -198,6 +198,12 @@ public sealed class WindowsDaemonSettingsWriterTests
                 EnforcedPermaban: VerifiedPermabanSet.MergeEnforcedPermaban(VerifiedPermaban, UnverifiedPermaban),
                 ErrorCode: ReadErrorCode));
 
+        public Task<SealResetResult> ResetKeyFamilyAsync(
+            OwnerAuthProof? ownerAuthProof,
+            TpmResetAuthorizationPlan authorizationPlan,
+            CancellationToken ct = default) =>
+            Task.FromResult(new SealResetResult(Ok: false, ErrorCode: "seal-reset-not-required"));
+
         private static byte[] CreateDeterministicKey(byte seed)
         {
             var buf = new byte[DesktopSealModel.SealKeyBytes];
