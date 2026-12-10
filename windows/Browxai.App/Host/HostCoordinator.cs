@@ -65,6 +65,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     public bool IsPrimaryInstance => _singleInstance?.IsPrimaryInstance == true;
     public bool DesktopListsOutOfSync =>
         _desktopListsSyncTracker.DesktopListsOutOfSync || (_boundOperatorServer?.DesktopListsOutOfSync == true);
+    public string? LastPersistWarningCode { get; private set; }
+    public string? LastRollbackErrorCode { get; private set; }
 
     public HostCoordinator(DispatcherQueue dispatcher)
     {
@@ -324,6 +326,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             _sealFailureCode = outcome.EffectiveRecord?.SettingsFile.SealFailureCode;
             if (outcome.Ok)
             {
+                // Restarted daemon loads fresh verified lists from disk/TPM; clear any prior stale pending lists.
+                _desktopListsSyncTracker.Clear();
                 RefreshSettingsWriter();
                 BindOperatorPipeServer(_supervisor.OperatorServer);
                 _feedback = null;
@@ -349,6 +353,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             _pendingAction = TrayPendingAction.StopDaemon;
             _feedback = null;
+            _desktopListsSyncTracker.Clear();
             DismissActivePromptOnDisconnect();
             UnbindOperatorPipeServer();
             RefreshTrayUi();
@@ -526,10 +531,6 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         server.ConnectionClosed += OnOperatorConnectionClosed;
         server.ChannelAttacked += OnOperatorChannelAttacked;
         server.DesktopListsOutOfSyncChanged += OnDesktopListsOutOfSyncChanged;
-        if (_desktopListsSyncTracker.PendingLists is { } pending)
-        {
-            server.QueuePendingDesktopLists(pending);
-        }
     }
 
     private void UnbindOperatorPipeServer()
@@ -561,11 +562,34 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             return;
         }
-        var flushed = await _desktopListsSyncTracker.FlushPendingAsync(server).ConfigureAwait(false);
+        var flushed = await _desktopListsSyncTracker
+            .FlushPendingAsync(
+                server,
+                resolveFreshLists: ResolveFreshVerifiedDesktopListsAsync,
+                writeTimeout: OperatorPipeServer.DefaultWriteTimeout)
+            .ConfigureAwait(false);
         if (flushed)
         {
             EnqueueUi(RefreshTrayUi);
         }
+    }
+
+    private async Task<OperatorDesktopLists?> ResolveFreshVerifiedDesktopListsAsync(CancellationToken ct)
+    {
+        using var lease = _settingsWriterSlot.AcquireLease();
+        if (lease is null)
+        {
+            return null;
+        }
+        var read = await lease.Writer.ReadSettingsWithSealAsync(ct).ConfigureAwait(false);
+        if (!read.Ok || read.ParsedSettings is null || !read.SealVerification.AllowsFileDesktopAllows)
+        {
+            return null;
+        }
+        var enforced = DaemonEnvHandoffModel.UnionDesktopLists(
+            read.EnforcedPermaban,
+            _supervisor?.LastEnforcedPermaban ?? []);
+        return DaemonSettingsWriter.BuildOperatorDesktopLists(read.ParsedSettings, enforced);
     }
 
     private void OnOperatorRequestPresented(OperatorRequest request) =>
@@ -843,7 +867,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             sealClient: sealClient,
             isConfigReadOnlyProvider: () => _supervisor?.IsConfigReadOnly == true,
             pathResolver: WindowsPathResolver.Default,
-            windowsSelf: _selfIdentity);
+            windowsSelf: _selfIdentity,
+            sharedWriteLock: _settingsWriterSlot.SharedWriteLock);
         // Never dispose a previous writer while a write is in flight; swap drains retired leases cleanly.
         _settingsWriterSlot.Swap(nextWriter);
     }
@@ -880,11 +905,13 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                     operatorSender: _boundOperatorServer,
                     usageStore: _usageStore,
                     effectivePermabanIds: _supervisor?.LastEnforcedPermaban,
-                    syncTracker: _desktopListsSyncTracker)
+                    syncTracker: _desktopListsSyncTracker,
+                    sendDesktopListsTimeout: OperatorPipeServer.DefaultWriteTimeout)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            _desktopListsSyncTracker.Clear();
             outcome = new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
@@ -898,17 +925,31 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             {
                 return;
             }
+            LastPersistWarningCode = outcome.WarningCode;
+            LastRollbackErrorCode = outcome.RolledBackToBackup ? outcome.ErrorCode : null;
+
             var effects = _promptFlow.PersistenceFinished(requestId, outcome.PersistResult);
-            if (outcome.PersistResult == DesktopAlwaysAllowPersistResult.Saved && outcome.DesktopListsOutOfSync)
+            string? overrideNotice = null;
+            if (outcome.RolledBackToBackup && !string.IsNullOrWhiteSpace(outcome.ErrorCode))
             {
-                // Saved to disk, but live pipe delivery failed: do NOT claim the allow is live immediately;
-                // report honest pending-sync / restart wording until reconnect resend succeeds.
-                var pendingNotice = LocalizedAppStrings.Render(_strings, "settings-write.saved-after-restart");
+                overrideNotice = HostStringRenderer.FormatInvalidSettingsProposal(_strings, outcome.ErrorCode);
+            }
+            else if (outcome.PersistResult == DesktopAlwaysAllowPersistResult.Saved && !string.IsNullOrWhiteSpace(outcome.WarningCode))
+            {
+                overrideNotice = HostStringRenderer.FormatInvalidSettingsProposal(_strings, outcome.WarningCode);
+            }
+            else if (outcome.PersistResult == DesktopAlwaysAllowPersistResult.Saved && outcome.DesktopListsOutOfSync)
+            {
+                overrideNotice = LocalizedAppStrings.Render(_strings, "settings-write.saved-after-restart");
+            }
+
+            if (overrideNotice is not null)
+            {
                 var adjusted = new List<PromptUIEffect>(effects.Count);
                 foreach (var effect in effects)
                 {
                     adjusted.Add(effect.Kind == PromptUIEffectKind.Notice
-                        ? PromptUIEffect.FromNotice(pendingNotice)
+                        ? PromptUIEffect.FromNotice(overrideNotice)
                         : effect);
                 }
                 effects = adjusted;

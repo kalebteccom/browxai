@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -416,6 +417,9 @@ public sealed class DaemonSettingsWriter : IDisposable
     public const string BackupFileName = "daemon-settings.json.bak";
     public const int MaxSettingsFileBytes = 8 * 1024 * 1024;
 
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SharedDirectoryWriteLocks =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private readonly string _stateDirectory;
     private readonly IHelperSealClient _sealClient;
     private readonly Func<bool> _isConfigReadOnlyProvider;
@@ -424,7 +428,7 @@ public sealed class DaemonSettingsWriter : IDisposable
     private readonly WindowsRuntimeSelfIdentity? _windowsSelf;
     private readonly Func<DateTimeOffset> _utcNowProvider;
     private readonly Action? _beforeToctouReReadHook;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock;
     private bool _disposed;
 
     public string StateDirectory => _stateDirectory;
@@ -439,7 +443,8 @@ public sealed class DaemonSettingsWriter : IDisposable
         IWindowsPathResolver? pathResolver = null,
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         Func<DateTimeOffset>? utcNowProvider = null,
-        Action? beforeToctouReReadHook = null)
+        Action? beforeToctouReReadHook = null,
+        SemaphoreSlim? sharedWriteLock = null)
     {
         if (string.IsNullOrWhiteSpace(stateDirectory))
         {
@@ -454,6 +459,13 @@ public sealed class DaemonSettingsWriter : IDisposable
         _windowsSelf = windowsSelf;
         _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
         _beforeToctouReReadHook = beforeToctouReReadHook;
+        _writeLock = sharedWriteLock ?? GetSharedWriteLock(stateDirectory);
+    }
+
+    internal static SemaphoreSlim GetSharedWriteLock(string stateDirectory)
+    {
+        var key = Path.GetFullPath(stateDirectory).TrimEnd('\\', '/');
+        return SharedDirectoryWriteLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
     }
 
     /// <summary>
@@ -1129,7 +1141,7 @@ public sealed class DaemonSettingsWriter : IDisposable
         return VerifiedPermabanSet.FromVerifiedEntries(next);
     }
 
-    internal static OperatorDesktopLists BuildOperatorDesktopLists(
+    public static OperatorDesktopLists BuildOperatorDesktopLists(
         DaemonSettings committedSettings,
         IReadOnlyList<string> enforcedPermaban)
     {
@@ -1219,18 +1231,18 @@ public sealed class DaemonSettingsWriter : IDisposable
             return;
         }
         _disposed = true;
-        _writeLock.Dispose();
+        // _writeLock is shared across writer instances for the same state directory; do not dispose it here.
     }
 }
 
 /// <summary>
-/// Thread-safe, ref-counted holder for <see cref="DaemonSettingsWriter"/> so
-/// <c>HostCoordinator.RefreshSettingsWriter</c> can swap in a fresh writer immediately
-/// without ever disposing a writer that still has an in-flight write! Retired writers
-/// are disposed automatically the instant their last active lease exits.
+/// Thread-safe, ref-counted holder for <see cref="DaemonSettingsWriter"/> owning a shared
+/// cross-instance write <see cref="SemaphoreSlim"/> so retired and newly swapped writers
+/// serialize across the full read/compare/seal/replace/rollback critical section.
 /// </summary>
 public sealed class ManagedSettingsWriterSlot : IDisposable
 {
+    public SemaphoreSlim SharedWriteLock { get; } = new(1, 1);
     internal sealed class Entry
     {
         public DaemonSettingsWriter Writer { get; }
@@ -1433,7 +1445,29 @@ public sealed class DesktopListsSyncTracker
         }
     }
 
-    public async Task<bool> FlushPendingAsync(IOperatorDesktopListsSender? sender, CancellationToken ct = default)
+    public void Clear()
+    {
+        var cleared = false;
+        lock (_gate)
+        {
+            _pending = null;
+            if (_outOfSync)
+            {
+                _outOfSync = false;
+                cleared = true;
+            }
+        }
+        if (cleared)
+        {
+            OutOfSyncChanged?.Invoke(false);
+        }
+    }
+
+    public async Task<bool> FlushPendingAsync(
+        IOperatorDesktopListsSender? sender,
+        Func<CancellationToken, Task<OperatorDesktopLists?>>? resolveFreshLists = null,
+        TimeSpan? writeTimeout = null,
+        CancellationToken ct = default)
     {
         OperatorDesktopLists? snapshot;
         lock (_gate)
@@ -1448,21 +1482,53 @@ public sealed class DesktopListsSyncTracker
         {
             return false;
         }
-        bool sent;
-        try
+
+        var toSend = snapshot;
+        if (resolveFreshLists is not null)
         {
-            sent = await sender.SendDesktopListsAsync(snapshot, ct).ConfigureAwait(false);
+            try
+            {
+                var fresh = await resolveFreshLists(ct).ConfigureAwait(false);
+                if (fresh is null)
+                {
+                    Clear();
+                    return false;
+                }
+                toSend = fresh;
+            }
+            catch
+            {
+                return false;
+            }
         }
-        catch
-        {
-            sent = false;
-        }
+
+        var sent = await SendDesktopListsBoundedAsync(sender, toSend, writeTimeout, ct).ConfigureAwait(false);
         if (!sent)
         {
             return false;
         }
         MarkSynced(snapshot);
         return true;
+    }
+
+    internal static async Task<bool> SendDesktopListsBoundedAsync(
+        IOperatorDesktopListsSender sender,
+        OperatorDesktopLists lists,
+        TimeSpan? writeTimeout,
+        CancellationToken ct)
+    {
+        var timeout = writeTimeout is { } t && t > TimeSpan.Zero ? t : OperatorPipeServer.DefaultWriteTimeout;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            var sendTask = sender.SendDesktopListsAsync(lists, timeoutCts.Token);
+            return await sendTask.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
     }
 }
 
@@ -1473,7 +1539,8 @@ public sealed record AlwaysAllowCoordinationOutcome(
     string? ErrorCode = null,
     string? WarningCode = null,
     bool DesktopListsOutOfSync = false,
-    OperatorDesktopLists? UpdatedDesktopLists = null);
+    OperatorDesktopLists? UpdatedDesktopLists = null,
+    bool RolledBackToBackup = false);
 
 /// <summary>
 /// Pure-testable RFC 0025 P8 Always Allow persistence &amp; desktop-open gate coordinator
@@ -1536,6 +1603,7 @@ public static class AlwaysAllowPersistenceCoordinator
         DesktopUsageStore? usageStore,
         IReadOnlyList<string>? effectivePermabanIds = null,
         DesktopListsSyncTracker? syncTracker = null,
+        TimeSpan? sendDesktopListsTimeout = null,
         CancellationToken ct = default)
     {
         if (writer is null
@@ -1543,6 +1611,7 @@ public static class AlwaysAllowPersistenceCoordinator
             || string.IsNullOrWhiteSpace(requestId)
             || string.IsNullOrWhiteSpace(appIdentity))
         {
+            syncTracker?.Clear();
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
@@ -1564,6 +1633,7 @@ public static class AlwaysAllowPersistenceCoordinator
         }
         catch (Exception ex)
         {
+            syncTracker?.Clear();
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
@@ -1573,11 +1643,14 @@ public static class AlwaysAllowPersistenceCoordinator
 
         if (!writeOutcome.Ok || writeOutcome.Result != DesktopAlwaysAllowPersistResult.Saved)
         {
+            syncTracker?.Clear();
+            var code = writeOutcome.ErrorCode ?? "persist-failed";
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
                 RecordedUsage: false,
-                ErrorCode: writeOutcome.ErrorCode ?? "persist-failed");
+                ErrorCode: code,
+                RolledBackToBackup: string.Equals(code, "post-replace-dacl-rolled-back", StringComparison.Ordinal));
         }
 
         var sentLists = false;
@@ -1587,16 +1660,9 @@ public static class AlwaysAllowPersistenceCoordinator
             syncTracker?.MarkOutOfSync(writeOutcome.UpdatedDesktopLists);
             if (operatorSender is not null)
             {
-                try
-                {
-                    sentLists = await operatorSender
-                        .SendDesktopListsAsync(writeOutcome.UpdatedDesktopLists, ct)
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    sentLists = false;
-                }
+                sentLists = await DesktopListsSyncTracker
+                    .SendDesktopListsBoundedAsync(operatorSender, writeOutcome.UpdatedDesktopLists, sendDesktopListsTimeout, ct)
+                    .ConfigureAwait(false);
             }
             if (sentLists)
             {

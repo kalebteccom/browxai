@@ -132,6 +132,8 @@ public sealed class DesktopUsageStore
             var merged = MergePendingOverBase(baseUsage);
             if (merged is null)
             {
+                // Quarantine/clear poisoned pending state so subsequent RecordUse calls recover cleanly.
+                _pendingUpdates.Clear();
                 return DesktopUsageWriteOutcome.Failure("invalid-entry", baseUsage);
             }
 
@@ -143,6 +145,7 @@ public sealed class DesktopUsageStore
             var encoded = DesktopUsageModel.Encode(merged, DoctorFindingPlatform.Windows, _windowsSelf);
             if (encoded is null)
             {
+                _pendingUpdates.Clear();
                 return DesktopUsageWriteOutcome.Failure("usage-encode-failed", baseUsage);
             }
 
@@ -218,6 +221,14 @@ public sealed class DesktopUsageStore
             merged = next;
         }
         return merged;
+    }
+
+    internal void InjectPendingForTest(string rawKey, DateTimeOffset timestamp)
+    {
+        lock (_gate)
+        {
+            _pendingUpdates[rawKey] = timestamp;
+        }
     }
 
     private DesktopUsageReadOutcome ReadCore()

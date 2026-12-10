@@ -1503,15 +1503,20 @@ public static class WindowsSecurityPrimitives
             {
                 return false;
             }
+            // Enforce strict D:P on the restored file; never swallow DACL failure or leave a non-D:P file on disk.
             try
             {
                 EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, dpSecurityDescriptor);
+                if (VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                {
+                    return true;
+                }
             }
             catch
             {
-                // Prior generation bytes are already restored on disk (fails closed as StaleGeneration).
+                // Fall through to fail-closed removal below.
             }
-            return true;
+            return TryRemoveNewlyCreatedTargetWin32(targetPath);
         }
         catch
         {

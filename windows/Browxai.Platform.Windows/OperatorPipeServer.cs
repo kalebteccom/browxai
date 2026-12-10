@@ -23,7 +23,8 @@ public sealed record OperatorPipeServerOptions(
     WindowsRuntimeSelfIdentity? WindowsSelfIdentity = null,
     string? PipeNameOverride = null,
     int MaxRejectionsPerWindow = OperatorPipeServer.DefaultMaxRejectionsPerWindow,
-    long RejectionWindowMs = OperatorPipeServer.DefaultRejectionWindowMs);
+    long RejectionWindowMs = OperatorPipeServer.DefaultRejectionWindowMs,
+    TimeSpan? WriteTimeout = null);
 
 /// <summary>
 /// Monotonic sliding-window rejection budget for pre-auth operator pipe probes.
@@ -103,6 +104,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     public const long DefaultRejectionWindowMs = 10_000;
     public const int PrePidWaitTimeoutMs = 500;
     public const string ChannelAttackedErrorCode = "daemon-channel-attacked";
+    public static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(3);
 
     private const uint PipeBufferBytes = 64 * 1024;
     private const int RejectedConnectBackoffMs = 50;
@@ -115,6 +117,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _pidReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _requireExpectedPidBeforeVerify;
+    private readonly TimeSpan _writeTimeout;
 
     private NamedPipeServerStream? _stream;
     private Task? _serveTask;
@@ -163,6 +166,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         _expectedDaemonPid = options.ExpectedDaemonPid;
         _expectedDaemonStartTime100ns = options.ExpectedDaemonStartTime100ns;
         _requireExpectedPidBeforeVerify = options.RequireExpectedDaemonPidBeforeVerify;
+        _writeTimeout = options.WriteTimeout is { } wt && wt > TimeSpan.Zero ? wt : DefaultWriteTimeout;
         _rejectionBudget = new MonotonicRejectionBudget(options.MaxRejectionsPerWindow, options.RejectionWindowMs);
         if (_expectedDaemonPid.HasValue || !_requireExpectedPidBeforeVerify)
         {
@@ -697,14 +701,18 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
 
     /// <summary>
     /// Serialize every pipe frame write behind a single async <see cref="SemaphoreSlim"/>
-    /// so concurrent <c>SendDesktopListsAsync</c>, <c>AnswerAsync</c>, and handshake/shutdown
-    /// writes can never interleave partial JSON lines on the named pipe.
+    /// with a strict bounded write timeout so a stalled daemon can never block
+    /// <c>PersistenceFinished</c>, prompt answers, or subsequent pipe frames.
     /// </summary>
     private async Task<bool> WriteFrameSerializedAsync(byte[] frameBytes, CancellationToken ct)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(_writeTimeout);
+        var token = timeoutCts.Token;
+
         try
         {
-            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            await _writeLock.WaitAsync(token).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -726,8 +734,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             {
                 return false;
             }
-            await stream.WriteAsync(frameBytes.AsMemory(), ct).ConfigureAwait(false);
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            await stream.WriteAsync(frameBytes.AsMemory(), token).ConfigureAwait(false);
+            await stream.FlushAsync(token).ConfigureAwait(false);
             return true;
         }
         catch
