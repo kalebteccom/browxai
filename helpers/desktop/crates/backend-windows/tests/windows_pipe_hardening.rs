@@ -303,8 +303,8 @@ fn live_ntfs_endpoint_file_enforces_dp_acl_stale_listener_refusal_and_cleanup() 
     let dead_err = read_endpoint_file_verified(&ep_path, &sid)
         .expect_err("stale endpoint with dead PID must fail closed");
     assert!(
-        dead_err.contains("endpoint-listener-stale"),
-        "expected endpoint-listener-stale, got: {dead_err}"
+        dead_err.contains("stale-endpoint"),
+        "expected stale-endpoint, got: {dead_err}"
     );
 
     // 2. Atomic rewrite deletes stale file and persists live listener record with strict D:P ACL.
