@@ -1015,4 +1015,101 @@ public sealed class WindowsLiveIntegrationTests
         Assert.True(proc.WaitForExit(30_000), "Set-AuthenticodeSignature timed out.");
         Assert.True(proc.ExitCode == 0, $"Set-AuthenticodeSignature failed (rc={proc.ExitCode}): {stdout} {stderr}");
     }
+
+    [Fact]
+    public void LiveWin32SddlEqualSidResolvesLocalAdminLaAndWellKnownAliasesStrictly()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        RunLiveSddlAliasEqualSidTestsWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RunLiveSddlAliasEqualSidTestsWin32()
+    {
+        // Resolve the machine's actual local Administrator RID-500 numeric SID (S-1-5-21-...-500).
+        Assert.True(
+            WindowsSecurityPrimitives.NativeMethods.ConvertStringSidToSidW("LA", out var laSidPtr)
+            && laSidPtr != IntPtr.Zero);
+        using var laSidGuard = new SafeLocalAllocHandle(laSidPtr);
+        Assert.True(
+            WindowsSecurityPrimitives.NativeMethods.ConvertSidToStringSidW(laSidPtr, out var laStrPtr)
+            && laStrPtr != IntPtr.Zero);
+        using var laStrGuard = new SafeLocalAllocHandle(laStrPtr);
+        var localAdminSid = Marshal.PtrToStringUni(laStrPtr)!;
+        Assert.StartsWith("S-1-5-21-", localAdminSid, StringComparison.Ordinal);
+        Assert.EndsWith("-500", localAdminSid, StringComparison.Ordinal);
+
+        // Accepted when expectedSid matches this machine's real local Administrator RID-500 SID.
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019b;;;LA)", localAdminSid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019b;;;LA)", localAdminSid, singleInstance: false));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019f;;;LA)", localAdminSid, singleInstance: false));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;FRFW;;;LA)", localAdminSid, singleInstance: false));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;FRFW;;;LA)", localAdminSid, singleInstance: true));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", localAdminSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;GA;;;LA)", localAdminSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;OICI;FA;;;LA)", localAdminSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;0x1f0001;;;LA)", localAdminSid));
+
+        // Refused for any other user SID, including a foreign domain RID-500 SID, BA, SY, and current user if non-500.
+        var currentSid = WindowsSecurityPrimitives.GetCurrentUserSid();
+        var wrongSids = new List<string>
+        {
+            "S-1-5-21-3623811015-3361044348-30300820-1013",
+            "S-1-5-21-111-222-333-500",
+            "S-1-5-32-544",
+            "S-1-5-18",
+        };
+        if (!string.Equals(currentSid, localAdminSid, StringComparison.OrdinalIgnoreCase))
+        {
+            wrongSids.Add(currentSid);
+        }
+        foreach (var wrong in wrongSids)
+        {
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019b;;;LA)", wrong, singleInstance: true));
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", wrong));
+            Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;0x1f0001;;;LA)", wrong));
+        }
+
+        // Refused even for localAdminSid when unprotected, D:PAI, multi-ACE, OW/WD/AU, deny ACE, SACL, or wider mask.
+        var badLaPipes = new[]
+        {
+            "O:LAD:P(A;;0x12019b;;;LA)(A;;0x12019b;;;WD)",
+            "O:LAD:P(A;;0x12019b;;;LA)(A;;0x12019b;;;AU)",
+            "O:LAD:P(A;;0x12019b;;;OW)",
+            "O:LAD:(A;;0x12019b;;;LA)",
+            "O:LAD:PAI(A;;0x12019b;;;LA)",
+            "O:LAD:P(A;;GA;;;LA)",
+            "O:LAD:P(A;;FA;;;LA)",
+            "O:LAD:P(A;OICI;0x12019b;;;LA)",
+            "O:LAD:P(D;;0x12019b;;;LA)",
+            "O:LAD:P",
+            "O:LAD:NO_ACCESS_CONTROL",
+            "O:LAD:P(A;;0x12019b;;;LA)S:(AU;FA;GA;;;WD)",
+        };
+        foreach (var bad in badLaPipes)
+        {
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(bad, localAdminSid, singleInstance: true));
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(bad, localAdminSid, singleInstance: false));
+        }
+
+        var badLaFs = new[]
+        {
+            "O:LAD:P(A;;FA;;;LA)(A;;FA;;;WD)",
+            "O:LAD:P(A;;FA;;;OW)",
+            "O:LAD:(A;;FA;;;LA)",
+            "O:LAD:PAI(A;;FA;;;LA)",
+            "O:LAD:P(D;;FA;;;LA)",
+            "O:LAD:P",
+            "O:LAD:NO_ACCESS_CONTROL",
+            "O:LAD:P(A;;FA;;;LA)S:(AU;FA;GA;;;WD)",
+        };
+        foreach (var bad in badLaFs)
+        {
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(bad, localAdminSid));
+        }
+    }
 }

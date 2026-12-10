@@ -16,8 +16,8 @@ use std::ptr;
 use std::thread;
 
 use browxai_desktop_backend_windows::endpoint::win32_fs::{
-    read_endpoint_file_verified, read_path_owner_dacl_sddl, write_endpoint_file_atomic,
-    EndpointFileGuard,
+    read_endpoint_file_verified, read_path_owner_dacl_sddl, verify_path_no_reparse_and_owner_sddl,
+    write_endpoint_file_atomic, EndpointFileGuard,
 };
 use browxai_desktop_backend_windows::endpoint::{PipeEndpointRecord, PIPE_ENDPOINT_VERSION};
 use browxai_desktop_backend_windows::pipe::client::{
@@ -25,6 +25,7 @@ use browxai_desktop_backend_windows::pipe::client::{
 };
 use browxai_desktop_backend_windows::pipe::server::{
     current_process_creation_time_100ns, current_user_sid, generate_nonce_hex,
+    verify_pipe_handle_security_descriptor,
 };
 use browxai_desktop_backend_windows::pipe::{
     build_pipe_owner_and_dacl_sddl, pipe_name_for_role, validate_user_only_fs_sddl,
@@ -150,7 +151,19 @@ fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip(
     let server_pipe =
         create_test_pipe(&pipe_name, &sid, PipeInstanceMode::SingleInstance).expect("first pipe");
 
-    // 1. Live kernel SDDL read-back must be strict SingleInstance D:P owner-only (never MultiInstance/GA/FA/D:PAI).
+    // 1. Live kernel binary SD + SDDL read-back must be strict SingleInstance D:P owner-only
+    //    verified via EqualSid (accepting SDDL aliases such as LA when running as RID-500 admin,
+    //    never accepting MultiInstance/GA/FA/D:PAI).
+    assert!(
+        verify_pipe_handle_security_descriptor(server_pipe, &sid, PipeInstanceMode::SingleInstance)
+            .is_ok(),
+        "live SingleInstance pipe binary SD failed EqualSid verification"
+    );
+    assert!(
+        verify_pipe_handle_security_descriptor(server_pipe, &sid, PipeInstanceMode::MultiInstance)
+            .is_err(),
+        "live SingleInstance pipe binary SD must not pass MultiInstance verification"
+    );
     let live_sddl = read_handle_sddl(server_pipe);
     assert!(
         !live_sddl.contains("D:PAI"),
@@ -214,6 +227,16 @@ fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip(
     let multi_pipe = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce_m).expect("multi pipe");
     let multi_h =
         create_test_pipe(&multi_pipe, &sid, PipeInstanceMode::MultiInstance).expect("multi pipe");
+    assert!(
+        verify_pipe_handle_security_descriptor(multi_h, &sid, PipeInstanceMode::MultiInstance)
+            .is_ok(),
+        "live MultiInstance pipe binary SD failed EqualSid verification"
+    );
+    assert!(
+        verify_pipe_handle_security_descriptor(multi_h, &sid, PipeInstanceMode::SingleInstance)
+            .is_err(),
+        "live MultiInstance pipe binary SD must not pass SingleInstance verification"
+    );
     let multi_sddl = read_handle_sddl(multi_h);
     assert!(
         !multi_sddl.contains(";GA;") && !multi_sddl.contains(";FA;"),
@@ -352,6 +375,11 @@ fn live_ntfs_endpoint_file_enforces_dp_acl_stale_listener_refusal_and_cleanup() 
             .parent()
             .expect("Browxai dir"),
     ] {
+        assert!(
+            verify_path_no_reparse_and_owner_sddl(check_path, &sid).is_ok(),
+            "binary NTFS SD verification failed on {}",
+            check_path.display()
+        );
         let sddl = read_path_owner_dacl_sddl(check_path).expect("read sddl");
         assert!(
             !sddl.contains("D:PAI"),

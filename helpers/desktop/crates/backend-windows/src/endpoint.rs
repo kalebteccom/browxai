@@ -186,11 +186,11 @@ pub mod win32_fs {
 
     use crate::pipe::server::{
         build_owner_only_sd, current_process_security, generate_nonce_hex,
-        inspect_process_security, to_wide_nul, HandleGuard, LocalAllocGuard,
+        inspect_process_security, to_wide_nul, verify_fs_security_descriptor, HandleGuard,
+        LocalAllocGuard,
     };
     use crate::pipe::{
-        sid_hash, validate_user_only_fs_sddl, verify_peer_security, ExpectedPeerPolicy,
-        SECURITY_MANDATORY_MEDIUM_RID,
+        sid_hash, verify_peer_security, ExpectedPeerPolicy, SECURITY_MANDATORY_MEDIUM_RID,
     };
 
     use super::{
@@ -252,14 +252,34 @@ pub mod win32_fs {
     }
 
     /// Verify `path` has zero reparse points and carries a strict protected
-    /// owner-only `D:P` DACL matching `expected_sid`.
+    /// owner-only `D:P` DACL matching `expected_sid` by inspecting the binary
+    /// `SECURITY_DESCRIPTOR` from `GetNamedSecurityInfoW` via `EqualSid`.
     pub fn verify_path_no_reparse_and_owner_sddl(
         path: &Path,
         expected_sid: &str,
     ) -> Result<(), String> {
         reject_reparse_point(path)?;
-        let sddl = read_path_owner_dacl_sddl(path)?;
-        validate_user_only_fs_sddl(&sddl, expected_sid)
+        let wide = to_wide_nul(&path.to_string_lossy());
+        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+        let flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        // SAFETY: `wide` is NUL-terminated UTF-16; `sd` is guarded by LocalAllocGuard.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                PCWSTR(wide.as_ptr()),
+                SE_FILE_OBJECT,
+                flags,
+                None,
+                None,
+                None,
+                None,
+                &mut sd,
+            )
+        };
+        if status.0 != 0 || sd.0.is_null() {
+            return Err(format!("GetNamedSecurityInfoW failed (err={}).", status.0));
+        }
+        let _sd_guard = LocalAllocGuard(HLOCAL(sd.0));
+        verify_fs_security_descriptor(sd, expected_sid)
     }
 
     /// Verify the full `Browxai\` and `Browxai\run\` parent chain (when present)
