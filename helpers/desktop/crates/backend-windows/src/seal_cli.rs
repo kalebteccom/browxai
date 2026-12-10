@@ -722,10 +722,9 @@ pub mod win32_cli {
                     });
                 }
 
-                let key_result = if cmd == SealSubcommand::Rotate {
-                    generate_seal_key_bytes()
-                } else if !store_path.exists()
-                    && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
+                let key_result = if cmd == SealSubcommand::Rotate
+                    || (!store_path.exists()
+                        && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean))
                 {
                     generate_seal_key_bytes()
                 } else {
