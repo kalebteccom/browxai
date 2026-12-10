@@ -495,6 +495,8 @@ pub mod server {
     }
 
     pub(crate) struct HandleGuard(pub HANDLE);
+    // SAFETY: Win32 kernel HANDLEs are process-wide object handles safe to move across threads.
+    unsafe impl Send for HandleGuard {}
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
