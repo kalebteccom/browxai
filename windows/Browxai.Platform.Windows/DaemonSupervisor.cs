@@ -4,10 +4,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Browxai.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace Browxai.Platform.Windows;
 
@@ -17,6 +21,7 @@ namespace Browxai.Platform.Windows;
 public interface ISupervisedProcess : IDisposable
 {
     int Pid { get; }
+    ulong? CreationTime100ns { get; }
     bool HasExited { get; }
     int? ExitCode { get; }
     event Action<int>? Exited;
@@ -82,15 +87,18 @@ public sealed record HelperStopOutcome(
 /// 4. Mints per-start CSPRNG nonces for <c>\\.\pipe\browxai-daemon-&lt;sid-hash&gt;-&lt;nonce&gt;</c>
 ///    and <c>\\.\pipe\browxai-operator-&lt;sid-hash&gt;-&lt;nonce&gt;</c> plus a fresh 256-bit
 ///    <c>BROWX_OPERATOR_TOKEN</c>.
-///    Secret handoff note (S16, RFC 0028 §5.3 &amp; §7.3): <c>BROWX_OPERATOR_TOKEN</c> is handed
-///    to the child daemon strictly via its process environment (never on the command line, never
-///    written to disk, never logged, cleared from the launcher's transient env dictionary right
-///    after spawn, and stripped immediately by Node's <c>takeOperatorEnv()</c>). Same-user PEB
-///    env inspection remains a documented Windows residual until an inherited-handle/file handoff
-///    lands in the daemon.
-/// 5. Spawns Node inside a <see cref="JobObjectHandle"/> (<c>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</c>)
-///    with <c>CreateNoWindow = true</c> and zero elevation, writes <c>daemon-effective.json</c>
-///    with RFC 0023 S6 redaction and <c>sealKeyStrength</c>, and exposes G13 desktop-helper Stop.
+///    Secret handoff note (S16, RFC 0028 sections 5.3 &amp; 7.3): <c>BROWX_OPERATOR_TOKEN</c> is handed
+///    to the child daemon via its process environment (never on the command line, never written to
+///    disk, never logged; cleared from the launcher's transient env dictionary and native Unicode
+///    environment block immediately after spawn, and stripped on startup by Node's
+///    <c>takeOperatorEnv()</c>). Same-user PEB inspection remains a documented Windows residual
+///    in <c>docs/threat-model.md</c> until an inherited-handle handoff lands in the daemon.
+/// 5. Spawns Node on Windows with <c>CreateProcessW(CREATE_SUSPENDED | CREATE_NO_WINDOW)</c>,
+///    assigns it to a <see cref="JobObjectHandle"/> (<c>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</c>)
+///    and captures its exact <c>GetProcessTimes</c> creation timestamp BEFORE calling
+///    <c>ResumeThread</c>, pins <c>(pid, creationTime100ns)</c> on <see cref="OperatorPipeServer"/>,
+///    writes <c>daemon-effective.json</c> with RFC 0023 S6 redaction and <c>sealKeyStrength</c>,
+///    and exposes G13 desktop-helper Stop.
 /// </summary>
 public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 {
@@ -210,6 +218,20 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var scrubbedBase = DaemonEnvHandoffModel.ScrubWindowsChildEnv(inheritedEnv, ExtraAllowedInheritedForHandoff);
         var finalEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, scrubbedBase, includeSignerTeams: false);
 
+        // Enforce in-memory union of verified + unverified mirrored bans (fail closed) even when
+        // the seal store read failed and returned Unreadable; unverified bans are never written back.
+        if (sealOutcome.EnforcedPermaban.Count > 0)
+        {
+            var existingBans = finalEnv.TryGetValue(DaemonEnvHandoffModel.DesktopPermabanEnvKey, out var rawBans)
+                ? DaemonEnvHandoffModel.SplitEnvDesktopList(rawBans)
+                : [];
+            var mergedBans = DaemonEnvHandoffModel.UnionDesktopLists(existingBans, sealOutcome.EnforcedPermaban);
+            if (mergedBans.Count > 0)
+            {
+                finalEnv[DaemonEnvHandoffModel.DesktopPermabanEnvKey] = string.Join(",", mergedBans);
+            }
+        }
+
         // Hard line H5: preserve inherited BROWX_CONFIG_READONLY strictly (never clearable by app).
         if (IsConfigReadOnly && inheritedEnv.TryGetValue(ConfigReadOnlyEnvKey, out var roVal))
         {
@@ -261,12 +283,21 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                 daemonPipe,
             ];
 
-            var proc = _launcher.LaunchProcess(
-                _config.NodeExecutablePath,
-                args,
-                finalEnv,
-                workingDirectory: null,
-                jobObject: _jobObject);
+            ISupervisedProcess proc;
+            try
+            {
+                proc = _launcher.LaunchProcess(
+                    _config.NodeExecutablePath,
+                    args,
+                    finalEnv,
+                    workingDirectory: null,
+                    jobObject: _jobObject);
+            }
+            finally
+            {
+                // Clear operator token from the launcher's transient env dictionary immediately after spawn (S16).
+                finalEnv.Remove(DaemonEnvHandoffModel.OperatorTokenEnvKey);
+            }
 
             _daemonProcess = proc;
             ActiveDaemonPipeName = daemonPipe;
@@ -274,7 +305,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
             if (_operatorServer is not null && proc.Pid > 0)
             {
-                _operatorServer.SetExpectedDaemonPid(checked((uint)proc.Pid));
+                // Pin both daemon PID and exact GetProcessTimes creation timestamp captured before ResumeThread.
+                _operatorServer.SetExpectedDaemonPid(checked((uint)proc.Pid), proc.CreationTime100ns);
             }
 
             proc.Exited += OnDaemonProcessExited;
@@ -319,7 +351,6 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
-            // Clear operator token from the launcher's transient environment dictionary immediately after handoff (S16).
             finalEnv.Remove(DaemonEnvHandoffModel.OperatorTokenEnvKey);
         }
     }
@@ -602,9 +633,10 @@ internal sealed class ProcessSupervisedWrapper : ISupervisedProcess
     private readonly Process _process;
     private bool _disposed;
 
-    public ProcessSupervisedWrapper(Process process)
+    public ProcessSupervisedWrapper(Process process, ulong? creationTime100ns = null)
     {
         _process = process;
+        CreationTime100ns = creationTime100ns;
         _process.EnableRaisingEvents = true;
         _process.Exited += (_, _) =>
         {
@@ -622,6 +654,7 @@ internal sealed class ProcessSupervisedWrapper : ISupervisedProcess
     }
 
     public int Pid => _process.Id;
+    public ulong? CreationTime100ns { get; }
     public bool HasExited => _process.HasExited;
     public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
     public event Action<int>? Exited;
@@ -652,9 +685,149 @@ internal sealed class ProcessSupervisedWrapper : ISupervisedProcess
     }
 }
 
+/// <summary>
+/// Direct Win32 <see cref="SafeProcessHandle"/> wrapper for processes launched with
+/// <c>CreateProcessW(CREATE_SUSPENDED)</c>, avoiding any PID-reuse lookup race and
+/// retaining the exact <c>GetProcessTimes</c> creation timestamp captured before resume.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class Win32SupervisedProcess : ISupervisedProcess
+{
+    private const uint WaitObject0 = 0;
+    private const uint StillActive = 259;
+
+    private readonly SafeProcessHandle _processHandle;
+    private readonly NonOwningWaitHandle _waitHandle;
+    private readonly RegisteredWaitHandle _registeredWait;
+    private int _exitedRaised;
+    private bool _disposed;
+
+    public int Pid { get; }
+    public ulong? CreationTime100ns { get; }
+    public event Action<int>? Exited;
+
+    internal Win32SupervisedProcess(SafeProcessHandle processHandle, int pid, ulong? creationTime100ns)
+    {
+        _processHandle = processHandle;
+        Pid = pid;
+        CreationTime100ns = creationTime100ns;
+        _waitHandle = new NonOwningWaitHandle(processHandle.DangerousGetHandle());
+        _registeredWait = ThreadPool.RegisterWaitForSingleObject(
+            _waitHandle,
+            OnProcessSignaled,
+            state: null,
+            millisecondsTimeOutInterval: Timeout.Infinite,
+            executeOnlyOnce: true);
+    }
+
+    public bool HasExited
+    {
+        get
+        {
+            if (_disposed || _processHandle.IsClosed || _processHandle.IsInvalid)
+            {
+                return true;
+            }
+            return WaitForSingleObject(_processHandle.DangerousGetHandle(), 0) == WaitObject0;
+        }
+    }
+
+    public int? ExitCode
+    {
+        get
+        {
+            if (_disposed || _processHandle.IsClosed || _processHandle.IsInvalid || !HasExited)
+            {
+                return null;
+            }
+            if (GetExitCodeProcess(_processHandle.DangerousGetHandle(), out var code) && code != StillActive)
+            {
+                return unchecked((int)code);
+            }
+            return null;
+        }
+    }
+
+    public void Terminate()
+    {
+        if (_disposed || _processHandle.IsClosed || _processHandle.IsInvalid)
+        {
+            return;
+        }
+        if (!HasExited)
+        {
+            _ = TerminateProcess(_processHandle.DangerousGetHandle(), 1);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        try
+        {
+            _registeredWait.Unregister(null);
+        }
+        catch
+        {
+            // Ignore teardown race.
+        }
+        _waitHandle.Dispose();
+        _processHandle.Dispose();
+    }
+
+    private void OnProcessSignaled(object? state, bool timedOut)
+    {
+        if (timedOut || Interlocked.Exchange(ref _exitedRaised, 1) != 0)
+        {
+            return;
+        }
+        var code = 0;
+        try
+        {
+            if (!_disposed && !_processHandle.IsClosed && !_processHandle.IsInvalid
+                && GetExitCodeProcess(_processHandle.DangerousGetHandle(), out var raw))
+            {
+                code = unchecked((int)raw);
+            }
+        }
+        catch
+        {
+            // Ignore if already disposed.
+        }
+        Exited?.Invoke(code);
+    }
+
+    private sealed class NonOwningWaitHandle : WaitHandle
+    {
+        public NonOwningWaitHandle(IntPtr rawHandle)
+        {
+            SafeWaitHandle = new SafeWaitHandle(rawHandle, ownsHandle: false);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+}
+
 public sealed class DefaultDaemonProcessLauncher : IDaemonProcessLauncher
 {
     public static readonly DefaultDaemonProcessLauncher Instance = new();
+
+    private const uint CreateSuspended = 0x00000004;
+    private const uint CreateUnicodeEnvironment = 0x00000400;
+    private const uint CreateNoWindow = 0x08000000;
 
     public ISupervisedProcess LaunchProcess(
         string executablePath,
@@ -663,6 +836,11 @@ public sealed class DefaultDaemonProcessLauncher : IDaemonProcessLauncher
         string? workingDirectory,
         JobObjectHandle? jobObject)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return LaunchSuspendedWin32(executablePath, arguments, environment, workingDirectory, jobObject);
+        }
+
         var psi = new ProcessStartInfo
         {
             FileName = executablePath,
@@ -685,28 +863,258 @@ public sealed class DefaultDaemonProcessLauncher : IDaemonProcessLauncher
             psi.Environment[k] = v;
         }
 
-        var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start child process.");
+        Process? proc = null;
         try
         {
-            if (jobObject is not null && OperatingSystem.IsWindows())
-            {
-                jobObject.AssignProcess(proc);
-            }
+            proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start child process.");
             return new ProcessSupervisedWrapper(proc);
         }
         catch
         {
+            if (proc is not null)
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Ignore cleanup failure.
+                }
+                proc.Dispose();
+            }
+            throw;
+        }
+        finally
+        {
+            // Clear sensitive environment values (including BROWX_OPERATOR_TOKEN) from ProcessStartInfo immediately.
+            psi.Environment.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Launch a Windows child process with <c>CreateProcessW(CREATE_SUSPENDED | CREATE_NO_WINDOW |
+    /// CREATE_UNICODE_ENVIRONMENT)</c>, assign it to <paramref name="jobObject"/> and capture its
+    /// exact <c>GetProcessTimes</c> creation timestamp BEFORE calling <c>ResumeThread</c>, and
+    /// zero the pinned Unicode environment block in <c>finally</c>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static ISupervisedProcess LaunchSuspendedWin32(
+        string executablePath,
+        IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string> environment,
+        string? workingDirectory,
+        JobObjectHandle? jobObject)
+    {
+        var commandLine = new StringBuilder(BuildWindowsCommandLine(executablePath, arguments));
+        var envChars = BuildUnicodeEnvironmentBlock(environment);
+        var envPin = GCHandle.Alloc(envChars, GCHandleType.Pinned);
+        try
+        {
+            var si = new STARTUPINFOW
+            {
+                cb = Marshal.SizeOf<STARTUPINFOW>(),
+            };
+            var creationFlags = CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment;
+            if (!CreateProcessW(
+                    lpApplicationName: executablePath,
+                    lpCommandLine: commandLine,
+                    lpProcessAttributes: IntPtr.Zero,
+                    lpThreadAttributes: IntPtr.Zero,
+                    bInheritHandles: false,
+                    dwCreationFlags: creationFlags,
+                    lpEnvironment: envPin.AddrOfPinnedObject(),
+                    lpCurrentDirectory: string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+                    lpStartupInfo: ref si,
+                    lpProcessInformation: out var pi))
+            {
+                throw new InvalidOperationException($"CreateProcessW failed (err={Marshal.GetLastWin32Error()}).");
+            }
+
+            var procHandle = new SafeProcessHandle(pi.hProcess, ownsHandle: true);
+            using var threadHandle = new SafeWaitHandle(pi.hThread, ownsHandle: true);
             try
             {
-                proc.Kill(entireProcessTree: true);
+                // Assign to Job Object BEFORE the child executes a single instruction!
+                jobObject?.AssignProcessHandle(procHandle.DangerousGetHandle());
+
+                // Capture exact 64-bit FILETIME creation timestamp directly from the open handle.
+                var creationTime100ns = WindowsSecurityPrimitives.GetProcessCreationTime100ns(
+                    procHandle.DangerousGetHandle());
+
+                if (ResumeThread(threadHandle.DangerousGetHandle()) == uint.MaxValue)
+                {
+                    throw new InvalidOperationException($"ResumeThread failed (err={Marshal.GetLastWin32Error()}).");
+                }
+
+                return new Win32SupervisedProcess(procHandle, checked((int)pi.dwProcessId), creationTime100ns);
             }
             catch
             {
-                // Ignore cleanup failure.
+                _ = TerminateProcess(procHandle.DangerousGetHandle(), 1);
+                procHandle.Dispose();
+                throw;
             }
-            proc.Dispose();
-            throw;
+        }
+        finally
+        {
+            envPin.Free();
+            Array.Clear(envChars, 0, envChars.Length);
         }
     }
+
+    /// <summary>
+    /// Build a Win32 <c>CommandLineToArgvW</c>-compatible command line with zero shell
+    /// interpretation (pure helper testable on all platforms).
+    /// </summary>
+    internal static string BuildWindowsCommandLine(string executablePath, IReadOnlyList<string> arguments)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || executablePath.IndexOf('\0') >= 0)
+        {
+            throw new ArgumentException("Executable path must be non-empty without NUL characters.", nameof(executablePath));
+        }
+
+        var sb = new StringBuilder();
+        AppendQuotedWindowsArg(sb, executablePath);
+        foreach (var arg in arguments)
+        {
+            if (arg.IndexOf('\0') >= 0)
+            {
+                throw new ArgumentException("Process arguments cannot contain NUL characters.", nameof(arguments));
+            }
+            sb.Append(' ');
+            AppendQuotedWindowsArg(sb, arg);
+        }
+        return sb.ToString();
+    }
+
+    private static void AppendQuotedWindowsArg(StringBuilder sb, string arg)
+    {
+        var needsQuotes = arg.Length == 0 || arg.Any(c => c is ' ' or '\t' or '"');
+        if (!needsQuotes)
+        {
+            sb.Append(arg);
+            return;
+        }
+        sb.Append('"');
+        var backslashes = 0;
+        foreach (var ch in arg)
+        {
+            if (ch == '\\')
+            {
+                backslashes++;
+            }
+            else if (ch == '"')
+            {
+                sb.Append('\\', backslashes * 2 + 1);
+                sb.Append('"');
+                backslashes = 0;
+            }
+            else
+            {
+                if (backslashes > 0)
+                {
+                    sb.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+                sb.Append(ch);
+            }
+        }
+        if (backslashes > 0)
+        {
+            sb.Append('\\', backslashes * 2);
+        }
+        sb.Append('"');
+    }
+
+    /// <summary>
+    /// Build a sorted UTF-16LE NUL-terminated Windows environment block (<c>K=V\0...\0\0</c>)
+    /// in a mutable <c>char[]</c> so the caller can zero it immediately after <c>CreateProcessW</c>.
+    /// </summary>
+    internal static char[] BuildUnicodeEnvironmentBlock(IReadOnlyDictionary<string, string> environment)
+    {
+        var sorted = environment
+            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (sorted.Count == 0)
+        {
+            return ['\0', '\0'];
+        }
+        var totalLen = 1; // Final trailing NUL terminator.
+        foreach (var (k, v) in sorted)
+        {
+            if (string.IsNullOrEmpty(k) || k.IndexOf('=') >= 0 || k.IndexOf('\0') >= 0 || v.IndexOf('\0') >= 0)
+            {
+                throw new ArgumentException("Environment entry contains invalid NUL or '=' in key.", nameof(environment));
+            }
+            totalLen += k.Length + 1 + v.Length + 1;
+        }
+        var chars = new char[totalLen];
+        var pos = 0;
+        foreach (var (k, v) in sorted)
+        {
+            k.CopyTo(0, chars, pos, k.Length);
+            pos += k.Length;
+            chars[pos++] = '=';
+            v.CopyTo(0, chars, pos, v.Length);
+            pos += v.Length;
+            chars[pos++] = '\0';
+        }
+        chars[pos] = '\0';
+        return chars;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFOW
+    {
+        public int cb;
+        public IntPtr lpReserved;
+        public IntPtr lpDesktop;
+        public IntPtr lpTitle;
+        public uint dwX;
+        public uint dwY;
+        public uint dwXSize;
+        public uint dwYSize;
+        public uint dwXCountChars;
+        public uint dwYCountChars;
+        public uint dwFillAttribute;
+        public uint dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(
+        string? lpApplicationName,
+        StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string? lpCurrentDirectory,
+        ref STARTUPINFOW lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 }

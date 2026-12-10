@@ -49,6 +49,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     private const uint PipeWait = 0x00000000;
     private const uint PipeRejectRemoteClients = 0x00000008;
     private const uint PipeBufferBytes = 64 * 1024;
+    private const int RejectedConnectBackoffMs = 50;
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
     private readonly OperatorHandshakeStateMachine _machine;
@@ -182,8 +183,8 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Pin the supervised daemon's PID (and optional creation timestamp) right after
-    /// spawning the child daemon, releasing peer verification with zero race window.
+    /// Pin the supervised daemon's PID and exact <c>GetProcessTimes</c> creation timestamp
+    /// from the newly launched child process handle, releasing peer verification.
     /// </summary>
     public void SetExpectedDaemonPid(uint daemonPid, ulong? daemonStartTime100ns = null)
     {
@@ -222,102 +223,55 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     [SupportedOSPlatform("windows")]
     private void StartAcceptLoop()
     {
-        _serveTask = Task.Run(() => ServeSingleConnectionAsync(_cts.Token));
+        _serveTask = Task.Run(() => ServeAcceptLoopAsync(_cts.Token));
     }
 
+    /// <summary>
+    /// Resilient accept loop: keeps the single <c>FILE_FLAG_FIRST_PIPE_INSTANCE</c>
+    /// handle alive across rejected pre-auth probes (wrong PID/SID, bad handshake,
+    /// malformed frame, timeout) using <c>Disconnect()</c> plus a short rate-limit
+    /// backoff so a same-user probe cannot DoS the operator channel before the real
+    /// supervised daemon connects. Exits cleanly once an authenticated daemon session
+    /// closes or shutdown is signaled.
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task ServeSingleConnectionAsync(CancellationToken ct)
+    private async Task ServeAcceptLoopAsync(CancellationToken ct)
     {
-        NamedPipeServerStream? stream;
-        lock (_gate)
-        {
-            stream = _stream;
-        }
-        if (stream is null)
-        {
-            return;
-        }
-
         try
         {
-            await stream.WaitForConnectionAsync(ct).ConfigureAwait(false);
-            if (ct.IsCancellationRequested)
+            while (!ct.IsCancellationRequested)
             {
-                return;
-            }
-
-            // Wait briefly if caller is pinning the just-spawned daemon PID before verifying peer.
-            if (_requireExpectedPidBeforeVerify && !_pidReady.IsSet)
-            {
-                try
+                NamedPipeServerStream? stream;
+                lock (_gate)
                 {
-                    _pidReady.Wait(TimeSpan.FromMilliseconds(OperatorHandshakeStateMachine.HandshakeTimeoutMs), ct);
+                    stream = _stream;
                 }
-                catch (OperationCanceledException)
+                if (stream is null)
                 {
-                    DisconnectAndClosePipe();
                     return;
                 }
-                if (!_pidReady.IsSet)
+
+                await stream.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
                 {
-                    PeerRejected?.Invoke("expected-daemon-pid-timeout");
-                    ConnectionClosed?.Invoke(OperatorCloseReason.PidMismatch);
-                    DisconnectAndClosePipe();
                     return;
                 }
+
+                var authenticatedSessionCompleted = await HandleConnectedClientAsync(stream, ct).ConfigureAwait(false);
+                if (authenticatedSessionCompleted || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                // Rejected probe or failed pre-auth handshake: disconnect this client while
+                // keeping the single-instance pipe handle pinned, back off briefly, and keep listening.
+                if (!DisconnectClientForReuse(stream))
+                {
+                    return;
+                }
+
+                await Task.Delay(RejectedConnectBackoffMs, ct).ConfigureAwait(false);
             }
-
-            var rawHandle = stream.SafePipeHandle.DangerousGetHandle();
-            if (!GetNamedPipeClientProcessId(rawHandle, out var clientPid) || clientPid == 0)
-            {
-                PeerRejected?.Invoke("client-pid-query-failed");
-                ConnectionClosed?.Invoke(OperatorCloseReason.PeerRefused);
-                DisconnectAndClosePipe();
-                return;
-            }
-
-            uint? expectedPid;
-            ulong? expectedStart;
-            lock (_gate)
-            {
-                expectedPid = _expectedDaemonPid;
-                expectedStart = _expectedDaemonStartTime100ns;
-            }
-
-            var peerCheck = WindowsSecurityPrimitives.VerifyPeerProcessSecurity(
-                clientPid,
-                expectedPid: expectedPid,
-                expectedStartTime100ns: expectedStart,
-                requeryPid: () => GetNamedPipeClientProcessId(rawHandle, out var rePid) ? rePid : null);
-
-            if (!peerCheck.Ok)
-            {
-                PeerRejected?.Invoke(peerCheck.ErrorCode ?? "peer-verification-failed");
-                ConnectionClosed?.Invoke(
-                    string.Equals(peerCheck.ErrorCode, "peer-pid-mismatch", StringComparison.Ordinal)
-                        ? OperatorCloseReason.PidMismatch
-                        : OperatorCloseReason.PeerRefused);
-                DisconnectAndClosePipe();
-                return;
-            }
-
-            IReadOnlyList<OperatorServerEffect> connectEffects;
-            lock (_gate)
-            {
-                var now = (ulong)Math.Max(0, Environment.TickCount64);
-                connectEffects = _machine.Connect(
-                    nowMs: now,
-                    peerPid: checked((int)clientPid),
-                    expectedDaemonPid: expectedPid.HasValue ? checked((int)expectedPid.Value) : null);
-            }
-
-            if (await ExecuteEffectsAsync(connectEffects, ct).ConfigureAwait(false))
-            {
-                DisconnectAndClosePipe();
-                return;
-            }
-
-            await ReadLoopAsync(stream, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -339,15 +293,116 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         }
     }
 
+    /// <summary>
+    /// Handle one connected client. Returns <c>true</c> if the client completed mutual
+    /// authentication (reached <see cref="IsReady"/>) and later disconnected, or <c>false</c>
+    /// if the connection was rejected before completing authentication so the server can
+    /// continue listening for the legitimate supervised daemon.
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task ReadLoopAsync(Stream stream, CancellationToken ct)
+    private async Task<bool> HandleConnectedClientAsync(NamedPipeServerStream stream, CancellationToken ct)
+    {
+        // Wait briefly if caller is pinning the just-spawned daemon PID before verifying peer.
+        if (_requireExpectedPidBeforeVerify && !_pidReady.IsSet)
+        {
+            try
+            {
+                _pidReady.Wait(TimeSpan.FromMilliseconds(OperatorHandshakeStateMachine.HandshakeTimeoutMs), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            if (!_pidReady.IsSet)
+            {
+                PeerRejected?.Invoke("expected-daemon-pid-timeout");
+                ConnectionClosed?.Invoke(OperatorCloseReason.PidMismatch);
+                return false;
+            }
+        }
+
+        var rawHandle = stream.SafePipeHandle.DangerousGetHandle();
+        if (!GetNamedPipeClientProcessId(rawHandle, out var clientPid) || clientPid == 0)
+        {
+            PeerRejected?.Invoke("client-pid-query-failed");
+            ConnectionClosed?.Invoke(OperatorCloseReason.PeerRefused);
+            return false;
+        }
+
+        uint? expectedPid;
+        ulong? expectedStart;
+        lock (_gate)
+        {
+            expectedPid = _expectedDaemonPid;
+            expectedStart = _expectedDaemonStartTime100ns;
+        }
+
+        var peerCheck = WindowsSecurityPrimitives.VerifyPeerProcessSecurity(
+            clientPid,
+            expectedPid: expectedPid,
+            expectedStartTime100ns: expectedStart,
+            requeryPid: () => GetNamedPipeClientProcessId(rawHandle, out var rePid) ? rePid : null);
+
+        if (!peerCheck.Ok)
+        {
+            PeerRejected?.Invoke(peerCheck.ErrorCode ?? "peer-verification-failed");
+            ConnectionClosed?.Invoke(
+                string.Equals(peerCheck.ErrorCode, "peer-pid-mismatch", StringComparison.Ordinal)
+                    || string.Equals(peerCheck.ErrorCode, "peer-start-time-mismatch", StringComparison.Ordinal)
+                    ? OperatorCloseReason.PidMismatch
+                    : OperatorCloseReason.PeerRefused);
+            return false;
+        }
+
+        IReadOnlyList<OperatorServerEffect> connectEffects;
+        lock (_gate)
+        {
+            var now = (ulong)Math.Max(0, Environment.TickCount64);
+            connectEffects = _machine.Connect(
+                nowMs: now,
+                peerPid: checked((int)clientPid),
+                expectedDaemonPid: expectedPid.HasValue ? checked((int)expectedPid.Value) : null);
+        }
+
+        if (await ExecuteEffectsAsync(connectEffects, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var reachedReady = await ReadLoopAsync(stream, ct).ConfigureAwait(false);
+        return reachedReady;
+    }
+
+    private static bool DisconnectClientForReuse(NamedPipeServerStream stream)
+    {
+        try
+        {
+            if (stream.IsConnected)
+            {
+                stream.Disconnect();
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private async Task<bool> ReadLoopAsync(Stream stream, CancellationToken ct)
     {
         var buffer = new byte[4096];
+        var reachedReady = false;
         while (!ct.IsCancellationRequested)
         {
             ulong? nextDeadline;
             lock (_gate)
             {
+                if (_machine.IsReady)
+                {
+                    reachedReady = true;
+                }
                 if (!_machine.HasConnection)
                 {
                     break;
@@ -404,12 +459,17 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                 effects = _machine.Received(
                     buffer.AsSpan(0, readCount),
                     (ulong)Math.Max(0, Environment.TickCount64));
+                if (_machine.IsReady)
+                {
+                    reachedReady = true;
+                }
             }
             if (await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false))
             {
                 break;
             }
         }
+        return reachedReady;
     }
 
     private async Task<bool> ExecuteEffectsAsync(IReadOnlyList<OperatorServerEffect> effects, CancellationToken ct)

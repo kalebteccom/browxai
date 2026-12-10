@@ -12,10 +12,22 @@
 //!   `DEFAULT_CNG_KEY_BASE_NAME`.
 //! - Stdin is strictly bounded (`MAX_SEAL_CLI_STDIN_BYTES`) and parsed with
 //!   `deny_unknown_fields`.
+//! - Both `seal-read` and `seal-write` evaluate `evaluate_seal_store_read`:
+//!   a pre-seeded store (`generation > 0` without a sealed settings file) is
+//!   refused fail-closed (`pre-seeded-key-store`, `mustRotateKey: true`), so
+//!   `seal-write` NEVER preserves a pre-seeded key.
+//! - Settings-file existence checks fail closed on ACL, reparse-point, size, or
+//!   I/O errors instead of reporting absent (preventing false pre-seed rotation).
+//! - Permaban lists are capped by entry count (`MAX_PERMABAN_INPUT_ENTRIES`) and
+//!   total UTF-8 bytes (`MAX_PERMABAN_TOTAL_BYTES`), and responses emit disjoint
+//!   `verifiedPermaban` / `unverifiedPermaban` lists once so responses stay well
+//!   under the 64 KiB stdout bound.
 //! - `seal-write` and `seal-rotate` never accept raw key material from stdin;
 //!   `seal-status` never emits key material.
-//! - Any error, non-zero exit, ACL failure, tampering, or malformed JSON fails
-//!   closed with a stable value-free error code.
+//! - Honest memory residual: while `ZeroizingKey` volatile-zeroizes raw key bytes
+//!   in Rust, Base64/JSON strings produced by `serde_json` (and parsed by
+//!   `JsonDocument` in C#) are not zeroized across allocator copies (same-user
+//!   memory residual, bounded by OS process isolation).
 
 use std::io::Read;
 
@@ -32,11 +44,15 @@ pub const MAX_SEAL_CLI_STDIN_BYTES: usize = 64 * 1024;
 /// sealed v2 settings file exists on disk (matches RFC 0028 section 4.3 8 MiB cap).
 pub const MAX_SETTINGS_INSPECT_BYTES: usize = 8 * 1024 * 1024;
 
-/// Maximum permaban entries accepted on stdin for `seal-write` / `seal-rotate`.
+/// Maximum permaban entries accepted on stdin / persisted across writes.
 pub const MAX_PERMABAN_INPUT_ENTRIES: usize = 256;
 
 /// Maximum UTF-8 byte length of a single permaban entry on stdin.
 pub const MAX_PERMABAN_ENTRY_LEN: usize = 1024;
+
+/// Maximum total UTF-8 bytes across all permaban entries in a request or persisted
+/// list so `seal-read` / `seal-status` JSON stays bounded well below 64 KiB.
+pub const MAX_PERMABAN_TOTAL_BYTES: usize = 16 * 1024;
 
 /// Current JSON wire version for helper seal subcommands.
 pub const SEAL_CLI_VERSION: u32 = 1;
@@ -121,6 +137,29 @@ pub fn read_bounded_stdin<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+/// Validate a permaban list against entry count, per-entry length, control chars,
+/// and total UTF-8 byte cap (`MAX_PERMABAN_TOTAL_BYTES`).
+pub fn validate_permaban_bounds(entries: &[String]) -> Result<(), String> {
+    if entries.len() > MAX_PERMABAN_INPUT_ENTRIES {
+        return Err("lastGoodPermaban exceeds maximum entry count.".to_string());
+    }
+    let mut total_bytes = 0usize;
+    for entry in entries {
+        if entry.is_empty()
+            || entry.len() > MAX_PERMABAN_ENTRY_LEN
+            || entry.trim() != entry
+            || entry.bytes().any(|b| b < 0x20 || b == 0x7F)
+        {
+            return Err("invalid permaban entry in seal mutation request.".to_string());
+        }
+        total_bytes = total_bytes.saturating_add(entry.len());
+        if total_bytes > MAX_PERMABAN_TOTAL_BYTES {
+            return Err("lastGoodPermaban exceeds maximum total byte cap.".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Parse and validate stdin JSON for `seal-read` / `seal-status`.
 pub fn parse_empty_seal_request(raw: &[u8]) -> Result<(), String> {
     let trimmed = std::str::from_utf8(raw)
@@ -152,18 +191,7 @@ pub fn parse_mutate_seal_request(raw: &[u8]) -> Result<SealMutateRequest, String
     if req.version != SEAL_CLI_VERSION {
         return Err("unsupported seal mutation request version.".to_string());
     }
-    if req.last_good_permaban.len() > MAX_PERMABAN_INPUT_ENTRIES {
-        return Err("lastGoodPermaban exceeds maximum entry count.".to_string());
-    }
-    for entry in &req.last_good_permaban {
-        if entry.is_empty()
-            || entry.len() > MAX_PERMABAN_ENTRY_LEN
-            || entry.trim() != entry
-            || entry.bytes().any(|b| b < 0x20 || b == 0x7F)
-        {
-            return Err("invalid permaban entry in seal mutation request.".to_string());
-        }
-    }
+    validate_permaban_bounds(&req.last_good_permaban)?;
     Ok(req)
 }
 
@@ -195,6 +223,8 @@ pub fn bytes_have_v2_sealed_settings_fields(raw: &[u8]) -> bool {
 }
 
 /// Structured response for `seal-read`.
+/// Emits disjoint `verifiedPermaban` and `unverifiedPermaban` once (never duplicates
+/// them in a third merged array; callers union them in memory for fail-closed enforcement).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SealReadResponse {
@@ -210,7 +240,6 @@ pub struct SealReadResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_presence_policy: Option<UserPresencePolicy>,
     pub must_rotate_key: bool,
-    pub mirrored_permaban: Vec<String>,
     pub verified_permaban: Vec<String>,
     pub unverified_permaban: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,13 +263,16 @@ pub struct SealMutateResponse {
     pub key_check_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_presence_policy: Option<UserPresencePolicy>,
+    #[serde(default)]
+    pub must_rotate_key: bool,
     pub last_good_permaban: Vec<String>,
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
 }
 
-/// Structured response for `seal-status` (never emits key bytes).
+/// Structured response for `seal-status` (never emits key bytes; emits disjoint
+/// `verifiedPermaban` and `unverifiedPermaban` once).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SealStatusResponse {
@@ -254,7 +286,6 @@ pub struct SealStatusResponse {
     pub store_present: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
-    pub mirrored_permaban: Vec<String>,
     pub verified_permaban: Vec<String>,
     pub unverified_permaban: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,6 +313,7 @@ pub fn seal_error_code(err: &SealStoreError) -> String {
 #[cfg(windows)]
 pub mod win32_cli {
     use std::fs;
+    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
 
     use base64::engine::general_purpose::STANDARD as BASE64;
@@ -297,13 +329,15 @@ pub mod win32_cli {
         TpmProbeResult,
     };
     use crate::seal_store::{
-        evaluate_seal_store_read, SealStoreError, SealStoreReadDecision, DEFAULT_CNG_KEY_BASE_NAME,
+        evaluate_seal_store_read, sorted_union_permabans, SealStoreError, SealStoreReadDecision,
+        DEFAULT_CNG_KEY_BASE_NAME,
     };
 
     use super::{
         bytes_have_v2_sealed_settings_fields, parse_empty_seal_request, parse_mutate_seal_request,
-        seal_error_code, SealCliOutput, SealMutateResponse, SealReadResponse, SealStatusResponse,
-        SealSubcommand, MAX_SETTINGS_INSPECT_BYTES, SEAL_CLI_VERSION,
+        seal_error_code, validate_permaban_bounds, SealCliOutput, SealMutateResponse,
+        SealReadResponse, SealStatusResponse, SealSubcommand, MAX_SETTINGS_INSPECT_BYTES,
+        SEAL_CLI_VERSION,
     };
 
     /// Fixed context for seal subcommand execution. Production callers always use
@@ -354,28 +388,43 @@ pub mod win32_cli {
         Ok(PathBuf::from(resolved))
     }
 
-    fn sealed_settings_file_exists_verified(settings_path: &Path, owner_sid: &str) -> bool {
-        if !settings_path.exists() {
-            return false;
-        }
+    /// Verify whether a sealed v2 `daemon-settings.json` exists on disk.
+    ///
+    /// Security invariant (fail closed):
+    /// - Returns `Ok(false)` ONLY when the settings file is cleanly absent (after
+    ///   verifying the parent directory has no reparse point and owner-only `D:P`
+    ///   ACL if it exists) OR is a valid, ACL-verified file without v2 sealed fields.
+    /// - Returns `Err(SealStoreError::UntrustedSealStore)` on any reparse point or
+    ///   ACL violation on the directory or file (NEVER `Ok(false)`, which would
+    ///   falsely trigger pre-seed rotation and invalidate a valid seal).
+    /// - Returns `Err(SealStoreError::LockedOrUnreadable)` or `CorruptRecord` on
+    ///   unreadable/oversized files.
+    pub fn sealed_settings_file_exists_verified(
+        settings_path: &Path,
+        owner_sid: &str,
+    ) -> Result<bool, SealStoreError> {
         if let Some(parent) = settings_path.parent() {
-            if verify_path_no_reparse_and_owner_sddl(parent, owner_sid).is_err() {
-                return false;
+            if parent.exists() {
+                verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
+                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
             }
         }
-        if verify_path_no_reparse_and_owner_sddl(settings_path, owner_sid).is_err() {
-            return false;
+        match fs::symlink_metadata(settings_path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(SealStoreError::LockedOrUnreadable),
+            Ok(_) => {}
         }
-        let Ok(meta) = fs::metadata(settings_path) else {
-            return false;
-        };
-        if meta.len() == 0 || meta.len() as usize > MAX_SETTINGS_INSPECT_BYTES {
-            return false;
+        verify_path_no_reparse_and_owner_sddl(settings_path, owner_sid)
+            .map_err(|_| SealStoreError::UntrustedSealStore)?;
+        let meta = fs::metadata(settings_path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        if meta.len() == 0 {
+            return Ok(false);
         }
-        let Ok(raw) = fs::read(settings_path) else {
-            return false;
-        };
-        bytes_have_v2_sealed_settings_fields(&raw)
+        if meta.len() as usize > MAX_SETTINGS_INSPECT_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
+        let raw = fs::read(settings_path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        Ok(bytes_have_v2_sealed_settings_fields(&raw))
     }
 
     /// Execute one narrow fixed seal subcommand against `ctx`.
@@ -412,7 +461,6 @@ pub mod win32_cli {
                         strength: None,
                         store_present: false,
                         generation: None,
-                        mirrored_permaban: Vec::new(),
                         verified_permaban: Vec::new(),
                         unverified_permaban: Vec::new(),
                         error_code: None,
@@ -433,7 +481,6 @@ pub mod win32_cli {
                             strength: Some(strength),
                             store_present: true,
                             generation: Some(env.generation),
-                            mirrored_permaban: read.mirrored_permaban,
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
                             error_code: None,
@@ -447,7 +494,6 @@ pub mod win32_cli {
                             strength: None,
                             store_present: store_path.exists(),
                             generation: None,
-                            mirrored_permaban: read.mirrored_permaban,
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
                             error_code: Some(seal_error_code(&err)),
@@ -480,7 +526,6 @@ pub mod win32_cli {
                         strength: None,
                         user_presence_policy: None,
                         must_rotate_key: false,
-                        mirrored_permaban: Vec::new(),
                         verified_permaban: Vec::new(),
                         unverified_permaban: Vec::new(),
                         error_code: None,
@@ -501,8 +546,34 @@ pub mod win32_cli {
                 );
                 match read.result {
                     Ok((env, key, strength, tpm_active_gen)) => {
-                        let sealed_file_exists =
-                            sealed_settings_file_exists_verified(&settings_path, &ctx.owner_sid);
+                        let sealed_file_exists = match sealed_settings_file_exists_verified(
+                            &settings_path,
+                            &ctx.owner_sid,
+                        ) {
+                            Ok(exists) => exists,
+                            Err(err) => {
+                                let resp = SealReadResponse {
+                                    version: SEAL_CLI_VERSION,
+                                    command: cmd.as_str().to_string(),
+                                    status: "failed".to_string(),
+                                    key_base64: None,
+                                    generation: None,
+                                    strength: None,
+                                    user_presence_policy: None,
+                                    must_rotate_key: false,
+                                    verified_permaban: read.verified_permaban,
+                                    unverified_permaban: read.unverified_permaban,
+                                    error_code: Some(seal_error_code(&err)),
+                                };
+                                let json = serde_json::to_string(&resp).map_err(|_| {
+                                    "failed to serialize seal-read response.".to_string()
+                                })?;
+                                return Ok(SealCliOutput {
+                                    stdout_json: json,
+                                    exit_success: false,
+                                });
+                            }
+                        };
                         let sig_verified = strength == crate::seal_store::SealKeyStrength::CngKsp;
                         match evaluate_seal_store_read(
                             &env,
@@ -528,7 +599,6 @@ pub mod win32_cli {
                                     strength: Some(eval_strength),
                                     user_presence_policy: Some(user_presence_policy),
                                     must_rotate_key: false,
-                                    mirrored_permaban: read.mirrored_permaban,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
                                     error_code: None,
@@ -555,7 +625,6 @@ pub mod win32_cli {
                                     strength: Some(strength),
                                     user_presence_policy: Some(env.user_presence_policy),
                                     must_rotate_key,
-                                    mirrored_permaban: read.mirrored_permaban,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
                                     error_code: Some(code.to_string()),
@@ -578,7 +647,6 @@ pub mod win32_cli {
                                     strength: None,
                                     user_presence_policy: None,
                                     must_rotate_key: false,
-                                    mirrored_permaban: read.mirrored_permaban,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
                                     error_code: Some(seal_error_code(&err)),
@@ -603,7 +671,6 @@ pub mod win32_cli {
                             strength: None,
                             user_presence_policy: None,
                             must_rotate_key: false,
-                            mirrored_permaban: read.mirrored_permaban,
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
                             error_code: Some(seal_error_code(&err)),
@@ -620,28 +687,87 @@ pub mod win32_cli {
 
             SealSubcommand::Write | SealSubcommand::Rotate => {
                 let req = parse_mutate_seal_request(stdin_bytes)?;
+                let mirror_outcome = read_permaban_mirror_verified(
+                    &store_path,
+                    &ctx.owner_sid,
+                    &ctx.pinned_cng_base_name,
+                );
+                let prior_verified_bans: Vec<String> = match &mirror_outcome {
+                    MirrorReadOutcome::Verified { bans, .. }
+                    | MirrorReadOutcome::StaleButSignatureVerified { bans, .. } => bans.clone(),
+                    _ => Vec::new(),
+                };
+                let candidate_merged =
+                    sorted_union_permabans(&[&prior_verified_bans, &req.last_good_permaban]);
+                if validate_permaban_bounds(&candidate_merged).is_err() {
+                    let resp = SealMutateResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        ok: false,
+                        key_base64: None,
+                        generation: None,
+                        strength: None,
+                        key_check_value: None,
+                        user_presence_policy: None,
+                        must_rotate_key: false,
+                        last_good_permaban: Vec::new(),
+                        warnings: Vec::new(),
+                        error_code: Some("permaban-list-exceeds-cap".to_string()),
+                    };
+                    let json = serde_json::to_string(&resp)
+                        .map_err(|_| "failed to serialize seal mutation response.".to_string())?;
+                    return Ok(SealCliOutput {
+                        stdout_json: json,
+                        exit_success: false,
+                    });
+                }
+
                 let key_result = if cmd == SealSubcommand::Rotate {
                     generate_seal_key_bytes()
+                } else if !store_path.exists()
+                    && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
+                {
+                    generate_seal_key_bytes()
                 } else {
-                    let mirror_outcome = read_permaban_mirror_verified(
+                    // RFC 0025 section 2.3 & RFC 0028 section 4.3: evaluate_seal_store_read MUST
+                    // run inside seal-write too so a pre-seeded key store is NEVER preserved.
+                    let tpm_available =
+                        matches!(probe_tpm_provider(), TpmProbeResult::Available(_));
+                    let existing = read_seal_store_verified_with_mirror(
                         &store_path,
                         &ctx.owner_sid,
                         &ctx.pinned_cng_base_name,
                     );
-                    if !store_path.exists()
-                        && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
-                    {
-                        generate_seal_key_bytes()
-                    } else {
-                        let existing = read_seal_store_verified_with_mirror(
-                            &store_path,
-                            &ctx.owner_sid,
-                            &ctx.pinned_cng_base_name,
-                        );
-                        match existing.result {
-                            Ok((_, key, _, _)) => Ok(key),
-                            Err(err) => Err(err),
+                    match existing.result {
+                        Ok((env, key, strength, tpm_active_gen)) => {
+                            let sealed_file_exists = sealed_settings_file_exists_verified(
+                                &settings_path,
+                                &ctx.owner_sid,
+                            );
+                            match sealed_file_exists {
+                                Err(err) => Err(err),
+                                Ok(exists) => {
+                                    let sig_verified =
+                                        strength == crate::seal_store::SealKeyStrength::CngKsp;
+                                    match evaluate_seal_store_read(
+                                        &env,
+                                        &key,
+                                        strength,
+                                        tpm_available,
+                                        tpm_active_gen,
+                                        sig_verified,
+                                        exists,
+                                    ) {
+                                        Ok(SealStoreReadDecision::Active { .. }) => Ok(key),
+                                        Ok(SealStoreReadDecision::PreSeededRefused { .. }) => {
+                                            Err(SealStoreError::PreSeededKeyStore)
+                                        }
+                                        Err(err) => Err(err),
+                                    }
+                                }
+                            }
                         }
+                        Err(err) => Err(err),
                     }
                 };
 
@@ -668,6 +794,7 @@ pub mod win32_cli {
                             strength: Some(outcome.strength),
                             key_check_value: Some(outcome.envelope.key_check_value),
                             user_presence_policy: Some(outcome.envelope.user_presence_policy),
+                            must_rotate_key: false,
                             last_good_permaban: outcome.envelope.last_good_permaban,
                             warnings: outcome.superseded_key_delete_warnings,
                             error_code: None,
@@ -681,6 +808,7 @@ pub mod win32_cli {
                         })
                     }
                     Err(err) => {
+                        let must_rotate = err == SealStoreError::PreSeededKeyStore;
                         let resp = SealMutateResponse {
                             version: SEAL_CLI_VERSION,
                             command: cmd.as_str().to_string(),
@@ -690,6 +818,7 @@ pub mod win32_cli {
                             strength: None,
                             key_check_value: None,
                             user_presence_policy: None,
+                            must_rotate_key: must_rotate,
                             last_good_permaban: Vec::new(),
                             warnings: Vec::new(),
                             error_code: Some(seal_error_code(&err)),
@@ -720,7 +849,6 @@ pub mod win32_cli {
                 strength: None,
                 user_presence_policy: None,
                 must_rotate_key: false,
-                mirrored_permaban: Vec::new(),
                 verified_permaban: Vec::new(),
                 unverified_permaban: Vec::new(),
                 error_code: Some(code),
@@ -734,7 +862,6 @@ pub mod win32_cli {
                 strength: None,
                 store_present: false,
                 generation: None,
-                mirrored_permaban: Vec::new(),
                 verified_permaban: Vec::new(),
                 unverified_permaban: Vec::new(),
                 error_code: Some(code),
@@ -749,6 +876,7 @@ pub mod win32_cli {
                     strength: None,
                     key_check_value: None,
                     user_presence_policy: None,
+                    must_rotate_key: false,
                     last_good_permaban: Vec::new(),
                     warnings: Vec::new(),
                     error_code: Some(code),
@@ -802,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_fields_on_empty_and_mutate_requests() {
+    fn rejects_unknown_fields_and_oversized_permaban_totals() {
         assert!(parse_empty_seal_request(b"").is_ok());
         assert!(parse_empty_seal_request(b"{}").is_ok());
         assert!(parse_empty_seal_request(br#"{"version":1}"#).is_ok());
@@ -821,6 +949,11 @@ mod tests {
             parse_mutate_seal_request(br#"{"version":1,"lastGoodPermaban":["bad\nentry"]}"#)
                 .is_err()
         );
+
+        // Exceeds MAX_PERMABAN_TOTAL_BYTES (16 KiB) while staying under count & per-entry caps.
+        let big_entry = format!("path:C:\\{}", "a".repeat(900));
+        let many: Vec<String> = (0..20).map(|i| format!("{big_entry}_{i}.exe")).collect();
+        assert!(validate_permaban_bounds(&many).is_err());
     }
 
     #[test]

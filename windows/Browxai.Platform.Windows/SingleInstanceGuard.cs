@@ -12,6 +12,13 @@ namespace Browxai.Platform.Windows;
 /// (<c>Local\BrowxaiApp-&lt;sid-hash&gt;</c>) with a protected owner-only <c>D:P</c>
 /// DACL so a second launch activates the existing instance cleanly and never
 /// starts a duplicate operator pipe or daemon supervisor (RFC 0028 W2c).
+///
+/// Threat note: squatting this deterministic mutex name from another same-user
+/// process is DoS-only (preventing a secondary launch from becoming primary); it
+/// cannot intercept the operator pipe or daemon socket because those use fresh
+/// per-start CSPRNG nonces, <c>FILE_FLAG_FIRST_PIPE_INSTANCE</c>, peer PID +
+/// creation-time pinning, and mutual HMAC authentication. On <c>ERROR_ALREADY_EXISTS</c>,
+/// the existing mutex kernel object's owner SID is verified against the current user SID.
 /// </summary>
 public sealed class SingleInstanceGuard : IDisposable
 {
@@ -22,11 +29,17 @@ public sealed class SingleInstanceGuard : IDisposable
 
     public string MutexName { get; }
     public bool IsPrimaryInstance { get; }
+    public bool ExistingOwnerMatchesCurrentUser { get; }
 
-    private SingleInstanceGuard(string mutexName, bool isPrimaryInstance, SafeWaitHandle? handle)
+    private SingleInstanceGuard(
+        string mutexName,
+        bool isPrimaryInstance,
+        bool existingOwnerMatchesCurrentUser,
+        SafeWaitHandle? handle)
     {
         MutexName = mutexName;
         IsPrimaryInstance = isPrimaryInstance;
+        ExistingOwnerMatchesCurrentUser = existingOwnerMatchesCurrentUser;
         _mutexHandle = handle;
     }
 
@@ -69,11 +82,31 @@ public sealed class SingleInstanceGuard : IDisposable
         var safeHandle = new SafeWaitHandle(ptr, ownsHandle: true);
         if (lastErr == ErrorAlreadyExists)
         {
+            var ownerMatches = false;
+            try
+            {
+                var existingSddl = WindowsSecurityPrimitives.ReadHandleOwnerAndDaclSddl(
+                    safeHandle,
+                    WindowsSecurityPrimitives.NativeMethods.SeKernelObject);
+                ownerMatches = WindowsSecurityPrimitives.ValidateRequiredOwnerSid(existingSddl, sid);
+            }
+            catch
+            {
+                ownerMatches = false;
+            }
             safeHandle.Dispose();
-            return new SingleInstanceGuard(mutexName, isPrimaryInstance: false, handle: null);
+            return new SingleInstanceGuard(
+                mutexName,
+                isPrimaryInstance: false,
+                existingOwnerMatchesCurrentUser: ownerMatches,
+                handle: null);
         }
 
-        return new SingleInstanceGuard(mutexName, isPrimaryInstance: true, handle: safeHandle);
+        return new SingleInstanceGuard(
+            mutexName,
+            isPrimaryInstance: true,
+            existingOwnerMatchesCurrentUser: true,
+            handle: safeHandle);
     }
 
     public void Dispose()

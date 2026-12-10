@@ -460,13 +460,52 @@ mod live_seal_tests {
             Some("pre-seeded-key-store")
         );
         assert_eq!(
-            preseed_parsed.mirrored_permaban,
+            preseed_parsed.verified_permaban,
             vec!["path:c:\\windows\\system32\\notepad.exe".to_string()]
         );
+        assert!(preseed_parsed.unverified_permaban.is_empty());
 
-        // 4. Write sealed v2 daemon-settings.json under private D:P ACL -> seal-read returns active.
+        // 3b. seal-write on a pre-seeded store (no sealed settings file) MUST also refuse
+        //     and NEVER keep or return the pre-seeded key (RFC 0028 section 4.3).
+        let write_preseed_req = br#"{"version":1,"lastGoodPermaban":[],"userPresence":"none"}"#;
+        let write_preseed = dispatch_seal_command(SealSubcommand::Write, write_preseed_req, &ctx)
+            .expect("seal-write pre-seeded");
+        assert!(!write_preseed.exit_success);
+        let write_preseed_parsed: SealMutateResponse =
+            serde_json::from_str(&write_preseed.stdout_json).expect("parse write_preseed");
+        assert!(!write_preseed_parsed.ok);
+        assert!(write_preseed_parsed.must_rotate_key);
+        assert!(write_preseed_parsed.key_base64.is_none());
+        assert_eq!(
+            write_preseed_parsed.error_code.as_deref(),
+            Some("pre-seeded-key-store")
+        );
+
+        // 3c. An untrusted/inherited ACL on daemon-settings.json MUST fail closed with an error
+        //     instead of treating the file as absent and falsely triggering pre-seeded rotation.
         let settings_bytes =
             br#"{"version":2,"desktopListsGeneration":1,"desktopListsSeal":"placeholder"}"#;
+        {
+            // Plain fs::write inherits the parent DACL (D:AI...) without protected D:P.
+            fs::write(ctx.settings_file_path(), settings_bytes)
+                .expect("write inherited-acl settings file");
+
+            let read_bad_acl = dispatch_seal_command(SealSubcommand::Read, b"{}", &ctx)
+                .expect("seal-read bad acl");
+            assert!(!read_bad_acl.exit_success);
+            let bad_acl_parsed: SealReadResponse =
+                serde_json::from_str(&read_bad_acl.stdout_json).expect("parse bad acl");
+            assert_eq!(bad_acl_parsed.status, "error");
+            assert!(!bad_acl_parsed.must_rotate_key);
+            assert!(bad_acl_parsed.key_base64.is_none());
+            assert_eq!(
+                bad_acl_parsed.error_code.as_deref(),
+                Some("untrusted-seal-store")
+            );
+            let _ = fs::remove_file(ctx.settings_file_path());
+        }
+
+        // 4. Write sealed v2 daemon-settings.json under private D:P ACL -> seal-read returns active.
         write_private_file_atomic(&ctx.settings_file_path(), settings_bytes, &sid)
             .expect("write settings file");
         let read_active =

@@ -11,22 +11,37 @@ namespace Browxai.Core;
 public enum OwnerAuthenticationResult { Authenticated, Cancelled, Failed, Unavailable }
 
 /// <summary>
-/// Non-forgeable, single-use, digest-bound proof token minted ONLY when
+/// Non-forgeable, single-use, digest-bound, short-lived proof token minted ONLY when
 /// <see cref="IOwnerAuthenticator.Authenticate"/> returns <see cref="OwnerAuthenticationResult.Authenticated"/>
 /// (RFC 0028 section 4.2, RFC 0023 section 2.6).
 /// </summary>
 public sealed class OwnerAuthProof
 {
+    /// <summary>Maximum monotonic lifetime (60 seconds) before an unused proof expires.</summary>
+    public const long DefaultTtlMs = 60_000;
+
     private readonly object _gate = new();
+    private readonly long _issuedAtMs;
+    private readonly long _ttlMs;
+    private readonly Func<long> _monotonicNowMs;
     private bool _consumed;
 
     public string Reason { get; }
     public string ChangeDigest { get; }
+    public long IssuedAtMs => _issuedAtMs;
+    public long TtlMs => _ttlMs;
 
-    internal OwnerAuthProof(string reason, string changeDigest)
+    internal OwnerAuthProof(
+        string reason,
+        string changeDigest,
+        Func<long>? monotonicNowMs = null,
+        long ttlMs = DefaultTtlMs)
     {
         Reason = reason;
         ChangeDigest = changeDigest;
+        _monotonicNowMs = monotonicNowMs ?? DefaultMonotonicNowMs;
+        _ttlMs = ttlMs > 0 ? ttlMs : DefaultTtlMs;
+        _issuedAtMs = _monotonicNowMs();
     }
 
     public bool IsConsumed
@@ -40,15 +55,30 @@ public sealed class OwnerAuthProof
         }
     }
 
+    public bool IsExpired
+    {
+        get
+        {
+            var elapsed = _monotonicNowMs() - _issuedAtMs;
+            return elapsed < 0 || elapsed >= _ttlMs;
+        }
+    }
+
     /// <summary>
-    /// Atomically verify <paramref name="expectedDigest"/> and consume this proof.
-    /// Returns true on the first matching call only; every replay or mismatch returns false.
+    /// Atomically verify monotonic TTL, verify <paramref name="expectedDigest"/> in constant time,
+    /// and consume this proof. Returns true on the first unexpired matching call only; every
+    /// replay, mismatch, or expired call returns false.
     /// </summary>
     public bool Consume(string expectedDigest)
     {
         lock (_gate)
         {
             if (_consumed || string.IsNullOrEmpty(ChangeDigest) || string.IsNullOrEmpty(expectedDigest))
+            {
+                return false;
+            }
+            var elapsed = _monotonicNowMs() - _issuedAtMs;
+            if (elapsed < 0 || elapsed >= _ttlMs)
             {
                 return false;
             }
@@ -62,6 +92,8 @@ public sealed class OwnerAuthProof
             return true;
         }
     }
+
+    private static long DefaultMonotonicNowMs() => Environment.TickCount64;
 }
 
 public interface IOwnerAuthenticator
@@ -108,7 +140,9 @@ public static class OwnerAuthAndGateModel
     public static OwnerAuthProofResult AuthenticateForOwnerProof(
         IOwnerAuthenticator authenticator,
         string reason,
-        string changeDigest)
+        string changeDigest,
+        Func<long>? monotonicNowMs = null,
+        long ttlMs = OwnerAuthProof.DefaultTtlMs)
     {
         if (string.IsNullOrEmpty(changeDigest))
         {
@@ -116,7 +150,7 @@ public static class OwnerAuthAndGateModel
         }
         var status = authenticator.Authenticate(reason);
         return status == OwnerAuthenticationResult.Authenticated
-            ? new OwnerAuthProofResult(status, new OwnerAuthProof(reason, changeDigest))
+            ? new OwnerAuthProofResult(status, new OwnerAuthProof(reason, changeDigest, monotonicNowMs, ttlMs))
             : new OwnerAuthProofResult(status, null);
     }
 

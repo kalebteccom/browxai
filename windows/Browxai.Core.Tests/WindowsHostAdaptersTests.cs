@@ -62,7 +62,8 @@ public sealed class WindowsHostAdaptersTests
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(singleSddl, SampleSid, singleInstance: true));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(singleSddl, SampleSid, singleInstance: false));
 
-        // Reject D:PAI, GA, FA, Administrators, SYSTEM, Everyone, and multi-ACE descriptors.
+        // Reject missing O:<sid> owner prefix, D:PAI, GA, FA, Administrators, SYSTEM, Everyone, and multi-ACE descriptors.
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl($"D:P(A;;0x0012019b;;;{SampleSid})", SampleSid, singleInstance: true));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl($"O:{SampleSid}D:PAI(A;;0x0012019b;;;{SampleSid})", SampleSid, singleInstance: true));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl($"O:{SampleSid}D:P(A;;GA;;;{SampleSid})", SampleSid, singleInstance: true));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl($"O:{SampleSid}D:P(A;;0x0012019b;;;{SampleSid})(A;;GA;;;BA)", SampleSid, singleInstance: true));
@@ -70,8 +71,13 @@ public sealed class WindowsHostAdaptersTests
         var fsSddl = WindowsSecurityPrimitives.BuildUserOnlyFsSddl(SampleSid);
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(fsSddl, SampleSid));
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"O:{SampleSid}D:P(A;;FA;;;{SampleSid})", SampleSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"D:P(A;;FA;;;{SampleSid})", SampleSid));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"O:{SampleSid}D:PAI(A;;FA;;;{SampleSid})", SampleSid));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"O:{SampleSid}D:P(A;;FA;;;{SampleSid})(A;;FA;;;SY)", SampleSid));
+
+        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid($"O:{SampleSid}D:P(A;;0x001f0001;;;{SampleSid})", SampleSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid($"D:P(A;;0x001f0001;;;{SampleSid})", SampleSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:S-1-5-18D:P(A;;0x001f0001;;;S-1-5-18)", SampleSid));
     }
 
     // --- WindowsPathResolver canonicalization & UNC/ADS refusal ---
@@ -100,6 +106,28 @@ public sealed class WindowsHostAdaptersTests
 
         var shortName = WindowsPathResolver.NormalizeKernelFinalPath(@"\\?\C:\PROGRA~1\App\tool.exe", traversedReparsePoint: false);
         Assert.False(shortName.Ok);
+
+        // Pre-open input validation MUST strictly reject 8.3 short names and non-rooted paths
+        // BEFORE GetFinalPathNameByHandleW can silently normalize them.
+        var inputShort = WindowsPathResolver.ValidateInputPath(@"C:\PROGRA~1\Browxai\Browxai.exe");
+        Assert.False(inputShort.Ok);
+        Assert.Equal("short-name-path-refused", inputShort.ErrorCode);
+
+        var inputRelative = WindowsPathResolver.ValidateInputPath(@"Apps\Browxai\Browxai.exe");
+        Assert.False(inputRelative.Ok);
+        Assert.Equal("non-rooted-path-refused", inputRelative.ErrorCode);
+
+        var inputDriveRelative = WindowsPathResolver.ValidateInputPath(@"C:Apps\Browxai.exe");
+        Assert.False(inputDriveRelative.Ok);
+        Assert.Equal("non-rooted-path-refused", inputDriveRelative.ErrorCode);
+
+        var inputRootNoDrive = WindowsPathResolver.ValidateInputPath(@"\Windows\System32\notepad.exe");
+        Assert.False(inputRootNoDrive.Ok);
+        Assert.Equal("non-rooted-path-refused", inputRootNoDrive.ErrorCode);
+
+        var inputValid = WindowsPathResolver.ValidateInputPath(@"C:\Apps\Browxai\Browxai.exe");
+        Assert.True(inputValid.Ok);
+        Assert.Equal(@"C:\Apps\Browxai\Browxai.exe", inputValid.CanonicalPath);
     }
 
     // --- HelperBinaryVerifier digest pinning & private staging ---
@@ -133,13 +161,15 @@ public sealed class WindowsHostAdaptersTests
             Assert.False(badLenRes.Ok);
             Assert.Equal("helper-length-mismatch", badLenRes.ErrorCode);
 
-            // Valid pin stages into private dir and cleans up on Dispose.
+            // Valid pin stages into private dir, holds FileShare.Read handle, re-hashes via held handle, and cleans up on Dispose.
             var okRes = HelperBinaryVerifier.VerifyAndStage(fakeHelper, validPin, stagingRootDirectory: tempRoot);
             Assert.True(okRes.Ok);
             Assert.NotNull(okRes.Staged);
             var stagedDir = okRes.Staged!.StagingDirectory;
             Assert.True(File.Exists(okRes.Staged.StagedExecutablePath));
+            Assert.True(okRes.Staged.VerifyHeldStreamMatchesPin());
             okRes.Staged.Dispose();
+            Assert.False(okRes.Staged.VerifyHeldStreamMatchesPin());
             Assert.False(Directory.Exists(stagedDir));
         }
         finally
@@ -182,7 +212,7 @@ public sealed class WindowsHostAdaptersTests
             ["BROWX_DESKTOP_HELPER_PATH"] = @"C:\evil\helper.exe",
         };
 
-        // 1. Pre-seeded refusal preserves mirrored bans and marks MustRotateKey.
+        // 1. Pre-seeded refusal preserves verified bans and marks MustRotateKey (disjoint arrays, no mirroredPermaban).
         var preseedRunner = new FakeSealRunner((cmd, _, env) =>
         {
             Assert.Equal("seal-read", cmd);
@@ -191,7 +221,7 @@ public sealed class WindowsHostAdaptersTests
             Assert.False(env.ContainsKey("BROWX_DESKTOP_HELPER_PATH"));
             return new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-read","status":"pre-seeded-refused","generation":2,"strength":"cng-ksp","mustRotateKey":true,"mirroredPermaban":["path:C:\\Banned\\a.exe"],"verifiedPermaban":["path:C:\\Banned\\a.exe"],"unverifiedPermaban":[],"errorCode":"pre-seeded-key-store"}""",
+                """{"version":1,"command":"seal-read","status":"pre-seeded-refused","generation":2,"strength":"cng-ksp","mustRotateKey":true,"verifiedPermaban":["path:C:\\Banned\\a.exe"],"unverifiedPermaban":[],"errorCode":"pre-seeded-key-store"}""",
                 "");
         });
         var preseedClient = new HelperSealClient("staged.exe", preseedRunner, inherited);
@@ -199,17 +229,20 @@ public sealed class WindowsHostAdaptersTests
         Assert.Equal(SealKeyStoreReadKind.Unreadable, preseed.StoreRead.Kind);
         Assert.True(preseed.MustRotateKey);
         Assert.Equal("pre-seeded-key-store", preseed.ErrorCode);
-        Assert.Contains(@"path:C:\Banned\a.exe", preseed.MirroredPermaban);
+        Assert.Contains(@"path:C:\Banned\a.exe", preseed.VerifiedPermaban.Entries);
+        Assert.Contains(@"path:C:\Banned\a.exe", preseed.EnforcedPermaban);
 
-        // 2. Non-zero exit fails closed while retaining mirrored bans.
+        // 2. Non-zero exit fails closed while computing in-memory EnforcedPermaban union without mixing unverified into VerifiedPermaban.
         var nonZeroRunner = new FakeSealRunner((_, _, _) => new HelperCommandExecutionResult(
             1,
-            """{"version":1,"command":"seal-read","status":"failed","mustRotateKey":false,"mirroredPermaban":["path:C:\\Banned\\b.exe"],"verifiedPermaban":[],"unverifiedPermaban":["path:C:\\Banned\\b.exe"],"errorCode":"seal-envelope-unauthenticated"}""",
+            """{"version":1,"command":"seal-read","status":"failed","mustRotateKey":false,"verifiedPermaban":["path:C:\\Banned\\v.exe"],"unverifiedPermaban":["path:C:\\Banned\\b.exe"],"errorCode":"seal-envelope-unauthenticated"}""",
             ""));
         var nonZero = await new HelperSealClient("staged.exe", nonZeroRunner, inherited).ReadSealAsync();
         Assert.Equal(SealKeyStoreReadKind.Unreadable, nonZero.StoreRead.Kind);
         Assert.Equal("seal-envelope-unauthenticated", nonZero.ErrorCode);
-        Assert.Contains(@"path:C:\Banned\b.exe", nonZero.MirroredPermaban);
+        Assert.Equal([@"path:C:\Banned\v.exe"], nonZero.VerifiedPermaban.Entries);
+        Assert.Equal([@"path:C:\Banned\b.exe"], nonZero.UnverifiedPermaban);
+        Assert.Equal([@"path:C:\Banned\b.exe", @"path:C:\Banned\v.exe"], nonZero.EnforcedPermaban);
 
         // 3. Malformed JSON fails closed.
         var malformedRunner = new FakeSealRunner((_, _, _) => new HelperCommandExecutionResult(0, "not-json", ""));
@@ -217,18 +250,195 @@ public sealed class WindowsHostAdaptersTests
         Assert.Equal(SealKeyStoreReadKind.Unreadable, malformed.StoreRead.Kind);
         Assert.Equal("helper-seal-malformed-response", malformed.ErrorCode);
 
-        // 4. Active read parses 32-byte key + strength cleanly.
+        // 4. Active read parses 32-byte key + strength cleanly and puts ONLY verified bans on SealKeyStoreRecord.
         var keyBytes = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
         var keyB64 = Convert.ToBase64String(keyBytes);
         var okRunner = new FakeSealRunner((_, _, _) => new HelperCommandExecutionResult(
             0,
-            $$"""{"version":1,"command":"seal-read","status":"active","keyBase64":"{{keyB64}}","generation":3,"strength":"cng-ksp","mustRotateKey":false,"mirroredPermaban":[],"verifiedPermaban":[],"unverifiedPermaban":[]}""",
+            $$"""{"version":1,"command":"seal-read","status":"active","keyBase64":"{{keyB64}}","generation":3,"strength":"cng-ksp","mustRotateKey":false,"verifiedPermaban":["path:C:\\Banned\\ok.exe"],"unverifiedPermaban":["path:C:\\Banned\\unverified.exe"]}""",
             ""));
         var active = await new HelperSealClient("staged.exe", okRunner, inherited).ReadSealAsync();
         Assert.Equal(SealKeyStoreReadKind.Present, active.StoreRead.Kind);
         Assert.Equal(3UL, active.StoreRead.Record!.Generation);
         Assert.Equal(SealKeyStrength.CngKsp, active.Strength);
         Assert.Equal(keyBytes, active.StoreRead.Record.Key);
+        Assert.Equal([@"path:C:\Banned\ok.exe"], active.StoreRead.Record.LastGoodPermaban);
+        Assert.DoesNotContain(@"path:C:\Banned\unverified.exe", active.StoreRead.Record.LastGoodPermaban);
+
+        // 5. WriteSealAsync accepts ONLY VerifiedPermabanSet and propagates pre-seeded refusal cleanly.
+        var writePreseedRunner = new FakeSealRunner((cmd, _, _) =>
+        {
+            Assert.Equal("seal-write", cmd);
+            return new HelperCommandExecutionResult(
+                1,
+                """{"version":1,"command":"seal-write","ok":false,"mustRotateKey":true,"errorCode":"pre-seeded-key-store"}""",
+                "");
+        });
+        var writePreseed = await new HelperSealClient("staged.exe", writePreseedRunner, inherited)
+            .WriteSealAsync(nonZero.VerifiedPermaban);
+        Assert.False(writePreseed.Ok);
+        Assert.True(writePreseed.MustRotateKey);
+        Assert.Null(writePreseed.KeyBytes);
+        Assert.Equal("pre-seeded-key-store", writePreseed.ErrorCode);
+
+        // 6. VerifiedPermabanSet enforces count and total byte bounds.
+        var tooMany = Enumerable.Range(0, VerifiedPermabanSet.MaxEntries + 1).Select(i => $@"path:C:\App\a{i}.exe");
+        Assert.Throws<ArgumentException>(() => VerifiedPermabanSet.FromVerifiedEntries(tooMany));
+        var tooBig = Enumerable.Range(0, 40).Select(i => $@"path:C:\Apps\{new string('x', 500)}\a{i}.exe");
+        Assert.Throws<ArgumentException>(() => VerifiedPermabanSet.FromVerifiedEntries(tooBig));
+    }
+
+    private sealed class InfiniteByteStream(byte fillByte) : Stream
+    {
+        public long TotalBytesRead { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            Array.Fill(buffer, fillByte, offset, count);
+            TotalBytesRead += count;
+            return count;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task ReadBoundedUtf8AsyncFailsLoudlyImmediatelyOnOverflow()
+    {
+        using var stream = new InfiniteByteStream((byte)'A');
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<HelperOutputOverflowException>(() =>
+            DefaultHelperSealProcessRunner.ReadBoundedUtf8Async(stream, maxBytes: 1024, cts.Token));
+        Assert.InRange(stream.TotalBytesRead, 1025, 8192);
+    }
+
+    [Fact]
+    public void WinRtAsyncOperationDecoderFailsClosedOnEveryNonVerifiedOrNonCompletedOutcome()
+    {
+        // ONLY (Completed, errorCode=0, getResultsHr=0, rawResult=0) yields Verified!
+        Assert.Equal(
+            WindowsHelloVerificationResult.Verified,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Completed, 0, 0, 0));
+
+        // Every non-zero UserConsentVerificationResult enum value (including Canceled=6 & unknown values) MUST fail closed.
+        var nonVerifiedValues = new[] { 1, 2, 3, 4, 5, 6, -1, 7, 99, int.MaxValue };
+        foreach (var raw in nonVerifiedValues)
+        {
+            var decoded = Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Completed, 0, 0, raw);
+            Assert.NotEqual(WindowsHelloVerificationResult.Verified, decoded);
+        }
+        Assert.Equal(
+            WindowsHelloVerificationResult.Canceled,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Completed, 0, 0, 6));
+
+        // Non-Completed AsyncStatus MUST fail closed even if rawResult == 0!
+        Assert.Equal(
+            WindowsHelloVerificationResult.Canceled,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Canceled, 0, 0, 0));
+        Assert.Equal(
+            WindowsHelloVerificationResult.UnknownError,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Started, 0, 0, 0));
+        Assert.Equal(
+            WindowsHelloVerificationResult.UnknownError,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Error, 0, 0, 0));
+
+        // Non-zero IAsyncInfo::get_ErrorCode or failed GetResults HRESULT MUST fail closed even if rawResult == 0!
+        Assert.Equal(
+            WindowsHelloVerificationResult.UnknownError,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Completed, unchecked((int)0x800704C7), 0, 0));
+        Assert.Equal(
+            WindowsHelloVerificationResult.UnknownError,
+            Win32OwnerAuthBackend.DecodeVerificationOutcome(WinRtAsyncStatus.Completed, 0, unchecked((int)0x80004005), 0));
+
+        // Availability decoder also fails closed on non-Completed / error / unrecognized enum values.
+        Assert.Equal(
+            WindowsHelloAvailability.Available,
+            Win32OwnerAuthBackend.DecodeAvailabilityOutcome(WinRtAsyncStatus.Completed, 0, 0, 0));
+        Assert.Equal(
+            WindowsHelloAvailability.DisabledByPolicy,
+            Win32OwnerAuthBackend.DecodeAvailabilityOutcome(WinRtAsyncStatus.Completed, 0, 0, 3));
+        Assert.Equal(
+            WindowsHelloAvailability.UnknownError,
+            Win32OwnerAuthBackend.DecodeAvailabilityOutcome(WinRtAsyncStatus.Error, 0, 0, 0));
+        Assert.Equal(
+            WindowsHelloAvailability.UnknownError,
+            Win32OwnerAuthBackend.DecodeAvailabilityOutcome(WinRtAsyncStatus.Completed, 0, 0, 99));
+
+        // WindowsOwnerAuthenticator MUST mint zero OwnerAuthProof for EVERY non-Verified Hello result.
+        var digest = OwnerAuthAndGateModel.ComputeChangeDigest("a"u8, "b"u8);
+        foreach (WindowsHelloVerificationResult r in Enum.GetValues<WindowsHelloVerificationResult>())
+        {
+            if (r == WindowsHelloVerificationResult.Verified)
+            {
+                continue;
+            }
+            var backend = new FakeOwnerAuthBackend(WindowsHelloAvailability.Available, helloResult: r);
+            var authRes = new WindowsOwnerAuthenticator(backend: backend).AuthenticateForOwnerProof(1, "test", digest);
+            Assert.False(authRes.IsAuthenticated);
+            Assert.Null(authRes.Proof);
+        }
+    }
+
+    [Fact]
+    public void OwnerAuthProofEnforcesMonotonicSixtySecondTtl()
+    {
+        var nowMs = 10_000L;
+        var digest = OwnerAuthAndGateModel.ComputeChangeDigest("before"u8, "after"u8);
+        var auth = new WindowsOwnerAuthenticator(
+            backend: new FakeOwnerAuthBackend(WindowsHelloAvailability.Available, WindowsHelloVerificationResult.Verified),
+            monotonicNowMs: () => nowMs);
+
+        // Just before 60s expiry (59,999 ms) -> succeeds.
+        var fresh = auth.AuthenticateForOwnerProof(1, "widen", digest);
+        Assert.True(fresh.IsAuthenticated);
+        nowMs = 10_000L + OwnerAuthProof.DefaultTtlMs - 1;
+        Assert.False(fresh.Proof!.IsExpired);
+        Assert.True(fresh.Proof.Consume(digest));
+
+        // At 60,000 ms expiry -> fails closed!
+        nowMs = 20_000L;
+        var expired = auth.AuthenticateForOwnerProof(1, "widen", digest);
+        Assert.True(expired.IsAuthenticated);
+        nowMs = 20_000L + OwnerAuthProof.DefaultTtlMs;
+        Assert.True(expired.Proof!.IsExpired);
+        Assert.False(expired.Proof.Consume(digest));
+        Assert.False(expired.Proof.IsConsumed);
+
+        // Monotonic clock backward glitch -> fails closed!
+        nowMs = 30_000L;
+        var backward = auth.AuthenticateForOwnerProof(1, "widen", digest);
+        nowMs = 29_999L;
+        Assert.True(backward.Proof!.IsExpired);
+        Assert.False(backward.Proof.Consume(digest));
+    }
+
+    [Fact]
+    public void SchtasksQueryClassifierDistinguishesNotFoundFromErrorsAndTimeouts()
+    {
+        Assert.Equal(
+            WindowsStartupState.Enabled,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(0, "TaskName: \\Browxai\\BrowxaiLogonStart", "")));
+        Assert.Equal(
+            WindowsStartupState.Disabled,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: The system cannot find the file specified.")));
+        Assert.Equal(
+            WindowsStartupState.Disabled,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: The system cannot find the path specified.")));
+        Assert.Equal(
+            WindowsStartupState.Unknown,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: Access is denied.")));
+        Assert.Equal(
+            WindowsStartupState.Unknown,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(-1, "", "schtasks-timeout", TimedOut: true)));
+        Assert.Equal(
+            WindowsStartupState.Unknown,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: Task Scheduler service is not running.")));
     }
 
     // --- WindowsOwnerAuthenticator S4 & S5 ---
@@ -407,6 +617,7 @@ public sealed class WindowsHostAdaptersTests
     private sealed class FakeSupervisedProcess(int pid) : ISupervisedProcess
     {
         public int Pid { get; } = pid;
+        public ulong? CreationTime100ns => 133_000_000_000_000_000UL;
         public bool HasExited { get; private set; }
         public int? ExitCode { get; private set; }
         public bool TerminateCalled { get; private set; }
@@ -475,7 +686,7 @@ public sealed class WindowsHostAdaptersTests
 
             var sealRunner = new FakeSealRunner((_, _, _) => new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-read","status":"pre-seeded-refused","generation":2,"strength":"cng-ksp","mustRotateKey":true,"mirroredPermaban":["path:C:\\Mirrored\\ban.exe"],"verifiedPermaban":["path:C:\\Mirrored\\ban.exe"],"unverifiedPermaban":[],"errorCode":"pre-seeded-key-store"}""",
+                """{"version":1,"command":"seal-read","status":"pre-seeded-refused","generation":2,"strength":"cng-ksp","mustRotateKey":true,"verifiedPermaban":["path:C:\\Mirrored\\ban.exe"],"unverifiedPermaban":[],"errorCode":"pre-seeded-key-store"}""",
                 ""));
 
             var launcher = new FakeDaemonLauncher();
@@ -519,6 +730,7 @@ public sealed class WindowsHostAdaptersTests
             Assert.False(launcher.LastEnvSnapshot.ContainsKey("BROWX_CAPTCHA_API_KEY"));
             Assert.Equal("1", launcher.LastEnvSnapshot["BROWX_CONFIG_READONLY"]);
             Assert.Contains(@"path:C:\Inherited\ban.exe", launcher.LastEnvSnapshot["BROWX_DESKTOP_PERMABAN"]);
+            Assert.Contains(@"path:C:\Mirrored\ban.exe", launcher.LastEnvSnapshot["BROWX_DESKTOP_PERMABAN"]);
 
             // Fresh per-start CSPRNG operator token & pipe (not inherited values!).
             var handedToken = launcher.LastEnvSnapshot["BROWX_OPERATOR_TOKEN"];

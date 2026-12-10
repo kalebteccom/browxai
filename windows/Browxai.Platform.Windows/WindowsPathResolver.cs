@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 using Browxai.Core;
 using Microsoft.Win32.SafeHandles;
 
@@ -30,10 +31,11 @@ public sealed record PathResolutionResult(
 public interface IWindowsPathResolver
 {
     /// <summary>
-    /// Resolve any NTFS junctions/symlinks via open handle (<c>CreateFileW</c> +
-    /// <c>GetFinalPathNameByHandleW</c>), refuse UNC/network targets, ADS, reserved
-    /// device names, and 8.3 names, and canonicalize via
-    /// <see cref="OperatorChannelProtocol.CanonicalizeWindowsPath"/>.
+    /// Validate rooted local input (strictly refusing 8.3 short names, relative paths,
+    /// UNC, ADS, and reserved device names BEFORE handle open so 8.3 names are never
+    /// silently normalized), resolve any NTFS junctions/symlinks via open handle
+    /// (<c>CreateFileW</c> + <c>GetFinalPathNameByHandleW</c>), refuse UNC/network
+    /// targets, and canonicalize via <see cref="OperatorChannelProtocol.CanonicalizeWindowsPath"/>.
     /// </summary>
     PathResolutionResult ResolveFinalCanonicalPath(string rawPath);
 
@@ -48,11 +50,19 @@ public interface IWindowsPathResolver
 
 /// <summary>
 /// Win32 NTFS junction/symlink resolver backed by <c>CreateFileW</c> +
-/// <c>GetFinalPathNameByHandleW</c> (RFC 0028 section 4.1, W-T6, W2c).
+/// <c>GetFinalPathNameByHandleW</c>, plus <c>SHGetKnownFolderPath(FOLDERID_LocalAppData)</c>
+/// state-directory resolution matching Rust <c>seal_cli</c> (RFC 0028 section 4.1, W-T6, W2c).
 /// </summary>
 public sealed class WindowsPathResolver : IWindowsPathResolver
 {
     public static readonly WindowsPathResolver Default = new();
+
+    private static readonly Regex ShortNameSegmentPattern = new(
+        @"~\d+(?:\.[^.]+)?$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary><c>FOLDERID_LocalAppData</c> ({F1B32785-6FBA-4FCF-9D55-7B8E7F157091}).</summary>
+    private static readonly Guid FolderIdLocalAppData = new("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
 
     private const uint FileReadAttributes = 0x0080;
     private const uint FileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
@@ -62,7 +72,63 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     private const uint VolumeNameDos = 0x0;
     private const uint InvalidFileAttributes = 0xFFFFFFFF;
     private const uint FileAttributeReparsePoint = 0x00000400;
+    private const uint KfFlagDefault = 0;
     private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    /// <summary>
+    /// Pre-open validation for a Windows filesystem path: strictly enforces a rooted
+    /// local drive path (<c>X:\...</c>) and rejects UNC paths, ADS colons, forward
+    /// slashes, 8.3 short-name segments (so they are never silently expanded by
+    /// <c>GetFinalPathNameByHandleW</c>), <c>..</c>, reserved device names, and
+    /// bidi/control characters.
+    /// </summary>
+    public static PathResolutionResult ValidateInputPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return PathResolutionResult.Failure("empty-path");
+        }
+        if (OperatorChannelProtocol.HasBidiOrControlScalar(rawPath))
+        {
+            return PathResolutionResult.Failure("unsafe-path-characters");
+        }
+        if (rawPath.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return PathResolutionResult.Failure("unc-path-refused");
+        }
+        if (rawPath.IndexOf('/') >= 0)
+        {
+            return PathResolutionResult.Failure("forward-slash-path-refused");
+        }
+        // Strictly require a rooted local drive path (e.g. C:\...) before any OS call.
+        if (rawPath.Length < 4
+            || !char.IsAsciiLetter(rawPath[0])
+            || rawPath[1] != ':'
+            || rawPath[2] != '\\')
+        {
+            return PathResolutionResult.Failure("non-rooted-path-refused");
+        }
+        // Reject NTFS Alternate Data Streams (any colon past drive letter index 1).
+        if (rawPath.IndexOf(':', 2) >= 0)
+        {
+            return PathResolutionResult.Failure("ads-path-refused");
+        }
+        // Reject 8.3 short-name segments BEFORE GetFinalPathNameByHandleW can silently expand them.
+        foreach (var seg in rawPath[3..].Split('\\'))
+        {
+            if (seg.Length > 0 && ShortNameSegmentPattern.IsMatch(seg))
+            {
+                return PathResolutionResult.Failure("short-name-path-refused");
+            }
+        }
+
+        var canonical = OperatorChannelProtocol.CanonicalizeWindowsPath(rawPath);
+        if (canonical is null)
+        {
+            return PathResolutionResult.Failure("non-canonical-input-path");
+        }
+        return PathResolutionResult.Success(canonical, traversedReparsePoint: false);
+    }
 
     /// <summary>
     /// Normalize a raw string returned by <c>GetFinalPathNameByHandleW</c>:
@@ -102,57 +168,69 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
         return PathResolutionResult.Success(canonical, traversedReparsePoint);
     }
 
+    /// <summary>
+    /// Resolve the canonical Browxai Windows state directory
+    /// (<c>SHGetKnownFolderPath(FOLDERID_LocalAppData)\Browxai</c>) via the Win32
+    /// shell API (never trusting the <c>LOCALAPPDATA</c> environment variable),
+    /// matching Rust <c>seal_cli::win32_cli::default_state_dir</c>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static string GetCanonicalLocalAppDataBrowxaiDir()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("GetCanonicalLocalAppDataBrowxaiDir requires Windows.");
+        }
+        var hr = SHGetKnownFolderPath(in FolderIdLocalAppData, KfFlagDefault, IntPtr.Zero, out var rawPtr);
+        if (hr != 0 || rawPtr == IntPtr.Zero)
+        {
+            throw new InvalidOperationException($"SHGetKnownFolderPath(FOLDERID_LocalAppData) failed (hr=0x{hr:X8}).");
+        }
+        try
+        {
+            var localAppData = Marshal.PtrToStringUni(rawPtr);
+            if (string.IsNullOrWhiteSpace(localAppData))
+            {
+                throw new InvalidOperationException("SHGetKnownFolderPath(FOLDERID_LocalAppData) returned empty path.");
+            }
+            var combined = Path.Combine(localAppData, "Browxai");
+            var canonical = OperatorChannelProtocol.CanonicalizeWindowsPath(combined);
+            return canonical ?? throw new InvalidOperationException("Canonicalization of Browxai state directory failed.");
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(rawPtr);
+        }
+    }
+
     public PathResolutionResult ResolveFinalCanonicalPath(string rawPath)
     {
-        if (string.IsNullOrWhiteSpace(rawPath))
+        var inputCheck = ValidateInputPath(rawPath);
+        if (!inputCheck.Ok || inputCheck.CanonicalPath is null)
         {
-            return PathResolutionResult.Failure("empty-path");
-        }
-        if (OperatorChannelProtocol.HasBidiOrControlScalar(rawPath))
-        {
-            return PathResolutionResult.Failure("unsafe-path-characters");
-        }
-        if (rawPath.StartsWith(@"\\", StringComparison.Ordinal))
-        {
-            return PathResolutionResult.Failure("unc-path-refused");
-        }
-        // Reject NTFS Alternate Data Streams (any colon past drive letter index 1).
-        if (rawPath.Length > 2 && rawPath.IndexOf(':', 2) >= 0)
-        {
-            return PathResolutionResult.Failure("ads-path-refused");
+            return inputCheck;
         }
         if (!OperatingSystem.IsWindows())
         {
             return PathResolutionResult.Failure("platform-not-supported");
         }
 
-        return ResolveFinalPathWin32(rawPath, ancestorCheckDepth: 16);
+        return ResolveFinalPathWin32(inputCheck.CanonicalPath, ancestorCheckDepth: 16);
     }
 
     public PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 3)
     {
-        if (string.IsNullOrWhiteSpace(rawPath))
+        var inputCheck = ValidateInputPath(rawPath);
+        if (!inputCheck.Ok || inputCheck.CanonicalPath is null)
         {
-            return PathResolutionResult.Failure("empty-path");
-        }
-        if (OperatorChannelProtocol.HasBidiOrControlScalar(rawPath))
-        {
-            return PathResolutionResult.Failure("unsafe-path-characters");
-        }
-        if (rawPath.StartsWith(@"\\", StringComparison.Ordinal))
-        {
-            return PathResolutionResult.Failure("unc-path-refused");
-        }
-        if (rawPath.Length > 2 && rawPath.IndexOf(':', 2) >= 0)
-        {
-            return PathResolutionResult.Failure("ads-path-refused");
+            return inputCheck;
         }
         if (!OperatingSystem.IsWindows())
         {
             return PathResolutionResult.Failure("platform-not-supported");
         }
 
-        var resolved = ResolveFinalPathWin32(rawPath, ancestorCheckDepth);
+        var resolved = ResolveFinalPathWin32(inputCheck.CanonicalPath, ancestorCheckDepth);
         if (!resolved.Ok || resolved.CanonicalPath is null)
         {
             return resolved;
@@ -162,9 +240,7 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
             return PathResolutionResult.Failure("reparse-point-refused");
         }
 
-        var inputCanonical = OperatorChannelProtocol.CanonicalizeWindowsPath(rawPath);
-        if (inputCanonical is null
-            || !string.Equals(inputCanonical, resolved.CanonicalPath, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(inputCheck.CanonicalPath, resolved.CanonicalPath, StringComparison.OrdinalIgnoreCase))
         {
             return PathResolutionResult.Failure("reparse-point-redirect-refused");
         }
@@ -173,12 +249,12 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     }
 
     [SupportedOSPlatform("windows")]
-    private static PathResolutionResult ResolveFinalPathWin32(string rawPath, int ancestorCheckDepth)
+    private static PathResolutionResult ResolveFinalPathWin32(string canonicalInputPath, int ancestorCheckDepth)
     {
-        var traversedReparse = HasReparsePointInChainWin32(rawPath, ancestorCheckDepth);
+        var traversedReparse = HasReparsePointInChainWin32(canonicalInputPath, ancestorCheckDepth);
 
         var handle = CreateFileW(
-            rawPath,
+            canonicalInputPath,
             FileReadAttributes,
             FileShareAll,
             IntPtr.Zero,
@@ -264,4 +340,11 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFileAttributesW(string lpFileName);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetKnownFolderPath(
+        in Guid rfid,
+        uint dwFlags,
+        IntPtr hToken,
+        out IntPtr ppszPath);
 }

@@ -325,6 +325,12 @@ public sealed class StartupRegistration
         OperatingSystem.IsWindows() ? WindowsSecurityPrimitives.GetCurrentUserSid() : string.Empty;
 }
 
+public sealed record SchtasksRunResult(
+    int ExitCode,
+    string Stdout,
+    string Stderr,
+    bool TimedOut = false);
+
 /// <summary>
 /// Live Win32 Task Scheduler adapter invoking absolute <c>%SystemRoot%\System32\schtasks.exe</c>
 /// with <see cref="ProcessStartInfo.ArgumentList"/> (zero <c>cmd.exe</c>, zero shell interpolation).
@@ -333,14 +339,39 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
 {
     public static readonly WindowsSchtasksBackend Instance = new();
 
+    public static WindowsStartupState ClassifySchtasksQueryResult(SchtasksRunResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.TimedOut || result.ExitCode < 0)
+        {
+            return WindowsStartupState.Unknown;
+        }
+        if (result.ExitCode == 0)
+        {
+            return WindowsStartupState.Enabled;
+        }
+        var combined = $"{result.Stderr}\n{result.Stdout}";
+        if (combined.Contains("cannot find the file", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("cannot find the path", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("0x80070002", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("0x80070003", StringComparison.OrdinalIgnoreCase))
+        {
+            return WindowsStartupState.Disabled;
+        }
+        // Any unexpected failure (access denied, Task Scheduler service error, policy, etc.)
+        // fails closed as Unknown instead of pretending the startup task is Disabled.
+        return WindowsStartupState.Unknown;
+    }
+
     public async Task<WindowsStartupState> QueryTaskStateAsync(string taskFullName, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsWindows())
         {
             return WindowsStartupState.Unavailable;
         }
-        var rc = await RunSchtasksAsync(["/Query", "/TN", taskFullName], ct).ConfigureAwait(false);
-        return rc == 0 ? WindowsStartupState.Enabled : WindowsStartupState.Disabled;
+        var result = await RunSchtasksAsync(["/Query", "/TN", taskFullName], ct).ConfigureAwait(false);
+        return ClassifySchtasksQueryResult(result);
     }
 
     public async Task<bool> RegisterLeastPrivilegeLogonTaskAsync(
@@ -360,10 +391,10 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         {
             WindowsSecurityPrimitives.CreatePrivateDirectory(tmpDir, currentUserSid);
             WindowsSecurityPrimitives.WritePrivateFileAtomic(xmlPath, Encoding.Unicode.GetBytes(xml), currentUserSid);
-            var rc = await RunSchtasksAsync(
+            var result = await RunSchtasksAsync(
                 StartupRegistration.BuildSchtasksCreateArguments(fullName, xmlPath),
                 ct).ConfigureAwait(false);
-            return rc == 0;
+            return !result.TimedOut && result.ExitCode == 0;
         }
         finally
         {
@@ -387,14 +418,14 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         {
             return false;
         }
-        var rc = await RunSchtasksAsync(
+        var result = await RunSchtasksAsync(
             StartupRegistration.BuildSchtasksDeleteArguments(taskFullName),
             ct).ConfigureAwait(false);
-        return rc == 0;
+        return !result.TimedOut && result.ExitCode == 0;
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task<int> RunSchtasksAsync(IReadOnlyList<string> args, CancellationToken ct)
+    private static async Task<SchtasksRunResult> RunSchtasksAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
         var schtasksPath = StartupRegistration.ResolveAbsoluteSchtasksPath();
         var psi = new ProcessStartInfo
@@ -413,11 +444,34 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         using var proc = Process.Start(psi);
         if (proc is null)
         {
-            return -1;
+            return new SchtasksRunResult(-1, string.Empty, "schtasks-start-failed");
         }
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-        await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-        return proc.ExitCode;
+        try
+        {
+            // Drain stdout and stderr concurrently before WaitForExitAsync to avoid pipe buffer deadlocks.
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            return new SchtasksRunResult(proc.ExitCode, stdout, stderr, TimedOut: false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore if already exited.
+            }
+            return new SchtasksRunResult(-1, string.Empty, "schtasks-timeout", TimedOut: true);
+        }
     }
 }

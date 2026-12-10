@@ -62,15 +62,19 @@ public static class WindowsSecurityPrimitives
     public const string PipePrefix = @"\\.\pipe\";
 
     /// <summary>
-    /// Narrowed single-instance named-pipe access mask omitting WRITE_DAC,
-    /// WRITE_OWNER, DELETE, and FILE_CREATE_PIPE_INSTANCE (matches Rust
-    /// <c>PIPE_SINGLE_INSTANCE_ACCESS_SDDL</c>).
+    /// Narrowed single-instance named-pipe access mask (<c>0x0012019b</c>:
+    /// <c>SYNCHRONIZE | READ_CONTROL | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_EA |
+    /// FILE_WRITE_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES</c>), omitting
+    /// <c>FILE_CREATE_PIPE_INSTANCE</c> (<c>0x4</c>), <c>DELETE</c>, <c>WRITE_DAC</c>,
+    /// and <c>WRITE_OWNER</c> (matches Rust <c>PIPE_SINGLE_INSTANCE_ACCESS_SDDL</c>).
     /// </summary>
     public const string PipeSingleInstanceAccessSddl = "0x0012019b";
 
     /// <summary>
-    /// Narrowed multi-instance named-pipe access mask omitting WRITE_DAC,
-    /// WRITE_OWNER, and DELETE (matches Rust <c>PIPE_MULTI_INSTANCE_ACCESS_SDDL</c>).
+    /// Narrowed multi-instance named-pipe access mask (<c>0x0012019f</c>:
+    /// adds <c>FILE_CREATE_PIPE_INSTANCE</c> to <see cref="PipeSingleInstanceAccessSddl"/>)
+    /// while still omitting <c>DELETE</c>, <c>WRITE_DAC</c>, and <c>WRITE_OWNER</c>
+    /// (matches Rust <c>PIPE_MULTI_INSTANCE_ACCESS_SDDL</c>).
     /// </summary>
     public const string PipeMultiInstanceAccessSddl = "0x0012019f";
 
@@ -179,10 +183,10 @@ public static class WindowsSecurityPrimitives
     }
 
     /// <summary>
-    /// Verify an SDDL string returned by the OS for a named pipe grants ONLY the
-    /// exact narrowed owner-only <c>D:P</c> access mask (rejecting <c>D:PAI</c>,
-    /// <c>GA</c>, <c>FA</c>, <c>WRITE_DAC</c>, <c>WRITE_OWNER</c>, <c>DELETE</c>,
-    /// and any non-owner ACEs).
+    /// Verify an SDDL string returned by the OS for a named pipe includes the mandatory
+    /// owner prefix <c>O:&lt;sid&gt;</c> and grants ONLY the exact narrowed owner-only
+    /// <c>D:P</c> access mask (rejecting missing <c>O:</c>, <c>D:PAI</c>, <c>GA</c>,
+    /// <c>FA</c>, <c>WRITE_DAC</c>, <c>WRITE_OWNER</c>, <c>DELETE</c>, and any non-owner ACEs).
     /// </summary>
     public static bool ValidateUserOnlyPipeSddl(string sddl, string expectedSid, bool singleInstance)
     {
@@ -191,7 +195,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         var canonical = expectedSid.Trim().ToUpperInvariant();
-        if (!ValidateOwnerPrefixIfPresent(sddl, canonical, out var daclSection))
+        if (!ValidateRequiredOwnerPrefix(sddl, canonical, out var daclSection))
         {
             return false;
         }
@@ -214,9 +218,10 @@ public static class WindowsSecurityPrimitives
     }
 
     /// <summary>
-    /// Verify an NTFS file or directory SDDL string grants ONLY owner-only <c>D:P</c>
-    /// (<c>GA</c> or expanded <c>FA</c>, optionally with <c>OICI</c> inheritance flags
-    /// on directories; strictly rejecting <c>D:PAI</c> and any non-owner ACEs).
+    /// Verify an NTFS file or directory SDDL string includes the mandatory owner prefix
+    /// <c>O:&lt;sid&gt;</c> and grants ONLY owner-only <c>D:P</c> (<c>GA</c> or expanded
+    /// <c>FA</c>, optionally with <c>OICI</c> inheritance flags on directories; strictly
+    /// rejecting missing <c>O:</c>, <c>D:PAI</c>, and any non-owner ACEs).
     /// </summary>
     public static bool ValidateUserOnlyFsSddl(string sddl, string expectedSid)
     {
@@ -225,7 +230,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         var canonical = expectedSid.Trim().ToUpperInvariant();
-        if (!ValidateOwnerPrefixIfPresent(sddl, canonical, out var daclSection))
+        if (!ValidateRequiredOwnerPrefix(sddl, canonical, out var daclSection))
         {
             return false;
         }
@@ -244,30 +249,53 @@ public static class WindowsSecurityPrimitives
         return allowed.Any(a => string.Equals(body, a, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool ValidateOwnerPrefixIfPresent(string sddl, string canonicalSid, out string daclSection)
+    /// <summary>
+    /// Verify that a kernel object's SDDL string starts with <c>O:&lt;expectedSid&gt;</c>
+    /// (matching the current user's SID).
+    /// </summary>
+    public static bool ValidateRequiredOwnerSid(string sddl, string expectedSid)
     {
-        daclSection = sddl;
-        if (sddl.StartsWith("O:", StringComparison.Ordinal))
+        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl))
         {
-            var dIdx = sddl.IndexOf("D:", StringComparison.Ordinal);
-            if (dIdx <= 2)
-            {
-                return false;
-            }
-            var ownerPart = sddl[2..dIdx];
-            // Strip optional primary group G:... segment if present.
-            var gIdx = ownerPart.IndexOf("G:", StringComparison.Ordinal);
-            if (gIdx >= 0)
-            {
-                ownerPart = ownerPart[..gIdx];
-            }
-            if (!string.Equals(ownerPart, canonicalSid, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            daclSection = sddl[dIdx..];
+            return false;
         }
-        // Reject any trailing SACL / extra sections after the single ACE.
+        var canonical = expectedSid.Trim().ToUpperInvariant();
+        return ValidateRequiredOwnerPrefix(sddl, canonical, out _);
+    }
+
+    private static bool ValidateRequiredOwnerPrefix(string sddl, string canonicalSid, out string daclSection)
+    {
+        daclSection = string.Empty;
+        if (!sddl.StartsWith("O:", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var dIdx = sddl.IndexOf("D:", StringComparison.Ordinal);
+        if (dIdx <= 2)
+        {
+            // Owner-only query without DACL is valid for ValidateRequiredOwnerSid when no G:/S: follows.
+            var ownerOnly = sddl[2..];
+            var gOnlyIdx = ownerOnly.IndexOf("G:", StringComparison.Ordinal);
+            if (gOnlyIdx >= 0)
+            {
+                ownerOnly = ownerOnly[..gOnlyIdx];
+            }
+            return string.Equals(ownerOnly, canonicalSid, StringComparison.OrdinalIgnoreCase)
+                && !sddl.Contains("S:", StringComparison.Ordinal);
+        }
+        var ownerPart = sddl[2..dIdx];
+        // Strip optional primary group G:... segment if present.
+        var gIdx = ownerPart.IndexOf("G:", StringComparison.Ordinal);
+        if (gIdx >= 0)
+        {
+            ownerPart = ownerPart[..gIdx];
+        }
+        if (!string.Equals(ownerPart, canonicalSid, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        daclSection = sddl[dIdx..];
+        // Reject inherited DACLs and any trailing SACL / extra sections after the single ACE.
         return !daclSection.Contains("D:PAI", StringComparison.OrdinalIgnoreCase)
             && !daclSection.Contains("S:", StringComparison.Ordinal);
     }
@@ -360,11 +388,38 @@ public static class WindowsSecurityPrimitives
     }
 
     /// <summary>
+    /// Query the 64-bit Windows <c>FILETIME</c> creation timestamp (100-ns intervals since
+    /// 1601-01-01 UTC) from an open process handle so supervisors can pin both PID and
+    /// exact process creation time on <see cref="OperatorPipeServer.SetExpectedDaemonPid"/>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static ulong? GetProcessCreationTime100ns(IntPtr processHandle)
+    {
+        if (!OperatingSystem.IsWindows() || processHandle == IntPtr.Zero)
+        {
+            return null;
+        }
+        if (!NativeMethods.GetProcessTimes(
+                processHandle,
+                out var creationTime,
+                out _,
+                out _,
+                out _))
+        {
+            return null;
+        }
+        return ((ulong)creationTime.dwHighDateTime << 32) | creationTime.dwLowDateTime;
+    }
+
+    /// <summary>
     /// Verify a connected peer process handle BEFORE reading any protocol byte
     /// (RFC 0028 section 5.2 parity with Rust <c>verify_pipe_peer_with_start_time_pin</c>):
-    /// 1. Opens the process handle FIRST (<c>PROCESS_QUERY_LIMITED_INFORMATION</c>) to pin the kernel object.
-    /// 2. Optionally re-queries the peer PID via <paramref name="requeryPid"/> to defeat PID-reuse TOCTOU.
-    /// 3. Reads 64-bit <c>GetProcessTimes</c> creation timestamp (and verifies <paramref name="expectedStartTime100ns"/>).
+    /// 1. Opens the process handle (<c>PROCESS_QUERY_LIMITED_INFORMATION</c>) to hold a kernel reference.
+    /// 2. Re-queries the peer PID via <paramref name="requeryPid"/> to confirm the connected pipe's
+    ///    reported PID did not change while opening the handle.
+    /// 3. Reads 64-bit <c>GetProcessTimes</c> creation timestamp and verifies an exact match against
+    ///    <paramref name="expectedStartTime100ns"/> when supplied (binding the check to the exact
+    ///    process instance even if a PID is later recycled).
     /// 4. Verifies user SID == current user SID, logon session == current logon session,
     ///    Integrity Level &gt;= current process IL, <c>!TokenHasRestrictions</c>, and <c>!TokenIsAppContainer</c>.
     /// </summary>

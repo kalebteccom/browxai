@@ -4,7 +4,6 @@ using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 using Browxai.Core;
 using Microsoft.Win32.SafeHandles;
 
@@ -38,6 +37,17 @@ public enum WindowsHelloVerificationResult
     UnknownError = 99,
 }
 
+/// <summary>
+/// Mirrors WinRT <c>ABI::Windows::Foundation::AsyncStatus</c>.
+/// </summary>
+public enum WinRtAsyncStatus
+{
+    Started = 0,
+    Completed = 1,
+    Canceled = 2,
+    Error = 3,
+}
+
 public enum CredentialFallbackStatus
 {
     Verified,
@@ -64,29 +74,38 @@ public interface IWindowsOwnerAuthBackend
 /// Windows owner-presence authenticator implementing RFC 0028 section 4.2 (S4, S5):
 /// 1. Checks Windows Hello availability first:
 ///    - <see cref="WindowsHelloAvailability.Available"/>: invokes HWND-parented
-///      <c>IUserConsentVerifierInterop.RequestVerificationForWindowAsync(hwnd, reason)</c>.
+///      <c>IUserConsentVerifierInterop.RequestVerificationForWindowAsync(hwnd, reason)</c>
+///      requesting the exact parameterized <c>IAsyncOperation&lt;UserConsentVerificationResult&gt;</c>
+///      IID (<c>FD596FFD-2318-558F-9DBE-D21DF43764A5</c>), verifies
+///      <c>IAsyncInfo.Status == Completed</c> and <c>IAsyncInfo.ErrorCode == 0</c>, and
+///      reads <c>GetResults</c> strictly from the <c>IAsyncOperation&lt;UserConsentVerificationResult&gt;</c>
+///      interface pointer.
 ///    - <see cref="WindowsHelloAvailability.DisabledByPolicy"/>: fails closed IMMEDIATELY
 ///      (NEVER falls back to CredUI, preserving organization policy).
 ///    - <see cref="WindowsHelloAvailability.DeviceNotPresent"/> or
 ///      <see cref="WindowsHelloAvailability.NotConfiguredForUser"/>: falls back to
-///      <c>CredUIPromptForWindowsCredentialsW</c> verified explicitly via
-///      <c>CredUnPackAuthenticationBufferW</c> + <c>CredUIParseUserNameW</c> +
-///      <c>LogonUserW</c> + logon-token user SID match + <c>ZeroMemory</c>.
+///      <c>CredUIPromptForWindowsCredentialsW</c>, unpacks credentials into a pinned
+///      <c>char[]</c> (never materializing the password as an immutable managed <c>string</c>),
+///      verifies via <c>CredUIParseUserNameW</c> + <c>LogonUserW</c> + logon-token user SID
+///      match, and wipes both native and pinned managed credential buffers in <c>finally</c>.
 ///    - Passwordless accounts / empty passwords fail closed (never click-through).
-/// 2. Always mints a single-use SHA-256 digest-bound <see cref="OwnerAuthProof"/>
+/// 2. Always mints a single-use, TTL-bounded, SHA-256 digest-bound <see cref="OwnerAuthProof"/>
 ///    exclusively through <see cref="OwnerAuthAndGateModel.AuthenticateForOwnerProof"/>.
 /// </summary>
 public sealed class WindowsOwnerAuthenticator : IOwnerAuthenticator
 {
     private readonly IWindowsOwnerAuthBackend _backend;
     private readonly nint _defaultParentHwnd;
+    private readonly Func<long>? _monotonicNowMs;
 
     public WindowsOwnerAuthenticator(
         nint defaultParentHwnd = 0,
-        IWindowsOwnerAuthBackend? backend = null)
+        IWindowsOwnerAuthBackend? backend = null,
+        Func<long>? monotonicNowMs = null)
     {
         _defaultParentHwnd = defaultParentHwnd;
         _backend = backend ?? Win32OwnerAuthBackend.Instance;
+        _monotonicNowMs = monotonicNowMs;
     }
 
     public OwnerAuthenticationResult Authenticate(string reason) =>
@@ -123,7 +142,7 @@ public sealed class WindowsOwnerAuthenticator : IOwnerAuthenticator
             }
 
             case WindowsHelloAvailability.DisabledByPolicy:
-                // RFC 0028 §4.2 S4: NEVER fall back to CredUI when disabled by policy!
+                // RFC 0028 section 4.2 S4: NEVER fall back to CredUI when disabled by policy.
                 return OwnerAuthenticationResult.Unavailable;
 
             case WindowsHelloAvailability.DeviceNotPresent:
@@ -148,9 +167,9 @@ public sealed class WindowsOwnerAuthenticator : IOwnerAuthenticator
     }
 
     /// <summary>
-    /// Perform HWND-parented owner authentication and mint a single-use SHA-256
-    /// digest-bound <see cref="OwnerAuthProof"/> via
-    /// <see cref="OwnerAuthAndGateModel.AuthenticateForOwnerProof"/> (RFC 0028 §4.2, S5).
+    /// Perform HWND-parented owner authentication and mint a single-use, TTL-bounded,
+    /// SHA-256 digest-bound <see cref="OwnerAuthProof"/> via
+    /// <see cref="OwnerAuthAndGateModel.AuthenticateForOwnerProof"/> (RFC 0028 section 4.2, S5).
     /// </summary>
     public OwnerAuthProofResult AuthenticateForOwnerProof(
         nint parentHwnd,
@@ -158,7 +177,7 @@ public sealed class WindowsOwnerAuthenticator : IOwnerAuthenticator
         string changeDigest)
     {
         var bound = new WindowBoundAdapter(this, parentHwnd);
-        return OwnerAuthAndGateModel.AuthenticateForOwnerProof(bound, reason, changeDigest);
+        return OwnerAuthAndGateModel.AuthenticateForOwnerProof(bound, reason, changeDigest, _monotonicNowMs);
     }
 
     private sealed class WindowBoundAdapter(WindowsOwnerAuthenticator owner, nint hwnd) : IOwnerAuthenticator
@@ -169,12 +188,9 @@ public sealed class WindowsOwnerAuthenticator : IOwnerAuthenticator
 }
 
 /// <summary>
-/// Native Win32 implementation of <see cref="IWindowsOwnerAuthBackend"/> using
-/// <c>CredUIPromptForWindowsCredentialsW</c> + <c>CredUnPackAuthenticationBufferW</c> +
-/// <c>CredUIParseUserNameW</c> + <c>LogonUserW</c> + SID equality check +
-/// <c>CryptographicOperations.ZeroMemory</c>, and WinRT COM interop activation
-/// for <c>Windows.Security.Credentials.UI.UserConsentVerifier</c>
-/// (<c>IUserConsentVerifierInterop</c>).
+/// Native Win32/WinRT implementation of <see cref="IWindowsOwnerAuthBackend"/>.
+/// Parameterized WinRT IIDs are pinned directly from Windows 11 SDK 10.0.26100.0
+/// <c>windows.security.credentials.ui.h</c> and verified against WinRT SHA-1 pIID derivation.
 /// </summary>
 public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
 {
@@ -184,16 +200,90 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
     private const uint CredUiWinEnumerateCurrentUser = 0x00000200;
     private const uint CredPackProtectedCredentials = 0x00000001;
     private const int ErrorCancelled = 1223;
-    private const int ErrorInsufficientBuffer = 122;
     private const uint Logon32LogonInteractive = 2;
     private const uint Logon32LogonNetwork = 3;
     private const uint Logon32ProviderDefault = 0;
 
-    // IID for Windows.Security.Credentials.UI.IUserConsentVerifierStatics
-    private static readonly Guid IidUserConsentVerifierStatics = new("AF4F3F91-564C-4DDC-B8B5-973447627C65");
-    // IID for IUserConsentVerifierInterop (userconsentverifierinterop.h)
-    private static readonly Guid IidUserConsentVerifierInterop = new("39E050C3-4E74-441A-8DC0-B81104DF949C");
+    /// <summary>IID for <c>Windows.Foundation.IAsyncInfo</c>.</summary>
+    internal static readonly Guid IidAsyncInfo = new("00000036-0000-0000-C000-000000000046");
+
+    /// <summary>IID for <c>Windows.Security.Credentials.UI.IUserConsentVerifierStatics</c>.</summary>
+    internal static readonly Guid IidUserConsentVerifierStatics = new("AF4F3F91-564C-4DDC-B8B5-973447627C65");
+
+    /// <summary>IID for <c>IUserConsentVerifierInterop</c> (<c>userconsentverifierinterop.h</c>).</summary>
+    internal static readonly Guid IidUserConsentVerifierInterop = new("39E050C3-4E74-441A-8DC0-B81104DF949C");
+
+    /// <summary>
+    /// Parameterized IID for <c>IAsyncOperation&lt;UserConsentVerificationResult&gt;</c>
+    /// (Windows SDK 10.0.26100.0 <c>windows.security.credentials.ui.h</c>).
+    /// </summary>
+    internal static readonly Guid IidAsyncOperationVerificationResult = new("FD596FFD-2318-558F-9DBE-D21DF43764A5");
+
+    /// <summary>
+    /// Parameterized IID for <c>IAsyncOperation&lt;UserConsentVerifierAvailability&gt;</c>
+    /// (Windows SDK 10.0.26100.0 <c>windows.security.credentials.ui.h</c>).
+    /// </summary>
+    internal static readonly Guid IidAsyncOperationVerifierAvailability = new("DDD384F3-D818-5D83-AB4B-32119C28587C");
+
     private const string UserConsentVerifierClassName = "Windows.Security.Credentials.UI.UserConsentVerifier";
+
+    /// <summary>
+    /// Pure fail-closed decoder for <c>IAsyncOperation&lt;UserConsentVerificationResult&gt;</c>
+    /// completion. Returns <see cref="WindowsHelloVerificationResult.Verified"/> ONLY when
+    /// <c>IAsyncInfo.Status == Completed</c>, <c>IAsyncInfo.ErrorCode == 0</c>,
+    /// <c>GetResults</c> succeeded (<c>hr &gt;= 0</c>), and <paramref name="rawResult"/> is
+    /// exact enum value <c>0</c> (<c>Verified</c>).
+    /// </summary>
+    public static WindowsHelloVerificationResult DecodeVerificationOutcome(
+        WinRtAsyncStatus asyncStatus,
+        int asyncErrorCode,
+        int getResultsHResult,
+        int rawResult)
+    {
+        if (asyncStatus == WinRtAsyncStatus.Canceled)
+        {
+            return WindowsHelloVerificationResult.Canceled;
+        }
+        if (asyncStatus != WinRtAsyncStatus.Completed || asyncErrorCode != 0 || getResultsHResult < 0)
+        {
+            return WindowsHelloVerificationResult.UnknownError;
+        }
+        return rawResult switch
+        {
+            0 => WindowsHelloVerificationResult.Verified,
+            1 => WindowsHelloVerificationResult.DeviceNotPresent,
+            2 => WindowsHelloVerificationResult.NotConfiguredForUser,
+            3 => WindowsHelloVerificationResult.DisabledByPolicy,
+            4 => WindowsHelloVerificationResult.DeviceBusy,
+            5 => WindowsHelloVerificationResult.RetriesExhausted,
+            6 => WindowsHelloVerificationResult.Canceled,
+            _ => WindowsHelloVerificationResult.UnknownError,
+        };
+    }
+
+    /// <summary>
+    /// Pure fail-closed decoder for <c>IAsyncOperation&lt;UserConsentVerifierAvailability&gt;</c>.
+    /// </summary>
+    public static WindowsHelloAvailability DecodeAvailabilityOutcome(
+        WinRtAsyncStatus asyncStatus,
+        int asyncErrorCode,
+        int getResultsHResult,
+        int rawResult)
+    {
+        if (asyncStatus != WinRtAsyncStatus.Completed || asyncErrorCode != 0 || getResultsHResult < 0)
+        {
+            return WindowsHelloAvailability.UnknownError;
+        }
+        return rawResult switch
+        {
+            0 => WindowsHelloAvailability.Available,
+            1 => WindowsHelloAvailability.DeviceNotPresent,
+            2 => WindowsHelloAvailability.NotConfiguredForUser,
+            3 => WindowsHelloAvailability.DisabledByPolicy,
+            4 => WindowsHelloAvailability.DeviceBusy,
+            _ => WindowsHelloAvailability.UnknownError,
+        };
+    }
 
     public WindowsHelloAvailability CheckHelloAvailability()
     {
@@ -243,7 +333,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
                 return WindowsHelloAvailability.NotConfiguredForUser;
             }
 
-            // Vtable slot 6 on IUserConsentVerifierStatics is CheckAvailabilityAsync(out IAsyncOperation<UserConsentVerifierAvailability>)
+            // Vtable slot 6 on IUserConsentVerifierStatics is CheckAvailabilityAsync(out IAsyncOperation<UserConsentVerifierAvailability>*)
             var vtable = Marshal.ReadIntPtr(factoryPtr);
             var checkAvailFnPtr = Marshal.ReadIntPtr(vtable, 6 * IntPtr.Size);
             var checkAvail = Marshal.GetDelegateForFunctionPointer<CheckAvailabilityAsyncDelegate>(checkAvailFnPtr);
@@ -254,19 +344,10 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
             }
             try
             {
-                if (!WaitForWinRtAsyncOperationInt32(asyncOpPtr, out var rawVal))
-                {
-                    return WindowsHelloAvailability.UnknownError;
-                }
-                return rawVal switch
-                {
-                    0 => WindowsHelloAvailability.Available,
-                    1 => WindowsHelloAvailability.DeviceNotPresent,
-                    2 => WindowsHelloAvailability.NotConfiguredForUser,
-                    3 => WindowsHelloAvailability.DisabledByPolicy,
-                    4 => WindowsHelloAvailability.DeviceBusy,
-                    _ => WindowsHelloAvailability.UnknownError,
-                };
+                var (status, errorCode, getResultsHr, rawVal) = WaitAndReadWinRtAsyncOperationInt32(
+                    asyncOpPtr,
+                    IidAsyncOperationVerifierAvailability);
+                return DecodeAvailabilityOutcome(status, errorCode, getResultsHr, rawVal);
             }
             finally
             {
@@ -323,32 +404,22 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
             }
 
             // Vtable slot 6 on IUserConsentVerifierInterop is RequestVerificationForWindowAsync(HWND, HSTRING, REFIID, void**)
+            // CRITICAL: request the exact parameterized IAsyncOperation<UserConsentVerificationResult> IID (NEVER IAsyncInfo!).
             var vtable = Marshal.ReadIntPtr(interopPtr);
             var reqFnPtr = Marshal.ReadIntPtr(vtable, 6 * IntPtr.Size);
             var reqFn = Marshal.GetDelegateForFunctionPointer<RequestVerificationForWindowAsyncDelegate>(reqFnPtr);
-            var asyncIid = new Guid("00000036-0000-0000-C000-000000000046"); // IAsyncInfo base
-            hr = reqFn(interopPtr, parentHwnd, reasonHString, ref asyncIid, out var asyncOpPtr);
+            var asyncOpIid = IidAsyncOperationVerificationResult;
+            hr = reqFn(interopPtr, parentHwnd, reasonHString, ref asyncOpIid, out var asyncOpPtr);
             if (hr < 0 || asyncOpPtr == IntPtr.Zero)
             {
                 return WindowsHelloVerificationResult.UnknownError;
             }
             try
             {
-                if (!WaitForWinRtAsyncOperationInt32(asyncOpPtr, out var rawVal))
-                {
-                    return WindowsHelloVerificationResult.UnknownError;
-                }
-                return rawVal switch
-                {
-                    0 => WindowsHelloVerificationResult.Verified,
-                    1 => WindowsHelloVerificationResult.DeviceNotPresent,
-                    2 => WindowsHelloVerificationResult.NotConfiguredForUser,
-                    3 => WindowsHelloVerificationResult.DisabledByPolicy,
-                    4 => WindowsHelloVerificationResult.DeviceBusy,
-                    5 => WindowsHelloVerificationResult.RetriesExhausted,
-                    6 => WindowsHelloVerificationResult.Canceled,
-                    _ => WindowsHelloVerificationResult.UnknownError,
-                };
+                var (status, errorCode, getResultsHr, rawVal) = WaitAndReadWinRtAsyncOperationInt32(
+                    asyncOpPtr,
+                    IidAsyncOperationVerificationResult);
+                return DecodeVerificationOutcome(status, errorCode, getResultsHr, rawVal);
             }
             finally
             {
@@ -380,54 +451,113 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
         }
     }
 
+    /// <summary>
+    /// Wait for a WinRT <c>IAsyncOperation&lt;T&gt;</c> (where <c>T</c> is an <c>int32</c> enum):
+    /// 1. Queries <paramref name="expectedAsyncOpIid"/> to guarantee a true <c>IAsyncOperation&lt;T&gt;*</c>.
+    /// 2. Queries <see cref="IidAsyncInfo"/> separately to poll <c>get_Status</c> (slot 7) and verify
+    ///    <c>get_ErrorCode</c> (slot 8 on <c>IAsyncInfo</c>) == 0 when <c>Status == Completed</c>.
+    /// 3. Calls <c>GetResults</c> (slot 8 on the verified <c>IAsyncOperation&lt;T&gt;*</c>) ONLY when
+    ///    <c>Status == Completed &amp;&amp; ErrorCode == 0</c>.
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    private static bool WaitForWinRtAsyncOperationInt32(IntPtr asyncOpPtr, out int resultValue)
+    internal static (WinRtAsyncStatus Status, int ErrorCode, int GetResultsHr, int RawResult) WaitAndReadWinRtAsyncOperationInt32(
+        IntPtr rawUnknownPtr,
+        Guid expectedAsyncOpIid,
+        int timeoutMs = 120_000)
     {
-        resultValue = -1;
-        // Poll IAsyncInfo::get_Status (IInspectable 6 + IAsyncInfo Id=6, Status=7 -> vtable slot 7).
-        var asyncInfoIid = new Guid("00000036-0000-0000-C000-000000000046");
-        var hr = Marshal.QueryInterface(asyncOpPtr, in asyncInfoIid, out var asyncInfoPtr);
-        if (hr < 0 || asyncInfoPtr == IntPtr.Zero)
+        if (rawUnknownPtr == IntPtr.Zero)
         {
-            return false;
+            return (WinRtAsyncStatus.Error, unchecked((int)0x80004003), unchecked((int)0x80004003), -1);
         }
+
+        // Verify the object truly implements the exact parameterized IAsyncOperation<T> IID.
+        var qiOpHr = Marshal.QueryInterface(rawUnknownPtr, in expectedAsyncOpIid, out var typedOpPtr);
+        if (qiOpHr < 0 || typedOpPtr == IntPtr.Zero)
+        {
+            return (WinRtAsyncStatus.Error, qiOpHr, qiOpHr, -1);
+        }
+
+        var asyncInfoPtr = IntPtr.Zero;
         try
         {
+            var qiInfoHr = Marshal.QueryInterface(typedOpPtr, in IidAsyncInfo, out asyncInfoPtr);
+            if (qiInfoHr < 0 || asyncInfoPtr == IntPtr.Zero)
+            {
+                return (WinRtAsyncStatus.Error, qiInfoHr, qiInfoHr, -1);
+            }
+
+            // IAsyncInfo vtable: IInspectable (0..5), get_Id (6), get_Status (7), get_ErrorCode (8), Cancel (9), Close (10)
             var infoVtable = Marshal.ReadIntPtr(asyncInfoPtr);
             var getStatus = Marshal.GetDelegateForFunctionPointer<GetAsyncStatusDelegate>(
                 Marshal.ReadIntPtr(infoVtable, 7 * IntPtr.Size));
+            var getErrorCode = Marshal.GetDelegateForFunctionPointer<GetAsyncErrorCodeDelegate>(
+                Marshal.ReadIntPtr(infoVtable, 8 * IntPtr.Size));
+            var closeAsync = Marshal.GetDelegateForFunctionPointer<CloseAsyncInfoDelegate>(
+                Marshal.ReadIntPtr(infoVtable, 10 * IntPtr.Size));
 
-            var deadline = Environment.TickCount64 + 120_000;
-            while (Environment.TickCount64 < deadline)
+            try
             {
-                if (getStatus(asyncInfoPtr, out var status) < 0)
+                var deadline = Environment.TickCount64 + timeoutMs;
+                while (Environment.TickCount64 < deadline)
                 {
-                    return false;
+                    var statusHr = getStatus(asyncInfoPtr, out var rawStatus);
+                    if (statusHr < 0)
+                    {
+                        return (WinRtAsyncStatus.Error, statusHr, statusHr, -1);
+                    }
+
+                    if (rawStatus == (int)WinRtAsyncStatus.Completed)
+                    {
+                        var errHr = getErrorCode(asyncInfoPtr, out var asyncErr);
+                        if (errHr < 0)
+                        {
+                            return (WinRtAsyncStatus.Error, errHr, errHr, -1);
+                        }
+                        if (asyncErr != 0)
+                        {
+                            return (WinRtAsyncStatus.Error, asyncErr, asyncErr, -1);
+                        }
+
+                        // IAsyncOperation<T> vtable: IInspectable (0..5), put_Completed (6), get_Completed (7), GetResults (8)
+                        var opVtable = Marshal.ReadIntPtr(typedOpPtr);
+                        var getResults = Marshal.GetDelegateForFunctionPointer<GetAsyncResultInt32Delegate>(
+                            Marshal.ReadIntPtr(opVtable, 8 * IntPtr.Size));
+                        var resultsHr = getResults(typedOpPtr, out var resultValue);
+                        return (WinRtAsyncStatus.Completed, 0, resultsHr, resultsHr >= 0 ? resultValue : -1);
+                    }
+
+                    if (rawStatus == (int)WinRtAsyncStatus.Canceled)
+                    {
+                        return (WinRtAsyncStatus.Canceled, 0, unchecked((int)0x800704C7), -1);
+                    }
+
+                    if (rawStatus == (int)WinRtAsyncStatus.Error)
+                    {
+                        _ = getErrorCode(asyncInfoPtr, out var asyncErr);
+                        return (WinRtAsyncStatus.Error, asyncErr != 0 ? asyncErr : unchecked((int)0x80004005), unchecked((int)0x80004005), -1);
+                    }
+
+                    if (rawStatus != (int)WinRtAsyncStatus.Started)
+                    {
+                        return (WinRtAsyncStatus.Error, unchecked((int)0x8000FFFF), unchecked((int)0x8000FFFF), -1);
+                    }
+
+                    System.Threading.Thread.Sleep(25);
                 }
-                if (status == 1) // Completed
-                {
-                    // IAsyncOperation<T>::GetResults is vtable slot 8 on the IAsyncOperation interface.
-                    var opVtable = Marshal.ReadIntPtr(asyncOpPtr);
-                    var getResults = Marshal.GetDelegateForFunctionPointer<GetAsyncResultInt32Delegate>(
-                        Marshal.ReadIntPtr(opVtable, 8 * IntPtr.Size));
-                    return getResults(asyncOpPtr, out resultValue) >= 0;
-                }
-                if (status == 2) // Canceled
-                {
-                    resultValue = (int)WindowsHelloVerificationResult.Canceled;
-                    return true;
-                }
-                if (status == 3) // Error
-                {
-                    return false;
-                }
-                System.Threading.Thread.Sleep(25);
+                return (WinRtAsyncStatus.Error, unchecked((int)0x800705B4), unchecked((int)0x800705B4), -1);
             }
-            return false;
+            finally
+            {
+                _ = closeAsync(asyncInfoPtr);
+            }
         }
         finally
         {
-            Marshal.Release(asyncInfoPtr);
+            if (asyncInfoPtr != IntPtr.Zero)
+            {
+                Marshal.Release(asyncInfoPtr);
+            }
+            Marshal.Release(typedOpPtr);
         }
     }
 
@@ -472,6 +602,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
         var userBuf = new char[513];
         var domainBuf = new char[257];
         var passBuf = new char[513];
+        GCHandle passPin = default;
         try
         {
             uint userLen = (uint)userBuf.Length;
@@ -488,7 +619,6 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
                     passBuf,
                     ref passLen))
             {
-                // Retry without CredPackProtectedCredentials flag if buffer was unpacked plain.
                 userLen = (uint)userBuf.Length;
                 domainLen = (uint)domainBuf.Length;
                 passLen = (uint)passBuf.Length;
@@ -509,10 +639,10 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
 
             var rawUser = ExtractNulTerminated(userBuf);
             var rawDomain = ExtractNulTerminated(domainBuf);
-            var rawPass = ExtractNulTerminated(passBuf);
-
-            // RFC 0028 §4.2 S4: passwordless accounts / empty passwords MUST fail closed!
-            if (string.IsNullOrEmpty(rawUser) || string.IsNullOrEmpty(rawPass))
+            // Enforce NUL termination and check non-empty password WITHOUT materializing a managed string.
+            passBuf[^1] = '\0';
+            var passNulIdx = Array.IndexOf(passBuf, '\0');
+            if (string.IsNullOrEmpty(rawUser) || passNulIdx <= 0)
             {
                 return CredentialFallbackStatus.PasswordlessOrEmpty;
             }
@@ -541,20 +671,23 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
                     domainToLogon = string.IsNullOrEmpty(rawDomain) ? "." : rawDomain;
                 }
 
+                // Pin the mutable char[] password buffer directly for LogonUserW (zero immutable string copy).
+                passPin = GCHandle.Alloc(passBuf, GCHandleType.Pinned);
+                var passPtr = passPin.AddrOfPinnedObject();
+
                 var loggedOn = LogonUserW(
                     userToLogon,
                     domainToLogon,
-                    rawPass,
+                    passPtr,
                     Logon32LogonInteractive,
                     Logon32ProviderDefault,
                     out var tokenPtr);
                 if (!loggedOn)
                 {
-                    // Fallback for Microsoft / Entra ID cached credentials.
                     loggedOn = LogonUserW(
                         userToLogon,
                         domainToLogon,
-                        rawPass,
+                        passPtr,
                         Logon32LogonNetwork,
                         Logon32ProviderDefault,
                         out tokenPtr);
@@ -582,6 +715,10 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
         }
         finally
         {
+            if (passPin.IsAllocated)
+            {
+                passPin.Free();
+            }
             ZeroCharArray(userBuf);
             ZeroCharArray(domainBuf);
             ZeroCharArray(passBuf);
@@ -602,6 +739,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
     private static void ZeroCharArray(char[] chars)
     {
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(chars.AsSpan()));
+        Array.Clear(chars);
     }
 
     private static void ZeroNativeMemory(IntPtr ptr, uint byteLength)
@@ -633,6 +771,12 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetAsyncStatusDelegate(IntPtr self, out int status);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetAsyncErrorCodeDelegate(IntPtr self, out int errorCode);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CloseAsyncInfoDelegate(IntPtr self);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetAsyncResultInt32Delegate(IntPtr self, out int result);
@@ -703,7 +847,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
     private static extern bool LogonUserW(
         string lpszUsername,
         string? lpszDomain,
-        string lpszPassword,
+        nint lpszPassword,
         uint dwLogonType,
         uint dwLogonProvider,
         out IntPtr phToken);

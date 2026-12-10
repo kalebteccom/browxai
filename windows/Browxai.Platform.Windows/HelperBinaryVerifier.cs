@@ -23,6 +23,8 @@ public sealed record HelperBinaryPin(string Sha256Hex, long ByteLength)
 
 public sealed class StagedHelperBinary : IDisposable
 {
+    private readonly object _streamGate = new();
+    private readonly FileStream _heldReadStream;
     private readonly Action _cleanup;
     private bool _disposed;
 
@@ -30,21 +32,67 @@ public sealed class StagedHelperBinary : IDisposable
     public string StagingDirectory { get; }
     public HelperBinaryPin VerifiedPin { get; }
 
-    internal StagedHelperBinary(string stagedExecutablePath, string stagingDirectory, HelperBinaryPin verifiedPin, Action cleanup)
+    internal StagedHelperBinary(
+        string stagedExecutablePath,
+        string stagingDirectory,
+        HelperBinaryPin verifiedPin,
+        FileStream heldReadStream,
+        Action cleanup)
     {
         StagedExecutablePath = stagedExecutablePath;
         StagingDirectory = stagingDirectory;
         VerifiedPin = verifiedPin;
+        _heldReadStream = heldReadStream;
         _cleanup = cleanup;
+    }
+
+    /// <summary>
+    /// Re-verify exact byte length and SHA-256 digest directly through the held
+    /// <see cref="FileShare.Read"/> stream handle (without reopening by path) before spawning.
+    /// </summary>
+    public bool VerifyHeldStreamMatchesPin()
+    {
+        lock (_streamGate)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+            try
+            {
+                if (_heldReadStream.Length != VerifiedPin.ByteLength)
+                {
+                    return false;
+                }
+                _heldReadStream.Seek(0, SeekOrigin.Begin);
+                var hash = SHA256.HashData(_heldReadStream);
+                return HelperBinaryVerifier.DigestMatches(Convert.ToHexStringLower(hash), VerifiedPin.Sha256Hex);
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_streamGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            try
+            {
+                _heldReadStream.Dispose();
+            }
+            catch
+            {
+                // Best-effort handle close before staging dir removal.
+            }
         }
-        _disposed = true;
         try
         {
             _cleanup();
@@ -66,16 +114,22 @@ public sealed record HelperVerificationResult(
 }
 
 /// <summary>
-/// Digest-pinned verifier and private TOCTOU-defeating stager for
-/// <c>browxai-desktop-helper.exe</c> (RFC 0028 sections 5.1, 5.2; S7, S13).
+/// Digest-pinned verifier and private stager for <c>browxai-desktop-helper.exe</c>
+/// (RFC 0028 sections 5.1, 5.2; S7, S13).
 ///
-/// Security invariants:
+/// Security invariants and boundaries:
 /// - Never accepts a null or malformed pin (fails closed).
 /// - Never reads environment variables to choose the helper binary path.
 /// - Rejects any reparse point or symlink along the source binary and its ancestor chain.
 /// - Verifies exact byte length and constant-time SHA-256 against <see cref="HelperBinaryPin"/>,
 ///   stages into a private owner-only (<c>O:&lt;sid&gt;D:P(A;;GA;;;&lt;sid&gt;)</c> on Windows)
-///   per-run directory, and re-hashes the staged copy in constant time BEFORE returning it.
+///   per-run directory, keeps the staged file open with <see cref="FileShare.Read"/> to block
+///   same-user in-place overwrites and deletion while held, and re-hashes through that open
+///   handle before every spawn.
+/// - Honest boundary: holding <see cref="FileShare.Read"/> blocks in-place overwrites while held,
+///   but on unpackaged installs (without MSIX package-identity isolation) a malicious same-user
+///   process shares the user's SID and ACL boundary and remains outside the same-user OS isolation
+///   model.
 /// </summary>
 public static class HelperBinaryVerifier
 {
@@ -239,19 +293,37 @@ public static class HelperBinaryVerifier
                 }
             }
 
-            // Re-hash staged copy to defeat verify-then-spawn TOCTOU.
-            var stagedBytes = File.ReadAllBytes(stagedPath);
-            if (stagedBytes.LongLength != expectedPin.ByteLength
-                || !DigestMatches(ComputeSha256Hex(stagedBytes), expectedPin.Sha256Hex))
+            // Open and retain a FileShare.Read handle to block same-user in-place overwrites
+            // while held, and re-hash directly through this open handle before returning.
+            var heldStream = new FileStream(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
             {
-                TryDeleteDirectory(stageDir);
-                return HelperVerificationResult.Failure("helper-staged-digest-mismatch");
+                if (heldStream.Length != expectedPin.ByteLength)
+                {
+                    heldStream.Dispose();
+                    TryDeleteDirectory(stageDir);
+                    return HelperVerificationResult.Failure("helper-staged-digest-mismatch");
+                }
+                heldStream.Seek(0, SeekOrigin.Begin);
+                var stagedHash = Convert.ToHexStringLower(SHA256.HashData(heldStream));
+                if (!DigestMatches(stagedHash, expectedPin.Sha256Hex))
+                {
+                    heldStream.Dispose();
+                    TryDeleteDirectory(stageDir);
+                    return HelperVerificationResult.Failure("helper-staged-digest-mismatch");
+                }
+            }
+            catch
+            {
+                heldStream.Dispose();
+                throw;
             }
 
             var staged = new StagedHelperBinary(
                 stagedPath,
                 stageDir,
                 expectedPin,
+                heldStream,
                 () => TryDeleteDirectory(stageDir));
             return HelperVerificationResult.Success(staged);
         }

@@ -525,6 +525,25 @@ here:
   the signature are read from the audit token, so a pid reused in between fails
   them. Only a macOS without that option falls back to the pid, which such a race
   can beat. One connection at a time; a second is closed at once.
+- **Windows native host operator channel and same-user residuals.** On Windows
+  (RFC 0028 sections 5.1 through 5.3 and 7.3), the native host creates a
+  single-instance named pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`,
+  `PIPE_REJECT_REMOTE_CLIENTS`, and a narrowed protected owner-only `D:P` DACL,
+  launches the bundled daemon with `CreateProcessW(CREATE_SUSPENDED)`, assigns it
+  to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object, and pins both the child
+  PID and exact `GetProcessTimes` creation timestamp before calling
+  `ResumeThread`. Rejected pre-auth probes are disconnected while keeping the
+  pipe handle pinned so a same-user probe cannot deny service before the daemon
+  connects. The per-start 256-bit `BROWX_OPERATOR_TOKEN` is passed via the child
+  process's Unicode environment block (cleared from the launcher's dictionary and
+  native buffer right after `CreateProcessW`, and deleted by Node's
+  `takeOperatorEnv()` at startup). Two same-user residuals remain documented
+  within the out-of-scope compromised local-user boundary: (1) a same-user
+  process can inspect the child daemon's PEB environment block before
+  `takeOperatorEnv()` runs until an inherited-handle handoff lands in the daemon,
+  and (2) transient JSON/managed string copies of base64 seal keys are not
+  deterministically zeroized across serializer/GC buffers (decoded `byte[]` key
+  buffers are zeroized after verification).
 - **Unsigned and ad hoc builds host nothing.** With no team to hold the peer to,
   the app writes no token and opens no socket, `run` adds no channel, and the
   status menu says `Approvals: Not connected (unsigned build)`. There is no

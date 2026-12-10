@@ -129,7 +129,7 @@ public sealed class WindowsLiveIntegrationTests
             Assert.Equal(OperatorDesktopOpenVia.AlwaysAllow, receivedNotice.Via);
         }
 
-        // 2. Peer PID mismatch: server rejects before reading handshake!
+        // 2. Peer PID mismatch AND creation-time mismatch: server rejects before reading handshake!
         await using (var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
             Token: TestToken,
             ExpectedDaemonPid: ownPid + 123_456)))
@@ -150,42 +150,110 @@ public sealed class WindowsLiveIntegrationTests
             Assert.False(server.IsReady);
         }
 
-        // 3. Bad auth proof over live pipe: server fails closed BEFORE ready!
+        // 2b. Exact creation-time pin mismatch: even matching PID fails closed when start time differs!
+        var ownCreationTime = WindowsSecurityPrimitives.GetProcessCreationTime100ns(Process.GetCurrentProcess().Handle);
+        Assert.True(ownCreationTime.HasValue && ownCreationTime.Value > 0);
         await using (var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
             Token: TestToken,
-            ExpectedDaemonPid: ownPid)))
+            ExpectedDaemonPid: ownPid,
+            ExpectedDaemonStartTime100ns: ownCreationTime.Value + 1)))
         {
-            var closedTcs = new TaskCompletionSource<OperatorCloseReason>(TaskCreationOptions.RunContinuationsAsynchronously);
-            server.ConnectionClosed += r => closedTcs.TrySetResult(r);
+            var rejectedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.PeerRejected += code => rejectedTcs.TrySetResult(code);
 
             var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
             using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(3_000);
 
-            using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
-            var hello = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
-            {
-                ["type"] = "hello",
-                ["nonce"] = OperatorHandshakeStateMachine.GenerateCsprngNonceHex(),
-                ["pid"] = (int)ownPid,
-            })!;
-            await client.WriteAsync(hello);
-            await client.FlushAsync();
-
-            var welcomeLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.NotNull(welcomeLine);
-
-            var badAuth = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
-            {
-                ["type"] = "auth",
-                ["proof"] = new string('0', 64),
-            })!;
-            await client.WriteAsync(badAuth);
-            await client.FlushAsync();
-
-            var reason = await closedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.Equal(OperatorCloseReason.AuthFailed, reason);
+            var code = await rejectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal("peer-start-time-mismatch", code);
             Assert.False(server.IsReady);
+        }
+
+        // 3. Resilient accept loop: bad auth proof fails closed BEFORE ready AND server stays alive
+        //    so a subsequent valid daemon connection still completes mutual HMAC authentication!
+        await using (var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
+            Token: TestToken,
+            ExpectedDaemonPid: ownPid,
+            ExpectedDaemonStartTime100ns: ownCreationTime.Value)))
+        {
+            var authFailedTcs = new TaskCompletionSource<OperatorCloseReason>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.ConnectionClosed += r =>
+            {
+                if (r == OperatorCloseReason.AuthFailed)
+                {
+                    authFailedTcs.TrySetResult(r);
+                }
+            };
+            server.Ready += () => readyTcs.TrySetResult();
+
+            var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
+
+            // Client 1: sends bad proof -> rejected cleanly.
+            using (var badClient = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                await badClient.ConnectAsync(3_000);
+                using var badReader = new StreamReader(badClient, Encoding.UTF8, false, 4096, leaveOpen: true);
+                var hello1 = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+                {
+                    ["type"] = "hello",
+                    ["nonce"] = OperatorHandshakeStateMachine.GenerateCsprngNonceHex(),
+                    ["pid"] = (int)ownPid,
+                })!;
+                await badClient.WriteAsync(hello1);
+                await badClient.FlushAsync();
+
+                var welcome1 = await badReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.NotNull(welcome1);
+
+                var badAuth = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+                {
+                    ["type"] = "auth",
+                    ["proof"] = new string('0', 64),
+                })!;
+                await badClient.WriteAsync(badAuth);
+                await badClient.FlushAsync();
+
+                var reason = await authFailedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(OperatorCloseReason.AuthFailed, reason);
+                Assert.False(server.IsReady);
+            }
+
+            // Client 2: valid daemon connects after the rejected probe and completes handshake!
+            using (var goodClient = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                await goodClient.ConnectAsync(3_000);
+                using var goodReader = new StreamReader(goodClient, Encoding.UTF8, false, 4096, leaveOpen: true);
+                var cNonce = OperatorHandshakeStateMachine.GenerateCsprngNonceHex();
+                var hello2 = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+                {
+                    ["type"] = "hello",
+                    ["nonce"] = cNonce,
+                    ["browxai"] = "0.29.1",
+                    ["pid"] = (int)ownPid,
+                })!;
+                await goodClient.WriteAsync(hello2);
+                await goodClient.FlushAsync();
+
+                var welcome2 = await goodReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.NotNull(welcome2);
+                using var wDoc = JsonDocument.Parse(welcome2!);
+                var sNonce = wDoc.RootElement.GetProperty("nonce").GetString()!;
+                var goodProof = OperatorChannelProtocol.ComputeHandshakeProof(TestToken, OperatorProofRole.Browxai, cNonce, sNonce);
+                var auth2 = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+                {
+                    ["type"] = "auth",
+                    ["proof"] = goodProof,
+                })!;
+                await goodClient.WriteAsync(auth2);
+                await goodClient.FlushAsync();
+
+                var readyLine = await goodReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.NotNull(readyLine);
+                await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.True(server.IsReady);
+            }
         }
     }
 
@@ -204,37 +272,46 @@ public sealed class WindowsLiveIntegrationTests
     private static void RunLiveJobObjectTestWin32()
     {
         var pingExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "PING.EXE");
-        var psi = new ProcessStartInfo
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            FileName = pingExe,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            ["SYSTEMROOT"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
         };
-        psi.ArgumentList.Add("-n");
-        psi.ArgumentList.Add("30");
-        psi.ArgumentList.Add("127.0.0.1");
 
-        using var child = Process.Start(psi);
-        Assert.NotNull(child);
-
+        // Launch via DefaultDaemonProcessLauncher (CreateProcessW(CREATE_SUSPENDED) -> AssignProcessHandle -> ResumeThread).
+        ISupervisedProcess? supervised = null;
         try
         {
             using (var job = JobObjectHandle.CreateKillOnClose())
             {
-                job.AssignProcess(child!);
-                Assert.False(child!.HasExited);
+                supervised = DefaultDaemonProcessLauncher.Instance.LaunchProcess(
+                    pingExe,
+                    ["-n", "30", "127.0.0.1"],
+                    env,
+                    workingDirectory: null,
+                    jobObject: job);
+
+                Assert.True(supervised.Pid > 0);
+                Assert.True(supervised.CreationTime100ns.HasValue && supervised.CreationTime100ns.Value > 0);
+                Assert.False(supervised.HasExited);
             }
 
-            // Closing the Job Object handle MUST immediately terminate the assigned child!
-            Assert.True(child!.WaitForExit(3_000), "Child process survived JobObjectHandle disposal!");
+            // Closing the Job Object handle MUST immediately terminate the child assigned while suspended!
+            var deadline = Environment.TickCount64 + 3_000;
+            while (!supervised!.HasExited && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(25);
+            }
+            Assert.True(supervised.HasExited, "Child process survived JobObjectHandle disposal!");
         }
         finally
         {
-            if (!child!.HasExited)
+            if (supervised is not null)
             {
-                child.Kill(entireProcessTree: true);
+                if (!supervised.HasExited)
+                {
+                    supervised.Terminate();
+                }
+                supervised.Dispose();
             }
         }
     }
@@ -338,13 +415,22 @@ public sealed class WindowsLiveIntegrationTests
         using (var first = SingleInstanceGuard.Acquire(suffix))
         {
             Assert.True(first.IsPrimaryInstance);
+            Assert.True(first.ExistingOwnerMatchesCurrentUser);
             using var second = SingleInstanceGuard.Acquire(suffix);
             Assert.False(second.IsPrimaryInstance);
+            Assert.True(second.ExistingOwnerMatchesCurrentUser);
         }
         using (var third = SingleInstanceGuard.Acquire(suffix))
         {
             Assert.True(third.IsPrimaryInstance);
         }
+
+        // Verify C# SHGetKnownFolderPath(FOLDERID_LocalAppData)\Browxai matches canonical LocalApplicationData\Browxai
+        // (same shell API used by Rust seal_cli::win32_cli::default_state_dir).
+        var knownDir = WindowsPathResolver.GetCanonicalLocalAppDataBrowxaiDir();
+        var envExpected = OperatorChannelProtocol.CanonicalizeWindowsPath(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Browxai"));
+        Assert.Equal(envExpected, knownDir, StringComparer.OrdinalIgnoreCase);
 
         var sid = WindowsSecurityPrimitives.GetCurrentUserSid();
         var dir = Path.Combine(Path.GetTempPath(), $"browxai-w2c-acl-{Guid.NewGuid():N}");
@@ -398,9 +484,161 @@ public sealed class WindowsLiveIntegrationTests
         Assert.True(stagedRes.Ok, $"Failed to verify/stage compiled helper: {stagedRes.ErrorCode}");
 
         using var staged = stagedRes.Staged!;
+        Assert.True(staged.VerifyHeldStreamMatchesPin());
+
+        // Holding FileShare.Read on the staged helper MUST block same-user in-place overwrites while alive!
+        Assert.Throws<IOException>(() =>
+        {
+            using var _ = File.Open(staged.StagedExecutablePath, FileMode.Open, FileAccess.Write, FileShare.None);
+        });
+
+        // And spawning the staged helper while FileShare.Read is held MUST succeed cleanly!
         var client = new HelperSealClient(staged);
         var status = await client.GetStatusAsync();
         Assert.NotNull(status.TpmProbeState);
         Assert.Contains(status.TpmProbeState, new[] { "available", "absent", "transient-error" });
+    }
+
+    [Fact]
+    public void LiveWinRtOwnerAuthAvailabilityAndCanceledAsyncOperationInterop()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        RunLiveWinRtInteropSmokeWin32();
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ComQueryInterfaceDelegate(IntPtr self, ref Guid riid, out IntPtr ppvObject);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint ComAddRefReleaseDelegate(IntPtr self);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ComGetInt32Delegate(IntPtr self, out int value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ComNoArgDelegate(IntPtr self);
+
+    [SupportedOSPlatform("windows")]
+    private static void RunLiveWinRtInteropSmokeWin32()
+    {
+        // 1. Live Windows 11 WinRT CheckAvailabilityAsync smoke test: exercises real RoGetActivationFactory,
+        //    IAsyncOperation<UserConsentVerifierAvailability> pIID, IAsyncInfo polling, and GetResults slot 8.
+        var availability = Win32OwnerAuthBackend.Instance.CheckHelloAvailability();
+        Assert.True(Enum.IsDefined(availability));
+        Assert.NotEqual(WindowsHelloAvailability.UnknownError, availability);
+
+        // 2. Real native COM vtable ABI test: IAsyncInfo returns Status=Completed(1) & ErrorCode=0(S_OK),
+        //    while IAsyncOperation<UserConsentVerificationResult>::GetResults (slot 8) returns Canceled(6).
+        //    Proves WaitAndReadWinRtAsyncOperationInt32 NEVER confuses IAsyncInfo::get_ErrorCode==0 with Verified!
+        var opVtablePtr = Marshal.AllocHGlobal(9 * IntPtr.Size);
+        var infoVtablePtr = Marshal.AllocHGlobal(11 * IntPtr.Size);
+        var opObjPtr = Marshal.AllocHGlobal(IntPtr.Size);
+        var infoObjPtr = Marshal.AllocHGlobal(IntPtr.Size);
+        var keepAlive = new List<Delegate>();
+        try
+        {
+            var closedCalled = false;
+            var getResultsCalled = false;
+
+            ComQueryInterfaceDelegate qi = (_, ref Guid riid, out IntPtr ppv) =>
+            {
+                if (riid == Win32OwnerAuthBackend.IidAsyncOperationVerificationResult)
+                {
+                    ppv = opObjPtr;
+                    return 0;
+                }
+                if (riid == Win32OwnerAuthBackend.IidAsyncInfo)
+                {
+                    ppv = infoObjPtr;
+                    return 0;
+                }
+                ppv = IntPtr.Zero;
+                return unchecked((int)0x80004002); // E_NOINTERFACE
+            };
+            ComAddRefReleaseDelegate addRef = _ => 2;
+            ComAddRefReleaseDelegate release = _ => 1;
+            ComNoArgDelegate stubNoop = _ => 0;
+            ComGetInt32Delegate getStatus = (_, out int st) =>
+            {
+                st = (int)WinRtAsyncStatus.Completed;
+                return 0;
+            };
+            ComGetInt32Delegate getErrorCode = (_, out int ec) =>
+            {
+                ec = 0; // S_OK on normal completion!
+                return 0;
+            };
+            ComNoArgDelegate closeFn = _ =>
+            {
+                closedCalled = true;
+                return 0;
+            };
+            ComGetInt32Delegate getResults = (_, out int res) =>
+            {
+                getResultsCalled = true;
+                res = 6; // UserConsentVerificationResult.Canceled
+                return 0;
+            };
+
+            keepAlive.AddRange([qi, addRef, release, stubNoop, getStatus, getErrorCode, closeFn, getResults]);
+
+            var qiPtr = Marshal.GetFunctionPointerForDelegate(qi);
+            var addRefPtr = Marshal.GetFunctionPointerForDelegate(addRef);
+            var releasePtr = Marshal.GetFunctionPointerForDelegate(release);
+            var noopPtr = Marshal.GetFunctionPointerForDelegate(stubNoop);
+
+            // Populate IAsyncOperation<UserConsentVerificationResult> vtable (slots 0..8).
+            Marshal.WriteIntPtr(opVtablePtr, 0 * IntPtr.Size, qiPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 1 * IntPtr.Size, addRefPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 2 * IntPtr.Size, releasePtr);
+            Marshal.WriteIntPtr(opVtablePtr, 3 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 4 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 5 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 6 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 7 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(opVtablePtr, 8 * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(getResults));
+            Marshal.WriteIntPtr(opObjPtr, opVtablePtr);
+
+            // Populate IAsyncInfo vtable (slots 0..10).
+            Marshal.WriteIntPtr(infoVtablePtr, 0 * IntPtr.Size, qiPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 1 * IntPtr.Size, addRefPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 2 * IntPtr.Size, releasePtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 3 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 4 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 5 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 6 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 7 * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(getStatus));
+            Marshal.WriteIntPtr(infoVtablePtr, 8 * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(getErrorCode));
+            Marshal.WriteIntPtr(infoVtablePtr, 9 * IntPtr.Size, noopPtr);
+            Marshal.WriteIntPtr(infoVtablePtr, 10 * IntPtr.Size, Marshal.GetFunctionPointerForDelegate(closeFn));
+            Marshal.WriteIntPtr(infoObjPtr, infoVtablePtr);
+
+            var (status, errorCode, getResultsHr, rawResult) = Win32OwnerAuthBackend.WaitAndReadWinRtAsyncOperationInt32(
+                opObjPtr,
+                Win32OwnerAuthBackend.IidAsyncOperationVerificationResult);
+
+            Assert.True(getResultsCalled);
+            Assert.True(closedCalled);
+            Assert.Equal(WinRtAsyncStatus.Completed, status);
+            Assert.Equal(0, errorCode);
+            Assert.Equal(0, getResultsHr);
+            Assert.Equal(6, rawResult);
+
+            var decoded = Win32OwnerAuthBackend.DecodeVerificationOutcome(status, errorCode, getResultsHr, rawResult);
+            Assert.Equal(WindowsHelloVerificationResult.Canceled, decoded);
+
+            GC.KeepAlive(keepAlive);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(opObjPtr);
+            Marshal.FreeHGlobal(infoObjPtr);
+            Marshal.FreeHGlobal(opVtablePtr);
+            Marshal.FreeHGlobal(infoVtablePtr);
+        }
     }
 }
