@@ -162,7 +162,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
   });
 
-  it("has zero MakePRI dotted parent/leaf collisions, exact 517-key parity, and excludes agent.*", () => {
+  it("has zero MakePRI dotted parent/leaf collisions, exact 740-key parity, and excludes agent.*", () => {
     const enXml = read(RESW_PATHS.en);
     const esXml = read(RESW_PATHS.es);
     const cs = read(CSHARP_APP_STRINGS_PATH);
@@ -172,8 +172,8 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     const enKeys = enEntries.map((entry) => entry.name);
     const esKeys = esEntries.map((entry) => entry.name);
 
-    expect(enEntries.length).toBe(517);
-    expect(esEntries.length).toBe(517);
+    expect(enEntries.length).toBe(740);
+    expect(esEntries.length).toBe(740);
     expect(enKeys).toEqual(esKeys);
     expect(findMakePriCollisions(enKeys)).toEqual([]);
     expect(findMakePriCollisions(esKeys)).toEqual([]);
