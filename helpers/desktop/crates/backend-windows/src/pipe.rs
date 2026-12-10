@@ -1083,14 +1083,15 @@ pub mod client {
     use std::io::{self, Read, Write};
     use std::sync::Arc;
     use std::thread;
+    use std::time::{Duration, Instant};
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
         OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
-    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
     use windows::Win32::System::IO::CancelIoEx;
 
     use super::server::{
@@ -1176,19 +1177,41 @@ pub mod client {
             SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0 | FILE_FLAG_OVERLAPPED.0,
         );
 
-        // SAFETY: `wide` is NUL-terminated UTF-16; impersonation floor is SECURITY_IDENTIFICATION.
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                flags,
-                None,
-            )
-        }
-        .map_err(|e| format!("windows-app-pipe-error: CreateFileW({label}) failed: {e}"))?;
+        // Bounded retry on ERROR_PIPE_BUSY (231) using WaitNamedPipeW so burst
+        // concurrent clients wait cleanly for the next listening instance.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let handle = loop {
+            // SAFETY: `wide` is NUL-terminated UTF-16; impersonation floor is SECURITY_IDENTIFICATION.
+            match unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    flags,
+                    None,
+                )
+            } {
+                Ok(h) => break h,
+                Err(err) if err.code() == ERROR_PIPE_BUSY.into() => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(format!(
+                            "windows-app-pipe-error: CreateFileW({label}) timed out waiting for pipe instance: {err}"
+                        ));
+                    }
+                    let wait_ms = (deadline - now).as_millis().clamp(1, 500) as u32;
+                    // SAFETY: `wide` is NUL-terminated UTF-16 pipe name.
+                    let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms) };
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "windows-app-pipe-error: CreateFileW({label}) failed: {err}"
+                    ));
+                }
+            }
+        };
 
         let guard = Arc::new(HandleGuard(handle));
         let query = || -> Result<u32, String> {
