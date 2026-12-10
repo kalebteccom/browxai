@@ -17,5 +17,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Browxai.Core\Browxai.Core.csproj" />
+    <ProjectReference Include="..\Browxai.Platform.Windows\Browxai.Platform.Windows.csproj" />
   </ItemGroup>
 </Project>

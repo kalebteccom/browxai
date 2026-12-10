@@ -95,6 +95,12 @@
       },
       "browxai.core": {
         "type": "Project"
+      },
+      "browxai.platform.windows": {
+        "type": "Project",
+        "dependencies": {
+          "Browxai.Core": "[1.0.0, )"
+        }
       }
     }
   }

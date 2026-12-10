@@ -393,4 +393,106 @@ mod live_seal_tests {
             );
         }
     }
+
+    #[test]
+    fn seal_cli_fixed_commands_roundtrip_and_preseed_refusal_live() {
+        use browxai_desktop_backend_windows::seal_cli::{
+            win32_cli::{dispatch_seal_command, SealCliContext},
+            SealMutateResponse, SealReadResponse, SealStatusResponse, SealSubcommand,
+        };
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let dir = unique_test_dir("seal-cli");
+        let _dir_guard = DirGuard(dir.clone());
+        let key_base = format!(
+            "BrowxaiTestSealCli{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let _key_guard = TpmKeyFamilyGuard(key_base.clone());
+
+        let ctx = SealCliContext {
+            state_dir: dir.clone(),
+            owner_sid: sid.clone(),
+            pinned_cng_base_name: key_base,
+        };
+
+        // 1. Fresh store: seal-status reports missing, ok=true; seal-read reports missing.
+        let status0 = dispatch_seal_command(SealSubcommand::Status, b"{}", &ctx)
+            .expect("seal-status initial");
+        assert!(status0.exit_success);
+        let status0_parsed: SealStatusResponse =
+            serde_json::from_str(&status0.stdout_json).expect("parse status0");
+        assert!(status0_parsed.ok);
+        assert!(!status0_parsed.store_present);
+
+        let read0 =
+            dispatch_seal_command(SealSubcommand::Read, b"{}", &ctx).expect("seal-read initial");
+        assert!(read0.exit_success);
+        let read0_parsed: SealReadResponse =
+            serde_json::from_str(&read0.stdout_json).expect("parse read0");
+        assert_eq!(read0_parsed.status, "missing");
+        assert!(read0_parsed.key_base64.is_none());
+
+        // 2. seal-write creates gen 1 with fresh CSPRNG key and mirrored permaban.
+        let write1_req = br#"{"version":1,"lastGoodPermaban":["path:c:\\windows\\system32\\notepad.exe"],"userPresence":"none"}"#;
+        let write1 = dispatch_seal_command(SealSubcommand::Write, write1_req, &ctx)
+            .expect("seal-write gen 1");
+        assert!(write1.exit_success);
+        let write1_parsed: SealMutateResponse =
+            serde_json::from_str(&write1.stdout_json).expect("parse write1");
+        assert!(write1_parsed.ok);
+        assert_eq!(write1_parsed.generation, Some(1));
+        assert!(write1_parsed.key_base64.is_some());
+
+        // 3. Before daemon-settings.json exists: seal-read triggers evaluate_seal_store_read
+        //    pre-seeded refusal (RFC 0025 section 2.3) with zero key emitted and bans preserved.
+        let read_preseed =
+            dispatch_seal_command(SealSubcommand::Read, b"{}", &ctx).expect("seal-read pre-seeded");
+        assert!(read_preseed.exit_success);
+        let preseed_parsed: SealReadResponse =
+            serde_json::from_str(&read_preseed.stdout_json).expect("parse preseed");
+        assert_eq!(preseed_parsed.status, "pre-seeded-refused");
+        assert!(preseed_parsed.must_rotate_key);
+        assert!(preseed_parsed.key_base64.is_none());
+        assert_eq!(
+            preseed_parsed.error_code.as_deref(),
+            Some("pre-seeded-key-store")
+        );
+        assert_eq!(
+            preseed_parsed.mirrored_permaban,
+            vec!["path:c:\\windows\\system32\\notepad.exe".to_string()]
+        );
+
+        // 4. Write sealed v2 daemon-settings.json under private D:P ACL -> seal-read returns active.
+        let settings_bytes =
+            br#"{"version":2,"desktopListsGeneration":1,"desktopListsSeal":"placeholder"}"#;
+        write_private_file_atomic(&ctx.settings_file_path(), settings_bytes, &sid)
+            .expect("write settings file");
+        let read_active =
+            dispatch_seal_command(SealSubcommand::Read, b"{}", &ctx).expect("seal-read active");
+        assert!(read_active.exit_success);
+        let active_parsed: SealReadResponse =
+            serde_json::from_str(&read_active.stdout_json).expect("parse active");
+        assert_eq!(active_parsed.status, "active");
+        assert_eq!(active_parsed.key_base64, write1_parsed.key_base64);
+        assert_eq!(active_parsed.generation, Some(1));
+
+        // 5. seal-rotate advances generation to 2 with a brand-new key while keeping bans.
+        let rotate_req = br#"{"version":1,"lastGoodPermaban":[],"userPresence":"none"}"#;
+        let rotate = dispatch_seal_command(SealSubcommand::Rotate, rotate_req, &ctx)
+            .expect("seal-rotate gen 2");
+        assert!(rotate.exit_success);
+        let rotate_parsed: SealMutateResponse =
+            serde_json::from_str(&rotate.stdout_json).expect("parse rotate");
+        assert!(rotate_parsed.ok);
+        assert_eq!(rotate_parsed.generation, Some(2));
+        assert_ne!(rotate_parsed.key_base64, write1_parsed.key_base64);
+        assert_eq!(
+            rotate_parsed.last_good_permaban,
+            vec!["path:c:\\windows\\system32\\notepad.exe".to_string()]
+        );
+    }
 }

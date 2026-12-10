@@ -16,7 +16,7 @@ use browxai_desktop_core::{dispatch_line, DesktopBackend};
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
-    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
+    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | seal-read | seal-write | seal-rotate | seal-status | --version | --help]\n"
 }
 
 fn main() -> ExitCode {
@@ -33,6 +33,12 @@ fn main() -> ExitCode {
     if let Some(sub) = args.first().map(String::as_str) {
         if matches!(sub, "pipe-connect" | "pipe-listen" | "pipe-read-endpoint") {
             return run_pipe_subcommand(sub, &args[1..]);
+        }
+        if matches!(
+            sub,
+            "seal-read" | "seal-write" | "seal-rotate" | "seal-status"
+        ) {
+            return run_seal_subcommand(sub, &args[1..]);
         }
     }
 
@@ -204,6 +210,62 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
 
 #[cfg(not(target_os = "windows"))]
 fn run_pipe_subcommand(sub: &str, _args: &[String]) -> ExitCode {
+    eprintln!("browxai-desktop-helper: subcommand '{sub}' is only supported on Windows.");
+    ExitCode::from(2)
+}
+
+#[cfg(target_os = "windows")]
+fn run_seal_subcommand(sub: &str, args: &[String]) -> ExitCode {
+    use browxai_desktop_backend_windows::seal_cli::{
+        read_bounded_stdin, validate_no_extra_cli_args, win32_cli, SealSubcommand,
+    };
+
+    let Some(cmd) = SealSubcommand::parse(sub) else {
+        eprintln!("browxai-desktop-helper: unknown seal subcommand.");
+        return ExitCode::from(2);
+    };
+    if let Err(msg) = validate_no_extra_cli_args(args) {
+        eprintln!("browxai-desktop-helper: {msg}");
+        return ExitCode::from(2);
+    }
+    let mut stdin = std::io::stdin().lock();
+    let stdin_bytes = match read_bounded_stdin(&mut stdin) {
+        Ok(b) => b,
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let ctx = match win32_cli::SealCliContext::production() {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            let out = win32_cli::failure_output(
+                cmd,
+                &browxai_desktop_backend_windows::seal_store::SealStoreError::LockedOrUnreadable,
+            );
+            println!("{}", out.stdout_json);
+            return ExitCode::FAILURE;
+        }
+    };
+    match win32_cli::dispatch_seal_command(cmd, &stdin_bytes, &ctx) {
+        Ok(out) => {
+            println!("{}", out.stdout_json);
+            if out.exit_success {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_seal_subcommand(sub: &str, _args: &[String]) -> ExitCode {
     eprintln!("browxai-desktop-helper: subcommand '{sub}' is only supported on Windows.");
     ExitCode::from(2)
 }

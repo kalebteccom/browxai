@@ -1,0 +1,852 @@
+//! Narrow fixed JSON stdin/stdout command surface for the Windows authenticated
+//! TPM/CNG seal store (RFC 0028 sections 4.3, 12.1; W2c S7):
+//! - `seal-read`
+//! - `seal-write`
+//! - `seal-rotate`
+//! - `seal-status`
+//!
+//! Security invariants:
+//! - Accepts ZERO path or key-name arguments from the caller (CLI or JSON).
+//! - Production callers always resolve `<LocalAppData>\Browxai` via
+//!   `SHGetKnownFolderPath(FOLDERID_LocalAppData)` and pin
+//!   `DEFAULT_CNG_KEY_BASE_NAME`.
+//! - Stdin is strictly bounded (`MAX_SEAL_CLI_STDIN_BYTES`) and parsed with
+//!   `deny_unknown_fields`.
+//! - `seal-write` and `seal-rotate` never accept raw key material from stdin;
+//!   `seal-status` never emits key material.
+//! - Any error, non-zero exit, ACL failure, tampering, or malformed JSON fails
+//!   closed with a stable value-free error code.
+
+use std::io::Read;
+
+use serde::{Deserialize, Serialize};
+
+use crate::seal_store::{
+    SealKeyStrength, SealStoreError, UserPresencePolicy, DEFAULT_CNG_KEY_BASE_NAME,
+};
+
+/// Maximum stdin JSON bytes accepted by any seal subcommand.
+pub const MAX_SEAL_CLI_STDIN_BYTES: usize = 64 * 1024;
+
+/// Maximum `daemon-settings.json` byte size inspected when checking whether a
+/// sealed v2 settings file exists on disk (matches RFC 0028 section 4.3 8 MiB cap).
+pub const MAX_SETTINGS_INSPECT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum permaban entries accepted on stdin for `seal-write` / `seal-rotate`.
+pub const MAX_PERMABAN_INPUT_ENTRIES: usize = 256;
+
+/// Maximum UTF-8 byte length of a single permaban entry on stdin.
+pub const MAX_PERMABAN_ENTRY_LEN: usize = 1024;
+
+/// Current JSON wire version for helper seal subcommands.
+pub const SEAL_CLI_VERSION: u32 = 1;
+
+/// Narrow fixed set of seal subcommands exposed by `browxai-desktop-helper`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealSubcommand {
+    Read,
+    Write,
+    Rotate,
+    Status,
+}
+
+impl SealSubcommand {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "seal-read" => Some(Self::Read),
+            "seal-write" => Some(Self::Write),
+            "seal-rotate" => Some(Self::Rotate),
+            "seal-status" => Some(Self::Status),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "seal-read",
+            Self::Write => "seal-write",
+            Self::Rotate => "seal-rotate",
+            Self::Status => "seal-status",
+        }
+    }
+}
+
+/// Request payload for `seal-read` and `seal-status` (empty object only; no path
+/// or key-name arguments accepted).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealEmptyRequest {
+    #[serde(default)]
+    pub version: Option<u32>,
+}
+
+/// Request payload for `seal-write` and `seal-rotate` (no path, key-name, or raw
+/// key arguments accepted).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealMutateRequest {
+    pub version: u32,
+    #[serde(default)]
+    pub last_good_permaban: Vec<String>,
+    #[serde(default = "default_user_presence")]
+    pub user_presence: UserPresencePolicy,
+}
+
+fn default_user_presence() -> UserPresencePolicy {
+    UserPresencePolicy::BestEffort
+}
+
+/// Validate CLI arguments for any seal subcommand: ZERO extra arguments are allowed.
+pub fn validate_no_extra_cli_args(args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(
+            "seal subcommands accept no CLI arguments (zero path or key-name arguments allowed)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Read stdin up to `MAX_SEAL_CLI_STDIN_BYTES`, failing closed if input exceeds the cap.
+pub fn read_bounded_stdin<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let limit = (MAX_SEAL_CLI_STDIN_BYTES as u64) + 1;
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| "failed to read seal command stdin.".to_string())?;
+    if buf.len() > MAX_SEAL_CLI_STDIN_BYTES {
+        return Err("seal command stdin exceeded maximum allowed byte length.".to_string());
+    }
+    Ok(buf)
+}
+
+/// Parse and validate stdin JSON for `seal-read` / `seal-status`.
+pub fn parse_empty_seal_request(raw: &[u8]) -> Result<(), String> {
+    let trimmed = std::str::from_utf8(raw)
+        .map_err(|_| "seal command stdin must be valid UTF-8.".to_string())?
+        .trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let req: SealEmptyRequest = serde_json::from_str(trimmed)
+        .map_err(|_| "malformed or unexpected fields in seal command request.".to_string())?;
+    if let Some(v) = req.version {
+        if v != SEAL_CLI_VERSION {
+            return Err("unsupported seal command request version.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Parse and validate stdin JSON for `seal-write` / `seal-rotate`.
+pub fn parse_mutate_seal_request(raw: &[u8]) -> Result<SealMutateRequest, String> {
+    let trimmed = std::str::from_utf8(raw)
+        .map_err(|_| "seal command stdin must be valid UTF-8.".to_string())?
+        .trim();
+    if trimmed.is_empty() {
+        return Err("seal mutation command requires a JSON request body on stdin.".to_string());
+    }
+    let req: SealMutateRequest = serde_json::from_str(trimmed)
+        .map_err(|_| "malformed or unexpected fields in seal mutation request.".to_string())?;
+    if req.version != SEAL_CLI_VERSION {
+        return Err("unsupported seal mutation request version.".to_string());
+    }
+    if req.last_good_permaban.len() > MAX_PERMABAN_INPUT_ENTRIES {
+        return Err("lastGoodPermaban exceeds maximum entry count.".to_string());
+    }
+    for entry in &req.last_good_permaban {
+        if entry.is_empty()
+            || entry.len() > MAX_PERMABAN_ENTRY_LEN
+            || entry.trim() != entry
+            || entry.bytes().any(|b| b < 0x20 || b == 0x7F)
+        {
+            return Err("invalid permaban entry in seal mutation request.".to_string());
+        }
+    }
+    Ok(req)
+}
+
+/// Inspect raw bytes of `daemon-settings.json` to decide whether a sealed v2
+/// settings file currently exists (mirrors `DesktopSealModel.HasV2SealedDesktopFields`).
+pub fn bytes_have_v2_sealed_settings_fields(raw: &[u8]) -> bool {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.get("version").and_then(|v| v.as_u64()) != Some(2) {
+        return false;
+    }
+    let has_non_empty_settings = obj
+        .get("settings")
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| !m.is_empty());
+    has_non_empty_settings
+        || obj.get("desktopAlwaysAllow").is_some_and(|v| !v.is_null())
+        || obj.get("desktopPermaban").is_some_and(|v| !v.is_null())
+        || obj.get("desktopApp").is_some_and(|v| !v.is_null())
+        || obj.get("axTreeApps").is_some_and(|v| !v.is_null())
+        || obj
+            .get("desktopListsGeneration")
+            .is_some_and(|v| !v.is_null())
+        || obj.get("desktopListsSeal").is_some_and(|v| !v.is_null())
+}
+
+/// Structured response for `seal-read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealReadResponse {
+    pub version: u32,
+    pub command: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<SealKeyStrength>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_presence_policy: Option<UserPresencePolicy>,
+    pub must_rotate_key: bool,
+    pub mirrored_permaban: Vec<String>,
+    pub verified_permaban: Vec<String>,
+    pub unverified_permaban: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// Structured response for `seal-write` and `seal-rotate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealMutateResponse {
+    pub version: u32,
+    pub command: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<SealKeyStrength>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_check_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_presence_policy: Option<UserPresencePolicy>,
+    pub last_good_permaban: Vec<String>,
+    pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// Structured response for `seal-status` (never emits key bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealStatusResponse {
+    pub version: u32,
+    pub command: String,
+    pub ok: bool,
+    pub tpm_available: bool,
+    pub tpm_probe_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<SealKeyStrength>,
+    pub store_present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    pub mirrored_permaban: Vec<String>,
+    pub verified_permaban: Vec<String>,
+    pub unverified_permaban: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// Result of dispatching a seal subcommand: stdout JSON line + whether the
+/// process should exit with code 0 (`true`) or fail closed non-zero (`false`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealCliOutput {
+    pub stdout_json: String,
+    pub exit_success: bool,
+}
+
+/// Canonical pinned CNG key family name enforced in production.
+pub const fn production_cng_base_name() -> &'static str {
+    DEFAULT_CNG_KEY_BASE_NAME
+}
+
+/// Convert a `SealStoreError` to its stable value-free wire code.
+pub fn seal_error_code(err: &SealStoreError) -> String {
+    err.code().to_string()
+}
+
+#[cfg(windows)]
+pub mod win32_cli {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    use crate::endpoint::win32_fs::verify_path_no_reparse_and_owner_sddl;
+    use crate::pipe::server::current_user_sid;
+    use crate::seal_store::win32_seal::{
+        generate_seal_key_bytes, probe_tpm_provider, read_permaban_mirror_verified,
+        read_seal_store_verified_with_mirror, write_seal_store_next_generation, MirrorReadOutcome,
+        TpmProbeResult,
+    };
+    use crate::seal_store::{
+        evaluate_seal_store_read, SealStoreError, SealStoreReadDecision, DEFAULT_CNG_KEY_BASE_NAME,
+    };
+
+    use super::{
+        bytes_have_v2_sealed_settings_fields, parse_empty_seal_request, parse_mutate_seal_request,
+        seal_error_code, SealCliOutput, SealMutateResponse, SealReadResponse, SealStatusResponse,
+        SealSubcommand, MAX_SETTINGS_INSPECT_BYTES, SEAL_CLI_VERSION,
+    };
+
+    /// Fixed context for seal subcommand execution. Production callers always use
+    /// [`SealCliContext::production`], which resolves `<LocalAppData>\Browxai` via
+    /// `SHGetKnownFolderPath` and pins `DEFAULT_CNG_KEY_BASE_NAME`.
+    pub struct SealCliContext {
+        pub state_dir: PathBuf,
+        pub owner_sid: String,
+        pub pinned_cng_base_name: String,
+    }
+
+    impl SealCliContext {
+        pub fn production() -> Result<Self, String> {
+            let local_app_data = resolve_known_local_app_data()?;
+            let owner_sid = current_user_sid()?;
+            Ok(Self {
+                state_dir: local_app_data.join("Browxai"),
+                owner_sid,
+                pinned_cng_base_name: DEFAULT_CNG_KEY_BASE_NAME.to_string(),
+            })
+        }
+
+        pub fn seal_store_path(&self) -> PathBuf {
+            self.state_dir.join("desktop-lists.sealkey")
+        }
+
+        pub fn settings_file_path(&self) -> PathBuf {
+            self.state_dir.join("daemon-settings.json")
+        }
+    }
+
+    /// Resolve the current user's LocalAppData directory strictly from Windows
+    /// Known Folders (`SHGetKnownFolderPath(FOLDERID_LocalAppData)`), ignoring
+    /// any untrusted `LOCALAPPDATA` environment variable override.
+    pub fn resolve_known_local_app_data() -> Result<PathBuf, String> {
+        // SAFETY: `SHGetKnownFolderPath` allocates a wide string freed via `CoTaskMemFree`.
+        let raw =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT.0 as u32, None) }
+                .map_err(|_| "failed to resolve Windows LocalAppData known folder.".to_string())?;
+        let path_str = unsafe { raw.to_string() };
+        // SAFETY: `raw.0` was allocated by `SHGetKnownFolderPath`.
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        let resolved = path_str.map_err(|_| {
+            "Windows LocalAppData known folder path was not valid UTF-16.".to_string()
+        })?;
+        if resolved.trim().is_empty() {
+            return Err("Windows LocalAppData known folder path was empty.".to_string());
+        }
+        Ok(PathBuf::from(resolved))
+    }
+
+    fn sealed_settings_file_exists_verified(settings_path: &Path, owner_sid: &str) -> bool {
+        if !settings_path.exists() {
+            return false;
+        }
+        if let Some(parent) = settings_path.parent() {
+            if verify_path_no_reparse_and_owner_sddl(parent, owner_sid).is_err() {
+                return false;
+            }
+        }
+        if verify_path_no_reparse_and_owner_sddl(settings_path, owner_sid).is_err() {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(settings_path) else {
+            return false;
+        };
+        if meta.len() == 0 || meta.len() as usize > MAX_SETTINGS_INSPECT_BYTES {
+            return false;
+        }
+        let Ok(raw) = fs::read(settings_path) else {
+            return false;
+        };
+        bytes_have_v2_sealed_settings_fields(&raw)
+    }
+
+    /// Execute one narrow fixed seal subcommand against `ctx`.
+    pub fn dispatch_seal_command(
+        cmd: SealSubcommand,
+        stdin_bytes: &[u8],
+        ctx: &SealCliContext,
+    ) -> Result<SealCliOutput, String> {
+        let store_path = ctx.seal_store_path();
+        let settings_path = ctx.settings_file_path();
+
+        match cmd {
+            SealSubcommand::Status => {
+                parse_empty_seal_request(stdin_bytes)?;
+                let (tpm_available, tpm_probe_state) = match probe_tpm_provider() {
+                    TpmProbeResult::Available(_) => (true, "available".to_string()),
+                    TpmProbeResult::Absent => (false, "absent".to_string()),
+                    TpmProbeResult::TransientError => (false, "transient-error".to_string()),
+                };
+                let mirror_outcome = read_permaban_mirror_verified(
+                    &store_path,
+                    &ctx.owner_sid,
+                    &ctx.pinned_cng_base_name,
+                );
+                let resp = if !store_path.exists()
+                    && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
+                {
+                    SealStatusResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        ok: true,
+                        tpm_available,
+                        tpm_probe_state,
+                        strength: None,
+                        store_present: false,
+                        generation: None,
+                        mirrored_permaban: Vec::new(),
+                        verified_permaban: Vec::new(),
+                        unverified_permaban: Vec::new(),
+                        error_code: None,
+                    }
+                } else {
+                    let read = read_seal_store_verified_with_mirror(
+                        &store_path,
+                        &ctx.owner_sid,
+                        &ctx.pinned_cng_base_name,
+                    );
+                    match read.result {
+                        Ok((env, _key, strength, _tpm_gen)) => SealStatusResponse {
+                            version: SEAL_CLI_VERSION,
+                            command: cmd.as_str().to_string(),
+                            ok: true,
+                            tpm_available,
+                            tpm_probe_state,
+                            strength: Some(strength),
+                            store_present: true,
+                            generation: Some(env.generation),
+                            mirrored_permaban: read.mirrored_permaban,
+                            verified_permaban: read.verified_permaban,
+                            unverified_permaban: read.unverified_permaban,
+                            error_code: None,
+                        },
+                        Err(err) => SealStatusResponse {
+                            version: SEAL_CLI_VERSION,
+                            command: cmd.as_str().to_string(),
+                            ok: false,
+                            tpm_available,
+                            tpm_probe_state,
+                            strength: None,
+                            store_present: store_path.exists(),
+                            generation: None,
+                            mirrored_permaban: read.mirrored_permaban,
+                            verified_permaban: read.verified_permaban,
+                            unverified_permaban: read.unverified_permaban,
+                            error_code: Some(seal_error_code(&err)),
+                        },
+                    }
+                };
+                let json = serde_json::to_string(&resp)
+                    .map_err(|_| "failed to serialize seal-status response.".to_string())?;
+                Ok(SealCliOutput {
+                    stdout_json: json,
+                    exit_success: resp.ok,
+                })
+            }
+
+            SealSubcommand::Read => {
+                parse_empty_seal_request(stdin_bytes)?;
+                let mirror_outcome = read_permaban_mirror_verified(
+                    &store_path,
+                    &ctx.owner_sid,
+                    &ctx.pinned_cng_base_name,
+                );
+                if !store_path.exists() && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
+                {
+                    let resp = SealReadResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        status: "missing".to_string(),
+                        key_base64: None,
+                        generation: None,
+                        strength: None,
+                        user_presence_policy: None,
+                        must_rotate_key: false,
+                        mirrored_permaban: Vec::new(),
+                        verified_permaban: Vec::new(),
+                        unverified_permaban: Vec::new(),
+                        error_code: None,
+                    };
+                    let json = serde_json::to_string(&resp)
+                        .map_err(|_| "failed to serialize seal-read response.".to_string())?;
+                    return Ok(SealCliOutput {
+                        stdout_json: json,
+                        exit_success: true,
+                    });
+                }
+
+                let tpm_available = matches!(probe_tpm_provider(), TpmProbeResult::Available(_));
+                let read = read_seal_store_verified_with_mirror(
+                    &store_path,
+                    &ctx.owner_sid,
+                    &ctx.pinned_cng_base_name,
+                );
+                match read.result {
+                    Ok((env, key, strength, tpm_active_gen)) => {
+                        let sealed_file_exists =
+                            sealed_settings_file_exists_verified(&settings_path, &ctx.owner_sid);
+                        let sig_verified = strength == crate::seal_store::SealKeyStrength::CngKsp;
+                        match evaluate_seal_store_read(
+                            &env,
+                            &key,
+                            strength,
+                            tpm_available,
+                            tpm_active_gen,
+                            sig_verified,
+                            sealed_file_exists,
+                        ) {
+                            Ok(SealStoreReadDecision::Active {
+                                strength: eval_strength,
+                                generation,
+                                user_presence_policy,
+                                ..
+                            }) => {
+                                let resp = SealReadResponse {
+                                    version: SEAL_CLI_VERSION,
+                                    command: cmd.as_str().to_string(),
+                                    status: "active".to_string(),
+                                    key_base64: Some(BASE64.encode(key.as_bytes())),
+                                    generation: Some(generation),
+                                    strength: Some(eval_strength),
+                                    user_presence_policy: Some(user_presence_policy),
+                                    must_rotate_key: false,
+                                    mirrored_permaban: read.mirrored_permaban,
+                                    verified_permaban: read.verified_permaban,
+                                    unverified_permaban: read.unverified_permaban,
+                                    error_code: None,
+                                };
+                                let json = serde_json::to_string(&resp).map_err(|_| {
+                                    "failed to serialize seal-read response.".to_string()
+                                })?;
+                                Ok(SealCliOutput {
+                                    stdout_json: json,
+                                    exit_success: true,
+                                })
+                            }
+                            Ok(SealStoreReadDecision::PreSeededRefused {
+                                code,
+                                must_rotate_key,
+                                ..
+                            }) => {
+                                let resp = SealReadResponse {
+                                    version: SEAL_CLI_VERSION,
+                                    command: cmd.as_str().to_string(),
+                                    status: "pre-seeded-refused".to_string(),
+                                    key_base64: None,
+                                    generation: Some(env.generation),
+                                    strength: Some(strength),
+                                    user_presence_policy: Some(env.user_presence_policy),
+                                    must_rotate_key,
+                                    mirrored_permaban: read.mirrored_permaban,
+                                    verified_permaban: read.verified_permaban,
+                                    unverified_permaban: read.unverified_permaban,
+                                    error_code: Some(code.to_string()),
+                                };
+                                let json = serde_json::to_string(&resp).map_err(|_| {
+                                    "failed to serialize seal-read response.".to_string()
+                                })?;
+                                Ok(SealCliOutput {
+                                    stdout_json: json,
+                                    exit_success: true,
+                                })
+                            }
+                            Err(err) => {
+                                let resp = SealReadResponse {
+                                    version: SEAL_CLI_VERSION,
+                                    command: cmd.as_str().to_string(),
+                                    status: "failed".to_string(),
+                                    key_base64: None,
+                                    generation: None,
+                                    strength: None,
+                                    user_presence_policy: None,
+                                    must_rotate_key: false,
+                                    mirrored_permaban: read.mirrored_permaban,
+                                    verified_permaban: read.verified_permaban,
+                                    unverified_permaban: read.unverified_permaban,
+                                    error_code: Some(seal_error_code(&err)),
+                                };
+                                let json = serde_json::to_string(&resp).map_err(|_| {
+                                    "failed to serialize seal-read response.".to_string()
+                                })?;
+                                Ok(SealCliOutput {
+                                    stdout_json: json,
+                                    exit_success: false,
+                                })
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let resp = SealReadResponse {
+                            version: SEAL_CLI_VERSION,
+                            command: cmd.as_str().to_string(),
+                            status: "failed".to_string(),
+                            key_base64: None,
+                            generation: None,
+                            strength: None,
+                            user_presence_policy: None,
+                            must_rotate_key: false,
+                            mirrored_permaban: read.mirrored_permaban,
+                            verified_permaban: read.verified_permaban,
+                            unverified_permaban: read.unverified_permaban,
+                            error_code: Some(seal_error_code(&err)),
+                        };
+                        let json = serde_json::to_string(&resp)
+                            .map_err(|_| "failed to serialize seal-read response.".to_string())?;
+                        Ok(SealCliOutput {
+                            stdout_json: json,
+                            exit_success: false,
+                        })
+                    }
+                }
+            }
+
+            SealSubcommand::Write | SealSubcommand::Rotate => {
+                let req = parse_mutate_seal_request(stdin_bytes)?;
+                let key_result = if cmd == SealSubcommand::Rotate {
+                    generate_seal_key_bytes()
+                } else {
+                    let mirror_outcome = read_permaban_mirror_verified(
+                        &store_path,
+                        &ctx.owner_sid,
+                        &ctx.pinned_cng_base_name,
+                    );
+                    if !store_path.exists()
+                        && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
+                    {
+                        generate_seal_key_bytes()
+                    } else {
+                        let existing = read_seal_store_verified_with_mirror(
+                            &store_path,
+                            &ctx.owner_sid,
+                            &ctx.pinned_cng_base_name,
+                        );
+                        match existing.result {
+                            Ok((_, key, _, _)) => Ok(key),
+                            Err(err) => Err(err),
+                        }
+                    }
+                };
+
+                let write_res = key_result.and_then(|key| {
+                    let outcome = write_seal_store_next_generation(
+                        &store_path,
+                        &ctx.owner_sid,
+                        key.as_bytes(),
+                        req.last_good_permaban,
+                        &ctx.pinned_cng_base_name,
+                        req.user_presence,
+                    )?;
+                    Ok((key, outcome))
+                });
+
+                match write_res {
+                    Ok((key, outcome)) => {
+                        let resp = SealMutateResponse {
+                            version: SEAL_CLI_VERSION,
+                            command: cmd.as_str().to_string(),
+                            ok: true,
+                            key_base64: Some(BASE64.encode(key.as_bytes())),
+                            generation: Some(outcome.envelope.generation),
+                            strength: Some(outcome.strength),
+                            key_check_value: Some(outcome.envelope.key_check_value),
+                            user_presence_policy: Some(outcome.envelope.user_presence_policy),
+                            last_good_permaban: outcome.envelope.last_good_permaban,
+                            warnings: outcome.superseded_key_delete_warnings,
+                            error_code: None,
+                        };
+                        let json = serde_json::to_string(&resp).map_err(|_| {
+                            "failed to serialize seal mutation response.".to_string()
+                        })?;
+                        Ok(SealCliOutput {
+                            stdout_json: json,
+                            exit_success: true,
+                        })
+                    }
+                    Err(err) => {
+                        let resp = SealMutateResponse {
+                            version: SEAL_CLI_VERSION,
+                            command: cmd.as_str().to_string(),
+                            ok: false,
+                            key_base64: None,
+                            generation: None,
+                            strength: None,
+                            key_check_value: None,
+                            user_presence_policy: None,
+                            last_good_permaban: Vec::new(),
+                            warnings: Vec::new(),
+                            error_code: Some(seal_error_code(&err)),
+                        };
+                        let json = serde_json::to_string(&resp).map_err(|_| {
+                            "failed to serialize seal mutation response.".to_string()
+                        })?;
+                        Ok(SealCliOutput {
+                            stdout_json: json,
+                            exit_success: false,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fail closed with a structured JSON error if `SealCliContext::production()` fails.
+    pub fn failure_output(cmd: SealSubcommand, err: &SealStoreError) -> SealCliOutput {
+        let code = seal_error_code(err);
+        let json = match cmd {
+            SealSubcommand::Read => serde_json::to_string(&SealReadResponse {
+                version: SEAL_CLI_VERSION,
+                command: cmd.as_str().to_string(),
+                status: "failed".to_string(),
+                key_base64: None,
+                generation: None,
+                strength: None,
+                user_presence_policy: None,
+                must_rotate_key: false,
+                mirrored_permaban: Vec::new(),
+                verified_permaban: Vec::new(),
+                unverified_permaban: Vec::new(),
+                error_code: Some(code),
+            }),
+            SealSubcommand::Status => serde_json::to_string(&SealStatusResponse {
+                version: SEAL_CLI_VERSION,
+                command: cmd.as_str().to_string(),
+                ok: false,
+                tpm_available: false,
+                tpm_probe_state: "transient-error".to_string(),
+                strength: None,
+                store_present: false,
+                generation: None,
+                mirrored_permaban: Vec::new(),
+                verified_permaban: Vec::new(),
+                unverified_permaban: Vec::new(),
+                error_code: Some(code),
+            }),
+            SealSubcommand::Write | SealSubcommand::Rotate => {
+                serde_json::to_string(&SealMutateResponse {
+                    version: SEAL_CLI_VERSION,
+                    command: cmd.as_str().to_string(),
+                    ok: false,
+                    key_base64: None,
+                    generation: None,
+                    strength: None,
+                    key_check_value: None,
+                    user_presence_policy: None,
+                    last_good_permaban: Vec::new(),
+                    warnings: Vec::new(),
+                    error_code: Some(code),
+                })
+            }
+        }
+        .unwrap_or_else(|_| {
+            r#"{"version":1,"ok":false,"errorCode":"locked-seal-store"}"#.to_string()
+        });
+        SealCliOutput {
+            stdout_json: json,
+            exit_success: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn parses_only_fixed_four_seal_subcommands() {
+        assert_eq!(
+            SealSubcommand::parse("seal-read"),
+            Some(SealSubcommand::Read)
+        );
+        assert_eq!(
+            SealSubcommand::parse("seal-write"),
+            Some(SealSubcommand::Write)
+        );
+        assert_eq!(
+            SealSubcommand::parse("seal-rotate"),
+            Some(SealSubcommand::Rotate)
+        );
+        assert_eq!(
+            SealSubcommand::parse("seal-status"),
+            Some(SealSubcommand::Status)
+        );
+        assert_eq!(SealSubcommand::parse("seal-delete"), None);
+        assert_eq!(SealSubcommand::parse("seal-reset"), None);
+    }
+
+    #[test]
+    fn rejects_any_extra_cli_arguments_to_prevent_path_or_key_injection() {
+        assert!(validate_no_extra_cli_args(&[]).is_ok());
+        assert!(
+            validate_no_extra_cli_args(&["--path".to_string(), "C:\\tmp".to_string()]).is_err()
+        );
+        assert!(validate_no_extra_cli_args(&["--key-name=evil".to_string()]).is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_fields_on_empty_and_mutate_requests() {
+        assert!(parse_empty_seal_request(b"").is_ok());
+        assert!(parse_empty_seal_request(b"{}").is_ok());
+        assert!(parse_empty_seal_request(br#"{"version":1}"#).is_ok());
+        assert!(parse_empty_seal_request(br#"{"version":2}"#).is_err());
+        assert!(parse_empty_seal_request(br#"{"path":"C:\\evil"}"#).is_err());
+        assert!(parse_empty_seal_request(br#"{"cngKeyName":"other"}"#).is_err());
+
+        assert!(parse_mutate_seal_request(
+            br#"{"version":1,"lastGoodPermaban":["path:C:\\App\\a.exe"]}"#
+        )
+        .is_ok());
+        assert!(parse_mutate_seal_request(br#"{"version":1,"path":"C:\\evil"}"#).is_err());
+        assert!(parse_mutate_seal_request(br#"{"version":1,"keyBase64":"AAAA"}"#).is_err());
+        assert!(parse_mutate_seal_request(br#"{"version":1,"cngKeyName":"other"}"#).is_err());
+        assert!(
+            parse_mutate_seal_request(br#"{"version":1,"lastGoodPermaban":["bad\nentry"]}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bounds_stdin_reads_to_max_cap() {
+        let ok_bytes = vec![b' '; MAX_SEAL_CLI_STDIN_BYTES];
+        assert!(read_bounded_stdin(&mut Cursor::new(ok_bytes)).is_ok());
+
+        let too_big = vec![b' '; MAX_SEAL_CLI_STDIN_BYTES + 1];
+        assert!(read_bounded_stdin(&mut Cursor::new(too_big)).is_err());
+    }
+
+    #[test]
+    fn detects_v2_sealed_settings_fields_accurately() {
+        assert!(!bytes_have_v2_sealed_settings_fields(b"{}"));
+        assert!(!bytes_have_v2_sealed_settings_fields(
+            br#"{"version":1,"desktopApps":["a"]}"#
+        ));
+        assert!(!bytes_have_v2_sealed_settings_fields(
+            br#"{"version":2,"settings":{}}"#
+        ));
+        assert!(bytes_have_v2_sealed_settings_fields(
+            br#"{"version":2,"desktopListsGeneration":1,"desktopListsSeal":"abc"}"#
+        ));
+        assert!(bytes_have_v2_sealed_settings_fields(
+            br#"{"version":2,"settings":{"browser.headless":true}}"#
+        ));
+    }
+}
