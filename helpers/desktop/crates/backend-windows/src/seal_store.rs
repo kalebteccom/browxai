@@ -718,13 +718,13 @@ pub mod win32_seal {
             NCRYPT_SILENT_FLAG
         };
         let mut sig_len: u32 = 0;
-        let mut pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
+        let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
         let (pad_ptr, flags) = match alg {
             SealAuthAlgorithm::EcdsaP256 => (None, base_flags),
             SealAuthAlgorithm::RsaPkcs1Sha256 => (
-                Some((&mut pkcs1 as *mut BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
+                Some((&pkcs1 as *const BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
                 NCRYPT_FLAGS(base_flags.0 | NCRYPT_PAD_PKCS1_FLAG.0),
             ),
         };
