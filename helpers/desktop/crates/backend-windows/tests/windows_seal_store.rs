@@ -10,9 +10,9 @@ mod live_seal_tests {
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
     use browxai_desktop_backend_windows::endpoint::win32_fs::{
-        ensure_private_dir_chain, write_private_file_atomic,
+        ensure_private_dir, write_private_file_atomic,
     };
-    use browxai_desktop_backend_windows::pipe::server::current_process_user_sid;
+    use browxai_desktop_backend_windows::pipe::server::current_user_sid;
     use browxai_desktop_backend_windows::seal_store::win32_seal::{
         cng_ksp_delete_key_family, cng_ksp_wrap_key, dpapi_protect_user_only,
         generate_seal_key_bytes, probe_tpm_provider_available, read_seal_store_verified,
@@ -45,7 +45,7 @@ mod live_seal_tests {
 
     #[test]
     fn live_tpm_authenticated_seal_store_blocks_planting_replay_downgrade_and_preseed() {
-        let sid = current_process_user_sid().expect("current user SID");
+        let sid = current_user_sid().expect("current user SID");
         let suffix = unique_suffix();
         let dir = std::env::temp_dir().join(format!("browxai-seal-test-{suffix}"));
         let key_base = format!("BrowxaiSealTest_{suffix}");
@@ -54,7 +54,7 @@ mod live_seal_tests {
             key_base: key_base.clone(),
         };
 
-        ensure_private_dir_chain(&dir, &sid).expect("private dir chain");
+        ensure_private_dir(&dir, &sid).expect("private dir");
         let store_path = dir.join("desktop-lists.sealkey");
         let bans = vec!["path:c:\\windows\\system32\\consent.exe".to_string()];
 
