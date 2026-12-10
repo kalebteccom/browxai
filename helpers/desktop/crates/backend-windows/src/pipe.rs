@@ -409,7 +409,7 @@ pub mod server {
         BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     };
     use windows::Win32::Security::{
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenHasRestrictions,
         TokenIntegrityLevel, TokenIsAppContainer, TokenUser, PSECURITY_DESCRIPTOR,
         SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
@@ -569,8 +569,20 @@ pub mod server {
             *rid_ptr
         };
 
-        // SAFETY: `token` is a valid TOKEN_QUERY handle.
-        let is_restricted = unsafe { IsTokenRestricted(token) }.as_bool();
+        let mut has_restrictions_raw: u32 = 0;
+        let mut restr_len: u32 = 0;
+        // SAFETY: queries u32 TokenHasRestrictions flag into stack variable; fails closed on error.
+        let is_restricted = unsafe {
+            GetTokenInformation(
+                token,
+                TokenHasRestrictions,
+                Some((&mut has_restrictions_raw as *mut u32).cast::<c_void>()),
+                std::mem::size_of::<u32>() as u32,
+                &mut restr_len,
+            )
+        }
+        .map(|()| has_restrictions_raw != 0)
+        .unwrap_or(true);
 
         let mut is_app_container_raw: u32 = 0;
         let mut ret_len: u32 = 0;
