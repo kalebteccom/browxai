@@ -160,7 +160,9 @@ public sealed class TrayFlyoutAndPromptTests
         var p8Content = OperatorPromptModel.BuildPromptContent(p8Terminal, signedMs, DoctorFindingPlatform.Windows, runtimeSelf);
         Assert.Contains("is a terminal", p8Content.Informative, StringComparison.Ordinal);
         Assert.True(p8Content.CanRemember);
-        Assert.Contains("Notices on use.", p8Content.Accessory.AlwaysAllowHelp!, StringComparison.Ordinal);
+        Assert.Contains("permanently lets AI open", p8Content.Accessory.AlwaysAllowHelp!, StringComparison.Ordinal);
+        Assert.Contains("every future request", p8Content.Accessory.AlwaysAllowHelp!, StringComparison.Ordinal);
+        Assert.Contains("notice on each use", p8Content.Accessory.AlwaysAllowHelp!, StringComparison.Ordinal);
 
         // Pre-P8 mode (highReachAlwaysAllowEnabled: false) hides checkbox for high-reach.
         var preP8Content = OperatorPromptModel.BuildPromptContent(
@@ -252,7 +254,7 @@ public sealed class TrayFlyoutAndPromptTests
     {
         var r5Toast = OperatorPromptModel.BuildHighReachOpenToast("\u202EWindows Terminal\r\n");
         Assert.Empty(r5Toast.ActionButtons);
-        Assert.Equal(ToastClickAction.OpenSettings, r5Toast.ClickAction);
+        Assert.Equal(ToastClickAction.FocusApp, r5Toast.ClickAction);
         Assert.DoesNotContain("\u202E", r5Toast.Body, StringComparison.Ordinal);
         Assert.Contains("Windows Terminal", r5Toast.Body, StringComparison.Ordinal);
 
@@ -521,10 +523,15 @@ public sealed class TrayFlyoutAndPromptTests
 
         var disabledByPolicy = StartupTaskModel.MapState(StartupRegistrationMode.MsixStartupTask, WindowsStartupState.DisabledByPolicy);
         Assert.Equal(StartupRowVisualState.Locked, disabledByPolicy.VisualState);
-        Assert.Equal(StartupTaskModel.WindowsStartupSettingsUri, disabledByPolicy.SettingsUri);
+        Assert.Equal("Your administrator turned this off", disabledByPolicy.DetailText);
+        Assert.Null(disabledByPolicy.ActionTitle);
+        Assert.Equal(StartupRowActionKind.None, disabledByPolicy.Action);
+        Assert.Null(disabledByPolicy.SettingsUri);
         var policyAttempt = StartupTaskModel.PlanToggle(
             StartupRegistrationMode.MsixStartupTask, WindowsStartupState.DisabledByPolicy, desiredEnabled: true);
         Assert.Equal(StartupTransitionStatus.BlockedByPolicy, policyAttempt.Status);
+        Assert.Equal("Your administrator turned this off", policyAttempt.Message);
+        Assert.Null(policyAttempt.SettingsUri);
 
         var enabledByPolicy = StartupTaskModel.MapState(StartupRegistrationMode.MsixStartupTask, WindowsStartupState.EnabledByPolicy);
         Assert.True(enabledByPolicy.IsEnabled);

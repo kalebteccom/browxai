@@ -682,4 +682,90 @@ public sealed class WindowsLiveIntegrationTests
             Marshal.FreeHGlobal(infoVtablePtr);
         }
     }
+
+    [Fact]
+    public void LiveAuthenticodeVerifierResolvesSystem32SignedBinaryAndLocksHandleAgainstSwap()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        RunLiveAuthenticodeVerifierTestWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RunLiveAuthenticodeVerifierTestWin32()
+    {
+        // (a) Real signed Windows System32 binary (catalog-signed or embedded) resolves its verified
+        // Microsoft publisher strictly from the open single-handle WinVerifyTrust + WTHelper state!
+        var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var notepadExe = Path.Combine(systemDir, "notepad.exe");
+        var targetExe = File.Exists(notepadExe) ? notepadExe : Path.Combine(systemDir, "cmd.exe");
+        Assert.True(File.Exists(targetExe), $"Expected signed System32 binary at {targetExe}.");
+
+        var sysResult = WindowsAuthenticodeVerifier.VerifyFile(targetExe);
+        Assert.True(
+            sysResult.Outcome == AuthenticodeTrustOutcome.Verified,
+            $"Expected Verified for {targetExe}, got {sysResult.Outcome} (hr=0x{sysResult.HResult:X8}, usedCatalog={sysResult.UsedCatalog}, signer={sysResult.Signer.Kind}).");
+        Assert.Equal(DesktopAppSignerKind.AuthenticodeSigned, sysResult.Signer.Kind);
+        Assert.NotNull(sysResult.Signer.PublisherName);
+        Assert.Contains("Microsoft", sysResult.Signer.PublisherName!, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(sysResult.Signer.BoundSignerId);
+        Assert.Equal(64, sysResult.Signer.BoundSignerId!.Length);
+
+        // (b) Handle-locking / swap-after-verify proof: copy a signed binary to a temp file and prove
+        // that while VerifyFileInternal holds its FILE_SHARE_READ handle, any concurrent writer trying
+        // to swap/overwrite the file fails with IOException (sharing violation), and the returned
+        // signer comes strictly from the verified open handle state!
+        var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-w2d-auth-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var tempExe = Path.Combine(tempDir, "signed-copy.exe");
+        try
+        {
+            File.Copy(targetExe, tempExe, overwrite: true);
+            var writerBlocked = false;
+            var copyResult = WindowsAuthenticodeVerifier.VerifyFileInternal(
+                tempExe,
+                onHandleLockedBeforeVerify: _ =>
+                {
+                    try
+                    {
+                        using var rogueWriter = new FileStream(tempExe, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                        rogueWriter.WriteByte(0x00);
+                    }
+                    catch (IOException)
+                    {
+                        writerBlocked = true;
+                    }
+                });
+
+            Assert.True(writerBlocked, "FILE_SHARE_READ single handle MUST block concurrent writers during verification.");
+            Assert.Equal(AuthenticodeTrustOutcome.Verified, copyResult.Outcome);
+            Assert.Equal(sysResult.Signer.PublisherName, copyResult.Signer.PublisherName);
+            Assert.Equal(sysResult.Signer.BoundSignerId, copyResult.Signer.BoundSignerId);
+
+            // (c) Unsigned dummy file fails closed to Unsigned (never verified).
+            var unsignedExe = Path.Combine(tempDir, "unsigned.exe");
+            File.WriteAllBytes(unsignedExe, "MZ-not-a-signed-pe"u8.ToArray());
+            var unsignedResult = WindowsAuthenticodeVerifier.VerifyFile(unsignedExe);
+            Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, unsignedResult.Outcome);
+            Assert.Equal(DesktopAppSignerKind.Unsigned, unsignedResult.Signer.Kind);
+            Assert.False(unsignedResult.Signer.IsRememberable);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
+    }
 }

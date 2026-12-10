@@ -82,6 +82,25 @@ function codeReferences(): Set<string> {
       refs.add(m[1]!);
     }
   }
+  const walkCs = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === "bin" || entry.name === "obj" || entry.name === "Strings") continue;
+        walkCs(join(dir, entry.name));
+      } else if (entry.name.endsWith(".cs") && !entry.name.endsWith(".generated.cs")) {
+        for (const m of readCachedFile(join(dir, entry.name)).matchAll(literal)) {
+          refs.add(m[1]!);
+        }
+      }
+    }
+  };
+  for (const winDir of [
+    join(ROOT, "windows/Browxai.Core"),
+    join(ROOT, "windows/Browxai.Platform.Windows"),
+    join(ROOT, "windows/Browxai.App"),
+  ]) {
+    walkCs(winDir);
+  }
   return refs;
 }
 

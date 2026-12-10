@@ -22,6 +22,8 @@ public enum DesktopAppSignerKind
     IdentifiedDeveloper,
     MicrosoftStore,
     AuthenticodeSigned,
+    RevocationCheckIncomplete,
+    SignatureNotChecked,
 }
 
 public sealed record DesktopAppSigner(
@@ -30,6 +32,8 @@ public sealed record DesktopAppSigner(
     string? BoundSignerId = null)
 {
     public static readonly DesktopAppSigner Unsigned = new(DesktopAppSignerKind.Unsigned);
+    public static readonly DesktopAppSigner RevocationIncomplete = new(DesktopAppSignerKind.RevocationCheckIncomplete);
+    public static readonly DesktopAppSigner SignatureNotChecked = new(DesktopAppSignerKind.SignatureNotChecked);
     public static readonly DesktopAppSigner Apple = new(DesktopAppSignerKind.Apple, "Apple", DesktopIdentity.DesktopSignerApple);
 
     public static DesktopAppSigner IdentifiedDeveloper(string developerName, string teamId) =>
@@ -261,7 +265,7 @@ public sealed record PromptUIEffect(
 public enum ToastClickAction
 {
     None,
-    OpenSettings,
+    FocusApp,
     FocusApprovalWindow,
 }
 
@@ -764,17 +768,23 @@ public static class OperatorPromptModel
         return SanitizeOneLine(pfn, AppNameMaxChars);
     }
 
-    public static string FormatSignerLine(DesktopAppSigner signer, DoctorFindingPlatform platform)
+    public static string FormatSignerLine(
+        DesktopAppSigner signer,
+        DoctorFindingPlatform platform,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         if (platform == DoctorFindingPlatform.Windows)
         {
             return signer.Kind switch
             {
-                DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(signer.PublisherName, "Microsoft Store"),
-                DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(signer.PublisherName, null),
-                DesktopAppSignerKind.Apple => "Signed by Apple",
-                DesktopAppSignerKind.IdentifiedDeveloper => BuildWindowsSignedPublisherLine(signer.PublisherName, null),
-                _ => "Unsigned",
+                DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(s, signer.PublisherName, "Microsoft Store"),
+                DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+                DesktopAppSignerKind.Apple => BuildWindowsSignedPublisherLine(s, "Apple", "Apple"),
+                DesktopAppSignerKind.IdentifiedDeveloper => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+                DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
+                DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
+                _ => s.Text("windows.prompt.signer.unsigned"),
             };
         }
 
@@ -784,20 +794,33 @@ public static class OperatorPromptModel
             DesktopAppSignerKind.IdentifiedDeveloper => string.IsNullOrEmpty(SanitizeOneLine(signer.PublisherName, DeveloperNameMaxChars))
                 ? "Unsigned app (unverified developer)."
                 : $"By {SanitizeOneLine(signer.PublisherName, DeveloperNameMaxChars)}.",
-            DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(signer.PublisherName, "Microsoft Store"),
-            DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(signer.PublisherName, null),
+            DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(s, signer.PublisherName, "Microsoft Store"),
+            DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+            DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
+            DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
             _ => "Unsigned app (unverified developer).",
         };
     }
 
-    private static string BuildWindowsSignedPublisherLine(string? publisherName, string? defaultPublisher)
+    private static string BuildWindowsSignedPublisherLine(
+        AppStrings strings,
+        string? publisherName,
+        string? defaultPublisher)
     {
         var clean = SanitizeOneLine(publisherName, DeveloperNameMaxChars);
         if (string.IsNullOrEmpty(clean))
         {
-            return defaultPublisher is null ? "Unsigned" : $"Signed by {defaultPublisher}";
+            if (defaultPublisher is null)
+            {
+                return strings.Text("windows.prompt.signer.unsigned");
+            }
+            return strings.Text(
+                "windows.prompt.signer.signed-by",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["publisher"] = defaultPublisher });
         }
-        return $"Signed by {clean}";
+        return strings.Text(
+            "windows.prompt.signer.signed-by",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["publisher"] = clean });
     }
 
     // --- Approval policy and eligibility (S1) ---
@@ -1007,10 +1030,10 @@ public static class OperatorPromptModel
         return $"Agent label (unverified): \"{label}\"";
     }
 
-    private static string AuthPromptLine(DoctorFindingPlatform platform) =>
+    private static string AuthPromptLine(DoctorFindingPlatform platform, AppStrings strings) =>
         platform == DoctorFindingPlatform.Windows
-            ? "Windows Hello or your Windows password confirms Allow."
-            : "Touch ID, Apple Watch, or Mac password confirms Allow.";
+            ? strings.Text("windows.prompt.auth-line")
+            : strings.Text("prompt.authLine");
 
     /// <summary>
     /// Build complete prompt view model for any <see cref="OperatorRequest"/>.
@@ -1022,11 +1045,13 @@ public static class OperatorPromptModel
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
         bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
-        bool inCooldown = false)
+        bool inCooldown = false,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         if (request.Kind != OperatorPromptKind.Approval)
         {
-            return BuildHumanPrompt(request);
+            return BuildHumanPrompt(request, s);
         }
 
         var effectiveFacts = facts ?? DesktopAppFacts.Empty;
@@ -1039,10 +1064,11 @@ public static class OperatorPromptModel
                 windowsSelf,
                 alwaysAllowOfferEnabled,
                 highReachAlwaysAllowEnabled,
-                inCooldown);
+                inCooldown,
+                s);
         }
 
-        return BuildGenericApprovalPrompt(request, platform);
+        return BuildGenericApprovalPrompt(request, platform, s);
     }
 
     private static PromptContent BuildDesktopApprovalPrompt(
@@ -1052,19 +1078,25 @@ public static class OperatorPromptModel
         WindowsRuntimeSelfIdentity? windowsSelf,
         bool alwaysAllowOfferEnabled,
         bool highReachAlwaysAllowEnabled,
-        bool inCooldown)
+        bool inCooldown,
+        AppStrings strings)
     {
         var cleanDisplay = SanitizeOneLine(facts.DisplayName, AppNameMaxChars);
-        var appName = string.IsNullOrEmpty(cleanDisplay) ? "an unnamed app" : cleanDisplay;
+        var appName = string.IsNullOrEmpty(cleanDisplay) ? strings.Text("prompt.appNameFallback") : cleanDisplay;
         var verb = VerbOf(request);
-        var title = verb == ApprovalVerb.Launch ? $"Let AI open {appName}?" : $"Let AI use {appName}?";
-        var body = verb == ApprovalVerb.Launch ? $"An AI wants to open {appName}." : $"An AI wants to use {appName}.";
+        var appParams = new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = appName };
+        var title = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.ask.launch.title", appParams)
+            : strings.Text("prompt.desktop.ask.open.title", appParams);
+        var body = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.ask.launch.body", appParams)
+            : strings.Text("prompt.desktop.ask.open.body", appParams);
         var actionLine = verb == ApprovalVerb.Launch
-            ? "Action: open this app."
-            : "Action: click, type, and read windows.";
+            ? strings.Text("prompt.desktop.actionLine.launch")
+            : strings.Text("prompt.desktop.actionLine.open");
 
         var signer = facts.EffectiveSigner;
-        var signerLine = FormatSignerLine(signer, platform);
+        var signerLine = FormatSignerLine(signer, platform, strings);
         string? canonicalIdentityLine = null;
 
         var lines = new List<string> { body };
@@ -1086,21 +1118,21 @@ public static class OperatorPromptModel
         {
             lines.Add(CategoryRiskLine(effectiveCategory, appName, platform));
         }
-        if (!signer.IsRememberable)
+        if (signer.Kind == DesktopAppSignerKind.Unsigned)
         {
-            lines.Add($"{appName} isn't signed. Only allow it if you trust where it came from.");
+            lines.Add(strings.Text("prompt.desktop.risk.unsigned", appParams));
         }
         if (request.AxTree)
         {
-            lines.Add($"Can also read and act on web pages inside {appName}.");
+            lines.Add(strings.Text("prompt.desktop.risk.axTree", appParams));
         }
         if (request.BackgroundAx)
         {
-            lines.Add($"Can act inside {appName} in the background.");
+            lines.Add(strings.Text("prompt.desktop.risk.backgroundInput", appParams));
         }
 
         lines.Add(SessionLine(request));
-        lines.Add(AuthPromptLine(platform));
+        lines.Add(AuthPromptLine(platform, strings));
 
         var canRemember = CanOfferAlwaysAllow(
             request,
@@ -1115,21 +1147,38 @@ public static class OperatorPromptModel
         string? alwaysAuthReason = null;
         if (canRemember)
         {
-            var label = $"Always allow {appName}";
+            var label = strings.Text("prompt.desktop.always.label", appParams);
+            var settingsPlace = strings.Text("settings.desktopApps.settingsPlace");
             var help = !string.IsNullOrEmpty(effectiveCategory)
-                ? $"AI can open {appName} without asking. Remove in Settings > Desktop Apps. Notices on use."
-                : $"Skip future prompts for {appName}. Remove anytime in Settings > Desktop Apps.";
+                ? (platform == DoctorFindingPlatform.Windows
+                    ? strings.Text("windows.prompt.always-high-reach-help", appParams)
+                    : strings.Text(
+                        "prompt.desktop.always.helpHighReach",
+                        new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["appName"] = appName,
+                            ["settingsPlace"] = settingsPlace,
+                        }))
+                : strings.Text(
+                    "prompt.desktop.always.help",
+                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["appName"] = appName,
+                        ["settingsPlace"] = settingsPlace,
+                    });
             accessory = PromptAccessory.FromAlwaysAllow(label, help);
-            alwaysAuthReason = $"always allow {appName}";
+            alwaysAuthReason = strings.Text("prompt.desktop.authReason.always", appParams);
         }
 
-        var onceReason = verb == ApprovalVerb.Launch ? $"let AI open {appName}" : $"let AI use {appName}";
+        var onceReason = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.authReason.once.launch", appParams)
+            : strings.Text("prompt.desktop.authReason.once.open", appParams);
 
         return new PromptContent(
             Kind: OperatorPromptKind.Approval,
             Title: title,
             Informative: string.Join("\n", lines),
-            Buttons: ["Deny", "Allow"],
+            Buttons: [strings.Text("prompt.button.deny"), strings.Text("prompt.button.allow")],
             Actions: [PromptAction.Deny, PromptAction.Allow],
             Escape: PromptAction.Deny,
             Accessory: accessory,
@@ -1145,7 +1194,8 @@ public static class OperatorPromptModel
 
     private static PromptContent BuildGenericApprovalPrompt(
         OperatorRequest request,
-        DoctorFindingPlatform platform)
+        DoctorFindingPlatform platform,
+        AppStrings strings)
     {
         var (title, lead) = ScopeWords(request.Scope, platform);
         var needsAuth = NeedsOwnerAuthentication(request);
@@ -1181,14 +1231,14 @@ public static class OperatorPromptModel
         lines.Add("Allow applies only to this one request.");
         if (needsAuth)
         {
-            lines.Add(AuthPromptLine(platform));
+            lines.Add(AuthPromptLine(platform, strings));
         }
 
         return new PromptContent(
             Kind: OperatorPromptKind.Approval,
             Title: title,
             Informative: string.Join("\n", lines),
-            Buttons: ["Deny", "Allow"],
+            Buttons: [strings.Text("prompt.button.deny"), strings.Text("prompt.button.allow")],
             Actions: [PromptAction.Deny, PromptAction.Allow],
             Escape: PromptAction.Deny,
             Accessory: PromptAccessory.None,
@@ -1202,7 +1252,7 @@ public static class OperatorPromptModel
         return $"{index + 1}. {(string.IsNullOrEmpty(clean) ? "(empty)" : clean)}";
     }
 
-    private static PromptContent BuildHumanPrompt(OperatorRequest request)
+    private static PromptContent BuildHumanPrompt(OperatorRequest request, AppStrings strings)
     {
         var lines = new List<string>();
         string title;
@@ -1213,25 +1263,25 @@ public static class OperatorPromptModel
         switch (request.Kind)
         {
             case OperatorPromptKind.Acknowledge:
-                title = "An AI agent is waiting for you";
-                lines.Add("Finish the step below, then click OK. Click Stop to cancel.");
-                buttons = ["OK", "Stop"];
+                title = strings.Text("prompt.human.acknowledge.title");
+                lines.Add(strings.Text("prompt.human.acknowledge.lead"));
+                buttons = [strings.Text("prompt.human.button.ok"), strings.Text("prompt.human.button.abort")];
                 actions = [PromptAction.Done, PromptAction.Abort];
                 break;
             case OperatorPromptKind.Confirm:
-                title = "An AI agent has a yes or no question";
-                lines.Add("Your answer is sent back to the agent. Press Escape to cancel.");
-                buttons = ["No", "Yes"];
+                title = strings.Text("prompt.human.confirm.title");
+                lines.Add(strings.Text("prompt.human.confirm.lead"));
+                buttons = [strings.Text("prompt.human.button.no"), strings.Text("prompt.human.button.yes")];
                 actions = [PromptAction.Confirm(false), PromptAction.Confirm(true)];
                 break;
             case OperatorPromptKind.Choose:
             {
-                title = "An AI agent wants you to pick an option";
-                lines.Add("Your choice is sent back to the agent. Click Cancel to skip.");
+                title = strings.Text("prompt.human.choose.title");
+                lines.Add(strings.Text("prompt.human.choose.lead"));
                 var bounded = request.Choices.Take(OperatorChannelProtocol.MaxChoices).ToList();
                 if (bounded.Count <= MaxChoiceButtons)
                 {
-                    buttons = ["Cancel"];
+                    buttons = [strings.Text("prompt.human.button.cancel")];
                     actions = [PromptAction.Abort];
                     for (var i = 0; i < bounded.Count; i++)
                     {
@@ -1241,7 +1291,7 @@ public static class OperatorPromptModel
                 }
                 else
                 {
-                    buttons = ["Cancel", "Choose"];
+                    buttons = [strings.Text("prompt.human.button.cancel"), strings.Text("prompt.human.button.choose")];
                     actions = [PromptAction.Abort, PromptAction.PickSelected];
                     var items = new List<string>(bounded.Count);
                     for (var i = 0; i < bounded.Count; i++)
@@ -1253,13 +1303,13 @@ public static class OperatorPromptModel
                 break;
             }
             default:
-                title = "An AI agent wants you to type an answer";
-                lines.Add("What you type is sent back to the agent. Click Cancel to skip.");
+                title = strings.Text("prompt.human.input.title");
+                lines.Add(strings.Text("prompt.human.input.lead"));
                 if (request.Secret)
                 {
-                    lines.Add("Your text stays hidden as you type.");
+                    lines.Add(strings.Text("prompt.human.input.secretHint"));
                 }
-                buttons = ["OK", "Cancel"];
+                buttons = [strings.Text("prompt.human.button.ok"), strings.Text("prompt.human.button.cancel")];
                 actions = [PromptAction.SubmitText, PromptAction.Abort];
                 accessory = request.Secret ? PromptAccessory.SecretText : PromptAccessory.PlainText;
                 break;
@@ -1518,32 +1568,34 @@ public static class OperatorPromptModel
     /// Build a strictly passive Windows toast notice for an R5 high-reach saved-allow
     /// open (RFC 0025 P8, RFC 0028 S3). Contains zero Allow/Approve buttons.
     /// </summary>
-    public static PassiveToastNotice BuildHighReachOpenToast(string displayName)
+    public static PassiveToastNotice BuildHighReachOpenToast(string displayName, AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var safeName = SanitizeOneLine(displayName, AppNameMaxChars);
         if (string.IsNullOrEmpty(safeName))
         {
-            safeName = "an unnamed app";
+            safeName = s.Text("prompt.appNameFallback");
         }
         return new PassiveToastNotice(
-            Title: "Browxai opened an app",
-            Body: $"An AI agent opened {safeName} using your Always Allowed setting.",
-            ClickAction: ToastClickAction.OpenSettings);
+            Title: s.Text("windows.toast.opened-title"),
+            Body: s.Text("windows.toast.opened-body", new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = safeName }),
+            ClickAction: ToastClickAction.FocusApp);
     }
 
     /// <summary>
     /// Build a strictly passive click-to-focus toast reminder when an approval prompt
     /// is waiting (RFC 0028 S3). Contains zero Allow/Approve buttons.
     /// </summary>
-    public static PassiveToastNotice BuildPendingApprovalReminderToast(string title)
+    public static PassiveToastNotice BuildPendingApprovalReminderToast(string title, AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var safeTitle = SanitizeOneLine(title, AppNameMaxChars);
         if (string.IsNullOrEmpty(safeTitle))
         {
-            safeTitle = "Approval requested";
+            safeTitle = s.Text("windows.toast.pending-fallback");
         }
         return new PassiveToastNotice(
-            Title: "Browxai needs your decision",
+            Title: s.Text("windows.toast.pending-title"),
             Body: safeTitle,
             ClickAction: ToastClickAction.FocusApprovalWindow);
     }
@@ -1595,6 +1647,7 @@ public sealed class OperatorPromptFlow
 
     public PromptFlowPhaseKind Phase { get; private set; } = PromptFlowPhaseKind.Idle;
     public int WaitingCount => _waiting.Count;
+    public string? ActiveRequestId => _activeRequest?.Id;
     public string? ExpectedAuthDigest => _expectedAuthDigest;
     public DesktopPromptCooldown Cooldown => _cooldown;
 
@@ -1605,7 +1658,8 @@ public sealed class OperatorPromptFlow
         bool highReachAlwaysAllowEnabled = OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
         bool asyncDesktopFacts = false,
         Func<OperatorRequest, DesktopAppFacts, PromptContent>? contentBuilder = null,
-        DesktopPromptCooldown? cooldown = null)
+        DesktopPromptCooldown? cooldown = null,
+        AppStrings? strings = null)
     {
         _platform = platform;
         _windowsSelf = windowsSelf;
@@ -1613,6 +1667,7 @@ public sealed class OperatorPromptFlow
         _highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled;
         _asyncDesktopFacts = asyncDesktopFacts;
         _cooldown = cooldown ?? new DesktopPromptCooldown();
+        var effectiveStrings = strings ?? AppStrings.EnglishFallback;
         _buildContent = contentBuilder is not null
             ? (req, facts, inCooldown) =>
             {
@@ -1637,7 +1692,8 @@ public sealed class OperatorPromptFlow
                 _windowsSelf,
                 _alwaysAllowOfferEnabled,
                 _highReachAlwaysAllowEnabled,
-                inCooldown));
+                inCooldown,
+                effectiveStrings));
     }
 
     /// <summary>

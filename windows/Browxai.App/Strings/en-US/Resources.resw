@@ -792,6 +792,225 @@
   <data name="popover.footer.quit" xml:space="preserve">
     <value>Quit</value>
   </data>
+  <data name="tray.app-name" xml:space="preserve">
+    <value>Browxai</value>
+  </data>
+  <data name="tray.status.checking" xml:space="preserve">
+    <value>Checking Browxai...</value>
+  </data>
+  <data name="tray.status.reading" xml:space="preserve">
+    <value>Reading status</value>
+  </data>
+  <data name="tray.status.running" xml:space="preserve">
+    <value>Running</value>
+  </data>
+  <data name="tray.status.running-subline" xml:space="preserve">
+    <value>Ready for your AI tools</value>
+  </data>
+  <data name="tray.status.stopped" xml:space="preserve">
+    <value>Stopped</value>
+  </data>
+  <data name="tray.status.stopped-subline" xml:space="preserve">
+    <value>Turn it on to connect AI tools</value>
+  </data>
+  <data name="tray.status.stopped-error" xml:space="preserve">
+    <value>Stopped (error)</value>
+  </data>
+  <data name="tray.status.stopped-error-subline" xml:space="preserve">
+    <value>The background service exited unexpectedly</value>
+  </data>
+  <data name="tray.status.finish-setup" xml:space="preserve">
+    <value>Finish setting up Browxai</value>
+  </data>
+  <data name="tray.status.finish-setup-subline" xml:space="preserve">
+    <value>Complete setup to connect your AI tools</value>
+  </data>
+  <data name="tray.status.unreadable" xml:space="preserve">
+    <value>Couldn't read Browxai status</value>
+  </data>
+  <data name="tray.status.unreadable-subline" xml:space="preserve">
+    <value>Try turning it off and on again</value>
+  </data>
+  <data name="tray.status.needs-attention" xml:space="preserve">
+    <value>Browxai needs attention</value>
+  </data>
+  <data name="tray.status.seal-paused" xml:space="preserve">
+    <value>Saved app permissions were paused</value>
+  </data>
+  <data name="tray.status.helper-unanswered" xml:space="preserve">
+    <value>The desktop helper isn't answering</value>
+  </data>
+  <data name="tray.status.helper-paused" xml:space="preserve">
+    <value>The desktop helper is paused</value>
+  </data>
+  <data name="tray.status.startup-disabled" xml:space="preserve">
+    <value>Start at logon is disabled in Windows Settings</value>
+  </data>
+  <data name="tray.status.review-health" xml:space="preserve">
+    <value>Open Browxai to review health</value>
+  </data>
+  <data name="tray.action.finish-setup" xml:space="preserve">
+    <value>Finish setup (step {step} of {total})</value>
+  </data>
+  <data name="tray.action.stop" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="tray.action.stopping" xml:space="preserve">
+    <value>Stopping...</value>
+  </data>
+  <data name="tray.action.start-service" xml:space="preserve">
+    <value>Start Service</value>
+  </data>
+  <data name="tray.action.stop-service" xml:space="preserve">
+    <value>Stop Service</value>
+  </data>
+  <data name="tray.action.stop-helper" xml:space="preserve">
+    <value>Stop Desktop Helper</value>
+  </data>
+  <data name="tray.action.quit-app" xml:space="preserve">
+    <value>Quit Browxai</value>
+  </data>
+  <data name="tray.action.open-startup-settings" xml:space="preserve">
+    <value>Open Startup Settings</value>
+  </data>
+  <data name="tray.row.service" xml:space="preserve">
+    <value>Background service</value>
+  </data>
+  <data name="tray.row.helper" xml:space="preserve">
+    <value>Desktop helper</value>
+  </data>
+  <data name="tray.row.startup" xml:space="preserve">
+    <value>Start at logon</value>
+  </data>
+  <data name="tray.row.detail.running-pid" xml:space="preserve">
+    <value>Running (PID {pid})</value>
+  </data>
+  <data name="tray.row.detail.running-version" xml:space="preserve">
+    <value>Running (v{version})</value>
+  </data>
+  <data name="tray.row.detail.paused" xml:space="preserve">
+    <value>Paused</value>
+  </data>
+  <data name="tray.row.detail.off" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="tray.row.detail.on" xml:space="preserve">
+    <value>On</value>
+  </data>
+  <data name="tray.row.detail.not-answering" xml:space="preserve">
+    <value>Not answering</value>
+  </data>
+  <data name="tray.row.detail.error" xml:space="preserve">
+    <value>Error</value>
+  </data>
+  <data name="tray.row.detail.unknown" xml:space="preserve">
+    <value>Unknown</value>
+  </data>
+  <data name="tray.row.detail.error-detail" xml:space="preserve">
+    <value>Error ({detail})</value>
+  </data>
+  <data name="tray.row.detail.unknown-detail" xml:space="preserve">
+    <value>Unknown ({detail})</value>
+  </data>
+  <data name="tray.startup.disabled-by-user" xml:space="preserve">
+    <value>Disabled in Windows Startup Settings</value>
+  </data>
+  <data name="tray.startup.disabled-by-policy" xml:space="preserve">
+    <value>Your administrator turned this off</value>
+  </data>
+  <data name="tray.startup.enabled-by-policy" xml:space="preserve">
+    <value>On (managed by your administrator)</value>
+  </data>
+  <data name="tray.startup.unavailable" xml:space="preserve">
+    <value>Unavailable in this environment</value>
+  </data>
+  <data name="tray.startup.unpackaged-on" xml:space="preserve">
+    <value>On (scheduled logon task)</value>
+  </data>
+  <data name="tray.startup.unpackaged-off" xml:space="preserve">
+    <value>Off (unpackaged mode)</value>
+  </data>
+  <data name="tray.startup.scheduler-unavailable" xml:space="preserve">
+    <value>Task Scheduler unavailable</value>
+  </data>
+  <data name="tray.startup.auth-required" xml:space="preserve">
+    <value>Confirm it is you with Windows Hello or your password to turn this on.</value>
+  </data>
+  <data name="tray.startup.invalid-path" xml:space="preserve">
+    <value>Browxai couldn't confirm its app location to enable Start at logon.</value>
+  </data>
+  <data name="tray.startup.opt-in-required" xml:space="preserve">
+    <value>Turn on Start at logon from Browxai settings to confirm.</value>
+  </data>
+  <data name="tray.startup.enable-in-settings" xml:space="preserve">
+    <value>Turn Browxai back on in Windows Startup Settings.</value>
+  </data>
+  <data name="tray.feedback.helper-stopped" xml:space="preserve">
+    <value>Desktop helper stopped.</value>
+  </data>
+  <data name="tray.feedback.service-start-failed" xml:space="preserve">
+    <value>Couldn't start the Browxai service. Try again.</value>
+  </data>
+  <data name="tray.feedback.channel-rejected" xml:space="preserve">
+    <value>A background connection was blocked for your safety.</value>
+  </data>
+  <data name="tray.feedback.settings-coming-soon" xml:space="preserve">
+    <value>Companion settings are not available in this preview build yet.</value>
+  </data>
+  <data name="tray.a11y.service-toggle" xml:space="preserve">
+    <value>Toggle Browxai background service</value>
+  </data>
+  <data name="tray.a11y.toggle-on" xml:space="preserve">
+    <value>On</value>
+  </data>
+  <data name="tray.a11y.toggle-off" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="windows.prompt.approval-window-title" xml:space="preserve">
+    <value>Browxai approval</value>
+  </data>
+  <data name="windows.prompt.waiting-verification" xml:space="preserve">
+    <value>Waiting for Windows Hello or your Windows password...</value>
+  </data>
+  <data name="windows.prompt.auth-line" xml:space="preserve">
+    <value>Windows Hello or your Windows password confirms Allow.</value>
+  </data>
+  <data name="windows.prompt.signer.signed-by" xml:space="preserve">
+    <value>Signed by {publisher}</value>
+  </data>
+  <data name="windows.prompt.signer.unsigned" xml:space="preserve">
+    <value>Unsigned</value>
+  </data>
+  <data name="windows.prompt.signer.revocation-incomplete" xml:space="preserve">
+    <value>Signature could not be fully checked</value>
+  </data>
+  <data name="windows.prompt.signer.not-checked" xml:space="preserve">
+    <value>Signature not checked</value>
+  </data>
+  <data name="windows.prompt.always-high-reach-help" xml:space="preserve">
+    <value>This permanently lets AI open {appName} on every future request without asking. You will see a notice on each use, and you can remove it in Settings &gt; Desktop Apps.</value>
+  </data>
+  <data name="windows.prompt.a11y.choices" xml:space="preserve">
+    <value>Available choices</value>
+  </data>
+  <data name="windows.prompt.a11y.plain-input" xml:space="preserve">
+    <value>Your answer</value>
+  </data>
+  <data name="windows.prompt.a11y.secret-input" xml:space="preserve">
+    <value>Hidden answer</value>
+  </data>
+  <data name="windows.toast.pending-title" xml:space="preserve">
+    <value>Browxai needs your decision</value>
+  </data>
+  <data name="windows.toast.pending-fallback" xml:space="preserve">
+    <value>Approval requested</value>
+  </data>
+  <data name="windows.toast.opened-title" xml:space="preserve">
+    <value>Browxai opened an app</value>
+  </data>
+  <data name="windows.toast.opened-body" xml:space="preserve">
+    <value>An AI agent opened {appName} using your Always Allowed setting.</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>Let AI use {appName}?</value>
   </data>

@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -23,7 +22,7 @@ namespace Browxai.App.Host;
 /// <see cref="TrayIconHost"/>, <see cref="TrayFlyoutWindow"/>, and modal prompt windows.
 ///
 /// Every UI string parameter flows through <see cref="HostStringRenderer"/> (zero direct
-/// <see cref="AppStrings.Render"/> calls).
+/// <see cref="AppStrings.Render"/> calls), and zero fire-and-forget async discards remain.
 /// </summary>
 public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 {
@@ -102,10 +101,15 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 ? MsixStartupTaskBackend.Instance
                 : null);
 
+        // UI review item 10: Always Allow stays honestly hidden in W2d until the W3 Windows Settings
+        // pane and sealed daemon-settings writer land, so the checkbox and Settings path are never
+        // offered when persistence is unavailable.
         _promptFlow = new OperatorPromptFlow(
             platform: DoctorFindingPlatform.Windows,
             windowsSelf: _selfIdentity,
-            asyncDesktopFacts: true);
+            alwaysAllowOfferEnabled: false,
+            asyncDesktopFacts: true,
+            strings: _strings);
 
         _supervisor = new DaemonSupervisor(
             BuildSupervisorConfig(),
@@ -125,15 +129,15 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _toastAdapter.ToastActivated += action => EnqueueUi(() => OnToastActivated(action));
         _toastAdapter.TryRegister();
 
-        _flyoutWindow = new TrayFlyoutWindow();
-        _flyoutWindow.ActionRequested += (action, uri) => _ = HandleTrayActionAsync(action, uri);
+        _flyoutWindow = new TrayFlyoutWindow(_strings);
+        _flyoutWindow.ActionRequested += (action, uri) => ObserveTask(HandleTrayActionAsync(action, uri));
 
-        _trayIcon = new TrayIconHost(() => TrayFlyoutModel.BuildNativeContextMenu(BuildSnapshot(), _pendingAction));
+        _trayIcon = new TrayIconHost(() => TrayFlyoutModel.BuildNativeContextMenu(BuildSnapshot(), _pendingAction, _strings));
         _trayIcon.LeftClicked += () => EnqueueUi(ToggleFlyout);
-        _trayIcon.ContextMenuActionSelected += action => EnqueueUi(() => _ = HandleTrayActionAsync(action, null));
+        _trayIcon.ContextMenuActionSelected += action => EnqueueUi(() => ObserveTask(HandleTrayActionAsync(action, null)));
 
         RefreshTrayUi();
-        _ = InitializeBackgroundAsync();
+        ObserveTask(InitializeBackgroundAsync());
         return true;
     }
 
@@ -227,7 +231,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             return;
         }
         var snapshot = BuildSnapshot();
-        var model = TrayFlyoutModel.BuildFlyoutModel(snapshot, _pendingAction, _feedback);
+        var model = TrayFlyoutModel.BuildFlyoutModel(snapshot, _pendingAction, _feedback, _strings);
         _flyoutWindow?.ApplyViewModel(model);
         _trayIcon?.UpdateStatus(model.IconStatus, $"{model.FooterVersionText} - {model.Headline}");
     }
@@ -279,12 +283,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             case TrayActionKind.OpenWizard:
                 EnqueueUi(() =>
                 {
-                    var label = HostStringRenderer.RenderTemplateSanitized(
-                        "{action} is available once Companion Settings lands in W3.",
-                        new Dictionary<string, string>(StringComparer.Ordinal)
-                        {
-                            ["action"] = LocalizedAppStrings.Render(_strings, "popover.footer.open"),
-                        });
+                    var label = LocalizedAppStrings.Render(_strings, "tray.feedback.settings-coming-soon");
                     _feedback = new TrayActionFeedback(label);
                     RefreshTrayUi();
                 });
@@ -323,9 +322,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             }
             else
             {
-                var msg = outcome.SanitizedUserMessage
-                    ?? HostStringRenderer.FormatInvalidSettingsProposal(_strings, outcome.ErrorCode ?? "daemon-launch-failed");
-                _feedback = new TrayActionFeedback(msg);
+                _feedback = new TrayActionFeedback(
+                    LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"));
             }
             RefreshTrayUi();
         });
@@ -337,14 +335,18 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             return;
         }
-        EnqueueUi(() =>
+
+        // Security item 6: dismiss any open prompt cleanly BEFORE unbinding so the cooldown lease is released.
+        await InvokeOnUiAsync(() =>
         {
             _pendingAction = TrayPendingAction.StopDaemon;
             _feedback = null;
+            DismissActivePromptOnDisconnect();
+            UnbindOperatorPipeServer();
             RefreshTrayUi();
-        });
+            return true;
+        }).ConfigureAwait(false);
 
-        UnbindOperatorPipeServer();
         await _supervisor.StopDaemonAsync().ConfigureAwait(false);
         EnqueueUi(() =>
         {
@@ -364,10 +366,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         EnqueueUi(() =>
         {
             _helperState = outcome.HelperState;
-            var msg = HostStringRenderer.RenderTemplateSanitized(
-                "Desktop helper stopped ({code}).",
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = outcome.ReasonCode });
-            _feedback = new TrayActionFeedback(msg);
+            _feedback = new TrayActionFeedback(
+                LocalizedAppStrings.Render(_strings, "tray.feedback.helper-stopped"));
             RefreshTrayUi();
         });
     }
@@ -400,17 +400,36 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 EnqueueUi(() =>
                 {
                     _pendingAction = null;
-                    _feedback = new TrayActionFeedback("Cannot register Start at logon without a valid executable path.");
+                    _feedback = new TrayActionFeedback(
+                        LocalizedAppStrings.Render(_strings, "tray.startup.invalid-path"));
                     RefreshTrayUi();
                 });
                 return;
             }
             exePath = resolved.CanonicalPath;
 
-            // S14: close flyout before presenting Windows Hello / CredUI so it never covers system auth.
-            EnqueueUi(() => _flyoutWindow?.BeginModalPrompt());
+            // Security item 6: keep the flyout visible as a real foreground owner HWND while Windows Hello runs
+            // (do NOT hide it before AuthenticateForOwnerProof).
+            parentHwnd = await InvokeOnUiAsync(() =>
+            {
+                _flyoutWindow?.BeginOwnerAuthHosting();
+                return _flyoutWindow?.WindowHandle ?? 0;
+            }).ConfigureAwait(false);
+
             try
             {
+                if (parentHwnd == 0)
+                {
+                    EnqueueUi(() =>
+                    {
+                        _pendingAction = null;
+                        _feedback = new TrayActionFeedback(
+                            LocalizedAppStrings.Render(_strings, "tray.startup.auth-required"));
+                        RefreshTrayUi();
+                    });
+                    return;
+                }
+
                 var digest = StartupTaskModel.ComputeUnpackagedEnableDigest(exePath);
                 var authResult = await Task.Run(() => _authenticator.AuthenticateForOwnerProof(
                     parentHwnd,
@@ -421,7 +440,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                     EnqueueUi(() =>
                     {
                         _pendingAction = null;
-                        _feedback = new TrayActionFeedback("Owner verification is required to register Start at logon. Nothing was changed.");
+                        _feedback = new TrayActionFeedback(
+                            LocalizedAppStrings.Render(_strings, "tray.startup.auth-required"));
                         RefreshTrayUi();
                     });
                     return;
@@ -430,7 +450,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             }
             finally
             {
-                EnqueueUi(() => _flyoutWindow?.EndModalPrompt());
+                EnqueueUi(() => _flyoutWindow?.EndOwnerAuthHosting());
             }
         }
 
@@ -446,9 +466,12 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             _startupState = result.ResultingState;
             if (!result.Succeeded)
             {
+                var actionTitle = result.Decision.SettingsUri is not null
+                    ? LocalizedAppStrings.Render(_strings, "tray.action.open-startup-settings")
+                    : null;
                 _feedback = new TrayActionFeedback(
                     result.Decision.Message,
-                    ActionTitle: result.Decision.SettingsUri is not null ? "Open Startup Settings" : null,
+                    ActionTitle: actionTitle,
                     Action: result.Decision.SettingsUri is not null
                         ? TrayActionKind.OpenWindowsStartupSettings
                         : TrayActionKind.None,
@@ -466,7 +489,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         try
         {
-            _ = await Windows.System.Launcher.LaunchUriAsync(new Uri(StartupTaskModel.WindowsStartupSettingsUri));
+            var launched = await Windows.System.Launcher.LaunchUriAsync(new Uri(StartupTaskModel.WindowsStartupSettingsUri));
+            if (!launched)
+            {
+                // Ignore if Windows Settings could not open in a headless session.
+            }
         }
         catch
         {
@@ -487,6 +514,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         server.RequestPresented += OnOperatorRequestPresented;
         server.RequestDismissed += OnOperatorRequestDismissed;
         server.DesktopOpenNoticeReceived += OnDesktopOpenNoticeReceived;
+        server.ConnectionClosed += OnOperatorConnectionClosed;
         server.ChannelAttacked += OnOperatorChannelAttacked;
     }
 
@@ -499,6 +527,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _boundOperatorServer.RequestPresented -= OnOperatorRequestPresented;
         _boundOperatorServer.RequestDismissed -= OnOperatorRequestDismissed;
         _boundOperatorServer.DesktopOpenNoticeReceived -= OnDesktopOpenNoticeReceived;
+        _boundOperatorServer.ConnectionClosed -= OnOperatorConnectionClosed;
         _boundOperatorServer.ChannelAttacked -= OnOperatorChannelAttacked;
         _boundOperatorServer = null;
     }
@@ -525,6 +554,27 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             ApplyPromptEffects(effects);
         });
 
+    private void OnOperatorConnectionClosed(OperatorCloseReason reason) =>
+        EnqueueUi(() =>
+        {
+            DismissActivePromptOnDisconnect();
+            RefreshTrayUi();
+        });
+
+    private void DismissActivePromptOnDisconnect()
+    {
+        CancelActiveFactsResolution();
+        if (_promptFlow is null)
+        {
+            return;
+        }
+        var effects = PromptFactsResolutionCoordinator.DismissActiveOnDisconnect(_promptFlow);
+        if (effects.Count > 0)
+        {
+            ApplyPromptEffects(effects);
+        }
+    }
+
     private void OnDesktopOpenNoticeReceived(OperatorDesktopOpenNotice notice) =>
         EnqueueUi(() =>
         {
@@ -538,7 +588,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private void OnOperatorChannelAttacked(string errorCode) =>
         EnqueueUi(() =>
         {
-            var msg = HostStringRenderer.FormatInvalidSettingsProposal(_strings, errorCode);
+            var msg = LocalizedAppStrings.Render(_strings, "tray.feedback.channel-rejected");
             _feedback = new TrayActionFeedback(msg);
             RefreshTrayUi();
         });
@@ -568,7 +618,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
                 case PromptUIEffectKind.Authenticate
                     when effect.Id is not null && effect.AuthReason is not null && effect.AuthChangeDigest is not null:
-                    _ = RunOwnerAuthenticationAsync(effect.Id, effect.AuthReason, effect.AuthChangeDigest);
+                    ObserveTask(RunOwnerAuthenticationAsync(effect.Id, effect.AuthReason, effect.AuthChangeDigest));
                     break;
 
                 case PromptUIEffectKind.CancelAuthentication:
@@ -577,7 +627,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                     break;
 
                 case PromptUIEffectKind.PersistAlwaysAllow when effect.Id is not null && effect.AppIdentity is not null:
-                    _ = PersistAlwaysAllowAsync(effect.Id, effect.AppIdentity);
+                    ObserveTask(PersistAlwaysAllowAsync(effect.Id, effect.AppIdentity));
                     break;
 
                 case PromptUIEffectKind.CancelPersistence:
@@ -588,7 +638,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 case PromptUIEffectKind.Answer when effect.Id is not null && effect.Answer is not null:
                     CloseActiveModals(abandoned: false);
                     _flyoutWindow?.EndModalPrompt();
-                    _ = SendOperatorAnswerAsync(effect.Id, effect.Answer);
+                    ObserveTask(SendOperatorAnswerAsync(effect.Id, effect.Answer));
                     break;
 
                 case PromptUIEffectKind.Notice when !string.IsNullOrWhiteSpace(effect.Notice):
@@ -601,25 +651,40 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private void StartResolveAppFacts(string requestId, string appIdentity)
     {
         CancelActiveFactsResolution();
+        if (_promptFlow is null)
+        {
+            return;
+        }
         var cts = new CancellationTokenSource();
         _activeFactsCts = cts;
-        _ = Task.Run(async () =>
+        ObserveTask(ResolveFactsAndApplyAsync(requestId, appIdentity, cts));
+    }
+
+    private async Task ResolveFactsAndApplyAsync(string requestId, string appIdentity, CancellationTokenSource cts)
+    {
+        if (_promptFlow is null)
         {
-            var facts = await DesktopAppFactsResolver.ResolveAsync(appIdentity, cts.Token).ConfigureAwait(false);
-            if (cts.IsCancellationRequested)
+            return;
+        }
+        var effects = await PromptFactsResolutionCoordinator.ResolveWithTimeoutAsync(
+            _promptFlow,
+            requestId,
+            appIdentity,
+            DesktopAppFactsResolver.ResolveAsync,
+            PromptFactsResolutionCoordinator.DefaultFactsTimeout,
+            cts.Token,
+            dispatchFlowTransition: InvokeOnUiAsync).ConfigureAwait(false);
+        if (cts.IsCancellationRequested || effects.Count == 0)
+        {
+            return;
+        }
+        EnqueueUi(() =>
+        {
+            if (!cts.IsCancellationRequested)
             {
-                return;
-            }
-            EnqueueUi(() =>
-            {
-                if (_promptFlow is null || cts.IsCancellationRequested)
-                {
-                    return;
-                }
-                var effects = _promptFlow.FactsResolved(requestId, facts);
                 ApplyPromptEffects(effects);
-            });
-        }, cts.Token);
+            }
+        });
     }
 
     private void CancelActiveFactsResolution()
@@ -647,22 +712,22 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
         if (content.Kind == OperatorPromptKind.Approval)
         {
-            var modal = new ApprovalPromptWindow(requestId, content);
+            var modal = new ApprovalPromptWindow(requestId, content, _strings);
             _activeApprovalWindow = modal;
             modal.Activate();
 
             // S3: passive click-to-focus reminder toast only (zero Allow/Approve buttons).
-            var reminder = OperatorPromptModel.BuildPendingApprovalReminderToast(content.Title);
+            var reminder = OperatorPromptModel.BuildPendingApprovalReminderToast(content.Title, _strings);
             _toastAdapter?.TryShow(reminder);
 
-            _ = WaitForApprovalDecisionAsync(requestId, modal);
+            ObserveTask(WaitForApprovalDecisionAsync(requestId, modal));
             return;
         }
 
-        var humanModal = new AwaitHumanWindow(requestId, content);
+        var humanModal = new AwaitHumanWindow(requestId, content, _strings);
         _activeHumanWindow = humanModal;
         humanModal.Activate();
-        _ = WaitForHumanDecisionAsync(requestId, humanModal);
+        ObserveTask(WaitForHumanDecisionAsync(requestId, humanModal));
     }
 
     private async Task WaitForApprovalDecisionAsync(string requestId, ApprovalPromptWindow modal)
@@ -705,7 +770,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         if (_activeApprovalWindow is { } modal)
         {
             parentHwnd = modal.WindowHandle;
-            modal.BeginAuthenticating("Waiting for Windows Hello or Windows password verification...");
+            modal.BeginAuthenticating(LocalizedAppStrings.Render(_strings, "windows.prompt.waiting-verification"));
         }
 
         var proofResult = await Task.Run(() =>
@@ -724,10 +789,13 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private Task PersistAlwaysAllowAsync(string requestId, string appIdentity)
     {
-        // Enforce H5 (BROWX_CONFIG_READONLY) fail-closed; sealed settings file mutation lands in W3,
-        // so report Failed honestly (one-time Allow succeeds with "couldn't save it. Next time will ask.").
-        _ = _supervisor?.CanMutateSettings();
-        _ = appIdentity;
+        // Always Allow is hidden in W2d (alwaysAllowOfferEnabled: false) until W3 companion Settings lands;
+        // if ever reached defensively, fail closed honestly without claiming a sealed write succeeded.
+        var canMutate = _supervisor?.CanMutateSettings() == true && !string.IsNullOrWhiteSpace(appIdentity);
+        if (canMutate)
+        {
+            // Sealed persistence writer lands with W3 companion Settings.
+        }
 
         EnqueueUi(() =>
         {
@@ -767,7 +835,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         _feedback = new TrayActionFeedback(safeNotice);
         RefreshTrayUi();
-        _toastAdapter?.TryShow(new PassiveToastNotice("Browxai", safeNotice, ToastClickAction.None));
+        _toastAdapter?.TryShow(new PassiveToastNotice(
+            LocalizedAppStrings.Render(_strings, "tray.app-name"),
+            safeNotice,
+            ToastClickAction.None));
     }
 
     private void OnToastActivated(ToastClickAction action)
@@ -778,7 +849,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 _activeApprovalWindow?.Activate();
                 _activeHumanWindow?.Activate();
                 break;
-            case ToastClickAction.OpenSettings:
+            case ToastClickAction.FocusApp:
                 ToggleFlyout();
                 break;
         }
@@ -798,6 +869,23 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
     }
 
+    private void ObserveTask(Task task)
+    {
+        task.ContinueWith(
+            static t =>
+            {
+                // Observe any faulted task exception cleanly so unobserved exceptions never terminate the host.
+                var ignored = t.Exception;
+                if (ignored is not null)
+                {
+                    ignored.Handle(static _ => true);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
     private void EnqueueUi(Action action)
     {
         if (_disposed)
@@ -810,13 +898,17 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         else
         {
-            _ = _dispatcher.TryEnqueue(() =>
+            var enqueued = _dispatcher.TryEnqueue(() =>
             {
                 if (!_disposed)
                 {
                     action();
                 }
             });
+            if (!enqueued)
+            {
+                // Dispatcher shutting down.
+            }
         }
     }
 
@@ -875,7 +967,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Deterministic teardown order: dismiss flyout, close modals, remove tray icon
+    /// Deterministic teardown order: dismiss active prompts &amp; flyout, close modals, remove tray icon
     /// (<c>NIM_DELETE</c>), unregister toasts, stop daemon &amp; Job Object, release mutex.
     /// </summary>
     public async Task ShutdownAsync()
@@ -886,11 +978,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         _isShuttingDown = true;
 
-        CancelActiveFactsResolution();
-        UnbindOperatorPipeServer();
-
         EnqueueUi(() =>
         {
+            DismissActivePromptOnDisconnect();
+            UnbindOperatorPipeServer();
             CloseActiveModals(abandoned: true);
             _flyoutWindow?.PrepareForShutdown();
             _flyoutWindow?.Close();

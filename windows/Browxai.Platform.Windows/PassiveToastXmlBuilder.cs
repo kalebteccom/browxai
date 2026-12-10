@@ -21,7 +21,7 @@ namespace Browxai.Platform.Windows;
 /// - Emits ZERO <c>&lt;actions&gt;</c> elements and ZERO <c>&lt;action&gt;</c> buttons
 ///   (never an Allow or Approve button on any toast).
 /// - Launch argument is restricted to passive click actions (<c>none</c>,
-///   <c>open-settings</c>, or <c>focus-approval</c>) and never approves any request.
+///   <c>focus-app</c>, or <c>focus-approval</c>) and never approves any request.
 /// </summary>
 public static class PassiveToastXmlBuilder
 {
@@ -29,7 +29,7 @@ public static class PassiveToastXmlBuilder
     public const int MaxBodyChars = 240;
 
     public const string LaunchNone = "action=none";
-    public const string LaunchOpenSettings = "action=open-settings";
+    public const string LaunchFocusApp = "action=focus-app";
     public const string LaunchFocusApproval = "action=focus-approval";
 
     /// <summary>
@@ -37,7 +37,7 @@ public static class PassiveToastXmlBuilder
     /// </summary>
     public static string MapLaunchArgument(ToastClickAction clickAction) => clickAction switch
     {
-        ToastClickAction.OpenSettings => LaunchOpenSettings,
+        ToastClickAction.FocusApp => LaunchFocusApp,
         ToastClickAction.FocusApprovalWindow => LaunchFocusApproval,
         _ => LaunchNone,
     };
@@ -48,7 +48,7 @@ public static class PassiveToastXmlBuilder
     /// </summary>
     public static ToastClickAction ParseLaunchArgument(string? launchArgument) => launchArgument?.Trim() switch
     {
-        LaunchOpenSettings => ToastClickAction.OpenSettings,
+        LaunchFocusApp => ToastClickAction.FocusApp,
         LaunchFocusApproval => ToastClickAction.FocusApprovalWindow,
         _ => ToastClickAction.None,
     };
@@ -143,7 +143,7 @@ public static class PassiveToastXmlBuilder
                         return false;
                     }
                     var launch = reader.GetAttribute("launch");
-                    if (launch is not (LaunchNone or LaunchOpenSettings or LaunchFocusApproval))
+                    if (launch is not (LaunchNone or LaunchFocusApp or LaunchFocusApproval))
                     {
                         return false;
                     }

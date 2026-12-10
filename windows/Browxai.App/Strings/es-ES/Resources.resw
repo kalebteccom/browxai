@@ -792,6 +792,225 @@
   <data name="popover.footer.quit" xml:space="preserve">
     <value>Salir</value>
   </data>
+  <data name="tray.app-name" xml:space="preserve">
+    <value>Browxai</value>
+  </data>
+  <data name="tray.status.checking" xml:space="preserve">
+    <value>Comprobando Browxai...</value>
+  </data>
+  <data name="tray.status.reading" xml:space="preserve">
+    <value>Leyendo estado</value>
+  </data>
+  <data name="tray.status.running" xml:space="preserve">
+    <value>En marcha</value>
+  </data>
+  <data name="tray.status.running-subline" xml:space="preserve">
+    <value>Listo para tus herramientas de IA</value>
+  </data>
+  <data name="tray.status.stopped" xml:space="preserve">
+    <value>Detenido</value>
+  </data>
+  <data name="tray.status.stopped-subline" xml:space="preserve">
+    <value>Actívalo para conectar tus herramientas de IA</value>
+  </data>
+  <data name="tray.status.stopped-error" xml:space="preserve">
+    <value>Detenido (error)</value>
+  </data>
+  <data name="tray.status.stopped-error-subline" xml:space="preserve">
+    <value>El servicio en segundo plano se cerró de forma inesperada</value>
+  </data>
+  <data name="tray.status.finish-setup" xml:space="preserve">
+    <value>Termina de configurar Browxai</value>
+  </data>
+  <data name="tray.status.finish-setup-subline" xml:space="preserve">
+    <value>Completa la configuración para conectar tus herramientas de IA</value>
+  </data>
+  <data name="tray.status.unreadable" xml:space="preserve">
+    <value>No se pudo leer el estado de Browxai</value>
+  </data>
+  <data name="tray.status.unreadable-subline" xml:space="preserve">
+    <value>Prueba a apagarlo y volver a encenderlo</value>
+  </data>
+  <data name="tray.status.needs-attention" xml:space="preserve">
+    <value>Browxai necesita tu atención</value>
+  </data>
+  <data name="tray.status.seal-paused" xml:space="preserve">
+    <value>Los permisos guardados de apps se pausaron</value>
+  </data>
+  <data name="tray.status.helper-unanswered" xml:space="preserve">
+    <value>El ayudante de escritorio no responde</value>
+  </data>
+  <data name="tray.status.helper-paused" xml:space="preserve">
+    <value>El ayudante de escritorio está en pausa</value>
+  </data>
+  <data name="tray.status.startup-disabled" xml:space="preserve">
+    <value>Iniciar al entrar está desactivado en Configuración de Windows</value>
+  </data>
+  <data name="tray.status.review-health" xml:space="preserve">
+    <value>Abre Browxai para revisar el estado</value>
+  </data>
+  <data name="tray.action.finish-setup" xml:space="preserve">
+    <value>Termina la configuración (paso {step} de {total})</value>
+  </data>
+  <data name="tray.action.stop" xml:space="preserve">
+    <value>Detener</value>
+  </data>
+  <data name="tray.action.stopping" xml:space="preserve">
+    <value>Deteniendo...</value>
+  </data>
+  <data name="tray.action.start-service" xml:space="preserve">
+    <value>Iniciar servicio</value>
+  </data>
+  <data name="tray.action.stop-service" xml:space="preserve">
+    <value>Detener servicio</value>
+  </data>
+  <data name="tray.action.stop-helper" xml:space="preserve">
+    <value>Detener ayudante de escritorio</value>
+  </data>
+  <data name="tray.action.quit-app" xml:space="preserve">
+    <value>Salir de Browxai</value>
+  </data>
+  <data name="tray.action.open-startup-settings" xml:space="preserve">
+    <value>Abrir inicio en Configuración</value>
+  </data>
+  <data name="tray.row.service" xml:space="preserve">
+    <value>Servicio en segundo plano</value>
+  </data>
+  <data name="tray.row.helper" xml:space="preserve">
+    <value>Ayudante de escritorio</value>
+  </data>
+  <data name="tray.row.startup" xml:space="preserve">
+    <value>Iniciar al entrar en Windows</value>
+  </data>
+  <data name="tray.row.detail.running-pid" xml:space="preserve">
+    <value>En marcha (PID {pid})</value>
+  </data>
+  <data name="tray.row.detail.running-version" xml:space="preserve">
+    <value>En marcha (v{version})</value>
+  </data>
+  <data name="tray.row.detail.paused" xml:space="preserve">
+    <value>En pausa</value>
+  </data>
+  <data name="tray.row.detail.off" xml:space="preserve">
+    <value>Desactivado</value>
+  </data>
+  <data name="tray.row.detail.on" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="tray.row.detail.not-answering" xml:space="preserve">
+    <value>No responde</value>
+  </data>
+  <data name="tray.row.detail.error" xml:space="preserve">
+    <value>Error</value>
+  </data>
+  <data name="tray.row.detail.unknown" xml:space="preserve">
+    <value>Desconocido</value>
+  </data>
+  <data name="tray.row.detail.error-detail" xml:space="preserve">
+    <value>Error ({detail})</value>
+  </data>
+  <data name="tray.row.detail.unknown-detail" xml:space="preserve">
+    <value>Desconocido ({detail})</value>
+  </data>
+  <data name="tray.startup.disabled-by-user" xml:space="preserve">
+    <value>Desactivado en Configuración de inicio de Windows</value>
+  </data>
+  <data name="tray.startup.disabled-by-policy" xml:space="preserve">
+    <value>Tu administrador desactivó esta opción</value>
+  </data>
+  <data name="tray.startup.enabled-by-policy" xml:space="preserve">
+    <value>Activado (gestionado por tu administrador)</value>
+  </data>
+  <data name="tray.startup.unavailable" xml:space="preserve">
+    <value>No disponible en este entorno</value>
+  </data>
+  <data name="tray.startup.unpackaged-on" xml:space="preserve">
+    <value>Activado (tarea programada al iniciar sesión)</value>
+  </data>
+  <data name="tray.startup.unpackaged-off" xml:space="preserve">
+    <value>Desactivado (modo sin empaquetar)</value>
+  </data>
+  <data name="tray.startup.scheduler-unavailable" xml:space="preserve">
+    <value>El Programador de tareas no está disponible</value>
+  </data>
+  <data name="tray.startup.auth-required" xml:space="preserve">
+    <value>Confirma que eres tú con Windows Hello o tu contraseña para activar esto.</value>
+  </data>
+  <data name="tray.startup.invalid-path" xml:space="preserve">
+    <value>Browxai no pudo confirmar la ubicación de la app para activar el inicio al entrar.</value>
+  </data>
+  <data name="tray.startup.opt-in-required" xml:space="preserve">
+    <value>Activa el inicio al entrar desde los ajustes de Browxai para confirmar.</value>
+  </data>
+  <data name="tray.startup.enable-in-settings" xml:space="preserve">
+    <value>Vuelve a activar Browxai en Configuración de inicio de Windows.</value>
+  </data>
+  <data name="tray.feedback.helper-stopped" xml:space="preserve">
+    <value>Se detuvo el ayudante de escritorio.</value>
+  </data>
+  <data name="tray.feedback.service-start-failed" xml:space="preserve">
+    <value>No se pudo iniciar el servicio de Browxai. Inténtalo de nuevo.</value>
+  </data>
+  <data name="tray.feedback.channel-rejected" xml:space="preserve">
+    <value>Se bloqueó una conexión en segundo plano por tu seguridad.</value>
+  </data>
+  <data name="tray.feedback.settings-coming-soon" xml:space="preserve">
+    <value>Los ajustes completos aún no están disponibles en esta versión de prueba.</value>
+  </data>
+  <data name="tray.a11y.service-toggle" xml:space="preserve">
+    <value>Activar o desactivar el servicio en segundo plano de Browxai</value>
+  </data>
+  <data name="tray.a11y.toggle-on" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="tray.a11y.toggle-off" xml:space="preserve">
+    <value>Desactivado</value>
+  </data>
+  <data name="windows.prompt.approval-window-title" xml:space="preserve">
+    <value>Aprobación de Browxai</value>
+  </data>
+  <data name="windows.prompt.waiting-verification" xml:space="preserve">
+    <value>Esperando Windows Hello o tu contraseña de Windows...</value>
+  </data>
+  <data name="windows.prompt.auth-line" xml:space="preserve">
+    <value>Windows Hello o tu contraseña de Windows confirman Permitir.</value>
+  </data>
+  <data name="windows.prompt.signer.signed-by" xml:space="preserve">
+    <value>Firmada por {publisher}</value>
+  </data>
+  <data name="windows.prompt.signer.unsigned" xml:space="preserve">
+    <value>Sin firma</value>
+  </data>
+  <data name="windows.prompt.signer.revocation-incomplete" xml:space="preserve">
+    <value>No se pudo comprobar la firma por completo</value>
+  </data>
+  <data name="windows.prompt.signer.not-checked" xml:space="preserve">
+    <value>Firma sin comprobar</value>
+  </data>
+  <data name="windows.prompt.always-high-reach-help" xml:space="preserve">
+    <value>Esto permite de forma permanente que la IA abra {appName} en cada solicitud futura sin preguntar. Verás un aviso cada vez que se use y puedes quitarlo en Ajustes &gt; Apps de escritorio.</value>
+  </data>
+  <data name="windows.prompt.a11y.choices" xml:space="preserve">
+    <value>Opciones disponibles</value>
+  </data>
+  <data name="windows.prompt.a11y.plain-input" xml:space="preserve">
+    <value>Tu respuesta</value>
+  </data>
+  <data name="windows.prompt.a11y.secret-input" xml:space="preserve">
+    <value>Respuesta oculta</value>
+  </data>
+  <data name="windows.toast.pending-title" xml:space="preserve">
+    <value>Browxai necesita tu decisión</value>
+  </data>
+  <data name="windows.toast.pending-fallback" xml:space="preserve">
+    <value>Se solicitó aprobación</value>
+  </data>
+  <data name="windows.toast.opened-title" xml:space="preserve">
+    <value>Browxai abrió una app</value>
+  </data>
+  <data name="windows.toast.opened-body" xml:space="preserve">
+    <value>Un agente de IA abrió {appName} con tu ajuste de Permitir siempre.</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>¿Permitir usar {appName}?</value>
   </data>

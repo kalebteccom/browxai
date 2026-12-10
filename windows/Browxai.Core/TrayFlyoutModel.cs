@@ -415,12 +415,14 @@ public static class TrayFlyoutModel
     public static TrayFlyoutViewModel BuildFlyoutModel(
         TrayStatusSnapshot snapshot,
         TrayPendingAction? pendingAction = null,
-        TrayActionFeedback? feedback = null)
+        TrayActionFeedback? feedback = null,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var busy = pendingAction.HasValue;
         var iconStatus = ComputeIconStatus(snapshot);
 
-        var (headline, subline) = ResolveHeader(snapshot, iconStatus);
+        var (headline, subline) = ResolveHeader(snapshot, iconStatus, s);
 
         string? finishSetupLine = null;
         var finishSetupAction = TrayActionKind.None;
@@ -428,7 +430,13 @@ public static class TrayFlyoutModel
         {
             var total = Math.Max(1, snapshot.FirstRunTotalSteps);
             var step = Math.Clamp(snapshot.FirstRunCurrentStep, 1, total);
-            finishSetupLine = $"Finish setup (step {step} of {total})";
+            finishSetupLine = s.Text(
+                "tray.action.finish-setup",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["step"] = step.ToString(),
+                    ["total"] = total.ToString(),
+                });
             finishSetupAction = TrayActionKind.OpenWizard;
         }
 
@@ -437,9 +445,9 @@ public static class TrayFlyoutModel
 
         var rows = new List<TrayFlyoutRow>
         {
-            BuildDaemonRow(snapshot.Daemon),
-            BuildHelperRow(snapshot.Helper, pendingAction, busy),
-            BuildStartupRow(snapshot, busy),
+            BuildDaemonRow(snapshot.Daemon, s),
+            BuildHelperRow(snapshot.Helper, pendingAction, busy, s),
+            BuildStartupRow(snapshot, busy, s),
         };
 
         var footerVersion = FormatFooterVersion(snapshot.AppVersion);
@@ -464,20 +472,21 @@ public static class TrayFlyoutModel
             FeedbackActionTitle: feedbackBtn,
             FeedbackAction: feedbackBtn is null ? TrayActionKind.None : feedback?.Action ?? TrayActionKind.None,
             FeedbackSettingsUri: feedbackBtn is null ? null : feedback?.SettingsUri,
-            OpenButtonTitle: "Open Browxai",
-            QuitButtonTitle: "Quit",
+            OpenButtonTitle: s.Text("popover.footer.open"),
+            QuitButtonTitle: s.Text("popover.footer.quit"),
             FooterVersionText: footerVersion,
             FooterTooltipText: footerTooltip,
             MinimumFooterWidthDip: minFooterWidth);
     }
 
-    public static TrayFlyoutViewModel BuildLoadingModel(string appVersion = "0.0.0")
+    public static TrayFlyoutViewModel BuildLoadingModel(string appVersion = "0.0.0", AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var footerVersion = FormatFooterVersion(appVersion);
         return new TrayFlyoutViewModel(
             IconStatus: TrayIconStatus.Neutral,
-            Headline: "Checking Browxai...",
-            Subline: "Reading status",
+            Headline: s.Text("tray.status.checking"),
+            Subline: s.Text("tray.status.reading"),
             ServiceOn: false,
             ServiceToggleAction: TrayActionKind.None,
             ServiceToggleEnabled: false,
@@ -488,8 +497,8 @@ public static class TrayFlyoutModel
             FeedbackActionTitle: null,
             FeedbackAction: TrayActionKind.None,
             FeedbackSettingsUri: null,
-            OpenButtonTitle: "Open Browxai",
-            QuitButtonTitle: "Quit",
+            OpenButtonTitle: s.Text("popover.footer.open"),
+            QuitButtonTitle: s.Text("popover.footer.quit"),
             FooterVersionText: footerVersion,
             FooterTooltipText: footerVersion,
             MinimumFooterWidthDip: ComputeFooterMinimumWidthDip(footerVersion));
@@ -502,29 +511,31 @@ public static class TrayFlyoutModel
     /// </summary>
     public static IReadOnlyList<NativeContextMenuItem> BuildNativeContextMenu(
         TrayStatusSnapshot snapshot,
-        TrayPendingAction? pendingAction = null)
+        TrayPendingAction? pendingAction = null,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var busy = pendingAction.HasValue;
         var serviceRunning = snapshot.Daemon.Status == DaemonRuntimeStatus.Running;
         var items = new List<NativeContextMenuItem>
         {
             serviceRunning
-                ? new NativeContextMenuItem("Stop Service", TrayActionKind.StopDaemon, Enabled: !busy)
-                : new NativeContextMenuItem("Start Service", TrayActionKind.StartDaemon, Enabled: !busy),
-            new NativeContextMenuItem("Open Browxai", TrayActionKind.OpenBrowxai, Enabled: true),
+                ? new NativeContextMenuItem(s.Text("tray.action.stop-service"), TrayActionKind.StopDaemon, Enabled: !busy)
+                : new NativeContextMenuItem(s.Text("tray.action.start-service"), TrayActionKind.StartDaemon, Enabled: !busy),
+            new NativeContextMenuItem(s.Text("popover.footer.open"), TrayActionKind.OpenBrowxai, Enabled: true),
         };
 
         if (snapshot.Helper.IsStoppable)
         {
             items.Add(new NativeContextMenuItem(
-                "Stop Desktop Helper",
+                s.Text("tray.action.stop-helper"),
                 TrayActionKind.StopDesktopHelper,
                 Enabled: !busy,
                 IsSeparatorBefore: true));
         }
 
         items.Add(new NativeContextMenuItem(
-            "Quit Browxai",
+            s.Text("tray.action.quit-app"),
             TrayActionKind.Quit,
             Enabled: true,
             IsSeparatorBefore: true));
@@ -698,86 +709,90 @@ public static class TrayFlyoutModel
 
     private static (string Headline, string Subline) ResolveHeader(
         TrayStatusSnapshot snapshot,
-        TrayIconStatus status)
+        TrayIconStatus status,
+        AppStrings s)
     {
         if (!snapshot.FirstRunCompleted)
         {
-            return ("Finish setting up Browxai", "Complete setup to connect your AI tools");
+            return (s.Text("tray.status.finish-setup"), s.Text("tray.status.finish-setup-subline"));
         }
 
         return status switch
         {
-            TrayIconStatus.Active => ("Running", "Ready for your AI tools"),
+            TrayIconStatus.Active => (s.Text("tray.status.running"), s.Text("tray.status.running-subline")),
             TrayIconStatus.Stopped => snapshot.Daemon.Status == DaemonRuntimeStatus.Error
-                ? ("Stopped (error)", string.IsNullOrWhiteSpace(snapshot.Daemon.Detail)
-                    ? "The background service exited unexpectedly"
+                ? (s.Text("tray.status.stopped-error"), string.IsNullOrWhiteSpace(snapshot.Daemon.Detail)
+                    ? s.Text("tray.status.stopped-error-subline")
                     : SanitizeSafeStatusDetail(snapshot.Daemon.Detail, 96))
-                : ("Stopped", "Turn it on to connect AI tools"),
-            TrayIconStatus.Warning => ResolveAttentionHeader(snapshot),
-            _ => ("Checking Browxai...", "Reading status"),
+                : (s.Text("tray.status.stopped"), s.Text("tray.status.stopped-subline")),
+            TrayIconStatus.Warning => ResolveAttentionHeader(snapshot, s),
+            _ => (s.Text("tray.status.checking"), s.Text("tray.status.reading")),
         };
     }
 
-    private static (string Headline, string Subline) ResolveAttentionHeader(TrayStatusSnapshot snapshot)
+    private static (string Headline, string Subline) ResolveAttentionHeader(TrayStatusSnapshot snapshot, AppStrings s)
     {
         if (snapshot.Daemon.Status == DaemonRuntimeStatus.Unknown)
         {
-            return ("Couldn't read Browxai status", "Try turning it off and on again");
+            return (s.Text("tray.status.unreadable"), s.Text("tray.status.unreadable-subline"));
         }
         if (!string.IsNullOrWhiteSpace(snapshot.SealFailureCode))
         {
-            return ("Browxai needs attention", "Saved app permissions were paused");
+            return (s.Text("tray.status.needs-attention"), s.Text("tray.status.seal-paused"));
         }
         if (snapshot.Helper.Status == DesktopHelperStatus.Unreachable)
         {
-            return ("Browxai needs attention", "The desktop helper isn't answering");
+            return (s.Text("tray.status.needs-attention"), s.Text("tray.status.helper-unanswered"));
         }
         if (snapshot.Helper.Status == DesktopHelperStatus.Paused)
         {
-            return ("Browxai needs attention", "The desktop helper is paused");
+            return (s.Text("tray.status.needs-attention"), s.Text("tray.status.helper-paused"));
         }
         if (snapshot.StartupState == WindowsStartupState.DisabledByUser)
         {
-            return ("Browxai needs attention", "Start at logon is disabled in Windows Settings");
+            return (s.Text("tray.status.needs-attention"), s.Text("tray.status.startup-disabled"));
         }
-        return ("Browxai needs attention", "Open Browxai to review health");
+        return (s.Text("tray.status.needs-attention"), s.Text("tray.status.review-health"));
     }
 
-    private static TrayFlyoutRow BuildDaemonRow(DaemonRuntimeState daemon)
+    private static TrayFlyoutRow BuildDaemonRow(DaemonRuntimeState daemon, AppStrings s)
     {
+        var title = s.Text("tray.row.service");
         return daemon.Status switch
         {
             DaemonRuntimeStatus.Running => new TrayFlyoutRow(
-                Title: "Background service",
-                Detail: daemon.Pid is { } pid ? $"Running (PID {pid})" : "Running",
+                Title: title,
+                Detail: daemon.Pid is { } pid
+                    ? s.Text("tray.row.detail.running-pid", new Dictionary<string, string>(StringComparer.Ordinal) { ["pid"] = pid.ToString() })
+                    : s.Text("tray.status.running"),
                 State: TrayRowVisualState.Ok,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
                 ActionEnabled: false,
                 ControlKind: TrayRowControlKind.None),
             DaemonRuntimeStatus.Stopped => new TrayFlyoutRow(
-                Title: "Background service",
-                Detail: "Stopped",
+                Title: title,
+                Detail: s.Text("tray.status.stopped"),
                 State: TrayRowVisualState.Off,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
                 ActionEnabled: false,
                 ControlKind: TrayRowControlKind.None),
             DaemonRuntimeStatus.Error => new TrayFlyoutRow(
-                Title: "Background service",
+                Title: title,
                 Detail: string.IsNullOrWhiteSpace(daemon.Detail)
-                    ? "Error"
-                    : $"Error ({SanitizeSafeStatusDetail(daemon.Detail, 60)})",
+                    ? s.Text("tray.row.detail.error")
+                    : s.Text("tray.row.detail.error-detail", new Dictionary<string, string>(StringComparer.Ordinal) { ["detail"] = SanitizeSafeStatusDetail(daemon.Detail, 60) }),
                 State: TrayRowVisualState.Warning,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
                 ActionEnabled: false,
                 ControlKind: TrayRowControlKind.None),
             _ => new TrayFlyoutRow(
-                Title: "Background service",
+                Title: title,
                 Detail: string.IsNullOrWhiteSpace(daemon.Detail)
-                    ? "Unknown"
-                    : $"Unknown ({SanitizeSafeStatusDetail(daemon.Detail, 60)})",
+                    ? s.Text("tray.row.detail.unknown")
+                    : s.Text("tray.row.detail.unknown-detail", new Dictionary<string, string>(StringComparer.Ordinal) { ["detail"] = SanitizeSafeStatusDetail(daemon.Detail, 60) }),
                 State: TrayRowVisualState.Unknown,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
@@ -789,43 +804,41 @@ public static class TrayFlyoutModel
     private static TrayFlyoutRow BuildHelperRow(
         DesktopHelperRuntimeState helper,
         TrayPendingAction? pendingAction,
-        bool busy)
+        bool busy,
+        AppStrings s)
     {
+        var title = s.Text("tray.row.helper");
         return helper.Status switch
         {
             DesktopHelperStatus.Running => new TrayFlyoutRow(
-                Title: "Desktop helper",
+                Title: title,
                 Detail: string.IsNullOrWhiteSpace(helper.Version)
-                    ? "Running"
-                    : $"Running (v{OperatorPromptModel.SanitizeOneLine(helper.Version, 24)})",
+                    ? s.Text("tray.status.running")
+                    : s.Text("tray.row.detail.running-version", new Dictionary<string, string>(StringComparer.Ordinal) { ["version"] = OperatorPromptModel.SanitizeOneLine(helper.Version, 24) }),
                 State: TrayRowVisualState.Ok,
-                ActionTitle: pendingAction == TrayPendingAction.StopDesktopHelper ? "Stopping..." : "Stop",
+                ActionTitle: pendingAction == TrayPendingAction.StopDesktopHelper ? s.Text("tray.action.stopping") : s.Text("tray.action.stop"),
                 Action: TrayActionKind.StopDesktopHelper,
                 ActionEnabled: !busy,
                 ControlKind: TrayRowControlKind.Button),
             DesktopHelperStatus.Paused => new TrayFlyoutRow(
-                Title: "Desktop helper",
-                Detail: string.IsNullOrWhiteSpace(helper.Version)
-                    ? "Paused"
-                    : $"Paused (v{OperatorPromptModel.SanitizeOneLine(helper.Version, 24)})",
+                Title: title,
+                Detail: s.Text("tray.row.detail.paused"),
                 State: TrayRowVisualState.Warning,
-                ActionTitle: pendingAction == TrayPendingAction.StopDesktopHelper ? "Stopping..." : "Stop",
+                ActionTitle: pendingAction == TrayPendingAction.StopDesktopHelper ? s.Text("tray.action.stopping") : s.Text("tray.action.stop"),
                 Action: TrayActionKind.StopDesktopHelper,
                 ActionEnabled: !busy,
                 ControlKind: TrayRowControlKind.Button),
             DesktopHelperStatus.Off => new TrayFlyoutRow(
-                Title: "Desktop helper",
-                Detail: "Off",
+                Title: title,
+                Detail: s.Text("tray.row.detail.off"),
                 State: TrayRowVisualState.Off,
-                ActionTitle: pendingAction == TrayPendingAction.StartDesktopHelper ? "Starting..." : "Start",
-                Action: TrayActionKind.StartDesktopHelper,
-                ActionEnabled: !busy,
-                ControlKind: TrayRowControlKind.Button),
+                ActionTitle: null,
+                Action: TrayActionKind.None,
+                ActionEnabled: false,
+                ControlKind: TrayRowControlKind.None),
             _ => new TrayFlyoutRow(
-                Title: "Desktop helper",
-                Detail: string.IsNullOrWhiteSpace(helper.Reason)
-                    ? "Not answering"
-                    : $"Not answering ({SanitizeSafeStatusDetail(helper.Reason, 48)})",
+                Title: title,
+                Detail: s.Text("tray.row.detail.not-answering"),
                 State: TrayRowVisualState.Warning,
                 ActionTitle: null,
                 Action: TrayActionKind.None,
@@ -834,13 +847,15 @@ public static class TrayFlyoutModel
         };
     }
 
-    private static TrayFlyoutRow BuildStartupRow(TrayStatusSnapshot snapshot, bool busy)
+    private static TrayFlyoutRow BuildStartupRow(TrayStatusSnapshot snapshot, bool busy, AppStrings s)
     {
+        var title = s.Text("tray.row.startup");
         var presentation = StartupTaskModel.MapState(
             snapshot.StartupMode,
             snapshot.StartupState,
             busy,
-            SanitizeSafeStatusDetail(snapshot.StartupUnknownDetail, 60));
+            SanitizeSafeStatusDetail(snapshot.StartupUnknownDetail, 60),
+            s);
 
         var visual = presentation.VisualState switch
         {
@@ -864,7 +879,7 @@ public static class TrayFlyoutModel
         if (presentation.ToggleVisible)
         {
             return new TrayFlyoutRow(
-                Title: "Start at logon",
+                Title: title,
                 Detail: presentation.DetailText,
                 State: visual,
                 ActionTitle: null,
@@ -876,7 +891,7 @@ public static class TrayFlyoutModel
         }
 
         return new TrayFlyoutRow(
-            Title: "Start at logon",
+            Title: title,
             Detail: presentation.DetailText,
             State: visual,
             ActionTitle: presentation.ActionTitle,

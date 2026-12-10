@@ -2,17 +2,17 @@
 
 using System;
 using System.Runtime.InteropServices;
+using Browxai.App.Host;
 using Browxai.Core;
-using Microsoft.UI;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Windows.System;
-using Windows.UI;
 using WinRT.Interop;
 
 namespace Browxai.App.Tray;
@@ -27,10 +27,12 @@ namespace Browxai.App.Tray;
 ///   <c>false</c> (zero <c>WH_MOUSE_LL</c> global input hooks installed).
 /// - Never uses persistent <c>HWND_TOPMOST</c> (<see cref="TrayFlyoutVisibilityController.AllowTopmost"/>
 ///   is false); hands off cleanly via <see cref="BeginModalPrompt"/> before any approval
-///   modal, <c>await_human</c> prompt, or Windows Hello prompt opens.
+///   or <c>await_human</c> modal opens, and keeps its visible foreground HWND during
+///   flyout-initiated Windows Hello owner auth (<see cref="BeginOwnerAuthHosting"/>).
+/// - Flat solid Fluent surface with 1 px border and Light/Dark/HighContrast theme resources.
+/// - Re-measures height and clamps bounds on every <see cref="ApplyViewModel"/> update across 100%-250% DPI.
 /// - Non-truncating version footer (<c>TextTrimming="None"</c>, <c>TextWrapping="Wrap"</c>)
 ///   with full sanitized tooltip.
-/// - Zero decorative transitions on open/close (UI rules M1, M2).
 /// </summary>
 public sealed partial class TrayFlyoutWindow : Window
 {
@@ -40,9 +42,12 @@ public sealed partial class TrayFlyoutWindow : Window
     private const uint DwmwaWindowCornerPreference = 33;
     private const uint DwmwcpRound = 2;
 
+    private readonly AppStrings _strings;
     private readonly TrayFlyoutVisibilityController _visibility = new(useMouseDismissHook: false);
-    private TrayFlyoutViewModel _viewModel = TrayFlyoutModel.BuildLoadingModel();
+    private TrayFlyoutViewModel _viewModel;
+    private TrayAnchorMetrics? _lastAnchor;
     private bool _suppressControlEvents;
+    private bool _hostingOwnerAuth;
     private bool _isClosingForShutdown;
 
     public event Action<TrayActionKind, string?>? ActionRequested;
@@ -51,14 +56,28 @@ public sealed partial class TrayFlyoutWindow : Window
 
     public TrayFlyoutVisibilityController VisibilityController => _visibility;
 
-    public TrayFlyoutWindow()
+    public TrayFlyoutWindow(AppStrings? strings = null)
     {
+        _strings = strings ?? AppStrings.EnglishFallback;
+        _viewModel = TrayFlyoutModel.BuildLoadingModel(strings: _strings);
+
         InitializeComponent();
+        ApplyLocalizedStaticLabels();
         ConfigureWindowChrome();
+
         Activated += OnWindowActivated;
         AppWindow.Closing += OnAppWindowClosing;
+
         ApplyViewModel(_viewModel);
         AppWindow.Hide();
+    }
+
+    private void ApplyLocalizedStaticLabels()
+    {
+        Title = LocalizedAppStrings.Render(_strings, "tray.app-name");
+        AutomationProperties.SetName(ServiceToggle, LocalizedAppStrings.Render(_strings, "tray.a11y.service-toggle"));
+        ServiceToggle.OnContent = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-on");
+        ServiceToggle.OffContent = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-off");
     }
 
     public void ApplyViewModel(TrayFlyoutViewModel viewModel)
@@ -70,7 +89,7 @@ public sealed partial class TrayFlyoutWindow : Window
         {
             HeadlineText.Text = viewModel.Headline;
             SublineText.Text = viewModel.Subline;
-            HeaderStatusDot.Background = CreateStatusBrush(viewModel.IconStatus);
+            HeaderStatusDot.Background = ResolveStatusBrush(viewModel.IconStatus);
 
             ServiceToggle.IsOn = viewModel.ServiceOn;
             ServiceToggle.IsEnabled = viewModel.ServiceToggleEnabled;
@@ -87,10 +106,13 @@ public sealed partial class TrayFlyoutWindow : Window
 
             RebuildRows(viewModel);
 
+            // L3 stability: reserve steady space for feedback slot instead of collapsing layout height.
             if (!string.IsNullOrEmpty(viewModel.Feedback))
             {
                 FeedbackText.Text = viewModel.Feedback;
-                FeedbackCard.Visibility = Visibility.Visible;
+                FeedbackCard.Opacity = 1;
+                FeedbackCard.IsHitTestVisible = true;
+                AutomationProperties.SetAccessibilityView(FeedbackCard, AccessibilityView.Content);
                 if (!string.IsNullOrEmpty(viewModel.FeedbackActionTitle) && viewModel.FeedbackAction != TrayActionKind.None)
                 {
                     FeedbackActionButton.Content = viewModel.FeedbackActionTitle;
@@ -103,7 +125,11 @@ public sealed partial class TrayFlyoutWindow : Window
             }
             else
             {
-                FeedbackCard.Visibility = Visibility.Collapsed;
+                FeedbackText.Text = string.Empty;
+                FeedbackCard.Opacity = 0;
+                FeedbackCard.IsHitTestVisible = false;
+                AutomationProperties.SetAccessibilityView(FeedbackCard, AccessibilityView.Raw);
+                FeedbackActionButton.Visibility = Visibility.Collapsed;
             }
 
             OpenBrowxaiButton.Content = viewModel.OpenButtonTitle;
@@ -120,10 +146,16 @@ public sealed partial class TrayFlyoutWindow : Window
         {
             _suppressControlEvents = false;
         }
+
+        if (_visibility.IsVisible && _lastAnchor is { } anchor)
+        {
+            RepositionAndResize(anchor);
+        }
     }
 
     public void ToggleFromTrayClick(TrayAnchorMetrics anchor)
     {
+        _lastAnchor = anchor;
         var shouldShow = _visibility.OnTrayIconLeftClick();
         if (shouldShow)
         {
@@ -146,30 +178,71 @@ public sealed partial class TrayFlyoutWindow : Window
         _visibility.OnModalClosed();
     }
 
+    /// <summary>
+    /// Keep the flyout visible as a real foreground owner HWND while Windows Hello or
+    /// CredUI runs for a flyout-initiated action (security item 6).
+    /// </summary>
+    public void BeginOwnerAuthHosting()
+    {
+        _hostingOwnerAuth = true;
+        if (_lastAnchor is { } anchor && !_visibility.IsVisible)
+        {
+            RepositionAndResize(anchor);
+            AppWindow.Show();
+        }
+        Activate();
+    }
+
+    public void EndOwnerAuthHosting()
+    {
+        _hostingOwnerAuth = false;
+    }
+
     public void PrepareForShutdown()
     {
         _isClosingForShutdown = true;
+        _hostingOwnerAuth = false;
         _visibility.OnCrashOrExit();
         HideFlyoutInternal();
     }
 
     private void ShowAnchored(TrayAnchorMetrics anchor)
     {
-        var desiredWidthDip = Math.Max(TrayFlyoutModel.DefaultFlyoutWidthDip, _viewModel.MinimumFooterWidthDip + 32);
+        _lastAnchor = anchor;
+        RepositionAndResize(anchor);
+        AppWindow.Show();
+        Activate();
+    }
+
+    private void RepositionAndResize(TrayAnchorMetrics anchor)
+    {
+        var dpiScale = RootPanel.XamlRoot is { RasterizationScale: > 0 } root
+            ? root.RasterizationScale
+            : anchor.DpiScale;
+        if (!double.IsFinite(dpiScale) || dpiScale < 1.0)
+        {
+            dpiScale = 1.0;
+        }
+
+        var maxWorkHeightDip = Math.Max(280, (int)Math.Floor((anchor.MonitorWorkArea.Height / dpiScale) - 24));
+        var maxWorkWidthDip = Math.Max(320, (int)Math.Floor((anchor.MonitorWorkArea.Width / dpiScale) - 16));
+        var desiredWidthDip = Math.Min(
+            maxWorkWidthDip,
+            Math.Max(TrayFlyoutModel.DefaultFlyoutWidthDip, _viewModel.MinimumFooterWidthDip + 32));
+
         RootPanel.Width = desiredWidthDip;
-        RootPanel.Measure(new Windows.Foundation.Size(desiredWidthDip, double.PositiveInfinity));
-        var desiredHeightDip = Math.Clamp((int)Math.Ceiling(RootPanel.DesiredSize.Height) + 4, 240, 640);
+        RootPanel.Measure(new Windows.Foundation.Size(desiredWidthDip, maxWorkHeightDip));
+        var measuredHeightDip = (int)Math.Ceiling(RootPanel.DesiredSize.Height) + 8;
+        var desiredHeightDip = Math.Clamp(measuredHeightDip, 260, maxWorkHeightDip);
 
         var bounds = TrayFlyoutModel.ComputeFlyoutBounds(
             anchor.TrayIconRect,
             desiredWidthDip,
             desiredHeightDip,
             anchor.MonitorWorkArea,
-            anchor.DpiScale);
+            dpiScale);
 
         AppWindow.MoveAndResize(new RectInt32(bounds.Left, bounds.Top, bounds.Width, bounds.Height));
-        AppWindow.Show();
-        Activate();
     }
 
     private void HideFlyoutInternal()
@@ -186,15 +259,6 @@ public sealed partial class TrayFlyoutWindow : Window
 
     private void ConfigureWindowChrome()
     {
-        if (DesktopAcrylicController.IsSupported())
-        {
-            SystemBackdrop = new DesktopAcrylicBackdrop();
-        }
-        else if (MicaController.IsSupported())
-        {
-            SystemBackdrop = new MicaBackdrop();
-        }
-
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsResizable = false;
@@ -222,6 +286,9 @@ public sealed partial class TrayFlyoutWindow : Window
     private void RebuildRows(TrayFlyoutViewModel viewModel)
     {
         RowsPanel.Children.Clear();
+        var toggleOnText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-on");
+        var toggleOffText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-off");
+
         foreach (var row in viewModel.Rows)
         {
             var card = new Border
@@ -229,8 +296,8 @@ public sealed partial class TrayFlyoutWindow : Window
                 Padding = new Thickness(10, 8, 10, 8),
                 CornerRadius = new CornerRadius(6),
                 BorderThickness = new Thickness(1),
-                BorderBrush = ResolveThemeBrush("CardStrokeColorDefaultBrush", Color.FromArgb(40, 128, 128, 128)),
-                Background = ResolveThemeBrush("CardBackgroundFillColorDefaultBrush", Color.FromArgb(24, 128, 128, 128)),
+                BorderBrush = ResolveThemeBrush("CardStrokeColorDefaultBrush"),
+                Background = ResolveThemeBrush("CardBackgroundFillColorDefaultBrush"),
             };
 
             var grid = new Grid { ColumnSpacing = 10 };
@@ -244,8 +311,9 @@ public sealed partial class TrayFlyoutWindow : Window
                 Height = 8,
                 CornerRadius = new CornerRadius(4),
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = CreateRowStateBrush(row.State),
+                Background = ResolveRowStateBrush(row.State),
             };
+            AutomationProperties.SetAccessibilityView(dot, AccessibilityView.Raw);
             Grid.SetColumn(dot, 0);
             grid.Children.Add(dot);
 
@@ -260,7 +328,7 @@ public sealed partial class TrayFlyoutWindow : Window
             {
                 Text = row.Detail,
                 FontSize = 12,
-                Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush", Color.FromArgb(200, 110, 110, 110)),
+                Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
             });
             Grid.SetColumn(textStack, 1);
@@ -273,12 +341,13 @@ public sealed partial class TrayFlyoutWindow : Window
                 var toggle = new ToggleSwitch
                 {
                     MinWidth = 0,
-                    OnContent = string.Empty,
-                    OffContent = string.Empty,
+                    OnContent = toggleOnText,
+                    OffContent = toggleOffText,
                     IsOn = row.ToggleIsOn,
                     IsEnabled = row.ActionEnabled,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
+                AutomationProperties.SetName(toggle, row.Title);
                 toggle.Toggled += (_, _) =>
                 {
                     if (_suppressControlEvents)
@@ -300,7 +369,7 @@ public sealed partial class TrayFlyoutWindow : Window
                 {
                     Content = row.ActionTitle,
                     IsEnabled = row.ActionEnabled,
-                    MinHeight = 32,
+                    MinHeight = 44,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 button.Click += (_, _) =>
@@ -322,7 +391,7 @@ public sealed partial class TrayFlyoutWindow : Window
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        if (args.WindowActivationState == WindowActivationState.Deactivated)
+        if (args.WindowActivationState == WindowActivationState.Deactivated && !_hostingOwnerAuth)
         {
             _visibility.OnDeactivated();
             HideFlyoutInternal();
@@ -334,14 +403,17 @@ public sealed partial class TrayFlyoutWindow : Window
         if (!_isClosingForShutdown)
         {
             args.Cancel = true;
-            _visibility.OnDeactivated();
-            HideFlyoutInternal();
+            if (!_hostingOwnerAuth)
+            {
+                _visibility.OnDeactivated();
+                HideFlyoutInternal();
+            }
         }
     }
 
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && _visibility.OnEscapePressed())
+        if (e.Key == VirtualKey.Escape && !_hostingOwnerAuth && _visibility.OnEscapePressed())
         {
             e.Handled = true;
             HideFlyoutInternal();
@@ -391,29 +463,32 @@ public sealed partial class TrayFlyoutWindow : Window
         ActionRequested?.Invoke(TrayActionKind.Quit, null);
     }
 
-    private static SolidColorBrush CreateStatusBrush(TrayIconStatus status) => status switch
+    private Brush? ResolveStatusBrush(TrayIconStatus status) => status switch
     {
-        TrayIconStatus.Active => new SolidColorBrush(Color.FromArgb(255, 22, 163, 74)),
-        TrayIconStatus.Warning => new SolidColorBrush(Color.FromArgb(255, 217, 119, 6)),
-        TrayIconStatus.Stopped => new SolidColorBrush(Color.FromArgb(255, 220, 38, 38)),
-        _ => new SolidColorBrush(Color.FromArgb(255, 148, 163, 184)),
+        TrayIconStatus.Active => ResolveThemeBrush("BrowxaiStatusActiveBrush"),
+        TrayIconStatus.Warning => ResolveThemeBrush("BrowxaiStatusWarningBrush"),
+        TrayIconStatus.Stopped => ResolveThemeBrush("BrowxaiStatusStoppedBrush"),
+        _ => ResolveThemeBrush("BrowxaiStatusNeutralBrush"),
     };
 
-    private static SolidColorBrush CreateRowStateBrush(TrayRowVisualState state) => state switch
+    private Brush? ResolveRowStateBrush(TrayRowVisualState state) => state switch
     {
-        TrayRowVisualState.Ok => new SolidColorBrush(Color.FromArgb(255, 22, 163, 74)),
-        TrayRowVisualState.Warning => new SolidColorBrush(Color.FromArgb(255, 217, 119, 6)),
-        TrayRowVisualState.Off => new SolidColorBrush(Color.FromArgb(255, 148, 163, 184)),
-        _ => new SolidColorBrush(Color.FromArgb(255, 100, 116, 139)),
+        TrayRowVisualState.Ok => ResolveThemeBrush("BrowxaiStatusActiveBrush"),
+        TrayRowVisualState.Warning => ResolveThemeBrush("BrowxaiStatusWarningBrush"),
+        _ => ResolveThemeBrush("BrowxaiStatusNeutralBrush"),
     };
 
-    private static Brush ResolveThemeBrush(string key, Color fallback)
+    private Brush? ResolveThemeBrush(string key)
     {
+        if (RootPanel.Resources.TryGetValue(key, out var local) && local is Brush lb)
+        {
+            return lb;
+        }
         if (Application.Current?.Resources is { } res && res.TryGetValue(key, out var val) && val is Brush brush)
         {
             return brush;
         }
-        return new SolidColorBrush(fallback);
+        return null;
     }
 
     [DllImport("user32.dll", SetLastError = true)]

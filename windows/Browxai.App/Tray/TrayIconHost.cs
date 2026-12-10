@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Browxai.Core;
+using Browxai.Platform.Windows;
 
 namespace Browxai.App.Tray;
 
@@ -23,12 +24,8 @@ public sealed class TrayIconHost : IDisposable
     private const uint WmApp = 0x8000;
     private const uint WmTrayCallback = WmApp + 0x42;
     private const uint WmNull = 0x0000;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmRButtonUp = 0x0205;
-    private const uint WmContextMenu = 0x007B;
     private const uint WmDpiChanged = 0x02E0;
-    private const uint NinSelect = 0x0400;
-    private const uint NinKeySelect = 0x0401;
+    private const ushort TrayIconUid = 1;
 
     private const uint NimAdd = 0x00000000;
     private const uint NimModify = 0x00000001;
@@ -125,7 +122,7 @@ public sealed class TrayIconHost : IDisposable
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONIDENTIFIER>(),
             hWnd = _hwnd,
-            uID = 1,
+            uID = TrayIconUid,
             guidItem = TrayIconGuid,
         };
 
@@ -219,7 +216,7 @@ public sealed class TrayIconHost : IDisposable
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
             hWnd = _hwnd,
-            uID = 1,
+            uID = TrayIconUid,
             uFlags = NifMessage | NifIcon | NifTip | NifShowTip | NifGuid,
             uCallbackMessage = WmTrayCallback,
             hIcon = _currentIcon,
@@ -309,17 +306,22 @@ public sealed class TrayIconHost : IDisposable
     {
         if (msg == WmTrayCallback)
         {
-            var evt = (uint)(lParam.ToInt64() & 0xFFFF);
-            if (evt is WmLButtonUp or NinSelect or NinKeySelect)
+            // Security item 7: strictly validate NOTIFYICON_VERSION_4 HIWORD(lParam) == TrayIconUid and event code.
+            if (!TrayCallbackValidator.TryExtractNotifyIconEvent(wParam, lParam, TrayIconUid, out var evt))
+            {
+                return IntPtr.Zero;
+            }
+            if (TrayCallbackValidator.IsLeftClickEvent(evt))
             {
                 LeftClicked?.Invoke();
                 return IntPtr.Zero;
             }
-            if (evt is WmRButtonUp or WmContextMenu)
+            if (TrayCallbackValidator.IsContextMenuEvent(evt))
             {
                 ShowNativeContextMenu();
                 return IntPtr.Zero;
             }
+            return IntPtr.Zero;
         }
         else if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
         {
@@ -529,7 +531,7 @@ public sealed class TrayIconHost : IDisposable
             {
                 cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
                 hWnd = _hwnd,
-                uID = 1,
+                uID = TrayIconUid,
                 uFlags = NifGuid,
                 guidItem = TrayIconGuid,
             };

@@ -142,8 +142,10 @@ public static class StartupTaskModel
         StartupRegistrationMode mode,
         WindowsStartupState state,
         bool busy = false,
-        string? unknownDetail = null)
+        string? unknownDetail = null,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         if (mode == StartupRegistrationMode.MsixStartupTask)
         {
             return state switch
@@ -156,7 +158,7 @@ public static class StartupTaskModel
                     ToggleInteractive: !busy,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.On,
-                    DetailText: "On",
+                    DetailText: s.Text("tray.row.detail.on"),
                     ActionTitle: null,
                     Action: StartupRowActionKind.DisableMsixStartupTask,
                     SettingsUri: null),
@@ -169,7 +171,7 @@ public static class StartupTaskModel
                     ToggleInteractive: !busy,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Off,
-                    DetailText: "Off",
+                    DetailText: s.Text("tray.row.detail.off"),
                     ActionTitle: null,
                     Action: StartupRowActionKind.EnableMsixStartupTask,
                     SettingsUri: null),
@@ -182,8 +184,8 @@ public static class StartupTaskModel
                     ToggleInteractive: false,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Warning,
-                    DetailText: "Disabled in Windows Startup Settings",
-                    ActionTitle: "Open Startup Settings",
+                    DetailText: s.Text("tray.startup.disabled-by-user"),
+                    ActionTitle: s.Text("tray.action.open-startup-settings"),
                     Action: StartupRowActionKind.OpenWindowsStartupSettings,
                     SettingsUri: WindowsStartupSettingsUri),
 
@@ -195,10 +197,10 @@ public static class StartupTaskModel
                     ToggleInteractive: false,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Locked,
-                    DetailText: "Disabled by organization policy",
-                    ActionTitle: "Open Startup Settings",
-                    Action: StartupRowActionKind.OpenWindowsStartupSettings,
-                    SettingsUri: WindowsStartupSettingsUri),
+                    DetailText: s.Text("tray.startup.disabled-by-policy"),
+                    ActionTitle: null,
+                    Action: StartupRowActionKind.None,
+                    SettingsUri: null),
 
                 WindowsStartupState.EnabledByPolicy => new StartupTaskPresentation(
                     Mode: mode,
@@ -208,7 +210,7 @@ public static class StartupTaskModel
                     ToggleInteractive: false,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Locked,
-                    DetailText: "On (managed by organization policy)",
+                    DetailText: s.Text("tray.startup.enabled-by-policy"),
                     ActionTitle: null,
                     Action: StartupRowActionKind.None,
                     SettingsUri: null),
@@ -221,7 +223,7 @@ public static class StartupTaskModel
                     ToggleInteractive: false,
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Unknown,
-                    DetailText: "Unavailable in this environment",
+                    DetailText: s.Text("tray.startup.unavailable"),
                     ActionTitle: null,
                     Action: StartupRowActionKind.None,
                     SettingsUri: null),
@@ -235,8 +237,13 @@ public static class StartupTaskModel
                     RequiresOwnerConsentToEnable: false,
                     VisualState: StartupRowVisualState.Unknown,
                     DetailText: string.IsNullOrWhiteSpace(unknownDetail)
-                        ? "Unknown"
-                        : $"Unknown ({OperatorPromptModel.SanitizeOneLine(unknownDetail, 60)})",
+                        ? s.Text("tray.row.detail.unknown")
+                        : s.Text(
+                            "tray.row.detail.unknown-detail",
+                            new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
+                            {
+                                ["detail"] = OperatorPromptModel.SanitizeOneLine(unknownDetail, 60),
+                            }),
                     ActionTitle: null,
                     Action: StartupRowActionKind.None,
                     SettingsUri: null),
@@ -254,7 +261,7 @@ public static class StartupTaskModel
                 ToggleInteractive: !busy,
                 RequiresOwnerConsentToEnable: true,
                 VisualState: StartupRowVisualState.On,
-                DetailText: "On (scheduled logon task)",
+                DetailText: s.Text("tray.startup.unpackaged-on"),
                 ActionTitle: null,
                 Action: StartupRowActionKind.RemoveUnpackagedScheduledTask,
                 SettingsUri: null),
@@ -267,7 +274,7 @@ public static class StartupTaskModel
                 ToggleInteractive: !busy,
                 RequiresOwnerConsentToEnable: true,
                 VisualState: StartupRowVisualState.Off,
-                DetailText: "Off (unpackaged mode)",
+                DetailText: s.Text("tray.startup.unpackaged-off"),
                 ActionTitle: null,
                 Action: StartupRowActionKind.EnableUnpackagedScheduledTask,
                 SettingsUri: null),
@@ -280,7 +287,7 @@ public static class StartupTaskModel
                 ToggleInteractive: false,
                 RequiresOwnerConsentToEnable: true,
                 VisualState: StartupRowVisualState.Locked,
-                DetailText: "Disabled by organization policy",
+                DetailText: s.Text("tray.startup.disabled-by-policy"),
                 ActionTitle: null,
                 Action: StartupRowActionKind.None,
                 SettingsUri: null),
@@ -293,7 +300,7 @@ public static class StartupTaskModel
                 ToggleInteractive: false,
                 RequiresOwnerConsentToEnable: true,
                 VisualState: StartupRowVisualState.Unknown,
-                DetailText: "Task Scheduler unavailable",
+                DetailText: s.Text("tray.startup.scheduler-unavailable"),
                 ActionTitle: null,
                 Action: StartupRowActionKind.None,
                 SettingsUri: null),
@@ -307,8 +314,13 @@ public static class StartupTaskModel
                 RequiresOwnerConsentToEnable: true,
                 VisualState: StartupRowVisualState.Unknown,
                 DetailText: string.IsNullOrWhiteSpace(unknownDetail)
-                    ? "Unknown"
-                    : $"Unknown ({OperatorPromptModel.SanitizeOneLine(unknownDetail, 60)})",
+                    ? s.Text("tray.row.detail.unknown")
+                    : s.Text(
+                        "tray.row.detail.unknown-detail",
+                        new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["detail"] = OperatorPromptModel.SanitizeOneLine(unknownDetail, 60),
+                        }),
                 ActionTitle: null,
                 Action: StartupRowActionKind.None,
                 SettingsUri: null),
@@ -342,24 +354,25 @@ public static class StartupTaskModel
         bool desiredEnabled,
         bool explicitUserOptIn = false,
         string? unpackagedExecutablePath = null,
-        OwnerAuthProof? ownerAuthProof = null)
+        OwnerAuthProof? ownerAuthProof = null,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         if (mode == StartupRegistrationMode.MsixStartupTask)
         {
             if (currentState == WindowsStartupState.DisabledByPolicy)
             {
                 return new StartupTransitionDecision(
                     StartupTransitionStatus.BlockedByPolicy,
-                    StartupRowActionKind.OpenWindowsStartupSettings,
-                    "Start at logon is disabled by organization policy.",
-                    SettingsUri: WindowsStartupSettingsUri);
+                    StartupRowActionKind.None,
+                    s.Text("tray.startup.disabled-by-policy"));
             }
             if (currentState == WindowsStartupState.EnabledByPolicy)
             {
                 return new StartupTransitionDecision(
                     StartupTransitionStatus.BlockedByPolicy,
                     StartupRowActionKind.None,
-                    "Start at logon is managed by organization policy.");
+                    s.Text("tray.startup.enabled-by-policy"));
             }
             if (desiredEnabled)
             {
@@ -368,20 +381,20 @@ public static class StartupTaskModel
                     return new StartupTransitionDecision(
                         StartupTransitionStatus.NoChange,
                         StartupRowActionKind.None,
-                        "Start at logon is already on.");
+                        s.Text("tray.row.detail.on"));
                 }
                 if (currentState == WindowsStartupState.DisabledByUser)
                 {
                     return new StartupTransitionDecision(
                         StartupTransitionStatus.RequiresWindowsSettings,
                         StartupRowActionKind.OpenWindowsStartupSettings,
-                        "Enable Browxai in Windows Startup Settings.",
+                        s.Text("tray.startup.enable-in-settings"),
                         SettingsUri: WindowsStartupSettingsUri);
                 }
                 return new StartupTransitionDecision(
                     StartupTransitionStatus.Allowed,
                     StartupRowActionKind.EnableMsixStartupTask,
-                    "Enable Start at logon.");
+                    s.Text("tray.row.startup"));
             }
 
             if (currentState != WindowsStartupState.Enabled)
@@ -389,12 +402,12 @@ public static class StartupTaskModel
                 return new StartupTransitionDecision(
                     StartupTransitionStatus.NoChange,
                     StartupRowActionKind.None,
-                    "Start at logon is already off.");
+                    s.Text("tray.row.detail.off"));
             }
             return new StartupTransitionDecision(
                 StartupTransitionStatus.Allowed,
                 StartupRowActionKind.DisableMsixStartupTask,
-                "Disable Start at logon.");
+                s.Text("tray.row.startup"));
         }
 
         // Unpackaged Task Scheduler fallback (S17).
@@ -403,7 +416,7 @@ public static class StartupTaskModel
             return new StartupTransitionDecision(
                 StartupTransitionStatus.BlockedByPolicy,
                 StartupRowActionKind.None,
-                "Start at logon is disabled by organization policy.");
+                s.Text("tray.startup.disabled-by-policy"));
         }
 
         if (!desiredEnabled)
@@ -413,12 +426,12 @@ public static class StartupTaskModel
                 return new StartupTransitionDecision(
                     StartupTransitionStatus.NoChange,
                     StartupRowActionKind.None,
-                    "Start at logon is already off.");
+                    s.Text("tray.row.detail.off"));
             }
             return new StartupTransitionDecision(
                 StartupTransitionStatus.Allowed,
                 StartupRowActionKind.RemoveUnpackagedScheduledTask,
-                "Remove scheduled logon task.");
+                s.Text("tray.row.startup"));
         }
 
         if (currentState == WindowsStartupState.Enabled)
@@ -426,7 +439,7 @@ public static class StartupTaskModel
             return new StartupTransitionDecision(
                 StartupTransitionStatus.NoChange,
                 StartupRowActionKind.None,
-                "Start at logon is already on.");
+                s.Text("tray.row.detail.on"));
         }
 
         if (!explicitUserOptIn)
@@ -434,7 +447,7 @@ public static class StartupTaskModel
             return new StartupTransitionDecision(
                 StartupTransitionStatus.RequiresExplicitOptIn,
                 StartupRowActionKind.None,
-                "Enabling Start at logon in unpackaged mode requires explicit opt-in in Settings.");
+                s.Text("tray.startup.opt-in-required"));
         }
 
         var canonicalExe = unpackagedExecutablePath is not null
@@ -445,7 +458,7 @@ public static class StartupTaskModel
             return new StartupTransitionDecision(
                 StartupTransitionStatus.InvalidExecutablePath,
                 StartupRowActionKind.None,
-                "Cannot register Start at logon without a valid executable path.");
+                s.Text("tray.startup.invalid-path"));
         }
 
         var expectedDigest = ComputeUnpackagedEnableDigest(canonicalExe);
@@ -454,7 +467,7 @@ public static class StartupTaskModel
             return new StartupTransitionDecision(
                 StartupTransitionStatus.RequiresOwnerAuth,
                 StartupRowActionKind.None,
-                "Owner verification is required to register Start at logon. Nothing was changed.");
+                s.Text("tray.startup.auth-required"));
         }
 
         var spec = new ScheduledTaskSpec(
@@ -468,7 +481,7 @@ public static class StartupTaskModel
         return new StartupTransitionDecision(
             StartupTransitionStatus.Allowed,
             StartupRowActionKind.EnableUnpackagedScheduledTask,
-            "Register standard-user logon task.",
+            s.Text("tray.row.startup"),
             TaskSpec: spec);
     }
 }

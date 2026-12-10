@@ -2,8 +2,7 @@
 <Window
     x:Class="Browxai.App.Tray.TrayFlyoutWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Browxai">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <Grid
         x:Name="RootPanel"
@@ -16,112 +15,108 @@
         CornerRadius="8"
         KeyDown="OnRootKeyDown">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Header: brand status dot, headline, subline, and primary service toggle -->
-        <Grid Grid.Row="0" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+        <!-- Scrollable body so large text scales and 100%-250% DPI never clip content -->
+        <ScrollViewer
+            x:Name="BodyScrollViewer"
+            Grid.Row="0"
+            IsTabStop="True"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="BodyPanel" Spacing="12">
+                <!-- Header: decorative status dot (AccessibilityView=Raw), headline, subline, service toggle -->
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
 
-            <Border
-                x:Name="HeaderStatusDot"
-                Grid.Column="0"
-                Width="12"
-                Height="12"
-                CornerRadius="6"
-                VerticalAlignment="Center"
-                Background="#94A3B8"
-                AutomationProperties.Name="Service status indicator" />
+                    <Border
+                        x:Name="HeaderStatusDot"
+                        Grid.Column="0"
+                        Width="12"
+                        Height="12"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource BrowxaiStatusNeutralBrush}"
+                        AutomationProperties.AccessibilityView="Raw" />
 
-            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <TextBlock
-                    x:Name="HeadlineText"
-                    Text="Checking Browxai..."
-                    Style="{ThemeResource BodyStrongTextBlockStyle}"
-                    TextWrapping="Wrap" />
-                <TextBlock
-                    x:Name="SublineText"
-                    Text="Reading status"
-                    Style="{ThemeResource CaptionTextBlockStyle}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    TextWrapping="Wrap" />
-            </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock
+                            x:Name="HeadlineText"
+                            Style="{ThemeResource BodyStrongTextBlockStyle}"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="SublineText"
+                            Style="{ThemeResource CaptionTextBlockStyle}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
 
-            <ToggleSwitch
-                x:Name="ServiceToggle"
-                Grid.Column="2"
-                MinWidth="0"
-                OnContent=""
-                OffContent=""
-                VerticalAlignment="Center"
-                AutomationProperties.Name="Toggle Browxai background service"
-                Toggled="OnServiceToggleToggled" />
-        </Grid>
+                    <ToggleSwitch
+                        x:Name="ServiceToggle"
+                        Grid.Column="2"
+                        MinWidth="0"
+                        VerticalAlignment="Center"
+                        Toggled="OnServiceToggleToggled" />
+                </Grid>
 
-        <!-- First-run resume row (visible only when setup is incomplete) -->
-        <Button
-            x:Name="FinishSetupButton"
-            Grid.Row="1"
-            HorizontalAlignment="Stretch"
-            HorizontalContentAlignment="Left"
-            MinHeight="40"
-            Padding="12,8"
-            Visibility="Collapsed"
-            Background="#7E22CE"
-            Foreground="#F5F3FF"
-            Click="OnFinishSetupClick">
-            <TextBlock
-                x:Name="FinishSetupText"
-                TextWrapping="Wrap"
-                FontWeight="SemiBold" />
-        </Button>
-
-        <Border
-            Grid.Row="2"
-            Height="1"
-            Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-
-        <!-- Dynamic status rows: Background service, Desktop helper (with G13 Stop), Start at logon -->
-        <StackPanel
-            x:Name="RowsPanel"
-            Grid.Row="3"
-            Spacing="8" />
-
-        <!-- Inline action feedback (reserved space collapses cleanly only when empty) -->
-        <Border
-            x:Name="FeedbackCard"
-            Grid.Row="4"
-            Padding="10,8"
-            CornerRadius="6"
-            BorderThickness="1"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            Visibility="Collapsed">
-            <StackPanel Spacing="6">
-                <TextBlock
-                    x:Name="FeedbackText"
-                    Style="{ThemeResource CaptionTextBlockStyle}"
-                    TextWrapping="Wrap" />
+                <!-- First-run resume row (visible only when setup is incomplete) -->
                 <Button
-                    x:Name="FeedbackActionButton"
+                    x:Name="FinishSetupButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    MinHeight="44"
                     Visibility="Collapsed"
-                    MinHeight="32"
-                    Click="OnFeedbackActionClick" />
-            </StackPanel>
-        </Border>
+                    Style="{StaticResource BrowxaiBrandButtonStyle}"
+                    Click="OnFinishSetupClick">
+                    <TextBlock
+                        x:Name="FinishSetupText"
+                        TextWrapping="Wrap"
+                        FontWeight="SemiBold" />
+                </Button>
 
-        <!-- Primary actions: Open Browxai + Quit -->
-        <Grid Grid.Row="5" ColumnSpacing="8">
+                <Border
+                    Height="1"
+                    Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                <!-- Dynamic status rows: Background service, Desktop helper (with G13 Stop), Start at logon -->
+                <StackPanel
+                    x:Name="RowsPanel"
+                    Spacing="8" />
+
+                <!-- Reserved feedback slot (keeps steady layout height per ui-rules L3) -->
+                <Border
+                    x:Name="FeedbackCard"
+                    MinHeight="36"
+                    Padding="10,8"
+                    CornerRadius="6"
+                    BorderThickness="1"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Opacity="0">
+                    <StackPanel Spacing="6">
+                        <TextBlock
+                            x:Name="FeedbackText"
+                            Style="{ThemeResource CaptionTextBlockStyle}"
+                            TextWrapping="Wrap" />
+                        <Button
+                            x:Name="FeedbackActionButton"
+                            Visibility="Collapsed"
+                            MinHeight="44"
+                            Click="OnFeedbackActionClick" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Pinned primary actions: Open Browxai + Quit (MinHeight 44px) -->
+        <Grid Grid.Row="1" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -131,28 +126,25 @@
                 x:Name="OpenBrowxaiButton"
                 Grid.Column="0"
                 HorizontalAlignment="Stretch"
-                MinHeight="40"
-                Content="Open Browxai"
+                MinHeight="44"
                 Click="OnOpenBrowxaiClick" />
 
             <Button
                 x:Name="QuitButton"
                 Grid.Column="1"
                 MinWidth="88"
-                MinHeight="40"
-                Content="Quit"
+                MinHeight="44"
                 Click="OnQuitClick" />
         </Grid>
 
         <!-- S14 non-truncating version footer (FooterAllowsTruncation == false) -->
         <Border
-            Grid.Row="6"
+            Grid.Row="2"
             Padding="0,6,0,0"
             BorderThickness="0,1,0,0"
             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
             <TextBlock
                 x:Name="FooterVersionText"
-                Text="Browxai"
                 Style="{ThemeResource CaptionTextBlockStyle}"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 TextTrimming="None"
