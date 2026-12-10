@@ -1081,17 +1081,21 @@ pub mod win32_seal {
         Ok(())
     }
 
-    fn verify_digest_with_pinned_tpm_key(
-        prov: &ProvGuard,
-        pinned_base_name: &str,
+    struct PinnedAuthKeySpec<'a> {
+        base_name: &'a str,
         generation: u64,
         alg: SealAuthAlgorithm,
-        pinned_pubhash: &[u8; 32],
+        pubhash: &'a [u8; 32],
         require_ui_protect: bool,
+    }
+
+    fn verify_digest_with_pinned_tpm_key(
+        prov: &ProvGuard,
+        spec: &PinnedAuthKeySpec<'_>,
         digest: &[u8; 32],
         signature: &[u8],
     ) -> Result<(), SealStoreError> {
-        let auth_name = cng_auth_key_name(pinned_base_name, generation);
+        let auth_name = cng_auth_key_name(spec.base_name, spec.generation);
         let key_wide = to_wide_nul(&auth_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
         // SAFETY: opens existing TPM-resident auth key by generation-bound name.
@@ -1108,19 +1112,19 @@ pub mod win32_seal {
         let guard = KeyGuard(key);
 
         // Verify the signing key's public key hash matches the pin bound inside `<base>.wrap`.
-        let actual_pubhash = export_public_key_sha256(guard.0, alg)?;
-        if !constant_time_eq(&actual_pubhash, pinned_pubhash) {
+        let actual_pubhash = export_public_key_sha256(guard.0, spec.alg)?;
+        if !constant_time_eq(&actual_pubhash, spec.pubhash) {
             return Err(SealStoreError::AuthenticationFailed);
         }
 
-        if require_ui_protect {
+        if spec.require_ui_protect {
             verify_ui_protect_policy_on_key(guard.0)?;
         }
 
         let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
-        let (pad_ptr, flags) = match alg {
+        let (pad_ptr, flags) = match spec.alg {
             SealAuthAlgorithm::EcdsaP256 => (None, NCRYPT_FLAGS(0)),
             SealAuthAlgorithm::RsaPkcs1Sha256 => (
                 Some((&pkcs1 as *const BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
@@ -1568,11 +1572,13 @@ pub mod win32_seal {
                 let digest = sha256_bytes(&transcript);
                 let sig_ok = verify_digest_with_pinned_tpm_key(
                     &prov,
-                    pinned_cng_base_name,
-                    record.generation,
-                    alg,
-                    &pinned_pubhash,
-                    false,
+                    &PinnedAuthKeySpec {
+                        base_name: pinned_cng_base_name,
+                        generation: record.generation,
+                        alg,
+                        pubhash: &pinned_pubhash,
+                        require_ui_protect: false,
+                    },
                     &digest,
                     &sig_bytes,
                 )
@@ -1892,11 +1898,14 @@ pub mod win32_seal {
                 let digest = sha256_bytes(&transcript);
                 verify_digest_with_pinned_tpm_key(
                     &prov,
-                    pinned_cng_base_name,
-                    envelope.generation,
-                    alg,
-                    &pinned_pubhash,
-                    envelope.user_presence_policy == UserPresencePolicy::Required,
+                    &PinnedAuthKeySpec {
+                        base_name: pinned_cng_base_name,
+                        generation: envelope.generation,
+                        alg,
+                        pubhash: &pinned_pubhash,
+                        require_ui_protect: envelope.user_presence_policy
+                            == UserPresencePolicy::Required,
+                    },
                     &digest,
                     &sig_bytes,
                 )?;
