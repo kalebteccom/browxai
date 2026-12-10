@@ -116,6 +116,24 @@ describe("checkOperatorSocket", () => {
   ])("%s", (_label, path, expected) => {
     expect(checkOperatorSocket(path)).toMatchObject(expected);
   });
+
+  it("validates Windows named pipes on win32 without leaking paths in unsafe reasons", () => {
+    const valid = "\\\\.\\pipe\\browxai-operator-0123456789abcdef-0123456789abcdef0123456789abcdef";
+    expect(checkOperatorSocket(valid, { platform: "win32" })).toEqual({ state: "ok" });
+
+    for (const bad of [
+      "C:\\temp\\op.sock",
+      "\\\\server\\pipe\\browxai-operator",
+      "\\\\.\\pipe\\",
+      "\\\\.\\pipe\\a\\b",
+      "\\\\.\\pipe\\..",
+      "\\\\.\\pipe\\bad\x00name",
+    ]) {
+      const res = checkOperatorSocket(bad, { platform: "win32" });
+      expect(res.state, bad).toBe("unsafe");
+      expect(JSON.stringify(res)).not.toContain(bad);
+    }
+  });
 });
 
 describe("handshake proofs", () => {

@@ -14,6 +14,7 @@
 // server, identical to stdio.
 
 import { createServer as createNetServer, type Server } from "node:net";
+import type { Duplex } from "node:stream";
 import { createServer } from "../server.js";
 import { resolveEngineSelection, UnknownEngineError, type EngineKind } from "../engine/index.js";
 import { SocketTransport } from "../transport/socket-transport.js";
@@ -31,11 +32,13 @@ import {
   type DrainClock,
 } from "./serve-drain.js";
 import {
+  assertWindowsPipeListenerWired,
   SocketPathError,
   isPipePath,
   listenPrivate,
   removeStaleSocket,
   resolveSocketPath,
+  type HardenedWindowsPipeListener,
 } from "./serve-socket.js";
 
 interface ServeOptions {
@@ -43,9 +46,13 @@ interface ServeOptions {
   readonly attachCdp?: string;
   readonly headless?: boolean;
   /** Server default engine for sessions (from `--engine` / `BROWX_ENGINE`).
-   *  Undefined ⇒ server.ts defaults to chromium. Per-session `open_session`
+   *  Undefined -> server.ts defaults to chromium. Per-session `open_session`
    *  ({engine}) still overrides this default. */
   readonly browserType?: EngineKind;
+  /** Optional platform override for cross-platform fail-closed tests. */
+  readonly platform?: NodeJS.Platform;
+  /** Hardened Windows private-DACL pipe listener (required on win32 / pipe paths). */
+  readonly hardenedWindowsListener?: HardenedWindowsPipeListener;
   /** Drain onto a new runtime version when idle (serve-drain.ts). `runServe`
    *  passes the process env; a test passes its own env and clock. */
   readonly drain?: {
@@ -128,7 +135,42 @@ export async function runServe(rawArgs: string[]): Promise<number> {
   }
 }
 
-/** Exposed for tests — programmatic `browxai serve` startup that returns the
+function wireClientStream(
+  socket: Duplex,
+  browxai: Awaited<ReturnType<typeof createServer>>,
+  liveConnections: Set<{ close: () => Promise<void> }>,
+  drain: Drain | undefined,
+): void {
+  void (async () => {
+    try {
+      const mcp = createClientServer(browxai);
+      const transport = new SocketTransport(socket);
+      await mcp.connect(transport);
+      const conn = {
+        close: async () => {
+          await mcp.close().catch(() => undefined);
+          await transport.close().catch(() => undefined);
+        },
+      };
+      liveConnections.add(conn);
+      drain?.activity();
+      socket.on("close", () => {
+        liveConnections.delete(conn);
+        drain?.activity();
+      });
+    } catch (err) {
+      log.error(
+        "browxai serve: could not set up this client connection, so it was closed. The server is still running.",
+        {
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
+      socket.destroy();
+    }
+  })();
+}
+
+/** Exposed for tests: programmatic `browxai serve` startup that returns the
  *  underlying net.Server so a test can `close()` it cleanly. */
 export async function startServeForTests(opts: ServeOptions): Promise<{
   server: Server;
@@ -137,10 +179,15 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
   connections: () => number;
 }> {
   const socketPath = resolveSocketPath(opts.socketPath);
-  // A stale socket left over from a crashed run would block .listen() with
-  // EADDRINUSE, so a socket at the path is removed. Anything else at the path
-  // is left alone and the start fails.
-  if (!isPipePath(socketPath)) {
+  const platform = opts.platform ?? process.platform;
+  const isWindowsPipe = isPipePath(socketPath) || platform === "win32";
+  // Fail closed on Windows or named pipes unless a hardened private-DACL listener is wired.
+  assertWindowsPipeListenerWired(socketPath, {
+    platform,
+    hardenedWindowsListener: opts.hardenedWindowsListener,
+  });
+
+  if (!isWindowsPipe) {
     try {
       removeStaleSocket(socketPath);
     } catch (err) {
@@ -155,42 +202,20 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
     browserType: opts.browserType,
   });
 
-  // Each attached client connection gets its own MCP server over the shared handlers.
   const liveConnections = new Set<{ close: () => Promise<void> }>();
   const drain = opts.drain ? drainFor(opts.drain, browxai, () => liveConnections.size) : undefined;
+  const onClient = (stream: Duplex): void =>
+    wireClientStream(stream, browxai, liveConnections, drain);
 
-  const netServer: Server = createNetServer((socket) => {
-    void (async () => {
-      try {
-        const mcp = createClientServer(browxai);
-        const transport = new SocketTransport(socket);
-        await mcp.connect(transport);
-        const conn = {
-          close: async () => {
-            await mcp.close().catch(() => undefined);
-            await transport.close().catch(() => undefined);
-          },
-        };
-        liveConnections.add(conn);
-        drain?.activity();
-        socket.on("close", () => {
-          liveConnections.delete(conn);
-          drain?.activity();
-        });
-      } catch (err) {
-        log.error(
-          "browxai serve: could not set up this client connection, so it was closed. The server is still running.",
-          {
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
-        socket.destroy();
-      }
-    })();
+  const netServer: Server = createNetServer((socket) => onClient(socket));
+
+  if (isWindowsPipe && opts.hardenedWindowsListener) {
+    await opts.hardenedWindowsListener.start(socketPath, onClient);
+  }
+  await listenPrivate(netServer, socketPath, {
+    platform,
+    hardenedWindowsListener: opts.hardenedWindowsListener,
   });
-
-  // The socket is created owner-only: the permissions are set before it exists.
-  await listenPrivate(netServer, socketPath);
 
   const shutdown = async (): Promise<void> => {
     drain?.stop();
@@ -198,11 +223,15 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
       await conn.close().catch(() => undefined);
     }
     liveConnections.clear();
-    await new Promise<void>((resolve) => {
-      netServer.close(() => resolve());
-    });
+    if (isWindowsPipe && opts.hardenedWindowsListener) {
+      await opts.hardenedWindowsListener.close().catch(() => undefined);
+    } else {
+      await new Promise<void>((resolve) => {
+        netServer.close(() => resolve());
+      });
+    }
     await browxai.shutdown().catch(() => undefined);
-    if (!isPipePath(socketPath)) {
+    if (!isWindowsPipe) {
       try {
         removeStaleSocket(socketPath);
       } catch {

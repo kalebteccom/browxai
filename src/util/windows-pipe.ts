@@ -1,0 +1,197 @@
+// Hardened Windows named-pipe naming, strict path validation, and owner-only
+// D:P SDDL builders/validators (RFC 0028 sections 5.1, 5.2, and 12.1).
+//
+// Mirrors `helpers/desktop/crates/backend-windows/src/pipe.rs` verbatim so
+// TypeScript tests on Linux/macOS and Rust/Win32 code on Windows enforce the
+// exact same SID-hash + 128-bit nonce format and protected `D:P` DACL rules.
+
+import { createHash, randomBytes } from "node:crypto";
+
+/** Local Windows named-pipe prefix required on every hardened pipe path. */
+export const WINDOWS_PIPE_PREFIX = "\\\\.\\pipe\\";
+
+/** Supported roles for hardened browxai Windows named pipes. */
+export const WINDOWS_PIPE_ROLES = ["daemon", "operator", "desktop"] as const;
+export type WindowsPipeRole = (typeof WINDOWS_PIPE_ROLES)[number];
+
+/** First 16 lowercase hex chars of SHA-256(canonical_user_sid). */
+export const PIPE_SID_HASH_HEX_LEN = 16;
+
+/** 128 random bits encoded as 32 lowercase hex chars. */
+export const PIPE_NONCE_HEX_LEN = 32;
+
+const MAX_PIPE_LEAF_LEN = 240;
+const HEX_16_RE = /^[0-9a-f]{16}$/;
+const HEX_32_RE = /^[0-9a-f]{32}$/;
+
+/** True for any Windows named-pipe spelling (`\\.\pipe\name` or `//./pipe/name`). */
+export function isPipePath(path: string): boolean {
+  return /^(\\\\|\/\/)[.?][\\/]pipe[\\/]/i.test(path);
+}
+
+/** Strict validation for string-form Windows SIDs (`S-1-<authority>-<subauth>...`). */
+export function isValidWindowsSid(sid: string): boolean {
+  const parts = sid.split("-");
+  if (parts.length < 4) return false;
+  if (parts[0] !== "S" && parts[0] !== "s") return false;
+  if (parts[1] !== "1") return false;
+  for (let i = 2; i < parts.length; i += 1) {
+    const seg = parts[i] ?? "";
+    if (seg.length === 0 || seg.length > 15 || !/^[0-9]+$/.test(seg)) return false;
+  }
+  return true;
+}
+
+/** Return the trimmed uppercase canonical Windows SID or throw on invalid syntax. */
+export function canonicalWindowsSid(sid: string): string {
+  const trimmed = sid.trim();
+  if (!isValidWindowsSid(trimmed)) {
+    throw new Error("invalid Windows SID");
+  }
+  return trimmed.toUpperCase();
+}
+
+/** First 16 lowercase hex chars (8 bytes) of `SHA-256(canonical_user_sid)`. */
+export function sidHashForWindowsPipe(userSid: string): string {
+  const canonical = canonicalWindowsSid(userSid);
+  return createHash("sha256").update(canonical, "utf8").digest().subarray(0, 8).toString("hex");
+}
+
+/** True when `nonce` is exactly 32 lowercase hex characters (128 random bits). */
+export function isValidPipeNonce(nonce: string): boolean {
+  return HEX_32_RE.test(nonce);
+}
+
+/** Generate 128 cryptographically random bits as 32 lowercase hex characters. */
+export function generatePipeNonce(): string {
+  return randomBytes(16).toString("hex");
+}
+
+function hasControlOrNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code >= 0x7f) return true;
+  }
+  return false;
+}
+
+export type PipePathValidation =
+  { readonly ok: true; readonly leaf: string } | { readonly ok: false; readonly reason: string };
+
+/**
+ * Strictly validate a local Windows named-pipe path (`\\.\pipe\<leaf>`).
+ * Refusal reasons never include the raw path so callers can log safely.
+ */
+export function validateWindowsPipePathStrict(path: string): PipePathValidation {
+  if (!path.startsWith(WINDOWS_PIPE_PREFIX)) {
+    return { ok: false, reason: "the Windows pipe path must start with the local pipe prefix" };
+  }
+  const leaf = path.slice(WINDOWS_PIPE_PREFIX.length);
+  if (leaf.length === 0) {
+    return { ok: false, reason: "the Windows pipe name is empty" };
+  }
+  if (leaf.length > MAX_PIPE_LEAF_LEN) {
+    return { ok: false, reason: "the Windows pipe name exceeds the length cap" };
+  }
+  if (hasControlOrNonAscii(leaf)) {
+    return { ok: false, reason: "the Windows pipe name contains non-ASCII or control characters" };
+  }
+  if (leaf.includes("\\") || leaf.includes("/") || leaf.includes("..")) {
+    return { ok: false, reason: "the Windows pipe name contains path separators or traversal" };
+  }
+  return { ok: true, leaf };
+}
+
+/** Format `\\.\pipe\browxai-<role>-<sid-hash>-<nonce>` (RFC 0028 section 5.1). */
+export function formatHardenedWindowsPipeName(
+  role: WindowsPipeRole,
+  userSid: string,
+  nonce: string = generatePipeNonce(),
+): string {
+  if (!isValidPipeNonce(nonce)) {
+    throw new Error("Windows pipe nonce must be exactly 32 lowercase hex characters");
+  }
+  const sidHash = sidHashForWindowsPipe(userSid);
+  const pipe = `${WINDOWS_PIPE_PREFIX}browxai-${role}-${sidHash}-${nonce}`;
+  const check = validateWindowsPipePathStrict(pipe);
+  if (!check.ok) throw new Error(check.reason);
+  return pipe;
+}
+
+export interface ParsedHardenedPipe {
+  readonly role: WindowsPipeRole;
+  readonly sidHash: string;
+  readonly nonce: string;
+}
+
+/** Parse a hardened pipe name `\\.\pipe\browxai-<role>-<sid-hash>-<nonce>` or return null. */
+export function parseHardenedWindowsPipeName(path: string): ParsedHardenedPipe | null {
+  const check = validateWindowsPipePathStrict(path);
+  if (!check.ok) return null;
+  if (!check.leaf.startsWith("browxai-")) return null;
+  const parts = check.leaf.slice("browxai-".length).split("-");
+  if (parts.length !== 3) return null;
+  const [roleRaw, sidHash, nonce] = parts;
+  if (roleRaw !== "daemon" && roleRaw !== "operator" && roleRaw !== "desktop") return null;
+  if (!sidHash || !HEX_16_RE.test(sidHash)) return null;
+  if (!nonce || !HEX_32_RE.test(nonce)) return null;
+  return { role: roleRaw, sidHash, nonce };
+}
+
+/** Build strict protected DACL SDDL: `D:P(A;;GA;;;<sid>)` (never `D:PAI`). */
+export function buildUserOnlySddl(userSid: string): string {
+  const canonical = canonicalWindowsSid(userSid);
+  return `D:P(A;;GA;;;${canonical})`;
+}
+
+/** Build explicit owner + protected DACL SDDL: `O:<sid>D:P(A;;GA;;;<sid>)`. */
+export function buildOwnerAndDaclSddl(userSid: string): string {
+  const canonical = canonicalWindowsSid(userSid);
+  return `O:${canonical}D:P(A;;GA;;;${canonical})`;
+}
+
+export type SddlValidation =
+  { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+/**
+ * Verify a named-pipe SDDL string strictly matches `D:P(A;;GA;;;<SID>)` or
+ * `O:<SID>D:P(A;;GA;;;<SID>)` (rejects `D:PAI`, inherited ACEs, and any broad
+ * or secondary ACE such as `WD`, `BU`, `BA`, `SY`, `AU`).
+ */
+export function validateUserOnlySddl(sddl: string, expectedSid: string): SddlValidation {
+  let canonical: string;
+  try {
+    canonical = canonicalWindowsSid(expectedSid);
+  } catch {
+    return { ok: false, reason: "invalid expected Windows SID" };
+  }
+  const dacl = `D:P(A;;GA;;;${canonical})`;
+  const owned = `O:${canonical}${dacl}`;
+  if (sddl === dacl || sddl === owned) return { ok: true };
+  return {
+    ok: false,
+    reason: "SDDL is not a strict protected owner-only D:P Generic All descriptor",
+  };
+}
+
+/**
+ * Verify an NTFS file/directory read-back SDDL string. Windows expands `GA` to
+ * `FA` (`FILE_ALL_ACCESS`) on NTFS objects, so both `GA` and `FA` are accepted
+ * while strictly requiring protected `D:P` (never `D:PAI`) and single owner ACE.
+ */
+export function validateUserOnlyFsSddl(sddl: string, expectedSid: string): SddlValidation {
+  if (validateUserOnlySddl(sddl, expectedSid).ok) return { ok: true };
+  let canonical: string;
+  try {
+    canonical = canonicalWindowsSid(expectedSid);
+  } catch {
+    return { ok: false, reason: "invalid expected Windows SID" };
+  }
+  const daclFa = `D:P(A;;FA;;;${canonical})`;
+  const ownedFa = `O:${canonical}${daclFa}`;
+  if (sddl === daclFa || sddl === ownedFa) return { ok: true };
+  return {
+    ok: false,
+    reason: "NTFS SDDL is not a strict protected owner-only D:P descriptor",
+  };
+}

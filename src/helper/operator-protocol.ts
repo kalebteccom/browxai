@@ -11,6 +11,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { lstatSync, type Stats } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ConfirmHook } from "../util/capabilities.js";
+import { validateWindowsPipePathStrict } from "../util/windows-pipe.js";
 
 export const OPERATOR_PROTOCOL_VERSION = 1;
 
@@ -70,11 +71,28 @@ function modeOf(st: Stats): number {
   return st.mode & 0o777;
 }
 
-/** Check the daemon's socket the way the daemon is expected to have made it: a
- *  real socket, mode 0600, in a real directory (not a symlink) at mode 0700,
- *  both owned by the user running browxai. Run at start and on every redial. */
-export function checkOperatorSocket(socketPath: string): SocketCheck {
-  const uid = process.getuid?.();
+export interface CheckOperatorSocketOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly uid?: () => number | undefined;
+}
+
+/** Check the daemon's socket the way the daemon is expected to have made it:
+ *  - On Windows (`win32`, RFC 0028 section 5.3): requires a strict local named
+ *    pipe (`\\.\pipe\<leaf>` with non-empty printable ASCII leaf, length cap,
+ *    no `..`, no separators, no control chars); server PID/SID verification is
+ *    enforced by the hardened native pipe client before any handshake byte.
+ *  - On POSIX: a real socket, mode 0600, in a real directory (not a symlink) at
+ *    mode 0700, both owned by the user running browxai. */
+export function checkOperatorSocket(
+  socketPath: string,
+  opts: CheckOperatorSocketOptions = {},
+): SocketCheck {
+  const platform = opts.platform ?? process.platform;
+  if (platform === "win32") {
+    const check = validateWindowsPipePathStrict(socketPath);
+    return check.ok ? { state: "ok" } : { state: "unsafe", reason: check.reason };
+  }
+  const uid = (opts.uid ?? (() => process.getuid?.()))();
   if (uid === undefined) {
     return { state: "unsafe", reason: "the operator channel needs a POSIX host" };
   }

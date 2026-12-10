@@ -15,8 +15,13 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
 import { userInfo } from "node:os";
+import type { Duplex } from "node:stream";
+import {
+  formatHardenedWindowsPipeName,
+  WINDOWS_PIPE_PREFIX as SHARED_WINDOWS_PIPE_PREFIX,
+} from "../../../util/windows-pipe.js";
+import { connectVerifiedWindowsPipe } from "../../../util/windows-pipe-client.js";
 import type { DesktopDriver } from "../../desktop-types.js";
 import { DesktopHelperClient, type DesktopClientOptions } from "./desktop-client.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -39,7 +44,7 @@ import {
 } from "./helper-pins.js";
 
 /** Prefix required on every Windows local named pipe path. */
-export const WINDOWS_PIPE_PREFIX = "\\\\.\\pipe\\";
+export const WINDOWS_PIPE_PREFIX = SHARED_WINDOWS_PIPE_PREFIX;
 
 /** Env var overriding the Windows helper pipe path (tests and manual verification). */
 export const WINDOWS_HELPER_PIPE_ENV = "BROWX_DESKTOP_HELPER_PIPE";
@@ -92,6 +97,19 @@ export function windowsPipeNameForUser(username: string): string {
   const path = `${WINDOWS_PIPE_PREFIX}browxai-desktop-${sanitized}`;
   validateWindowsPipePath(path);
   return path;
+}
+
+/** Derive a hardened SID-hash + 128-bit nonce desktop pipe (`RFC 0028 section 5.1`):
+ *  `\\.\pipe\browxai-desktop-<sid-hash>-<nonce>`. */
+export function windowsPipeNameForSid(userSid: string, nonce?: string): string {
+  try {
+    return formatHardenedWindowsPipeName("desktop", userSid, nonce);
+  } catch (err) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.windowsPipeError,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /** Derive a per-session nonce pipe `\\.\pipe\browxai-desktop-<nonce>`. */
@@ -294,70 +312,57 @@ function waitForHelperListening(child: ChildProcess, timeoutMs: number): Promise
   });
 }
 
-function connectNetPipe(pipePath: string, timeoutMs: number): Promise<DesktopTransport> {
-  return new Promise<DesktopTransport>((resolve, reject) => {
-    const sock: Socket = createConnection(pipePath);
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      sock.destroy();
-      reject(
-        new DesktopError(
-          DESKTOP_EXTRA_CODES.helperTimeout,
-          `timed out connecting to Windows desktop helper pipe ${pipePath} after ${timeoutMs} ms.`,
-        ),
-      );
-    }, timeoutMs);
-
-    sock.once("error", (err: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sock.destroy();
-      reject(err);
-    });
-
-    sock.once("connect", () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sock.setEncoding("utf8");
-      const dataListeners: Array<(chunk: string) => void> = [];
-      const closeListeners: Array<(reason?: Error) => void> = [];
-      let closed = false;
-      let lastError: Error | undefined;
-      const notifyClose = (reason?: Error): void => {
-        if (closed) return;
-        closed = true;
-        for (const listener of closeListeners) listener(reason);
-      };
-      sock.on("data", (chunk: string) => {
-        for (const listener of dataListeners) listener(chunk);
-      });
-      sock.on("error", (err: Error) => {
-        lastError = err;
-      });
-      sock.on("close", () => notifyClose(lastError));
-      resolve({
-        send(line: string): void {
-          if (!closed && !sock.destroyed) sock.write(line, "utf8");
-        },
-        onData(listener: (chunk: string) => void): void {
-          dataListeners.push(listener);
-        },
-        onClose(listener: (reason?: Error) => void): void {
-          closeListeners.push(listener);
-          if (closed) listener(lastError);
-        },
-        close(): void {
-          if (closed) return;
-          notifyClose();
-          sock.destroy();
-        },
-      });
-    });
+function wrapVerifiedDuplex(stream: Duplex): DesktopTransport {
+  stream.setEncoding("utf8");
+  const dataListeners: Array<(chunk: string) => void> = [];
+  const closeListeners: Array<(reason?: Error) => void> = [];
+  let closed = false;
+  let lastError: Error | undefined;
+  const notifyClose = (reason?: Error): void => {
+    if (closed) return;
+    closed = true;
+    for (const listener of closeListeners) listener(reason);
+  };
+  stream.on("data", (chunk: string) => {
+    for (const listener of dataListeners) listener(chunk);
   });
+  stream.on("error", (err: Error) => {
+    lastError = err;
+  });
+  stream.on("close", () => notifyClose(lastError));
+  return {
+    send(line: string): void {
+      if (!closed && !stream.destroyed) stream.write(line, "utf8");
+    },
+    onData(listener: (chunk: string) => void): void {
+      dataListeners.push(listener);
+    },
+    onClose(listener: (reason?: Error) => void): void {
+      closeListeners.push(listener);
+      if (closed) listener(lastError);
+    },
+    close(): void {
+      if (closed) return;
+      notifyClose();
+      stream.destroy();
+    },
+  };
+}
+
+async function connectHardenedPipe(
+  pipePath: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  helperBinary?: string,
+  expectedServerPid?: number,
+): Promise<DesktopTransport> {
+  const stream = await connectVerifiedWindowsPipe(pipePath, {
+    helperBinary,
+    expectedServerPid,
+    timeoutMs,
+    env,
+  });
+  return wrapVerifiedDuplex(stream);
 }
 
 async function connectExistingPipe(
@@ -366,10 +371,11 @@ async function connectExistingPipe(
 ): Promise<DesktopDriver> {
   validateWindowsPipePath(pipePath);
   const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const env = deps.ctx?.env ?? deps.env ?? process.env;
   try {
     const transport = deps.connectPipe
       ? await deps.connectPipe(pipePath)
-      : await connectNetPipe(pipePath, timeoutMs);
+      : await connectHardenedPipe(pipePath, timeoutMs, env);
     return new DesktopHelperClient(transport, deps.client);
   } catch (err) {
     if (err instanceof DesktopError) throw err;
@@ -405,7 +411,7 @@ async function spawnAndConnectWindowsHelper(
     const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     const rawTransport = deps.connectPipe
       ? await deps.connectPipe(pipePath)
-      : await connectNetPipe(pipePath, timeoutMs);
+      : await connectHardenedPipe(pipePath, timeoutMs, env, binary, child.pid);
     const wrapped: DesktopTransport = {
       send: (line) => rawTransport.send(line),
       onData: (listener) => rawTransport.onData(listener),

@@ -16,7 +16,7 @@ use browxai_desktop_core::{dispatch_line, DesktopBackend};
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
-    "Usage: browxai-desktop-helper --socket <path> | --version | --help\n"
+    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
 }
 
 fn main() -> ExitCode {
@@ -30,13 +30,28 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let socket_path = match parse_socket_arg(&args) {
+    if let Some(sub) = args.first().map(String::as_str) {
+        if matches!(sub, "pipe-connect" | "pipe-listen" | "pipe-read-endpoint") {
+            return run_pipe_subcommand(sub, &args[1..]);
+        }
+    }
+
+    let socket_path = match parse_flag_value(&args, "--socket") {
         Some(p) => p,
         None => {
             #[cfg(target_os = "windows")]
             {
-                let user = env::var("USERNAME").unwrap_or_default();
-                match browxai_desktop_backend_windows::pipe::pipe_name_for_user(&user) {
+                let derived = (|| -> Result<String, String> {
+                    let sid = browxai_desktop_backend_windows::pipe::server::current_user_sid()?;
+                    let nonce =
+                        browxai_desktop_backend_windows::pipe::server::generate_nonce_hex()?;
+                    browxai_desktop_backend_windows::pipe::pipe_name_for_role(
+                        browxai_desktop_backend_windows::pipe::PipeRole::Desktop,
+                        &sid,
+                        &nonce,
+                    )
+                })();
+                match derived {
                     Ok(p) => p,
                     Err(msg) => {
                         eprintln!("browxai-desktop-helper: {msg}");
@@ -64,17 +79,105 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_socket_arg(args: &[String]) -> Option<String> {
+fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--socket" {
+        if arg == flag {
             return iter.next().cloned();
         }
-        if let Some(rest) = arg.strip_prefix("--socket=") {
+        if let Some(rest) = arg.strip_prefix(&prefix) {
             return Some(rest.to_string());
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
+    use std::path::PathBuf;
+
+    let res = match sub {
+        "pipe-connect" => {
+            let Some(pipe) = parse_flag_value(args, "--pipe") else {
+                eprintln!("browxai-desktop-helper: pipe-connect requires --pipe <path>.");
+                return ExitCode::from(2);
+            };
+            let expected_pid = match parse_flag_value(args, "--expected-pid") {
+                Some(raw) => {
+                    match raw.parse::<u32>() {
+                        Ok(pid) if pid > 0 => Some(pid),
+                        _ => {
+                            eprintln!("browxai-desktop-helper: --expected-pid must be a positive integer.");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                None => None,
+            };
+            browxai_desktop_backend_windows::pipe::client::relay_verified_pipe_stdio(
+                &pipe,
+                expected_pid,
+            )
+        }
+        "pipe-listen" => {
+            let Some(pipe) = parse_flag_value(args, "--pipe") else {
+                eprintln!("browxai-desktop-helper: pipe-listen requires --pipe <path>.");
+                return ExitCode::from(2);
+            };
+            let Some(pid_raw) = parse_flag_value(args, "--daemon-pid") else {
+                eprintln!("browxai-desktop-helper: pipe-listen requires --daemon-pid <pid>.");
+                return ExitCode::from(2);
+            };
+            let Ok(daemon_pid) = pid_raw.parse::<u32>() else {
+                eprintln!("browxai-desktop-helper: --daemon-pid must be a positive integer.");
+                return ExitCode::from(2);
+            };
+            let endpoint_path = parse_flag_value(args, "--endpoint-file").map(PathBuf::from);
+            let started_at = parse_flag_value(args, "--started-at")
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
+            browxai_desktop_backend_windows::pipe_listener::win32_listener::serve_hardened_daemon_pipe(
+                &pipe,
+                daemon_pid,
+                endpoint_path.as_deref(),
+                &started_at,
+            )
+        }
+        "pipe-read-endpoint" => (|| -> Result<(), String> {
+            let sid = browxai_desktop_backend_windows::pipe::server::current_user_sid()?;
+            let path = match parse_flag_value(args, "--path") {
+                Some(p) => PathBuf::from(p),
+                None => {
+                    let local_app_data = env::var("LOCALAPPDATA").unwrap_or_default();
+                    browxai_desktop_backend_windows::endpoint::default_endpoint_path(
+                        &local_app_data,
+                    )?
+                }
+            };
+            let rec =
+                browxai_desktop_backend_windows::endpoint::win32_fs::read_endpoint_file_verified(
+                    &path, &sid,
+                )?;
+            let json =
+                browxai_desktop_backend_windows::endpoint::serialize_pipe_endpoint_json(&rec)?;
+            println!("{json}");
+            Ok(())
+        })(),
+        _ => Err(format!("unknown subcommand '{sub}'.")),
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_pipe_subcommand(sub: &str, _args: &[String]) -> ExitCode {
+    eprintln!("browxai-desktop-helper: subcommand '{sub}' is only supported on Windows.");
+    ExitCode::from(2)
 }
 
 #[cfg(target_os = "linux")]

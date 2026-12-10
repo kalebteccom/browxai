@@ -196,6 +196,7 @@ dependencies = [
  "browxai-desktop-core",
  "browxai-desktop-protocol",
  "png",
+ "serde",
  "serde_json",
  "windows",
 ]

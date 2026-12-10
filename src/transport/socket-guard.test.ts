@@ -83,10 +83,30 @@ describe("assertOwnSocket", () => {
     ).not.toThrow();
   });
 
-  it("recognises Windows pipe names", () => {
+  it("recognises Windows pipe names and rejects malformed/traversal pipes", () => {
     expect(isPipePath("\\\\.\\pipe\\browxai")).toBe(true);
     expect(isPipePath("//./pipe/browxai")).toBe(true);
     expect(isPipePath("/tmp/browxai.sock")).toBe(false);
+
+    for (const bad of [
+      "\\\\.\\pipe\\",
+      "\\\\.\\pipe\\a\\b",
+      "\\\\.\\pipe\\..",
+      "\\\\.\\pipe\\bad\x00pipe",
+    ]) {
+      expect(() => assertOwnSocket(bad, deps(fakeStat({})))).toThrow(SocketGuardError);
+    }
+  });
+
+  it("refuses connectOwnSocket on a Windows pipe when no verified native pipe client is present", async () => {
+    await expect(
+      connectOwnSocket(
+        "\\\\.\\pipe\\browxai-daemon-0123456789abcdef-0123456789abcdef0123456789abcdef",
+        {
+          windowsPipe: { env: {} },
+        },
+      ),
+    ).rejects.toThrow(SocketGuardError);
   });
 });
 
