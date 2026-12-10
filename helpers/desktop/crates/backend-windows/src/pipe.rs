@@ -1109,6 +1109,18 @@ pub mod client {
         server_creation_time_100ns: u64,
     }
 
+    impl std::fmt::Debug for VerifiedPipeClient {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("VerifiedPipeClient")
+                .field("server_pid", &self.server_pid)
+                .field(
+                    "server_creation_time_100ns",
+                    &self.server_creation_time_100ns,
+                )
+                .finish()
+        }
+    }
+
     impl VerifiedPipeClient {
         pub fn server_pid(&self) -> u32 {
             self.server_pid
