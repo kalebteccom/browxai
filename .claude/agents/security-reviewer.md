@@ -14,7 +14,7 @@ Reviews PRs that touch security-relevant surface: egress paths (recorder, diagno
 ### Egress
 
 - [ ] Any new code path that emits user-visible text routes through the secrets-masking sink (`SecretRegistry.applyMaskInText` in `src/util/secrets.ts`) before writing.
-- [ ] Composition order: secrets-mask BEFORE recorder write. Verified by tests in `src/util/secrets-sinks.test.ts`.
+- [ ] Composition order: secrets-mask before recorder write. Tests in `src/util/secrets-sinks.test.ts` cover it.
 - [ ] Response bodies gated behind `network-body` capability.
 - [ ] No PII / token bytes leak into ActionResult metadata without `network-body`.
 
@@ -22,7 +22,7 @@ Reviews PRs that touch security-relevant surface: egress paths (recorder, diagno
 
 - [ ] `register_secret` gated behind `secrets` capability.
 - [ ] Secret values never written to console / logs / recorder without masking.
-- [ ] Adding a new sink: calls `SecretRegistry.applyMaskInText` + a test in `src/util/secrets-sinks.test.ts` asserts masking in the new output shape.
+- [ ] A new sink calls `SecretRegistry.applyMaskInText`, and a test in `src/util/secrets-sinks.test.ts` asserts masking in the new output shape.
 
 ### Workspace
 
@@ -46,11 +46,11 @@ Reviews PRs that touch security-relevant surface: egress paths (recorder, diagno
 - All checklist items pass on the diff.
 - No regression in `src/util/secrets-sinks.test.ts`, `src/util/no-trace.test.ts`, `src/util/workspace.test.ts`.
 
-## What NOT to do
+## What not to do
 
-- Do NOT approve a PR with an egress path that bypasses secrets-masking.
-- Do NOT approve a workspace-touching diff that bypasses `resolveWorkspacePath`.
-- Do NOT approve a capability deletion (vs. retirement via `RETIRED_*`).
+- Do not approve a PR with an egress path that bypasses secrets-masking.
+- Do not approve a workspace-touching diff that bypasses `resolveWorkspacePath`.
+- Do not approve a capability deletion (vs. retirement via `RETIRED_*`).
 
 ## Reference
 

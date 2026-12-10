@@ -1,6 +1,6 @@
 # browxai — agent operating guide
 
-Authoritative, agent-agnostic working rules for this repository. Every harness loads this file (Claude Code via `CLAUDE.md`, Cursor via `.cursor/rules/00-substrate.mdc`, Codex via `.codex/config.toml`, and any AGENTS.md-conformant harness directly). **Per-harness pointers reference this file; they never duplicate its content.** When a rule changes here, every harness picks it up on the next session — no per-harness edits required.
+Authoritative, agent-agnostic working rules for this repository. Every harness loads this file (Claude Code via `CLAUDE.md`, Cursor via `.cursor/rules/00-substrate.mdc`, Codex via `.codex/config.toml`, and any AGENTS.md-conformant harness directly). Per-harness pointers reference this file and never duplicate its content. When a rule changes here, every harness picks it up on the next session — no per-harness edits required.
 
 ## Substrate at a glance
 
@@ -54,9 +54,9 @@ Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rule
 - `harness/` — `driving-browxai/SKILL.md` (portable "drive browxai well" agent skill) + per-harness adapters (`adapters/claude-code/`, `adapters/codex/`, `adapters/pi/`).
 - `deploy/` — reference deployment artifacts for adopters (`Dockerfile`). Keep the Playwright base-image tag aligned with the exact `playwright-core` version in `package.json`.
 - `packages/plugins/{example, figma, tldraw, excalidraw}/` — workspace plugins demonstrating the v0.7 plugin contract.
-- `packages/capability-testbed/` — a multi-surface web app plus an agentic harness that drives **every** tool against it, and a `dogfood/` runner that hands the same missions to a real agent over MCP. Deliberately **outside CI** (heavy: real browsers, every off-by-default capability enabled) and run on demand. `reports/FULL-REPORT.md` holds the latest full pass. This is the lane that finds defects unit tests structurally cannot — the last run took 181/196 to 196/196 and surfaced six real bugs (`clock` virtual-time race, `cookies_delete` path filter, `extract` array leaf, `text_search` visibility filter, `drop_files` page-function serialization, `set_locale`).
+- `packages/capability-testbed/` — a multi-surface web app plus an agentic harness that drives every tool against it, and a `dogfood/` runner that hands the same missions to a real agent over MCP. Deliberately outside CI (heavy: real browsers, every off-by-default capability enabled) and run on demand. `reports/FULL-REPORT.md` holds the latest full pass. This is the lane that finds defects unit tests structurally cannot — the last run took 181/196 to 196/196 and surfaced six real bugs (`clock` virtual-time race, `cookies_delete` path filter, `extract` array leaf, `text_search` visibility filter, `drop_files` page-function serialization, `set_locale`).
 - `docs/` — public adopter contract (tool-reference, threat-model, plugin-authoring, plugins, plugins-first-party, plugin-governance, security-best-practices-for-adopters, agent-guidance), published via the Astro + Starlight site in `website/` (Netlify).
-- `docs/ai-context/` — agent-facing routing layer. Discipline, architecture notes, lessons captured. **Never published to the docs site.** Read before touching the corresponding area.
+- `docs/ai-context/` — agent-facing routing layer. Discipline, architecture notes, lessons captured. Not published to the docs site. Read before touching the corresponding area.
 - `docs/rfcs/` — numbered design RFCs.
 - `test/` — keystone tests (real Chromium), architecture fitness tests and SDK tests.
 - `dist/` — build output; the `browxai` bin is `dist/cli.js`. Built by `pnpm build`.
@@ -106,17 +106,17 @@ Per-capability rationale, ActionResult shape, and threat-model rows live in [`do
 
 ## Build + run discipline — the dist-rebuild trap
 
-The MCP server runs the compiled `dist/cli.js`. **Source changes are NOT live until `pnpm build`.** A stale `dist/` that predates a config-parser change can crash the server at MCP handshake.
+The MCP server runs the compiled `dist/cli.js`. Source changes are not live until `pnpm build`. A stale `dist/` that predates a config-parser change can crash the server at MCP handshake.
 
 - After any source change, rebuild `dist/`.
-- A running Claude Code / Codex / Pi session holds the daemon process in memory — Node's `import()` is one-shot at boot. Any `dist/` rebuild after the daemon started means the running daemon is executing stale code. **Restart the daemon and surface the new PID explicitly to the operator** before declaring the change verified.
+- A running Claude Code / Codex / Pi session holds the daemon process in memory — Node's `import()` is one-shot at boot. Any `dist/` rebuild after the daemon started means the running daemon is executing stale code. Restart the daemon and tell the operator the new PID before calling the change verified.
 - Before pushing: `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build` — all exit 0. CI runs the same gate.
 
 See [`docs/ai-context/agent-process/dist-rebuild-discipline.md`](docs/ai-context/agent-process/dist-rebuild-discipline.md).
 
 ## Page-side function pattern
 
-Server-owned, fixed in-page functions only — agent-supplied JS is gated behind `eval_js` capability and never the default path. A page-side function MUST be a **real TypeScript function literal** with `/// <reference lib="dom" />` at the file head, NOT a stringified arrow expression.
+Server-owned, fixed in-page functions only — agent-supplied JS is gated behind `eval_js` capability and never the default path. A page-side function must be a real TypeScript function literal with `/// <reference lib="dom" />` at the file head, not a stringified arrow expression.
 
 The dom*export / element_export bug class is the root-cause lesson: a stringified arrow expression evaluates to a function \_value*, CDP cannot serialize functions across the boundary, and the return becomes `undefined`. Keystone tests against real Chromium are the regression gate. Unit tests with a mocked `locator.evaluate` silently pass when the page-side code is broken.
 
@@ -124,16 +124,16 @@ Do not loosen the keystone gate. See [`docs/ai-context/page-side-functions/dom-e
 
 ## Tool registration
 
-Adding a new MCP tool:
+Adding a new MCP tool is done when it has:
 
-1. Gate definition — Zod schema for input + output in the tool handler file.
-2. Capability — set `capability` (and `batchable` / `deep` where they apply) in the `host.register` metadata. The central capability, batch and deep maps are derived from it, and so is the attached-session hold: a tool under `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`, `extensions` or `device-emulation` waits on `byob_action` in an attached session. Set `byobConfirm: false`, with a reason comment, only for a tool that changes nothing in the browser, and pin it in `test/architecture/byob-hold-completeness.test.ts`. Set `byobConfirm: true`, pinned the same way, for a tool under another capability whose result carries the attached browser's cookie values or stored app data (web storage, IndexedDB).
-3. Handler implementation — under `src/page/<tool>.ts` (page-touching) or `src/session/` (session-scope). Returns an `ActionResult`.
-4. Registry — put the `host.register` call in the matching `src/tools/<area>-tools.ts` module. `src/server.ts` composes those modules and holds no registrations.
-5. Threat-model row — `docs/threat-model.md`.
-6. Keystone test — real Chromium, asserting both success and capability-blocked paths.
-7. Tool reference — `docs/tool-reference.md` row.
-8. CHANGELOG entry — `## Unreleased ### Added`.
+- Gate definition — Zod schema for input + output in the tool handler file.
+- Capability — set `capability` (and `batchable` / `deep` where they apply) in the `host.register` metadata. The central capability, batch and deep maps are derived from it, and so is the attached-session hold: a tool under `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`, `extensions` or `device-emulation` waits on `byob_action` in an attached session. Set `byobConfirm: false`, with a reason comment, only for a tool that changes nothing in the browser, and pin it in `test/architecture/byob-hold-completeness.test.ts`. Set `byobConfirm: true`, pinned the same way, for a tool under another capability whose result carries the attached browser's cookie values or stored app data (web storage, IndexedDB).
+- Handler implementation — under `src/page/<tool>.ts` (page-touching) or `src/session/` (session-scope). Returns an `ActionResult`.
+- Registry — put the `host.register` call in the matching `src/tools/<area>-tools.ts` module. `src/server.ts` composes those modules and holds no registrations.
+- Threat-model row — `docs/threat-model.md`.
+- Keystone test — real Chromium, asserting both success and capability-blocked paths.
+- Tool reference — `docs/tool-reference.md` row.
+- CHANGELOG entry — `## Unreleased ### Added`.
 
 See [`docs/ai-context/tool-registration/server-tool-registry.md`](docs/ai-context/tool-registration/server-tool-registry.md).
 
@@ -152,7 +152,7 @@ Before a boundary, world-touching-surface, or engine change, the macro
 guardrails apply:
 
 - **Engines are pluggable.** A new engine is a new adapter + a `CAPABILITIES` row +
-  one registry registration — **never** an edit to `src/session/{managed,incognito,byob}.ts`
+  one registry registration, never an edit to `src/session/{managed,incognito,byob}.ts`
   or a `engine === "<literal>"` branch in a handler. The `no-engine-literal-branches`
   lint rule and the `ocp-engine-contract` fitness test enforce it.
 - **Metadata is declared once.** Capability / batchable / deep live at
@@ -160,7 +160,7 @@ guardrails apply:
   enforce it.
 - **`server.ts` is composition-only**, under 400 lines, importing `src/tools/*` not
   `src/page/*`. The dependency-cruiser layering gate enforces it.
-- **Run the lane.** The architecture fitness suite (under `pnpm test`) plus
+- The architecture fitness suite (under `pnpm test`) plus
   `pnpm depcruise` (dependency layering) are part of the quality gate for any
   boundary change.
 
@@ -181,7 +181,7 @@ Any change to `website/`, the README, published docs or user-visible strings fol
 
 ## Workspace + paths
 
-All file IO is `$BROWX_WORKSPACE`-rooted, never `cwd`. The chokepoint is `resolveWorkspacePath` in `src/util/workspace.ts`. The no-trace contract (recorded session artifacts leave no trace outside the workspace) is enforced by tests in `src/util/no-trace.test.ts`. Any new code path that touches the filesystem MUST go through `resolveWorkspacePath`.
+All file IO is `$BROWX_WORKSPACE`-rooted, never `cwd`. The chokepoint is `resolveWorkspacePath` in `src/util/workspace.ts`. The no-trace contract (recorded session artifacts leave no trace outside the workspace) is enforced by tests in `src/util/no-trace.test.ts`. Any new code path that touches the filesystem must go through `resolveWorkspacePath`.
 
 ## Worktree conventions
 
@@ -192,7 +192,7 @@ Parallel agents that modify the same working tree collide. Dispatch multi-agent 
 Three doc surfaces with distinct contracts:
 
 - **`docs/`** — public adopter contract. Published to browxai.com by Netlify via the Astro + Starlight site in `website/` (which syncs an allowlisted set of `docs/*.md` at build time). Every public behavior change updates `docs/tool-reference.md`, `docs/threat-model.md`, `docs/plugin-authoring.md`, `docs/plugins.md`, etc.
-- **`docs/ai-context/`** — agent-facing routing layer. Discipline + architecture notes + lessons. **NOT published.** Read before touching the relevant area. Subtree IA: `agent-process/`, `architecture/`, `tool-registration/`, `page-side-functions/`, `recorder-and-replay/`, `plugin-runtime/`, `secrets-and-egress/`, `testing/`, `release-process/`, `adopter-reports/`, `investigations/`. The macro-layer architecture doctrine (dependency direction, proven-seam test, performance budgets) is `architecture/architecture-principles.md` — read it with `agent-process/code-quality.md` for any boundary, world-touching-surface, or hot-path change.
+- **`docs/ai-context/`** — agent-facing routing layer. Discipline + architecture notes + lessons. Not published. Read before touching the relevant area. Subtree IA: `agent-process/`, `architecture/`, `tool-registration/`, `page-side-functions/`, `recorder-and-replay/`, `plugin-runtime/`, `secrets-and-egress/`, `testing/`, `release-process/`, `adopter-reports/`, `investigations/`. The macro-layer architecture doctrine (dependency direction, proven-seam test, performance budgets) is `architecture/architecture-principles.md` — read it with `agent-process/code-quality.md` for any boundary, world-touching-surface, or hot-path change.
 - **Colocated `README.md`** — per-package and per-subdirectory internal contracts (e.g. `packages/plugins/<name>/README.md`).
 
 Every behavior-change diff includes a docs-impact pass: update `docs/tool-reference.md`, the relevant `docs/threat-model.md` row, the relevant capability table, AGENTS.md if a rule changed, and CHANGELOG. See [`docs/ai-context/agent-process/docs-impact.md`](docs/ai-context/agent-process/docs-impact.md).
@@ -245,11 +245,11 @@ pnpm format:check
 pnpm build
 ```
 
-Every behavior-change diff verifies this gate locally before pushing — never push and hope CI catches it. CI runs the same gate; a CI failure on push is a self-inflicted wound.
+Run this gate locally before pushing a behavior-change diff. CI runs the same gate.
 
 The architecture fitness lane runs inside `pnpm test`; the dependency graph
 (`pnpm depcruise`) and the duplication budget (`pnpm jscpd:check`) are separate
-commands. A **boundary change** (engine seam, substrate port, tool-registration
+commands. A boundary change (engine seam, substrate port, tool-registration
 host, dependency layering, a budget) additionally runs `pnpm depcruise` directly
 for fast feedback. See
 [`docs/ai-context/architecture/fitness-functions.md`](docs/ai-context/architecture/fitness-functions.md).

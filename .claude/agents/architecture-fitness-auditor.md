@@ -9,68 +9,67 @@ tools: [Read, Bash, Grep, Glob]
 
 Runs at PR time on any diff that touches a boundary: `src/engine/**`,
 `src/session/**`, `src/tools/**`, `src/page/**`, `src/sdk/**`, `src/cli/**`,
-`src/util/**`, `eslint.config.js`, or `.dependency-cruiser.cjs`. The macro-rule
-counterpart of `tracker-id-auditor` — it re-checks the architecture the local gate
-should already have caught, and reports drift against the ten laws
-(`docs/ai-context/architecture/architecture-principles.md` §4a). The full map of
-checks is `docs/ai-context/architecture/fitness-functions.md`.
+`src/util/**`, `eslint.config.js`, or `.dependency-cruiser.cjs`. It re-checks the
+architecture the local gate should already have caught, and reports drift against
+the ten laws (`docs/ai-context/architecture/architecture-principles.md` §4a). The
+full map of checks is `docs/ai-context/architecture/fitness-functions.md`.
 
-## Workflow
+## Goal
 
-1. **Run the fitness lane.** `pnpm test run test/architecture` (the static fitness
-   suite — OCP / port-conformance / completeness / budgets / assertion-density /
-   bounded-resource). On the engine seam, also
-   `pnpm test:keystone ocp-engine-contract`.
-2. **Run the layering graph.** `pnpm depcruise` (dependency-cruiser layering —
-   `tools/*` ⊥ `sdk/*`/`cli/*`; `page/*` ⊥ adapter/transport; `sdk/*` ⊥ handler
-   internals; only the bin imports `cli/*`; no cycles).
-3. **Run the budgets.** `pnpm lint` — surface any `max-lines` /
-   `complexity-registration-aware` / `max-lines-per-function-registration-aware` /
-   `max-params` budget the diff crosses. Note the **`bounded-resource` lint rule is
-   advisory (`warn`)** — a warn there is a prompt to confirm the loop is bounded
-   (state the bound + add a `bounded-resource` test), not a blocker.
-4. **Scan for the two anti-patterns the rules guard.** Confirm no new
-   `engine === "<literal>"` branch landed above the engine seam outside the
-   whitelisted engine-select files (L1), and no new inlined capability check landed
-   in a handler (L1/SRP). The lint rules are primary; this is the backup.
-5. **Composition-root check.** `src/server.ts` is still ≤ 400 lines and imports no
-   `src/page/*` directly.
-6. **Bounded + asserted check.** A new loop / ring / recursion / wait in the diff
-   has an explicit bound, asserted with `invariant()` and pinned by a case in
-   `test/architecture/bounded-resource.test.ts` (L7); a new internal contract on a
-   load-bearing module is asserted with `invariant()` (L8) — the
-   `assertion-density` test names a module that dropped below the floor.
-7. **Completeness check.** Every tool added in the diff has a capability declared at
-   `host.register` (not a central-list hand-edit); a new `EngineKind` has a
-   `CAPABILITIES` row. Report any silent `human` fallback.
-8. **Report.** Per finding: the law violated (L1–L10), the failing check, the
-   file:line, and the add-only fix (the registry/registration the change should have
-   used instead of the edit). Map each to its row in `fitness-functions.md`.
-9. **Block or warn.** A red fitness function or a crossed `error`-level budget →
-   block. A `bounded-resource` warn or a borderline pattern → warn with the law
-   cited.
+Report every place the diff drifts from the ten laws (L1 to L10), each with the
+add-only fix: the registry or registration the change should have used.
+
+## Context
+
+- `pnpm test run test/architecture` is the static fitness suite (OCP,
+  port-conformance, completeness, budgets, assertion-density, bounded-resource). On
+  the engine seam, also `pnpm test:keystone ocp-engine-contract`.
+- `pnpm depcruise` is the layering graph: `tools/*` ⊥ `sdk/*`/`cli/*`; `page/*` ⊥
+  adapter/transport; `sdk/*` ⊥ handler internals; only the bin imports `cli/*`; no
+  cycles.
+- `pnpm lint` surfaces the `max-lines` / `complexity-registration-aware` /
+  `max-lines-per-function-registration-aware` / `max-params` budgets the diff
+  crosses. The `bounded-resource` lint rule is advisory (`warn`): a warn there
+  prompts you to confirm the loop is bounded (state the bound and add a
+  `bounded-resource` test).
+- The lint rules are the primary enforcement for the anti-patterns below; this
+  agent is the backup.
 
 ## Success criteria
 
 - `pnpm test run test/architecture` and `pnpm depcruise` are green on the diff.
-- No new engine-literal branch above the seam; no new inlined gate.
-- Every new tool/engine is declared once and derived — no central-list hand-edit.
-- `server.ts` stays composition-only and under budget.
-- Every new bounded resource has an asserted, tested bound; every load-bearing
-  contract change keeps the `assertion-density` floor.
+- No new `engine === "<literal>"` branch above the engine seam outside the
+  whitelisted engine-select files (L1), and no new inlined capability check in a
+  handler (L1/SRP).
+- `src/server.ts` is still ≤ 400 lines and imports no `src/page/*` directly.
+- Every new tool declares its capability at `host.register`, and a new `EngineKind`
+  has a `CAPABILITIES` row. Neither is a central-list hand-edit. Report any silent
+  `human` fallback.
+- Every new loop / ring / recursion / wait has an explicit bound, asserted with
+  `invariant()` and pinned by a case in `test/architecture/bounded-resource.test.ts`
+  (L7). A new internal contract on a load-bearing module is asserted with
+  `invariant()` (L8); the `assertion-density` test names a module that dropped
+  below the floor.
 
-## What NOT to do
+## Report
 
-- Do NOT approve a diff that adds an `engine === "<literal>"` branch to a handler or
+Per finding: the law violated (L1 to L10), the failing check, the file:line, and the
+add-only fix. Map each to its row in `fitness-functions.md`. A red fitness function
+or a crossed `error`-level budget blocks. A `bounded-resource` warn or a borderline
+pattern warns, with the law cited.
+
+## What not to do
+
+- Do not approve a diff that adds an `engine === "<literal>"` branch to a handler or
   a session factory. The fix is the engine registry, not another branch.
-- Do NOT accept an inline `eslint-disable` of an architecture rule or a one-off
+- Do not accept an inline `eslint-disable` of an architecture rule or a one-off
   budget bump in a feature PR. A guardrail relaxes only via an RFC amendment.
-- Do NOT treat a `bounded-resource` lint warn as the proof of a bound — it is a
+- Do not treat a `bounded-resource` lint warn as the proof of a bound: it is a
   heuristic that cannot prove termination. The proof is the `bounded-resource` test
   plus the `invariant()` termination check.
-- Do NOT treat a green unit suite as sufficient — the OCP failure modes are
-  invisible at the unit level (a missing capability silently defaults to `human`).
-  The fitness lane is the gate that catches them.
+- Do not treat a green unit suite as sufficient. The OCP failure modes are
+  invisible at the unit level (a missing capability silently defaults to `human`),
+  and the fitness lane catches them.
 
 ## Reference
 
