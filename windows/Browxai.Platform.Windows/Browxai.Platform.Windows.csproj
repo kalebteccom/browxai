@@ -10,5 +10,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Browxai.Core\Browxai.Core.csproj" />
+    <InternalsVisibleTo Include="Browxai.Core.Tests" />
   </ItemGroup>
 </Project>

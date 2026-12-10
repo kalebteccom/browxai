@@ -67,7 +67,7 @@ public sealed class WindowsLiveIntegrationTests
             server.Ready += () => readyTcs.TrySetResult();
             server.DesktopOpenNoticeReceived += n => noticeTcs.TrySetResult(n);
 
-            var leaf = server.PipeName[@"\.\pipe\".Length + 1..];
+            var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
             using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(3_000);
 
@@ -134,7 +134,7 @@ public sealed class WindowsLiveIntegrationTests
             server.ConnectionClosed += r => closedTcs.TrySetResult(r);
             server.PeerRejected += code => rejectedTcs.TrySetResult(code);
 
-            var leaf = server.PipeName[@"\.\pipe\".Length + 1..];
+            var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
             using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(3_000);
 
@@ -153,7 +153,7 @@ public sealed class WindowsLiveIntegrationTests
             var closedTcs = new TaskCompletionSource<OperatorCloseReason>(TaskCreationOptions.RunContinuationsAsynchronously);
             server.ConnectionClosed += r => closedTcs.TrySetResult(r);
 
-            var leaf = server.PipeName[@"\.\pipe\".Length + 1..];
+            var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
             using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(3_000);
 
