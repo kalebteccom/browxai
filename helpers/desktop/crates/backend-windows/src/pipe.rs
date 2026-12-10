@@ -695,7 +695,7 @@ pub mod client {
             self.handle.0
         }
 
-        pub fn try_clone_handle(&self) -> Result<HandleGuard, String> {
+        pub(crate) fn try_clone_handle(&self) -> Result<HandleGuard, String> {
             let mut dup = HANDLE::default();
             // SAFETY: duplicating an owned pipe handle within the current process.
             let current = unsafe { GetCurrentProcess() };

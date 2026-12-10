@@ -114,7 +114,7 @@ fn read_handle_sddl(handle: HANDLE) -> String {
             None,
             None,
             None,
-            &mut sd,
+            Some(&mut sd),
         )
     };
     assert_eq!(status.0, 0, "GetSecurityInfo failed: {}", status.0);
