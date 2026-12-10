@@ -8,6 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- Windows native app foundations: hardened named pipe, sealed key store, tray host, and prompts added as shared libraries and an app project (not yet released as an installable app).
+
+### Security
+
+- Windows `browxai serve` refuses an unhardened pipe and stays unavailable until a helper pin exists; Windows approval prompts follow the same person-on-every-open rule with Deny as the default action.
+
 ## [0.29.1] - 2026-12-10
 
 **Upgrading from 0.29.0.** Default behavior is unchanged. `Browxai.app` gains Approvals and Sites panes in its window, and the status panel footer (version, Open Browxai, Quit) follows the app language, English or Spanish. `https://browxai.com/install.sh` now redirects to the Linux and server installer of the latest release, and the getting-started pages show it as download, check, then run. The Windows app design (RFC 0028) now targets Microsoft Store MSIX. It is a design draft only, and nothing for Windows ships in this release.
