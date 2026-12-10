@@ -36,7 +36,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private SingleInstanceGuard? _singleInstance;
     private DaemonSupervisor? _supervisor;
     private OperatorPipeServer? _boundOperatorServer;
-    private DaemonSettingsWriter? _settingsWriter;
+    private readonly ManagedSettingsWriterSlot _settingsWriterSlot = new();
+    private readonly DesktopListsSyncTracker _desktopListsSyncTracker = new();
     private DesktopUsageStore? _usageStore;
     private StartupRegistration? _startupRegistration;
     private WindowsOwnerAuthenticator? _authenticator;
@@ -62,6 +63,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     public event Action? ShutdownRequested;
 
     public bool IsPrimaryInstance => _singleInstance?.IsPrimaryInstance == true;
+    public bool DesktopListsOutOfSync =>
+        _desktopListsSyncTracker.DesktopListsOutOfSync || (_boundOperatorServer?.DesktopListsOutOfSync == true);
 
     public HostCoordinator(DispatcherQueue dispatcher)
     {
@@ -516,11 +519,17 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             return;
         }
         _boundOperatorServer = server;
+        server.Ready += OnOperatorServerReady;
         server.RequestPresented += OnOperatorRequestPresented;
         server.RequestDismissed += OnOperatorRequestDismissed;
         server.DesktopOpenNoticeReceived += OnDesktopOpenNoticeReceived;
         server.ConnectionClosed += OnOperatorConnectionClosed;
         server.ChannelAttacked += OnOperatorChannelAttacked;
+        server.DesktopListsOutOfSyncChanged += OnDesktopListsOutOfSyncChanged;
+        if (_desktopListsSyncTracker.PendingLists is { } pending)
+        {
+            server.QueuePendingDesktopLists(pending);
+        }
     }
 
     private void UnbindOperatorPipeServer()
@@ -529,12 +538,34 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             return;
         }
+        _boundOperatorServer.Ready -= OnOperatorServerReady;
         _boundOperatorServer.RequestPresented -= OnOperatorRequestPresented;
         _boundOperatorServer.RequestDismissed -= OnOperatorRequestDismissed;
         _boundOperatorServer.DesktopOpenNoticeReceived -= OnDesktopOpenNoticeReceived;
         _boundOperatorServer.ConnectionClosed -= OnOperatorConnectionClosed;
         _boundOperatorServer.ChannelAttacked -= OnOperatorChannelAttacked;
+        _boundOperatorServer.DesktopListsOutOfSyncChanged -= OnDesktopListsOutOfSyncChanged;
         _boundOperatorServer = null;
+    }
+
+    private void OnOperatorServerReady() =>
+        EnqueueUi(() => ObserveTask(FlushPendingDesktopListsAsync()));
+
+    private void OnDesktopListsOutOfSyncChanged(bool outOfSync) =>
+        EnqueueUi(RefreshTrayUi);
+
+    private async Task FlushPendingDesktopListsAsync()
+    {
+        var server = _boundOperatorServer;
+        if (server is null)
+        {
+            return;
+        }
+        var flushed = await _desktopListsSyncTracker.FlushPendingAsync(server).ConfigureAwait(false);
+        if (flushed)
+        {
+            EnqueueUi(RefreshTrayUi);
+        }
     }
 
     private void OnOperatorRequestPresented(OperatorRequest request) =>
@@ -801,19 +832,20 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private void RefreshSettingsWriter()
     {
-        _settingsWriter?.Dispose();
-        _settingsWriter = null;
         var sealClient = _supervisor?.CreateSealClient();
         if (sealClient is null)
         {
+            _settingsWriterSlot.Swap(null);
             return;
         }
-        _settingsWriter = new DaemonSettingsWriter(
+        var nextWriter = new DaemonSettingsWriter(
             stateDirectory: _stateDirectory,
             sealClient: sealClient,
             isConfigReadOnlyProvider: () => _supervisor?.IsConfigReadOnly == true,
             pathResolver: WindowsPathResolver.Default,
             windowsSelf: _selfIdentity);
+        // Never dispose a previous writer while a write is in flight; swap drains retired leases cleanly.
+        _settingsWriterSlot.Swap(nextWriter);
     }
 
     private void RecordNoticeUsage(string appIdentity)
@@ -835,16 +867,30 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         string appIdentity,
         AlwaysAllowPersistGrant? persistGrant)
     {
-        var outcome = await AlwaysAllowPersistenceCoordinator
-            .ExecuteAsync(
-                grant: persistGrant,
-                requestId: requestId,
-                appIdentity: appIdentity,
-                writer: _settingsWriter,
-                operatorSender: _boundOperatorServer,
-                usageStore: _usageStore,
-                effectivePermabanIds: _supervisor?.LastEnforcedPermaban)
-            .ConfigureAwait(false);
+        AlwaysAllowCoordinationOutcome outcome;
+        try
+        {
+            using var lease = _settingsWriterSlot.AcquireLease();
+            outcome = await AlwaysAllowPersistenceCoordinator
+                .ExecuteAsync(
+                    grant: persistGrant,
+                    requestId: requestId,
+                    appIdentity: appIdentity,
+                    writer: lease?.Writer,
+                    operatorSender: _boundOperatorServer,
+                    usageStore: _usageStore,
+                    effectivePermabanIds: _supervisor?.LastEnforcedPermaban,
+                    syncTracker: _desktopListsSyncTracker)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            outcome = new AlwaysAllowCoordinationOutcome(
+                DesktopAlwaysAllowPersistResult.Failed,
+                SentDesktopLists: false,
+                RecordedUsage: false,
+                ErrorCode: DaemonSettingsWriter.MapExceptionToValueFreeErrorCode(ex));
+        }
 
         EnqueueUi(() =>
         {
@@ -853,7 +899,22 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 return;
             }
             var effects = _promptFlow.PersistenceFinished(requestId, outcome.PersistResult);
+            if (outcome.PersistResult == DesktopAlwaysAllowPersistResult.Saved && outcome.DesktopListsOutOfSync)
+            {
+                // Saved to disk, but live pipe delivery failed: do NOT claim the allow is live immediately;
+                // report honest pending-sync / restart wording until reconnect resend succeeds.
+                var pendingNotice = LocalizedAppStrings.Render(_strings, "settings-write.saved-after-restart");
+                var adjusted = new List<PromptUIEffect>(effects.Count);
+                foreach (var effect in effects)
+                {
+                    adjusted.Add(effect.Kind == PromptUIEffectKind.Notice
+                        ? PromptUIEffect.FromNotice(pendingNotice)
+                        : effect);
+                }
+                effects = adjusted;
+            }
             ApplyPromptEffects(effects);
+            RefreshTrayUi();
         });
     }
 
@@ -1042,8 +1103,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _toastAdapter?.Dispose();
         _toastAdapter = null;
 
-        _settingsWriter?.Dispose();
-        _settingsWriter = null;
+        _settingsWriterSlot.Dispose();
 
         if (_supervisor is not null)
         {
@@ -1080,8 +1140,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _trayIcon = null;
         _toastAdapter?.Dispose();
         _toastAdapter = null;
-        _settingsWriter?.Dispose();
-        _settingsWriter = null;
+        _settingsWriterSlot.Dispose();
         _supervisor?.Dispose();
         _supervisor = null;
         _singleInstance?.Dispose();

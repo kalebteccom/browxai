@@ -20,9 +20,25 @@ using Xunit;
 namespace Browxai.Core.Tests;
 
 /// <summary>
+/// Explicit conditional xUnit fact for live Windows NTFS/Win32 kernel tests so non-Windows
+/// runners report explicit skips instead of silent early-return passes (RFC 0028 W3b1).
+/// </summary>
+internal sealed class WindowsOnlyFactAttribute : FactAttribute
+{
+    public WindowsOnlyFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = "Requires Windows NTFS and Win32 kernel security APIs.";
+        }
+    }
+}
+
+/// <summary>
 /// Unit and live Windows NTFS integration tests for RFC 0028 Slice W3b1:
 /// <see cref="DaemonSettingsWriter"/>, <see cref="DesktopUsageStore"/>,
-/// <see cref="AlwaysAllowPersistenceCoordinator"/>, and
+/// <see cref="AlwaysAllowPersistenceCoordinator"/>, <see cref="ManagedSettingsWriterSlot"/>,
+/// <see cref="DesktopListsSyncTracker"/>, and
 /// <see cref="OperatorPipeServer.SendDesktopListsAsync"/> (S1, S5, S6, S7, S8, S9, S13).
 /// </summary>
 public sealed class WindowsDaemonSettingsWriterTests
@@ -208,23 +224,44 @@ public sealed class WindowsDaemonSettingsWriterTests
         public PrivateFileReadResult ReadBounded(string filePath, int maxBytes) =>
             _inner.ReadBounded(filePath, maxBytes);
 
-        public void WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
+        public PrivateFileWriteResult WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
         {
             if (FailNextWriteWithIo)
             {
                 FailNextWriteWithIo = false;
                 throw new IOException("Injected ReplaceFileW failure after seal-write.");
             }
-            _inner.WriteAtomicWithBackup(filePath, backupPath, data);
-            WriteSuccessCount++;
-            OnAfterWriteSuccess?.Invoke(filePath);
+            var res = _inner.WriteAtomicWithBackup(filePath, backupPath, data);
+            if (res.Kind != PostReplaceDaclOutcomeKind.RolledBackToBackup)
+            {
+                WriteSuccessCount++;
+                OnAfterWriteSuccess?.Invoke(filePath);
+            }
+            return res;
         }
+    }
+
+    private sealed class ThrowingFileStore : IPrivateSettingsFileStore
+    {
+        private readonly Exception _toThrow;
+        public ThrowingFileStore(Exception toThrow) => _toThrow = toThrow;
+        public PrivateFileReadResult ReadBounded(string filePath, int maxBytes) => throw _toThrow;
+        public PrivateFileWriteResult WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data) => throw _toThrow;
+    }
+
+    private sealed class ThrowingPathResolver : IWindowsPathResolver
+    {
+        private readonly Exception _toThrow;
+        public ThrowingPathResolver(Exception toThrow) => _toThrow = toThrow;
+        public PathResolutionResult ResolveFinalCanonicalPath(string rawPath) => throw _toThrow;
+        public PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 3) => throw _toThrow;
     }
 
     private sealed class RecordingDesktopListsSender : IOperatorDesktopListsSender
     {
         public bool IsReady { get; set; } = true;
         public bool ShouldSucceed { get; set; } = true;
+        public bool DesktopListsOutOfSync { get; private set; }
         public List<OperatorDesktopLists> SentLists { get; } = [];
         public Action<OperatorDesktopLists>? OnSend { get; set; }
 
@@ -232,7 +269,9 @@ public sealed class WindowsDaemonSettingsWriterTests
         {
             SentLists.Add(lists);
             OnSend?.Invoke(lists);
-            return Task.FromResult(IsReady && ShouldSucceed);
+            var ok = IsReady && ShouldSucceed;
+            DesktopListsOutOfSync = !ok;
+            return Task.FromResult(ok);
         }
     }
 
@@ -325,33 +364,12 @@ public sealed class WindowsDaemonSettingsWriterTests
         return (flow, persistEffect.PersistGrant!, req);
     }
 
-    // --- 1. Live Windows NTFS atomic D:P replace + .bak + RID-500 LA compatibility ---
+    // --- 1. Live Windows NTFS atomic D:P replace + .bak + Win32 EqualSid verification ---
 
-    [Fact]
-    public void Rid500LocalAdminSddlAliasAcceptedStrictlyForRid500Sid()
-    {
-        const string rid500Sid = "S-1-5-21-123456789-987654321-111222333-500";
-        const string normalUserSid = "S-1-5-21-123456789-987654321-111222333-1001";
-
-        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", rid500Sid));
-        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"O:{rid500Sid}D:P(A;;GA;;;{rid500Sid})", rid500Sid));
-        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAG:BAD:P(A;;FA;;;LA)", rid500Sid));
-        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x0012019b;;;LA)", rid500Sid, singleInstance: true));
-
-        // Normal non-RID-500 user MUST still strictly reject LA ownership or ACEs!
-        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", normalUserSid));
-        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;FA;;;LA)", normalUserSid));
-        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x0012019b;;;LA)", normalUserSid, singleInstance: true));
-    }
-
-    [Fact]
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
     public async Task LiveNtfsAtomicDpWriteAndBackupReplacementEnforcesOwnerOnlyAcls()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         await RunLiveNtfsAtomicDpWriteTestWin32();
     }
 
@@ -398,6 +416,9 @@ public sealed class WindowsDaemonSettingsWriterTests
             var backupSddl = WindowsSecurityPrimitives.ReadPathOwnerAndDaclSddl(writer.BackupPath);
             Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(targetSddl2, ownSid));
             Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(backupSddl, ownSid));
+            Assert.True(WindowsSecurityPrimitives.VerifyPathOwnerOnlyEqualSid(writer.SettingsPath, ownSid));
+            Assert.True(WindowsSecurityPrimitives.VerifyPathOwnerOnlyEqualSid(writer.BackupPath, ownSid));
+            Assert.False(WindowsSecurityPrimitives.VerifyPathOwnerOnlyEqualSid(writer.SettingsPath, "S-1-5-18"));
             Assert.Equal(firstRes.WrittenBytes, File.ReadAllBytes(writer.BackupPath));
             Assert.Equal(secondRes.WrittenBytes, File.ReadAllBytes(writer.SettingsPath));
 
@@ -413,14 +434,10 @@ public sealed class WindowsDaemonSettingsWriterTests
 
     // --- 2. Live NTFS junction / reparse-point refusal & 8 MiB read cap ---
 
-    [Fact]
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
     public async Task LiveNtfsReparsePointJunctionIsRefusedOnReadAndWrite()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         await RunLiveNtfsJunctionRefusalTestWin32();
     }
 
@@ -1064,14 +1081,10 @@ public sealed class WindowsDaemonSettingsWriterTests
 
     // --- 8. Live OperatorPipeServer.SendDesktopListsAsync over hardened Windows named pipe ---
 
-    [Fact]
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
     public async Task LiveOperatorPipeSendDesktopListsDeliversFrameAndHandlesDisconnectSafely()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         await RunLiveSendDesktopListsPipeTestWin32();
     }
 
@@ -1256,6 +1269,399 @@ public sealed class WindowsDaemonSettingsWriterTests
         Assert.Contains("highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled", code, StringComparison.Ordinal);
         Assert.Contains("alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled", code, StringComparison.Ordinal);
         Assert.Contains("AlwaysAllowPersistenceCoordinator", code, StringComparison.Ordinal);
+        Assert.Contains("ManagedSettingsWriterSlot", code, StringComparison.Ordinal);
+        Assert.Contains("DesktopListsSyncTracker", code, StringComparison.Ordinal);
         Assert.DoesNotContain("_ = ", code, StringComparison.Ordinal);
+    }
+
+    // --- 10. Finding #1: Post-replace DACL failure -> deterministic rollback (StaleGeneration) AND rollback-failure -> Saved+Warning ---
+
+    [Fact]
+    public async Task PostReplaceDaclFailureRollsBackFromBackupToStaleGenerationAndNeverLeavesAllowLive()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 0) { StoreKind = SealKeyStoreReadKind.Missing };
+            var initial = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            byte[] gen1Bytes;
+            using (var seedWriter = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var seed = await seedWriter.WriteSettingsAsync(null, initial);
+                Assert.True(seed.Ok);
+                gen1Bytes = seed.WrittenBytes!;
+            }
+
+            // Inject a post-replace DACL failure AFTER ReplaceFileW swapped on disk; rollback restores .bak!
+            var postDaclFailStore = new WindowsPrivateSettingsFileStore(
+                ownerSidProvider: null,
+                afterReplaceBeforePostDaclHook: (_, _) => throw new UnauthorizedAccessException("Injected post-replace DACL failure."));
+            var sender = new RecordingDesktopListsSender();
+            var usageStore = new DesktopUsageStore(stateDir);
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient, fileStore: postDaclFailStore);
+
+            var (flow, grant, _) = MintGrantViaPromptFlow("req_postdacl_rb", SampleAppA);
+            var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                grant, "req_postdacl_rb", SampleAppA, writer, sender, usageStore);
+
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+            Assert.Equal("post-replace-dacl-rolled-back", outcome.ErrorCode);
+            Assert.False(outcome.SentDesktopLists);
+            Assert.Empty(sender.SentLists);
+
+            // Disk holds prior generation 1 bytes (no SampleAppA live on disk!) and fails closed as StaleGeneration.
+            Assert.Equal(gen1Bytes, File.ReadAllBytes(writer.SettingsPath));
+            var readAfter = await writer.ReadSettingsWithSealAsync();
+            Assert.True(readAfter.Ok);
+            Assert.Equal(DesktopSealVerificationKind.Failed, readAfter.SealVerification.Kind);
+            Assert.Equal(DesktopSealFailureReason.StaleGeneration, readAfter.SealVerification.FailureReason);
+            Assert.Null(readAfter.ScrubbedBaseline.DesktopAlwaysAllow);
+
+            var effects = flow.PersistenceFinished("req_postdacl_rb", outcome.PersistResult);
+            var ans = Assert.Single(effects, e => e.Kind == PromptUIEffectKind.Answer);
+            Assert.Equal(OperatorDecision.Approve, ans.Answer!.Decision);
+            Assert.Equal(OperatorRemember.Failed, ans.Answer.Remember);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task PostReplaceDaclFailureWithFailedRollbackReportsSavedWithWarningAndNeverLiesFailed()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 0) { StoreKind = SealKeyStoreReadKind.Missing };
+            var initial = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            using (var seedWriter = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var seed = await seedWriter.WriteSettingsAsync(null, initial);
+                Assert.True(seed.Ok);
+            }
+
+            // Inject BOTH post-replace DACL failure AND rollback failure -> new sealed allow remains live on disk!
+            var unrollbackableStore = new WindowsPrivateSettingsFileStore(
+                ownerSidProvider: null,
+                afterReplaceBeforePostDaclHook: (_, _) => throw new UnauthorizedAccessException("Injected post-replace DACL failure."),
+                rollbackOverride: (_, _) => false);
+            var sender = new RecordingDesktopListsSender();
+            var usageStore = new DesktopUsageStore(stateDir);
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient, fileStore: unrollbackableStore);
+
+            var (_, grant, _) = MintGrantViaPromptFlow("req_postdacl_warn", SampleAppA);
+            var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                grant, "req_postdacl_warn", SampleAppA, writer, sender, usageStore);
+
+            // Must return Saved with non-empty warning code (NEVER lying Remember: Failed while allow is live!).
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Saved, outcome.PersistResult);
+            Assert.False(string.IsNullOrWhiteSpace(outcome.WarningCode));
+            Assert.Equal("post-replace-dacl-warning", outcome.WarningCode);
+            var parsedDisk = DaemonSettingsParser.Parse(File.ReadAllBytes(writer.SettingsPath), DoctorFindingPlatform.Windows);
+            Assert.True(parsedDisk.IsSuccess);
+            Assert.Contains(parsedDisk.Settings!.DesktopAlwaysAllow!, e => e.Id == SampleAppA);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 11. Finding #2: Catch-all exception safety + concurrent writer-slot swap drain ---
+
+    [Fact]
+    public async Task PersistAlwaysAllowMapsEveryExceptionClassToRememberFailedAndAnswersDaemon()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sender = new RecordingDesktopListsSender();
+            var usageStore = new DesktopUsageStore(stateDir);
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+
+            var cases = new (string ReqId, Func<DaemonSettingsWriter> BuildWriter, string ExpectedCode)[]
+            {
+                (
+                    "req_ex_invop",
+                    () => new DaemonSettingsWriter(stateDir, sealClient, fileStore: new ThrowingFileStore(new InvalidOperationException("boom"))),
+                    "invalid-operation"
+                ),
+                (
+                    "req_ex_arg",
+                    () => new DaemonSettingsWriter(stateDir, sealClient, fileStore: new ThrowingFileStore(new ArgumentException("bad-arg"))),
+                    "invalid-argument"
+                ),
+                (
+                    "req_ex_disposed",
+                    () =>
+                    {
+                        var w = new DaemonSettingsWriter(stateDir, sealClient);
+                        w.Dispose();
+                        return w;
+                    },
+                    "writer-disposed"
+                ),
+                (
+                    "req_ex_resolver",
+                    () => new DaemonSettingsWriter(stateDir, sealClient, pathResolver: new ThrowingPathResolver(new InvalidOperationException("resolver-fault"))),
+                    "invalid-operation"
+                ),
+            };
+
+            foreach (var (reqId, buildWriter, expectedCode) in cases)
+            {
+                var (flow, grant, _) = MintGrantViaPromptFlow(reqId, SampleAppA);
+                using var writer = buildWriter();
+                var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    grant, reqId, SampleAppA, writer, sender, usageStore);
+
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+                Assert.Equal(expectedCode, outcome.ErrorCode);
+                Assert.False(outcome.SentDesktopLists);
+                Assert.Empty(sender.SentLists);
+
+                var effects = flow.PersistenceFinished(reqId, outcome.PersistResult);
+                var ans = Assert.Single(effects, e => e.Kind == PromptUIEffectKind.Answer);
+                Assert.Equal(OperatorDecision.Approve, ans.Answer!.Decision);
+                Assert.Equal(OperatorRemember.Failed, ans.Answer.Remember);
+            }
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentRefreshSettingsWriterSwapNeverDisposesWriterWithInFlightPersist()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var enteredToctou = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowProceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var sealClient1 = new FakeSealClient(initialGeneration: 1);
+            var sealClient2 = new FakeSealClient(initialGeneration: 1);
+            var writer1 = new DaemonSettingsWriter(
+                stateDir,
+                sealClient1,
+                beforeToctouReReadHook: () =>
+                {
+                    enteredToctou.TrySetResult();
+                    allowProceed.Task.GetAwaiter().GetResult();
+                });
+            var writer2 = new DaemonSettingsWriter(stateDir, sealClient2);
+
+            using var slot = new ManagedSettingsWriterSlot();
+            slot.Swap(writer1);
+
+            var (_, grant, _) = MintGrantViaPromptFlow("req_race_swap", SampleAppA);
+            var sender = new RecordingDesktopListsSender();
+            var usageStore = new DesktopUsageStore(stateDir);
+
+            // Start in-flight persist holding a lease on writer1.
+            var persistTask = Task.Run(async () =>
+            {
+                using var lease = slot.AcquireLease();
+                return await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    grant, "req_race_swap", SampleAppA, lease?.Writer, sender, usageStore);
+            });
+
+            await enteredToctou.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            // Swap in writer2 WHILE writer1 has an active in-flight write!
+            slot.Swap(writer2);
+            Assert.False(writer1.IsDisposed);
+
+            // Release writer1 to complete its in-flight write cleanly.
+            allowProceed.TrySetResult();
+            var outcome = await persistTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Saved, outcome.PersistResult);
+            Assert.True(outcome.SentDesktopLists);
+
+            // Once the in-flight lease exited, retired writer1 is disposed automatically while writer2 stays live!
+            Assert.True(writer1.IsDisposed);
+            Assert.False(writer2.IsDisposed);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 12. Finding #4: Pipe write serialization + DesktopListsOutOfSync reconnect resend ---
+
+    [Fact]
+    public async Task FailedDesktopListsSendStaysOutOfSyncAndResendsAutomaticallyOnReconnect()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient);
+            var disconnectedSender = new RecordingDesktopListsSender { IsReady = false, ShouldSucceed = false };
+            var usageStore = new DesktopUsageStore(stateDir);
+            var syncTracker = new DesktopListsSyncTracker();
+
+            var (_, grant, _) = MintGrantViaPromptFlow("req_oos_1", SampleAppA);
+            var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                grant, "req_oos_1", SampleAppA, writer, disconnectedSender, usageStore, syncTracker: syncTracker);
+
+            // Saved to disk, send failed -> MUST remain DesktopListsOutOfSync == true!
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Saved, outcome.PersistResult);
+            Assert.False(outcome.SentDesktopLists);
+            Assert.True(outcome.DesktopListsOutOfSync);
+            Assert.True(syncTracker.DesktopListsOutOfSync);
+            Assert.NotNull(syncTracker.PendingLists);
+
+            // Failed reconnect resend MUST keep DesktopListsOutOfSync == true!
+            var flakyReconnect = new RecordingDesktopListsSender { IsReady = true, ShouldSucceed = false };
+            Assert.False(await syncTracker.FlushPendingAsync(flakyReconnect));
+            Assert.True(syncTracker.DesktopListsOutOfSync);
+
+            // Healthy authenticated reconnect automatically resends and clears ONLY after write succeeds!
+            var healthyReconnect = new RecordingDesktopListsSender { IsReady = true, ShouldSucceed = true };
+            Assert.True(await syncTracker.FlushPendingAsync(healthyReconnect));
+            Assert.False(syncTracker.DesktopListsOutOfSync);
+            Assert.Null(syncTracker.PendingLists);
+            var resent = Assert.Single(healthyReconnect.SentLists);
+            Assert.Contains(SampleAppA, resent.AlwaysAllow);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
+    public async Task LiveOperatorPipeSerializesConcurrentWritesAndResendsPendingDesktopListsOnReady()
+    {
+        await RunLiveConcurrentPipeSerializationAndReconnectTestWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunLiveConcurrentPipeSerializationAndReconnectTestWin32()
+    {
+        var ownPid = (uint)Environment.ProcessId;
+        await using var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
+            Token: PipeTestToken,
+            ExpectedDaemonPid: ownPid));
+
+        // Queue pending desktop lists BEFORE ready -> must remain out-of-sync until authenticated reconnect writes them!
+        var queuedLists = new OperatorDesktopLists([SampleAppA], [SampleBanA]);
+        server.QueuePendingDesktopLists(queuedLists);
+        Assert.True(server.DesktopListsOutOfSync);
+
+        var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Ready += () => readyTcs.TrySetResult();
+
+        var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
+        using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await client.ConnectAsync(3_000);
+        using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
+
+        var cNonce = OperatorHandshakeStateMachine.GenerateCsprngNonceHex();
+        await client.WriteAsync(OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+        {
+            ["type"] = "hello",
+            ["nonce"] = cNonce,
+            ["browxai"] = "0.29.1",
+            ["pid"] = (int)ownPid,
+        })!);
+        await client.FlushAsync();
+
+        var welcomeLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(welcomeLine);
+        using var wDoc = JsonDocument.Parse(welcomeLine!);
+        var sNonce = wDoc.RootElement.GetProperty("nonce").GetString()!;
+        var proof = OperatorChannelProtocol.ComputeHandshakeProof(PipeTestToken, OperatorProofRole.Browxai, cNonce, sNonce);
+        await client.WriteAsync(OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+        {
+            ["type"] = "auth",
+            ["proof"] = proof,
+        })!);
+        await client.FlushAsync();
+
+        // Expect "ready" followed automatically by the queued "desktop-lists" resend!
+        var readyLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(readyLine);
+        var autoResentLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(autoResentLine);
+        using (var autoDoc = JsonDocument.Parse(autoResentLine!))
+        {
+            Assert.Equal("desktop-lists", autoDoc.RootElement.GetProperty("type").GetString());
+            Assert.Equal(SampleAppA, autoDoc.RootElement.GetProperty("alwaysAllow")[0].GetString());
+        }
+        await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(server.DesktopListsOutOfSync);
+
+        // Hammer concurrent SendDesktopListsAsync writes in parallel -> every frame must arrive intact (zero interleaving)!
+        const int concurrentCount = 12;
+        var writeTasks = Enumerable.Range(0, concurrentCount)
+            .Select(i => server.SendDesktopListsAsync(new OperatorDesktopLists(
+                [$@"path:C:\Tools\App{i:D2}\app{i:D2}.exe"],
+                [SampleBanA])))
+            .ToArray();
+
+        var receivedFrames = new List<string>();
+        for (var i = 0; i < concurrentCount; i++)
+        {
+            var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(line);
+            using var doc = JsonDocument.Parse(line!);
+            Assert.Equal("desktop-lists", doc.RootElement.GetProperty("type").GetString());
+            receivedFrames.Add(doc.RootElement.GetProperty("alwaysAllow")[0].GetString()!);
+        }
+
+        var results = await Task.WhenAll(writeTasks);
+        Assert.All(results, Assert.True);
+        Assert.Equal(concurrentCount, receivedFrames.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.False(server.DesktopListsOutOfSync);
+    }
+
+    // --- 13. Finding #6: DesktopUsageStore preserves coalesced pending updates across multi-app flushes ---
+
+    [Fact]
+    public void DesktopUsageStoreCoalescedMultiAppUpdatesPreserveAllPendingTimestamps()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var t0 = new DateTimeOffset(2026, 4, 20, 12, 0, 0, TimeSpan.Zero);
+            var store = new DesktopUsageStore(stateDir, coalesceInterval: TimeSpan.FromSeconds(60));
+
+            // App A first use at t0 -> flushed to disk.
+            var r1 = store.RecordUse(SampleAppA, t0, forceWrite: false);
+            Assert.True(r1.Ok && r1.FlushedToDisk);
+
+            // App A second use at t0 + 15s -> coalesced in memory (not flushed yet).
+            var r2 = store.RecordUse(SampleAppA, t0.AddSeconds(15), forceWrite: false);
+            Assert.True(r2.Ok && !r2.FlushedToDisk);
+
+            // App B first use at t0 + 25s -> triggers disk flush, MUST merge pending App A @ t0+15s!
+            var r3 = store.RecordUse(SampleAppB, t0.AddSeconds(25), forceWrite: false);
+            Assert.True(r3.Ok && r3.FlushedToDisk);
+
+            var diskRead = store.Read();
+            Assert.True(diskRead.Ok);
+            Assert.Equal(DesktopIdentity.FormatDesktopTimestamp(t0.AddSeconds(15)), diskRead.Usage.Apps[SampleAppA.ToLowerInvariant()]);
+            Assert.Equal(DesktopIdentity.FormatDesktopTimestamp(t0.AddSeconds(25)), diskRead.Usage.Apps[SampleAppB.ToLowerInvariant()]);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
     }
 }

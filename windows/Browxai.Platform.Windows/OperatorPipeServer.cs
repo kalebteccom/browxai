@@ -70,6 +70,7 @@ internal sealed class MonotonicRejectionBudget
 public interface IOperatorDesktopListsSender
 {
     bool IsReady { get; }
+    bool DesktopListsOutOfSync { get; }
     Task<bool> SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default);
 }
 
@@ -110,6 +111,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private readonly OperatorHandshakeStateMachine _machine;
     private readonly MonotonicRejectionBudget _rejectionBudget;
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _pidReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _requireExpectedPidBeforeVerify;
@@ -118,6 +120,8 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     private Task? _serveTask;
     private uint? _expectedDaemonPid;
     private ulong? _expectedDaemonStartTime100ns;
+    private bool _desktopListsOutOfSync;
+    private OperatorDesktopLists? _pendingDesktopLists;
     private bool _disposed;
 
     public string PipeName { get; }
@@ -143,6 +147,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
     public event Action<OperatorCloseReason>? ConnectionClosed;
     public event Action<string>? PeerRejected;
     public event Action<string>? ChannelAttacked;
+    public event Action<bool>? DesktopListsOutOfSyncChanged;
 
     private OperatorPipeServer(
         string pipeName,
@@ -279,39 +284,92 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         {
             lock (_gate)
             {
-                return _disposed || _machine.DesktopListsOutOfSync;
+                return _desktopListsOutOfSync || (!_disposed && _machine.DesktopListsOutOfSync);
             }
         }
+    }
+
+    /// <summary>
+    /// Queue an updated <see cref="OperatorDesktopLists"/> payload to be sent automatically
+    /// as soon as this server completes mutual authentication (<see cref="IsReady"/>).
+    /// Marks <see cref="DesktopListsOutOfSync"/> true until the pipe write succeeds.
+    /// </summary>
+    public void QueuePendingDesktopLists(OperatorDesktopLists lists)
+    {
+        ArgumentNullException.ThrowIfNull(lists);
+        lock (_gate)
+        {
+            _pendingDesktopLists = lists;
+            _desktopListsOutOfSync = true;
+        }
+        DesktopListsOutOfSyncChanged?.Invoke(true);
     }
 
     public async Task<bool> SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(lists);
-        IReadOnlyList<OperatorServerEffect> effects;
+        byte[]? frameBytes = null;
         lock (_gate)
         {
-            if (_disposed || _stream is null)
+            // Never clear DesktopListsOutOfSync before the pipe write actually succeeds!
+            _pendingDesktopLists = lists;
+            _desktopListsOutOfSync = true;
+
+            if (_disposed || _stream is null || !_machine.IsReady)
             {
-                return false;
+                if (!_disposed)
+                {
+                    _ = _machine.SendDesktopLists(lists);
+                }
+                goto NotifyOutOfSync;
             }
-            if (!_machine.IsReady)
+            var effects = _machine.SendDesktopLists(lists);
+            foreach (var effect in effects)
             {
-                _ = _machine.SendDesktopLists(lists);
-                return false;
+                if (effect.Kind == OperatorServerEffectKind.Send && effect.FrameBytes is { Length: > 0 })
+                {
+                    frameBytes = effect.FrameBytes;
+                    break;
+                }
             }
-            effects = _machine.SendDesktopLists(lists);
         }
-        if (effects.Count == 0)
+
+        if (frameBytes is null)
         {
-            return false;
+            goto NotifyOutOfSync;
         }
-        var shouldClose = await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
-        if (shouldClose)
+
+        var wrote = await WriteFrameSerializedAsync(frameBytes, ct).ConfigureAwait(false);
+        if (!wrote)
         {
             DisconnectAndClosePipe();
-            return false;
+            goto NotifyOutOfSync;
+        }
+
+        bool cleared;
+        lock (_gate)
+        {
+            // Clear out-of-sync strictly AFTER write + flush succeeded and only if no newer list superseded it.
+            if (ReferenceEquals(_pendingDesktopLists, lists))
+            {
+                _pendingDesktopLists = null;
+                _desktopListsOutOfSync = false;
+                cleared = true;
+            }
+            else
+            {
+                cleared = false;
+            }
+        }
+        if (cleared)
+        {
+            DesktopListsOutOfSyncChanged?.Invoke(false);
         }
         return true;
+
+    NotifyOutOfSync:
+        DesktopListsOutOfSyncChanged?.Invoke(true);
+        return false;
     }
 
     [SupportedOSPlatform("windows")]
@@ -594,22 +652,10 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             {
                 case OperatorServerEffectKind.Send when effect.FrameBytes is { Length: > 0 }:
                 {
-                    Stream? stream;
-                    lock (_gate)
+                    var wrote = await WriteFrameSerializedAsync(effect.FrameBytes, ct).ConfigureAwait(false);
+                    if (!wrote)
                     {
-                        stream = _stream;
-                    }
-                    if (stream is not null)
-                    {
-                        try
-                        {
-                            await stream.WriteAsync(effect.FrameBytes.AsMemory(), ct).ConfigureAwait(false);
-                            await stream.FlushAsync(ct).ConfigureAwait(false);
-                        }
-                        catch
-                        {
-                            shouldClose = true;
-                        }
+                        shouldClose = true;
                     }
                     break;
                 }
@@ -625,6 +671,15 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                 case OperatorServerEffectKind.Event when effect.Event is not null:
                     if (effect.Event.Kind == OperatorServerEventKind.Ready)
                     {
+                        OperatorDesktopLists? pending;
+                        lock (_gate)
+                        {
+                            pending = _pendingDesktopLists;
+                        }
+                        if (pending is not null)
+                        {
+                            await SendDesktopListsAsync(pending, ct).ConfigureAwait(false);
+                        }
                         Ready?.Invoke();
                     }
                     else if (effect.Event.Kind == OperatorServerEventKind.Closed && effect.Event.CloseReason.HasValue)
@@ -638,6 +693,58 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             }
         }
         return shouldClose;
+    }
+
+    /// <summary>
+    /// Serialize every pipe frame write behind a single async <see cref="SemaphoreSlim"/>
+    /// so concurrent <c>SendDesktopListsAsync</c>, <c>AnswerAsync</c>, and handshake/shutdown
+    /// writes can never interleave partial JSON lines on the named pipe.
+    /// </summary>
+    private async Task<bool> WriteFrameSerializedAsync(byte[] frameBytes, CancellationToken ct)
+    {
+        try
+        {
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+
+        try
+        {
+            Stream? stream;
+            lock (_gate)
+            {
+                stream = _stream;
+            }
+            if (stream is null)
+            {
+                return false;
+            }
+            await stream.WriteAsync(frameBytes.AsMemory(), ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                _writeLock.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore if disposed during teardown.
+            }
+        }
     }
 
     private void DisconnectAndClosePipe()
@@ -706,6 +813,7 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
             _machine.Dispose();
         }
         _cts.Dispose();
+        _writeLock.Dispose();
     }
 
     public void Dispose()

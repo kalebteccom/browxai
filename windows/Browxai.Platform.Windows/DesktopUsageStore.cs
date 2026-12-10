@@ -1,7 +1,9 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Browxai.Core;
 
 namespace Browxai.Platform.Windows;
@@ -37,6 +39,9 @@ public sealed record DesktopUsageWriteOutcome(
 /// - Enforces the 256-entry and 64 KiB caps strictly.
 /// - Refuses reparse points across directory chain and target, verifies owner SID, and
 ///   commits atomically with an owner-only <c>O:&lt;sid&gt;D:P(A;;GA;;;&lt;sid&gt;)</c> NTFS DACL.
+/// - Merges all pending coalesced in-memory updates over disk state (taking the newer
+///   timestamp per canonical identity) before flushing so rapid multi-app updates are
+///   never lost when re-reading from disk.
 /// </summary>
 public sealed class DesktopUsageStore
 {
@@ -45,6 +50,7 @@ public sealed class DesktopUsageStore
     private readonly WindowsRuntimeSelfIdentity? _windowsSelf;
     private readonly Func<DateTimeOffset> _utcNowProvider;
     private readonly DesktopUsageWriteCoalescer _coalescer;
+    private readonly Dictionary<string, DateTimeOffset> _pendingUpdates = new(StringComparer.Ordinal);
     private readonly object _gate = new();
 
     public string StateDirectory => _stateDirectory;
@@ -83,8 +89,9 @@ public sealed class DesktopUsageStore
     /// <summary>
     /// Record a last-used UTC timestamp for <paramref name="appIdentity"/>. When
     /// <paramref name="forceWrite"/> is true (used after P8 Always Allow persistence),
-    /// writes atomically immediately; when false, coalesces writes per app identity
-    /// using <see cref="DesktopUsageWriteCoalescer"/>.
+    /// merges all pending coalesced entries over disk state and flushes atomically;
+    /// when false, coalesces writes per app identity via <see cref="DesktopUsageWriteCoalescer"/>
+    /// while retaining every pending update in memory until the next flush.
     /// </summary>
     public DesktopUsageWriteOutcome RecordUse(
         string appIdentity,
@@ -99,45 +106,41 @@ public sealed class DesktopUsageStore
         lock (_gate)
         {
             var timestamp = utcNow ?? _utcNowProvider();
+            var singleCheck = DesktopUsageModel.RecordUse(
+                DesktopAppUsage.Empty,
+                appIdentity,
+                timestamp,
+                DoctorFindingPlatform.Windows,
+                _windowsSelf);
+            if (singleCheck is null || singleCheck.Apps.Count != 1)
+            {
+                return DesktopUsageWriteOutcome.Failure("invalid-entry");
+            }
+            var canonicalKey = singleCheck.Apps.Keys.First();
+
             var existingRead = ReadCore();
             if (!existingRead.Ok && IsSecurityReadFailure(existingRead.ErrorCode))
             {
                 return DesktopUsageWriteOutcome.Failure(existingRead.ErrorCode ?? "file-read-failed");
             }
 
-            var baseUsage = existingRead.Ok ? existingRead.Usage : DesktopAppUsage.Empty;
-            if (!forceWrite)
-            {
-                if (!_coalescer.RecordAndShouldFlush(appIdentity, timestamp))
-                {
-                    var inMem = DesktopUsageModel.RecordUse(
-                        baseUsage,
-                        appIdentity,
-                        timestamp,
-                        DoctorFindingPlatform.Windows,
-                        _windowsSelf);
-                    return inMem is not null
-                        ? DesktopUsageWriteOutcome.Success(inMem, flushed: false)
-                        : DesktopUsageWriteOutcome.Failure("invalid-entry", baseUsage);
-                }
-            }
-            else
-            {
-                _ = _coalescer.RecordAndShouldFlush(appIdentity, timestamp);
-            }
+            // Retain this update in _pendingUpdates (taking newer timestamp per canonical identity).
+            RecordPendingUpdate(canonicalKey, timestamp);
 
-            var updated = DesktopUsageModel.RecordUse(
-                baseUsage,
-                appIdentity,
-                timestamp,
-                DoctorFindingPlatform.Windows,
-                _windowsSelf);
-            if (updated is null)
+            var baseUsage = existingRead.Ok ? existingRead.Usage : DesktopAppUsage.Empty;
+            var shouldFlush = _coalescer.RecordAndShouldFlush(appIdentity, timestamp);
+            var merged = MergePendingOverBase(baseUsage);
+            if (merged is null)
             {
                 return DesktopUsageWriteOutcome.Failure("invalid-entry", baseUsage);
             }
 
-            var encoded = DesktopUsageModel.Encode(updated, DoctorFindingPlatform.Windows, _windowsSelf);
+            if (!forceWrite && !shouldFlush)
+            {
+                return DesktopUsageWriteOutcome.Success(merged, flushed: false);
+            }
+
+            var encoded = DesktopUsageModel.Encode(merged, DoctorFindingPlatform.Windows, _windowsSelf);
             if (encoded is null)
             {
                 return DesktopUsageWriteOutcome.Failure("usage-encode-failed", baseUsage);
@@ -145,8 +148,15 @@ public sealed class DesktopUsageStore
 
             try
             {
-                _fileStore.WriteAtomicWithBackup(FilePath, backupPath: null, encoded);
-                return DesktopUsageWriteOutcome.Success(updated, flushed: true);
+                var writeResult = _fileStore.WriteAtomicWithBackup(FilePath, backupPath: null, encoded);
+                if (writeResult.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+                {
+                    return DesktopUsageWriteOutcome.Failure(
+                        writeResult.WarningCode ?? "post-replace-dacl-rolled-back",
+                        baseUsage);
+                }
+                _pendingUpdates.Clear();
+                return DesktopUsageWriteOutcome.Success(merged, flushed: true);
             }
             catch (UnauthorizedAccessException)
             {
@@ -156,7 +166,58 @@ public sealed class DesktopUsageStore
             {
                 return DesktopUsageWriteOutcome.Failure("file-replace-failed", baseUsage);
             }
+            catch
+            {
+                return DesktopUsageWriteOutcome.Failure("file-replace-failed", baseUsage);
+            }
         }
+    }
+
+    private void RecordPendingUpdate(string canonicalKey, DateTimeOffset timestamp)
+    {
+        if (!_pendingUpdates.TryGetValue(canonicalKey, out var existing) || timestamp > existing)
+        {
+            _pendingUpdates[canonicalKey] = timestamp;
+        }
+        if (_pendingUpdates.Count > DesktopUsageModel.MaxEntries)
+        {
+            var oldestKeys = _pendingUpdates
+                .OrderBy(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Take(_pendingUpdates.Count - DesktopUsageModel.MaxEntries)
+                .Select(kv => kv.Key)
+                .ToList();
+            foreach (var k in oldestKeys)
+            {
+                _pendingUpdates.Remove(k);
+            }
+        }
+    }
+
+    private DesktopAppUsage? MergePendingOverBase(DesktopAppUsage diskUsage)
+    {
+        var merged = diskUsage;
+        foreach (var (key, pendingTs) in _pendingUpdates.OrderBy(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var pendingIso = DesktopIdentity.FormatDesktopTimestamp(pendingTs);
+            if (merged.Apps.TryGetValue(key, out var diskIso)
+                && string.CompareOrdinal(diskIso, pendingIso) >= 0)
+            {
+                continue;
+            }
+            var next = DesktopUsageModel.RecordUse(
+                merged,
+                key,
+                pendingTs,
+                DoctorFindingPlatform.Windows,
+                _windowsSelf);
+            if (next is null)
+            {
+                return null;
+            }
+            merged = next;
+        }
+        return merged;
     }
 
     private DesktopUsageReadOutcome ReadCore()

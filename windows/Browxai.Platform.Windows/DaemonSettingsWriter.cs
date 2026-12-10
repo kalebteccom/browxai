@@ -22,33 +22,68 @@ public sealed record PrivateFileReadResult(
     public static PrivateFileReadResult Failure(string errorCode) => new(true, false, null, errorCode);
 }
 
+public enum PostReplaceDaclOutcomeKind
+{
+    Succeeded,
+    RolledBackToBackup,
+    CommittedWithDaclWarning,
+}
+
+public sealed record PrivateFileWriteResult(
+    PostReplaceDaclOutcomeKind Kind,
+    string? WarningCode = null)
+{
+    public static readonly PrivateFileWriteResult Ok = new(PostReplaceDaclOutcomeKind.Succeeded);
+
+    public static PrivateFileWriteResult RolledBack(string warningCode) =>
+        new(PostReplaceDaclOutcomeKind.RolledBackToBackup, warningCode);
+
+    public static PrivateFileWriteResult CommittedWithWarning(string warningCode) =>
+        new(PostReplaceDaclOutcomeKind.CommittedWithDaclWarning, warningCode);
+}
+
 /// <summary>
 /// Injectable private file I/O seam for <see cref="DaemonSettingsWriter"/> and
 /// <see cref="DesktopUsageStore"/> so live Windows NTFS/ACL/reparse tests and
-/// deterministic crash-after-seal / TOCTOU tests share the exact same write pipeline.
+/// deterministic crash-after-seal / TOCTOU / post-replace rollback tests share the
+/// exact same write pipeline.
 /// </summary>
 public interface IPrivateSettingsFileStore
 {
     PrivateFileReadResult ReadBounded(string filePath, int maxBytes);
-    void WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data);
+    PrivateFileWriteResult WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data);
 }
 
 /// <summary>
 /// Production NTFS private file store backed by <see cref="WindowsSecurityPrimitives"/>:
 /// enforces zero <c>FILE_ATTRIBUTE_REPARSE_POINT</c> across directory chain and target,
-/// verifies owner SID == current user SID, caps reads at <c>maxBytes</c> on the open handle,
-/// and performs <c>FlushFileBuffers</c> + <c>ReplaceFileW</c> (with <c>MoveFileExW</c>
-/// initial-creation fallback) under an explicit <c>O:&lt;sid&gt;D:P(A;;GA;;;&lt;sid&gt;)</c> DACL.
+/// verifies owner SID == current user SID via Win32 <c>EqualSid</c>, caps reads at
+/// <c>maxBytes</c> on the open handle, hardens the temp file to <c>O:&lt;sid&gt;D:P</c>
+/// BEFORE swap, and performs <c>FlushFileBuffers</c> + <c>ReplaceFileW</c> (with
+/// deterministic rollback-from-<c>.bak</c> or committed-with-warning handling on
+/// post-replace DACL failures).
 /// </summary>
 public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
 {
     public static readonly WindowsPrivateSettingsFileStore Default = new();
 
     private readonly Func<string>? _ownerSidProvider;
+    private readonly Action<string, string?>? _afterReplaceBeforePostDaclHook;
+    private readonly Func<string, string?, bool>? _rollbackOverride;
 
     public WindowsPrivateSettingsFileStore(Func<string>? ownerSidProvider = null)
+        : this(ownerSidProvider, null, null)
+    {
+    }
+
+    internal WindowsPrivateSettingsFileStore(
+        Func<string>? ownerSidProvider,
+        Action<string, string?>? afterReplaceBeforePostDaclHook,
+        Func<string, string?, bool>? rollbackOverride = null)
     {
         _ownerSidProvider = ownerSidProvider;
+        _afterReplaceBeforePostDaclHook = afterReplaceBeforePostDaclHook;
+        _rollbackOverride = rollbackOverride;
     }
 
     public PrivateFileReadResult ReadBounded(string filePath, int maxBytes)
@@ -76,7 +111,7 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
         return ReadBoundedPortable(filePath, maxBytes);
     }
 
-    public void WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
+    public PrivateFileWriteResult WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -85,11 +120,21 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
             {
                 throw new UnauthorizedAccessException("invalid-user-sid");
             }
-            WindowsSecurityPrimitives.WritePrivateFileAtomicWithBackup(filePath, backupPath, data, sid);
-            return;
+            return WindowsSecurityPrimitives.WritePrivateFileAtomicWithBackupInternal(
+                filePath,
+                backupPath,
+                data,
+                sid,
+                _afterReplaceBeforePostDaclHook,
+                _rollbackOverride);
         }
 
-        WriteAtomicWithBackupPortable(filePath, backupPath, data);
+        return WriteAtomicWithBackupPortable(
+            filePath,
+            backupPath,
+            data,
+            _afterReplaceBeforePostDaclHook,
+            _rollbackOverride);
     }
 
     private string ResolveOwnerSid()
@@ -156,7 +201,12 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
         }
     }
 
-    private static void WriteAtomicWithBackupPortable(string filePath, string? backupPath, ReadOnlySpan<byte> data)
+    private static PrivateFileWriteResult WriteAtomicWithBackupPortable(
+        string filePath,
+        string? backupPath,
+        ReadOnlySpan<byte> data,
+        Action<string, string?>? afterReplaceBeforePostDaclHook,
+        Func<string, string?, bool>? rollbackOverride)
     {
         var parent = Path.GetDirectoryName(filePath);
         if (string.IsNullOrEmpty(parent))
@@ -184,6 +234,8 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
         }
 
         var tmpPath = Path.Combine(parent, $"{Path.GetFileName(filePath)}.tmp-{Guid.NewGuid():N}");
+        var hadPriorTarget = File.Exists(filePath);
+        var swapped = false;
         try
         {
             using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -192,25 +244,74 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
                 fs.Flush(flushToDisk: true);
             }
 
-            if (File.Exists(filePath) && backupPath is not null)
+            if (hadPriorTarget && backupPath is not null)
             {
                 File.Copy(filePath, backupPath, overwrite: true);
             }
 
             File.Move(tmpPath, filePath, overwrite: true);
-        }
-        catch
-        {
+            swapped = true;
+
             try
             {
-                if (File.Exists(tmpPath))
-                {
-                    File.Delete(tmpPath);
-                }
+                afterReplaceBeforePostDaclHook?.Invoke(filePath, hadPriorTarget ? backupPath : null);
+                return PrivateFileWriteResult.Ok;
             }
             catch
             {
-                // Best-effort cleanup of temp file.
+                bool rolledBack;
+                if (rollbackOverride is not null)
+                {
+                    rolledBack = rollbackOverride(filePath, hadPriorTarget ? backupPath : null);
+                }
+                else if (hadPriorTarget && backupPath is not null && File.Exists(backupPath))
+                {
+                    try
+                    {
+                        File.Move(backupPath, filePath, overwrite: true);
+                        rolledBack = true;
+                    }
+                    catch
+                    {
+                        rolledBack = false;
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        if (File.Exists(filePath))
+                        {
+                            File.Delete(filePath);
+                        }
+                        rolledBack = !File.Exists(filePath);
+                    }
+                    catch
+                    {
+                        rolledBack = false;
+                    }
+                }
+
+                return rolledBack
+                    ? PrivateFileWriteResult.RolledBack("post-replace-dacl-rolled-back")
+                    : PrivateFileWriteResult.CommittedWithWarning("post-replace-dacl-warning");
+            }
+        }
+        catch
+        {
+            if (!swapped)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup of temp file.
+                }
             }
             throw;
         }
@@ -262,7 +363,8 @@ public sealed record DaemonSettingsWriteResult(
     OperatorDesktopLists? UpdatedDesktopLists = null,
     IReadOnlyList<string>? EnforcedPermaban = null,
     string? ErrorCode = null,
-    string? Detail = null)
+    string? Detail = null,
+    string? WarningCode = null)
 {
     public static DaemonSettingsWriteResult Fail(string errorCode, string? detail = null) =>
         new(false, ErrorCode: errorCode, Detail: detail);
@@ -278,7 +380,8 @@ public sealed record AlwaysAllowPersistWriteResult(
     OperatorDesktopLists? UpdatedDesktopLists = null,
     IReadOnlyList<string>? EnforcedPermaban = null,
     string? ErrorCode = null,
-    string? Detail = null)
+    string? Detail = null,
+    string? WarningCode = null)
 {
     public static AlwaysAllowPersistWriteResult Failed(string errorCode, string? detail = null) =>
         new(false, DesktopAlwaysAllowPersistResult.Failed, ErrorCode: errorCode, Detail: detail);
@@ -289,7 +392,8 @@ public sealed record AlwaysAllowPersistWriteResult(
 /// RFC 0025 P8, RFC 0028 W3b1 S1/S5/S6/S7/S8/S13):
 /// - Independently enforces H5 (<c>BROWX_CONFIG_READONLY</c>) with <c>config-readonly</c>
 ///   before touching disk, TPM, or any proof/grant.
-/// - Enforces reparse-free directory chain + target, owner SID verification, and 8 MiB cap.
+/// - Enforces reparse-free directory chain + target, Win32 <c>EqualSid</c> owner verification,
+///   and 8 MiB cap.
 /// - Performs non-circular pre-seal tampered-entry scrubbing via <see cref="DaemonSettingsWriteModel"/>.
 /// - Enforces compare-before-write TOCTOU byte verification (<c>file-changed-concurrently</c>)
 ///   before consuming <see cref="OwnerAuthProof"/> or <see cref="AlwaysAllowPersistGrant"/>
@@ -299,6 +403,12 @@ public sealed record AlwaysAllowPersistWriteResult(
 /// - Atomically replaces <c>daemon-settings.json</c> with a same-directory <c>.bak</c> backup
 ///   under owner-only <c>O:&lt;sid&gt;D:P(A;;GA;;;&lt;sid&gt;)</c> NTFS ACLs, preserving clean
 ///   <c>StaleGeneration</c> fail-closed recovery on failed replace after seal write.
+/// - Post-replace DACL invariant: if post-replace <c>D:P</c> re-apply/verification fails after
+///   <c>ReplaceFileW</c> already swapped the file, the store deterministically rolls back from
+///   <c>.bak</c> (so disk returns to the prior generation and fails closed as <c>StaleGeneration</c>,
+///   and this writer returns <c>Failed</c>); if rollback itself fails so the new sealed allow
+///   remains live on disk, this writer returns <c>Saved</c> with a non-empty <c>WarningCode</c>
+///   and NEVER lies <c>Remember: Failed</c> while the new allow is live.
 /// </summary>
 public sealed class DaemonSettingsWriter : IDisposable
 {
@@ -637,9 +747,10 @@ public sealed class DaemonSettingsWriter : IDisposable
                     finalSettings.DesktopApps = null;
                 }
 
+                PrivateFileWriteResult writeOutcome;
                 try
                 {
-                    _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, finalBytes);
+                    writeOutcome = _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, finalBytes);
                 }
                 catch (UnauthorizedAccessException)
                 {
@@ -648,6 +759,16 @@ public sealed class DaemonSettingsWriter : IDisposable
                 catch (IOException)
                 {
                     return DaemonSettingsWriteResult.Fail("file-replace-failed");
+                }
+                catch (Exception ex)
+                {
+                    return DaemonSettingsWriteResult.Fail(MapExceptionToValueFreeErrorCode(ex));
+                }
+
+                if (writeOutcome.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+                {
+                    return DaemonSettingsWriteResult.Fail(
+                        writeOutcome.WarningCode ?? "post-replace-dacl-rolled-back");
                 }
 
                 var enforcedBans = BuildEnforcedPermabanUnion(
@@ -666,7 +787,10 @@ public sealed class DaemonSettingsWriter : IDisposable
                     SealKeyStrength: sealStrength,
                     UpdatedDesktopLists: desktopLists,
                     EnforcedPermaban: enforcedBans,
-                    ErrorCode: null);
+                    ErrorCode: null,
+                    WarningCode: writeOutcome.Kind == PostReplaceDaclOutcomeKind.CommittedWithDaclWarning
+                        ? (writeOutcome.WarningCode ?? "post-replace-dacl-warning")
+                        : null);
             }
             finally
             {
@@ -696,7 +820,10 @@ public sealed class DaemonSettingsWriter : IDisposable
         string userPresence = "best-effort",
         CancellationToken ct = default)
     {
-        ThrowIfDisposed();
+        if (_disposed)
+        {
+            return AlwaysAllowPersistWriteResult.Failed("writer-disposed");
+        }
 
         // H5 hard-line lock enforced FIRST before touching disk, TPM, or grant.
         if (_isConfigReadOnlyProvider())
@@ -712,7 +839,16 @@ public sealed class DaemonSettingsWriter : IDisposable
             return AlwaysAllowPersistWriteResult.Failed("invalid-entry");
         }
 
-        var (resolvedIdentity, resolveErr) = ResolveCanonicalWindowsIdentity(appIdentity);
+        string? resolvedIdentity;
+        string? resolveErr;
+        try
+        {
+            (resolvedIdentity, resolveErr) = ResolveCanonicalWindowsIdentity(appIdentity);
+        }
+        catch (Exception ex)
+        {
+            return AlwaysAllowPersistWriteResult.Failed(MapExceptionToValueFreeErrorCode(ex));
+        }
         if (resolveErr is not null || string.IsNullOrEmpty(resolvedIdentity))
         {
             return AlwaysAllowPersistWriteResult.Failed(resolveErr ?? "invalid-entry");
@@ -722,9 +858,15 @@ public sealed class DaemonSettingsWriter : IDisposable
             return AlwaysAllowPersistWriteResult.Failed("grant-identity-mismatch");
         }
 
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        var lockAcquired = false;
         try
         {
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            lockAcquired = true;
+            if (_disposed)
+            {
+                return AlwaysAllowPersistWriteResult.Failed("writer-disposed");
+            }
             if (_isConfigReadOnlyProvider())
             {
                 return AlwaysAllowPersistWriteResult.Failed("config-readonly");
@@ -864,9 +1006,10 @@ public sealed class DaemonSettingsWriter : IDisposable
                     ZeroSealKey(mutate.KeyBytes);
                 }
 
+                PrivateFileWriteResult writeOutcome;
                 try
                 {
-                    _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, sealedBytes);
+                    writeOutcome = _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, sealedBytes);
                 }
                 catch (UnauthorizedAccessException)
                 {
@@ -875,6 +1018,16 @@ public sealed class DaemonSettingsWriter : IDisposable
                 catch (IOException)
                 {
                     return AlwaysAllowPersistWriteResult.Failed("file-replace-failed");
+                }
+                catch (Exception ex)
+                {
+                    return AlwaysAllowPersistWriteResult.Failed(MapExceptionToValueFreeErrorCode(ex));
+                }
+
+                if (writeOutcome.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+                {
+                    return AlwaysAllowPersistWriteResult.Failed(
+                        writeOutcome.WarningCode ?? "post-replace-dacl-rolled-back");
                 }
 
                 var enforcedBans = BuildEnforcedPermabanUnion(
@@ -893,18 +1046,46 @@ public sealed class DaemonSettingsWriter : IDisposable
                     SealGeneration: sealGen,
                     UpdatedDesktopLists: desktopLists,
                     EnforcedPermaban: enforcedBans,
-                    ErrorCode: null);
+                    ErrorCode: null,
+                    WarningCode: writeOutcome.Kind == PostReplaceDaclOutcomeKind.CommittedWithDaclWarning
+                        ? (writeOutcome.WarningCode ?? "post-replace-dacl-warning")
+                        : null);
             }
             finally
             {
                 ZeroSealKey(sealRead.StoreRead.Record?.Key);
             }
         }
+        catch (Exception ex)
+        {
+            return AlwaysAllowPersistWriteResult.Failed(MapExceptionToValueFreeErrorCode(ex));
+        }
         finally
         {
-            _writeLock.Release();
+            if (lockAcquired)
+            {
+                try
+                {
+                    _writeLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Ignore if disposed concurrently.
+                }
+            }
         }
     }
+
+    public static string MapExceptionToValueFreeErrorCode(Exception ex) => ex switch
+    {
+        ObjectDisposedException => "writer-disposed",
+        UnauthorizedAccessException => "file-acl-or-reparse-refused",
+        IOException => "file-replace-failed",
+        ArgumentException => "invalid-argument",
+        InvalidOperationException => "invalid-operation",
+        OperationCanceledException => "persist-cancelled",
+        _ => "persist-unexpected-error",
+    };
 
     /// <summary>
     /// Compute the next <see cref="VerifiedPermabanSet"/> passed to <c>WriteSealAsync</c> /
@@ -1029,6 +1210,8 @@ public sealed class DaemonSettingsWriter : IDisposable
         }
     }
 
+    public bool IsDisposed => _disposed;
+
     public void Dispose()
     {
         if (_disposed)
@@ -1040,18 +1223,271 @@ public sealed class DaemonSettingsWriter : IDisposable
     }
 }
 
+/// <summary>
+/// Thread-safe, ref-counted holder for <see cref="DaemonSettingsWriter"/> so
+/// <c>HostCoordinator.RefreshSettingsWriter</c> can swap in a fresh writer immediately
+/// without ever disposing a writer that still has an in-flight write! Retired writers
+/// are disposed automatically the instant their last active lease exits.
+/// </summary>
+public sealed class ManagedSettingsWriterSlot : IDisposable
+{
+    internal sealed class Entry
+    {
+        public DaemonSettingsWriter Writer { get; }
+        public int ActiveLeases;
+        public bool Retired;
+        public bool Disposed;
+
+        public Entry(DaemonSettingsWriter writer) => Writer = writer;
+    }
+
+    public sealed class WriterLease : IDisposable
+    {
+        private readonly ManagedSettingsWriterSlot _owner;
+        private readonly Entry _entry;
+        private int _released;
+
+        public DaemonSettingsWriter Writer => _entry.Writer;
+
+        internal WriterLease(ManagedSettingsWriterSlot owner, Entry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0)
+            {
+                return;
+            }
+            _owner.ReleaseLease(_entry);
+        }
+    }
+
+    private readonly object _gate = new();
+    private Entry? _current;
+    private bool _disposed;
+
+    public bool HasActiveWriter
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return !_disposed && _current is not null;
+            }
+        }
+    }
+
+    public WriterLease? AcquireLease()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _current is null)
+            {
+                return null;
+            }
+            _current.ActiveLeases++;
+            return new WriterLease(this, _current);
+        }
+    }
+
+    public void Swap(DaemonSettingsWriter? nextWriter)
+    {
+        Entry? disposeNow = null;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                nextWriter?.Dispose();
+                return;
+            }
+            var previous = _current;
+            _current = nextWriter is not null ? new Entry(nextWriter) : null;
+            if (previous is not null)
+            {
+                previous.Retired = true;
+                if (previous.ActiveLeases == 0 && !previous.Disposed)
+                {
+                    previous.Disposed = true;
+                    disposeNow = previous;
+                }
+            }
+        }
+        disposeNow?.Writer.Dispose();
+    }
+
+    private void ReleaseLease(Entry entry)
+    {
+        var shouldDispose = false;
+        lock (_gate)
+        {
+            entry.ActiveLeases--;
+            if (entry.ActiveLeases <= 0 && entry.Retired && !entry.Disposed)
+            {
+                entry.Disposed = true;
+                shouldDispose = true;
+            }
+        }
+        if (shouldDispose)
+        {
+            entry.Writer.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        Entry? disposeNow = null;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            var previous = _current;
+            _current = null;
+            if (previous is not null)
+            {
+                previous.Retired = true;
+                if (previous.ActiveLeases == 0 && !previous.Disposed)
+                {
+                    previous.Disposed = true;
+                    disposeNow = previous;
+                }
+            }
+        }
+        disposeNow?.Writer.Dispose();
+    }
+}
+
+/// <summary>
+/// Tracks pending <see cref="OperatorDesktopLists"/> updates across pipe disconnects
+/// and daemon restarts (RFC 0028 W3b1 Finding #4):
+/// - Marks <see cref="DesktopListsOutOfSync"/> true whenever a sealed commit succeeds
+///   on disk but live delivery over the operator pipe fails or is disconnected.
+/// - Never clears <see cref="DesktopListsOutOfSync"/> until <see cref="IOperatorDesktopListsSender.SendDesktopListsAsync"/>
+///   actually completes with <c>true</c>.
+/// - Automatically resends the latest pending lists on the next authenticated reconnect.
+/// </summary>
+public sealed class DesktopListsSyncTracker
+{
+    private readonly object _gate = new();
+    private OperatorDesktopLists? _pending;
+    private bool _outOfSync;
+
+    public bool DesktopListsOutOfSync
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _outOfSync;
+            }
+        }
+    }
+
+    public OperatorDesktopLists? PendingLists
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pending;
+            }
+        }
+    }
+
+    public event Action<bool>? OutOfSyncChanged;
+
+    public void MarkOutOfSync(OperatorDesktopLists pendingLists)
+    {
+        ArgumentNullException.ThrowIfNull(pendingLists);
+        lock (_gate)
+        {
+            _pending = pendingLists;
+            _outOfSync = true;
+        }
+        OutOfSyncChanged?.Invoke(true);
+    }
+
+    public void MarkSynced(OperatorDesktopLists deliveredLists)
+    {
+        var cleared = false;
+        lock (_gate)
+        {
+            if (_pending is null || ReferenceEquals(_pending, deliveredLists))
+            {
+                _pending = null;
+                if (_outOfSync)
+                {
+                    _outOfSync = false;
+                    cleared = true;
+                }
+            }
+        }
+        if (cleared)
+        {
+            OutOfSyncChanged?.Invoke(false);
+        }
+    }
+
+    public async Task<bool> FlushPendingAsync(IOperatorDesktopListsSender? sender, CancellationToken ct = default)
+    {
+        OperatorDesktopLists? snapshot;
+        lock (_gate)
+        {
+            snapshot = _pending;
+        }
+        if (snapshot is null)
+        {
+            return true;
+        }
+        if (sender is null || !sender.IsReady)
+        {
+            return false;
+        }
+        bool sent;
+        try
+        {
+            sent = await sender.SendDesktopListsAsync(snapshot, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            sent = false;
+        }
+        if (!sent)
+        {
+            return false;
+        }
+        MarkSynced(snapshot);
+        return true;
+    }
+}
+
 public sealed record AlwaysAllowCoordinationOutcome(
     DesktopAlwaysAllowPersistResult PersistResult,
     bool SentDesktopLists,
     bool RecordedUsage,
-    string? ErrorCode = null);
+    string? ErrorCode = null,
+    string? WarningCode = null,
+    bool DesktopListsOutOfSync = false,
+    OperatorDesktopLists? UpdatedDesktopLists = null);
 
 /// <summary>
 /// Pure-testable RFC 0025 P8 Always Allow persistence &amp; desktop-open gate coordinator
 /// shared between <c>HostCoordinator</c> and unit/integration tests (RFC 0028 W3b1 S1/S5/S8):
 /// - Commits sealed <c>daemon-settings.json</c> first via <see cref="DaemonSettingsWriter"/>.
+/// - Catches ANY exception (including <see cref="InvalidOperationException"/>,
+///   <see cref="ArgumentException"/>, <see cref="ObjectDisposedException"/>, and resolver
+///   faults) and maps deterministically to <see cref="DesktopAlwaysAllowPersistResult.Failed"/>
+///   with a value-free error code so the daemon never hangs without an answer.
 /// - Sends <c>desktop-lists</c> via <see cref="IOperatorDesktopListsSender.SendDesktopListsAsync"/>
 ///   STRICTLY on <see cref="DesktopAlwaysAllowPersistResult.Saved"/> (never on failure).
+/// - When <c>Saved</c> succeeds on disk but live pipe send fails, keeps
+///   <c>DesktopListsOutOfSync == true</c> and queues the lists in <see cref="DesktopListsSyncTracker"/>
+///   for automatic resend on next authenticated reconnect.
 /// - Records usage timestamp in <see cref="DesktopUsageStore"/> strictly on <c>Saved</c>.
 /// - Evaluates <see cref="DesktopOpenGatePolicy.Evaluate"/> with explicit runtime
 ///   <see cref="AlwaysAllowOfferRuntimeGate"/> and explicit <c>highReachAlwaysAllowEnabled</c>
@@ -1099,6 +1535,7 @@ public static class AlwaysAllowPersistenceCoordinator
         IOperatorDesktopListsSender? operatorSender,
         DesktopUsageStore? usageStore,
         IReadOnlyList<string>? effectivePermabanIds = null,
+        DesktopListsSyncTracker? syncTracker = null,
         CancellationToken ct = default)
     {
         if (writer is null
@@ -1113,14 +1550,26 @@ public static class AlwaysAllowPersistenceCoordinator
                 ErrorCode: "persist-unavailable");
         }
 
-        var writeOutcome = await writer
-            .PersistAlwaysAllowAsync(
-                grant: grant,
-                requestId: requestId,
-                appIdentity: appIdentity,
-                effectivePermabanIds: effectivePermabanIds,
-                ct: ct)
-            .ConfigureAwait(false);
+        AlwaysAllowPersistWriteResult writeOutcome;
+        try
+        {
+            writeOutcome = await writer
+                .PersistAlwaysAllowAsync(
+                    grant: grant,
+                    requestId: requestId,
+                    appIdentity: appIdentity,
+                    effectivePermabanIds: effectivePermabanIds,
+                    ct: ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new AlwaysAllowCoordinationOutcome(
+                DesktopAlwaysAllowPersistResult.Failed,
+                SentDesktopLists: false,
+                RecordedUsage: false,
+                ErrorCode: DaemonSettingsWriter.MapExceptionToValueFreeErrorCode(ex));
+        }
 
         if (!writeOutcome.Ok || writeOutcome.Result != DesktopAlwaysAllowPersistResult.Saved)
         {
@@ -1132,31 +1581,54 @@ public static class AlwaysAllowPersistenceCoordinator
         }
 
         var sentLists = false;
-        if (operatorSender is not null && writeOutcome.UpdatedDesktopLists is not null)
+        var outOfSync = false;
+        if (writeOutcome.UpdatedDesktopLists is not null)
         {
-            try
+            syncTracker?.MarkOutOfSync(writeOutcome.UpdatedDesktopLists);
+            if (operatorSender is not null)
             {
-                sentLists = await operatorSender
-                    .SendDesktopListsAsync(writeOutcome.UpdatedDesktopLists, ct)
-                    .ConfigureAwait(false);
+                try
+                {
+                    sentLists = await operatorSender
+                        .SendDesktopListsAsync(writeOutcome.UpdatedDesktopLists, ct)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    sentLists = false;
+                }
             }
-            catch
+            if (sentLists)
             {
-                sentLists = false;
+                syncTracker?.MarkSynced(writeOutcome.UpdatedDesktopLists);
+            }
+            else
+            {
+                outOfSync = true;
             }
         }
 
         var recordedUsage = false;
         if (usageStore is not null && writeOutcome.AddedEntry is not null)
         {
-            var usageOutcome = usageStore.RecordUse(writeOutcome.AddedEntry.Id, forceWrite: true);
-            recordedUsage = usageOutcome.Ok;
+            try
+            {
+                var usageOutcome = usageStore.RecordUse(writeOutcome.AddedEntry.Id, forceWrite: true);
+                recordedUsage = usageOutcome.Ok;
+            }
+            catch
+            {
+                recordedUsage = false;
+            }
         }
 
         return new AlwaysAllowCoordinationOutcome(
             DesktopAlwaysAllowPersistResult.Saved,
             SentDesktopLists: sentLists,
             RecordedUsage: recordedUsage,
-            ErrorCode: null);
+            ErrorCode: null,
+            WarningCode: writeOutcome.WarningCode,
+            DesktopListsOutOfSync: outOfSync,
+            UpdatedDesktopLists: writeOutcome.UpdatedDesktopLists);
     }
 }
