@@ -87,7 +87,7 @@ pub mod win32_listener {
         current_user_sid, generate_nonce_hex, new_manual_event, signal_stop_event, to_wide_nul,
         verify_client_sid, HandleGuard, OverlappedAcceptOutcome, OverlappedPipeStream,
     };
-    use crate::pipe::{pipe_name_for_role, redacted_pipe_label, PipeRole};
+    use crate::pipe::{pipe_name_for_role, redacted_pipe_label, PipeInstanceMode, PipeRole};
 
     use super::{validate_daemon_listen_pipe, ListenerEvent};
 
@@ -101,9 +101,9 @@ pub mod win32_listener {
         first_instance: bool,
         max_instances: u32,
     ) -> Result<HandleGuard, String> {
-        // Narrowed pipe DACL (0x0012019f): omits WRITE_DAC, WRITE_OWNER, and DELETE
+        // Narrowed multi-instance pipe DACL (0x0012019f): omits WRITE_DAC, WRITE_OWNER, and DELETE
         // while allowing multi-instance CreateNamedPipeW and Node libuv internal connect.
-        let sd_guard = build_pipe_owner_only_sd(owner_sid, true)?;
+        let sd_guard = build_pipe_owner_only_sd(owner_sid, PipeInstanceMode::MultiInstance)?;
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd_guard.0 .0,

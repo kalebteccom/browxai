@@ -22,8 +22,10 @@ import { isPipePath, validateWindowsPipePathStrict } from "../util/windows-pipe.
 import {
   connectVerifiedWindowsPipe,
   readVerifiedWindowsPipeEndpointSync,
+  type ReadEndpointHelperOptions,
   type WindowsPipeClientOptions,
 } from "../util/windows-pipe-client.js";
+import type { PipeEndpointRecord } from "../util/windows-pipe-endpoint.js";
 
 export { isPipePath };
 
@@ -87,6 +89,8 @@ export interface ConnectOwnSocketOptions {
   readonly windowsPipe?: WindowsPipeClientOptions;
   /** Platform override for cross-platform tests. */
   readonly platform?: NodeJS.Platform;
+  /** Injectable endpoint reader for unit tests (defaults to `readVerifiedWindowsPipeEndpointSync`). */
+  readonly readEndpoint?: (opts?: ReadEndpointHelperOptions) => PipeEndpointRecord | undefined;
 }
 
 /**
@@ -105,14 +109,23 @@ export async function connectOwnSocket(
   if (isPipePath(path) || platform === "win32") {
     let windowsPipe = opts.windowsPipe;
     // Auto-pin server PID and creation time from the verified endpoint file
-    // whenever a caller dials the active Windows daemon pipe without explicit pins.
+    // whenever a caller dials a Windows daemon pipe without explicit pins.
+    // Match pipe paths case-insensitively on Windows, and fail closed if an
+    // active endpoint record names a different pipe.
     if (isPipePath(path) && windowsPipe?.expectedServerPid === undefined) {
-      const ep = readVerifiedWindowsPipeEndpointSync({
+      const readEp = opts.readEndpoint ?? readVerifiedWindowsPipeEndpointSync;
+      const ep = readEp({
         helperBinary: windowsPipe?.helperBinary,
         expectedPin: windowsPipe?.expectedPin,
+        alreadyStaged: windowsPipe?.alreadyStaged,
         env: windowsPipe?.env,
       });
-      if (ep && ep.pipe === path) {
+      if (ep) {
+        if (ep.pipe.toLowerCase() !== path.toLowerCase()) {
+          throw new SocketGuardError(
+            "refusing to connect: requested Windows pipe does not match the active verified endpoint record",
+          );
+        }
         windowsPipe = {
           ...windowsPipe,
           expectedServerPid: ep.pid,

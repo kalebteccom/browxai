@@ -3,16 +3,16 @@
 // Node's built-in `net.createConnection` cannot pass
 // `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` or call
 // `GetNamedPipeServerProcessId` before transmitting bytes. This connector
-// spawns the digest-pinned native Rust helper (`browxai-desktop-helper pipe-connect`)
-// with a scrubbed child environment, waits for the helper's `verified` signal
-// (confirming server PID, process creation time, logon session, user SID,
-// integrity level, and non-sandboxed token posture before any byte leaves Node),
-// and returns a standard Node `Duplex` stream.
+// verifies the digest-pinned native Rust helper (`browxai-desktop-helper.exe`),
+// stages the verified bytes into a per-run private directory and re-hashes the
+// staged copy before spawning (defeating verify-then-spawn TOCTOU), waits for
+// the helper's `verified` signal (confirming server PID, process creation time,
+// logon session, user SID, integrity level, and non-sandboxed token posture
+// before any byte leaves Node), and returns a standard Node `Duplex` stream.
 //
 // SECURITY: Never reads environment variables (`BROWX_DESKTOP_HELPER_PATH` or
-// `LOCALAPPDATA`) to choose the verifier binary; installed candidates are
-// resolved solely from fixed package/OS home paths and verified against their
-// SHA-256 digest and byte length before spawn.
+// `LOCALAPPDATA`) to choose the verifier binary, and NEVER skips digest pin
+// verification even when `helperBinary` is explicitly provided.
 
 import {
   execFile as nodeExecFile,
@@ -21,11 +21,12 @@ import {
   type ChildProcess,
 } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { pinFor } from "./helper-pins-data.js";
 import { scrubWindowsHelperChildEnv, validateWindowsPipePathStrict } from "./windows-pipe.js";
 import {
   defaultWindowsPipeEndpointPath,
@@ -52,10 +53,12 @@ export interface WindowsPipeHelperPin {
 }
 
 /**
- * Release pin for `browxai-desktop-helper.exe` (`win32-x64`). Stays `null`
- * (failing closed) until a signed/attested helper release is published (D20).
+ * Single canonical release pin for `browxai-desktop-helper.exe` (`win32-x64`),
+ * derived directly from `pinFor("win32", "x64")` in `src/util/helper-pins-data.ts`.
+ * Stays `null` (failing closed) until a signed/attested Windows helper release
+ * is built and pinned via the RFC 0027 release flow.
  */
-export const WINDOWS_PIPE_HELPER_PIN: WindowsPipeHelperPin | null = null;
+export const WINDOWS_PIPE_HELPER_PIN: WindowsPipeHelperPin | null = pinFor("win32", "x64");
 
 export type PipeConnectorSpawn = (
   binary: string,
@@ -64,10 +67,12 @@ export type PipeConnectorSpawn = (
 ) => ChildProcess;
 
 export interface WindowsPipeClientOptions {
-  /** Verified helper binary path (explicit DI for pinned callers or tests; never read from env). */
+  /** Verified helper binary path (explicit DI for pinned callers or tests; NEVER skips pin verification). */
   readonly helperBinary?: string;
-  /** Optional SHA-256 + byte-length pin override (defaults to `WINDOWS_PIPE_HELPER_PIN`). */
+  /** Required SHA-256 + byte-length pin override (defaults to `WINDOWS_PIPE_HELPER_PIN`; null fails closed). */
   readonly expectedPin?: WindowsPipeHelperPin | null;
+  /** True only when `helperBinary` was already staged into a per-run private directory by the caller. */
+  readonly alreadyStaged?: boolean;
   /** Optional listener PID pinned from `pipe-endpoint.json`. */
   readonly expectedServerPid?: number;
   /** Optional listener process creation time (u64 100ns ticks) pinned from `pipe-endpoint.json`. */
@@ -82,15 +87,27 @@ export interface WindowsPipeClientOptions {
 
 class VerifiedHelperPipeStream extends Duplex {
   readonly #child: ChildProcess;
+  readonly #cleanup: (() => void) | undefined;
   #ended = false;
+  #cleaned = false;
 
-  constructor(child: ChildProcess) {
+  constructor(child: ChildProcess, cleanup?: () => void) {
     super();
     this.#child = child;
+    this.#cleanup = cleanup;
     const finishRead = (): void => {
       if (this.#ended) return;
       this.#ended = true;
       this.push(null);
+    };
+    const runCleanup = (): void => {
+      if (this.#cleaned) return;
+      this.#cleaned = true;
+      try {
+        this.#cleanup?.();
+      } catch {
+        /* best-effort temp staging cleanup */
+      }
     };
     child.stdout?.on("data", (chunk: Buffer) => {
       if (!this.push(chunk)) child.stdout?.pause();
@@ -103,8 +120,10 @@ class VerifiedHelperPipeStream extends Duplex {
     child.on("close", () => {
       finishRead();
       if (!this.writableEnded) this.end();
+      runCleanup();
     });
     child.on("error", (err) => {
+      runCleanup();
       if (!this.destroyed) this.destroy(err);
     });
   }
@@ -138,6 +157,14 @@ class VerifiedHelperPipeStream extends Duplex {
     } catch {
       /* process already exited */
     }
+    if (!this.#cleaned) {
+      this.#cleaned = true;
+      try {
+        this.#cleanup?.();
+      } catch {
+        /* best-effort temp staging cleanup */
+      }
+    }
     callback(error);
   }
 }
@@ -154,14 +181,44 @@ function defaultConnectorSpawn(
   });
 }
 
+/** True when `pin` has a valid 64-hex SHA-256 digest and positive safe integer byte size. */
+export function isValidWindowsPipeHelperPin(pin: WindowsPipeHelperPin): boolean {
+  return (
+    Number.isSafeInteger(pin.bytes) && pin.bytes > 0 && SHA256_HEX_RE.test(pin.sha256.toLowerCase())
+  );
+}
+
 /**
- * Verify a candidate helper binary on disk is a regular non-symlink file whose
- * byte length and SHA-256 digest match `pin` in constant time.
+ * Check `filePath` and its install directory chain (up to 3 ancestor dirs:
+ * file, `bin/`, helper root) for symlinks / reparse points via `lstatSync`.
+ */
+export function hasNoSymlinkInInstallChain(filePath: string): boolean {
+  let current = resolve(filePath);
+  for (let depth = 0; depth < 3; depth += 1) {
+    try {
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink()) return false;
+      if (depth === 0 && !stat.isFile()) return false;
+      if (depth > 0 && !stat.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return true;
+}
+
+/**
+ * Verify a candidate helper binary on disk is a regular non-symlink file inside
+ * a non-symlink install dir chain whose byte length and SHA-256 digest match
+ * `pin` in constant time.
  */
 export function verifyHelperPinSync(filePath: string, pin: WindowsPipeHelperPin): boolean {
-  if (!Number.isSafeInteger(pin.bytes) || pin.bytes <= 0) return false;
+  if (!isValidWindowsPipeHelperPin(pin)) return false;
+  if (!hasNoSymlinkInInstallChain(filePath)) return false;
   const expectedHex = pin.sha256.toLowerCase();
-  if (!SHA256_HEX_RE.test(expectedHex)) return false;
   try {
     const stat = lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== pin.bytes) return false;
@@ -171,6 +228,66 @@ export function verifyHelperPinSync(filePath: string, pin: WindowsPipeHelperPin)
     return timingSafeEqual(Buffer.from(actualHex, "utf8"), Buffer.from(expectedHex, "utf8"));
   } catch {
     return false;
+  }
+}
+
+export interface StagedHelperBinary {
+  readonly path: string;
+  readonly cleanup: () => void;
+}
+
+/**
+ * Defeat verify-then-spawn TOCTOU on user-writable install directories:
+ * verify `sourcePath` against `pin`, copy its verified bytes into a per-run
+ * private directory (`0700`), re-hash the staged copy against `pin`, and return
+ * the staged path + cleanup callback. Returns `undefined` on any mismatch.
+ */
+export function stageVerifiedHelperBinarySync(
+  sourcePath: string,
+  pin: WindowsPipeHelperPin,
+): StagedHelperBinary | undefined {
+  if (!verifyHelperPinSync(sourcePath, pin)) return undefined;
+  let stageDir: string | undefined;
+  try {
+    const bytes = readFileSync(sourcePath);
+    if (bytes.byteLength !== pin.bytes) return undefined;
+    const srcDigest = createHash("sha256").update(bytes).digest("hex");
+    if (
+      !timingSafeEqual(
+        Buffer.from(srcDigest, "utf8"),
+        Buffer.from(pin.sha256.toLowerCase(), "utf8"),
+      )
+    ) {
+      return undefined;
+    }
+    stageDir = mkdtempSync(join(tmpdir(), "browxai-helper-run-"));
+    if (process.platform !== "win32") chmodSync(stageDir, 0o700);
+    const stagedPath = join(stageDir, HELPER_EXE_NAME);
+    writeFileSync(stagedPath, bytes, { mode: 0o700 });
+    if (!verifyHelperPinSync(stagedPath, pin)) {
+      rmSync(stageDir, { recursive: true, force: true });
+      return undefined;
+    }
+    const dirToClean = stageDir;
+    return {
+      path: stagedPath,
+      cleanup: () => {
+        try {
+          rmSync(dirToClean, { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      },
+    };
+  } catch {
+    if (stageDir) {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
+    return undefined;
   }
 }
 
@@ -189,7 +306,7 @@ export function resolveInstalledWindowsPipeHelper(
   } = {},
 ): string | undefined {
   const pin = opts.expectedPin !== undefined ? opts.expectedPin : WINDOWS_PIPE_HELPER_PIN;
-  if (!pin) return undefined;
+  if (!pin || !isValidWindowsPipeHelperPin(pin)) return undefined;
 
   const checkPin = opts.verifyPin ?? verifyHelperPinSync;
   const home = opts.home ?? homedir();
@@ -208,22 +325,30 @@ export function resolveInstalledWindowsPipeHelper(
   return undefined;
 }
 
-function resolveHelperBinary(opts: WindowsPipeClientOptions): string | undefined {
-  const direct = opts.helperBinary?.trim();
-  if (direct) {
-    if (opts.expectedPin) {
-      return verifyHelperPinSync(direct, opts.expectedPin) ? direct : undefined;
-    }
-    return direct;
+function resolveAndStageHelperBinary(
+  opts: Pick<WindowsPipeClientOptions, "helperBinary" | "expectedPin" | "alreadyStaged">,
+): StagedHelperBinary | undefined {
+  const pin = opts.expectedPin !== undefined ? opts.expectedPin : WINDOWS_PIPE_HELPER_PIN;
+  // SECURITY: Never skip pin verification even when helperBinary is explicitly provided.
+  if (!pin || !isValidWindowsPipeHelperPin(pin)) return undefined;
+
+  const source =
+    opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ expectedPin: pin });
+  if (!source) return undefined;
+
+  if (opts.alreadyStaged) {
+    return verifyHelperPinSync(source, pin)
+      ? { path: source, cleanup: () => undefined }
+      : undefined;
   }
-  return resolveInstalledWindowsPipeHelper({ expectedPin: opts.expectedPin });
+  return stageVerifiedHelperBinarySync(source, pin);
 }
 
 /**
- * Connect to a Windows named pipe through the native `pipe-connect` helper,
- * enforcing `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and server
- * PID/creation-time/session/SID/IL verification before returning a Duplex stream.
- * Fails closed when no digest-pinned helper binary is available.
+ * Connect to a Windows named pipe through the digest-pinned, staged native
+ * `pipe-connect` helper, enforcing `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
+ * and server PID/creation-time/session/SID/IL verification before returning a
+ * Duplex stream. Fails closed when no digest-pinned helper binary is available.
  */
 export function connectVerifiedWindowsPipe(
   pipePath: string,
@@ -233,8 +358,8 @@ export function connectVerifiedWindowsPipe(
   if (!check.ok) {
     return Promise.reject(new Error(`refusing to connect: ${check.reason}`));
   }
-  const binary = resolveHelperBinary(opts);
-  if (!binary) {
+  const staged = resolveAndStageHelperBinary(opts);
+  if (!staged) {
     return Promise.reject(new Error(WINDOWS_PIPE_CLIENT_UNAVAILABLE));
   }
   const args = ["pipe-connect", "--pipe", pipePath];
@@ -243,6 +368,7 @@ export function connectVerifiedWindowsPipe(
   }
   if (opts.expectedServerStartTime !== undefined) {
     if (!isValidProcessStartTime(opts.expectedServerStartTime)) {
+      staged.cleanup();
       return Promise.reject(
         new Error("expectedServerStartTime must be a positive u64 decimal string"),
       );
@@ -250,15 +376,22 @@ export function connectVerifiedWindowsPipe(
     args.push("--expected-start-time", opts.expectedServerStartTime);
   }
   const childEnv = scrubWindowsHelperChildEnv(opts.env ?? process.env);
-  const child = (opts.spawn ?? defaultConnectorSpawn)(binary, args, childEnv);
+  let child: ChildProcess;
+  try {
+    child = (opts.spawn ?? defaultConnectorSpawn)(staged.path, args, childEnv);
+  } catch (err) {
+    staged.cleanup();
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+  }
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
 
-  return waitForVerifiedHelper(child, timeoutMs);
+  return waitForVerifiedHelper(child, timeoutMs, staged.cleanup);
 }
 
 export interface ReadEndpointHelperOptions {
   readonly helperBinary?: string;
   readonly expectedPin?: WindowsPipeHelperPin | null;
+  readonly alreadyStaged?: boolean;
   readonly endpointPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
@@ -291,24 +424,20 @@ function buildReadEndpointArgs(opts: ReadEndpointHelperOptions): string[] {
 
 /**
  * Synchronously read and validate `%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json`
- * via `browxai-desktop-helper pipe-read-endpoint` (which checks full directory
- * chain ACLs, zero reparse points, and live listener PID + start time).
+ * via the digest-pinned, staged `browxai-desktop-helper pipe-read-endpoint`.
  * Returns `undefined` when absent, stale, or unverified.
  */
 export function readVerifiedWindowsPipeEndpointSync(
   opts: ReadEndpointHelperOptions = {},
 ): PipeEndpointRecord | undefined {
-  const binary = resolveHelperBinary({
-    helperBinary: opts.helperBinary,
-    expectedPin: opts.expectedPin,
-  });
-  if (!binary) return undefined;
+  const staged = resolveAndStageHelperBinary(opts);
+  if (!staged) return undefined;
   const args = buildReadEndpointArgs(opts);
   const env = scrubWindowsHelperChildEnv(opts.env ?? process.env);
   try {
     const out = opts.execSync
-      ? opts.execSync(binary, args, env)
-      : nodeExecFileSync(binary, args, {
+      ? opts.execSync(staged.path, args, env)
+      : nodeExecFileSync(staged.path, args, {
           env,
           encoding: "utf8",
           timeout: opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
@@ -318,6 +447,8 @@ export function readVerifiedWindowsPipeEndpointSync(
     return parsePipeEndpointJson(out.trim());
   } catch {
     return undefined;
+  } finally {
+    staged.cleanup();
   }
 }
 
@@ -325,19 +456,16 @@ export function readVerifiedWindowsPipeEndpointSync(
 export async function readVerifiedWindowsPipeEndpoint(
   opts: ReadEndpointHelperOptions = {},
 ): Promise<PipeEndpointRecord | undefined> {
-  const binary = resolveHelperBinary({
-    helperBinary: opts.helperBinary,
-    expectedPin: opts.expectedPin,
-  });
-  if (!binary) return undefined;
+  const staged = resolveAndStageHelperBinary(opts);
+  if (!staged) return undefined;
   const args = buildReadEndpointArgs(opts);
   const env = scrubWindowsHelperChildEnv(opts.env ?? process.env);
   try {
     const out = opts.execAsync
-      ? await opts.execAsync(binary, args, env)
+      ? await opts.execAsync(staged.path, args, env)
       : await new Promise<string>((resolveOut, rejectOut) => {
           nodeExecFile(
-            binary,
+            staged.path,
             args,
             {
               env,
@@ -355,10 +483,16 @@ export async function readVerifiedWindowsPipeEndpoint(
     return parsePipeEndpointJson(out.trim());
   } catch {
     return undefined;
+  } finally {
+    staged.cleanup();
   }
 }
 
-function waitForVerifiedHelper(child: ChildProcess, timeoutMs: number): Promise<Duplex> {
+function waitForVerifiedHelper(
+  child: ChildProcess,
+  timeoutMs: number,
+  cleanup: () => void,
+): Promise<Duplex> {
   return new Promise<Duplex>((resolve, reject) => {
     let settled = false;
     let stderrBuf = "";
@@ -369,6 +503,7 @@ function waitForVerifiedHelper(child: ChildProcess, timeoutMs: number): Promise<
       } catch {
         /* already exited */
       }
+      cleanup();
     };
 
     const fail = (err: Error): void => {
@@ -389,7 +524,7 @@ function waitForVerifiedHelper(child: ChildProcess, timeoutMs: number): Promise<
         child.stderr?.off("data", onStderr);
         child.off("exit", onExit);
         child.off("error", onError);
-        resolve(new VerifiedHelperPipeStream(child));
+        resolve(new VerifiedHelperPipeStream(child, cleanup));
       }
     };
 

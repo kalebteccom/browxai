@@ -2,12 +2,13 @@ name: windows-native-tests
 
 # Path-filtered Windows native verification workflow (RFC 0028 section 11.1).
 #
-# Runs ONLY on push to `main` (for Windows / helper path changes) and
-# `helpers-v*` tags, with zero secrets, pinned actions, and read-only
-# repository permissions.
+# Runs on push to `main` (for Windows / helper path changes), `helpers-v*` tags,
+# and manual `workflow_dispatch` (no `pull_request` trigger), with zero secrets,
+# pinned actions, and read-only repository permissions.
 # Note: GitHub-hosted windows-latest runners have no hardware TPM (relevant for W1b seal-store tests).
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main

@@ -103,20 +103,28 @@ describe("windows-pipe strict D:P SDDL enforcement", () => {
     expect(validateUserOnlyFsSddl(ownedFa, SAMPLE_SID)).toEqual({ ok: true });
     expect(validateUserOnlySddl(ownedFa, SAMPLE_SID).ok).toBe(false);
 
-    // Narrowed named-pipe SDDL omits WRITE_DAC, WRITE_OWNER, DELETE (and FILE_CREATE_PIPE_INSTANCE on single-instance).
-    const singlePipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, false);
+    // Narrowed named-pipe SDDL strictly enforces Single vs Multi instance masks and rejects crossed modes.
+    const singlePipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, "single");
     expect(singlePipe).toBe(`O:${SAMPLE_SID}D:P(A;;0x0012019b;;;${SAMPLE_SID})`);
-    expect(validateUserOnlyPipeSddl(singlePipe, SAMPLE_SID)).toEqual({ ok: true });
+    expect(validateUserOnlyPipeSddl(singlePipe, SAMPLE_SID, "single")).toEqual({ ok: true });
+    expect(validateUserOnlyPipeSddl(singlePipe, SAMPLE_SID, "multi").ok).toBe(false);
     expect(validateUserOnlySddl(singlePipe, SAMPLE_SID)).toEqual({ ok: true });
 
-    const multiPipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, true);
+    const multiPipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, "multi");
     expect(multiPipe).toBe(`O:${SAMPLE_SID}D:P(A;;0x0012019f;;;${SAMPLE_SID})`);
-    expect(validateUserOnlyPipeSddl(multiPipe, SAMPLE_SID)).toEqual({ ok: true });
+    expect(validateUserOnlyPipeSddl(multiPipe, SAMPLE_SID, "multi")).toEqual({ ok: true });
+    expect(validateUserOnlyPipeSddl(multiPipe, SAMPLE_SID, "single").ok).toBe(false);
     expect(
-      validateUserOnlyPipeSddl(`O:${SAMPLE_SID}D:P(A;;FRFW;;;${SAMPLE_SID})`, SAMPLE_SID),
+      validateUserOnlyPipeSddl(`O:${SAMPLE_SID}D:P(A;;FRFW;;;${SAMPLE_SID})`, SAMPLE_SID, "multi"),
     ).toEqual({ ok: true });
-    expect(validateUserOnlyPipeSddl(owned, SAMPLE_SID).ok).toBe(false);
-    expect(validateUserOnlyPipeSddl(ownedFa, SAMPLE_SID).ok).toBe(false);
+    expect(
+      validateUserOnlyPipeSddl(`O:${SAMPLE_SID}D:P(A;;FRFW;;;${SAMPLE_SID})`, SAMPLE_SID, "single")
+        .ok,
+    ).toBe(false);
+    expect(validateUserOnlyPipeSddl(owned, SAMPLE_SID, "single").ok).toBe(false);
+    expect(validateUserOnlyPipeSddl(owned, SAMPLE_SID, "multi").ok).toBe(false);
+    expect(validateUserOnlyPipeSddl(ownedFa, SAMPLE_SID, "single").ok).toBe(false);
+    expect(validateUserOnlyPipeSddl(ownedFa, SAMPLE_SID, "multi").ok).toBe(false);
   });
 
   it("scrubs Windows helper child env to essential system vars only", () => {

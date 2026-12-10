@@ -220,6 +220,14 @@ pub fn is_valid_sid(sid: &str) -> bool {
         .all(|p| !p.is_empty() && p.len() <= 15 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Mode distinguishing single-instance pipes (which omit `FILE_CREATE_PIPE_INSTANCE`)
+/// from multi-instance listener pipes (which retain `FILE_CREATE_PIPE_INSTANCE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipeInstanceMode {
+    SingleInstance,
+    MultiInstance,
+}
+
 /// Narrowed named-pipe access mask for single-instance pipes:
 /// `READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_EA |
 /// FILE_WRITE_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES` (omits
@@ -257,38 +265,42 @@ pub fn build_owner_and_dacl_sddl(user_sid: &str) -> Result<String, String> {
 /// single-instance pipes also omitting `FILE_CREATE_PIPE_INSTANCE`).
 pub fn build_pipe_owner_and_dacl_sddl(
     user_sid: &str,
-    allow_additional_instances: bool,
+    mode: PipeInstanceMode,
 ) -> Result<String, String> {
     let trimmed = user_sid.trim();
     if !is_valid_sid(trimmed) {
         return Err("invalid Windows SID for pipe DACL.".to_string());
     }
     let canonical = trimmed.to_ascii_uppercase();
-    let rights = if allow_additional_instances {
-        PIPE_MULTI_INSTANCE_ACCESS_SDDL
-    } else {
-        PIPE_SINGLE_INSTANCE_ACCESS_SDDL
+    let rights = match mode {
+        PipeInstanceMode::SingleInstance => PIPE_SINGLE_INSTANCE_ACCESS_SDDL,
+        PipeInstanceMode::MultiInstance => PIPE_MULTI_INSTANCE_ACCESS_SDDL,
     };
     Ok(format!("O:{canonical}D:P(A;;{rights};;;{canonical})"))
 }
 
-/// Verify a named-pipe SDDL string grants ONLY narrowed owner-only read/write/sync
-/// access (`0x0012019b`, `0x0012019f`, or SDDL-normalized `FRFW`) with a protected
-/// (`D:P`, never `D:PAI`) DACL, rejecting `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`,
-/// `DELETE`, and any wildcard/group/secondary ACEs.
-pub fn validate_user_only_pipe_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
+/// Verify a named-pipe SDDL string grants ONLY the exact narrowed owner-only
+/// `D:P` access mask required for `mode`:
+/// - `SingleInstance`: strictly `0x0012019b` (rejects `0x0012019f`/`FRFW`)
+/// - `MultiInstance`: strictly `0x0012019f` / `FRFW` (rejects `0x0012019b`)
+///
+/// Always rejects `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, `D:PAI`,
+/// and any wildcard/group/secondary ACEs.
+pub fn validate_user_only_pipe_sddl(
+    sddl: &str,
+    expected_sid: &str,
+    mode: PipeInstanceMode,
+) -> Result<(), String> {
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
     let canonical = sid.to_ascii_uppercase();
-    for rights in [
-        PIPE_SINGLE_INSTANCE_ACCESS_SDDL,
-        PIPE_MULTI_INSTANCE_ACCESS_SDDL,
-        "FRFW",
-        "0x12019b",
-        "0x12019f",
-    ] {
+    let allowed: &[&str] = match mode {
+        PipeInstanceMode::SingleInstance => &[PIPE_SINGLE_INSTANCE_ACCESS_SDDL, "0x12019b"],
+        PipeInstanceMode::MultiInstance => &[PIPE_MULTI_INSTANCE_ACCESS_SDDL, "0x12019f", "FRFW"],
+    };
+    for rights in allowed {
         let dacl = format!("D:P(A;;{rights};;;{canonical})");
         let owned = format!("O:{canonical}{dacl}");
         if sddl.eq_ignore_ascii_case(&dacl) || sddl.eq_ignore_ascii_case(&owned) {
@@ -296,7 +308,7 @@ pub fn validate_user_only_pipe_sddl(sddl: &str, expected_sid: &str) -> Result<()
         }
     }
     Err(
-        "refusing non-owner-only or overly broad pipe SDDL (expected narrowed protected D:P DACL)."
+        "refusing non-owner-only or wrong-mode pipe SDDL (expected strict narrowed protected D:P DACL)."
             .to_string(),
     )
 }
@@ -304,7 +316,9 @@ pub fn validate_user_only_pipe_sddl(sddl: &str, expected_sid: &str) -> Result<()
 /// Verify an SDDL string grants access exclusively to `expected_sid` with a
 /// protected (`D:P`, never `D:PAI`) DACL and no wildcard/group/secondary ACEs.
 pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
-    if validate_user_only_pipe_sddl(sddl, expected_sid).is_ok() {
+    if validate_user_only_pipe_sddl(sddl, expected_sid, PipeInstanceMode::SingleInstance).is_ok()
+        || validate_user_only_pipe_sddl(sddl, expected_sid, PipeInstanceMode::MultiInstance).is_ok()
+    {
         return Ok(());
     }
     let sid = expected_sid.trim();
@@ -502,7 +516,8 @@ pub mod server {
     use super::{
         build_owner_and_dacl_sddl, build_pipe_owner_and_dacl_sddl, redacted_pipe_label,
         validate_pipe_name, validate_user_only_pipe_sddl, validate_user_only_sddl,
-        verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity, SECURITY_MANDATORY_MEDIUM_RID,
+        verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity, PipeInstanceMode,
+        SECURITY_MANDATORY_MEDIUM_RID,
     };
 
     pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -787,10 +802,10 @@ pub mod server {
     /// pipes also omitting `FILE_CREATE_PIPE_INSTANCE`).
     pub(crate) fn build_pipe_owner_only_sd(
         owner_sid: &str,
-        allow_additional_instances: bool,
+        mode: PipeInstanceMode,
     ) -> Result<SecurityDescriptorGuard, String> {
-        let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, allow_additional_instances)?;
-        validate_user_only_pipe_sddl(&sddl, owner_sid)?;
+        let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, mode)?;
+        validate_user_only_pipe_sddl(&sddl, owner_sid, mode)?;
         let sddl_wide = to_wide_nul(&sddl);
         let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
         // SAFETY: `sddl_wide` is NUL-terminated UTF-16; `sd` is freed on drop via `LocalFree`.
@@ -1026,11 +1041,25 @@ pub mod server {
                         // SAFETY: `ev.0` stays alive across WaitForSingleObject.
                         let wait = unsafe { WaitForSingleObject(ev.0, timeout_ms) };
                         if wait == WAIT_TIMEOUT {
-                            // Cancel pending ConnectNamedPipe and wait for completion so `ov` never UAFs.
+                            // Cancel pending ConnectNamedPipe and inspect GetOverlappedResult:
+                            // if a client connected right before CancelIoEx took effect, honor
+                            // the completed connection instead of falsely returning TimedOut.
                             let _ = unsafe { CancelIoEx(pipe, Some(&ov)) };
-                            let _ =
-                                unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) };
-                            return Ok(OverlappedAcceptOutcome::TimedOut);
+                            return match unsafe {
+                                GetOverlappedResult(pipe, &ov, &mut transferred, true)
+                            } {
+                                Ok(()) => Ok(OverlappedAcceptOutcome::Connected),
+                                Err(wait_err) if wait_err.code() == ERROR_PIPE_CONNECTED.into() => {
+                                    Ok(OverlappedAcceptOutcome::Connected)
+                                }
+                                Err(wait_err)
+                                    if (wait_err.code().0 as u32) == ERROR_NO_DATA_HR
+                                        || wait_err.code() == ERROR_BROKEN_PIPE.into() =>
+                                {
+                                    Ok(OverlappedAcceptOutcome::ClientDisconnectedBeforeAccept)
+                                }
+                                Err(_) => Ok(OverlappedAcceptOutcome::TimedOut),
+                            };
                         }
                     }
                     // SAFETY: waits for overlapped ConnectNamedPipe completion on `ov`.
@@ -1202,7 +1231,7 @@ pub mod server {
         let own_sid = current_user_sid()?;
         // Single-instance desktop helper pipe: omit WRITE_DAC, WRITE_OWNER, DELETE,
         // and FILE_CREATE_PIPE_INSTANCE (0x0012019b).
-        let sd_guard = build_pipe_owner_only_sd(&own_sid, false)?;
+        let sd_guard = build_pipe_owner_only_sd(&own_sid, PipeInstanceMode::SingleInstance)?;
         let pipe_wide = to_wide_nul(pipe_name);
 
         let sa = SECURITY_ATTRIBUTES {
@@ -1489,14 +1518,20 @@ pub mod client {
             let mut pipe_out = OverlappedPipeStream(writer_handle.0);
             let mut stdin = io::stdin().lock();
             let mut buf = [0u8; 16 * 1024];
+            let mut pipe_write_failed = false;
             loop {
                 match stdin.read(&mut buf) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        // Clean stdin EOF: do NOT cancel reader_thread's pending pipe read;
+                        // let reader_thread drain any in-flight server response until server EOF.
+                        break;
+                    }
                     Ok(n) => {
                         if pipe_out
                             .write_all_with_stop(&buf[..n], writer_stop.0)
                             .is_err()
                         {
+                            pipe_write_failed = true;
                             break;
                         }
                     }
@@ -1504,9 +1539,11 @@ pub mod client {
                 }
             }
             writer_done_flag.store(true, Ordering::Release);
-            signal_stop_event(writer_stop.0);
-            // SAFETY: `writer_handle.0` stays alive until both threads join.
-            let _ = unsafe { CancelIoEx(writer_handle.0, None) };
+            if pipe_write_failed {
+                signal_stop_event(writer_stop.0);
+                // SAFETY: `writer_handle.0` stays alive until both threads join.
+                let _ = unsafe { CancelIoEx(writer_handle.0, None) };
+            }
         });
 
         let reader_thread = thread::spawn(move || {
@@ -1668,26 +1705,53 @@ mod tests {
 
     #[test]
     fn builds_and_validates_narrowed_pipe_sddl_rejecting_ga_and_write_dac() {
-        let single = build_pipe_owner_and_dacl_sddl(SAMPLE_SID, false).unwrap();
+        let single =
+            build_pipe_owner_and_dacl_sddl(SAMPLE_SID, PipeInstanceMode::SingleInstance).unwrap();
         assert_eq!(
             single,
             format!("O:{SAMPLE_SID}D:P(A;;0x0012019b;;;{SAMPLE_SID})")
         );
-        assert!(validate_user_only_pipe_sddl(&single, SAMPLE_SID).is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            &single,
+            SAMPLE_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_ok());
+        // Crossed mode: single-instance 0x0012019b must be rejected for MultiInstance!
+        assert!(
+            validate_user_only_pipe_sddl(&single, SAMPLE_SID, PipeInstanceMode::MultiInstance)
+                .is_err()
+        );
 
-        let multi = build_pipe_owner_and_dacl_sddl(SAMPLE_SID, true).unwrap();
+        let multi =
+            build_pipe_owner_and_dacl_sddl(SAMPLE_SID, PipeInstanceMode::MultiInstance).unwrap();
         assert_eq!(
             multi,
             format!("O:{SAMPLE_SID}D:P(A;;0x0012019f;;;{SAMPLE_SID})")
         );
-        assert!(validate_user_only_pipe_sddl(&multi, SAMPLE_SID).is_ok());
+        assert!(
+            validate_user_only_pipe_sddl(&multi, SAMPLE_SID, PipeInstanceMode::MultiInstance)
+                .is_ok()
+        );
         assert!(validate_user_only_pipe_sddl(
             &format!("O:{SAMPLE_SID}D:P(A;;FRFW;;;{SAMPLE_SID})"),
             SAMPLE_SID,
+            PipeInstanceMode::MultiInstance,
         )
         .is_ok());
+        // Crossed mode: multi-instance 0x0012019f / FRFW must be rejected for SingleInstance!
+        assert!(
+            validate_user_only_pipe_sddl(&multi, SAMPLE_SID, PipeInstanceMode::SingleInstance)
+                .is_err()
+        );
+        assert!(validate_user_only_pipe_sddl(
+            &format!("O:{SAMPLE_SID}D:P(A;;FRFW;;;{SAMPLE_SID})"),
+            SAMPLE_SID,
+            PipeInstanceMode::SingleInstance,
+        )
+        .is_err());
 
-        // Broad GA/FA, D:PAI, WRITE_DAC (WD), and extra ACEs must be rejected on pipes.
+        // Broad GA/FA, D:PAI, WRITE_DAC, and extra ACEs must be rejected for both modes.
         for bad in [
             format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})"),
             format!("O:{SAMPLE_SID}D:P(A;;FA;;;{SAMPLE_SID})"),
@@ -1696,8 +1760,14 @@ mod tests {
             format!("O:{SAMPLE_SID}D:P(A;;0x0012019b;;;{SAMPLE_SID})(A;;0x0012019b;;;WD)"),
         ] {
             assert!(
-                validate_user_only_pipe_sddl(&bad, SAMPLE_SID).is_err(),
-                "expected narrowed pipe validator to reject {bad}"
+                validate_user_only_pipe_sddl(&bad, SAMPLE_SID, PipeInstanceMode::SingleInstance)
+                    .is_err(),
+                "expected SingleInstance validator to reject {bad}"
+            );
+            assert!(
+                validate_user_only_pipe_sddl(&bad, SAMPLE_SID, PipeInstanceMode::MultiInstance)
+                    .is_err(),
+                "expected MultiInstance validator to reject {bad}"
             );
         }
     }

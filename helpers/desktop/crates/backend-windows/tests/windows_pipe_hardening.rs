@@ -28,7 +28,7 @@ use browxai_desktop_backend_windows::pipe::server::{
 };
 use browxai_desktop_backend_windows::pipe::{
     build_pipe_owner_and_dacl_sddl, pipe_name_for_role, validate_user_only_fs_sddl,
-    validate_user_only_pipe_sddl, PipeRole,
+    validate_user_only_pipe_sddl, PipeInstanceMode, PipeRole,
 };
 
 use windows::core::{PCWSTR, PWSTR};
@@ -60,10 +60,10 @@ fn to_wide(s: &str) -> Vec<u16> {
 fn create_test_pipe(
     pipe_name: &str,
     owner_sid: &str,
-    allow_additional_instances: bool,
+    mode: PipeInstanceMode,
 ) -> Result<HANDLE, String> {
-    let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, allow_additional_instances)?;
-    validate_user_only_pipe_sddl(&sddl, owner_sid)?;
+    let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, mode)?;
+    validate_user_only_pipe_sddl(&sddl, owner_sid, mode)?;
     let sddl_w = to_wide(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
     unsafe {
@@ -147,9 +147,10 @@ fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip(
     let self_start = current_process_creation_time_100ns().expect("creation time");
 
     // Single-instance narrowed pipe (0x0012019b: no WRITE_DAC, WRITE_OWNER, DELETE, FILE_CREATE_PIPE_INSTANCE).
-    let server_pipe = create_test_pipe(&pipe_name, &sid, false).expect("first pipe instance");
+    let server_pipe =
+        create_test_pipe(&pipe_name, &sid, PipeInstanceMode::SingleInstance).expect("first pipe");
 
-    // 1. Live kernel SDDL read-back must be strict narrowed D:P owner-only (never D:PAI, never GA/FA).
+    // 1. Live kernel SDDL read-back must be strict SingleInstance D:P owner-only (never MultiInstance/GA/FA/D:PAI).
     let live_sddl = read_handle_sddl(server_pipe);
     assert!(
         !live_sddl.contains("D:PAI"),
@@ -160,13 +161,17 @@ fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip(
         "pipe SDDL must omit WRITE_DAC/WRITE_OWNER/DELETE (GA/FA), got {live_sddl}"
     );
     assert!(
-        validate_user_only_pipe_sddl(&live_sddl, &sid).is_ok(),
-        "unexpected live narrowed pipe SDDL: {live_sddl}"
+        validate_user_only_pipe_sddl(&live_sddl, &sid, PipeInstanceMode::SingleInstance).is_ok(),
+        "unexpected live SingleInstance pipe SDDL: {live_sddl}"
+    );
+    assert!(
+        validate_user_only_pipe_sddl(&live_sddl, &sid, PipeInstanceMode::MultiInstance).is_err(),
+        "SingleInstance pipe SDDL must not pass MultiInstance validator: {live_sddl}"
     );
 
     // 2. Anti-squatting: second CreateNamedPipeW with FILE_FLAG_FIRST_PIPE_INSTANCE must fail.
     assert!(
-        create_test_pipe(&pipe_name, &sid, false).is_err(),
+        create_test_pipe(&pipe_name, &sid, PipeInstanceMode::SingleInstance).is_err(),
         "second FILE_FLAG_FIRST_PIPE_INSTANCE must fail closed"
     );
 
@@ -204,18 +209,23 @@ fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip(
     drop(client);
     server_thread.join().expect("server thread");
 
-    // 4. Multi-instance narrowed pipe (0x0012019f / FRFW) also passes live kernel read-back without GA/FA.
+    // 4. Multi-instance narrowed pipe (0x0012019f / FRFW) passes MultiInstance and fails SingleInstance.
     let nonce_m = generate_nonce_hex().expect("nonce_m");
     let multi_pipe = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce_m).expect("multi pipe");
-    let multi_h = create_test_pipe(&multi_pipe, &sid, true).expect("multi pipe create");
+    let multi_h =
+        create_test_pipe(&multi_pipe, &sid, PipeInstanceMode::MultiInstance).expect("multi pipe");
     let multi_sddl = read_handle_sddl(multi_h);
     assert!(
         !multi_sddl.contains(";GA;") && !multi_sddl.contains(";FA;"),
         "multi-instance pipe SDDL must not grant GA/FA, got {multi_sddl}"
     );
     assert!(
-        validate_user_only_pipe_sddl(&multi_sddl, &sid).is_ok(),
+        validate_user_only_pipe_sddl(&multi_sddl, &sid, PipeInstanceMode::MultiInstance).is_ok(),
         "unexpected multi-instance pipe SDDL: {multi_sddl}"
+    );
+    assert!(
+        validate_user_only_pipe_sddl(&multi_sddl, &sid, PipeInstanceMode::SingleInstance).is_err(),
+        "MultiInstance pipe SDDL must not pass SingleInstance validator: {multi_sddl}"
     );
     let _ = unsafe { CloseHandle(multi_h) };
 }
@@ -229,7 +239,8 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
     let self_start = current_process_creation_time_100ns().expect("creation time");
     let wrong_pid = self_pid.wrapping_add(1).max(1);
 
-    let server_pipe = create_test_pipe(&pipe_name, &sid, false).expect("server pipe");
+    let server_pipe =
+        create_test_pipe(&pipe_name, &sid, PipeInstanceMode::SingleInstance).expect("server pipe");
     let raw_server = server_pipe.0 as usize;
     let server_thread = thread::spawn(move || {
         let h = HANDLE(raw_server as *mut c_void);
@@ -249,7 +260,8 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
 
     let nonce2 = generate_nonce_hex().expect("nonce2");
     let pipe_name2 = pipe_name_for_role(PipeRole::Operator, &sid, &nonce2).expect("pipe name 2");
-    let server_pipe2 = create_test_pipe(&pipe_name2, &sid, false).expect("server pipe 2");
+    let server_pipe2 = create_test_pipe(&pipe_name2, &sid, PipeInstanceMode::SingleInstance)
+        .expect("server pipe 2");
     let raw_server2 = server_pipe2.0 as usize;
     let server_thread2 = thread::spawn(move || {
         let h = HANDLE(raw_server2 as *mut c_void);

@@ -138,19 +138,17 @@ export function parseHardenedWindowsPipeName(path: string): ParsedHardenedPipe |
   return { role: roleRaw, sidHash, nonce };
 }
 
+/** Mode distinguishing single-instance pipes from multi-instance listener pipes. */
+export type PipeInstanceMode = "single" | "multi";
+
 /** Narrowed single-instance pipe DACL rights (omits WRITE_DAC, WRITE_OWNER, DELETE, FILE_CREATE_PIPE_INSTANCE). */
 export const PIPE_SINGLE_INSTANCE_ACCESS_SDDL = "0x0012019b";
 
 /** Narrowed multi-instance pipe DACL rights (omits WRITE_DAC, WRITE_OWNER, DELETE). */
 export const PIPE_MULTI_INSTANCE_ACCESS_SDDL = "0x0012019f";
 
-const ALLOWED_PIPE_RIGHTS = [
-  PIPE_SINGLE_INSTANCE_ACCESS_SDDL,
-  PIPE_MULTI_INSTANCE_ACCESS_SDDL,
-  "FRFW",
-  "0x12019b",
-  "0x12019f",
-] as const;
+const SINGLE_INSTANCE_RIGHTS = [PIPE_SINGLE_INSTANCE_ACCESS_SDDL, "0x12019b"] as const;
+const MULTI_INSTANCE_RIGHTS = [PIPE_MULTI_INSTANCE_ACCESS_SDDL, "0x12019f", "FRFW"] as const;
 
 /** Build strict protected DACL SDDL for NTFS files/dirs: `D:P(A;;GA;;;<sid>)` (never `D:PAI`). */
 export function buildUserOnlySddl(userSid: string): string {
@@ -167,12 +165,11 @@ export function buildOwnerAndDaclSddl(userSid: string): string {
 /** Build explicit owner + narrowed protected DACL SDDL for named pipes. */
 export function buildPipeOwnerAndDaclSddl(
   userSid: string,
-  allowAdditionalInstances = false,
+  mode: PipeInstanceMode = "single",
 ): string {
   const canonical = canonicalWindowsSid(userSid);
-  const rights = allowAdditionalInstances
-    ? PIPE_MULTI_INSTANCE_ACCESS_SDDL
-    : PIPE_SINGLE_INSTANCE_ACCESS_SDDL;
+  const rights =
+    mode === "multi" ? PIPE_MULTI_INSTANCE_ACCESS_SDDL : PIPE_SINGLE_INSTANCE_ACCESS_SDDL;
   return `O:${canonical}D:P(A;;${rights};;;${canonical})`;
 }
 
@@ -180,11 +177,18 @@ export type SddlValidation =
   { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 /**
- * Verify a named-pipe SDDL string strictly uses narrowed owner-only `D:P` rights
- * (`0x0012019b`, `0x0012019f`, or `FRFW`), rejecting `GA`, `FA`, `WRITE_DAC`,
- * `WRITE_OWNER`, `DELETE`, `D:PAI`, and any broad or secondary ACE.
+ * Verify a named-pipe SDDL string strictly uses the exact narrowed owner-only
+ * `D:P` rights for `mode`:
+ * - `"single"`: strictly `0x0012019b` (rejects `0x0012019f` / `FRFW`)
+ * - `"multi"`: strictly `0x0012019f` / `FRFW` (rejects `0x0012019b`)
+ * Always rejects `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, `D:PAI`,
+ * and any broad or secondary ACE.
  */
-export function validateUserOnlyPipeSddl(sddl: string, expectedSid: string): SddlValidation {
+export function validateUserOnlyPipeSddl(
+  sddl: string,
+  expectedSid: string,
+  mode: PipeInstanceMode,
+): SddlValidation {
   let canonical: string;
   try {
     canonical = canonicalWindowsSid(expectedSid);
@@ -192,14 +196,15 @@ export function validateUserOnlyPipeSddl(sddl: string, expectedSid: string): Sdd
     return { ok: false, reason: "invalid expected Windows SID" };
   }
   const upper = sddl.toUpperCase();
-  for (const rights of ALLOWED_PIPE_RIGHTS) {
+  const allowed = mode === "multi" ? MULTI_INSTANCE_RIGHTS : SINGLE_INSTANCE_RIGHTS;
+  for (const rights of allowed) {
     const dacl = `D:P(A;;${rights.toUpperCase()};;;${canonical})`;
     const owned = `O:${canonical}${dacl}`;
     if (upper === dacl || upper === owned) return { ok: true };
   }
   return {
     ok: false,
-    reason: "pipe SDDL is not a strict narrowed owner-only D:P descriptor",
+    reason: "pipe SDDL is not a strict narrowed owner-only D:P descriptor for the required mode",
   };
 }
 
@@ -209,7 +214,12 @@ export function validateUserOnlyPipeSddl(sddl: string, expectedSid: string): Sdd
  * or secondary ACE such as `WD`, `BU`, `BA`, `SY`, `AU`).
  */
 export function validateUserOnlySddl(sddl: string, expectedSid: string): SddlValidation {
-  if (validateUserOnlyPipeSddl(sddl, expectedSid).ok) return { ok: true };
+  if (
+    validateUserOnlyPipeSddl(sddl, expectedSid, "single").ok ||
+    validateUserOnlyPipeSddl(sddl, expectedSid, "multi").ok
+  ) {
+    return { ok: true };
+  }
   let canonical: string;
   try {
     canonical = canonicalWindowsSid(expectedSid);

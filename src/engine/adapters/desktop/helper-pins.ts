@@ -12,49 +12,21 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, lstatSync, statSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
+import {
+  HELPER_PINS,
+  helperTargetFor,
+  pinFor,
+  type DesktopHelperTarget,
+  type HelperPin,
+} from "../../../util/helper-pins-data.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 
-/** Environment-only helper binary override for development and CI. */
+export { HELPER_PINS, helperTargetFor, pinFor, type DesktopHelperTarget, type HelperPin };
+
+/** Environment-only helper binary override for development and CI (Linux only). */
 export const HELPER_PATH_ENV = "BROWX_DESKTOP_HELPER_PATH";
 
-/** Supported downloadable helper targets (macOS ships inside Browxai.app). */
-export type DesktopHelperTarget = "linux-x64" | "linux-arm64" | "win32-x64";
-
-export interface HelperPin {
-  readonly version: string;
-  readonly url: string;
-  readonly sha256: string;
-  readonly bytes: number;
-}
-
-/**
- * Release artifact pins by `<platform>-<arch>`. All slots are null until a
- * signed helper release exists.
- */
-export const HELPER_PINS: Readonly<Record<DesktopHelperTarget, HelperPin | null>> = {
-  "linux-x64": null,
-  "linux-arm64": null,
-  "win32-x64": null,
-};
-
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-
-/** Map Node `process.platform` + `process.arch` to a downloadable target slot. */
-export function helperTargetFor(platform: string, arch: string): DesktopHelperTarget | undefined {
-  const key = `${platform}-${arch}`;
-  if (key === "linux-x64" || key === "linux-arm64" || key === "win32-x64") return key;
-  return undefined;
-}
-
-/** Return the pinned release entry for `(platform, arch)`, or null when none is published. */
-export function pinFor(
-  platform: string,
-  arch: string,
-  table: Readonly<Record<DesktopHelperTarget, HelperPin | null>> = HELPER_PINS,
-): HelperPin | null {
-  const target = helperTargetFor(platform, arch);
-  return target ? table[target] : null;
-}
 
 /** Validate a pin's URL (HTTPS only), SHA-256 hex format and positive byte size. */
 export function assertValidPin(pin: HelperPin): void {

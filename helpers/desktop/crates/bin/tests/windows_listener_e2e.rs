@@ -429,3 +429,98 @@ fn second_pipe_listen_refuses_without_clobbering_live_endpoint_file() {
     let _ = server1.wait();
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[test]
+fn pipe_connect_drains_delayed_server_response_after_stdin_eof() {
+    let helper_exe = env!("CARGO_BIN_EXE_browxai-desktop-helper");
+    let sid = current_user_sid().expect("current_user_sid");
+    let nonce = generate_nonce_hex().expect("nonce");
+    let pipe_name = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce).expect("pipe name");
+    let self_pid = std::process::id();
+
+    let temp_root = std::env::temp_dir().join(format!("browxai-e2e-halfclose-{nonce}"));
+    let ep_path = temp_root
+        .join("Browxai")
+        .join("run")
+        .join("pipe-endpoint.json");
+
+    let (mut server, server_stdin, mut stdout_reader, listener_pid, listener_start_time) =
+        spawn_listener(&pipe_name, self_pid, &ep_path, None);
+
+    // Daemon reads client request, waits 250ms AFTER client closed stdin, then sends delayed response and closes.
+    let accept_thread = thread::spawn(move || {
+        let mut line = String::new();
+        if stdout_reader.read_line(&mut line).is_ok() {
+            if let Ok(ListenerEvent::Accept { pipe, .. }) = parse_listener_event_json(line.trim()) {
+                if let Ok(mut conn) = connect_named_pipe_verified_with_start_time(
+                    &pipe,
+                    Some(listener_pid),
+                    Some(listener_start_time),
+                ) {
+                    let mut buf = [0u8; 64];
+                    let mut acc = Vec::new();
+                    while let Ok(n) = conn.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        acc.extend_from_slice(&buf[..n]);
+                        if acc.contains(&b'\n') {
+                            break;
+                        }
+                    }
+                    assert_eq!(acc, b"half-close-req\n");
+                    thread::sleep(Duration::from_millis(250));
+                    let _ = conn.write_all(b"delayed-pong\n");
+                    let _ = conn.flush();
+                }
+            }
+        }
+    });
+
+    let mut client_proc = Command::new(helper_exe)
+        .args([
+            "pipe-connect",
+            "--pipe",
+            &pipe_name,
+            "--expected-pid",
+            &listener_pid.to_string(),
+            "--expected-start-time",
+            &listener_start_time.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn pipe-connect");
+
+    let mut client_stderr = BufReader::new(client_proc.stderr.take().expect("stderr"));
+    let mut marker = String::new();
+    client_stderr.read_line(&mut marker).expect("marker");
+    assert!(marker.contains("browxai-pipe-connect: verified"));
+
+    // Write request and IMMEDIATELY close stdin (half-close)!
+    {
+        let mut client_stdin = client_proc.stdin.take().expect("stdin");
+        client_stdin
+            .write_all(b"half-close-req\n")
+            .expect("write req");
+        client_stdin.flush().expect("flush req");
+    }
+
+    // Read stdout until EOF: MUST receive the complete delayed server response before exit!
+    let mut out = String::new();
+    client_proc
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut out)
+        .expect("read stdout");
+    let status = client_proc.wait().expect("wait pipe-connect");
+    assert!(status.success(), "pipe-connect failed: {status}");
+    assert_eq!(out, "delayed-pong\n");
+
+    drop(server_stdin);
+    let _ = server.wait();
+    let _ = accept_thread.join();
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -218,6 +218,9 @@ describe("connect-windows", () => {
         spawnedBinary = binary;
         spawnedArgs = args;
         spawnedEnv = env;
+        // Must spawn a private staged copy (not the mutable source path) with verified bytes.
+        expect(binary).not.toBe(paths.binary);
+        expect(readFileSync(binary)).toEqual(payload);
         return fakeChild;
       },
       connectPipe: async (pipePath) => {
@@ -226,7 +229,7 @@ describe("connect-windows", () => {
       },
     });
     try {
-      expect(spawnedBinary).toBe(paths.binary);
+      expect(spawnedBinary).not.toBe(paths.binary);
       expect(spawnedArgs).toEqual(["--socket", "\\\\.\\pipe\\browxai-desktop-deadbeef1234"]);
       expect(spawnedEnv).toEqual({ USERNAME: "Alice" });
       expect(seenPipes).toEqual(["\\\\.\\pipe\\browxai-desktop-deadbeef1234"]);
@@ -236,6 +239,7 @@ describe("connect-windows", () => {
       await driver.close();
     }
     expect(killed).toBe(true);
+    expect(existsSync(spawnedBinary)).toBe(false);
   });
 
   it("connects over an injected standing pipe and exchanges hello and refusal codes", async () => {
