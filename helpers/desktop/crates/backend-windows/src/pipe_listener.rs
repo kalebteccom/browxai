@@ -77,10 +77,13 @@ pub mod win32_listener {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::System::IO::CancelIoEx;
 
-    use crate::endpoint::win32_fs::{write_endpoint_file_atomic, EndpointFileGuard};
+    use crate::endpoint::win32_fs::{
+        read_endpoint_file_verified, write_endpoint_file_atomic, EndpointFileGuard,
+    };
     use crate::endpoint::{PipeEndpointRecord, PIPE_ENDPOINT_VERSION};
     use crate::pipe::server::{
-        build_owner_only_sd, connect_named_pipe_overlapped, current_process_creation_time_100ns,
+        build_pipe_owner_only_sd, connect_named_pipe_overlapped,
+        connect_named_pipe_overlapped_timeout, current_process_creation_time_100ns,
         current_user_sid, generate_nonce_hex, new_manual_event, signal_stop_event, to_wide_nul,
         verify_client_sid, HandleGuard, OverlappedAcceptOutcome, OverlappedPipeStream,
     };
@@ -88,13 +91,19 @@ pub mod win32_listener {
 
     use super::{validate_daemon_listen_pipe, ListenerEvent};
 
+    /// Default bounded wait for the parent Node daemon to dial an announced
+    /// internal relay pipe before closing the client handle and exiting the relay thread.
+    pub const DEFAULT_DAEMON_ACCEPT_TIMEOUT_MS: u32 = 5_000;
+
     fn create_hardened_pipe_instance(
         pipe_name: &str,
         owner_sid: &str,
         first_instance: bool,
         max_instances: u32,
     ) -> Result<HandleGuard, String> {
-        let sd_guard = build_owner_only_sd(owner_sid)?;
+        // Narrowed pipe DACL (0x0012019f): omits WRITE_DAC, WRITE_OWNER, and DELETE
+        // while allowing multi-instance CreateNamedPipeW and Node libuv internal connect.
+        let sd_guard = build_pipe_owner_only_sd(owner_sid, true)?;
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd_guard.0 .0,
@@ -152,7 +161,7 @@ pub mod win32_listener {
             match reader.read_with_stop(&mut buf, stop.0) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if writer.write_all(&buf[..n]).is_err() || writer.flush().is_err() {
+                    if writer.write_all_with_stop(&buf[..n], stop.0).is_err() {
                         break;
                     }
                 }
@@ -166,6 +175,7 @@ pub mod win32_listener {
         client_pid: u32,
         owner_sid: String,
         daemon_pid: u32,
+        daemon_accept_timeout_ms: u32,
         stdout_lock: Arc<Mutex<()>>,
     ) {
         let nonce = match generate_nonce_hex() {
@@ -190,11 +200,17 @@ pub mod win32_listener {
         )
         .is_err()
         {
+            let _ = unsafe { DisconnectNamedPipe(client_pipe.0) };
             return;
         }
-        match connect_named_pipe_overlapped(daemon_pipe.0) {
+        match connect_named_pipe_overlapped_timeout(daemon_pipe.0, daemon_accept_timeout_ms) {
             Ok(OverlappedAcceptOutcome::Connected) => {}
-            _ => return,
+            _ => {
+                // Bounded timeout or early disconnect: close verified client handle cleanly
+                // so relay threads never leak when the daemon drops an accept event.
+                let _ = unsafe { DisconnectNamedPipe(client_pipe.0) };
+                return;
+            }
         }
         // Strictly require the internal relay peer to be `daemon_pid` with matching user SID/IL.
         if verify_client_sid(daemon_pipe.0, Some(daemon_pid)).is_err() {
@@ -246,18 +262,48 @@ pub mod win32_listener {
     }
 
     /// Run the hardened multi-client daemon pipe listener until the parent daemon
-    /// closes stdin or terminates.
+    /// closes stdin or terminates (using the default 5s daemon-accept timeout).
     pub fn serve_hardened_daemon_pipe(
         pipe_name: &str,
         daemon_pid: u32,
         endpoint_path: Option<&Path>,
         started_at: &str,
     ) -> Result<(), String> {
+        serve_hardened_daemon_pipe_with_timeout(
+            pipe_name,
+            daemon_pid,
+            endpoint_path,
+            started_at,
+            DEFAULT_DAEMON_ACCEPT_TIMEOUT_MS,
+        )
+    }
+
+    /// Run the hardened multi-client daemon pipe listener with a bounded timeout
+    /// waiting for the daemon to dial each announced internal relay pipe.
+    pub fn serve_hardened_daemon_pipe_with_timeout(
+        pipe_name: &str,
+        daemon_pid: u32,
+        endpoint_path: Option<&Path>,
+        started_at: &str,
+        daemon_accept_timeout_ms: u32,
+    ) -> Result<(), String> {
         if daemon_pid == 0 {
             return Err("hardened daemon listener requires a positive daemon PID.".to_string());
         }
+        let accept_timeout = daemon_accept_timeout_ms.max(50);
         let own_sid = current_user_sid()?;
         validate_daemon_listen_pipe(pipe_name, &own_sid)?;
+
+        // Refuse to start a second listener while a live listener for this user
+        // already holds `pipe-endpoint.json` (never clobber the active endpoint).
+        if let Some(ep) = endpoint_path {
+            if ep.exists() && read_endpoint_file_verified(ep, &own_sid).is_ok() {
+                return Err(
+                    "windows-app-listener-already-running: another verified listener is already active."
+                        .to_string(),
+                );
+            }
+        }
 
         let listener_pid = unsafe { GetCurrentProcessId() };
         let listener_start_time = current_process_creation_time_100ns()?.to_string();
@@ -335,6 +381,7 @@ pub mod win32_listener {
                             peer_sec.pid,
                             sid_clone,
                             daemon_pid,
+                            accept_timeout,
                             out_clone,
                         );
                     });

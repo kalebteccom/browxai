@@ -21,6 +21,7 @@ import type { Duplex } from "node:stream";
 import { isPipePath, validateWindowsPipePathStrict } from "../util/windows-pipe.js";
 import {
   connectVerifiedWindowsPipe,
+  readVerifiedWindowsPipeEndpointSync,
   type WindowsPipeClientOptions,
 } from "../util/windows-pipe-client.js";
 
@@ -102,8 +103,25 @@ export async function connectOwnSocket(
   assertOwnSocket(path, { ...realDeps, platform });
 
   if (isPipePath(path) || platform === "win32") {
+    let windowsPipe = opts.windowsPipe;
+    // Auto-pin server PID and creation time from the verified endpoint file
+    // whenever a caller dials the active Windows daemon pipe without explicit pins.
+    if (isPipePath(path) && windowsPipe?.expectedServerPid === undefined) {
+      const ep = readVerifiedWindowsPipeEndpointSync({
+        helperBinary: windowsPipe?.helperBinary,
+        expectedPin: windowsPipe?.expectedPin,
+        env: windowsPipe?.env,
+      });
+      if (ep && ep.pipe === path) {
+        windowsPipe = {
+          ...windowsPipe,
+          expectedServerPid: ep.pid,
+          expectedServerStartTime: ep.processStartTime,
+        };
+      }
+    }
     try {
-      return await connectVerifiedWindowsPipe(path, opts.windowsPipe);
+      return await connectVerifiedWindowsPipe(path, windowsPipe);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new SocketGuardError(msg);

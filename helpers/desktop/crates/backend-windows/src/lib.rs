@@ -10,7 +10,6 @@ pub mod identity;
 pub mod input;
 pub mod pipe;
 pub mod pipe_listener;
-pub mod seal_store;
 pub mod sha256;
 pub mod tree_walk;
 #[cfg(windows)]

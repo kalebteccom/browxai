@@ -3,14 +3,16 @@
 // Node's built-in `net.createConnection` cannot pass
 // `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` or call
 // `GetNamedPipeServerProcessId` before transmitting bytes. This connector
-// spawns the installed native Rust helper (`browxai-desktop-helper pipe-connect`)
+// spawns the digest-pinned native Rust helper (`browxai-desktop-helper pipe-connect`)
 // with a scrubbed child environment, waits for the helper's `verified` signal
 // (confirming server PID, process creation time, logon session, user SID,
 // integrity level, and non-sandboxed token posture before any byte leaves Node),
 // and returns a standard Node `Duplex` stream.
 //
-// SECURITY: Never allows an environment variable to choose the helper binary
-// that performs identity verification.
+// SECURITY: Never reads environment variables (`BROWX_DESKTOP_HELPER_PATH` or
+// `LOCALAPPDATA`) to choose the verifier binary; installed candidates are
+// resolved solely from fixed package/OS home paths and verified against their
+// SHA-256 digest and byte length before spawn.
 
 import {
   execFile as nodeExecFile,
@@ -18,13 +20,13 @@ import {
   spawn as nodeSpawn,
   type ChildProcess,
 } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { scrubWindowsChildEnv } from "./windows-env-handoff.js";
-import { validateWindowsPipePathStrict } from "./windows-pipe.js";
+import { scrubWindowsHelperChildEnv, validateWindowsPipePathStrict } from "./windows-pipe.js";
 import {
   defaultWindowsPipeEndpointPath,
   isValidProcessStartTime,
@@ -41,6 +43,19 @@ export const WINDOWS_PIPE_CLIENT_UNAVAILABLE =
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const HELPER_EXE_NAME = "browxai-desktop-helper.exe";
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/** SHA-256 digest + exact byte length pin for the Windows pipe verifier binary. */
+export interface WindowsPipeHelperPin {
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+/**
+ * Release pin for `browxai-desktop-helper.exe` (`win32-x64`). Stays `null`
+ * (failing closed) until a signed/attested helper release is published (D20).
+ */
+export const WINDOWS_PIPE_HELPER_PIN: WindowsPipeHelperPin | null = null;
 
 export type PipeConnectorSpawn = (
   binary: string,
@@ -51,6 +66,8 @@ export type PipeConnectorSpawn = (
 export interface WindowsPipeClientOptions {
   /** Verified helper binary path (explicit DI for pinned callers or tests; never read from env). */
   readonly helperBinary?: string;
+  /** Optional SHA-256 + byte-length pin override (defaults to `WINDOWS_PIPE_HELPER_PIN`). */
+  readonly expectedPin?: WindowsPipeHelperPin | null;
   /** Optional listener PID pinned from `pipe-endpoint.json`. */
   readonly expectedServerPid?: number;
   /** Optional listener process creation time (u64 100ns ticks) pinned from `pipe-endpoint.json`. */
@@ -65,18 +82,27 @@ export interface WindowsPipeClientOptions {
 
 class VerifiedHelperPipeStream extends Duplex {
   readonly #child: ChildProcess;
+  #ended = false;
 
   constructor(child: ChildProcess) {
     super();
     this.#child = child;
+    const finishRead = (): void => {
+      if (this.#ended) return;
+      this.#ended = true;
+      this.push(null);
+    };
     child.stdout?.on("data", (chunk: Buffer) => {
       if (!this.push(chunk)) child.stdout?.pause();
     });
-    child.stdout?.on("end", () => {
-      this.push(null);
+    child.stdout?.on("end", finishRead);
+    child.on("exit", () => {
+      finishRead();
+      if (!this.writableEnded) this.end();
     });
     child.on("close", () => {
-      if (!this.destroyed) this.destroy();
+      finishRead();
+      if (!this.writableEnded) this.end();
     });
     child.on("error", (err) => {
       if (!this.destroyed) this.destroy(err);
@@ -128,10 +154,21 @@ function defaultConnectorSpawn(
   });
 }
 
-function isRegularNonSymlinkFile(path: string): boolean {
+/**
+ * Verify a candidate helper binary on disk is a regular non-symlink file whose
+ * byte length and SHA-256 digest match `pin` in constant time.
+ */
+export function verifyHelperPinSync(filePath: string, pin: WindowsPipeHelperPin): boolean {
+  if (!Number.isSafeInteger(pin.bytes) || pin.bytes <= 0) return false;
+  const expectedHex = pin.sha256.toLowerCase();
+  if (!SHA256_HEX_RE.test(expectedHex)) return false;
   try {
-    const stat = lstatSync(path);
-    return stat.isFile() && !stat.isSymbolicLink();
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== pin.bytes) return false;
+    const data = readFileSync(filePath);
+    if (data.byteLength !== pin.bytes) return false;
+    const actualHex = createHash("sha256").update(data).digest("hex");
+    return timingSafeEqual(Buffer.from(actualHex, "utf8"), Buffer.from(expectedHex, "utf8"));
   } catch {
     return false;
   }
@@ -139,45 +176,54 @@ function isRegularNonSymlinkFile(path: string): boolean {
 
 /**
  * Resolve the installed Windows pipe verifier binary strictly from fixed
- * installation locations (never from an environment variable). Rejects symlinks.
+ * non-env installation paths (package directory and OS `homedir()`) and verify
+ * its SHA-256 digest and byte length against `expectedPin` (failing closed when
+ * no pin is configured or digest does not match).
  */
 export function resolveInstalledWindowsPipeHelper(
   opts: {
     readonly home?: string;
-    readonly env?: NodeJS.ProcessEnv;
     readonly packageRoot?: string;
-    readonly isRegularFile?: (path: string) => boolean;
+    readonly expectedPin?: WindowsPipeHelperPin | null;
+    readonly verifyPin?: (path: string, pin: WindowsPipeHelperPin) => boolean;
   } = {},
 ): string | undefined {
-  const checkFile = opts.isRegularFile ?? isRegularNonSymlinkFile;
+  const pin = opts.expectedPin !== undefined ? opts.expectedPin : WINDOWS_PIPE_HELPER_PIN;
+  if (!pin) return undefined;
+
+  const checkPin = opts.verifyPin ?? verifyHelperPinSync;
   const home = opts.home ?? homedir();
-  const localAppData = (opts.env ?? process.env).LOCALAPPDATA?.trim();
   const pkgRoot = opts.packageRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+  // Never read process.env.LOCALAPPDATA or BROWX_DESKTOP_HELPER_PATH here;
+  // derive known user-local paths exclusively from OS homedir() and package root.
   const candidates: string[] = [
     join(pkgRoot, "helpers", "desktop", "bin", HELPER_EXE_NAME),
     join(home, ".browxai-helpers", "bin", HELPER_EXE_NAME),
+    join(home, "AppData", "Local", "Browxai", "bin", HELPER_EXE_NAME),
   ];
-  if (localAppData) {
-    candidates.push(join(localAppData, "Browxai", "bin", HELPER_EXE_NAME));
-  }
   for (const candidate of candidates) {
-    if (checkFile(candidate)) return candidate;
+    if (checkPin(candidate, pin)) return candidate;
   }
   return undefined;
 }
 
 function resolveHelperBinary(opts: WindowsPipeClientOptions): string | undefined {
   const direct = opts.helperBinary?.trim();
-  if (direct) return direct;
-  return resolveInstalledWindowsPipeHelper({ env: opts.env });
+  if (direct) {
+    if (opts.expectedPin) {
+      return verifyHelperPinSync(direct, opts.expectedPin) ? direct : undefined;
+    }
+    return direct;
+  }
+  return resolveInstalledWindowsPipeHelper({ expectedPin: opts.expectedPin });
 }
 
 /**
  * Connect to a Windows named pipe through the native `pipe-connect` helper,
  * enforcing `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and server
  * PID/creation-time/session/SID/IL verification before returning a Duplex stream.
- * Fails closed when no installed helper binary is available.
+ * Fails closed when no digest-pinned helper binary is available.
  */
 export function connectVerifiedWindowsPipe(
   pipePath: string,
@@ -203,7 +249,7 @@ export function connectVerifiedWindowsPipe(
     }
     args.push("--expected-start-time", opts.expectedServerStartTime);
   }
-  const childEnv = scrubWindowsChildEnv(opts.env ?? process.env);
+  const childEnv = scrubWindowsHelperChildEnv(opts.env ?? process.env);
   const child = (opts.spawn ?? defaultConnectorSpawn)(binary, args, childEnv);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
 
@@ -212,6 +258,7 @@ export function connectVerifiedWindowsPipe(
 
 export interface ReadEndpointHelperOptions {
   readonly helperBinary?: string;
+  readonly expectedPin?: WindowsPipeHelperPin | null;
   readonly endpointPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
@@ -251,10 +298,13 @@ function buildReadEndpointArgs(opts: ReadEndpointHelperOptions): string[] {
 export function readVerifiedWindowsPipeEndpointSync(
   opts: ReadEndpointHelperOptions = {},
 ): PipeEndpointRecord | undefined {
-  const binary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ env: opts.env });
+  const binary = resolveHelperBinary({
+    helperBinary: opts.helperBinary,
+    expectedPin: opts.expectedPin,
+  });
   if (!binary) return undefined;
   const args = buildReadEndpointArgs(opts);
-  const env = scrubWindowsChildEnv(opts.env ?? process.env);
+  const env = scrubWindowsHelperChildEnv(opts.env ?? process.env);
   try {
     const out = opts.execSync
       ? opts.execSync(binary, args, env)
@@ -275,10 +325,13 @@ export function readVerifiedWindowsPipeEndpointSync(
 export async function readVerifiedWindowsPipeEndpoint(
   opts: ReadEndpointHelperOptions = {},
 ): Promise<PipeEndpointRecord | undefined> {
-  const binary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ env: opts.env });
+  const binary = resolveHelperBinary({
+    helperBinary: opts.helperBinary,
+    expectedPin: opts.expectedPin,
+  });
   if (!binary) return undefined;
   const args = buildReadEndpointArgs(opts);
-  const env = scrubWindowsChildEnv(opts.env ?? process.env);
+  const env = scrubWindowsHelperChildEnv(opts.env ?? process.env);
   try {
     const out = opts.execAsync
       ? await opts.execAsync(binary, args, env)

@@ -35,8 +35,6 @@ import {
   type HelperLayoutContext,
 } from "./helper-layout.js";
 import {
-  assertSafeHelperOverride,
-  HELPER_PATH_ENV,
   HELPER_PINS,
   pinFor,
   verifyHelperDigest,
@@ -206,26 +204,21 @@ export interface ConnectWindowsDeps {
 
 const MISSING_HINT =
   "the windows-app engine reaches Windows through the browxai desktop helper over its " +
-  "user-only named pipe, and nothing answered. Install the helper (`browxai desktop helper install`), " +
-  "start browxai-desktop-helper in the logged-on interactive session, or set BROWX_DESKTOP_HELPER_PATH / BROWX_DESKTOP_HELPER_PIPE.";
+  "user-only named pipe, and nothing answered. Install the digest-pinned helper (`browxai desktop helper install`), " +
+  "start browxai-desktop-helper in the logged-on interactive session, or set BROWX_DESKTOP_HELPER_PIPE.";
 
-/** Resolve and verify the Windows helper binary path (D20 pin or explicit override). */
+/** Resolve and digest-verify the Windows helper binary strictly from pinned releases (never from env). */
 export async function resolveVerifiedWindowsHelper(
   deps: Pick<ConnectWindowsDeps, "ctx" | "arch" | "pins"> = {},
 ): Promise<string> {
   const ctx = deps.ctx ?? realHelperContext();
-  const override = ctx.env[HELPER_PATH_ENV]?.trim();
-  if (override) {
-    return assertSafeHelperOverride(override, { platform: ctx.platform, uid: ctx.uid });
-  }
-
   const arch = deps.arch ?? process.arch;
   const pin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS);
   if (!pin) {
     throw new DesktopError(
       "windows-app-helper-missing",
       `no Windows desktop helper release is pinned for ${ctx.platform}-${arch} yet. ` +
-        `Set ${HELPER_PATH_ENV} to a local helper binary or ${WINDOWS_HELPER_PIPE_ENV} to a running helper pipe.`,
+        `Install a pinned helper release or set ${WINDOWS_HELPER_PIPE_ENV} to a running helper pipe.`,
     );
   }
 
@@ -441,12 +434,11 @@ export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promi
     return connectExistingPipe(explicitPipe, deps);
   }
 
-  // Try resolving a verified helper binary (BROWX_DESKTOP_HELPER_PATH or pinned D20 binary).
+  // Resolve the digest-pinned helper binary (never via unpinned env var).
   const ctx: HelperLayoutContext = deps.ctx ?? { ...realHelperContext(), env };
-  const hasExplicitBinary = Boolean(ctx.env[HELPER_PATH_ENV]?.trim());
   const arch = deps.arch ?? process.arch;
   const hasPin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS) !== null;
-  if (hasExplicitBinary || hasPin || deps.spawn) {
+  if (hasPin || deps.spawn) {
     const binary = await resolveVerifiedWindowsHelper({ ctx, arch: deps.arch, pins: deps.pins });
     return spawnAndConnectWindowsHelper(binary, env, deps);
   }

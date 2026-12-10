@@ -12,12 +12,8 @@ import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import type { Duplex } from "node:stream";
 import {
-  buildWindowsDaemonSpawnSpec,
-  scrubWindowsChildEnv,
-  type WindowsDaemonHandoffInput,
-} from "../util/windows-env-handoff.js";
-import {
   parseHardenedWindowsPipeName,
+  scrubWindowsHelperChildEnv,
   validateWindowsPipePathStrict,
 } from "../util/windows-pipe.js";
 import { resolveInstalledWindowsPipeHelper } from "../util/windows-pipe-client.js";
@@ -150,7 +146,7 @@ export class WindowsNativePipeListener implements HardenedWindowsPipeListener {
     if (this.#opts.endpointFilePath) {
       args.push("--endpoint-file", this.#opts.endpointFilePath);
     }
-    const env = scrubWindowsChildEnv(this.#opts.env ?? process.env);
+    const env = scrubWindowsHelperChildEnv(this.#opts.env ?? process.env);
     const child = (this.#opts.spawn ?? defaultListenerSpawn)(this.#opts.helperBinary, args, env);
     this.#child = child;
     return this.#awaitListening(child, onClient);
@@ -262,7 +258,7 @@ export function createDefaultWindowsPipeListener(
   } = {},
 ): WindowsNativePipeListener | undefined {
   const env = opts.env ?? process.env;
-  const helperBinary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper({ env });
+  const helperBinary = opts.helperBinary?.trim() || resolveInstalledWindowsPipeHelper();
   if (!helperBinary) return undefined;
   let endpointFilePath: string | undefined;
   try {
@@ -276,17 +272,4 @@ export function createDefaultWindowsPipeListener(
     env,
     onUnexpectedExit: opts.onUnexpectedExit,
   });
-}
-
-/**
- * Spawn `browxai serve --socket <pipe>` on Windows using the R7/fail-closed
- * scrubbed handoff environment from `buildWindowsDaemonHandoffEnv`.
- */
-export function spawnWindowsHardenedDaemon(
-  command: string,
-  handoff: WindowsDaemonHandoffInput,
-  spawnFn: ListenerSpawn = defaultListenerSpawn,
-): ChildProcess {
-  const spec = buildWindowsDaemonSpawnSpec(handoff);
-  return spawnFn(command, spec.args, spec.env);
 }

@@ -2,8 +2,10 @@ name: windows-native-tests
 
 # Path-filtered Windows native verification workflow (RFC 0028 section 11.1).
 #
-# Runs ONLY on Windows / helper path changes and `helpers-v*` tags, with zero
-# secrets, pinned actions, and read-only repository permissions.
+# Runs ONLY on push to `main` (for Windows / helper path changes) and
+# `helpers-v*` tags, with zero secrets, pinned actions, and read-only
+# repository permissions.
+# Note: GitHub-hosted windows-latest runners have no hardware TPM (relevant for W1b seal-store tests).
 
 on:
   push:
@@ -19,18 +21,6 @@ on:
       - "src/transport/socket-guard*"
       - "src/helper/operator-*"
       - "src/engine/adapters/desktop/connect-windows*"
-      - "test/fixtures/app-settings/settings-v2-handoff.json"
-      - ".github/workflows/windows-native-tests.yml"
-  pull_request:
-    paths:
-      - "helpers/desktop/**"
-      - "src/util/windows-*"
-      - "src/cli/serve*"
-      - "src/cli/shell-connect.ts"
-      - "src/transport/socket-guard*"
-      - "src/helper/operator-*"
-      - "src/engine/adapters/desktop/connect-windows*"
-      - "test/fixtures/app-settings/settings-v2-handoff.json"
       - ".github/workflows/windows-native-tests.yml"
 
 permissions: {}
@@ -42,6 +32,7 @@ concurrency:
 jobs:
   test-windows-x64:
     runs-on: windows-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -64,7 +55,7 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Run Windows TypeScript named-pipe and handoff suites
+      - name: Run Windows TypeScript named-pipe suites
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -73,7 +64,6 @@ jobs:
           pnpm exec vitest run `
             src/util/windows-pipe.test.ts `
             src/util/windows-pipe-client.test.ts `
-            src/util/windows-env-handoff.test.ts `
             src/cli/serve-windows-pipe.test.ts `
             src/transport/socket-guard.test.ts `
             src/helper/operator-protocol.test.ts `

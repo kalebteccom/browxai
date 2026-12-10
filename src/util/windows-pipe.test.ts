@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOwnerAndDaclSddl,
+  buildPipeOwnerAndDaclSddl,
   buildUserOnlySddl,
   formatHardenedWindowsPipeName,
   generatePipeNonce,
@@ -9,8 +10,10 @@ import {
   isValidWindowsSid,
   parseHardenedWindowsPipeName,
   redactedWindowsPipeLabel,
+  scrubWindowsHelperChildEnv,
   sidHashForWindowsPipe,
   validateUserOnlyFsSddl,
+  validateUserOnlyPipeSddl,
   validateUserOnlySddl,
   validateWindowsPipePathStrict,
   WINDOWS_PIPE_ROLES,
@@ -99,6 +102,35 @@ describe("windows-pipe strict D:P SDDL enforcement", () => {
     const ownedFa = `O:${SAMPLE_SID}D:P(A;;FA;;;${SAMPLE_SID})`;
     expect(validateUserOnlyFsSddl(ownedFa, SAMPLE_SID)).toEqual({ ok: true });
     expect(validateUserOnlySddl(ownedFa, SAMPLE_SID).ok).toBe(false);
+
+    // Narrowed named-pipe SDDL omits WRITE_DAC, WRITE_OWNER, DELETE (and FILE_CREATE_PIPE_INSTANCE on single-instance).
+    const singlePipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, false);
+    expect(singlePipe).toBe(`O:${SAMPLE_SID}D:P(A;;0x0012019b;;;${SAMPLE_SID})`);
+    expect(validateUserOnlyPipeSddl(singlePipe, SAMPLE_SID)).toEqual({ ok: true });
+    expect(validateUserOnlySddl(singlePipe, SAMPLE_SID)).toEqual({ ok: true });
+
+    const multiPipe = buildPipeOwnerAndDaclSddl(SAMPLE_SID, true);
+    expect(multiPipe).toBe(`O:${SAMPLE_SID}D:P(A;;0x0012019f;;;${SAMPLE_SID})`);
+    expect(validateUserOnlyPipeSddl(multiPipe, SAMPLE_SID)).toEqual({ ok: true });
+    expect(
+      validateUserOnlyPipeSddl(`O:${SAMPLE_SID}D:P(A;;FRFW;;;${SAMPLE_SID})`, SAMPLE_SID),
+    ).toEqual({ ok: true });
+    expect(validateUserOnlyPipeSddl(owned, SAMPLE_SID).ok).toBe(false);
+    expect(validateUserOnlyPipeSddl(ownedFa, SAMPLE_SID).ok).toBe(false);
+  });
+
+  it("scrubs Windows helper child env to essential system vars only", () => {
+    const scrubbed = scrubWindowsHelperChildEnv({
+      SYSTEMROOT: "C:\\Windows",
+      LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
+      NODE_OPTIONS: "--require evil.js",
+      BROWX_OPERATOR_TOKEN: "secret",
+      AWS_SECRET_ACCESS_KEY: "secret",
+    });
+    expect(scrubbed).toEqual({
+      SYSTEMROOT: "C:\\Windows",
+      LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
+    });
   });
 
   it("rejects D:PAI, unprotected DACLs, broad/group ACEs, wrong owners, and SID injection", () => {

@@ -16,7 +16,7 @@ use browxai_desktop_core::{dispatch_line, DesktopBackend};
 use browxai_desktop_protocol::MAX_FRAME_BYTES;
 
 fn usage() -> &'static str {
-    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
+    "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | --version | --help]\n"
 }
 
 fn main() -> ExitCode {
@@ -149,11 +149,26 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
             let endpoint_path = parse_flag_value(args, "--endpoint-file").map(PathBuf::from);
             let started_at = parse_flag_value(args, "--started-at")
                 .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
-            browxai_desktop_backend_windows::pipe_listener::win32_listener::serve_hardened_daemon_pipe(
+            let accept_timeout_ms = match parse_flag_value(args, "--daemon-accept-timeout-ms") {
+                Some(raw) => match raw.parse::<u32>() {
+                    Ok(ms) if (50..=60_000).contains(&ms) => ms,
+                    _ => {
+                        eprintln!(
+                            "browxai-desktop-helper: --daemon-accept-timeout-ms must be between 50 and 60000."
+                        );
+                        return ExitCode::from(2);
+                    }
+                },
+                None => {
+                    browxai_desktop_backend_windows::pipe_listener::win32_listener::DEFAULT_DAEMON_ACCEPT_TIMEOUT_MS
+                }
+            };
+            browxai_desktop_backend_windows::pipe_listener::win32_listener::serve_hardened_daemon_pipe_with_timeout(
                 &pipe,
                 daemon_pid,
                 endpoint_path.as_deref(),
                 &started_at,
+                accept_timeout_ms,
             )
         }
         "pipe-read-endpoint" => (|| -> Result<(), String> {

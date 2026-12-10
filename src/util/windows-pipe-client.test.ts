@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   connectVerifiedWindowsPipe,
   readVerifiedWindowsPipeEndpoint,
   readVerifiedWindowsPipeEndpointSync,
   resolveInstalledWindowsPipeHelper,
+  verifyHelperPinSync,
   WINDOWS_PIPE_CLIENT_UNAVAILABLE,
   WINDOWS_PIPE_VERIFIED_MARKER,
 } from "./windows-pipe-client.js";
@@ -20,6 +24,11 @@ const DAEMON_PIPE = formatHardenedWindowsPipeName(
   SAMPLE_SID,
   "0123456789abcdef0123456789abcdef",
 );
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
 
 function fakePipeChild(): {
   child: ChildProcess;
@@ -49,7 +58,7 @@ function fakePipeChild(): {
 }
 
 describe("connectVerifiedWindowsPipe", () => {
-  it("fails closed when no installed helper exists and ignores unpinned BROWX_DESKTOP_HELPER_PATH", async () => {
+  it("fails closed when no digest-pinned helper exists and ignores BROWX_DESKTOP_HELPER_PATH", async () => {
     let spawned = false;
     await expect(
       connectVerifiedWindowsPipe(DAEMON_PIPE, {
@@ -63,23 +72,47 @@ describe("connectVerifiedWindowsPipe", () => {
     expect(spawned).toBe(false);
   });
 
-  it("resolves installed helper only from fixed non-symlink locations", () => {
-    const suffix = join(".browxai-helpers", "bin", "browxai-desktop-helper.exe");
-    const found = resolveInstalledWindowsPipeHelper({
-      home: "/home/alice",
-      packageRoot: "/opt/browxai",
-      env: { LOCALAPPDATA: "/local" },
-      isRegularFile: (p) => p.endsWith(suffix),
-    });
-    expect(found).toContain(".browxai-helpers");
+  it("pins installed helper by SHA-256 and byte length, rejects symlinks and unpinned releases, and ignores LOCALAPPDATA", () => {
+    const dir = mkdtempSync(join(tmpdir(), "browxai-pipe-pin-"));
+    tempDirs.push(dir);
+    const binDir = join(dir, ".browxai-helpers", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const binPath = join(binDir, "browxai-desktop-helper.exe");
+    const payload = Buffer.from("verified-windows-pipe-helper-binary");
+    writeFileSync(binPath, payload);
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const pin = { sha256, bytes: payload.byteLength };
+
+    expect(verifyHelperPinSync(binPath, pin)).toBe(true);
+    expect(
+      verifyHelperPinSync(binPath, { sha256: "0".repeat(64), bytes: payload.byteLength }),
+    ).toBe(false);
+    expect(verifyHelperPinSync(binPath, { sha256, bytes: payload.byteLength + 1 })).toBe(false);
+
+    // Symlink at helper path must fail closed (on POSIX; skip symlink creation if platform denies).
+    if (process.platform !== "win32") {
+      const linkPath = join(dir, "link-helper.exe");
+      symlinkSync(binPath, linkPath);
+      expect(verifyHelperPinSync(linkPath, pin)).toBe(false);
+    }
+
+    // Null pin fails closed even if binary exists at fixed location.
     expect(
       resolveInstalledWindowsPipeHelper({
-        home: "/home/alice",
-        packageRoot: "/opt/browxai",
-        env: { BROWX_DESKTOP_HELPER_PATH: "/tmp/evil.exe" },
-        isRegularFile: () => false,
+        home: dir,
+        packageRoot: join(dir, "pkg"),
+        expectedPin: null,
       }),
     ).toBeUndefined();
+
+    // Matching pin resolves cleanly from fixed OS home path without reading LOCALAPPDATA.
+    expect(
+      resolveInstalledWindowsPipeHelper({
+        home: dir,
+        packageRoot: join(dir, "pkg"),
+        expectedPin: pin,
+      }),
+    ).toBe(binPath);
   });
 
   it("refuses malformed, remote, or traversal pipe paths before spawning anything", async () => {
@@ -132,9 +165,6 @@ describe("connectVerifiedWindowsPipe", () => {
       "133800000000000000",
     ]);
     expect(capturedEnv).toEqual({ SYSTEMROOT: "C:\\Windows" });
-    expect(capturedEnv.NODE_OPTIONS).toBeUndefined();
-    expect(capturedEnv.BROWX_OPERATOR_TOKEN).toBeUndefined();
-    expect(capturedEnv.AWS_SECRET_ACCESS_KEY).toBeUndefined();
 
     const written = new Promise<string>((resolve) => {
       fake.stdin.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8")));
@@ -150,6 +180,36 @@ describe("connectVerifiedWindowsPipe", () => {
 
     stream.destroy();
     expect(fake.killed()).toBe(true);
+  });
+
+  it("emits end and close promptly on VerifiedHelperPipeStream when helper exits after server close", async () => {
+    const fake = fakePipeChild();
+    const stream = await connectVerifiedWindowsPipe(DAEMON_PIPE, {
+      helperBinary: "C:\\helper.exe",
+      spawn: () => {
+        queueMicrotask(() => {
+          fake.stderr.write(`${WINDOWS_PIPE_VERIFIED_MARKER}\n`);
+        });
+        return fake.child;
+      },
+    });
+
+    const closed = new Promise<boolean>((resolve) => {
+      let sawEnd = false;
+      stream.on("end", () => {
+        sawEnd = true;
+      });
+      stream.on("close", () => resolve(sawEnd));
+      stream.resume();
+    });
+
+    // Simulate server closing: helper closes stdout and exits cleanly.
+    fake.stdout.end();
+    fake.child.emit("exit", 0, null);
+    fake.child.emit("close", 0, null);
+
+    expect(await closed).toBe(true);
+    expect(stream.destroyed).toBe(true);
   });
 
   it("reads and validates pipe-endpoint.json via pipe-read-endpoint with scrubbed env", async () => {
@@ -194,12 +254,11 @@ describe("connectVerifiedWindowsPipe", () => {
     });
     expect(asyncRec?.pid).toBe(5150);
 
-    // Non-zero exit or corrupt JSON fails closed to undefined.
     expect(
       readVerifiedWindowsPipeEndpointSync({
         helperBinary: "C:\\helper.exe",
         execSync: () => {
-          throw new Error("endpoint-listener-stale");
+          throw new Error("stale-endpoint");
         },
       }),
     ).toBeUndefined();

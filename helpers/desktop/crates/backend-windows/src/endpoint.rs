@@ -408,7 +408,9 @@ pub mod win32_fs {
     }
 
     /// Delete any stale `pipe-endpoint.json` first, then atomically write the
-    /// fresh record under an owner-only `D:P` DACL.
+    /// fresh record under an owner-only `D:P` DACL via `MoveFileExW`.
+    /// Refuses fail-closed if another live listener for this user still holds
+    /// `pipe-endpoint.json` (prevents a second listener from clobbering it).
     pub fn write_endpoint_file_atomic(
         path: &Path,
         record: &PipeEndpointRecord,
@@ -417,6 +419,14 @@ pub mod win32_fs {
         let json = serialize_pipe_endpoint_json(record)?;
         if path.exists() {
             verify_path_no_reparse_and_owner_sddl(path, owner_sid)?;
+            if let Ok(existing) = read_endpoint_file_verified(path, owner_sid) {
+                if existing.pid != record.pid {
+                    return Err(
+                        "windows-app-listener-already-running: refusing to overwrite live pipe-endpoint.json."
+                            .to_string(),
+                    );
+                }
+            }
             let _ = fs::remove_file(path);
         }
         write_private_file_atomic(path, json.as_bytes(), owner_sid)

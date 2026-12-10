@@ -147,7 +147,9 @@ jobs:
           if-no-files-found: error
 
   test-windows-x64:
+    # Note: GitHub-hosted windows-latest runners have no hardware TPM (relevant for W1b seal-store tests).
     runs-on: windows-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -170,7 +172,7 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Run Windows TypeScript named-pipe and handoff suites
+      - name: Run Windows TypeScript named-pipe suites
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -179,14 +181,13 @@ jobs:
           pnpm exec vitest run `
             src/util/windows-pipe.test.ts `
             src/util/windows-pipe-client.test.ts `
-            src/util/windows-env-handoff.test.ts `
             src/cli/serve-windows-pipe.test.ts `
             src/transport/socket-guard.test.ts `
             src/helper/operator-protocol.test.ts `
             src/engine/adapters/desktop/connect-windows.test.ts
 
   attest:
-    needs: [build-linux-x64, build-linux-arm64, build-android-pinch]
+    needs: [build-linux-x64, build-linux-arm64, build-android-pinch, test-windows-x64]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

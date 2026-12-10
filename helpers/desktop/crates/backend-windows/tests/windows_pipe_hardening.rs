@@ -1,11 +1,11 @@
-//! Live Windows kernel verification tests for RFC 0028 W1 named-pipe hardening:
-//! - Real `CreateNamedPipeW` with `O:<sid>D:P(A;;GA;;;<sid>)`, `PIPE_REJECT_REMOTE_CLIENTS`,
+//! Live Windows kernel verification tests for RFC 0028 W1a named-pipe hardening:
+//! - Real `CreateNamedPipeW` with narrowed `O:<sid>D:P(A;;0x0012019b;;;<sid>)` (no
+//!   `WRITE_DAC`/`WRITE_OWNER`/`DELETE`/`FILE_CREATE_PIPE_INSTANCE`), `PIPE_REJECT_REMOTE_CLIENTS`,
 //!   and `FILE_FLAG_FIRST_PIPE_INSTANCE` (anti-squat)
-//! - Live `GetSecurityInfo` SDDL read-back against `validate_user_only_sddl`
+//! - Live `GetSecurityInfo` SDDL read-back against `validate_user_only_pipe_sddl`
 //! - Real `connect_named_pipe_verified_with_start_time` (`SECURITY_IDENTIFICATION` +
-//!   OpenProcess-first TOCTOU PID/creation-time/SID/IL/non-restricted/non-AppContainer checks)
-//! - Real NTFS `pipe-endpoint.json` atomic write/read/ACL/stale-listener refusal/cleanup
-//! - Real CNG KSP primary wrap/unwrap/rotate + DPAPI fallback + anti-spoof + pre-seed refusal
+//!   OpenProcess-first creation-time pin, SID, IL, non-restricted, non-AppContainer checks)
+//! - Real NTFS `pipe-endpoint.json` atomic `MoveFileExW` write/read/ACL/stale-listener refusal/cleanup
 
 #![cfg(windows)]
 
@@ -27,16 +27,8 @@ use browxai_desktop_backend_windows::pipe::server::{
     current_process_creation_time_100ns, current_user_sid, generate_nonce_hex,
 };
 use browxai_desktop_backend_windows::pipe::{
-    build_owner_and_dacl_sddl, pipe_name_for_role, validate_user_only_fs_sddl,
-    validate_user_only_sddl, PipeRole,
-};
-use browxai_desktop_backend_windows::seal_store::win32_seal::{
-    cng_ksp_delete_key, probe_cng_ksp_available, read_seal_store_verified,
-    rotate_seal_store_verified, write_dpapi_seal_store_verified, write_seal_store_verified,
-};
-use browxai_desktop_backend_windows::seal_store::{
-    evaluate_seal_store_read, select_seal_key_strength, zeroize_bytes, SealKeyStrength,
-    SealStoreReadDecision,
+    build_pipe_owner_and_dacl_sddl, pipe_name_for_role, validate_user_only_fs_sddl,
+    validate_user_only_pipe_sddl, PipeRole,
 };
 
 use windows::core::{PCWSTR, PWSTR};
@@ -65,9 +57,13 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn create_test_pipe(pipe_name: &str, owner_sid: &str) -> Result<HANDLE, String> {
-    let sddl = build_owner_and_dacl_sddl(owner_sid)?;
-    validate_user_only_sddl(&sddl, owner_sid)?;
+fn create_test_pipe(
+    pipe_name: &str,
+    owner_sid: &str,
+    allow_additional_instances: bool,
+) -> Result<HANDLE, String> {
+    let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, allow_additional_instances)?;
+    validate_user_only_pipe_sddl(&sddl, owner_sid)?;
     let sddl_w = to_wide(&sddl);
     let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
     unsafe {
@@ -143,33 +139,38 @@ fn read_handle_sddl(handle: HANDLE) -> String {
 }
 
 #[test]
-fn live_pipe_enforces_dp_sddl_anti_squat_and_verified_client_roundtrip() {
+fn live_pipe_enforces_narrowed_dp_sddl_anti_squat_and_verified_client_roundtrip() {
     let sid = current_user_sid().expect("current_user_sid");
     let nonce = generate_nonce_hex().expect("generate_nonce_hex");
     let pipe_name = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce).expect("pipe_name_for_role");
     let self_pid = unsafe { GetCurrentProcessId() };
     let self_start = current_process_creation_time_100ns().expect("creation time");
 
-    let server_pipe = create_test_pipe(&pipe_name, &sid).expect("first pipe instance");
+    // Single-instance narrowed pipe (0x0012019b: no WRITE_DAC, WRITE_OWNER, DELETE, FILE_CREATE_PIPE_INSTANCE).
+    let server_pipe = create_test_pipe(&pipe_name, &sid, false).expect("first pipe instance");
 
-    // 1. Live kernel SDDL read-back must be strict D:P owner-only (never D:PAI).
+    // 1. Live kernel SDDL read-back must be strict narrowed D:P owner-only (never D:PAI, never GA/FA).
     let live_sddl = read_handle_sddl(server_pipe);
     assert!(
         !live_sddl.contains("D:PAI"),
         "pipe SDDL must never contain D:PAI, got {live_sddl}"
     );
     assert!(
-        validate_user_only_fs_sddl(&live_sddl, &sid).is_ok(),
-        "unexpected live pipe SDDL: {live_sddl}"
+        !live_sddl.contains(";GA;") && !live_sddl.contains(";FA;"),
+        "pipe SDDL must omit WRITE_DAC/WRITE_OWNER/DELETE (GA/FA), got {live_sddl}"
+    );
+    assert!(
+        validate_user_only_pipe_sddl(&live_sddl, &sid).is_ok(),
+        "unexpected live narrowed pipe SDDL: {live_sddl}"
     );
 
     // 2. Anti-squatting: second CreateNamedPipeW with FILE_FLAG_FIRST_PIPE_INSTANCE must fail.
     assert!(
-        create_test_pipe(&pipe_name, &sid).is_err(),
+        create_test_pipe(&pipe_name, &sid, false).is_err(),
         "second FILE_FLAG_FIRST_PIPE_INSTANCE must fail closed"
     );
 
-    // 3. Verified client connect pinning PID + creation time.
+    // 3. Verified client connect pinning PID + creation time against narrowed 0x0012019b pipe.
     let raw_server = server_pipe.0 as usize;
     let server_thread = thread::spawn(move || {
         let h = HANDLE(raw_server as *mut c_void);
@@ -202,6 +203,21 @@ fn live_pipe_enforces_dp_sddl_anti_squat_and_verified_client_roundtrip() {
     assert_eq!(&reply[..n], b"pong\n");
     drop(client);
     server_thread.join().expect("server thread");
+
+    // 4. Multi-instance narrowed pipe (0x0012019f / FRFW) also passes live kernel read-back without GA/FA.
+    let nonce_m = generate_nonce_hex().expect("nonce_m");
+    let multi_pipe = pipe_name_for_role(PipeRole::Daemon, &sid, &nonce_m).expect("multi pipe");
+    let multi_h = create_test_pipe(&multi_pipe, &sid, true).expect("multi pipe create");
+    let multi_sddl = read_handle_sddl(multi_h);
+    assert!(
+        !multi_sddl.contains(";GA;") && !multi_sddl.contains(";FA;"),
+        "multi-instance pipe SDDL must not grant GA/FA, got {multi_sddl}"
+    );
+    assert!(
+        validate_user_only_pipe_sddl(&multi_sddl, &sid).is_ok(),
+        "unexpected multi-instance pipe SDDL: {multi_sddl}"
+    );
+    let _ = unsafe { CloseHandle(multi_h) };
 }
 
 #[test]
@@ -213,8 +229,7 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
     let self_start = current_process_creation_time_100ns().expect("creation time");
     let wrong_pid = self_pid.wrapping_add(1).max(1);
 
-    // Case 1: wrong PID
-    let server_pipe = create_test_pipe(&pipe_name, &sid).expect("server pipe");
+    let server_pipe = create_test_pipe(&pipe_name, &sid, false).expect("server pipe");
     let raw_server = server_pipe.0 as usize;
     let server_thread = thread::spawn(move || {
         let h = HANDLE(raw_server as *mut c_void);
@@ -232,10 +247,9 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
     assert!(err.contains("windows-app-peer-pid-mismatch"), "got: {err}");
     server_thread.join().expect("server thread");
 
-    // Case 2: matching PID but wrong process creation time (PID-reuse attack simulation)
     let nonce2 = generate_nonce_hex().expect("nonce2");
     let pipe_name2 = pipe_name_for_role(PipeRole::Operator, &sid, &nonce2).expect("pipe name 2");
-    let server_pipe2 = create_test_pipe(&pipe_name2, &sid).expect("server pipe 2");
+    let server_pipe2 = create_test_pipe(&pipe_name2, &sid, false).expect("server pipe 2");
     let raw_server2 = server_pipe2.0 as usize;
     let server_thread2 = thread::spawn(move || {
         let h = HANDLE(raw_server2 as *mut c_void);
@@ -349,110 +363,5 @@ fn live_ntfs_endpoint_file_enforces_dp_acl_stale_listener_refusal_and_cleanup() 
         !ep_path.exists(),
         "EndpointFileGuard must remove endpoint file on drop"
     );
-    let _ = std::fs::remove_dir_all(&temp_root);
-}
-
-#[test]
-fn live_seal_store_cng_and_dpapi_roundtrip_rotation_and_anti_spoof() {
-    let sid = current_user_sid().expect("current_user_sid");
-    let nonce = generate_nonce_hex().expect("nonce");
-    let test_cng_key = format!("BrowxaiTestSealWrapKey_{nonce}");
-
-    let cng_ok = probe_cng_ksp_available();
-    let expected_strength = select_seal_key_strength(cng_ok);
-    assert!(matches!(
-        expected_strength,
-        SealKeyStrength::CngKsp | SealKeyStrength::DpapiFallback
-    ));
-
-    let temp_root = std::env::temp_dir().join(format!("browxai-seal-test-{nonce}"));
-    let seal_path = temp_root.join("desktop-lists.sealkey");
-
-    // 1. Primary path: CNG KSP wrap/unwrap/rotate (or DPAPI fallback if host lacks TPM).
-    let mut key1 = [0x5Au8; 32];
-    let (env1, write_strength) = write_seal_store_verified(
-        &seal_path,
-        &sid,
-        &key1,
-        1,
-        vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
-        &test_cng_key,
-    )
-    .expect("write_seal_store_verified");
-    assert_eq!(env1.wrapping_mode, write_strength);
-
-    let (read_env1, unwrapped1, read_strength1) =
-        read_seal_store_verified(&seal_path, &sid, &test_cng_key)
-            .expect("read_seal_store_verified");
-    assert_eq!(read_strength1, write_strength);
-    assert_eq!(unwrapped1.as_bytes(), &key1);
-    let active = evaluate_seal_store_read(&read_env1, &unwrapped1, read_strength1, true)
-        .expect("evaluate active");
-    assert_eq!(
-        active,
-        SealStoreReadDecision::Active {
-            strength: write_strength,
-            generation: 1,
-            last_good_permaban: vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
-        }
-    );
-
-    // 2. Rotate key: generation advances, fresh key differs from key1 and round-trips cleanly.
-    let (env2, rotated_key, rot_strength) = rotate_seal_store_verified(
-        &seal_path,
-        &sid,
-        env1.generation,
-        vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
-        &test_cng_key,
-    )
-    .expect("rotate_seal_store_verified");
-    assert_eq!(env2.generation, 2);
-    assert_ne!(rotated_key.as_bytes(), &key1);
-    let (_env2_r, unwrapped2, read_strength2) =
-        read_seal_store_verified(&seal_path, &sid, &test_cng_key).expect("read rotated");
-    assert_eq!(read_strength2, rot_strength);
-    assert_eq!(unwrapped2.as_bytes(), rotated_key.as_bytes());
-
-    // 3. Explicit DPAPI fallback + pre-seed refusal.
-    let dpapi_path = temp_root.join("dpapi-lists.sealkey");
-    let dpapi_env = write_dpapi_seal_store_verified(
-        &dpapi_path,
-        &sid,
-        &key1,
-        2,
-        vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
-    )
-    .expect("write_dpapi_seal_store_verified");
-    assert_eq!(dpapi_env.wrapping_mode, SealKeyStrength::DpapiFallback);
-
-    let (dpapi_read_env, dpapi_key, dpapi_strength) =
-        read_seal_store_verified(&dpapi_path, &sid, &test_cng_key).expect("read dpapi seal store");
-    assert_eq!(dpapi_strength, SealKeyStrength::DpapiFallback);
-    assert_eq!(dpapi_key.as_bytes(), &key1);
-
-    let preseed = evaluate_seal_store_read(&dpapi_read_env, &dpapi_key, dpapi_strength, false)
-        .expect("evaluate pre-seed");
-    assert_eq!(
-        preseed,
-        SealStoreReadDecision::PreSeededRefused {
-            code: "pre-seeded-key-store",
-            must_rotate_key: true,
-            last_good_permaban: vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
-        }
-    );
-
-    // 4. Anti-spoof: rewriting a DPAPI envelope's wrappingMode to "cng-ksp" MUST fail closed!
-    let mut spoofed = dpapi_read_env;
-    spoofed.wrapping_mode = SealKeyStrength::CngKsp;
-    spoofed.cng_key_name = Some(test_cng_key.clone());
-    let spoof_json = serde_json::to_vec(&spoofed).expect("serialize spoof");
-    std::fs::write(&dpapi_path, &spoof_json).expect("overwrite with spoofed wrappingMode");
-    assert!(
-        read_seal_store_verified(&dpapi_path, &sid, &test_cng_key).is_err(),
-        "DPAPI blob labelled wrappingMode=cng-ksp must fail closed and never spoof CNG KSP"
-    );
-
-    zeroize_bytes(&mut key1);
-    let _ = cng_ksp_delete_key(&test_cng_key);
     let _ = std::fs::remove_dir_all(&temp_root);
 }

@@ -220,19 +220,31 @@ pub fn is_valid_sid(sid: &str) -> bool {
         .all(|p| !p.is_empty() && p.len() <= 15 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Build a protected DACL SDDL string granting Generic All ONLY to `user_sid`:
-/// `D:P(A;;GA;;;<sid>)` (RFC 0016 section 6.4, RFC 0028 section 5.2).
+/// Narrowed named-pipe access mask for single-instance pipes:
+/// `READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_EA |
+/// FILE_WRITE_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES` (omits
+/// `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and `FILE_CREATE_PIPE_INSTANCE`).
+pub const PIPE_SINGLE_INSTANCE_ACCESS_SDDL: &str = "0x0012019b";
+
+/// Narrowed named-pipe access mask for multi-instance listener pipes:
+/// `FILE_GENERIC_READ | FILE_GENERIC_WRITE` (`0x0012019f`, SDDL `FRFW`), which
+/// adds only `FILE_CREATE_PIPE_INSTANCE` while still omitting `WRITE_DAC`,
+/// `WRITE_OWNER`, and `DELETE`.
+pub const PIPE_MULTI_INSTANCE_ACCESS_SDDL: &str = "0x0012019f";
+
+/// Build a protected DACL SDDL string granting Generic All ONLY to `user_sid`
+/// for private NTFS files and directories (`D:P(A;;GA;;;<sid>)`).
 pub fn build_user_only_sddl(user_sid: &str) -> Result<String, String> {
     let trimmed = user_sid.trim();
     if !is_valid_sid(trimmed) {
-        return Err("invalid Windows SID for pipe DACL.".to_string());
+        return Err("invalid Windows SID for DACL.".to_string());
     }
     let canonical = trimmed.to_ascii_uppercase();
     Ok(format!("D:P(A;;GA;;;{canonical})"))
 }
 
-/// Build an explicit owner + protected owner-only DACL SDDL string:
-/// `O:<sid>D:P(A;;GA;;;<sid>)` (never `D:PAI`).
+/// Build an explicit owner + protected owner-only DACL SDDL string for NTFS
+/// files and directories: `O:<sid>D:P(A;;GA;;;<sid>)` (never `D:PAI`).
 pub fn build_owner_and_dacl_sddl(user_sid: &str) -> Result<String, String> {
     let trimmed = user_sid.trim();
     let dacl = build_user_only_sddl(trimmed)?;
@@ -240,9 +252,61 @@ pub fn build_owner_and_dacl_sddl(user_sid: &str) -> Result<String, String> {
     Ok(format!("O:{canonical}{dacl}"))
 }
 
+/// Build an explicit owner + narrowed protected owner-only DACL SDDL string
+/// for named pipes (omitting `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and for
+/// single-instance pipes also omitting `FILE_CREATE_PIPE_INSTANCE`).
+pub fn build_pipe_owner_and_dacl_sddl(
+    user_sid: &str,
+    allow_additional_instances: bool,
+) -> Result<String, String> {
+    let trimmed = user_sid.trim();
+    if !is_valid_sid(trimmed) {
+        return Err("invalid Windows SID for pipe DACL.".to_string());
+    }
+    let canonical = trimmed.to_ascii_uppercase();
+    let rights = if allow_additional_instances {
+        PIPE_MULTI_INSTANCE_ACCESS_SDDL
+    } else {
+        PIPE_SINGLE_INSTANCE_ACCESS_SDDL
+    };
+    Ok(format!("O:{canonical}D:P(A;;{rights};;;{canonical})"))
+}
+
+/// Verify a named-pipe SDDL string grants ONLY narrowed owner-only read/write/sync
+/// access (`0x0012019b`, `0x0012019f`, or SDDL-normalized `FRFW`) with a protected
+/// (`D:P`, never `D:PAI`) DACL, rejecting `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`,
+/// `DELETE`, and any wildcard/group/secondary ACEs.
+pub fn validate_user_only_pipe_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
+    let sid = expected_sid.trim();
+    if !is_valid_sid(sid) {
+        return Err("invalid expected Windows SID.".to_string());
+    }
+    let canonical = sid.to_ascii_uppercase();
+    for rights in [
+        PIPE_SINGLE_INSTANCE_ACCESS_SDDL,
+        PIPE_MULTI_INSTANCE_ACCESS_SDDL,
+        "FRFW",
+        "0x12019b",
+        "0x12019f",
+    ] {
+        let dacl = format!("D:P(A;;{rights};;;{canonical})");
+        let owned = format!("O:{canonical}{dacl}");
+        if sddl.eq_ignore_ascii_case(&dacl) || sddl.eq_ignore_ascii_case(&owned) {
+            return Ok(());
+        }
+    }
+    Err(
+        "refusing non-owner-only or overly broad pipe SDDL (expected narrowed protected D:P DACL)."
+            .to_string(),
+    )
+}
+
 /// Verify an SDDL string grants access exclusively to `expected_sid` with a
 /// protected (`D:P`, never `D:PAI`) DACL and no wildcard/group/secondary ACEs.
 pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
+    if validate_user_only_pipe_sddl(sddl, expected_sid).is_ok() {
+        return Ok(());
+    }
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
@@ -397,9 +461,9 @@ pub mod server {
 
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, FILETIME, HANDLE, HLOCAL,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
+        ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED,
+        FILETIME, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -422,11 +486,13 @@ pub mod server {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess,
-        OpenProcessToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessTimes,
+        OpenProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+        INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::IO::{
+        CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED,
+    };
 
     use browxai_desktop_core::{dispatch_line, DesktopBackend};
     use browxai_desktop_protocol::MAX_FRAME_BYTES;
@@ -434,9 +500,9 @@ pub mod server {
     use crate::sha256::encode_lower_hex;
 
     use super::{
-        build_owner_and_dacl_sddl, redacted_pipe_label, validate_pipe_name,
-        validate_user_only_sddl, verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity,
-        SECURITY_MANDATORY_MEDIUM_RID,
+        build_owner_and_dacl_sddl, build_pipe_owner_and_dacl_sddl, redacted_pipe_label,
+        validate_pipe_name, validate_user_only_pipe_sddl, validate_user_only_sddl,
+        verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity, SECURITY_MANDATORY_MEDIUM_RID,
     };
 
     pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -622,9 +688,12 @@ pub mod server {
         inspect_process_security(unsafe { GetCurrentProcess() }, self_pid)
     }
 
-    /// Open `peer_pid`, re-verify via `recheck_pid` to close PID-reuse TOCTOU,
-    /// then inspect and enforce SID + session + IL + non-restricted + non-AppContainer.
-    pub(crate) fn verify_pipe_peer_with_toctou_recheck<F>(
+    /// Open `initial_pid` FIRST so the kernel keeps that exact process object
+    /// alive, verify `creation_time_100ns` against `expected_creation_time_100ns`
+    /// (the real defense against PID reuse, since `GetNamedPipe*ProcessId` returns
+    /// the PID recorded at connect time), confirm the pipe PID query matches, and
+    /// enforce SID + session + IL + non-restricted + non-AppContainer.
+    pub(crate) fn verify_pipe_peer_with_start_time_pin<F>(
         initial_pid: u32,
         recheck_pid: F,
         expected_pid: Option<u32>,
@@ -637,18 +706,20 @@ pub mod server {
             return Err("windows-app-peer-verify-failed: peer pid is 0.".to_string());
         }
         let self_sec = current_process_security()?;
-        // 1. Open process handle FIRST so the kernel holds the process object alive.
+        // 1. Open process handle FIRST so the kernel pins this process object while we read its
+        //    creation time and primary token.
         // SAFETY: opens peer process with query-only rights.
         let proc_handle =
             unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, initial_pid) }
                 .map_err(|e| format!("OpenProcess failed: {e}"))?;
         let _proc_guard = HandleGuard(proc_handle);
 
-        // 2. Re-query pipe peer PID AFTER holding the handle to defeat PID reuse TOCTOU.
+        // 2. Sanity check pipe PID consistency; anti-reuse binding is enforced by
+        //    comparing `peer_sec.creation_time_100ns` against `expected_creation_time_100ns`.
         let confirmed_pid = recheck_pid()?;
         if confirmed_pid != initial_pid {
             return Err(
-                "windows-app-peer-toctou-mismatch: pipe peer PID changed during verification."
+                "windows-app-peer-pid-changed: pipe peer PID changed during verification."
                     .to_string(),
             );
         }
@@ -677,7 +748,7 @@ pub mod server {
             Ok(client_pid)
         };
         let initial_pid = query()?;
-        verify_pipe_peer_with_toctou_recheck(initial_pid, query, expected_pid, None)
+        verify_pipe_peer_with_start_time_pin(initial_pid, query, expected_pid, None)
     }
 
     pub(crate) struct SecurityDescriptorGuard(pub PSECURITY_DESCRIPTOR);
@@ -709,6 +780,55 @@ pub mod server {
         }
         .map_err(|e| format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"))?;
         Ok(SecurityDescriptorGuard(sd))
+    }
+
+    /// Build a narrowed owner-only security descriptor for named pipes
+    /// (omitting `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and for single-instance
+    /// pipes also omitting `FILE_CREATE_PIPE_INSTANCE`).
+    pub(crate) fn build_pipe_owner_only_sd(
+        owner_sid: &str,
+        allow_additional_instances: bool,
+    ) -> Result<SecurityDescriptorGuard, String> {
+        let sddl = build_pipe_owner_and_dacl_sddl(owner_sid, allow_additional_instances)?;
+        validate_user_only_pipe_sddl(&sddl, owner_sid)?;
+        let sddl_wide = to_wide_nul(&sddl);
+        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+        // SAFETY: `sddl_wide` is NUL-terminated UTF-16; `sd` is freed on drop via `LocalFree`.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl_wide.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        }
+        .map_err(|e| format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"))?;
+        Ok(SecurityDescriptorGuard(sd))
+    }
+
+    /// Duplicate the current thread's real Win32 handle so another thread can
+    /// wake a blocking synchronous I/O call via `CancelSynchronousIo`.
+    pub(crate) fn duplicate_current_thread_handle() -> io::Result<HandleGuard> {
+        let mut real_handle = HANDLE::default();
+        // SAFETY: duplicates the current thread pseudo-handle into a real closeable handle.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                GetCurrentThread(),
+                GetCurrentProcess(),
+                &mut real_handle,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        }
+        .map_err(|e| io::Error::other(format!("DuplicateHandle(thread) failed: {e}")))?;
+        Ok(HandleGuard(real_handle))
+    }
+
+    pub(crate) fn cancel_thread_sync_io(thread_handle: HANDLE) {
+        // SAFETY: `thread_handle` is a valid duplicated Win32 thread handle.
+        let _ = unsafe { CancelSynchronousIo(thread_handle) };
     }
 
     pub(crate) struct HandleGuard(pub HANDLE);
@@ -803,17 +923,85 @@ pub mod server {
                 Err(err) => Err(io::Error::other(err.to_string())),
             }
         }
+        /// Perform an overlapped write of `buf` that wakes deterministically on
+        /// `stop_event` (cancelling pending I/O and waiting for kernel completion
+        /// before returning; never blocks in synchronous `FlushFileBuffers`).
+        pub(crate) fn write_all_with_stop(
+            &mut self,
+            mut buf: &[u8],
+            stop_event: HANDLE,
+        ) -> io::Result<()> {
+            while !buf.is_empty() {
+                // SAFETY: polling a valid event handle with timeout 0.
+                if unsafe { WaitForSingleObject(stop_event, 0) } == WAIT_OBJECT_0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "pipe relay stopped",
+                    ));
+                }
+                let ev = new_manual_event()?;
+                let mut ov = OVERLAPPED {
+                    hEvent: ev.0,
+                    ..Default::default()
+                };
+                let mut written: u32 = 0;
+                // SAFETY: `self.0` was opened with FILE_FLAG_OVERLAPPED; `buf` and `ov` outlive completion.
+                let res = unsafe { WriteFile(self.0, Some(buf), None, Some(&mut ov)) };
+                let n = match res {
+                    Ok(()) => {
+                        unsafe { GetOverlappedResult(self.0, &ov, &mut written, true) }
+                            .map_err(|e| io::Error::other(e.to_string()))?;
+                        written as usize
+                    }
+                    Err(err) if err.code() == ERROR_IO_PENDING.into() => {
+                        let handles = [ev.0, stop_event];
+                        // SAFETY: both handles stay alive across WaitForMultipleObjects.
+                        let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                        if wait == WAIT_OBJECT_0 {
+                            unsafe { GetOverlappedResult(self.0, &ov, &mut written, true) }
+                                .map_err(|e| io::Error::other(e.to_string()))?;
+                            written as usize
+                        } else {
+                            // SAFETY: cancel pending write and wait so kernel drops `ov` and `buf`.
+                            let _ = unsafe { CancelIoEx(self.0, Some(&ov)) };
+                            let _ = unsafe { GetOverlappedResult(self.0, &ov, &mut written, true) };
+                            return Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "pipe relay stopped",
+                            ));
+                        }
+                    }
+                    Err(err) => return Err(io::Error::other(err.to_string())),
+                };
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "overlapped pipe write wrote 0 bytes",
+                    ));
+                }
+                buf = &buf[n..];
+            }
+            Ok(())
+        }
     }
 
     /// Connect outcome distinguishing transient client disconnects (`ERROR_NO_DATA`
-    /// or `ERROR_BROKEN_PIPE`) from fatal listener errors.
+    /// or `ERROR_BROKEN_PIPE`) and bounded accept timeouts from fatal listener errors.
     pub(crate) enum OverlappedAcceptOutcome {
         Connected,
         ClientDisconnectedBeforeAccept,
+        TimedOut,
     }
 
     pub(crate) fn connect_named_pipe_overlapped(
         pipe: HANDLE,
+    ) -> Result<OverlappedAcceptOutcome, String> {
+        connect_named_pipe_overlapped_timeout(pipe, INFINITE)
+    }
+
+    pub(crate) fn connect_named_pipe_overlapped_timeout(
+        pipe: HANDLE,
+        timeout_ms: u32,
     ) -> Result<OverlappedAcceptOutcome, String> {
         let ev = new_manual_event().map_err(|e| e.to_string())?;
         let mut ov = OVERLAPPED {
@@ -834,6 +1022,17 @@ pub mod server {
                 }
                 if err.code() == ERROR_IO_PENDING.into() {
                     let mut transferred: u32 = 0;
+                    if timeout_ms != INFINITE {
+                        // SAFETY: `ev.0` stays alive across WaitForSingleObject.
+                        let wait = unsafe { WaitForSingleObject(ev.0, timeout_ms) };
+                        if wait == WAIT_TIMEOUT {
+                            // Cancel pending ConnectNamedPipe and wait for completion so `ov` never UAFs.
+                            let _ = unsafe { CancelIoEx(pipe, Some(&ov)) };
+                            let _ =
+                                unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) };
+                            return Ok(OverlappedAcceptOutcome::TimedOut);
+                        }
+                    }
                     // SAFETY: waits for overlapped ConnectNamedPipe completion on `ov`.
                     return match unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) } {
                         Ok(()) => Ok(OverlappedAcceptOutcome::Connected),
@@ -1001,7 +1200,9 @@ pub mod server {
         validate_pipe_name(pipe_name)?;
         let label = redacted_pipe_label(pipe_name);
         let own_sid = current_user_sid()?;
-        let sd_guard = build_owner_only_sd(&own_sid)?;
+        // Single-instance desktop helper pipe: omit WRITE_DAC, WRITE_OWNER, DELETE,
+        // and FILE_CREATE_PIPE_INSTANCE (0x0012019b).
+        let sd_guard = build_pipe_owner_only_sd(&own_sid, false)?;
         let pipe_wide = to_wide_nul(pipe_name);
 
         let sa = SECURITY_ATTRIBUTES {
@@ -1081,22 +1282,25 @@ pub mod server {
 #[cfg(windows)]
 pub mod client {
     use std::io::{self, Read, Write};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Foundation::ERROR_PIPE_BUSY;
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
-        OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
     };
     use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
     use windows::Win32::System::IO::CancelIoEx;
 
     use super::server::{
-        new_manual_event, signal_stop_event, to_wide_nul, verify_pipe_peer_with_toctou_recheck,
-        HandleGuard, OverlappedPipeStream,
+        cancel_thread_sync_io, duplicate_current_thread_handle, new_manual_event,
+        signal_stop_event, to_wide_nul, verify_pipe_peer_with_start_time_pin, HandleGuard,
+        OverlappedPipeStream,
     };
     use super::{redacted_pipe_label, validate_pipe_name};
 
@@ -1177,6 +1381,13 @@ pub mod client {
             SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0 | FILE_FLAG_OVERLAPPED.0,
         );
 
+        // Request ONLY read/write/attributes/synchronize (0x00100183) so single-instance
+        // pipes omitting FILE_CREATE_PIPE_INSTANCE (0x0012019b) open cleanly.
+        let desired_access = FILE_READ_DATA.0
+            | FILE_WRITE_DATA.0
+            | FILE_READ_ATTRIBUTES.0
+            | FILE_WRITE_ATTRIBUTES.0
+            | SYNCHRONIZE.0;
         // Bounded retry on ERROR_PIPE_BUSY (231) using WaitNamedPipeW so burst
         // concurrent clients wait cleanly for the next listening instance.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1185,7 +1396,7 @@ pub mod client {
             match unsafe {
                 CreateFileW(
                     PCWSTR(wide.as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    desired_access,
                     FILE_SHARE_NONE,
                     None,
                     OPEN_EXISTING,
@@ -1222,7 +1433,7 @@ pub mod client {
             Ok(server_pid)
         };
         let initial_pid = query()?;
-        let peer_sec = verify_pipe_peer_with_toctou_recheck(
+        let peer_sec = verify_pipe_peer_with_start_time_pin(
             initial_pid,
             query,
             expected_server_pid,
@@ -1254,11 +1465,49 @@ pub mod client {
         )?;
         let shared = client.shared_handle();
         let stop_event = Arc::new(new_manual_event().map_err(|e| e.to_string())?);
+        let writer_thread_handle: Arc<Mutex<Option<HandleGuard>>> = Arc::new(Mutex::new(None));
+        let writer_done = Arc::new(AtomicBool::new(false));
+
         let reader_handle = Arc::clone(&shared);
         let reader_stop = Arc::clone(&stop_event);
+        let reader_writer_th = Arc::clone(&writer_thread_handle);
+        let reader_writer_done = Arc::clone(&writer_done);
+
         let writer_handle = Arc::clone(&shared);
+        let writer_stop = Arc::clone(&stop_event);
+        let writer_th_slot = Arc::clone(&writer_thread_handle);
+        let writer_done_flag = Arc::clone(&writer_done);
 
         eprintln!("browxai-pipe-connect: verified");
+
+        let writer_thread = thread::spawn(move || {
+            if let Ok(th) = duplicate_current_thread_handle() {
+                if let Ok(mut slot) = writer_th_slot.lock() {
+                    *slot = Some(th);
+                }
+            }
+            let mut pipe_out = OverlappedPipeStream(writer_handle.0);
+            let mut stdin = io::stdin().lock();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if pipe_out
+                            .write_all_with_stop(&buf[..n], writer_stop.0)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            writer_done_flag.store(true, Ordering::Release);
+            signal_stop_event(writer_stop.0);
+            // SAFETY: `writer_handle.0` stays alive until both threads join.
+            let _ = unsafe { CancelIoEx(writer_handle.0, None) };
+        });
 
         let reader_thread = thread::spawn(move || {
             let mut pipe_in = OverlappedPipeStream(reader_handle.0);
@@ -1275,30 +1524,29 @@ pub mod client {
                     Err(_) => break,
                 }
             }
-        });
-
-        let mut pipe_out = OverlappedPipeStream(writer_handle.0);
-        let mut stdin = io::stdin().lock();
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            match stdin.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if pipe_out.write_all(&buf[..n]).is_err() || pipe_out.flush().is_err() {
-                        break;
+            // Server closed or crashed: signal stop_event AND cancel any blocking
+            // synchronous stdin.read on `writer_thread` so `pipe-connect` exits promptly.
+            signal_stop_event(reader_stop.0);
+            let _ = unsafe { CancelIoEx(reader_handle.0, None) };
+            for _ in 0..100 {
+                if reader_writer_done.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(slot) = reader_writer_th.lock() {
+                    if let Some(ref th) = *slot {
+                        cancel_thread_sync_io(th.0);
                     }
                 }
-                Err(_) => break,
+                thread::sleep(Duration::from_millis(10));
             }
-        }
+        });
 
-        // Signal stop_event + cancel any pending overlapped ReadFile BEFORE joining;
-        // `HandleGuard::drop` runs only after both threads exit and all Arcs drop.
-        signal_stop_event(stop_event.0);
-        // SAFETY: `writer_handle.0` is kept alive by `shared` until after `reader_thread.join()`.
-        let _ = unsafe { CancelIoEx(writer_handle.0, None) };
+        // Join BOTH threads BEFORE dropping any HandleGuard (zero UAF).
         let _ = reader_thread.join();
-        drop(writer_handle);
+        let _ = writer_thread.join();
+        if let Ok(mut slot) = writer_thread_handle.lock() {
+            *slot = None;
+        }
         drop(shared);
         drop(client);
         drop(stop_event);
@@ -1416,6 +1664,42 @@ mod tests {
         assert!(build_user_only_sddl("WD").is_err());
         assert!(build_user_only_sddl("S-1-5").is_err());
         assert!(build_user_only_sddl("").is_err());
+    }
+
+    #[test]
+    fn builds_and_validates_narrowed_pipe_sddl_rejecting_ga_and_write_dac() {
+        let single = build_pipe_owner_and_dacl_sddl(SAMPLE_SID, false).unwrap();
+        assert_eq!(
+            single,
+            format!("O:{SAMPLE_SID}D:P(A;;0x0012019b;;;{SAMPLE_SID})")
+        );
+        assert!(validate_user_only_pipe_sddl(&single, SAMPLE_SID).is_ok());
+
+        let multi = build_pipe_owner_and_dacl_sddl(SAMPLE_SID, true).unwrap();
+        assert_eq!(
+            multi,
+            format!("O:{SAMPLE_SID}D:P(A;;0x0012019f;;;{SAMPLE_SID})")
+        );
+        assert!(validate_user_only_pipe_sddl(&multi, SAMPLE_SID).is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            &format!("O:{SAMPLE_SID}D:P(A;;FRFW;;;{SAMPLE_SID})"),
+            SAMPLE_SID,
+        )
+        .is_ok());
+
+        // Broad GA/FA, D:PAI, WRITE_DAC (WD), and extra ACEs must be rejected on pipes.
+        for bad in [
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:P(A;;FA;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:PAI(A;;0x0012019b;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:P(A;;0x0016019b;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:P(A;;0x0012019b;;;{SAMPLE_SID})(A;;0x0012019b;;;WD)"),
+        ] {
+            assert!(
+                validate_user_only_pipe_sddl(&bad, SAMPLE_SID).is_err(),
+                "expected narrowed pipe validator to reject {bad}"
+            );
+        }
     }
 
     #[test]
