@@ -573,11 +573,11 @@ pub mod win32_seal {
     use super::{
         canonical_seal_envelope_transcript, cng_auth_key_name, cng_wrap_key_name,
         compute_key_check_value, compute_next_generation, constant_time_eq,
-        parse_cng_auth_key_generation, permaban_mirror_path, union_permabans,
-        validate_write_policy, zeroize_bytes, PermabanMirrorRecord, SealAuthAlgorithm,
-        SealKeyStoreEnvelope, SealKeyStrength, SealStoreError, SealStoreReadWithMirror,
-        UserPresencePolicy, ZeroizingKey, CNG_AUTH_PUBHASH_PROPERTY, CNG_TPM_PROVIDER_NAME,
-        MAX_SEAL_STORE_BYTES, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        decode_cng_wrapped_payload, encode_cng_wrapped_payload, parse_cng_auth_key_generation,
+        permaban_mirror_path, union_permabans, validate_write_policy, zeroize_bytes,
+        PermabanMirrorRecord, SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength,
+        SealStoreError, SealStoreReadWithMirror, UserPresencePolicy, ZeroizingKey,
+        CNG_TPM_PROVIDER_NAME, MAX_SEAL_STORE_BYTES, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
     };
 
