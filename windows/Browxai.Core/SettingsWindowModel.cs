@@ -1,0 +1,702 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace Browxai.Core;
+
+public enum SettingsWindowPane
+{
+    Overview,
+    Health,
+    Capabilities,
+    DesktopApps,
+    Approvals,
+    Sites,
+    Browser,
+    Attach,
+    Phones,
+    Credentials,
+    Storage,
+    Diagnostics,
+    Tools,
+    McpClients,
+    GeneralSettings,
+    Advanced,
+}
+
+public sealed record SettingsPaneDescriptor(
+    SettingsWindowPane Pane,
+    SettingPane? RegistryPane,
+    string Title,
+    bool IsEditable,
+    bool AvailableWhenReadOnly);
+
+public sealed record SettingsSearchHit(
+    string SettingId,
+    string Title,
+    SettingsWindowPane Pane,
+    SettingGate Gate,
+    SettingStatus Status);
+
+public sealed record SettingsDiffItem(
+    string SettingId,
+    string Title,
+    SettingsWindowPane Pane,
+    string? BeforeDisplay,
+    string? AfterDisplay,
+    bool Redacted,
+    SettingRestart Restart);
+
+public sealed record SettingsStageResult(bool Accepted, string? ErrorCode = null)
+{
+    public static readonly SettingsStageResult Ok = new(true, null);
+    public static SettingsStageResult Fail(string code) => new(false, code);
+}
+
+public enum DesktopAppsActionKind
+{
+    AddAlwaysAllow,
+    RemoveAlwaysAllow,
+    RevokeAllAlwaysAllow,
+    AddPermaban,
+    RemovePermaban,
+}
+
+public sealed record DesktopAppsPaneSnapshot(
+    IReadOnlyList<DesktopAlwaysAllowEntry> AlwaysAllowEntries,
+    IReadOnlyList<string> VerifiedPermabanIds,
+    IReadOnlyList<string> UnverifiedOnDiskPermabanIds,
+    IReadOnlyList<string> InheritedEnvPermabanIds,
+    IReadOnlyList<string> BuiltInPermabanKeys,
+    IReadOnlyList<string> ConflictingAllowIds,
+    bool ShowDeleteBothTpmReset);
+
+public sealed record AdvancedEffectiveRow(
+    string Id,
+    string Title,
+    string? EnvVar,
+    EffectiveSettingSource Source,
+    string DisplayValue,
+    bool Redacted,
+    bool IsLaunchEnvOverride,
+    string? PowerShellUnsetHint,
+    bool CanAdopt);
+
+public sealed record AdvancedPaneSnapshot(
+    IReadOnlyList<AdvancedEffectiveRow> Rows,
+    EffectiveSettingsFileMetadata? SettingsFile,
+    SealKeyStrength? SealKeyStrength,
+    bool IsConfigReadOnly,
+    bool CanMutateSettings,
+    bool ShowDeleteBothTpmReset);
+
+public sealed record SettingsExportResult(
+    DaemonSettings? Exported,
+    IReadOnlyList<string> OmittedSettingIds,
+    string? ErrorCode = null)
+{
+    public bool IsSuccess => ErrorCode is null && Exported is not null;
+
+    public static SettingsExportResult Ok(DaemonSettings exported, IReadOnlyList<string> omitted) =>
+        new(exported, omitted, null);
+    public static SettingsExportResult Fail(string code) => new(null, [], code);
+}
+
+public sealed record SettingsImportValidationResult(
+    bool Accepted,
+    string? ErrorCode = null,
+    string? Detail = null)
+{
+    public static readonly SettingsImportValidationResult Ok = new(true, null, null);
+    public static SettingsImportValidationResult Fail(string code, string? detail = null) =>
+        new(false, code, detail);
+}
+
+public sealed record PathGuardResult(bool Allowed, string? CanonicalPath, string? ErrorCode = null)
+{
+    public static PathGuardResult Ok(string canonicalPath) => new(true, canonicalPath, null);
+    public static PathGuardResult Refuse(string errorCode) => new(false, null, errorCode);
+}
+
+public sealed record PhonesPlatformSupport(
+    bool IosSupported,
+    bool IosMacosOnly,
+    bool AndroidSupported);
+
+/// <summary>
+/// Pure state, search, diff, H5 read-only lock, Desktop Apps, Advanced, Storage,
+/// Diagnostics, Credentials, Phones, and Health models for the W3 Windows Companion
+/// Settings window (RFC 0023 / RFC 0025 / RFC 0028 W3a).
+/// </summary>
+public static class SettingsWindowModel
+{
+    public const string ConfigReadOnlyEnvKey = "BROWX_CONFIG_READONLY";
+
+    public static readonly PhonesPlatformSupport WindowsPhonesSupport =
+        new(IosSupported: false, IosMacosOnly: true, AndroidSupported: true);
+
+    public static readonly IReadOnlyList<SettingsPaneDescriptor> Panes =
+    [
+        new(SettingsWindowPane.Overview, SettingPane.Overview, "Overview", IsEditable: false, AvailableWhenReadOnly: true),
+        new(SettingsWindowPane.Health, SettingPane.Permissions, "Health", IsEditable: false, AvailableWhenReadOnly: true),
+        new(SettingsWindowPane.Capabilities, SettingPane.Capabilities, "Capabilities", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.DesktopApps, SettingPane.DesktopApps, "Desktop Apps", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Approvals, SettingPane.Approvals, "Approvals", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Sites, SettingPane.Sites, "Sites", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Browser, SettingPane.Browser, "Browser", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Attach, SettingPane.Attach, "Attach", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Phones, SettingPane.Phones, "Phones", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Credentials, SettingPane.Credentials, "Credentials", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Storage, SettingPane.Storage, "Storage", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Diagnostics, SettingPane.Diagnostics, "Diagnostics", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.Tools, SettingPane.Tools, "Tools", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.McpClients, SettingPane.McpClients, "MCP Clients", IsEditable: true, AvailableWhenReadOnly: false),
+        new(SettingsWindowPane.GeneralSettings, SettingPane.Settings, "Settings", IsEditable: true, AvailableWhenReadOnly: true),
+        new(SettingsWindowPane.Advanced, SettingPane.Advanced, "Advanced", IsEditable: true, AvailableWhenReadOnly: true),
+    ];
+
+    public static SettingsWindowPane MapRegistryPane(SettingPane? pane) => pane switch
+    {
+        SettingPane.Overview => SettingsWindowPane.Overview,
+        SettingPane.Permissions => SettingsWindowPane.Health,
+        SettingPane.Capabilities => SettingsWindowPane.Capabilities,
+        SettingPane.DesktopApps => SettingsWindowPane.DesktopApps,
+        SettingPane.Approvals => SettingsWindowPane.Approvals,
+        SettingPane.Sites => SettingsWindowPane.Sites,
+        SettingPane.Browser => SettingsWindowPane.Browser,
+        SettingPane.Attach => SettingsWindowPane.Attach,
+        SettingPane.Phones => SettingsWindowPane.Phones,
+        SettingPane.Credentials => SettingsWindowPane.Credentials,
+        SettingPane.Storage => SettingsWindowPane.Storage,
+        SettingPane.Diagnostics => SettingsWindowPane.Diagnostics,
+        SettingPane.Tools => SettingsWindowPane.Tools,
+        SettingPane.McpClients => SettingsWindowPane.McpClients,
+        SettingPane.Settings => SettingsWindowPane.GeneralSettings,
+        SettingPane.Advanced => SettingsWindowPane.Advanced,
+        _ => SettingsWindowPane.Advanced,
+    };
+
+    /// <summary>
+    /// Search settings across <see cref="SettingsRegistry.Specs"/> by title, id, keywords,
+    /// or pane name (case-insensitive substring match).
+    /// </summary>
+    public static IReadOnlyList<SettingsSearchHit> SearchSettings(string? query)
+    {
+        var q = query?.Trim();
+        if (string.IsNullOrEmpty(q))
+        {
+            return [];
+        }
+        var hits = new List<SettingsSearchHit>();
+        foreach (var spec in SettingsRegistry.Specs)
+        {
+            if (spec.Status is SettingStatus.NotApp or SettingStatus.NotASetting)
+            {
+                continue;
+            }
+            var windowPane = MapRegistryPane(spec.Pane);
+            var paneTitle = Panes.First(p => p.Pane == windowPane).Title;
+            var matches =
+                spec.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || spec.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || paneTitle.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || spec.Keywords.Any(k => k.Contains(q, StringComparison.OrdinalIgnoreCase));
+            if (matches)
+            {
+                hits.Add(new SettingsSearchHit(spec.Id, spec.Title, windowPane, spec.Gate, spec.Status));
+            }
+        }
+        return hits;
+    }
+
+    public static string FormatCredentialPresence(bool isSet) => isSet ? "set" : "not set";
+
+    public static SettingGate ClassifyDesktopAppsAction(DesktopAppsActionKind action) => action switch
+    {
+        DesktopAppsActionKind.AddAlwaysAllow => SettingGate.Owner,
+        DesktopAppsActionKind.RemovePermaban => SettingGate.Owner,
+        DesktopAppsActionKind.RemoveAlwaysAllow => SettingGate.None,
+        DesktopAppsActionKind.RevokeAllAlwaysAllow => SettingGate.None,
+        DesktopAppsActionKind.AddPermaban => SettingGate.None,
+        _ => SettingGate.Owner,
+    };
+
+    public static DesktopAppsPaneSnapshot BuildDesktopAppsSnapshot(
+        DaemonSettings currentSettings,
+        IReadOnlyList<string> verifiedPermabanIds,
+        IReadOnlyList<string> inheritedEnvPermabanIds,
+        TpmResetObservedStatus? resetStatus = null,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+    {
+        var allows = currentSettings.DesktopAlwaysAllow ?? [];
+        var verifiedSet = new HashSet<string>(verifiedPermabanIds, StringComparer.OrdinalIgnoreCase);
+        var onDiskBans = currentSettings.PermabannedDesktopIds;
+        var unverifiedOnDisk = onDiskBans
+            .Where(id => !verifiedSet.Contains(id))
+            .ToList();
+        var builtIn = platform == DoctorFindingPlatform.Windows
+            ? DesktopIdentity.BuiltInPermabanWindows.Select(e => e.Key).ToList()
+            : DesktopIdentity.BuiltInPermabanMacos.Select(e => e.Key).ToList();
+
+        var allEffectiveBans = DaemonEnvHandoffModel.UnionDesktopLists(
+            DaemonEnvHandoffModel.UnionDesktopLists(verifiedPermabanIds, unverifiedOnDisk),
+            inheritedEnvPermabanIds);
+        var conflicts = allows
+            .Select(e => e.Id)
+            .Where(id => allEffectiveBans.Any(b => DaemonSettingsParser.SameDesktopId(b, id, platform)))
+            .ToList();
+
+        var showReset = resetStatus is not null
+            && TpmResetStateMachine.EvaluateEligibility(resetStatus).IsEligible;
+
+        return new DesktopAppsPaneSnapshot(
+            AlwaysAllowEntries: allows,
+            VerifiedPermabanIds: verifiedPermabanIds.ToList(),
+            UnverifiedOnDiskPermabanIds: unverifiedOnDisk,
+            InheritedEnvPermabanIds: inheritedEnvPermabanIds.ToList(),
+            BuiltInPermabanKeys: builtIn,
+            ConflictingAllowIds: conflicts,
+            ShowDeleteBothTpmReset: showReset);
+    }
+
+    public static bool CanAdoptSetting(SettingSpec spec, bool isConfigReadOnly)
+    {
+        if (isConfigReadOnly) return false;
+        if (spec.Status != SettingStatus.Settable) return false;
+        if (spec.Env is null || spec.FileKey is not null) return false;
+        if (DaemonEffectiveRecordModel.IsSecretOrAdjacent(spec)) return false;
+        return true;
+    }
+
+    public static string? BuildPowerShellUnsetHint(string? envVar) =>
+        string.IsNullOrWhiteSpace(envVar) ? null : $"Remove-Item Env:{envVar}";
+
+    public static AdvancedPaneSnapshot BuildAdvancedSnapshot(
+        DaemonEffectiveRecord? record,
+        bool isConfigReadOnly,
+        TpmResetObservedStatus? resetStatus = null)
+    {
+        var rows = new List<AdvancedEffectiveRow>();
+        if (record is not null)
+        {
+            foreach (var spec in SettingsRegistry.Specs)
+            {
+                if (!record.Entries.TryGetValue(spec.Id, out var entry))
+                {
+                    continue;
+                }
+                var display = entry.Redacted
+                    ? FormatCredentialPresence(entry.IsSet == true)
+                    : (entry.Value ?? "default");
+                var isOverride = entry.Source == EffectiveSettingSource.LaunchEnvironment;
+                rows.Add(new AdvancedEffectiveRow(
+                    Id: spec.Id,
+                    Title: spec.Title,
+                    EnvVar: spec.Env,
+                    Source: entry.Source,
+                    DisplayValue: display,
+                    Redacted: entry.Redacted,
+                    IsLaunchEnvOverride: isOverride,
+                    PowerShellUnsetHint: isOverride ? BuildPowerShellUnsetHint(spec.Env) : null,
+                    CanAdopt: isOverride && CanAdoptSetting(spec, isConfigReadOnly)));
+            }
+        }
+
+        var showReset = resetStatus is not null
+            && TpmResetStateMachine.EvaluateEligibility(resetStatus).IsEligible;
+
+        return new AdvancedPaneSnapshot(
+            Rows: rows,
+            SettingsFile: record?.SettingsFile,
+            SealKeyStrength: record?.SettingsFile.SealKeyStrength,
+            IsConfigReadOnly: isConfigReadOnly,
+            CanMutateSettings: !isConfigReadOnly,
+            ShowDeleteBothTpmReset: showReset);
+    }
+
+    /// <summary>
+    /// Export settings omitting every non-exportable, secret, secret-adjacent, or hard-line
+    /// entry and stripping host-specific seal/generation metadata (RFC 0023 / RFC 0028 S16).
+    /// Blocked under H5 <c>BROWX_CONFIG_READONLY</c>.
+    /// </summary>
+    public static SettingsExportResult ExportSettings(DaemonSettings current, bool isConfigReadOnly)
+    {
+        if (isConfigReadOnly)
+        {
+            return SettingsExportResult.Fail("config-readonly");
+        }
+        var exported = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Capabilities = current.Capabilities?.ToList(),
+            DesktopAlwaysAllow = current.DesktopAlwaysAllow?.ToList(),
+            DesktopPermaban = current.DesktopPermaban?.ToList(),
+            DesktopApp = current.DesktopApp,
+            AxTreeApps = current.AxTreeApps?.ToList(),
+        };
+        var omitted = new List<string>();
+        foreach (var (id, val) in current.Settings.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var spec = SettingsRegistry.BySettingId(id);
+            if (spec is null
+                || !spec.Exportable
+                || spec.Status != SettingStatus.Settable
+                || DaemonEffectiveRecordModel.IsSecretOrAdjacent(spec))
+            {
+                omitted.Add(id);
+                continue;
+            }
+            exported.Settings[id] = val;
+        }
+        return SettingsExportResult.Ok(exported, omitted);
+    }
+
+    /// <summary>
+    /// Validate an imported settings object: blocks H5 read-only, non-v2 versions, and any
+    /// non-exportable, hard-line, secret, or secret-adjacent keys (RFC 0028 S16).
+    /// </summary>
+    public static SettingsImportValidationResult ValidateImportSettings(
+        DaemonSettings imported,
+        bool isConfigReadOnly)
+    {
+        if (isConfigReadOnly)
+        {
+            return SettingsImportValidationResult.Fail("config-readonly");
+        }
+        if (imported.Version != DaemonSettings.VersionV2)
+        {
+            return SettingsImportValidationResult.Fail("unsupported-version");
+        }
+        if (imported.DesktopApps is not null)
+        {
+            return SettingsImportValidationResult.Fail("invalid-file");
+        }
+        foreach (var id in imported.Settings.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            var spec = SettingsRegistry.BySettingId(id);
+            if (spec is null)
+            {
+                return SettingsImportValidationResult.Fail("unknown-key", id);
+            }
+            if (spec.Status == SettingStatus.HardLine)
+            {
+                return SettingsImportValidationResult.Fail("hard-line-key", id);
+            }
+            if (!spec.Exportable || DaemonEffectiveRecordModel.IsSecretOrAdjacent(spec))
+            {
+                return SettingsImportValidationResult.Fail("non-exportable-key", id);
+            }
+        }
+        return SettingsImportValidationResult.Ok;
+    }
+
+    /// <summary>
+    /// Build a strictly value-free redacted Health report (zero tokens, paths, origins, or
+    /// desktop app names; RFC 0028 S9 / S16).
+    /// </summary>
+    public static string BuildRedactedHealthReport(
+        string appVersion,
+        string daemonStatus,
+        SealKeyStrength? sealKeyStrength,
+        bool isConfigReadOnly,
+        IReadOnlyList<DoctorFindingSpec> activeFindings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"browxai_version: {SanitizeTokenFreeLabel(appVersion)}");
+        sb.AppendLine($"daemon_status: {SanitizeTokenFreeLabel(daemonStatus)}");
+        sb.AppendLine($"seal_key_strength: {(sealKeyStrength?.RawValue() ?? "unknown")}");
+        sb.AppendLine($"config_readonly: {(isConfigReadOnly ? "true" : "false")}");
+        sb.AppendLine($"findings_count: {activeFindings.Count}");
+        foreach (var finding in activeFindings.OrderBy(f => f.Code, StringComparer.Ordinal))
+        {
+            sb.AppendLine($"- {finding.Code} [{finding.Severity}]");
+        }
+        return sb.ToString();
+    }
+
+    private static string SanitizeTokenFreeLabel(string raw)
+    {
+        var cleaned = OperatorPromptModel.SanitizeOneLine(raw, 64);
+        return string.IsNullOrEmpty(cleaned) ? "unknown" : cleaned;
+    }
+}
+
+/// <summary>
+/// Batched edit session for W3 Settings panes supporting staged setting edits, Reset,
+/// Discard, S4 gate evaluation, redacted diff generation, and H5 <c>BROWX_CONFIG_READONLY</c>
+/// fail-closed mutation locking.
+/// </summary>
+public sealed class SettingsEditSession
+{
+    private readonly DaemonSettings _baseline;
+    private readonly Dictionary<string, SettingValue?> _pendingSettings = new(StringComparer.Ordinal);
+
+    private bool _capabilitiesEdited;
+    private IReadOnlyList<string>? _pendingCapabilities;
+    private bool _alwaysAllowEdited;
+    private IReadOnlyList<DesktopAlwaysAllowEntry>? _pendingAlwaysAllow;
+    private bool _permabanEdited;
+    private IReadOnlyList<DesktopPermabanEntry>? _pendingPermaban;
+
+    public bool IsConfigReadOnly { get; }
+    public bool CanMutate => !IsConfigReadOnly;
+    public bool HasPendingChanges =>
+        _pendingSettings.Count > 0 || _capabilitiesEdited || _alwaysAllowEdited || _permabanEdited;
+
+    public SettingsEditSession(DaemonSettings baseline, bool isConfigReadOnly)
+    {
+        _baseline = baseline.Clone();
+        _baseline.Version = DaemonSettings.VersionV2;
+        IsConfigReadOnly = isConfigReadOnly;
+    }
+
+    public SettingsStageResult StageSetting(string settingId, SettingValue? value)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        var spec = SettingsRegistry.BySettingId(settingId);
+        if (spec is null) return SettingsStageResult.Fail("unknown-key");
+        if (spec.Status == SettingStatus.HardLine) return SettingsStageResult.Fail("hard-line-key");
+        if (spec.Status != SettingStatus.Settable || spec.Env is null || spec.FileKey is not null)
+        {
+            return SettingsStageResult.Fail("not-settable");
+        }
+        if (value is not null && spec.Validator is not null)
+        {
+            var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
+            if (err is not null) return SettingsStageResult.Fail(err);
+        }
+
+        var baselineHas = _baseline.Settings.TryGetValue(settingId, out var baselineVal);
+        if ((value is null && !baselineHas) || (value is not null && baselineHas && value.Equals(baselineVal)))
+        {
+            _pendingSettings.Remove(settingId);
+        }
+        else
+        {
+            _pendingSettings[settingId] = value;
+        }
+        return SettingsStageResult.Ok;
+    }
+
+    public SettingsStageResult StageResetSettingToDefault(string settingId) => StageSetting(settingId, null);
+
+    public SettingsStageResult StageCapabilities(IReadOnlyList<string>? capabilities)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        _capabilitiesEdited = true;
+        _pendingCapabilities = capabilities?.ToList();
+        return SettingsStageResult.Ok;
+    }
+
+    public SettingsStageResult StageDesktopAlwaysAllow(IReadOnlyList<DesktopAlwaysAllowEntry>? entries)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        _alwaysAllowEdited = true;
+        _pendingAlwaysAllow = entries?.ToList();
+        return SettingsStageResult.Ok;
+    }
+
+    public SettingsStageResult StageDesktopPermaban(IReadOnlyList<DesktopPermabanEntry>? entries)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        _permabanEdited = true;
+        _pendingPermaban = entries?.ToList();
+        return SettingsStageResult.Ok;
+    }
+
+    public void Discard()
+    {
+        _pendingSettings.Clear();
+        _capabilitiesEdited = false;
+        _pendingCapabilities = null;
+        _alwaysAllowEdited = false;
+        _pendingAlwaysAllow = null;
+        _permabanEdited = false;
+        _pendingPermaban = null;
+    }
+
+    public DaemonSettings BuildProposedSettings()
+    {
+        var proposed = _baseline.Clone();
+        proposed.Version = DaemonSettings.VersionV2;
+        proposed.DesktopApps = null;
+        if (_capabilitiesEdited) proposed.Capabilities = _pendingCapabilities?.ToList();
+        if (_alwaysAllowEdited) proposed.DesktopAlwaysAllow = _pendingAlwaysAllow?.ToList();
+        if (_permabanEdited) proposed.DesktopPermaban = _pendingPermaban?.ToList();
+        foreach (var (id, val) in _pendingSettings)
+        {
+            if (val is null)
+            {
+                proposed.Settings.Remove(id);
+            }
+            else
+            {
+                proposed.Settings[id] = val;
+            }
+        }
+        return proposed;
+    }
+
+    public SettingsGateDecision EvaluatePendingGate(
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null) =>
+        OwnerAuthAndGateModel.EvaluateSettingsGate(_baseline, BuildProposedSettings(), platform, windowsSelf);
+
+    public IReadOnlyList<SettingsDiffItem> BuildDiffSummary()
+    {
+        var diffs = new List<SettingsDiffItem>();
+        foreach (var (id, nextVal) in _pendingSettings.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var spec = SettingsRegistry.BySettingId(id);
+            if (spec is null) continue;
+            var redacted = DaemonEffectiveRecordModel.IsSecretOrAdjacent(spec);
+            var hadBefore = _baseline.Settings.TryGetValue(id, out var prevVal);
+            var beforeText = redacted
+                ? SettingsWindowModel.FormatCredentialPresence(hadBefore)
+                : (hadBefore ? SettingsValidators.JsonEncodeSettingValue(prevVal!) : "default");
+            var afterText = redacted
+                ? SettingsWindowModel.FormatCredentialPresence(nextVal is not null)
+                : (nextVal is not null ? SettingsValidators.JsonEncodeSettingValue(nextVal) : "default");
+            diffs.Add(new SettingsDiffItem(
+                id,
+                spec.Title,
+                SettingsWindowModel.MapRegistryPane(spec.Pane),
+                beforeText,
+                afterText,
+                redacted,
+                spec.Restart ?? SettingRestart.Daemon));
+        }
+        return diffs;
+    }
+}
+
+/// <summary>
+/// Pure Storage pane workspace overlap validator (RFC 0028 W3 §2.8 / S10): refuses any
+/// workspace path overlapping <c>%LOCALAPPDATA%\Browxai</c>, <c>%APPDATA%\browxai</c>,
+/// or <c>%USERPROFILE%</c> itself (or its parent).
+/// </summary>
+public static class StorageWorkspaceGuard
+{
+    public static PathGuardResult ValidateWorkspacePath(
+        string? candidatePath,
+        string? localAppDataBrowxaiDir,
+        string? appDataBrowxaiDir,
+        string? userProfileDir)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+        {
+            return PathGuardResult.Refuse("invalid-workspace-path");
+        }
+        var canonicalCandidate = OperatorChannelProtocol.CanonicalizeWindowsPath(candidatePath.Trim().TrimEnd('\\'));
+        if (canonicalCandidate is null)
+        {
+            return PathGuardResult.Refuse("invalid-workspace-path");
+        }
+
+        // Refuse exact match, descendant, OR ancestor of Browxai's own state/config directories.
+        if (OverlapsBidirectionally(canonicalCandidate, localAppDataBrowxaiDir)
+            || OverlapsBidirectionally(canonicalCandidate, appDataBrowxaiDir))
+        {
+            return PathGuardResult.Refuse("workspace-overlaps-browxai-state");
+        }
+
+        // Refuse exact %USERPROFILE% or any ancestor containing %USERPROFILE% (e.g. C:\Users).
+        var canonicalProfile = CanonicalizeDir(userProfileDir);
+        if (canonicalProfile is not null
+            && (string.Equals(canonicalCandidate, canonicalProfile, StringComparison.OrdinalIgnoreCase)
+                || IsStrictAncestor(canonicalCandidate, canonicalProfile)))
+        {
+            return PathGuardResult.Refuse("workspace-overlaps-user-profile");
+        }
+
+        return PathGuardResult.Ok(canonicalCandidate);
+    }
+
+    private static string? CanonicalizeDir(string? raw) =>
+        string.IsNullOrWhiteSpace(raw)
+            ? null
+            : OperatorChannelProtocol.CanonicalizeWindowsPath(raw.Trim().TrimEnd('\\'));
+
+    private static bool OverlapsBidirectionally(string canonicalCandidate, string? forbiddenDir)
+    {
+        var canonicalForbidden = CanonicalizeDir(forbiddenDir);
+        if (canonicalForbidden is null) return false;
+        return string.Equals(canonicalCandidate, canonicalForbidden, StringComparison.OrdinalIgnoreCase)
+            || IsStrictAncestor(canonicalForbidden, canonicalCandidate)
+            || IsStrictAncestor(canonicalCandidate, canonicalForbidden);
+    }
+
+    private static bool IsStrictAncestor(string ancestor, string descendant) =>
+        descendant.StartsWith(ancestor + "\\", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Pure Diagnostics safe log-reveal validator (RFC 0028 W3 §2.7 / S12): validates the
+/// <c>GetFinalPathNameByHandle</c>-resolved target is contained inside
+/// <c>%LOCALAPPDATA%\Browxai</c>, free of reparse points, owned by the current user SID,
+/// and never an executable or shortcut target.
+/// </summary>
+public static class SafeLogRevealGuard
+{
+    private static readonly HashSet<string> RefusedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".lnk", ".cmd", ".bat", ".ps1", ".vbs", ".vbe",
+        ".js", ".jse", ".msi", ".msp", ".com", ".scr", ".hta", ".pif", ".dll",
+    };
+
+    public static PathGuardResult ValidateRevealTarget(
+        string? resolvedTargetPath,
+        string? resolvedAllowedRootDir,
+        bool isReparsePoint,
+        bool isOwnedByCurrentUser,
+        bool isRegularFileOrDirectory)
+    {
+        if (isReparsePoint)
+        {
+            return PathGuardResult.Refuse("reparse-point-refused");
+        }
+        if (!isOwnedByCurrentUser)
+        {
+            return PathGuardResult.Refuse("owner-mismatch");
+        }
+        if (!isRegularFileOrDirectory)
+        {
+            return PathGuardResult.Refuse("invalid-target-kind");
+        }
+
+        var canonicalTarget = string.IsNullOrWhiteSpace(resolvedTargetPath)
+            ? null
+            : OperatorChannelProtocol.CanonicalizeWindowsPath(resolvedTargetPath.Trim().TrimEnd('\\'));
+        var canonicalRoot = string.IsNullOrWhiteSpace(resolvedAllowedRootDir)
+            ? null
+            : OperatorChannelProtocol.CanonicalizeWindowsPath(resolvedAllowedRootDir.Trim().TrimEnd('\\'));
+        if (canonicalTarget is null || canonicalRoot is null)
+        {
+            return PathGuardResult.Refuse("invalid-log-path");
+        }
+
+        var contained = string.Equals(canonicalTarget, canonicalRoot, StringComparison.OrdinalIgnoreCase)
+            || canonicalTarget.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase);
+        if (!contained)
+        {
+            return PathGuardResult.Refuse("outside-log-root");
+        }
+
+        var lastSep = canonicalTarget.LastIndexOf('\\');
+        var fileName = lastSep >= 0 ? canonicalTarget[(lastSep + 1)..] : canonicalTarget;
+        var dot = fileName.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            var ext = fileName[dot..];
+            if (RefusedExtensions.Contains(ext))
+            {
+                return PathGuardResult.Refuse("executable-target-refused");
+            }
+        }
+
+        return PathGuardResult.Ok(canonicalTarget);
+    }
+}

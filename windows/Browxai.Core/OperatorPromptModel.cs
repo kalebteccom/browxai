@@ -209,6 +209,242 @@ public enum DesktopAlwaysAllowPersistResult
     Cancelled,
 }
 
+public enum SealStoreHealthState
+{
+    HealthyCngKsp,
+    DpapiFallbackDegraded,
+    DeleteBothFailClosed,
+    MissingOrUnreadableFailClosed,
+    LockedFailClosed,
+}
+
+/// <summary>
+/// Runtime evaluation of whether the prompt may offer the "Always allow" checkbox
+/// (RFC 0028 W3 S1 / RFC 0025 P8): NEVER a hardcoded constant. Enabled only when
+/// Settings &gt; Desktop Apps removal UI is wired, the TPM/CNG seal store is healthy,
+/// and H5 (<c>BROWX_CONFIG_READONLY</c>) is off.
+/// </summary>
+public static class AlwaysAllowOfferRuntimeGate
+{
+    public static bool Evaluate(
+        bool desktopAppsPaneWired,
+        SealStoreHealthState sealStoreHealth,
+        bool isConfigReadOnly) =>
+        desktopAppsPaneWired
+        && sealStoreHealth == SealStoreHealthState.HealthyCngKsp
+        && !isConfigReadOnly;
+}
+
+/// <summary>
+/// Non-forgeable, single-use, 60-second monotonic grant minted ONLY by
+/// <see cref="OperatorPromptFlow"/> after consuming the prompt's
+/// <see cref="OwnerAuthProof"/>. Authorizes persisting exactly one
+/// <c>desktopAlwaysAllow</c> entry for <see cref="CanonicalIdentity"/> with zero
+/// other mutations (RFC 0028 W3 S1 / S5).
+/// </summary>
+public sealed class AlwaysAllowPersistGrant
+{
+    public const long DefaultTtlMs = OwnerAuthProof.DefaultTtlMs;
+
+    private readonly object _gate = new();
+    private readonly long _issuedAtMs;
+    private readonly long _ttlMs;
+    private readonly Func<long> _monotonicNowMs;
+    private readonly DoctorFindingPlatform _platform;
+    private bool _consumed;
+
+    public string RequestId { get; }
+    public string CanonicalIdentity { get; }
+    public DoctorFindingPlatform Platform => _platform;
+    public long IssuedAtMs => _issuedAtMs;
+    public long TtlMs => _ttlMs;
+
+    internal AlwaysAllowPersistGrant(
+        string requestId,
+        string canonicalIdentity,
+        DoctorFindingPlatform platform,
+        Func<long>? monotonicNowMs = null,
+        long ttlMs = DefaultTtlMs)
+    {
+        RequestId = requestId;
+        CanonicalIdentity = canonicalIdentity;
+        _platform = platform;
+        _monotonicNowMs = monotonicNowMs ?? DefaultMonotonicNowMs;
+        _ttlMs = ttlMs > 0 ? ttlMs : DefaultTtlMs;
+        _issuedAtMs = _monotonicNowMs();
+    }
+
+    public bool IsConsumed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _consumed;
+            }
+        }
+    }
+
+    public bool IsExpired
+    {
+        get
+        {
+            var elapsed = _monotonicNowMs() - _issuedAtMs;
+            return elapsed < 0 || elapsed >= _ttlMs;
+        }
+    }
+
+    public bool MatchesIdentity(string candidateIdentity)
+    {
+        if (string.IsNullOrEmpty(candidateIdentity) || string.IsNullOrEmpty(CanonicalIdentity))
+        {
+            return false;
+        }
+        return DaemonSettingsParser.SameDesktopId(CanonicalIdentity, candidateIdentity, _platform);
+    }
+
+    /// <summary>
+    /// Atomically verify monotonic TTL, constant-time <paramref name="requestId"/> match,
+    /// and canonical <paramref name="canonicalIdentity"/> match, then burn this grant.
+    /// Replayed, expired, or mismatched calls return false.
+    /// </summary>
+    public bool TryConsume(string requestId, string canonicalIdentity)
+    {
+        lock (_gate)
+        {
+            if (_consumed
+                || string.IsNullOrEmpty(RequestId)
+                || string.IsNullOrEmpty(CanonicalIdentity)
+                || string.IsNullOrEmpty(requestId)
+                || string.IsNullOrEmpty(canonicalIdentity))
+            {
+                return false;
+            }
+            var elapsed = _monotonicNowMs() - _issuedAtMs;
+            if (elapsed < 0 || elapsed >= _ttlMs)
+            {
+                return false;
+            }
+            var expectedReq = Encoding.UTF8.GetBytes(RequestId);
+            var actualReq = Encoding.UTF8.GetBytes(requestId);
+            if (!CryptographicOperations.FixedTimeEquals(expectedReq, actualReq))
+            {
+                return false;
+            }
+            if (!MatchesIdentity(canonicalIdentity))
+            {
+                return false;
+            }
+            _consumed = true;
+            return true;
+        }
+    }
+
+    private static long DefaultMonotonicNowMs() => Environment.TickCount64;
+}
+
+public enum DesktopOpenGateOutcomeKind
+{
+    AllowSilently,
+    AllowWithPassiveNotice,
+    RequireLivePersonPrompt,
+    RefuseFailClosed,
+}
+
+public sealed record DesktopOpenGateDecision(
+    DesktopOpenGateOutcomeKind Kind,
+    string? ErrorCode = null,
+    bool OfferAlwaysAllow = false)
+{
+    public const string NeedsPersonErrorCode = "desktop-app-needs-person";
+    public const string PermabannedErrorCode = "desktop-app-permabanned";
+    public const string SelfAppErrorCode = "desktop-app-self";
+}
+
+/// <summary>
+/// Pure fail-closed gate policy for desktop opens enforcing RFC 0025 R4/R5/R7 and
+/// the S1 <c>desktop-app-needs-person</c> invariant when no authenticated operator
+/// channel is connected.
+/// </summary>
+public static class DesktopOpenGatePolicy
+{
+    public static DesktopOpenGateDecision Evaluate(
+        string canonicalIdentity,
+        bool hasAuthenticatedOperatorChannel,
+        bool operatorChannelSupportsDesktopPromptV2,
+        bool isSealedAlwaysAllow,
+        bool isHighReach,
+        bool isMigratedOrInheritedEnvAllow,
+        bool isEffectivePermabanned,
+        bool isSelfApp,
+        bool runtimeAlwaysAllowOfferEnabled)
+    {
+        if (isSelfApp)
+        {
+            return new DesktopOpenGateDecision(
+                DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                DesktopOpenGateDecision.SelfAppErrorCode);
+        }
+        if (isEffectivePermabanned)
+        {
+            return new DesktopOpenGateDecision(
+                DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                DesktopOpenGateDecision.PermabannedErrorCode);
+        }
+        if (string.IsNullOrWhiteSpace(canonicalIdentity))
+        {
+            return new DesktopOpenGateDecision(
+                DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                DesktopOpenGateDecision.NeedsPersonErrorCode);
+        }
+
+        // Row R7: inherited env or migrated high-reach entries never skip the live prompt
+        // and keep the Always Allow checkbox hidden.
+        if (isHighReach && isMigratedOrInheritedEnvAllow)
+        {
+            if (!hasAuthenticatedOperatorChannel)
+            {
+                return new DesktopOpenGateDecision(
+                    DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                    DesktopOpenGateDecision.NeedsPersonErrorCode);
+            }
+            return new DesktopOpenGateDecision(
+                DesktopOpenGateOutcomeKind.RequireLivePersonPrompt,
+                OfferAlwaysAllow: false);
+        }
+
+        // Row R5: sealed high-reach Always Allow still requires an authenticated v2 channel
+        // to emit the passive notice; without it, fail closed with desktop-app-needs-person.
+        if (isSealedAlwaysAllow && isHighReach)
+        {
+            if (!hasAuthenticatedOperatorChannel || !operatorChannelSupportsDesktopPromptV2)
+            {
+                return new DesktopOpenGateDecision(
+                    DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                    DesktopOpenGateDecision.NeedsPersonErrorCode);
+            }
+            return new DesktopOpenGateDecision(DesktopOpenGateOutcomeKind.AllowWithPassiveNotice);
+        }
+
+        // Row R4: sealed non-high-reach Always Allow opens silently.
+        if (isSealedAlwaysAllow)
+        {
+            return new DesktopOpenGateDecision(DesktopOpenGateOutcomeKind.AllowSilently);
+        }
+
+        // Unlisted app requires a live person over an authenticated operator channel.
+        if (!hasAuthenticatedOperatorChannel)
+        {
+            return new DesktopOpenGateDecision(
+                DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                DesktopOpenGateDecision.NeedsPersonErrorCode);
+        }
+        return new DesktopOpenGateDecision(
+            DesktopOpenGateOutcomeKind.RequireLivePersonPrompt,
+            OfferAlwaysAllow: runtimeAlwaysAllowOfferEnabled);
+    }
+}
+
 public enum PromptUIEffectKind
 {
     ResolveAppFacts,
@@ -231,7 +467,8 @@ public sealed record PromptUIEffect(
     string? AuthReason = null,
     string? AuthChangeDigest = null,
     OperatorUIAnswer? Answer = null,
-    string? Notice = null)
+    string? Notice = null,
+    AlwaysAllowPersistGrant? PersistGrant = null)
 {
     public static PromptUIEffect ResolveAppFacts(string id, string appIdentity) =>
         new(PromptUIEffectKind.ResolveAppFacts, Id: id, AppIdentity: appIdentity);
@@ -251,8 +488,11 @@ public sealed record PromptUIEffect(
     public static PromptUIEffect CancelAuthentication(string id) =>
         new(PromptUIEffectKind.CancelAuthentication, Id: id);
 
-    public static PromptUIEffect PersistAlwaysAllow(string id, string appIdentity) =>
-        new(PromptUIEffectKind.PersistAlwaysAllow, Id: id, AppIdentity: appIdentity);
+    public static PromptUIEffect PersistAlwaysAllow(
+        string id,
+        string appIdentity,
+        AlwaysAllowPersistGrant? persistGrant = null) =>
+        new(PromptUIEffectKind.PersistAlwaysAllow, Id: id, AppIdentity: appIdentity, PersistGrant: persistGrant);
 
     public static PromptUIEffect CancelPersistence(string id) =>
         new(PromptUIEffectKind.CancelPersistence, Id: id);
@@ -1628,10 +1868,11 @@ public sealed class OperatorPromptFlow
 
     private readonly DoctorFindingPlatform _platform;
     private readonly WindowsRuntimeSelfIdentity? _windowsSelf;
-    private readonly bool _alwaysAllowOfferEnabled;
+    private readonly Func<bool> _alwaysAllowOfferEnabledProvider;
     private readonly bool _highReachAlwaysAllowEnabled;
     private readonly bool _asyncDesktopFacts;
     private readonly DesktopPromptCooldown _cooldown;
+    private readonly Func<long>? _monotonicNowMs;
     private readonly Func<OperatorRequest, DesktopAppFacts, bool, PromptContent> _buildContent;
 
     private readonly Queue<OperatorRequest> _waiting = new();
@@ -1663,20 +1904,23 @@ public sealed class OperatorPromptFlow
         bool asyncDesktopFacts = false,
         Func<OperatorRequest, DesktopAppFacts, PromptContent>? contentBuilder = null,
         DesktopPromptCooldown? cooldown = null,
-        AppStrings? strings = null)
+        AppStrings? strings = null,
+        Func<bool>? alwaysAllowOfferEnabledProvider = null,
+        Func<long>? monotonicNowMs = null)
     {
         _platform = platform;
         _windowsSelf = windowsSelf;
-        _alwaysAllowOfferEnabled = alwaysAllowOfferEnabled;
+        _alwaysAllowOfferEnabledProvider = alwaysAllowOfferEnabledProvider ?? (() => alwaysAllowOfferEnabled);
         _highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled;
         _asyncDesktopFacts = asyncDesktopFacts;
         _cooldown = cooldown ?? new DesktopPromptCooldown();
+        _monotonicNowMs = monotonicNowMs;
         var effectiveStrings = strings ?? AppStrings.EnglishFallback;
         _buildContent = contentBuilder is not null
             ? (req, facts, inCooldown) =>
             {
                 var built = contentBuilder(req, facts);
-                if (inCooldown && built.CanRemember)
+                if ((inCooldown || !_alwaysAllowOfferEnabledProvider()) && built.CanRemember)
                 {
                     return built with
                     {
@@ -1694,11 +1938,13 @@ public sealed class OperatorPromptFlow
                 facts,
                 _platform,
                 _windowsSelf,
-                _alwaysAllowOfferEnabled,
+                _alwaysAllowOfferEnabledProvider(),
                 _highReachAlwaysAllowEnabled,
                 inCooldown,
                 effectiveStrings));
     }
+
+    public bool CurrentAlwaysAllowOfferEnabled => _alwaysAllowOfferEnabledProvider();
 
     /// <summary>
     /// Check whether Always Allow is eligible for <paramref name="request"/> in this
@@ -1713,7 +1959,7 @@ public sealed class OperatorPromptFlow
             facts,
             _platform,
             _windowsSelf,
-            _alwaysAllowOfferEnabled,
+            _alwaysAllowOfferEnabledProvider(),
             _highReachAlwaysAllowEnabled,
             inCooldown);
     }
@@ -1882,7 +2128,7 @@ public sealed class OperatorPromptFlow
                 ret,
                 _platform,
                 _windowsSelf,
-                _alwaysAllowOfferEnabled,
+                _alwaysAllowOfferEnabledProvider(),
                 _highReachAlwaysAllowEnabled,
                 inCooldown);
 
@@ -1992,7 +2238,7 @@ public sealed class OperatorPromptFlow
             ? OperatorChannelProtocol.IsWindowsBuiltInPermabanned(req.App, _windowsSelf)
             : DesktopIdentity.IsBuiltInPermabanned(req.App, _platform);
 
-        if (_alwaysAllowOfferEnabled
+        if (_alwaysAllowOfferEnabledProvider()
             && !inCooldown
             && rememberAlways
             && req.Rememberable
@@ -2000,10 +2246,21 @@ public sealed class OperatorPromptFlow
             && highReachAllowed
             && !builtInBanned)
         {
-            Phase = PromptFlowPhaseKind.Persisting;
-            _authAppName = appName;
-            _expectedAuthDigest = null;
-            return [PromptUIEffect.PersistAlwaysAllow(req.Id, req.App)];
+            var canonicalIdentity = _platform == DoctorFindingPlatform.Windows
+                ? OperatorChannelProtocol.TryParseWindowsDesktopIdentity(req.App)?.CanonicalFormatted
+                : req.App;
+            if (!string.IsNullOrEmpty(canonicalIdentity))
+            {
+                Phase = PromptFlowPhaseKind.Persisting;
+                _authAppName = appName;
+                _expectedAuthDigest = null;
+                var grant = new AlwaysAllowPersistGrant(
+                    req.Id,
+                    canonicalIdentity,
+                    _platform,
+                    _monotonicNowMs);
+                return [PromptUIEffect.PersistAlwaysAllow(req.Id, canonicalIdentity, grant)];
+            }
         }
 
         if (cooldownKey is not null)

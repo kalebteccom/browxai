@@ -430,7 +430,10 @@ public static class OwnerAuthAndGateModel
         return false;
     }
 
-    private static string? ValidateAfterSettingsForGate(DaemonSettings settings)
+    private static string? ValidateAfterSettingsForGate(
+        DaemonSettings settings,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
         if (settings.Version != DaemonSettings.VersionV1 && settings.Version != DaemonSettings.VersionV2)
         {
@@ -463,7 +466,8 @@ public static class OwnerAuthAndGateModel
         if (settings.DesktopApps is not null)
         {
             if (settings.DesktopApps.Count > DesktopIdentity.MaxDesktopApps) return "too-many-apps";
-            if (DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopApps).Any(s => s != DesktopEntryValidation.Valid))
+            if (DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopApps, platform, windowsSelf)
+                .Any(s => s != DesktopEntryValidation.Valid))
             {
                 return "invalid-bundle-id";
             }
@@ -471,15 +475,18 @@ public static class OwnerAuthAndGateModel
         if (settings.DesktopAlwaysAllow is not null)
         {
             if (settings.DesktopAlwaysAllow.Count > DesktopIdentity.MaxDesktopListEntries) return "too-many-apps";
-            if (DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopAlwaysAllow.Select(e => e.Id).ToList())
+            if (DaemonSettingsParser.ValidateDesktopEntries(
+                    settings.DesktopAlwaysAllow.Select(e => e.Id).ToList(), platform, windowsSelf)
                 .Any(s => s != DesktopEntryValidation.Valid))
             {
                 return "invalid-bundle-id";
             }
             if (settings.DesktopAlwaysAllow.Any(e =>
                 !DesktopIdentity.IsValidDesktopTimestamp(e.Added)
-                || (e.TeamId is not null && !DesktopIdentity.IsValidDesktopSignerTeamId(e.TeamId))
-                || ((e.Via == DesktopAllowVia.Prompt || e.Via == DesktopAllowVia.Settings) && e.TeamId is null)))
+                || (platform == DoctorFindingPlatform.Windows
+                    ? e.TeamId is not null
+                    : ((e.TeamId is not null && !DesktopIdentity.IsValidDesktopSignerTeamId(e.TeamId))
+                        || ((e.Via == DesktopAllowVia.Prompt || e.Via == DesktopAllowVia.Settings) && e.TeamId is null)))))
             {
                 return "invalid-entry";
             }
@@ -487,7 +494,8 @@ public static class OwnerAuthAndGateModel
         if (settings.DesktopPermaban is not null)
         {
             if (settings.DesktopPermaban.Count > DesktopIdentity.MaxDesktopListEntries) return "too-many-apps";
-            if (DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopPermaban.Select(e => e.Id).ToList())
+            if (DaemonSettingsParser.ValidateDesktopEntries(
+                    settings.DesktopPermaban.Select(e => e.Id).ToList(), platform, windowsSelf)
                 .Any(s => s != DesktopEntryValidation.Valid))
             {
                 return "invalid-bundle-id";
@@ -506,13 +514,12 @@ public static class OwnerAuthAndGateModel
         var bannedIds = settings.PermabannedDesktopIds;
         if (settings.DesktopApp is not null)
         {
-            if (!DesktopIdentity.IsValidBundleId(settings.DesktopApp)
-                || DesktopIdentity.IsBuiltInPermabanned(settings.DesktopApp, DoctorFindingPlatform.Macos))
+            if (DaemonSettingsParser.ValidateSingleDesktopId(settings.DesktopApp, platform, windowsSelf) is not null)
             {
                 return "invalid-bundle-id";
             }
-            if (!allowedIds.Any(id => DesktopIdentity.SameId(id, settings.DesktopApp))
-                || bannedIds.Any(id => DesktopIdentity.SameId(id, settings.DesktopApp)))
+            if (!allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, settings.DesktopApp, platform))
+                || bannedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, settings.DesktopApp, platform)))
             {
                 return "default-not-listed";
             }
@@ -523,11 +530,12 @@ public static class OwnerAuthAndGateModel
         }
         if (settings.AxTreeApps is not null)
         {
-            if (DaemonSettingsParser.ValidateDesktopEntries(settings.AxTreeApps).Any(s => s != DesktopEntryValidation.Valid))
+            if (DaemonSettingsParser.ValidateDesktopEntries(settings.AxTreeApps, platform, windowsSelf)
+                .Any(s => s != DesktopEntryValidation.Valid))
             {
                 return "invalid-bundle-id";
             }
-            if (settings.AxTreeApps.Any(e => !allowedIds.Any(id => DesktopIdentity.SameId(id, e))))
+            if (settings.AxTreeApps.Any(e => !allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))))
             {
                 return "ax-tree-app-not-listed";
             }
@@ -551,8 +559,8 @@ public static class OwnerAuthAndGateModel
         {
             var treeIds = settings.AxTreeApps ?? [];
             if (enh.StringListValue!.Any(e =>
-                !allowedIds.Any(id => DesktopIdentity.SameId(id, e))
-                || !treeIds.Any(id => DesktopIdentity.SameId(id, e))))
+                !allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))
+                || !treeIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))))
             {
                 return "ax-enhanced-app-not-listed";
             }
@@ -560,9 +568,13 @@ public static class OwnerAuthAndGateModel
         return null;
     }
 
-    public static SettingsGateDecision EvaluateSettingsGate(DaemonSettings before, DaemonSettings after)
+    public static SettingsGateDecision EvaluateSettingsGate(
+        DaemonSettings before,
+        DaemonSettings after,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
-        var invalid = ValidateAfterSettingsForGate(after);
+        var invalid = ValidateAfterSettingsForGate(after, platform, windowsSelf);
         if (invalid is not null)
         {
             return new SettingsGateDecision(SettingGate.Owner, [], invalid);
@@ -596,25 +608,33 @@ public static class OwnerAuthAndGateModel
         return new SettingsGateDecision(gate, wideningChanges, null);
     }
 
-    public static SettingsGateDecision EvaluateSettingsWriteGate(DaemonSettings after, byte[]? expectedBefore)
+    public static SettingsGateDecision EvaluateSettingsWriteGate(
+        DaemonSettings after,
+        byte[]? expectedBefore,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
         DaemonSettings before;
         if (expectedBefore is not null)
         {
-            var parsed = DaemonSettingsParser.Parse(expectedBefore);
+            var parsed = DaemonSettingsParser.Parse(expectedBefore, platform, windowsSelf);
             before = parsed.IsSuccess ? parsed.Settings! : new DaemonSettings { Version = DaemonSettings.VersionV2 };
         }
         else
         {
             before = new DaemonSettings { Version = DaemonSettings.VersionV2 };
         }
-        return EvaluateSettingsGate(before, after);
+        return EvaluateSettingsGate(before, after, platform, windowsSelf);
     }
 
     /// <summary>S4 raw bytes gate (matches Swift <c>evaluateSettingsBytesGate</c> and <c>settings-gate.json</c>).</summary>
-    public static SettingsGateDecision EvaluateSettingsBytesGate(byte[]? beforeBytes, byte[] afterBytes)
+    public static SettingsGateDecision EvaluateSettingsBytesGate(
+        byte[]? beforeBytes,
+        byte[] afterBytes,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
-        var parsed = DaemonSettingsParser.Parse(afterBytes);
+        var parsed = DaemonSettingsParser.Parse(afterBytes, platform, windowsSelf);
         if (!parsed.IsSuccess)
         {
             return new SettingsGateDecision(SettingGate.Owner, [], parsed.Error!.Code);
@@ -623,7 +643,7 @@ public static class OwnerAuthAndGateModel
         {
             return new SettingsGateDecision(SettingGate.Owner, [], "invalid-setting-value");
         }
-        return EvaluateSettingsWriteGate(parsed.Settings, beforeBytes);
+        return EvaluateSettingsWriteGate(parsed.Settings, beforeBytes, platform, windowsSelf);
     }
 
     private static string SpokenList(IReadOnlyList<string> items) => items.Count switch

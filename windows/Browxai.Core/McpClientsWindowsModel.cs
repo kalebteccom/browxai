@@ -1,0 +1,386 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Browxai.Core;
+
+public enum WindowsMcpClientId { ClaudeDesktop, ClaudeCode, Cursor, Codex, Antigravity }
+public enum McpConfigFormat { Json, Toml }
+public enum McpConfigOperation { Add, Update, Remove }
+public enum McpClientConfigStatusKind { NotInstalled, NotConnected, Connected, OwnServer, DifferentPath, Disabled, Unreadable }
+
+public sealed record McpClientConfigStatus(McpClientConfigStatusKind Kind, string? Detail = null);
+
+public sealed record WindowsMcpClientDescriptor(
+    WindowsMcpClientId Id,
+    string DisplayName,
+    McpConfigFormat Format,
+    string DisplayConfigPath,
+    bool OmitWhenNotDetected,
+    string? RecommendedToolProfile,
+    bool SpawnsCliFromPath,
+    int MaxRetainedBackups);
+
+public sealed record McpConfigTransformResult(bool IsSuccess, bool Changed, byte[]? OutputBytes, string? ErrorCode = null)
+{
+    public string? OutputText => OutputBytes is not null ? Encoding.UTF8.GetString(OutputBytes) : null;
+    public static McpConfigTransformResult NoChange() => new(true, false, null, null);
+    public static McpConfigTransformResult Updated(byte[] bytes) => new(true, true, bytes, null);
+    public static McpConfigTransformResult Fail(string code) => new(false, false, null, code);
+}
+
+/// <summary>
+/// Pure Windows MCP client descriptors and bridge-only config transformers for
+/// Claude Desktop, Claude Code, Cursor, Codex, and Antigravity (+ <c>agy-compact</c>).
+/// Enforces direct file editing with zero <c>PATH</c> spawns, strict absolute <c>.exe</c>
+/// validation (refusing <c>.cmd</c>/<c>.bat</c> shims), malformed JSON/TOML refusal,
+/// and H5 <c>BROWX_CONFIG_READONLY</c> (RFC 0028 W3 §2.6 / S10).
+/// </summary>
+public static class McpClientsWindowsModel
+{
+    public const string McpServerName = "browxai";
+    public static readonly IReadOnlyList<string> BridgeArgs = ["bridge"];
+
+    public static readonly IReadOnlyList<WindowsMcpClientDescriptor> Clients =
+    [
+        new(WindowsMcpClientId.ClaudeDesktop, "Claude Desktop", McpConfigFormat.Json,
+            "%APPDATA%\\Claude\\claude_desktop_config.json", false, null, false, BackupRetentionPolicy.DefaultMaxRetainedBackups),
+        new(WindowsMcpClientId.ClaudeCode, "Claude Code", McpConfigFormat.Json,
+            "%USERPROFILE%\\.claude.json", false, null, false, BackupRetentionPolicy.DefaultMaxRetainedBackups),
+        new(WindowsMcpClientId.Cursor, "Cursor", McpConfigFormat.Json,
+            "%USERPROFILE%\\.cursor\\mcp.json", false, null, false, BackupRetentionPolicy.DefaultMaxRetainedBackups),
+        new(WindowsMcpClientId.Codex, "Codex", McpConfigFormat.Toml,
+            "%CODEX_HOME%\\config.toml", false, null, false, BackupRetentionPolicy.DefaultMaxRetainedBackups),
+        new(WindowsMcpClientId.Antigravity, "Antigravity", McpConfigFormat.Json,
+            "%USERPROFILE%\\.gemini\\config\\mcp_config.json", true, "agy-compact", false, BackupRetentionPolicy.DefaultMaxRetainedBackups),
+    ];
+
+    public static WindowsMcpClientDescriptor GetDescriptor(WindowsMcpClientId id) => Clients.First(c => c.Id == id);
+
+    public static string? ResolveConfigPath(
+        WindowsMcpClientId clientId, string? userProfileDir, string? appDataDir, string? codexHomeDir = null)
+    {
+        var user = TrimTrailingSlash(userProfileDir);
+        var appData = TrimTrailingSlash(appDataDir);
+        var codexHome = TrimTrailingSlash(codexHomeDir);
+        return clientId switch
+        {
+            WindowsMcpClientId.ClaudeDesktop => string.IsNullOrEmpty(appData) ? null : $"{appData}\\Claude\\claude_desktop_config.json",
+            WindowsMcpClientId.ClaudeCode => string.IsNullOrEmpty(user) ? null : $"{user}\\.claude.json",
+            WindowsMcpClientId.Cursor => string.IsNullOrEmpty(user) ? null : $"{user}\\.cursor\\mcp.json",
+            WindowsMcpClientId.Codex => !string.IsNullOrEmpty(codexHome)
+                ? $"{codexHome}\\config.toml"
+                : string.IsNullOrEmpty(user) ? null : $"{user}\\.codex\\config.toml",
+            WindowsMcpClientId.Antigravity => string.IsNullOrEmpty(user) ? null : $"{user}\\.gemini\\config\\mcp_config.json",
+            _ => null,
+        };
+    }
+
+    public static (string? CanonicalPath, string? ErrorCode) ValidateBridgeExecutablePath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return (null, "missing-launcher");
+        var trimmed = rawPath.Trim();
+        if (trimmed.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+            || trimmed.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+            || trimmed.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase))
+            return (null, "script-shim-refused");
+        var canonical = OperatorChannelProtocol.CanonicalizeWindowsPath(trimmed);
+        if (canonical is null) return (null, "invalid-launcher-path");
+        return canonical.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? (canonical, null)
+            : (null, "non-exe-launcher-refused");
+    }
+
+    public static McpClientConfigStatus InspectMcpJsonConfig(byte[]? existingBytes, bool clientInstalled, string? expectedBridgeExePath)
+    {
+        if (existingBytes is null)
+            return new McpClientConfigStatus(clientInstalled ? McpClientConfigStatusKind.NotConnected : McpClientConfigStatusKind.NotInstalled);
+        using var doc = StrictJson.ParseStrict(existingBytes);
+        if (doc is null) return new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, "invalid-json");
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, "root-not-object");
+        if (!doc.RootElement.TryGetProperty("mcpServers", out var servers)) return new McpClientConfigStatus(McpClientConfigStatusKind.NotConnected);
+        if (servers.ValueKind != JsonValueKind.Object) return new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, "servers-not-object");
+        if (!servers.TryGetProperty(McpServerName, out var entry) || entry.ValueKind != JsonValueKind.Object)
+            return new McpClientConfigStatus(McpClientConfigStatusKind.NotConnected);
+        if (entry.TryGetProperty("disabled", out var dis) && dis.ValueKind == JsonValueKind.True)
+            return new McpClientConfigStatus(McpClientConfigStatusKind.Disabled);
+        var cmd = entry.TryGetProperty("command", out var cmdEl) && cmdEl.ValueKind == JsonValueKind.String ? cmdEl.GetString() : null;
+        if (string.IsNullOrEmpty(cmd)) return new McpClientConfigStatus(McpClientConfigStatusKind.NotConnected);
+
+        List<string>? args = null;
+        if (entry.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+        {
+            args = [];
+            foreach (var item in argsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) { args = null; break; }
+                args.Add(item.GetString()!);
+            }
+        }
+        return ClassifyEntry(cmd, args, expectedBridgeExePath);
+    }
+
+    public static McpConfigTransformResult TransformMcpJsonConfig(
+        byte[]? existingBytes, McpConfigOperation operation, string? bridgeExecutablePath, bool isConfigReadOnly)
+    {
+        if (isConfigReadOnly) return McpConfigTransformResult.Fail("config-readonly");
+
+        JsonObject rootObj;
+        if (existingBytes is not null)
+        {
+            using var strictCheck = StrictJson.ParseStrict(existingBytes);
+            if (strictCheck is null) return McpConfigTransformResult.Fail("invalid-json");
+            if (strictCheck.RootElement.ValueKind != JsonValueKind.Object) return McpConfigTransformResult.Fail("root-not-object");
+            if (JsonNode.Parse(existingBytes) is not JsonObject obj) return McpConfigTransformResult.Fail("root-not-object");
+            rootObj = obj;
+        }
+        else
+        {
+            if (operation == McpConfigOperation.Remove) return McpConfigTransformResult.NoChange();
+            rootObj = new JsonObject();
+        }
+
+        JsonObject serversObj;
+        if (rootObj.TryGetPropertyValue("mcpServers", out var existingServers))
+        {
+            if (existingServers is not JsonObject obj) return McpConfigTransformResult.Fail("servers-not-object");
+            serversObj = obj;
+        }
+        else
+        {
+            if (operation == McpConfigOperation.Remove) return McpConfigTransformResult.NoChange();
+            serversObj = new JsonObject();
+            rootObj["mcpServers"] = serversObj;
+        }
+
+        if (operation == McpConfigOperation.Remove)
+        {
+            if (!serversObj.ContainsKey(McpServerName)) return McpConfigTransformResult.NoChange();
+            serversObj.Remove(McpServerName);
+        }
+        else
+        {
+            var (canonicalExe, pathErr) = ValidateBridgeExecutablePath(bridgeExecutablePath);
+            if (pathErr is not null || canonicalExe is null) return McpConfigTransformResult.Fail(pathErr ?? "missing-launcher");
+            if (serversObj.TryGetPropertyValue(McpServerName, out var currentNode)
+                && currentNode is JsonObject currentObj
+                && IsExactBridgeJsonEntry(currentObj, canonicalExe))
+                return McpConfigTransformResult.NoChange();
+            serversObj[McpServerName] = new JsonObject
+            {
+                ["command"] = canonicalExe,
+                ["args"] = new JsonArray("bridge"),
+            };
+        }
+
+        var options = new JsonSerializerOptions { WriteIndented = true, Encoder = StrictJson.RelaxedEscapingOptions.Encoder };
+        var outBytes = Encoding.UTF8.GetBytes(rootObj.ToJsonString(options).Replace("\r\n", "\n") + "\n");
+        using var verify = StrictJson.ParseStrict(outBytes);
+        return verify is null ? McpConfigTransformResult.Fail("invalid-json") : McpConfigTransformResult.Updated(outBytes);
+    }
+
+    public static McpClientConfigStatus InspectCodexTomlConfig(byte[]? existingBytes, bool clientInstalled, string? expectedBridgeExePath)
+    {
+        if (existingBytes is null)
+            return new McpClientConfigStatus(clientInstalled ? McpClientConfigStatusKind.NotConnected : McpClientConfigStatusKind.NotInstalled);
+        var parsed = ParseCodexTomlSections(existingBytes);
+        if (!parsed.IsSuccess) return new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, parsed.ErrorCode);
+        if (parsed.BrowxaiSection is null) return new McpClientConfigStatus(McpClientConfigStatusKind.NotConnected);
+        if (parsed.BrowxaiSection.Disabled) return new McpClientConfigStatus(McpClientConfigStatusKind.Disabled);
+        return string.IsNullOrEmpty(parsed.BrowxaiSection.Command)
+            ? new McpClientConfigStatus(McpClientConfigStatusKind.NotConnected)
+            : ClassifyEntry(parsed.BrowxaiSection.Command, parsed.BrowxaiSection.Args, expectedBridgeExePath);
+    }
+
+    public static McpConfigTransformResult TransformCodexTomlConfig(
+        byte[]? existingBytes, McpConfigOperation operation, string? bridgeExecutablePath, bool isConfigReadOnly)
+    {
+        if (isConfigReadOnly) return McpConfigTransformResult.Fail("config-readonly");
+
+        if (existingBytes is null)
+        {
+            if (operation == McpConfigOperation.Remove) return McpConfigTransformResult.NoChange();
+            var (canonicalExe, pathErr) = ValidateBridgeExecutablePath(bridgeExecutablePath);
+            if (pathErr is not null || canonicalExe is null) return McpConfigTransformResult.Fail(pathErr ?? "missing-launcher");
+            return McpConfigTransformResult.Updated(Encoding.UTF8.GetBytes(BuildCodexBrowxaiBlock(canonicalExe) + "\n"));
+        }
+
+        var parsed = ParseCodexTomlSections(existingBytes);
+        if (!parsed.IsSuccess) return McpConfigTransformResult.Fail(parsed.ErrorCode ?? "invalid-toml");
+
+        var lines = parsed.Lines!;
+        var section = parsed.BrowxaiSection;
+
+        if (operation == McpConfigOperation.Remove)
+        {
+            if (section is null) return McpConfigTransformResult.NoChange();
+            var kept = lines.Where((_, idx) => idx < section.StartLine || idx >= section.EndLineExclusive).ToList();
+            return McpConfigTransformResult.Updated(Encoding.UTF8.GetBytes(TrimTrailingBlankLines(kept)));
+        }
+
+        var (exe, err) = ValidateBridgeExecutablePath(bridgeExecutablePath);
+        if (err is not null || exe is null) return McpConfigTransformResult.Fail(err ?? "missing-launcher");
+        if (section is not null && !section.Disabled && !section.HasExtraKeys
+            && string.Equals(section.Command, exe, StringComparison.OrdinalIgnoreCase)
+            && section.Args is { Count: 1 } && string.Equals(section.Args[0], "bridge", StringComparison.Ordinal))
+            return McpConfigTransformResult.NoChange();
+
+        var blockLines = BuildCodexBrowxaiBlock(exe).Split('\n');
+        var nextLines = new List<string>(lines.Count + 4);
+        if (section is not null)
+        {
+            nextLines.AddRange(lines.Take(section.StartLine));
+            nextLines.AddRange(blockLines);
+            nextLines.AddRange(lines.Skip(section.EndLineExclusive));
+        }
+        else
+        {
+            nextLines.AddRange(lines);
+            while (nextLines.Count > 0 && string.IsNullOrWhiteSpace(nextLines[^1])) nextLines.RemoveAt(nextLines.Count - 1);
+            if (nextLines.Count > 0) nextLines.Add("");
+            nextLines.AddRange(blockLines);
+        }
+        return McpConfigTransformResult.Updated(Encoding.UTF8.GetBytes(TrimTrailingBlankLines(nextLines)));
+    }
+
+    private static McpClientConfigStatus ClassifyEntry(string configuredCommand, IReadOnlyList<string>? configuredArgs, string? expectedBridgeExePath)
+    {
+        if (string.IsNullOrEmpty(expectedBridgeExePath)
+            || !string.Equals(configuredCommand, expectedBridgeExePath, StringComparison.OrdinalIgnoreCase))
+            return new McpClientConfigStatus(McpClientConfigStatusKind.DifferentPath, configuredCommand);
+        if (configuredArgs is { Count: 1 } && string.Equals(configuredArgs[0], "bridge", StringComparison.Ordinal))
+            return new McpClientConfigStatus(McpClientConfigStatusKind.Connected);
+        return configuredArgs is null || configuredArgs.Count == 0
+            ? new McpClientConfigStatus(McpClientConfigStatusKind.OwnServer)
+            : new McpClientConfigStatus(McpClientConfigStatusKind.DifferentPath, configuredCommand);
+    }
+
+    private static bool IsExactBridgeJsonEntry(JsonObject entry, string canonicalExe) =>
+        entry.Count == 2
+        && entry.TryGetPropertyValue("command", out var cmdNode) && cmdNode is JsonValue cv
+        && cv.TryGetValue<string>(out var cmd) && string.Equals(cmd, canonicalExe, StringComparison.OrdinalIgnoreCase)
+        && entry.TryGetPropertyValue("args", out var argsNode) && argsNode is JsonArray arr
+        && arr.Count == 1 && arr[0] is JsonValue av && av.TryGetValue<string>(out var arg)
+        && string.Equals(arg, "bridge", StringComparison.Ordinal);
+
+    private static string BuildCodexBrowxaiBlock(string canonicalExe) =>
+        $"[mcp_servers.{McpServerName}]\ncommand = {StrictJson.EncodeStringLiteral(canonicalExe)}\nargs = [\"bridge\"]";
+
+    private static string TrimTrailingBlankLines(List<string> lines)
+    {
+        while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1])) lines.RemoveAt(lines.Count - 1);
+        return lines.Count == 0 ? "" : string.Join("\n", lines) + "\n";
+    }
+
+    private sealed record CodexBrowxaiSection(int StartLine, int EndLineExclusive, string? Command, IReadOnlyList<string>? Args, bool Disabled, bool HasExtraKeys);
+    private sealed record CodexTomlParseResult(bool IsSuccess, List<string>? Lines, CodexBrowxaiSection? BrowxaiSection, string? ErrorCode = null);
+
+    private static CodexTomlParseResult ParseCodexTomlSections(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return new(false, null, null, "invalid-toml");
+        string text;
+        try { text = new UTF8Encoding(false, true).GetString(bytes); }
+        catch (DecoderFallbackException) { return new(false, null, null, "invalid-toml"); }
+
+        var lines = text.Replace("\r\n", "\n").Split('\n').ToList();
+        int sectionStart = -1, sectionEnd = -1;
+        bool inBrowxai = false, disabled = false, hasExtraKeys = false;
+        string? command = null;
+        List<string>? args = null;
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var trimmed = StripTomlComment(lines[i]).Trim();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith('['))
+            {
+                if (!trimmed.EndsWith(']') || trimmed.Length < 3) return new(false, null, null, "invalid-toml");
+                if (inBrowxai) { sectionEnd = i; inBrowxai = false; }
+                var header = trimmed.Trim('[', ']').Trim();
+                if (string.IsNullOrWhiteSpace(header)) return new(false, null, null, "invalid-toml");
+                if (string.Equals(header, $"mcp_servers.{McpServerName}", StringComparison.Ordinal))
+                {
+                    if (sectionStart >= 0) return new(false, null, null, "duplicate-section");
+                    sectionStart = i;
+                    inBrowxai = true;
+                }
+                continue;
+            }
+            var eqIdx = trimmed.IndexOf('=');
+            if (eqIdx <= 0) return new(false, null, null, "invalid-toml");
+            var key = trimmed[..eqIdx].Trim();
+            var rawVal = trimmed[(eqIdx + 1)..].Trim();
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(rawVal)) return new(false, null, null, "invalid-toml");
+            if (!inBrowxai) continue;
+
+            if (key == "command")
+            {
+                command = ParseTomlString(rawVal);
+                if (command is null) return new(false, null, null, "invalid-toml");
+            }
+            else if (key == "args")
+            {
+                args = ParseTomlStringArray(rawVal);
+                if (args is null) return new(false, null, null, "invalid-toml");
+            }
+            else if (key == "enabled")
+            {
+                if (rawVal == "false") disabled = true;
+                else if (rawVal != "true") return new(false, null, null, "invalid-toml");
+                hasExtraKeys = true;
+            }
+            else hasExtraKeys = true;
+        }
+        if (inBrowxai) sectionEnd = lines.Count;
+        var found = sectionStart >= 0 ? new CodexBrowxaiSection(sectionStart, sectionEnd, command, args, disabled, hasExtraKeys) : null;
+        return new(true, lines, found, null);
+    }
+
+    private static string StripTomlComment(string line)
+    {
+        bool inDouble = false, inSingle = false, escaped = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (inDouble) { if (escaped) escaped = false; else if (ch == '\\') escaped = true; else if (ch == '"') inDouble = false; }
+            else if (inSingle) { if (ch == '\'') inSingle = false; }
+            else if (ch == '"') inDouble = true;
+            else if (ch == '\'') inSingle = true;
+            else if (ch == '#') return line[..i];
+        }
+        return line;
+    }
+
+    private static string? ParseTomlString(string raw)
+    {
+        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+        {
+            try { return JsonSerializer.Deserialize<string>(raw); }
+            catch (JsonException) { return null; }
+        }
+        return raw.Length >= 2 && raw[0] == '\'' && raw[^1] == '\'' && !raw[1..^1].Contains('\'') ? raw[1..^1] : null;
+    }
+
+    private static List<string>? ParseTomlStringArray(string raw)
+    {
+        if (raw.Length < 2 || raw[0] != '[' || raw[^1] != ']') return null;
+        using var doc = StrictJson.ParseStrict(raw);
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<string>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) return null;
+            list.Add(item.GetString()!);
+        }
+        return list;
+    }
+
+    private static string? TrimTrailingSlash(string? path) =>
+        string.IsNullOrWhiteSpace(path) ? null : path.Trim().TrimEnd('\\', '/');
+}
