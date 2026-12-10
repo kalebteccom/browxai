@@ -2,7 +2,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -193,13 +195,15 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.False(env.ContainsKey("BROWX_DESKTOP_HELPER_PATH"));
             return new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"keyAclPosture":"msix-package-acl"}""",
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"msix-package-acl"}""",
                 "");
         });
         var okClient = new HelperSealClient("staged.exe", okRunner, inheritedEnv);
         var okResult = await okClient.ResetKeyFamilyAsync(proof, plan);
         Assert.True(okResult.Ok, okResult.ErrorCode);
         Assert.True(proof.IsConsumed);
+        Assert.True(okResult.ConsentPrompted);
+        Assert.False(okResult.PartialReset);
         Assert.Equal(3, okResult.DeletedKeyCount);
         Assert.Equal(4UL, okResult.ChallengedGeneration);
         Assert.Equal("msix-package-acl", okResult.KeyAclPosture);
@@ -212,65 +216,126 @@ public sealed class WindowsTpmResetAdapterTests
         Assert.Equal("owner-auth-invalid", replay.ErrorCode);
         Assert.Single(okRunner.Calls);
 
-        // 2. Helper error codes and fail-closed transport errors map accurately.
-        var failureCases = new (HelperCommandExecutionResult Exec, string ExpectedError, string ExpectedPosture)[]
+        // 2. Helper error codes, consentPrompted=false refusal, partial reset, and transport errors map accurately.
+        var failureCases = new (HelperCommandExecutionResult Exec, string ExpectedError, string ExpectedPosture, int ExpectedDeleted, bool ExpectedPartial, bool ExpectedConsent)[]
         {
             (
+                // Finding #1: ok=true with consentPrompted=false MUST fail closed!
                 new HelperCommandExecutionResult(
-                    1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-not-required"}""",
-                    ""),
-                "seal-reset-not-required",
-                "unpackaged-same-user"
-            ),
-            (
-                new HelperCommandExecutionResult(
-                    1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-provider-unavailable"}""",
-                    ""),
-                "seal-provider-unavailable",
-                "unpackaged-same-user"
-            ),
-            (
-                new HelperCommandExecutionResult(
-                    1,
-                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-user-presence-required"}""",
+                    0,
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"consentPrompted":false,"keyAclPosture":"unpackaged-same-user"}""",
                     ""),
                 "seal-user-presence-required",
-                "unpackaged-same-user"
+                "unpackaged-same-user",
+                0,
+                false,
+                false
             ),
             (
+                // Finding #1: ok=true with missing consentPrompted MUST fail closed!
+                new HelperCommandExecutionResult(
+                    0,
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":3,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+                    ""),
+                "seal-user-presence-required",
+                "unpackaged-same-user",
+                0,
+                false,
+                false
+            ),
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-not-required"}""",
+                    ""),
+                "seal-reset-not-required",
+                "unpackaged-same-user",
+                0,
+                false,
+                false
+            ),
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-provider-unavailable"}""",
+                    ""),
+                "seal-provider-unavailable",
+                "unpackaged-same-user",
+                0,
+                false,
+                false
+            ),
+            (
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":0,"consentPrompted":false,"partialReset":false,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-user-presence-required"}""",
+                    ""),
+                "seal-user-presence-required",
+                "unpackaged-same-user",
+                0,
+                false,
+                false
+            ),
+            (
+                // Finding #4: partial delete failure preserves real DeletedKeyCount + PartialReset=true!
+                new HelperCommandExecutionResult(
+                    1,
+                    """{"version":1,"command":"seal-reset-family","ok":false,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":true,"keyAclPosture":"unpackaged-same-user","errorCode":"seal-reset-partial"}""",
+                    ""),
+                "seal-reset-partial",
+                "unpackaged-same-user",
+                2,
+                true,
+                true
+            ),
+            (
+                // Finding #4: timeout kills helper mid-operation -> reports partial/indeterminate timeout!
                 new HelperCommandExecutionResult(-1, "", "helper-timeout", TimedOut: true),
-                "helper-seal-timeout",
-                "unknown"
+                "seal-reset-partial-timeout",
+                "unknown",
+                0,
+                true,
+                false
             ),
             (
                 new HelperCommandExecutionResult(-1, "", "helper-output-overflow", OutputOverflow: true),
                 "helper-seal-output-overflow",
-                "unknown"
+                "unknown",
+                0,
+                false,
+                false
             ),
             (
                 new HelperCommandExecutionResult(-1, "", "helper-staged-digest-mismatch"),
                 "helper-staged-digest-mismatch",
-                "unknown"
+                "unknown",
+                0,
+                false,
+                false
             ),
             (
                 new HelperCommandExecutionResult(0, "not-valid-json", ""),
                 "helper-seal-malformed-response",
-                "unknown"
+                "unknown",
+                0,
+                false,
+                false
             ),
             (
-                // Claims ok=true with deletedKeyCount=0 -> refused fail-closed as malformed!
+                // Claims ok=true, consentPrompted=true with deletedKeyCount=0 -> refused fail-closed as malformed!
                 new HelperCommandExecutionResult(
                     0,
-                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":0,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+                    """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":0,"challengedGeneration":4,"consentPrompted":true,"keyAclPosture":"unpackaged-same-user"}""",
                     ""),
                 "helper-seal-malformed-response",
-                "unpackaged-same-user"
+                "unpackaged-same-user",
+                0,
+                false,
+                true
             ),
         };
 
-        foreach (var (execResult, expectedError, expectedPosture) in failureCases)
+        foreach (var (execResult, expectedError, expectedPosture, expectedDeleted, expectedPartial, expectedConsent) in failureCases)
         {
             nowMs += 1_000;
             var (caseSession, casePlan) = PrepareValidResetPlan(ref nowMs, status);
@@ -285,7 +350,9 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.False(caseRes.Ok);
             Assert.Equal(expectedError, caseRes.ErrorCode);
             Assert.Equal(expectedPosture, caseRes.KeyAclPosture);
-            Assert.Equal(0, caseRes.DeletedKeyCount);
+            Assert.Equal(expectedDeleted, caseRes.DeletedKeyCount);
+            Assert.Equal(expectedPartial, caseRes.PartialReset);
+            Assert.Equal(expectedConsent, caseRes.ConsentPrompted);
             Assert.Single(caseRunner.Calls);
         }
     }
@@ -358,7 +425,7 @@ public sealed class WindowsTpmResetAdapterTests
 
         var resetRunner = new RecordingSealRunner((_, _, _, _) => new HelperCommandExecutionResult(
             0,
-            """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+            """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
             ""));
         var resetRes = await new HelperSealClient("staged.exe", resetRunner).ResetKeyFamilyAsync(proof, plan);
         Assert.True(resetRes.Ok, resetRes.ErrorCode);
@@ -463,7 +530,7 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.Equal("{\"version\":1}", stdin);
             return new HelperCommandExecutionResult(
                 0,
-                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"keyAclPosture":"unpackaged-same-user"}""",
+                """{"version":1,"command":"seal-reset-family","ok":true,"deletedKeyCount":2,"challengedGeneration":4,"consentPrompted":true,"partialReset":false,"keyAclPosture":"unpackaged-same-user"}""",
                 "");
         });
         var client = new HelperSealClient("staged.exe", runner);
@@ -476,6 +543,8 @@ public sealed class WindowsTpmResetAdapterTests
 
         var result = await client.ResetKeyFamilyAsync(proof, plan);
         Assert.True(result.Ok, result.ErrorCode);
+        Assert.True(result.ConsentPrompted);
+        Assert.False(result.PartialReset);
         Assert.True(spawned);
         Assert.True(proof.IsConsumed);
         Assert.Equal("unpackaged-same-user", result.KeyAclPosture);
@@ -486,6 +555,72 @@ public sealed class WindowsTpmResetAdapterTests
             var replay = await client.ResetKeyFamilyAsync(proof, plan);
             Assert.False(replay.Ok);
             Assert.Equal("owner-auth-invalid", replay.ErrorCode);
+        }
+    }
+
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
+    public void DaemonSupervisorReadSettingsFileParsesWindowsPathAndAumidAndRejectsSelfInstallRoot()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-sup-read-test-{Guid.NewGuid():N}");
+        var ownerSid = WindowsSecurityPrimitives.GetCurrentUserSid();
+        var windowsSelf = new WindowsRuntimeSelfIdentity(
+            PackageFamilyName: null,
+            InstallRootPath: @"C:\Program Files\Browxai");
+        try
+        {
+            WindowsSecurityPrimitives.CreatePrivateDirectory(tempDir, ownerSid);
+            var settingsPath = Path.Combine(tempDir, "daemon-settings.json");
+
+            // 1. Valid Windows path: and aumid: identities parse cleanly (previously failed under macOS default!).
+            var validJson = Encoding.UTF8.GetBytes("""
+                {
+                  "version": 2,
+                  "desktopAlwaysAllow": [
+                    { "id": "path:C:\\Tools\\Editor\\editor.exe", "added": "2026-01-01T00:00:00Z", "via": "settings" },
+                    { "id": "aumid:Contoso.Notes_8wekyb3d8bbwe!App", "added": "2026-01-01T00:00:00Z", "via": "prompt" }
+                  ],
+                  "desktopPermaban": [
+                    { "id": "path:C:\\Tools\\Banned\\blocked.exe", "added": "2026-01-01T00:00:00Z" }
+                  ],
+                  "desktopApp": "path:C:\\Tools\\Editor\\editor.exe",
+                  "desktopListsGeneration": 1,
+                  "desktopListsSeal": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+                """);
+            WindowsSecurityPrimitives.WritePrivateFileAtomic(settingsPath, validJson, ownerSid);
+
+            var (validState, lastWrite) = DaemonSupervisor.ReadSettingsFileWithPlatform(settingsPath, ownerSid, windowsSelf);
+            Assert.Equal(DaemonSettingsStateKind.Valid, validState.Kind);
+            Assert.NotNull(validState.Settings);
+            Assert.NotNull(lastWrite);
+            Assert.Contains(@"path:C:\Tools\Editor\editor.exe", validState.Settings!.AllowedDesktopIds, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("aumid:Contoso.Notes_8wekyb3d8bbwe!App", validState.Settings.AllowedDesktopIds, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains(@"path:C:\Tools\Banned\blocked.exe", validState.Settings.PermabannedDesktopIds, StringComparer.OrdinalIgnoreCase);
+
+            // 2. Self-app path inside current install root is rejected fail-closed as self-app!
+            var selfJson = Encoding.UTF8.GetBytes("""
+                {
+                  "version": 2,
+                  "desktopAlwaysAllow": [
+                    { "id": "path:C:\\Program Files\\Browxai\\Browxai.exe", "added": "2026-01-01T00:00:00Z", "via": "settings" }
+                  ],
+                  "desktopListsGeneration": 1,
+                  "desktopListsSeal": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+                """);
+            WindowsSecurityPrimitives.WritePrivateFileAtomic(settingsPath, selfJson, ownerSid);
+
+            var (selfState, _) = DaemonSupervisor.ReadSettingsFileWithPlatform(settingsPath, ownerSid, windowsSelf);
+            Assert.Equal(DaemonSettingsStateKind.Invalid, selfState.Kind);
+            Assert.Equal("self-app", selfState.Error?.Code);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
         }
     }
 }

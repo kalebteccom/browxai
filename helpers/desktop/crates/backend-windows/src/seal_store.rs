@@ -14,12 +14,16 @@
 //! - The monotonic generation counter is only as strong as same-user TPM key
 //!   deletion, and the 4096-key `NCryptEnumKeys` enumeration cap is a known
 //!   same-user denial-of-service vector. This is **NOT** a boundary against
-//!   arbitrary same-user native code execution on unpackaged installs: when running
-//!   packaged with MSIX package identity, W3b2 binds CNG key security descriptors
-//!   (`NCRYPT_SECURITY_DESCR_PROPERTY`) to the package-identity SID alongside the
-//!   owner SID (`msix-package-acl`); unpackaged dev hosts keep user-only fallback
-//!   (`unpackaged-same-user`, matching RFC 0025's macOS Keychain same-user residual)
-//!   and surface that posture honestly in `seal-status`.
+//!   arbitrary same-user native code execution, whether packaged or unpackaged:
+//!   `D:P(A;;GA;;;<user>)(A;;GA;;;<pkg>)` still grants `<user>` full access to
+//!   every same-user process, a `runFullTrust` MSIX process is not an
+//!   AppContainer, and PCP key blobs live in a user-writable profile directory.
+//!   `msix-package-acl` means ONLY that the persisted CNG keys' actual DACLs
+//!   name the MSIX package identity alongside the user SID (verified by reading
+//!   `NCRYPT_SECURITY_DESCR_PROPERTY` on both wrap and active auth keys), NOT
+//!   same-user process isolation (matching RFC 0025's macOS Keychain same-user
+//!   residual). Unpackaged dev hosts report `unpackaged-same-user`, and absent
+//!   or unreadable keys report `unknown`.
 //!
 //! Hardening controls enforced here:
 //! - Base key family name is strictly pinned by the caller (`DEFAULT_CNG_KEY_BASE_NAME`
@@ -282,15 +286,25 @@ impl UserPresencePolicy {
 }
 
 /// Active CNG key ACL posture reported by `seal-status` and `seal-reset-family`.
-/// Honestly distinguishes MSIX package-identity key ACLs from unpackaged
-/// same-user dev-host posture (RFC 0028 section 4.3, W3b2).
+///
+/// Honest posture semantics (RFC 0028 section 4.3, W3b2):
+/// - `msix-package-acl`: BOTH the persisted `<base>.wrap` and active `<base>.auth.g<n>`
+///   CNG keys exist and their actual `NCRYPT_SECURITY_DESCR_PROPERTY` DACLs name the
+///   MSIX package-identity SID alongside the user SID. This does NOT establish a
+///   same-user native-code isolation boundary (`<user>` still has `GA` and a
+///   `runFullTrust` MSIX process is not an AppContainer).
+/// - `unpackaged-same-user`: unpackaged process OR persisted keys whose actual DACLs
+///   do not include the package-identity SID (for example keys created prior to W3b2).
+/// - `unknown`: persisted keys do not yet exist or their DACLs could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum KeyAclPosture {
     #[serde(rename = "msix-package-acl")]
     MsixPackageAcl,
-    #[default]
     #[serde(rename = "unpackaged-same-user")]
     UnpackagedSameUser,
+    #[default]
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 impl KeyAclPosture {
@@ -298,8 +312,50 @@ impl KeyAclPosture {
         match self {
             Self::MsixPackageAcl => "msix-package-acl",
             Self::UnpackagedSameUser => "unpackaged-same-user",
+            Self::Unknown => "unknown",
         }
     }
+}
+
+/// Classify honest [`KeyAclPosture`] from the process's MSIX package SID (if any)
+/// combined with actual `NCRYPT_SECURITY_DESCR_PROPERTY` DACL inspection results
+/// on BOTH `<base>.wrap` and the active `<base>.auth.g<n>` key.
+/// Never reports `MsixPackageAcl` solely from process identity.
+pub const fn classify_key_acl_posture_from_key_dacl(
+    process_package_sid: Option<&str>,
+    wrap_dacl_has_pkg_sid: Option<bool>,
+    auth_dacl_has_pkg_sid: Option<bool>,
+) -> KeyAclPosture {
+    if process_package_sid.is_none() {
+        return KeyAclPosture::UnpackagedSameUser;
+    }
+    match (wrap_dacl_has_pkg_sid, auth_dacl_has_pkg_sid) {
+        (Some(true), Some(true)) => KeyAclPosture::MsixPackageAcl,
+        (Some(false), _) | (_, Some(false)) => KeyAclPosture::UnpackagedSameUser,
+        _ => KeyAclPosture::Unknown,
+    }
+}
+
+/// Apply the MSIX package-identity CNG key security descriptor SDDL through an
+/// injectable property-setter seam so `NCryptSetProperty` failures map fail-closed
+/// to `SealStoreError::ProviderUnavailable` and are unit-tested on every OS.
+pub fn apply_cng_key_acl_with_setter<F>(
+    owner_sid: &str,
+    package_sid: Option<&str>,
+    mut set_sddl: F,
+) -> Result<KeyAclPosture, SealStoreError>
+where
+    F: FnMut(&str) -> Result<(), SealStoreError>,
+{
+    let Some(pkg_sid) = package_sid else {
+        if !is_valid_sid(owner_sid) {
+            return Err(SealStoreError::UntrustedSealStore);
+        }
+        return Ok(KeyAclPosture::UnpackagedSameUser);
+    };
+    let (sddl, posture) = build_cng_key_acl_sddl(owner_sid, Some(pkg_sid))?;
+    set_sddl(&sddl)?;
+    Ok(posture)
 }
 
 /// Verified Windows MSIX package identity metadata resolved for the current process.
@@ -373,6 +429,7 @@ pub enum SealStoreError {
     StaleGeneration,
     UserPresenceRequired,
     ResetNotRequired,
+    PartialReset,
 }
 
 impl SealStoreError {
@@ -388,6 +445,7 @@ impl SealStoreError {
             Self::StaleGeneration => "stale-seal-generation",
             Self::UserPresenceRequired => "seal-user-presence-required",
             Self::ResetNotRequired => "seal-reset-not-required",
+            Self::PartialReset => "seal-reset-partial",
         }
     }
 }
@@ -409,13 +467,28 @@ pub enum ResetTpmProbe {
 pub struct SealResetOutcome {
     pub deleted_key_count: usize,
     pub challenged_generation: u64,
+    pub consent_prompted: bool,
+    pub key_acl_posture: KeyAclPosture,
+}
+
+/// Structured fail-closed error from [`reset_seal_store_key_family_with_ops`],
+/// preserving the real `deleted_key_count` and `partial_reset` state if deletion
+/// failed mid-way so the UI can tell the user to retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealResetFailure {
+    pub error: SealStoreError,
+    pub deleted_key_count: usize,
+    pub challenged_generation: Option<u64>,
+    pub consent_prompted: bool,
+    pub partial_reset: bool,
     pub key_acl_posture: KeyAclPosture,
 }
 
 /// Injectable operations seam for [`reset_seal_store_key_family_with_ops`] so
-/// fail-closed delete-both preconditions, `ProviderUnavailable` refusal, and
-/// challenge-sign-before-delete ordering are unit-tested on every OS AND wired
-/// directly to live TPM PCP on Windows.
+/// fail-closed delete-both preconditions, `ProviderUnavailable` refusal,
+/// mandatory OS consent (`NCRYPT_UI_PROTECT_KEY_FLAG`), post-prompt file re-checks,
+/// exact probed-key deletion, and partial-failure reporting are unit-tested on
+/// every OS AND wired directly to live TPM PCP on Windows.
 pub trait SealResetOps {
     /// Verify the Browxai state directory carries strict `D:P` owner-only ACL
     /// and zero reparse points.
@@ -432,20 +505,27 @@ pub trait SealResetOps {
     fn generate_challenge(&mut self) -> Result<[u8; 32], SealStoreError>;
 
     /// Sign and verify `challenge` using the highest-generation
-    /// `<pinned_base>.auth.g<generation>` key so `NCRYPT_UI_PROTECT_KEY_FLAG`
-    /// enforces OS user-consent at the CNG/TPM layer BEFORE any deletion occurs.
+    /// `<pinned_base>.auth.g<generation>` key strictly requiring
+    /// `NCRYPT_UI_PROTECT_KEY_FLAG` without `NCRYPT_SILENT_FLAG`.
+    /// Returns `Ok(true)` ONLY when the OS user-presence consent prompt ran
+    /// against a verified UI-protected key. Any key lacking UI protection MUST
+    /// fail closed with `Err(SealStoreError::UserPresenceRequired)`.
     fn sign_challenge_with_auth_key(
         &mut self,
         pinned_base: &str,
         generation: u64,
         challenge: &[u8; 32],
-    ) -> Result<(), SealStoreError>;
+    ) -> Result<bool, SealStoreError>;
 
-    /// Delete `<pinned_base>.wrap` and every `<pinned_base>.auth.g*` key from TPM PCP.
-    /// Returns the count of deleted keys.
-    fn delete_key_family(&mut self, pinned_base: &str) -> Result<usize, SealStoreError>;
+    /// Delete ONLY the exact `key_names` from the pre-prompt probe plus `<base>.wrap`
+    /// (NO fresh TPM enumeration before delete, so newer generations created during
+    /// the OS prompt are never deleted unchallenged).
+    /// Returns `Ok(deleted_count)` on complete success or `Err((err, deleted_so_far))`
+    /// on failure so partial deletions are reported honestly.
+    fn delete_exact_keys(&mut self, key_names: &[String])
+        -> Result<usize, (SealStoreError, usize)>;
 
-    /// Active CNG key ACL posture (`msix-package-acl` vs `unpackaged-same-user`).
+    /// Active CNG key ACL posture verified from actual persisted key DACLs.
     fn key_acl_posture(&self) -> KeyAclPosture;
 }
 
@@ -460,46 +540,171 @@ pub trait SealResetOps {
 ///    state is BOTH `desktop-lists.sealkey` and `permaban_mirror` absent while at
 ///    least one `<pinned_base>.auth.g*` key exists in TPM PCP.
 /// 4. Generates a fresh 32-byte CSPRNG challenge and signs it with the highest-generation
-///    `<pinned_base>.auth.g<n>` key BEFORE calling `delete_key_family`. If challenge
-///    signing fails or the user cancels the OS consent prompt, ZERO keys are deleted.
-/// 5. Deletes the pinned key family (`<pinned_base>.wrap` and every `<pinned_base>.auth.g*`)
-///    and fails closed on any enumeration or deletion error.
+///    `<pinned_base>.auth.g<n>` key strictly requiring `NCRYPT_UI_PROTECT_KEY_FLAG`
+///    without `NCRYPT_SILENT_FLAG` (`consent_prompted == true`). Keys lacking UI
+///    protection or cancelled prompts fail closed with `UserPresenceRequired` and
+///    delete ZERO keys.
+/// 5. Re-checks state directory and `check_files_present` AFTER challenge-sign
+///    succeeds and BEFORE deleting: if either file was recreated during the OS
+///    prompt, aborts with `ResetNotRequired` and deletes ZERO keys.
+/// 6. Deletes ONLY the exact auth key names captured in the initial probe plus
+///    `<pinned_base>.wrap` (never re-enumerating TPM PCP, so any newer generation
+///    created during the prompt is never deleted unchallenged), reporting partial
+///    failures with `SealStoreError::PartialReset` (`seal-reset-partial`) and the
+///    real `deleted_key_count`.
 pub fn reset_seal_store_key_family_with_ops(
     pinned_base: &str,
     ops: &mut impl SealResetOps,
-) -> Result<SealResetOutcome, SealStoreError> {
+) -> Result<SealResetOutcome, SealResetFailure> {
+    let posture = ops.key_acl_posture();
+    let fail = |error: SealStoreError,
+                deleted_key_count: usize,
+                challenged_generation: Option<u64>,
+                consent_prompted: bool,
+                partial_reset: bool| SealResetFailure {
+        error,
+        deleted_key_count,
+        challenged_generation,
+        consent_prompted,
+        partial_reset,
+        key_acl_posture: posture,
+    };
+
     if pinned_base.is_empty() || pinned_base.trim() != pinned_base {
-        return Err(SealStoreError::UntrustedSealStore);
+        return Err(fail(
+            SealStoreError::UntrustedSealStore,
+            0,
+            None,
+            false,
+            false,
+        ));
     }
-    ops.verify_state_dir()?;
-    let (sealkey_present, mirror_present) = ops.check_files_present()?;
+    if let Err(err) = ops.verify_state_dir() {
+        return Err(fail(err, 0, None, false, false));
+    }
+    let (sealkey_present, mirror_present) = match ops.check_files_present() {
+        Ok(v) => v,
+        Err(err) => return Err(fail(err, 0, None, false, false)),
+    };
     let auth_keys = match ops.probe_tpm_auth_keys(pinned_base) {
-        ResetTpmProbe::Unavailable => return Err(SealStoreError::ProviderUnavailable),
-        ResetTpmProbe::Absent => return Err(SealStoreError::ResetNotRequired),
+        ResetTpmProbe::Unavailable => {
+            return Err(fail(
+                SealStoreError::ProviderUnavailable,
+                0,
+                None,
+                false,
+                false,
+            ))
+        }
+        ResetTpmProbe::Absent => {
+            return Err(fail(
+                SealStoreError::ResetNotRequired,
+                0,
+                None,
+                false,
+                false,
+            ))
+        }
         ResetTpmProbe::Available(keys) => keys,
     };
     if sealkey_present || mirror_present || auth_keys.is_empty() {
-        return Err(SealStoreError::ResetNotRequired);
+        return Err(fail(
+            SealStoreError::ResetNotRequired,
+            0,
+            None,
+            false,
+            false,
+        ));
     }
 
-    let &(highest_gen, _) = auth_keys
-        .iter()
-        .max_by_key(|(g, _)| *g)
-        .ok_or(SealStoreError::ResetNotRequired)?;
-    let mut challenge = ops.generate_challenge()?;
+    let &(highest_gen, _) = match auth_keys.iter().max_by_key(|(g, _)| *g) {
+        Some(pair) => pair,
+        None => {
+            return Err(fail(
+                SealStoreError::ResetNotRequired,
+                0,
+                None,
+                false,
+                false,
+            ))
+        }
+    };
+    let mut challenge = match ops.generate_challenge() {
+        Ok(c) => c,
+        Err(err) => return Err(fail(err, 0, Some(highest_gen), false, false)),
+    };
     let sign_res = ops.sign_challenge_with_auth_key(pinned_base, highest_gen, &challenge);
     zeroize_bytes(&mut challenge);
-    sign_res?;
+    let consent_prompted = match sign_res {
+        Ok(true) => true,
+        Ok(false) => {
+            return Err(fail(
+                SealStoreError::UserPresenceRequired,
+                0,
+                Some(highest_gen),
+                false,
+                false,
+            ))
+        }
+        Err(err) => return Err(fail(err, 0, Some(highest_gen), false, false)),
+    };
 
-    let deleted_key_count = ops.delete_key_family(pinned_base)?;
-    if deleted_key_count == 0 {
-        return Err(SealStoreError::ProviderUnavailable);
+    // Re-verify state dir and file absence AFTER the OS consent prompt completes
+    // so files recreated while the prompt was open abort with ZERO keys deleted.
+    if let Err(err) = ops.verify_state_dir() {
+        return Err(fail(err, 0, Some(highest_gen), consent_prompted, false));
     }
-    Ok(SealResetOutcome {
-        deleted_key_count,
-        challenged_generation: highest_gen,
-        key_acl_posture: ops.key_acl_posture(),
-    })
+    let (post_sealkey_present, post_mirror_present) = match ops.check_files_present() {
+        Ok(v) => v,
+        Err(err) => return Err(fail(err, 0, Some(highest_gen), consent_prompted, false)),
+    };
+    if post_sealkey_present || post_mirror_present {
+        return Err(fail(
+            SealStoreError::ResetNotRequired,
+            0,
+            Some(highest_gen),
+            consent_prompted,
+            false,
+        ));
+    }
+
+    // Delete ONLY the exact probed auth key names plus `<pinned_base>.wrap`
+    // (never re-enumerating TPM PCP, so any newer generation created during the
+    // prompt is never deleted unchallenged).
+    let mut keys_to_delete = Vec::with_capacity(auth_keys.len() + 1);
+    keys_to_delete.push(cng_wrap_key_name(pinned_base));
+    for (_, key_name) in &auth_keys {
+        keys_to_delete.push(key_name.clone());
+    }
+
+    match ops.delete_exact_keys(&keys_to_delete) {
+        Ok(0) => Err(fail(
+            SealStoreError::ProviderUnavailable,
+            0,
+            Some(highest_gen),
+            consent_prompted,
+            false,
+        )),
+        Ok(deleted_key_count) => Ok(SealResetOutcome {
+            deleted_key_count,
+            challenged_generation: highest_gen,
+            consent_prompted,
+            key_acl_posture: posture,
+        }),
+        Err((err, deleted_so_far)) => {
+            if deleted_so_far > 0 {
+                Err(fail(
+                    SealStoreError::PartialReset,
+                    deleted_so_far,
+                    Some(highest_gen),
+                    consent_prompted,
+                    true,
+                ))
+            } else {
+                Err(fail(err, 0, Some(highest_gen), consent_prompted, false))
+            }
+        }
+    }
 }
 
 /// Sensitive key buffer that volatile-zeroizes its bytes on drop.
@@ -987,7 +1192,7 @@ pub mod win32_seal {
 
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
-    use windows::core::{HRESULT, PCSTR, PCWSTR, PWSTR};
+    use windows::core::{BOOL, HRESULT, PCSTR, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, FreeLibrary, LocalFree, APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER,
         ERROR_SUCCESS, HANDLE, HLOCAL, HMODULE, NTE_BAD_KEYSET, NTE_NOT_FOUND, NTE_NO_KEY,
@@ -995,7 +1200,7 @@ pub mod win32_seal {
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+        ConvertStringSidToSidW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::Cryptography::{
         BCryptGenRandom, CryptProtectData, CryptUnprotectData, NCryptCreatePersistedKey,
@@ -1013,7 +1218,9 @@ pub mod win32_seal {
         NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
     use windows::Win32::Security::{
-        FreeSid, GetTokenInformation, TokenAppContainerSid, DACL_SECURITY_INFORMATION,
+        AclSizeInformation, EqualSid, FreeSid, GetAce, GetAclInformation,
+        GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, TokenAppContainerSid,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
         OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_APPCONTAINER_INFORMATION,
         TOKEN_QUERY,
     };
@@ -1035,20 +1242,20 @@ pub mod win32_seal {
     use crate::sha256::sha256_bytes;
 
     use super::{
-        build_cng_key_acl_sddl, canonical_permaban_mirror_transcript,
-        canonical_seal_envelope_transcript, classify_ncrypt_sign_error,
-        classify_ncrypt_verify_error, classify_ui_policy_get_error, cng_auth_key_name,
-        cng_wrap_key_name, compute_dpapi_recovery_generation, compute_key_check_value,
-        compute_next_generation, constant_time_eq, decode_cng_wrapped_payload,
-        encode_cng_wrapped_payload, is_tpm_absent_hresult, is_valid_package_sid,
-        parse_cng_auth_key_generation, partition_verified_and_unverified_permabans,
-        permaban_mirror_path, plausible_generation, reset_seal_store_key_family_with_ops,
-        sorted_union_permabans, validate_write_policy, zeroize_bytes, KeyAclPosture,
-        PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe, SealAuthAlgorithm,
-        SealKeyStoreEnvelope, SealKeyStrength, SealResetOps, SealResetOutcome, SealStoreError,
-        SealStoreReadWithMirror, SealStoreWriteOutcome, UserPresencePolicy, ZeroizingKey,
-        CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES,
-        MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        apply_cng_key_acl_with_setter, canonical_permaban_mirror_transcript,
+        canonical_seal_envelope_transcript, classify_key_acl_posture_from_key_dacl,
+        classify_ncrypt_sign_error, classify_ncrypt_verify_error, classify_ui_policy_get_error,
+        cng_auth_key_name, cng_wrap_key_name, compute_dpapi_recovery_generation,
+        compute_key_check_value, compute_next_generation, constant_time_eq,
+        decode_cng_wrapped_payload, encode_cng_wrapped_payload, is_tpm_absent_hresult,
+        is_valid_package_sid, parse_cng_auth_key_generation,
+        partition_verified_and_unverified_permabans, permaban_mirror_path, plausible_generation,
+        reset_seal_store_key_family_with_ops, sorted_union_permabans, validate_write_policy,
+        zeroize_bytes, KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe,
+        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
+        SealResetOutcome, SealStoreError, SealStoreReadWithMirror, SealStoreWriteOutcome,
+        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION,
+        MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
     };
 
@@ -1572,61 +1779,212 @@ pub mod win32_seal {
         })
     }
 
-    /// Report the active CNG key ACL posture honestly (`msix-package-acl` when
-    /// running packaged with a valid package-identity SID; `unpackaged-same-user`
-    /// on unpackaged dev hosts).
-    pub fn detect_key_acl_posture() -> KeyAclPosture {
-        if detect_msix_package_identity().is_some() {
-            KeyAclPosture::MsixPackageAcl
-        } else {
-            KeyAclPosture::UnpackagedSameUser
+    struct LocalSidGuard(PSID);
+    impl Drop for LocalSidGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: allocated by ConvertStringSidToSidW.
+                let _ = unsafe { LocalFree(Some(HLOCAL(self.0 .0))) };
+            }
         }
     }
 
-    /// When running packaged with MSIX package identity, apply the stricter
-    /// protected CNG key security descriptor (`NCRYPT_SECURITY_DESCR_PROPERTY`)
-    /// binding the key ACL to both owner SID and package-identity SID before
-    /// `NCryptFinalizeKey`. Unpackaged dev hosts keep the standard user-only
-    /// PCP ACL and return `KeyAclPosture::UnpackagedSameUser` cleanly.
+    const ACCESS_ALLOWED_ACE_TYPE_VALUE: u8 = 0;
+
+    /// Inspect an open CNG key's actual persisted `NCRYPT_SECURITY_DESCR_PROPERTY`
+    /// DACL and return `Some(true)` if an `ACCESS_ALLOWED_ACE` names `expected_sid`,
+    /// `Some(false)` if the DACL is readable and does NOT name `expected_sid`, or
+    /// `None` if the key security descriptor cannot be queried.
+    fn key_dacl_contains_sid(key: NCRYPT_KEY_HANDLE, expected_sid: &str) -> Option<bool> {
+        let sid_wide = to_wide_nul(expected_sid);
+        let mut target_sid = PSID::default();
+        // SAFETY: converts validated SID string to binary SID freed by LocalSidGuard.
+        unsafe { ConvertStringSidToSidW(PCWSTR(sid_wide.as_ptr()), &mut target_sid) }.ok()?;
+        let target_guard = LocalSidGuard(target_sid);
+        if target_guard.0.is_invalid() {
+            return None;
+        }
+
+        let mut needed: u32 = 0;
+        // SAFETY: queries required byte length for NCRYPT_SECURITY_DESCR_PROPERTY DACL.
+        unsafe {
+            NCryptGetProperty(
+                key.into(),
+                NCRYPT_SECURITY_DESCR_PROPERTY,
+                None,
+                &mut needed,
+                DACL_SECURITY_INFORMATION,
+            )
+        }
+        .ok()?;
+        if needed == 0 || needed > 16 * 1024 {
+            return None;
+        }
+        let mut aligned = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+        let byte_len = aligned.len() * std::mem::size_of::<usize>();
+        let mut written: u32 = 0;
+        // SAFETY: `aligned` is usize-aligned and valid writable memory for `byte_len` bytes.
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), byte_len) };
+        // SAFETY: reads key's actual DACL security descriptor into `aligned`.
+        unsafe {
+            NCryptGetProperty(
+                key.into(),
+                NCRYPT_SECURITY_DESCR_PROPERTY,
+                Some(bytes),
+                &mut written,
+                DACL_SECURITY_INFORMATION,
+            )
+        }
+        .ok()?;
+        if written == 0 {
+            return None;
+        }
+
+        let sd = PSECURITY_DESCRIPTOR(aligned.as_mut_ptr().cast::<c_void>());
+        let mut dacl_present = BOOL(0);
+        let mut dacl_ptr: *mut ACL = ptr::null_mut();
+        let mut dacl_defaulted = BOOL(0);
+        // SAFETY: `sd` points to a self-relative SECURITY_DESCRIPTOR returned by NCryptGetProperty.
+        unsafe {
+            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl_ptr, &mut dacl_defaulted)
+        }
+        .ok()?;
+        if !dacl_present.as_bool() || dacl_ptr.is_null() {
+            return Some(false);
+        }
+
+        let mut size_info = ACL_SIZE_INFORMATION::default();
+        // SAFETY: `dacl_ptr` is a valid ACL inside `aligned`.
+        unsafe {
+            GetAclInformation(
+                dacl_ptr,
+                (&mut size_info as *mut ACL_SIZE_INFORMATION).cast::<c_void>(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        }
+        .ok()?;
+
+        for idx in 0..size_info.AceCount {
+            let mut ace_ptr: *mut c_void = ptr::null_mut();
+            // SAFETY: `idx < size_info.AceCount` within valid `dacl_ptr`.
+            if unsafe { GetAce(dacl_ptr, idx, &mut ace_ptr) }.is_err() || ace_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: every ACE starts with `ACE_HEADER`.
+            let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE_VALUE {
+                continue;
+            }
+            // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` matches `ACCESS_ALLOWED_ACE`.
+            let allowed_ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+            let ace_sid = PSID(
+                (&allowed_ace.SidStart as *const u32)
+                    .cast::<c_void>()
+                    .cast_mut(),
+            );
+            // SAFETY: `ace_sid` points to the trustee SID inside the ACE.
+            if unsafe { IsValidSid(ace_sid) }.as_bool()
+                && unsafe { EqualSid(ace_sid, target_guard.0) }.is_ok()
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn open_tpm_key_silent_optional(prov: &ProvGuard, key_name: &str) -> Option<KeyGuard> {
+        let key_wide = to_wide_nul(key_name);
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        // SAFETY: opens existing persisted key silently strictly for DACL inspection.
+        unsafe {
+            NCryptOpenKey(
+                prov.0,
+                &mut key,
+                PCWSTR(key_wide.as_ptr()),
+                CERT_KEY_SPEC(0),
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .ok()?;
+        Some(KeyGuard(key))
+    }
+
+    /// Report the active CNG key ACL posture honestly by inspecting the ACTUAL
+    /// persisted `<pinned_cng_base_name>.wrap` and active `<pinned_cng_base_name>.auth.g<n>`
+    /// keys' `NCRYPT_SECURITY_DESCR_PROPERTY` DACLs:
+    /// - Returns `MsixPackageAcl` ONLY when running packaged AND BOTH keys exist AND
+    ///   BOTH keys' actual DACLs carry the MSIX package-identity SID (note: this means
+    ///   only that the key ACL names the package identity, NOT same-user isolation).
+    /// - Returns `UnpackagedSameUser` when unpackaged OR when existing keys do not
+    ///   carry the package-identity SID (for example legacy keys created before W3b2).
+    /// - Returns `Unknown` when packaged but keys are absent or DACLs are unreadable.
+    pub fn detect_key_acl_posture_for_family(pinned_cng_base_name: &str) -> KeyAclPosture {
+        let Some(pkg) = detect_msix_package_identity() else {
+            return KeyAclPosture::UnpackagedSameUser;
+        };
+        let Ok(prov) = open_tpm_provider() else {
+            return KeyAclPosture::Unknown;
+        };
+        let wrap_name = cng_wrap_key_name(pinned_cng_base_name);
+        let wrap_has_pkg = open_tpm_key_silent_optional(&prov, &wrap_name)
+            .and_then(|k| key_dacl_contains_sid(k.0, &pkg.package_sid));
+        let auth_has_pkg = enumerate_tpm_auth_generations_in_prov(&prov, pinned_cng_base_name)
+            .ok()
+            .and_then(|gens| gens.into_iter().last())
+            .and_then(|(_, auth_name)| open_tpm_key_silent_optional(&prov, &auth_name))
+            .and_then(|k| key_dacl_contains_sid(k.0, &pkg.package_sid));
+        classify_key_acl_posture_from_key_dacl(Some(&pkg.package_sid), wrap_has_pkg, auth_has_pkg)
+    }
+
+    /// When running packaged with MSIX package identity, apply the protected CNG
+    /// key security descriptor (`NCRYPT_SECURITY_DESCR_PROPERTY`) naming both the
+    /// user owner SID (required by PCP) and the package-identity SID before
+    /// `NCryptFinalizeKey`. Fails closed (`ProviderUnavailable`) if `NCryptSetProperty`
+    /// fails. Unpackaged dev hosts keep the standard user-only PCP ACL cleanly.
     fn apply_msix_key_acl_if_packaged(
         key: NCRYPT_KEY_HANDLE,
         owner_sid: &str,
     ) -> Result<KeyAclPosture, SealStoreError> {
-        let Some(pkg) = detect_msix_package_identity() else {
-            return Ok(KeyAclPosture::UnpackagedSameUser);
-        };
-        let (sddl, posture) = build_cng_key_acl_sddl(owner_sid, Some(&pkg.package_sid))?;
-        let sddl_wide = to_wide_nul(&sddl);
-        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
-        let mut sd_len: u32 = 0;
-        // SAFETY: converts validated SDDL to a self-relative binary security descriptor.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl_wide.as_ptr()),
-                SDDL_REVISION_1,
-                &mut sd,
-                Some(&mut sd_len),
-            )
-        }
-        .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        let sd_guard = LocalSdGuard(sd);
-        if sd_guard.0 .0.is_null() || sd_len == 0 || sd_len > 16 * 1024 {
-            return Err(SealStoreError::UntrustedSealStore);
-        }
-        // SAFETY: `sd_guard.0.0` is valid for `sd_len` bytes until `sd_guard` drops.
-        let sd_bytes =
-            unsafe { std::slice::from_raw_parts(sd_guard.0 .0.cast::<u8>(), sd_len as usize) };
-        // SAFETY: sets the DACL security descriptor on the unfinalized CNG key.
-        unsafe {
-            NCryptSetProperty(
-                key.into(),
-                NCRYPT_SECURITY_DESCR_PROPERTY,
-                sd_bytes,
-                NCRYPT_FLAGS(DACL_SECURITY_INFORMATION.0),
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        Ok(posture)
+        let pkg = detect_msix_package_identity();
+        apply_cng_key_acl_with_setter(
+            owner_sid,
+            pkg.as_ref().map(|p| p.package_sid.as_str()),
+            |sddl| {
+                let sddl_wide = to_wide_nul(sddl);
+                let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+                let mut sd_len: u32 = 0;
+                // SAFETY: converts validated SDDL to a self-relative binary security descriptor.
+                unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        PCWSTR(sddl_wide.as_ptr()),
+                        SDDL_REVISION_1,
+                        &mut sd,
+                        Some(&mut sd_len),
+                    )
+                }
+                .map_err(|_| SealStoreError::UntrustedSealStore)?;
+                let sd_guard = LocalSdGuard(sd);
+                if sd_guard.0 .0.is_null() || sd_len == 0 || sd_len > 16 * 1024 {
+                    return Err(SealStoreError::UntrustedSealStore);
+                }
+                // SAFETY: `sd_guard.0.0` is valid for `sd_len` bytes until `sd_guard` drops.
+                let sd_bytes = unsafe {
+                    std::slice::from_raw_parts(sd_guard.0 .0.cast::<u8>(), sd_len as usize)
+                };
+                // SAFETY: sets the DACL security descriptor on the unfinalized CNG key.
+                unsafe {
+                    NCryptSetProperty(
+                        key.into(),
+                        NCRYPT_SECURITY_DESCR_PROPERTY,
+                        sd_bytes,
+                        NCRYPT_FLAGS(DACL_SECURITY_INFORMATION.0),
+                    )
+                }
+                .map_err(|_| SealStoreError::ProviderUnavailable)
+            },
+        )
     }
 
     fn query_tpm_key_algorithm(
@@ -1674,15 +2032,21 @@ pub mod win32_seal {
 
     /// Sign and verify a fresh 32-byte CSPRNG challenge with the highest-generation
     /// `<base_name>.auth.g<generation>` key in TPM PCP before key-family deletion.
-    /// When the key carries `NCRYPT_UI_PROTECT_KEY_FLAG`, signs WITHOUT
-    /// `NCRYPT_SILENT_FLAG` so Windows CNG enforces an OS user-consent prompt at
-    /// the TPM layer. Never skipped in production.
+    ///
+    /// Fail-closed user-presence requirement:
+    /// - Strictly requires `NCRYPT_UI_PROTECT_KEY_FLAG` on the highest auth key
+    ///   (`verify_ui_protect_policy_on_key`). If the key lacks UI protection, refuses
+    ///   immediately with `SealStoreError::UserPresenceRequired` and deletes ZERO keys.
+    /// - Always signs WITHOUT `NCRYPT_SILENT_FLAG` (`UserPresencePolicy::Required`) so
+    ///   Windows CNG enforces an OS user-consent prompt at the TPM layer.
+    /// - Returns `Ok(true)` (`consent_prompted = true`) ONLY after the UI-protected
+    ///   challenge signature succeeds and verifies cleanly.
     fn sign_and_verify_reset_challenge_in_prov(
         prov: &ProvGuard,
         base_name: &str,
         generation: u64,
         challenge: &[u8; 32],
-    ) -> Result<(), SealStoreError> {
+    ) -> Result<bool, SealStoreError> {
         let auth_name = cng_auth_key_name(base_name, generation);
         let key_wide = to_wide_nul(&auth_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
@@ -1701,13 +2065,11 @@ pub mod win32_seal {
         let guard = KeyGuard(key);
 
         let alg = query_tpm_key_algorithm(guard.0)?;
-        let effective_up = match verify_ui_protect_policy_on_key(guard.0) {
-            Ok(()) => UserPresencePolicy::Required,
-            Err(SealStoreError::UserPresenceRequired) => UserPresencePolicy::None,
-            Err(err) => return Err(err),
-        };
+        // Fail closed unless the key actually carries NCRYPT_UI_PROTECT_KEY_FLAG:
+        // never silently sign/delete without an OS user-presence consent prompt!
+        verify_ui_protect_policy_on_key(guard.0)?;
 
-        let sig = sign_digest_with_tpm_key(guard.0, alg, challenge, effective_up)?;
+        let sig = sign_digest_with_tpm_key(guard.0, alg, challenge, UserPresencePolicy::Required)?;
 
         let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
@@ -1721,7 +2083,8 @@ pub mod win32_seal {
         };
         // SAFETY: verifies that the TPM-resident auth key genuinely signed the fresh challenge.
         unsafe { NCryptVerifySignature(guard.0, pad_ptr, challenge, &sig, verify_flags) }
-            .map_err(|err| classify_ncrypt_verify_error(err.code().0 as u32))
+            .map_err(|err| classify_ncrypt_verify_error(err.code().0 as u32))?;
+        Ok(true)
     }
 
     /// Verify that a TPM auth key actually carries `NCRYPT_UI_PROTECT_KEY_FLAG`
@@ -2152,6 +2515,30 @@ pub mod win32_seal {
         cng_ksp_delete_key_family_counted(base_name).map(|_| ())
     }
 
+    /// Delete ONLY the exact `key_names` from TPM PCP (NO re-enumeration), returning
+    /// `Ok(deleted_count)` on full success or `Err((err, deleted_so_far))` if any
+    /// deletion fails so partial resets are reported honestly.
+    fn delete_exact_tpm_keys(key_names: &[String]) -> Result<usize, (SealStoreError, usize)> {
+        let prov = open_tpm_provider().map_err(|err| (err, 0))?;
+        let mut first_err: Option<SealStoreError> = None;
+        let mut deleted_count = 0usize;
+        for name in key_names {
+            match delete_tpm_key_in_prov(&prov, name) {
+                Ok(true) => deleted_count += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err((err, deleted_count)),
+            None => Ok(deleted_count),
+        }
+    }
+
     struct Win32SealResetOps<'a> {
         seal_store_path: &'a Path,
         owner_sid: &'a str,
@@ -2213,13 +2600,16 @@ pub mod win32_seal {
             pinned_base: &str,
             generation: u64,
             challenge: &[u8; 32],
-        ) -> Result<(), SealStoreError> {
+        ) -> Result<bool, SealStoreError> {
             let prov = open_tpm_provider()?;
             sign_and_verify_reset_challenge_in_prov(&prov, pinned_base, generation, challenge)
         }
 
-        fn delete_key_family(&mut self, pinned_base: &str) -> Result<usize, SealStoreError> {
-            cng_ksp_delete_key_family_counted(pinned_base)
+        fn delete_exact_keys(
+            &mut self,
+            key_names: &[String],
+        ) -> Result<usize, (SealStoreError, usize)> {
+            delete_exact_tpm_keys(key_names)
         }
 
         fn key_acl_posture(&self) -> KeyAclPosture {
@@ -2234,11 +2624,11 @@ pub mod win32_seal {
         seal_store_path: &Path,
         owner_sid: &str,
         pinned_cng_base_name: &str,
-    ) -> Result<SealResetOutcome, SealStoreError> {
+    ) -> Result<SealResetOutcome, SealResetFailure> {
         let mut ops = Win32SealResetOps {
             seal_store_path,
             owner_sid,
-            posture: detect_key_acl_posture(),
+            posture: detect_key_acl_posture_for_family(pinned_cng_base_name),
         };
         reset_seal_store_key_family_with_ops(pinned_cng_base_name, &mut ops)
     }
@@ -3479,6 +3869,44 @@ mod tests {
         assert!(!is_valid_package_sid(""));
         assert!(!is_valid_package_sid("S-1-15-2-"));
         assert!(!is_valid_package_sid("S-1-15-2-abc"));
+
+        // Actual key DACL classification: NEVER claims MsixPackageAcl solely from process identity!
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(None, Some(true), Some(true)),
+            KeyAclPosture::UnpackagedSameUser
+        );
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(Some(SAMPLE_PKG_SID), Some(true), Some(true)),
+            KeyAclPosture::MsixPackageAcl
+        );
+        // Legacy keys missing package SID on wrap or auth key -> UnpackagedSameUser!
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(Some(SAMPLE_PKG_SID), Some(false), Some(true)),
+            KeyAclPosture::UnpackagedSameUser
+        );
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(Some(SAMPLE_PKG_SID), Some(true), Some(false)),
+            KeyAclPosture::UnpackagedSameUser
+        );
+        // Absent or unreadable keys when packaged -> Unknown (never falsely MsixPackageAcl!).
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(Some(SAMPLE_PKG_SID), None, None),
+            KeyAclPosture::Unknown
+        );
+        assert_eq!(
+            classify_key_acl_posture_from_key_dacl(Some(SAMPLE_PKG_SID), Some(true), None),
+            KeyAclPosture::Unknown
+        );
+
+        // Injected NCryptSetProperty failure maps fail-closed to ProviderUnavailable.
+        let mut setter_called = false;
+        let set_err = apply_cng_key_acl_with_setter(SAMPLE_SID, Some(SAMPLE_PKG_SID), |sddl| {
+            setter_called = true;
+            assert!(sddl.contains(SAMPLE_PKG_SID));
+            Err(SealStoreError::ProviderUnavailable)
+        });
+        assert!(setter_called);
+        assert_eq!(set_err, Err(SealStoreError::ProviderUnavailable));
     }
 
     #[test]
@@ -3512,13 +3940,15 @@ mod tests {
     struct MockSealResetOps {
         state_dir_ok: Result<(), SealStoreError>,
         files_present: Result<(bool, bool), SealStoreError>,
+        post_sign_files_present: Option<Result<(bool, bool), SealStoreError>>,
         tpm_probe: ResetTpmProbe,
-        sign_result: Result<(), SealStoreError>,
-        delete_result: Result<usize, SealStoreError>,
+        sign_result: Result<bool, SealStoreError>,
+        delete_result: Result<usize, (SealStoreError, usize)>,
         posture: KeyAclPosture,
         trace: Vec<String>,
+        check_files_calls: usize,
         signed_generation: Option<u64>,
-        deleted_base: Option<String>,
+        deleted_keys: Option<Vec<String>>,
     }
 
     impl MockSealResetOps {
@@ -3526,17 +3956,19 @@ mod tests {
             Self {
                 state_dir_ok: Ok(()),
                 files_present: Ok((false, false)),
+                post_sign_files_present: None,
                 tpm_probe: ResetTpmProbe::Available(vec![
                     (2, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2")),
                     (5, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5")),
                     (3, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3")),
                 ]),
-                sign_result: Ok(()),
+                sign_result: Ok(true),
                 delete_result: Ok(4),
                 posture: KeyAclPosture::UnpackagedSameUser,
                 trace: Vec::new(),
+                check_files_calls: 0,
                 signed_generation: None,
-                deleted_base: None,
+                deleted_keys: None,
             }
         }
     }
@@ -3548,7 +3980,14 @@ mod tests {
         }
 
         fn check_files_present(&mut self) -> Result<(bool, bool), SealStoreError> {
-            self.trace.push("check_files_present".to_string());
+            self.check_files_calls += 1;
+            self.trace
+                .push(format!("check_files_present#{}", self.check_files_calls));
+            if self.check_files_calls >= 2 {
+                if let Some(ref post) = self.post_sign_files_present {
+                    return post.clone();
+                }
+            }
             self.files_present.clone()
         }
 
@@ -3567,16 +4006,19 @@ mod tests {
             pinned_base: &str,
             generation: u64,
             challenge: &[u8; 32],
-        ) -> Result<(), SealStoreError> {
+        ) -> Result<bool, SealStoreError> {
             assert_eq!(challenge.len(), 32);
             self.signed_generation = Some(generation);
             self.trace.push(format!("sign:{pinned_base}:g{generation}"));
             self.sign_result.clone()
         }
 
-        fn delete_key_family(&mut self, pinned_base: &str) -> Result<usize, SealStoreError> {
-            self.deleted_base = Some(pinned_base.to_string());
-            self.trace.push(format!("delete:{pinned_base}"));
+        fn delete_exact_keys(
+            &mut self,
+            key_names: &[String],
+        ) -> Result<usize, (SealStoreError, usize)> {
+            self.deleted_keys = Some(key_names.to_vec());
+            self.trace.push(format!("delete_exact:{}", key_names.len()));
             self.delete_result.clone()
         }
 
@@ -3590,73 +4032,105 @@ mod tests {
         // 1. sealkey present -> ResetNotRequired, zero sign/delete.
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.files_present = Ok((true, false));
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::ResetNotRequired)
-        );
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::ResetNotRequired);
+        assert_eq!(err.deleted_key_count, 0);
+        assert!(!err.consent_prompted);
         assert!(ops.signed_generation.is_none());
-        assert!(ops.deleted_base.is_none());
+        assert!(ops.deleted_keys.is_none());
 
         // 2. mirror present -> ResetNotRequired, zero sign/delete.
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.files_present = Ok((false, true));
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::ResetNotRequired)
-        );
-        assert!(ops.deleted_base.is_none());
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::ResetNotRequired);
+        assert!(ops.deleted_keys.is_none());
 
         // 3. both absent with 0 TPM auth keys -> ResetNotRequired, zero sign/delete.
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.tpm_probe = ResetTpmProbe::Available(Vec::new());
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::ResetNotRequired)
-        );
-        assert!(ops.deleted_base.is_none());
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::ResetNotRequired);
+        assert!(ops.deleted_keys.is_none());
 
         // 4. TPM absent (DPAPI-only host) -> ResetNotRequired, zero sign/delete.
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.tpm_probe = ResetTpmProbe::Absent;
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::ResetNotRequired)
-        );
-        assert!(ops.deleted_base.is_none());
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::ResetNotRequired);
+        assert!(ops.deleted_keys.is_none());
 
         // 5. ProviderUnavailable / transient TPM error -> ProviderUnavailable, NEVER deletes!
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.tpm_probe = ResetTpmProbe::Unavailable;
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::ProviderUnavailable)
-        );
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::ProviderUnavailable);
         assert!(ops.signed_generation.is_none());
-        assert!(ops.deleted_base.is_none());
+        assert!(ops.deleted_keys.is_none());
 
         // 6. Untrusted state directory ACL/reparse -> UntrustedSealStore before probing TPM.
         let mut ops = MockSealResetOps::delete_both_ready();
         ops.state_dir_ok = Err(SealStoreError::UntrustedSealStore);
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops),
-            Err(SealStoreError::UntrustedSealStore)
-        );
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ops)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::UntrustedSealStore);
         assert_eq!(ops.trace, vec!["verify_state_dir"]);
     }
 
     #[test]
-    fn reset_key_family_signs_highest_gen_challenge_before_delete_and_aborts_on_sign_cancel() {
-        // Failed / user-cancelled challenge-sign aborts with ZERO keys deleted.
+    fn reset_key_family_requires_ui_consent_rechecks_files_deletes_only_probed_keys_and_reports_partial(
+    ) {
+        // 1. Key lacking NCRYPT_UI_PROTECT_KEY_FLAG / cancelled consent aborts with ZERO deletes.
         let mut cancelled = MockSealResetOps::delete_both_ready();
         cancelled.sign_result = Err(SealStoreError::UserPresenceRequired);
-        assert_eq!(
-            reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut cancelled),
-            Err(SealStoreError::UserPresenceRequired)
-        );
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut cancelled)
+            .expect_err("must refuse");
+        assert_eq!(err.error, SealStoreError::UserPresenceRequired);
+        assert!(!err.consent_prompted);
+        assert_eq!(err.deleted_key_count, 0);
         assert_eq!(cancelled.signed_generation, Some(5));
-        assert!(cancelled.deleted_base.is_none());
+        assert!(cancelled.deleted_keys.is_none());
 
-        // Happy path: signs highest generation (5) strictly BEFORE deleting key family.
+        // 1b. Signer claiming Ok(false) (no OS consent prompt) also refuses fail-closed!
+        let mut no_prompt = MockSealResetOps::delete_both_ready();
+        no_prompt.sign_result = Ok(false);
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut no_prompt)
+            .expect_err("must refuse when consent not prompted");
+        assert_eq!(err.error, SealStoreError::UserPresenceRequired);
+        assert!(!err.consent_prompted);
+        assert!(no_prompt.deleted_keys.is_none());
+
+        // 2. File recreated while OS consent prompt was open -> post-prompt re-check aborts
+        //    with ResetNotRequired and ZERO keys deleted!
+        let mut recreated = MockSealResetOps::delete_both_ready();
+        recreated.post_sign_files_present = Some(Ok((true, false)));
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut recreated)
+            .expect_err("recreated sealkey must abort before delete");
+        assert_eq!(err.error, SealStoreError::ResetNotRequired);
+        assert!(err.consent_prompted);
+        assert_eq!(err.deleted_key_count, 0);
+        assert!(recreated.deleted_keys.is_none());
+        assert_eq!(recreated.check_files_calls, 2);
+
+        // 3. Partial deletion failure reports PartialReset + real deleted_key_count!
+        let mut partial = MockSealResetOps::delete_both_ready();
+        partial.delete_result = Err((SealStoreError::ProviderUnavailable, 2));
+        let err = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut partial)
+            .expect_err("partial delete must report partial error");
+        assert_eq!(err.error, SealStoreError::PartialReset);
+        assert_eq!(err.error.code(), "seal-reset-partial");
+        assert!(err.partial_reset);
+        assert!(err.consent_prompted);
+        assert_eq!(err.deleted_key_count, 2);
+        assert_eq!(err.challenged_generation, Some(5));
+
+        // 4. Happy path: re-checks files after prompt and deletes ONLY the exact probed keys
+        //    (so a newer generation g6 created during the prompt is NEVER passed to delete!).
         let mut ok_ops = MockSealResetOps::delete_both_ready();
         ok_ops.posture = KeyAclPosture::MsixPackageAcl;
         let outcome = reset_seal_store_key_family_with_ops(DEFAULT_CNG_KEY_BASE_NAME, &mut ok_ops)
@@ -3666,18 +4140,32 @@ mod tests {
             SealResetOutcome {
                 deleted_key_count: 4,
                 challenged_generation: 5,
+                consent_prompted: true,
                 key_acl_posture: KeyAclPosture::MsixPackageAcl,
             }
         );
+        let deleted = ok_ops.deleted_keys.expect("deleted exact keys");
+        assert_eq!(
+            deleted,
+            vec![
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g5"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g3"),
+            ]
+        );
+        assert!(!deleted.contains(&format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g6")));
         assert_eq!(
             ok_ops.trace,
             vec![
                 "verify_state_dir".to_string(),
-                "check_files_present".to_string(),
+                "check_files_present#1".to_string(),
                 format!("probe:{DEFAULT_CNG_KEY_BASE_NAME}"),
                 "generate_challenge".to_string(),
                 format!("sign:{DEFAULT_CNG_KEY_BASE_NAME}:g5"),
-                format!("delete:{DEFAULT_CNG_KEY_BASE_NAME}"),
+                "verify_state_dir".to_string(),
+                "check_files_present#2".to_string(),
+                "delete_exact:4".to_string(),
             ]
         );
     }

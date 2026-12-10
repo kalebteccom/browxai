@@ -812,46 +812,39 @@ mod live_seal_tests {
             KeyAclPosture::UnpackagedSameUser
         );
 
-        // 5. seal-reset-family performs live TPM challenge-sign on g2 and deletes the test family.
-        let reset_ok =
+        // 5. Because headless CI/SSH creates non-interactive test keys with userPresence:"none"
+        //    (lacking NCRYPT_UI_PROTECT_KEY_FLAG), live seal-reset-family MUST refuse fail-closed
+        //    with seal-user-presence-required, consentPrompted=false, and delete ZERO keys!
+        //    (The full UI-protected consentPrompted=true delete path is covered by unit tests
+        //    through reset_seal_store_key_family_with_ops; Cleanup removes this test prefix.)
+        let reset_refused =
             dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
-                .expect("seal-reset-family delete-both");
-        assert!(reset_ok.exit_success, "stdout={}", reset_ok.stdout_json);
+                .expect("seal-reset-family unprotected key");
+        assert!(
+            !reset_refused.exit_success,
+            "stdout={}",
+            reset_refused.stdout_json
+        );
         let reset_parsed: SealResetFamilyResponse =
-            serde_json::from_str(&reset_ok.stdout_json).expect("parse reset_ok");
-        assert!(reset_parsed.ok);
+            serde_json::from_str(&reset_refused.stdout_json).expect("parse reset_refused");
+        assert!(!reset_parsed.ok);
         assert_eq!(reset_parsed.command, "seal-reset-family");
+        assert!(!reset_parsed.consent_prompted);
+        assert!(!reset_parsed.partial_reset);
+        assert_eq!(reset_parsed.deleted_key_count, 0);
         assert_eq!(reset_parsed.challenged_generation, Some(2));
-        assert!(reset_parsed.deleted_key_count >= 2);
         assert_eq!(
             reset_parsed.key_acl_posture,
             KeyAclPosture::UnpackagedSameUser
         );
-        assert!(reset_parsed.error_code.is_none());
-
-        // Zero stray test keys remain in TPM PCP after reset.
-        let remaining = enumerate_tpm_auth_generations(&key_base).expect("enum after reset");
-        assert!(remaining.is_empty());
-
-        // 6. Calling seal-reset-family again refuses seal-reset-not-required (0 TPM keys).
-        let reset_again =
-            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
-                .expect("seal-reset-family second call");
-        assert!(!reset_again.exit_success);
-        let reset_again_parsed: SealResetFamilyResponse =
-            serde_json::from_str(&reset_again.stdout_json).expect("parse reset_again");
         assert_eq!(
-            reset_again_parsed.error_code.as_deref(),
-            Some("seal-reset-not-required")
+            reset_parsed.error_code.as_deref(),
+            Some("seal-user-presence-required")
         );
 
-        // 7. Next clean seal-write seeds fresh generation 1 cleanly.
-        let write_fresh = dispatch_seal_command(SealSubcommand::Write, write1_req, &ctx)
-            .expect("seal-write fresh gen 1 after reset");
-        assert!(write_fresh.exit_success);
-        let fresh_parsed: SealMutateResponse =
-            serde_json::from_str(&write_fresh.stdout_json).expect("parse fresh");
-        assert!(fresh_parsed.ok);
-        assert_eq!(fresh_parsed.generation, Some(1));
+        // Confirm ZERO keys were deleted from TPM PCP!
+        let remaining = enumerate_tpm_auth_generations(&key_base).expect("enum after refusal");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, 2);
     }
 }

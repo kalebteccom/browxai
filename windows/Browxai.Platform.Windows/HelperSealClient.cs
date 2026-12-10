@@ -192,7 +192,9 @@ public sealed record SealResetResult(
     int DeletedKeyCount = 0,
     ulong? ChallengedGeneration = null,
     string KeyAclPosture = "unknown",
-    string? ErrorCode = null);
+    string? ErrorCode = null,
+    bool ConsentPrompted = false,
+    bool PartialReset = false);
 
 /// <summary>
 /// Injectable contract for the digest-pinned helper seal client so
@@ -578,7 +580,15 @@ public sealed class HelperSealClient : IHelperSealClient
 
         if (exec.TimedOut)
         {
-            return new SealResetResult(Ok: false, ErrorCode: "helper-seal-timeout");
+            // Timeout kills the helper process mid-operation, so key deletion state may be partial.
+            return new SealResetResult(
+                Ok: false,
+                DeletedKeyCount: 0,
+                ChallengedGeneration: null,
+                KeyAclPosture: "unknown",
+                ErrorCode: "seal-reset-partial-timeout",
+                ConsentPrompted: false,
+                PartialReset: true);
         }
         if (exec.OutputOverflow)
         {
@@ -606,6 +616,10 @@ public sealed class HelperSealClient : IHelperSealClient
         var ok = exec.ExitCode == 0
             && root.TryGetProperty("ok", out var okEl)
             && okEl.ValueKind == JsonValueKind.True;
+        var consentPrompted = root.TryGetProperty("consentPrompted", out var cpEl)
+            && cpEl.ValueKind == JsonValueKind.True;
+        var partialResetFlag = root.TryGetProperty("partialReset", out var prEl)
+            && prEl.ValueKind == JsonValueKind.True;
 
         var deletedCount = 0;
         if (root.TryGetProperty("deletedKeyCount", out var dcEl))
@@ -630,12 +644,31 @@ public sealed class HelperSealClient : IHelperSealClient
         var errorCode = ReadOptionalString(root, "errorCode");
         if (!ok)
         {
+            var isPartial = partialResetFlag
+                || deletedCount > 0
+                || string.Equals(errorCode, "seal-reset-partial", StringComparison.Ordinal);
+            return new SealResetResult(
+                Ok: false,
+                DeletedKeyCount: deletedCount,
+                ChallengedGeneration: challengedGen,
+                KeyAclPosture: keyAclPosture,
+                ErrorCode: errorCode ?? (isPartial ? "seal-reset-partial" : "helper-seal-reset-failed"),
+                ConsentPrompted: consentPrompted,
+                PartialReset: isPartial);
+        }
+
+        // Fail closed: NEVER accept an ok=true reset unless the helper proves OS user-presence
+        // consent actually ran against a UI-protected key without NCRYPT_SILENT_FLAG!
+        if (!consentPrompted)
+        {
             return new SealResetResult(
                 Ok: false,
                 DeletedKeyCount: 0,
                 ChallengedGeneration: challengedGen,
                 KeyAclPosture: keyAclPosture,
-                ErrorCode: errorCode ?? "helper-seal-reset-failed");
+                ErrorCode: "seal-user-presence-required",
+                ConsentPrompted: false,
+                PartialReset: false);
         }
 
         if (deletedCount < 1 || challengedGen is null)
@@ -645,7 +678,9 @@ public sealed class HelperSealClient : IHelperSealClient
                 DeletedKeyCount: 0,
                 ChallengedGeneration: null,
                 KeyAclPosture: keyAclPosture,
-                ErrorCode: "helper-seal-malformed-response");
+                ErrorCode: "helper-seal-malformed-response",
+                ConsentPrompted: consentPrompted,
+                PartialReset: false);
         }
 
         return new SealResetResult(
@@ -653,7 +688,9 @@ public sealed class HelperSealClient : IHelperSealClient
             DeletedKeyCount: deletedCount,
             ChallengedGeneration: challengedGen,
             KeyAclPosture: keyAclPosture,
-            ErrorCode: null);
+            ErrorCode: null,
+            ConsentPrompted: true,
+            PartialReset: false);
     }
 
     private async Task<HelperSealMutateOutcome> MutateSealAsync(

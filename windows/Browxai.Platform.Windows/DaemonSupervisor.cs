@@ -110,6 +110,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     private static readonly HashSet<string> ExtraAllowedInheritedForHandoff = BuildAllowedInheritedEnvKeys();
 
     private readonly DaemonSupervisorConfig _config;
+    private readonly WindowsRuntimeSelfIdentity? _effectiveWindowsSelf;
     private readonly IDaemonProcessLauncher _launcher;
     private readonly IHelperSealProcessRunner? _sealRunnerOverride;
     private readonly IWindowsPathResolver _pathResolver;
@@ -149,12 +150,13 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
+        _effectiveWindowsSelf = config.WindowsSelfIdentity ?? ResolveDefaultWindowsSelfIdentity();
         _launcher = launcher ?? DefaultDaemonProcessLauncher.Instance;
         _sealRunnerOverride = sealRunnerOverride;
         _pathResolver = pathResolver ?? WindowsPathResolver.Default;
         _getUserSid = getUserSid ?? DefaultGetUserSid;
         _writePrivateFile = writePrivateFile ?? DefaultWritePrivateFile;
-        _readSettingsFile = readSettingsFile ?? DefaultReadSettingsFile;
+        _readSettingsFile = readSettingsFile ?? ((p, sid) => ReadSettingsFileWithPlatform(p, sid, _effectiveWindowsSelf));
         _strings = strings ?? AppStrings.EnglishFallback;
 
         var inherited = config.InheritedEnvironment ?? SnapshotProcessEnvironment();
@@ -215,7 +217,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var handoff = DaemonEnvHandoffModel.BuildHandoff(
             settingsState,
             sealOutcome.StoreRead,
-            platform: DoctorFindingPlatform.Windows);
+            platform: DoctorFindingPlatform.Windows,
+            windowsSelf: _effectiveWindowsSelf);
         // Zero any unwrapped seal key bytes immediately after BuildHandoff finishes verifying the seal!
         if (sealOutcome.StoreRead.Record is { Key: { } unwrappedKey })
         {
@@ -574,7 +577,29 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         File.WriteAllBytes(path, data);
     }
 
-    private static (DaemonSettingsState State, string? LastWriteIso) DefaultReadSettingsFile(string path, string ownerSid)
+    internal static WindowsRuntimeSelfIdentity? ResolveDefaultWindowsSelfIdentity()
+    {
+        var dir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            dir = AppContext.BaseDirectory;
+        }
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return null;
+        }
+        var trimmed = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return null;
+        }
+        return new WindowsRuntimeSelfIdentity(PackageFamilyName: null, InstallRootPath: trimmed);
+    }
+
+    internal static (DaemonSettingsState State, string? LastWriteIso) ReadSettingsFileWithPlatform(
+        string path,
+        string ownerSid,
+        WindowsRuntimeSelfIdentity? windowsSelf)
     {
         if (!File.Exists(path))
         {
@@ -600,7 +625,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                 return (DaemonSettingsState.Unreadable, null);
             }
             var bytes = File.ReadAllBytes(path);
-            var parsed = DaemonSettingsParser.Parse(bytes);
+            var parsed = DaemonSettingsParser.Parse(bytes, DoctorFindingPlatform.Windows, windowsSelf);
             var lastWriteIso = DesktopIdentity.FormatDesktopTimestamp(info.LastWriteTimeUtc);
             return parsed.IsSuccess
                 ? (DaemonSettingsState.Valid(parsed.Settings!), lastWriteIso)
