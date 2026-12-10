@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -62,8 +63,8 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     private readonly ManualResetEventSlim _pidReady = new(false);
     private readonly bool _requireExpectedPidBeforeVerify;
 
-    private SafeFileHandle? _pipeHandle;
-    private FileStream? _stream;
+    private SafePipeHandle? _pipeHandle;
+    private NamedPipeServerStream? _stream;
     private Task? _serveTask;
     private uint? _expectedDaemonPid;
     private ulong? _expectedDaemonStartTime100ns;
@@ -94,7 +95,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         string pipeName,
         string ownerSid,
         string verifiedKernelSddl,
-        SafeFileHandle pipeHandle,
+        SafePipeHandle pipeHandle,
         OperatorPipeServerOptions options)
     {
         PipeName = pipeName;
@@ -162,7 +163,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
             throw new IOException($"CreateNamedPipeW failed (err={err}).");
         }
 
-        var safeHandle = new SafeFileHandle(ptr, ownsHandle: true);
+        var safeHandle = new SafePipeHandle(ptr, ownsHandle: true);
         try
         {
             var kernelSddl = WindowsSecurityPrimitives.ReadHandleOwnerAndDaclSddl(
@@ -309,7 +310,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                     expectedDaemonPid: expectedPid.HasValue ? checked((int)expectedPid.Value) : null);
             }
 
-            var stream = new FileStream(pipeHandle, FileAccess.ReadWrite, bufferSize: 4096, isAsync: true);
+            var stream = new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: true, pipeHandle);
             lock (_gate)
             {
                 _stream = stream;
@@ -343,7 +344,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     }
 
     [SupportedOSPlatform("windows")]
-    private async Task ReadLoopAsync(FileStream stream, CancellationToken ct)
+    private async Task ReadLoopAsync(Stream stream, CancellationToken ct)
     {
         var buffer = new byte[4096];
         while (!ct.IsCancellationRequested)
@@ -424,7 +425,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
             {
                 case OperatorServerEffectKind.Send when effect.FrameBytes is { Length: > 0 }:
                 {
-                    FileStream? stream;
+                    Stream? stream;
                     lock (_gate)
                     {
                         stream = _stream;
@@ -471,7 +472,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     }
 
     [SupportedOSPlatform("windows")]
-    private static Task<bool> WaitForClientConnectOverlappedAsync(SafeFileHandle pipeHandle, CancellationToken ct)
+    private static Task<bool> WaitForClientConnectOverlappedAsync(SafeHandle pipeHandle, CancellationToken ct)
     {
         return Task.Run(() =>
         {
@@ -531,8 +532,8 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
 
     private void DisconnectAndClosePipe()
     {
-        FileStream? stream;
-        SafeFileHandle? handle;
+        NamedPipeServerStream? stream;
+        SafePipeHandle? handle;
         lock (_gate)
         {
             stream = _stream;

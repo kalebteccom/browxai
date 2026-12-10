@@ -28,28 +28,28 @@ public sealed class WindowsHostAdaptersTests
         // S3: Passive toast has zero action buttons.
         Assert.Empty(notice.ActionButtons);
         // S2: Zero bidi overrides/isolates, zero ANSI ESC, zero raw control chars!
-        Assert.DoesNotContain("\u202E", notice.Body);
-        Assert.DoesNotContain("\u2066", notice.Body);
-        Assert.DoesNotContain("\u001b", notice.Body);
-        Assert.DoesNotContain("\r", notice.Body);
-        Assert.DoesNotContain("\n", notice.Body);
-        Assert.DoesNotContain("\0", notice.Body);
-        Assert.Contains("Notepad .exe", notice.Body);
+        Assert.DoesNotContain("\u202E", notice.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2066", notice.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u001b", notice.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", notice.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", notice.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\0", notice.Body, StringComparison.Ordinal);
+        Assert.Contains("Notepad .exe", notice.Body, StringComparison.Ordinal);
 
         var maliciousNode = "26.13.1\u202E\u001b[1m\r\nFAKE";
         var footer = HostStringRenderer.FormatVersionFooter(AppStrings.EnglishFallback, "0.29.1", maliciousNode);
-        Assert.DoesNotContain("\u202E", footer);
-        Assert.DoesNotContain("\u001b", footer);
-        Assert.DoesNotContain("\r", footer);
-        Assert.DoesNotContain("\n", footer);
-        Assert.Contains("Version 0.29.1", footer);
+        Assert.DoesNotContain("\u202E", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u001b", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", footer, StringComparison.Ordinal);
+        Assert.Contains("Version 0.29.1", footer, StringComparison.Ordinal);
 
         var maliciousCode = "\u202Eseal-failed\x1b[31m\n\0inject";
         var proposalMsg = HostStringRenderer.FormatInvalidSettingsProposal(AppStrings.EnglishFallback, maliciousCode);
-        Assert.DoesNotContain("\u202E", proposalMsg);
-        Assert.DoesNotContain("\u001b", proposalMsg);
-        Assert.DoesNotContain("\n", proposalMsg);
-        Assert.Contains("seal-failed inject", proposalMsg);
+        Assert.DoesNotContain("\u202E", proposalMsg, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u001b", proposalMsg, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", proposalMsg, StringComparison.Ordinal);
+        Assert.Contains("seal-failed inject", proposalMsg, StringComparison.Ordinal);
     }
 
     // --- WindowsSecurityPrimitives SDDL & SID hardening ---
@@ -505,8 +505,8 @@ public sealed class WindowsHostAdaptersTests
 
             // Footer sanitization through HostStringRenderer (AppStrings.Render rule).
             var footer = supervisor.FormatFooterVersion();
-            Assert.DoesNotContain("\u202E", footer);
-            Assert.DoesNotContain("\x1b", footer);
+            Assert.DoesNotContain("\u202E", footer, StringComparison.Ordinal);
+            Assert.DoesNotContain("\x1b", footer, StringComparison.Ordinal);
 
             var outcome = await supervisor.StartDaemonAsync();
             Assert.True(outcome.Ok);
