@@ -5,11 +5,12 @@
 //! - W1b status: this module and `evaluate_seal_store_read` are implemented as
 //!   standalone library building blocks and are NOT yet wired into a production
 //!   runtime caller (runtime wiring lands in W2).
-//! - This seal store and its defense-in-depth BXW2 wrap-payload binding stop
-//!   file-write-only forgery (such as allowed text editors or agents holding
-//!   file-write tools modifying `daemon-settings.json`, `desktop-lists.sealkey`,
-//!   or the permaban mirror) and add hardware/machine binding via
-//!   `Microsoft Platform Crypto Provider` (TPM 2.0 CNG KSP).
+//! - On the TPM path only (`TpmProbeResult::Available`), this seal store and its
+//!   defense-in-depth BXW2 wrap-payload binding stop file-write-only forgery (such
+//!   as allowed text editors or agents holding file-write tools modifying
+//!   `daemon-settings.json`, `desktop-lists.sealkey`, or the permaban mirror) and
+//!   add hardware/machine binding via `Microsoft Platform Crypto Provider` (TPM 2.0
+//!   CNG KSP).
 //! - The monotonic generation counter is only as strong as same-user TPM key
 //!   deletion, and the 4096-key `NCryptEnumKeys` enumeration cap is a known
 //!   same-user denial-of-service vector. This is **NOT** a boundary against
@@ -49,14 +50,19 @@
 //!   canonical transcript bound to `generation`, `pinned_cng_base_name`,
 //!   `authPubkeySha256`, and sorted bans. Missing, truncated, emptied, tampered, or
 //!   downgraded mirrors fail closed on read and write, deleting BOTH files while
-//!   `<base>.auth.g*` TPM keys exist fails closed (never treated as `AbsentClean`),
-//!   writes union prior verified mirror bans with the caller's list, and every
-//!   fail-closed read returns the sorted deduplicated union of all verified and
-//!   parseable bans from both files (bans only narrow posture).
+//!   `<base>.auth.g*` TPM keys exist fails closed by design (never auto-resets;
+//!   recovery in W2 is an owner-authenticated, user-present, UI-protected reset
+//!   calling `cng_ksp_delete_key_family`). Read results split `verified_permaban`
+//!   and `unverified_permaban` alongside their union `mirrored_permaban`: runtime
+//!   fail-closed enforcement uses `mirrored_permaban`, while writes union ONLY
+//!   `verified_permaban` so an attacker-planted unverified ban can never be
+//!   TPM-signed into permanence.
 //! - DPAPI fallback path limitation (`TpmProbeResult::Absent`): on hosts genuinely
-//!   lacking a TPM, the permaban mirror is unsigned and cannot enforce TPM key-backed
-//!   anti-downgrade or delete-both detection; it relies solely on owner-only NTFS
-//!   `D:P` ACLs.
+//!   lacking a TPM, the permaban mirror is unsigned, DPAPI generation numbers are
+//!   unauthenticated (implausible generations above `MAX_PLAUSIBLE_GENERATION` are
+//!   rejected as `CorruptRecord` and recover cleanly from local state), and this
+//!   path cannot enforce TPM key-backed anti-downgrade or delete-both detection;
+//!   it relies solely on owner-only NTFS `D:P` ACLs.
 //! - Anti-downgrade: on a TPM-capable host, reads refuse `dpapi-fallback`
 //!   (`dpapi-downgrade-refused`) and writes never fall back to DPAPI on a CNG or
 //!   transient TPM probe error (`NTE_DEVICE_NOT_READY` and
@@ -92,10 +98,11 @@ pub const SEAL_ENVELOPE_DOMAIN_SEPARATOR: &str = "browxai-seal-store-envelope-v2
 /// Domain separator for canonical length-prefixed permaban mirror signatures.
 pub const PERMABAN_MIRROR_DOMAIN_SEPARATOR: &str = "browxai-permaban-mirror-v2";
 
-/// Upper bound on plausible monotonic generation values. Any envelope claiming a
-/// generation above this cap (for example a tampered `u64::MAX`) is treated as
-/// `CorruptRecord` on read and ignored on recovery writes so writes cannot be
-/// permanently overflow-bricked by a file-only attacker.
+/// Upper bound on plausible monotonic generation values. Both read paths and
+/// `compute_next_generation` reject generations outside `1..=MAX_PLAUSIBLE_GENERATION`
+/// as `CorruptRecord`. On the TPM path, writes advance strictly from TPM keys and
+/// signature-verified generations (never unsigned JSON), so a tampered file value
+/// cannot advance or exhaust this cap.
 pub const MAX_PLAUSIBLE_GENERATION: u64 = 1_000_000;
 
 /// Upper bound on keys scanned by `NCryptEnumKeys` (documented known same-user DoS).
@@ -346,8 +353,13 @@ pub struct SealKeyStoreEnvelope {
 }
 
 /// Outcome of reading the seal store together with its independent permaban mirror.
-/// Even when `result` is `Err(AuthenticationFailed | StaleGeneration | ...)`,
-/// `mirrored_permaban` carries every valid mirrored ban so bans are never dropped.
+///
+/// W2 caller rule:
+/// - Enforce `mirrored_permaban` (`verified_permaban` U `unverified_permaban`) on
+///   runtime fail-closed reads so tampering with one file never drops bans.
+/// - Pass ONLY `verified_permaban` (never `unverified_permaban`) as prior bans to
+///   subsequent writes so an attacker-planted ban in an unverified file can never
+///   be TPM-signed into permanence.
 pub struct SealStoreReadWithMirror {
     pub result: Result<
         (
@@ -358,7 +370,27 @@ pub struct SealStoreReadWithMirror {
         ),
         SealStoreError,
     >,
+    /// Bans backed by a cryptographically verified signature (verified mirror
+    /// and/or verified envelope). Safe to persist across writes.
+    pub verified_permaban: Vec<String>,
+    /// Additional parseable bans extracted from an ACL-checked unverified/tampered
+    /// file (excluding entries already in `verified_permaban`). Runtime fail-closed
+    /// enforcement only; NEVER feed into signed writes.
+    pub unverified_permaban: Vec<String>,
+    /// Sorted deduplicated union of `verified_permaban` and `unverified_permaban`
+    /// for fail-closed runtime ban enforcement.
     pub mirrored_permaban: Vec<String>,
+}
+
+/// Outcome of writing a new seal store generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealStoreWriteOutcome {
+    pub envelope: SealKeyStoreEnvelope,
+    pub strength: SealKeyStrength,
+    /// Value-free warnings emitted if deleting one or more superseded
+    /// `<base>.auth.g<k>` keys (`k < envelope.generation`) failed after commit.
+    /// Subsequent writes retry deleting every `<base>.auth.g<k>` with `k < current_gen`.
+    pub superseded_key_delete_warnings: Vec<String>,
 }
 
 /// Outcome of evaluating a seal key store read against disk and TPM state.
@@ -632,33 +664,47 @@ pub fn sorted_union_permabans(lists: &[&[String]]) -> Vec<String> {
     out
 }
 
-/// Best-effort bounded extraction of any parseable `lastGoodPermaban` entries from
-/// an envelope or mirror file (unverified). Because bans only narrow posture,
-/// fail-closed reads union these with any verified bans so tampering with one
-/// file never drops bans still readable from the other.
-pub fn extract_parseable_bans_from_files(seal_store_path: &Path) -> Vec<String> {
-    let mut env_bans = Vec::new();
-    if let Ok(meta) = std::fs::metadata(seal_store_path) {
-        if meta.len() > 0 && (meta.len() as usize) <= MAX_SEAL_STORE_BYTES {
-            if let Ok(raw) = std::fs::read(seal_store_path) {
-                if let Ok(env) = serde_json::from_slice::<SealKeyStoreEnvelope>(&raw) {
-                    env_bans = env.last_good_permaban;
-                }
-            }
-        }
+/// Partition verified bans and additional parseable unverified bans into
+/// `(verified_permaban, unverified_permaban, mirrored_permaban)`.
+/// Ensures `unverified_permaban` contains ONLY entries absent from
+/// `verified_permaban` (case-insensitively), and `mirrored_permaban` is the
+/// sorted deduplicated union of both.
+pub fn partition_verified_and_unverified_permabans(
+    verified: &[String],
+    parseable_unverified: &[String],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let verified_sorted = sorted_union_permabans(&[verified]);
+    let verified_lower: std::collections::HashSet<String> = verified_sorted
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let unverified_only: Vec<String> = sorted_union_permabans(&[parseable_unverified])
+        .into_iter()
+        .filter(|s| !verified_lower.contains(&s.to_ascii_lowercase()))
+        .collect();
+    let mirrored_union = sorted_union_permabans(&[&verified_sorted, &unverified_only]);
+    (verified_sorted, unverified_only, mirrored_union)
+}
+
+/// Compute the next generation on the unsigned DPAPI fallback path (`TpmProbeResult::Absent`):
+/// - Rejects any implausible unsigned mirror generation (`0` or `> MAX_PLAUSIBLE_GENERATION`)
+///   on read as `CorruptRecord`.
+/// - On recovery write after a corrupt/implausible unsigned mirror, advances cleanly from
+///   local plausible envelope state (or `1` if absent/corrupt). DPAPI generation numbers
+///   are unauthenticated.
+pub fn compute_dpapi_recovery_generation(
+    plausible_mirror_gen: Option<u64>,
+    local_envelope_gen: Option<u64>,
+) -> Result<u64, SealStoreError> {
+    let floor = plausible_mirror_gen
+        .and_then(plausible_generation)
+        .or_else(|| local_envelope_gen.and_then(plausible_generation))
+        .unwrap_or(0);
+    let next = floor.checked_add(1).ok_or(SealStoreError::CorruptRecord)?;
+    if next > MAX_PLAUSIBLE_GENERATION {
+        return Err(SealStoreError::CorruptRecord);
     }
-    let mut mirror_bans = Vec::new();
-    let mirror_path = permaban_mirror_path(seal_store_path);
-    if let Ok(meta) = std::fs::metadata(&mirror_path) {
-        if meta.len() > 0 && (meta.len() as usize) <= MAX_SEAL_STORE_BYTES {
-            if let Ok(raw) = std::fs::read(&mirror_path) {
-                if let Ok(rec) = serde_json::from_slice::<PermabanMirrorRecord>(&raw) {
-                    mirror_bans = rec.last_good_permaban;
-                }
-            }
-        }
-    }
-    sorted_union_permabans(&[&env_bans, &mirror_bans])
+    Ok(next)
 }
 
 /// Evaluate a parsed seal store envelope against cryptographic verification
@@ -724,14 +770,18 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
 #[cfg(windows)]
 pub mod win32_seal {
     use std::ffi::c_void;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io::Read as _;
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::path::Path;
     use std::ptr;
 
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
     use windows::core::{HRESULT, PCWSTR};
-    use windows::Win32::Foundation::{LocalFree, HLOCAL, NTE_NO_MORE_ITEMS};
+    use windows::Win32::Foundation::{
+        LocalFree, HLOCAL, NTE_BAD_KEYSET, NTE_NOT_FOUND, NTE_NO_KEY, NTE_NO_MORE_ITEMS,
+    };
     use windows::Win32::Security::Cryptography::{
         BCryptGenRandom, CryptProtectData, CryptUnprotectData, NCryptCreatePersistedKey,
         NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptEnumKeys, NCryptExportKey,
@@ -747,6 +797,9 @@ pub mod win32_seal {
         NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
     use windows::Win32::Security::OBJECT_SECURITY_INFORMATION;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
 
     use crate::endpoint::win32_fs::{
         verify_path_no_reparse_and_owner_sddl, write_private_file_atomic,
@@ -757,12 +810,13 @@ pub mod win32_seal {
     use super::{
         canonical_permaban_mirror_transcript, canonical_seal_envelope_transcript,
         classify_ncrypt_verify_error, classify_ui_policy_get_error, cng_auth_key_name,
-        cng_wrap_key_name, compute_key_check_value, compute_next_generation, constant_time_eq,
-        decode_cng_wrapped_payload, encode_cng_wrapped_payload, extract_parseable_bans_from_files,
-        is_tpm_absent_hresult, parse_cng_auth_key_generation, permaban_mirror_path,
-        plausible_generation, sorted_union_permabans, validate_write_policy, zeroize_bytes,
-        PermabanMirrorRecord, SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength,
-        SealStoreError, SealStoreReadWithMirror, UserPresencePolicy, ZeroizingKey,
+        cng_wrap_key_name, compute_dpapi_recovery_generation, compute_key_check_value,
+        compute_next_generation, constant_time_eq, decode_cng_wrapped_payload,
+        encode_cng_wrapped_payload, is_tpm_absent_hresult, parse_cng_auth_key_generation,
+        partition_verified_and_unverified_permabans, permaban_mirror_path, plausible_generation,
+        sorted_union_permabans, validate_write_policy, zeroize_bytes, PermabanMirrorRecord,
+        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealStoreError,
+        SealStoreReadWithMirror, SealStoreWriteOutcome, UserPresencePolicy, ZeroizingKey,
         CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES,
         MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
@@ -1309,11 +1363,72 @@ pub mod win32_seal {
         Ok(())
     }
 
-    fn delete_tpm_key_in_prov(prov: &ProvGuard, key_name: &str) {
+    /// Open a private seal-store or mirror file ONCE with `FILE_FLAG_OPEN_REPARSE_POINT`,
+    /// verify owner-only `D:P` NTFS ACL on parent and file, reject any reparse point on
+    /// the open handle, size-check the open handle, and read strictly with `.take(MAX + 1)`.
+    fn read_private_file_bounded_no_reparse(
+        path: &Path,
+        owner_sid: &str,
+    ) -> Result<Vec<u8>, SealStoreError> {
+        if let Some(parent) = path.parent() {
+            verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
+                .map_err(|_| SealStoreError::UntrustedSealStore)?;
+        }
+        verify_path_no_reparse_and_owner_sddl(path, owner_sid)
+            .map_err(|_| SealStoreError::UntrustedSealStore)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        let meta = file
+            .metadata()
+            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            return Err(SealStoreError::UntrustedSealStore);
+        }
+        let file_len = meta.len();
+        if file_len == 0 || file_len as usize > MAX_SEAL_STORE_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
+        let mut buf = Vec::with_capacity(file_len as usize);
+        file.take((MAX_SEAL_STORE_BYTES as u64) + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        if buf.is_empty() || buf.len() > MAX_SEAL_STORE_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
+        Ok(buf)
+    }
+
+    /// Hardened best-effort extraction of parseable unverified bans from the envelope
+    /// and mirror files: single open with `FILE_FLAG_OPEN_REPARSE_POINT`, owner-only
+    /// `D:P` ACL verification, open-handle size check, and `.take(MAX + 1)` bounded read.
+    fn extract_parseable_bans_from_files_hardened(
+        seal_store_path: &Path,
+        owner_sid: &str,
+    ) -> Vec<String> {
+        let mut env_bans = Vec::new();
+        if let Ok(raw) = read_private_file_bounded_no_reparse(seal_store_path, owner_sid) {
+            if let Ok(env) = serde_json::from_slice::<SealKeyStoreEnvelope>(&raw) {
+                env_bans = env.last_good_permaban;
+            }
+        }
+        let mut mirror_bans = Vec::new();
+        let mirror_path = permaban_mirror_path(seal_store_path);
+        if let Ok(raw) = read_private_file_bounded_no_reparse(&mirror_path, owner_sid) {
+            if let Ok(rec) = serde_json::from_slice::<PermabanMirrorRecord>(&raw) {
+                mirror_bans = rec.last_good_permaban;
+            }
+        }
+        sorted_union_permabans(&[&env_bans, &mirror_bans])
+    }
+
+    fn delete_tpm_key_in_prov(prov: &ProvGuard, key_name: &str) -> Result<bool, SealStoreError> {
         let key_wide = to_wide_nul(key_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
         // SAFETY: opens existing key to delete it from TPM PCP.
-        if unsafe {
+        match unsafe {
             NCryptOpenKey(
                 prov.0,
                 &mut key,
@@ -1321,13 +1436,23 @@ pub mod win32_seal {
                 CERT_KEY_SPEC(0),
                 NCRYPT_SILENT_FLAG,
             )
-        }
-        .is_ok()
-        {
-            // SAFETY: NCryptDeleteKey deletes and frees the handle on success.
-            if unsafe { NCryptDeleteKey(key, 0) }.is_err() {
-                let _ = unsafe { NCryptFreeObject(key.into()) };
+        } {
+            Ok(()) => {
+                // SAFETY: NCryptDeleteKey deletes and frees the handle on success.
+                if unsafe { NCryptDeleteKey(key, 0) }.is_err() {
+                    let _ = unsafe { NCryptFreeObject(key.into()) };
+                    return Err(SealStoreError::ProviderUnavailable);
+                }
+                Ok(true)
             }
+            Err(err)
+                if err.code() == NTE_BAD_KEYSET
+                    || err.code() == NTE_NO_KEY
+                    || err.code() == NTE_NOT_FOUND =>
+            {
+                Ok(false)
+            }
+            Err(_) => Err(SealStoreError::ProviderUnavailable),
         }
     }
 
@@ -1439,17 +1564,28 @@ pub mod win32_seal {
     }
 
     /// Delete the wrapping key and every generation-bound auth key under `base_name`
-    /// from the TPM PCP (used on key rotation and test teardown).
+    /// from the TPM PCP (used by the W2 owner-authenticated, user-present reset flow,
+    /// explicit key-family reset, and test teardown). Fails closed (`Err`) if key
+    /// enumeration or any key deletion fails.
     pub fn cng_ksp_delete_key_family(base_name: &str) -> Result<(), SealStoreError> {
         let prov = open_tpm_provider()?;
+        let gens = enumerate_tpm_auth_generations_in_prov(&prov, base_name)?;
+        let mut first_err: Option<SealStoreError> = None;
         let wrap_name = cng_wrap_key_name(base_name);
-        delete_tpm_key_in_prov(&prov, &wrap_name);
-        if let Ok(gens) = enumerate_tpm_auth_generations_in_prov(&prov, base_name) {
-            for (_, name) in gens {
-                delete_tpm_key_in_prov(&prov, &name);
+        if let Err(err) = delete_tpm_key_in_prov(&prov, &wrap_name) {
+            first_err = Some(err);
+        }
+        for (_, name) in gens {
+            if let Err(err) = delete_tpm_key_in_prov(&prov, &name) {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
             }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     /// Protect `plaintext` with per-user DPAPI (`CRYPTPROTECT_UI_FORBIDDEN`,
@@ -1791,7 +1927,7 @@ pub mod win32_seal {
         last_good_permaban: Vec<String>,
         pinned_cng_base_name: &str,
         user_presence: UserPresencePolicy,
-    ) -> Result<(SealKeyStoreEnvelope, SealKeyStrength), SealStoreError> {
+    ) -> Result<SealStoreWriteOutcome, SealStoreError> {
         if key_bytes.len() != SEAL_KEY_LEN_BYTES {
             return Err(SealStoreError::CorruptRecord);
         }
@@ -1899,26 +2035,46 @@ pub mod win32_seal {
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
 
-                // Delete superseded generation auth keys from TPM PCP.
-                for (old_gen, old_name) in existing_tpm {
-                    if old_gen < generation {
-                        delete_tpm_key_in_prov(&prov, &old_name);
+                // Retry deleting EVERY superseded `<base>.auth.g<k>` with `k < generation`
+                // (including any previously left-behind keys), surfacing any failure as a
+                // value-free warning code instead of ignoring it silently.
+                let mut warnings = Vec::new();
+                let post_tpm = enumerate_tpm_auth_generations_in_prov(&prov, pinned_cng_base_name)
+                    .unwrap_or(existing_tpm);
+                for (old_gen, old_name) in post_tpm {
+                    if old_gen < generation && delete_tpm_key_in_prov(&prov, &old_name).is_err() {
+                        warnings.push(format!("superseded-key-delete-failed:g{old_gen}"));
                     }
                 }
 
-                Ok((envelope, SealKeyStrength::CngKsp))
+                Ok(SealStoreWriteOutcome {
+                    envelope,
+                    strength: SealKeyStrength::CngKsp,
+                    superseded_key_delete_warnings: warnings,
+                })
             }
             TpmProbeResult::Absent => {
                 validate_write_policy(false, SealKeyStrength::DpapiFallback)?;
-                let (prior_gen, prior_mirror_bans) = match mirror_outcome {
+                let (plausible_mirror_gen, prior_mirror_bans) = match mirror_outcome {
                     MirrorReadOutcome::AbsentClean => (None, Vec::new()),
                     MirrorReadOutcome::Verified { generation, bans } => (Some(generation), bans),
                     MirrorReadOutcome::StaleButSignatureVerified { generation, bans } => {
                         (Some(generation), bans)
                     }
+                    // On the unsigned DPAPI path, recover cleanly from an implausible or
+                    // corrupt unsigned mirror generation while preserving ACL-verified bans.
+                    MirrorReadOutcome::Failed(SealStoreError::CorruptRecord) => (
+                        None,
+                        extract_parseable_bans_from_files_hardened(path, owner_sid),
+                    ),
                     MirrorReadOutcome::Failed(err) => return Err(err),
                 };
-                let generation = compute_next_generation(None, prior_gen)?;
+                let local_env_gen = read_private_file_bounded_no_reparse(path, owner_sid)
+                    .ok()
+                    .and_then(|raw| serde_json::from_slice::<SealKeyStoreEnvelope>(&raw).ok())
+                    .and_then(|env| plausible_generation(env.generation));
+                let generation =
+                    compute_dpapi_recovery_generation(plausible_mirror_gen, local_env_gen)?;
                 let merged_permaban =
                     sorted_union_permabans(&[&prior_mirror_bans, &last_good_permaban]);
                 let mirror = PermabanMirrorRecord {
@@ -1948,17 +2104,21 @@ pub mod win32_seal {
                     .map_err(|_| SealStoreError::CorruptRecord)?;
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
-                Ok((envelope, SealKeyStrength::DpapiFallback))
+                Ok(SealStoreWriteOutcome {
+                    envelope,
+                    strength: SealKeyStrength::DpapiFallback,
+                    superseded_key_delete_warnings: Vec::new(),
+                })
             }
         }
     }
 
     /// Read and verify BOTH the seal store envelope AND its signed, generation-bound
     /// permaban mirror.
-    /// - On every fail-closed result (`Failed`, `StaleButSignatureVerified`, or
-    ///   failed envelope), `mirrored_permaban` returns the sorted deduplicated union
-    ///   of verified envelope bans, verified mirror bans, and any parseable bans from
-    ///   either file (bans only narrow posture).
+    /// - Splits `verified_permaban` (cryptographically verified only; safe to feed into
+    ///   subsequent writes) from `unverified_permaban` (ACL-checked parseable entries
+    ///   from a tampered/unverified file; NEVER feed into writes) alongside their sorted
+    ///   union `mirrored_permaban` for fail-closed runtime enforcement.
     /// - Deleting BOTH files while TPM `<base>.auth.g*` keys exist fails closed
     ///   (`LockedOrUnreadable`), never `AbsentClean`.
     pub fn read_seal_store_verified_with_mirror(
@@ -1968,45 +2128,72 @@ pub mod win32_seal {
     ) -> SealStoreReadWithMirror {
         let mirror_outcome = read_permaban_mirror_verified(path, owner_sid, pinned_cng_base_name);
         let env_res = read_seal_store_inner(path, owner_sid, pinned_cng_base_name);
-        let parseable_file_bans = extract_parseable_bans_from_files(path);
+        let parseable_file_bans = extract_parseable_bans_from_files_hardened(path, owner_sid);
         let verified_env_bans: &[String] = match &env_res {
             Ok((env, _, _, _)) => &env.last_good_permaban,
             Err(_) => &[],
         };
         match mirror_outcome {
             MirrorReadOutcome::Verified { bans, .. } => {
-                let merged = match &env_res {
-                    Ok(_) => sorted_union_permabans(&[verified_env_bans, &bans]),
-                    Err(_) => sorted_union_permabans(&[&bans, &parseable_file_bans]),
+                let verified_combined = sorted_union_permabans(&[verified_env_bans, &bans]);
+                let unverified_input: &[String] = if env_res.is_ok() {
+                    &[]
+                } else {
+                    &parseable_file_bans
                 };
+                let (verified_permaban, unverified_permaban, mirrored_permaban) =
+                    partition_verified_and_unverified_permabans(
+                        &verified_combined,
+                        unverified_input,
+                    );
                 SealStoreReadWithMirror {
                     result: env_res,
-                    mirrored_permaban: merged,
+                    verified_permaban,
+                    unverified_permaban,
+                    mirrored_permaban,
                 }
             }
             MirrorReadOutcome::StaleButSignatureVerified { bans, .. } => {
-                let merged =
-                    sorted_union_permabans(&[verified_env_bans, &bans, &parseable_file_bans]);
+                let verified_combined = sorted_union_permabans(&[verified_env_bans, &bans]);
+                let (verified_permaban, unverified_permaban, mirrored_permaban) =
+                    partition_verified_and_unverified_permabans(
+                        &verified_combined,
+                        &parseable_file_bans,
+                    );
                 let err = env_res.err().unwrap_or(SealStoreError::StaleGeneration);
                 SealStoreReadWithMirror {
                     result: Err(err),
-                    mirrored_permaban: merged,
+                    verified_permaban,
+                    unverified_permaban,
+                    mirrored_permaban,
                 }
             }
             MirrorReadOutcome::Failed(mirror_err) => {
-                // Fail closed whenever the mirror is deleted (alone or with seal file
-                // while TPM keys exist), truncated, emptied, tampered, or downgraded,
-                // while preserving the sorted union of any verified/parseable bans.
-                let merged = sorted_union_permabans(&[verified_env_bans, &parseable_file_bans]);
+                let (verified_permaban, unverified_permaban, mirrored_permaban) =
+                    partition_verified_and_unverified_permabans(
+                        verified_env_bans,
+                        &parseable_file_bans,
+                    );
                 SealStoreReadWithMirror {
                     result: Err(mirror_err),
-                    mirrored_permaban: merged,
+                    verified_permaban,
+                    unverified_permaban,
+                    mirrored_permaban,
                 }
             }
-            MirrorReadOutcome::AbsentClean => SealStoreReadWithMirror {
-                result: env_res,
-                mirrored_permaban: parseable_file_bans,
-            },
+            MirrorReadOutcome::AbsentClean => {
+                let (verified_permaban, unverified_permaban, mirrored_permaban) =
+                    partition_verified_and_unverified_permabans(
+                        verified_env_bans,
+                        &parseable_file_bans,
+                    );
+                SealStoreReadWithMirror {
+                    result: env_res,
+                    verified_permaban,
+                    unverified_permaban,
+                    mirrored_permaban,
+                }
+            }
         }
     }
 
@@ -2215,6 +2402,43 @@ mod tests {
                 "m.exe".to_string(),
                 "z.exe".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn partition_verified_and_unverified_permabans_separates_planted_bans() {
+        let verified = vec!["consent.exe".to_string()];
+        let parseable = vec![
+            "CONSENT.EXE".to_string(),
+            "planted-unverified.exe".to_string(),
+        ];
+        let (v, u, m) = partition_verified_and_unverified_permabans(&verified, &parseable);
+        assert_eq!(v, vec!["consent.exe".to_string()]);
+        assert_eq!(u, vec!["planted-unverified.exe".to_string()]);
+        assert_eq!(
+            m,
+            vec![
+                "consent.exe".to_string(),
+                "planted-unverified.exe".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn dpapi_path_rejects_implausible_generation_and_recovers_from_local_state() {
+        assert_eq!(plausible_generation(MAX_PLAUSIBLE_GENERATION + 1), None);
+        assert_eq!(plausible_generation(u64::MAX), None);
+        assert_eq!(
+            compute_dpapi_recovery_generation(Some(u64::MAX), Some(3)),
+            Ok(4)
+        );
+        assert_eq!(
+            compute_dpapi_recovery_generation(Some(MAX_PLAUSIBLE_GENERATION + 1), None),
+            Ok(1)
+        );
+        assert_eq!(
+            compute_dpapi_recovery_generation(None, Some(u64::MAX)),
+            Ok(1)
         );
     }
 

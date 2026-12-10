@@ -62,7 +62,7 @@ mod live_seal_tests {
         let bans = vec!["path:c:\\windows\\system32\\consent.exe".to_string()];
 
         let key1 = generate_seal_key_bytes().expect("generate key 1");
-        let (env1, strength1) = write_seal_store_next_generation(
+        let write1 = write_seal_store_next_generation(
             &store_path,
             &sid,
             key1.as_bytes(),
@@ -71,6 +71,9 @@ mod live_seal_tests {
             UserPresencePolicy::None,
         )
         .expect("write generation 1");
+        let env1 = write1.envelope;
+        let strength1 = write1.strength;
+        assert!(write1.superseded_key_delete_warnings.is_empty());
         assert_eq!(env1.generation, 1);
 
         let tpm_available = probe_tpm_provider_available();
@@ -159,7 +162,7 @@ mod live_seal_tests {
             assert_eq!(crash_read.mirrored_permaban, bans);
 
             let key3 = generate_seal_key_bytes().expect("generate key 3");
-            let (env3, strength3) = write_seal_store_next_generation(
+            let write3 = write_seal_store_next_generation(
                 &store_path,
                 &sid,
                 key3.as_bytes(),
@@ -168,6 +171,9 @@ mod live_seal_tests {
                 UserPresencePolicy::None,
             )
             .expect("write recovers cleanly past crash-window g2 to g3");
+            let env3 = write3.envelope;
+            let strength3 = write3.strength;
+            assert!(write3.superseded_key_delete_warnings.is_empty());
             assert_eq!(strength3, SealKeyStrength::CngKsp);
             assert_eq!(env3.generation, 3);
 
@@ -308,11 +314,16 @@ mod live_seal_tests {
             write_private_file_atomic(&mirror_path, &saved_gen3_mirror, &sid)
                 .expect("restore gen3 mirror");
 
-            // 10. Tampered unsigned generation `999_999` in envelope fails read while preserving
-            //     verified mirror bans, AND CANNOT advance next_generation past tpm_max + 1 (4)
-            //     or exhaust MAX_PLAUSIBLE_GENERATION.
+            // 10. Tampered unsigned generation `999_999` + attacker-planted unverified ban
+            //     in envelope:
+            //     - Fail-closed read sees planted ban ONLY in `unverified_permaban` and
+            //       `mirrored_permaban` (NOT `verified_permaban`).
+            //     - Recovery write ignores `999_999` (advances cleanly to gen 4) AND unions
+            //       ONLY `verified_permaban`, so the planted unverified ban is NEVER TPM-signed!
+            let planted_ban = "path:c:\\windows\\system32\\planted-unverified.exe".to_string();
             let mut high_env = read_env3.clone();
             high_env.generation = 999_999;
+            high_env.last_good_permaban.push(planted_ban.clone());
             let high_env_bytes = serde_json::to_vec_pretty(&high_env).expect("high env json");
             write_private_file_atomic(&store_path, &high_env_bytes, &sid).expect("write 999_999");
             let high_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
@@ -320,11 +331,16 @@ mod live_seal_tests {
                 high_read.result.err(),
                 Some(SealStoreError::AuthenticationFailed)
             );
-            assert_eq!(high_read.mirrored_permaban, bans);
+            assert_eq!(high_read.verified_permaban, bans);
+            assert_eq!(high_read.unverified_permaban, vec![planted_ban.clone()]);
+            assert_eq!(
+                high_read.mirrored_permaban,
+                vec![bans[0].clone(), planted_ban.clone()]
+            );
 
             let key4 = generate_seal_key_bytes().expect("generate key 4");
             let new_ban = "path:c:\\windows\\system32\\cmd.exe".to_string();
-            let (env4, strength4) = write_seal_store_next_generation(
+            let write4 = write_seal_store_next_generation(
                 &store_path,
                 &sid,
                 key4.as_bytes(),
@@ -333,15 +349,21 @@ mod live_seal_tests {
                 UserPresencePolicy::None,
             )
             .expect("recovery write ignores unsigned 999_999 and advances cleanly to gen 4");
+            let env4 = write4.envelope;
+            let strength4 = write4.strength;
+            assert!(write4.superseded_key_delete_warnings.is_empty());
             assert_eq!(strength4, SealKeyStrength::CngKsp);
             assert_eq!(env4.generation, 4);
             let expected_sorted = vec![new_ban.clone(), bans[0].clone()];
             assert_eq!(env4.last_good_permaban, expected_sorted);
+            assert!(!env4.last_good_permaban.contains(&planted_ban));
 
             let read4 = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
             let (read_env4, read_key4, _, _) = read4.result.expect("read gen 4");
             assert_eq!(read_env4.generation, 4);
             assert_eq!(read_key4.as_bytes(), key4.as_bytes());
+            assert_eq!(read4.verified_permaban, expected_sorted);
+            assert!(read4.unverified_permaban.is_empty());
             assert_eq!(read4.mirrored_permaban, expected_sorted);
 
             // 11. Delete BOTH desktop-lists.sealkey AND permaban mirror while TPM `<base>.auth.g4`
