@@ -948,42 +948,250 @@ public static class WindowsSecurityPrimitives
         }
     }
 
+    [SupportedOSPlatform("windows")]
+    public static bool VerifyDirectoryChainNoReparse(string directoryPath, int maxDepth = 32)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return false;
+        }
+        var full = Path.GetFullPath(directoryPath).TrimEnd('\\');
+        var current = full;
+        for (var depth = 0; depth < maxDepth && !string.IsNullOrEmpty(current); depth++)
+        {
+            if (current.Length <= 2 && current.EndsWith(':'))
+            {
+                break;
+            }
+            var attrs = NativeMethods.GetFileAttributesW(current);
+            if (attrs == NativeMethods.InvalidFileAttributes)
+            {
+                var err = Marshal.GetLastWin32Error();
+                if (err != NativeMethods.ErrorFileNotFound && err != NativeMethods.ErrorPathNotFound)
+                {
+                    return false;
+                }
+            }
+            else if ((attrs & NativeMethods.FileAttributeReparsePoint) != 0)
+            {
+                return false;
+            }
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            current = parent.TrimEnd('\\');
+        }
+        return true;
+    }
+
     /// <summary>
-    /// Atomically write <paramref name="data"/> to <paramref name="targetPath"/>
-    /// under an explicit owner-only <c>D:P</c> NTFS DACL, refusing reparse points
-    /// on the parent directory and target, flushing buffers, and replacing atomically
-    /// with <c>MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)</c>.
+    /// Open and read a regular file bounded to <paramref name="maxBytes"/> using an open handle
+    /// (<c>FILE_FLAG_OPEN_REPARSE_POINT</c>) so reparse-point, owner SID, and size checks are
+    /// bound to the exact file handle read (RFC 0028 W3 S13).
     /// </summary>
     [SupportedOSPlatform("windows")]
-    public static void WritePrivateFileAtomic(string targetPath, ReadOnlySpan<byte> data, string ownerSid)
+    public static (bool Exists, bool Ok, byte[]? Bytes, string? ErrorCode) ReadBoundedPrivateFile(
+        string filePath,
+        string expectedOwnerSid,
+        int maxBytes)
     {
         if (!OperatingSystem.IsWindows())
         {
-            throw new PlatformNotSupportedException("WritePrivateFileAtomic requires Windows.");
+            throw new PlatformNotSupportedException("ReadBoundedPrivateFile requires Windows.");
+        }
+        if (string.IsNullOrWhiteSpace(filePath) || !IsValidSid(expectedOwnerSid) || maxBytes <= 0)
+        {
+            return (false, false, null, "invalid-read-arguments");
+        }
+
+        var parent = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrEmpty(parent) || !VerifyDirectoryChainNoReparse(parent))
+        {
+            return (true, false, null, "reparse-point-refused");
+        }
+
+        var attrs = NativeMethods.GetFileAttributesW(filePath);
+        if (attrs == NativeMethods.InvalidFileAttributes)
+        {
+            var attrErr = Marshal.GetLastWin32Error();
+            if (attrErr is NativeMethods.ErrorFileNotFound or NativeMethods.ErrorPathNotFound)
+            {
+                return (false, true, null, null);
+            }
+            return (true, false, null, "file-read-failed");
+        }
+        if ((attrs & NativeMethods.FileAttributeReparsePoint) != 0)
+        {
+            return (true, false, null, "reparse-point-refused");
+        }
+        if ((attrs & NativeMethods.FileAttributeDirectory) != 0)
+        {
+            return (true, false, null, "not-a-regular-file");
+        }
+
+        var rawHandle = NativeMethods.CreateFileWNoSec(
+            filePath,
+            NativeMethods.GenericRead | NativeMethods.ReadControl,
+            NativeMethods.FileShareRead | NativeMethods.FileShareWrite | NativeMethods.FileShareDelete,
+            IntPtr.Zero,
+            NativeMethods.OpenExisting,
+            NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (rawHandle == NativeMethods.InvalidHandleValue || rawHandle == IntPtr.Zero)
+        {
+            var openErr = Marshal.GetLastWin32Error();
+            if (openErr is NativeMethods.ErrorFileNotFound or NativeMethods.ErrorPathNotFound)
+            {
+                return (false, true, null, null);
+            }
+            return (true, false, null, "file-open-failed");
+        }
+
+        using var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true);
+        if (!NativeMethods.GetFileInformationByHandle(safeFile.DangerousGetHandle(), out var fileInfo))
+        {
+            return (true, false, null, "file-stat-failed");
+        }
+        if ((fileInfo.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0)
+        {
+            return (true, false, null, "reparse-point-refused");
+        }
+        if ((fileInfo.dwFileAttributes & NativeMethods.FileAttributeDirectory) != 0)
+        {
+            return (true, false, null, "not-a-regular-file");
+        }
+
+        string sddl;
+        try
+        {
+            sddl = ReadHandleOwnerAndDaclSddl(safeFile, NativeMethods.SeFileObject);
+        }
+        catch
+        {
+            return (true, false, null, "file-acl-read-failed");
+        }
+        if (!ValidateRequiredOwnerSid(sddl, expectedOwnerSid))
+        {
+            return (true, false, null, "file-owner-mismatch");
+        }
+
+        var reportedSize = ((ulong)fileInfo.nFileSizeHigh << 32) | fileInfo.nFileSizeLow;
+        if (reportedSize > (ulong)maxBytes)
+        {
+            return (true, false, null, "file-too-large");
+        }
+
+        using var ms = new MemoryStream((int)Math.Min(reportedSize, 64 * 1024));
+        var chunk = new byte[8192];
+        var total = 0;
+        while (true)
+        {
+            var remaining = maxBytes - total;
+            var toRead = (uint)Math.Min(chunk.Length, remaining + 1);
+            if (!NativeMethods.ReadFile(safeFile.DangerousGetHandle(), chunk, toRead, out var read, IntPtr.Zero))
+            {
+                return (true, false, null, "file-read-failed");
+            }
+            if (read == 0)
+            {
+                break;
+            }
+            if (total + (int)read > maxBytes)
+            {
+                return (true, false, null, "file-too-large");
+            }
+            ms.Write(chunk, 0, (int)read);
+            total += (int)read;
+        }
+        return (true, true, ms.ToArray(), null);
+    }
+
+    [SupportedOSPlatform("windows")]
+    public static void WritePrivateFileAtomic(string targetPath, ReadOnlySpan<byte> data, string ownerSid) =>
+        WritePrivateFileAtomicWithBackup(targetPath, backupPath: null, data, ownerSid);
+
+    /// <summary>
+    /// Atomically write <paramref name="data"/> to <paramref name="targetPath"/> under an
+    /// explicit owner-only <c>O:&lt;sid&gt;D:P(A;;GA;;;&lt;sid&gt;)</c> NTFS DACL, refusing
+    /// reparse points across the directory chain, target, and optional <paramref name="backupPath"/>,
+    /// flushing via <c>FlushFileBuffers</c>, and atomically swapping via <c>ReplaceFileW</c>
+    /// (preserving/updating <paramref name="backupPath"/> with the same <c>D:P</c> DACL when
+    /// target exists; falling back to <c>MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)</c>
+    /// on initial creation).
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static void WritePrivateFileAtomicWithBackup(
+        string targetPath,
+        string? backupPath,
+        ReadOnlySpan<byte> data,
+        string ownerSid)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("WritePrivateFileAtomicWithBackup requires Windows.");
         }
         var parent = Path.GetDirectoryName(targetPath);
         if (string.IsNullOrEmpty(parent))
         {
             throw new ArgumentException("Target path must have a parent directory.", nameof(targetPath));
         }
+        if (!VerifyDirectoryChainNoReparse(parent))
+        {
+            throw new UnauthorizedAccessException("Parent directory chain contains a reparse point.");
+        }
+        if (backupPath is not null)
+        {
+            var backupParent = Path.GetDirectoryName(backupPath);
+            if (!string.Equals(
+                    Path.GetFullPath(parent).TrimEnd('\\'),
+                    Path.GetFullPath(backupParent ?? string.Empty).TrimEnd('\\'),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("Backup file must reside in the same directory as the target file.", nameof(backupPath));
+            }
+        }
 
         CreatePrivateDirectory(parent, ownerSid);
 
-        // If target already exists, verify it is not a reparse point and has owner-only D:P ACL.
+        var sddl = BuildUserOnlyFsSddl(ownerSid);
+        using var sd = CreateSecurityDescriptorFromSddl(sddl);
+
+        // If target already exists, verify non-reparse + owner SID and ensure its DACL is D:P
+        // before ReplaceFileW so both the replaced target and .bak retain owner-only D:P ACLs.
         var existingAttrs = NativeMethods.GetFileAttributesW(targetPath);
-        if (existingAttrs != NativeMethods.InvalidFileAttributes)
+        var targetExists = existingAttrs != NativeMethods.InvalidFileAttributes;
+        if (targetExists)
         {
             if ((existingAttrs & NativeMethods.FileAttributeReparsePoint) != 0
-                || !VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                || (existingAttrs & NativeMethods.FileAttributeDirectory) != 0)
             {
-                throw new UnauthorizedAccessException("Refusing to overwrite target file failing reparse or owner-only D:P ACL checks.");
+                throw new UnauthorizedAccessException("Refusing to overwrite target file failing reparse check.");
+            }
+            EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, sd);
+        }
+
+        if (backupPath is not null)
+        {
+            var bakAttrs = NativeMethods.GetFileAttributesW(backupPath);
+            if (bakAttrs != NativeMethods.InvalidFileAttributes)
+            {
+                if ((bakAttrs & NativeMethods.FileAttributeReparsePoint) != 0
+                    || (bakAttrs & NativeMethods.FileAttributeDirectory) != 0)
+                {
+                    throw new UnauthorizedAccessException("Refusing to overwrite backup file failing reparse check.");
+                }
+                var bakSddl = ReadPathOwnerAndDaclSddl(backupPath);
+                if (!ValidateRequiredOwnerSid(bakSddl, ownerSid))
+                {
+                    throw new UnauthorizedAccessException("Refusing to overwrite backup file owned by another user.");
+                }
             }
         }
 
         var tmpName = $"{Path.GetFileName(targetPath)}.tmp-{Guid.NewGuid():N}";
         var tmpPath = Path.Combine(parent, tmpName);
-        var sddl = BuildUserOnlyFsSddl(ownerSid);
-        using var sd = CreateSecurityDescriptorFromSddl(sddl);
         var sa = new NativeMethods.SECURITY_ATTRIBUTES
         {
             nLength = Marshal.SizeOf<NativeMethods.SECURITY_ATTRIBUTES>(),
@@ -995,7 +1203,7 @@ public static class WindowsSecurityPrimitives
         {
             var handle = NativeMethods.CreateFileW(
                 tmpPath,
-                NativeMethods.GenericWrite,
+                NativeMethods.GenericWrite | NativeMethods.ReadControl,
                 0,
                 ref sa,
                 NativeMethods.CreateNew,
@@ -1007,14 +1215,21 @@ public static class WindowsSecurityPrimitives
             }
             using (var safeFile = new SafeFileHandle(handle, ownsHandle: true))
             {
+                var tmpSddl = ReadHandleOwnerAndDaclSddl(safeFile, NativeMethods.SeFileObject);
+                if (!ValidateUserOnlyFsSddl(tmpSddl, ownerSid))
+                {
+                    throw new UnauthorizedAccessException("Temp file failed owner-only D:P ACL verification.");
+                }
+
                 var buffer = data.ToArray();
                 var writtenTotal = 0;
                 while (writtenTotal < buffer.Length)
                 {
+                    var slice = writtenTotal == 0 ? buffer : buffer.AsSpan(writtenTotal).ToArray();
                     if (!NativeMethods.WriteFile(
                             safeFile.DangerousGetHandle(),
-                            buffer.AsSpan(writtenTotal).ToArray(),
-                            (uint)(buffer.Length - writtenTotal),
+                            slice,
+                            (uint)slice.Length,
                             out var written,
                             IntPtr.Zero) || written == 0)
                     {
@@ -1028,12 +1243,47 @@ public static class WindowsSecurityPrimitives
                 }
             }
 
-            if (!NativeMethods.MoveFileExW(
-                    tmpPath,
-                    targetPath,
-                    NativeMethods.MovefileReplaceExisting | NativeMethods.MovefileWriteThrough))
+            if (targetExists)
             {
-                throw new IOException($"MoveFileExW failed (err={Marshal.GetLastWin32Error()}).");
+                if (!NativeMethods.ReplaceFileW(
+                        targetPath,
+                        tmpPath,
+                        backupPath,
+                        NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    throw new IOException($"ReplaceFileW failed (err={Marshal.GetLastWin32Error()}).");
+                }
+                // ReplaceFileW copies ACLs internally with SE_DACL_AUTO_INHERITED (D:PAI);
+                // re-apply the exact protected owner-only D:P security descriptor via open handle.
+                EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, sd);
+                if (!VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                {
+                    throw new UnauthorizedAccessException("Replaced target file failed owner-only D:P ACL verification.");
+                }
+                if (backupPath is not null)
+                {
+                    EnsureExistingFileNonReparseAndDpDacl(backupPath, ownerSid, sd);
+                    if (!VerifyPathNoReparseAndOwnerDacl(backupPath, ownerSid))
+                    {
+                        throw new UnauthorizedAccessException("Backup file failed owner-only D:P ACL verification.");
+                    }
+                }
+            }
+            else
+            {
+                if (!NativeMethods.MoveFileExW(
+                        tmpPath,
+                        targetPath,
+                        NativeMethods.MovefileReplaceExisting | NativeMethods.MovefileWriteThrough))
+                {
+                    throw new IOException($"MoveFileExW failed (err={Marshal.GetLastWin32Error()}).");
+                }
+                if (!VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                {
+                    throw new UnauthorizedAccessException("Created target file failed owner-only D:P ACL verification.");
+                }
             }
         }
         catch
@@ -1050,6 +1300,49 @@ public static class WindowsSecurityPrimitives
                 // Best-effort cleanup of temp file.
             }
             throw;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EnsureExistingFileNonReparseAndDpDacl(
+        string filePath,
+        string ownerSid,
+        SafeLocalAllocHandle dpSecurityDescriptor)
+    {
+        var rawHandle = NativeMethods.CreateFileWNoSec(
+            filePath,
+            NativeMethods.ReadControl | NativeMethods.WriteDac,
+            NativeMethods.FileShareRead | NativeMethods.FileShareWrite | NativeMethods.FileShareDelete,
+            IntPtr.Zero,
+            NativeMethods.OpenExisting,
+            NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (rawHandle == NativeMethods.InvalidHandleValue || rawHandle == IntPtr.Zero)
+        {
+            throw new UnauthorizedAccessException($"Failed to open existing target for ACL verification (err={Marshal.GetLastWin32Error()}).");
+        }
+        using var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true);
+        if (!NativeMethods.GetFileInformationByHandle(safeFile.DangerousGetHandle(), out var info)
+            || (info.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0
+            || (info.dwFileAttributes & NativeMethods.FileAttributeDirectory) != 0)
+        {
+            throw new UnauthorizedAccessException("Refusing to overwrite target file failing handle reparse check.");
+        }
+        var currentSddl = ReadHandleOwnerAndDaclSddl(safeFile, NativeMethods.SeFileObject);
+        if (!ValidateRequiredOwnerSid(currentSddl, ownerSid))
+        {
+            throw new UnauthorizedAccessException("Refusing to overwrite target file owned by another user.");
+        }
+        if (ValidateUserOnlyFsSddl(currentSddl, ownerSid))
+        {
+            return;
+        }
+        if (!NativeMethods.SetKernelObjectSecurity(
+                safeFile.DangerousGetHandle(),
+                NativeMethods.DaclSecurityInformation,
+                dpSecurityDescriptor.DangerousGetHandle()))
+        {
+            throw new UnauthorizedAccessException($"Failed to tighten existing target DACL to owner-only D:P (err={Marshal.GetLastWin32Error()}).");
         }
     }
 
@@ -1197,15 +1490,43 @@ public static class WindowsSecurityPrimitives
         internal const int TokenIntegrityLevel = 25;
         internal const int TokenIsAppContainer = 29;
         internal const uint InvalidFileAttributes = 0xFFFFFFFF;
+        internal const uint FileAttributeDirectory = 0x00000010;
         internal const uint FileAttributeReparsePoint = 0x00000400;
         internal const uint FileAttributeNormal = 0x00000080;
+        internal const uint FileFlagOpenReparsePoint = 0x00200000;
         internal const uint FileFlagWriteThrough = 0x80000000;
+        internal const uint GenericRead = 0x80000000;
         internal const uint GenericWrite = 0x40000000;
+        internal const uint ReadControl = 0x00020000;
+        internal const uint WriteDac = 0x00040000;
+        internal const uint FileShareRead = 0x00000001;
+        internal const uint FileShareWrite = 0x00000002;
+        internal const uint FileShareDelete = 0x00000004;
         internal const uint CreateNew = 1;
+        internal const uint OpenExisting = 3;
         internal const uint MovefileReplaceExisting = 0x00000001;
         internal const uint MovefileWriteThrough = 0x00000008;
+        internal const uint ReplacefileWriteThrough = 0x00000001;
+        internal const uint ReplacefileIgnoreMergeErrors = 0x00000002;
+        internal const int ErrorFileNotFound = 2;
+        internal const int ErrorPathNotFound = 3;
         internal const int ErrorAlreadyExists = 183;
         internal static readonly IntPtr InvalidHandleValue = new(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint dwFileAttributes;
+            public FILETIME ftCreationTime;
+            public FILETIME ftLastAccessTime;
+            public FILETIME ftLastWriteTime;
+            public uint dwVolumeSerialNumber;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint nNumberOfLinks;
+            public uint nFileIndexHigh;
+            public uint nFileIndexLow;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct SECURITY_ATTRIBUTES
@@ -1415,6 +1736,31 @@ public static class WindowsSecurityPrimitives
             uint dwFlagsAndAttributes,
             IntPtr hTemplateFile);
 
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern IntPtr CreateFileWNoSec(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetFileInformationByHandle(
+            IntPtr hFile,
+            out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ReadFile(
+            IntPtr hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
+            IntPtr lpOverlapped);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool WriteFile(
@@ -1431,5 +1777,22 @@ public static class WindowsSecurityPrimitives
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ReplaceFileW(
+            string lpReplacedFileName,
+            string lpReplacementFileName,
+            string? lpBackupFileName,
+            uint dwReplaceFlags,
+            IntPtr lpExclude,
+            IntPtr lpReserved);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetKernelObjectSecurity(
+            IntPtr Handle,
+            uint SecurityInformation,
+            IntPtr SecurityDescriptor);
     }
 }

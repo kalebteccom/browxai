@@ -36,6 +36,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private SingleInstanceGuard? _singleInstance;
     private DaemonSupervisor? _supervisor;
     private OperatorPipeServer? _boundOperatorServer;
+    private DaemonSettingsWriter? _settingsWriter;
+    private DesktopUsageStore? _usageStore;
     private StartupRegistration? _startupRegistration;
     private WindowsOwnerAuthenticator? _authenticator;
     private OperatorPromptFlow? _promptFlow;
@@ -101,15 +103,17 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 ? MsixStartupTaskBackend.Instance
                 : null);
 
-        // UI review item 10: Always Allow stays honestly hidden in W2d until the W3 Windows Settings
-        // pane and sealed daemon-settings writer land, so the checkbox and Settings path are never
-        // offered when persistence is unavailable.
+        // Dynamic runtime P8 offer gate: desktopAppsPaneWired stays false in W3b1 until
+        // DesktopAppsPane.xaml removal UI lands in W3c1 (which flips desktopAppsPaneWired: true).
+        _usageStore = new DesktopUsageStore(_stateDirectory, windowsSelf: _selfIdentity);
         _promptFlow = new OperatorPromptFlow(
             platform: DoctorFindingPlatform.Windows,
             windowsSelf: _selfIdentity,
             alwaysAllowOfferEnabled: false,
+            highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
             asyncDesktopFacts: true,
-            strings: _strings);
+            strings: _strings,
+            alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled);
 
         _supervisor = new DaemonSupervisor(
             BuildSupervisorConfig(),
@@ -317,6 +321,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             _sealFailureCode = outcome.EffectiveRecord?.SettingsFile.SealFailureCode;
             if (outcome.Ok)
             {
+                RefreshSettingsWriter();
                 BindOperatorPipeServer(_supervisor.OperatorServer);
                 _feedback = null;
             }
@@ -578,6 +583,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private void OnDesktopOpenNoticeReceived(OperatorDesktopOpenNotice notice) =>
         EnqueueUi(() =>
         {
+            ObserveTask(Task.Run(() => RecordNoticeUsage(notice.App)));
             var rawLabel = OperatorPromptModel.FormatWindowsCanonicalIdentity(notice.App) ?? notice.App;
             var toast = HostStringRenderer.FormatDesktopOpenNotice(_strings, rawLabel);
             _toastAdapter?.TryShow(toast);
@@ -627,7 +633,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                     break;
 
                 case PromptUIEffectKind.PersistAlwaysAllow when effect.Id is not null && effect.AppIdentity is not null:
-                    ObserveTask(PersistAlwaysAllowAsync(effect.Id, effect.AppIdentity));
+                    ObserveTask(PersistAlwaysAllowAsync(effect.Id, effect.AppIdentity, effect.PersistGrant));
                     break;
 
                 case PromptUIEffectKind.CancelPersistence:
@@ -787,15 +793,58 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         });
     }
 
-    private Task PersistAlwaysAllowAsync(string requestId, string appIdentity)
+    private bool EvaluateAlwaysAllowOfferEnabled() =>
+        AlwaysAllowOfferRuntimeGate.Evaluate(
+            desktopAppsPaneWired: false,
+            sealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
+            isConfigReadOnly: _supervisor?.IsConfigReadOnly == true);
+
+    private void RefreshSettingsWriter()
     {
-        // Always Allow is hidden in W2d (alwaysAllowOfferEnabled: false) until W3 companion Settings lands;
-        // if ever reached defensively, fail closed honestly without claiming a sealed write succeeded.
-        var canMutate = _supervisor?.CanMutateSettings() == true && !string.IsNullOrWhiteSpace(appIdentity);
-        if (canMutate)
+        _settingsWriter?.Dispose();
+        _settingsWriter = null;
+        var sealClient = _supervisor?.CreateSealClient();
+        if (sealClient is null)
         {
-            // Sealed persistence writer lands with W3 companion Settings.
+            return;
         }
+        _settingsWriter = new DaemonSettingsWriter(
+            stateDirectory: _stateDirectory,
+            sealClient: sealClient,
+            isConfigReadOnlyProvider: () => _supervisor?.IsConfigReadOnly == true,
+            pathResolver: WindowsPathResolver.Default,
+            windowsSelf: _selfIdentity);
+    }
+
+    private void RecordNoticeUsage(string appIdentity)
+    {
+        var store = _usageStore;
+        if (store is null || string.IsNullOrWhiteSpace(appIdentity))
+        {
+            return;
+        }
+        var outcome = store.RecordUse(appIdentity, forceWrite: false);
+        if (!outcome.Ok)
+        {
+            // Usage cache is advisory only; never fail an R5 open notice on usage write errors.
+        }
+    }
+
+    private async Task PersistAlwaysAllowAsync(
+        string requestId,
+        string appIdentity,
+        AlwaysAllowPersistGrant? persistGrant)
+    {
+        var outcome = await AlwaysAllowPersistenceCoordinator
+            .ExecuteAsync(
+                grant: persistGrant,
+                requestId: requestId,
+                appIdentity: appIdentity,
+                writer: _settingsWriter,
+                operatorSender: _boundOperatorServer,
+                usageStore: _usageStore,
+                effectivePermabanIds: _supervisor?.LastEnforcedPermaban)
+            .ConfigureAwait(false);
 
         EnqueueUi(() =>
         {
@@ -803,10 +852,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             {
                 return;
             }
-            var effects = _promptFlow.PersistenceFinished(requestId, DesktopAlwaysAllowPersistResult.Failed);
+            var effects = _promptFlow.PersistenceFinished(requestId, outcome.PersistResult);
             ApplyPromptEffects(effects);
         });
-        return Task.CompletedTask;
     }
 
     private async Task SendOperatorAnswerAsync(string requestId, OperatorUIAnswer answer)
@@ -994,6 +1042,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _toastAdapter?.Dispose();
         _toastAdapter = null;
 
+        _settingsWriter?.Dispose();
+        _settingsWriter = null;
+
         if (_supervisor is not null)
         {
             await _supervisor.DisposeAsync().ConfigureAwait(false);
@@ -1029,6 +1080,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _trayIcon = null;
         _toastAdapter?.Dispose();
         _toastAdapter = null;
+        _settingsWriter?.Dispose();
+        _settingsWriter = null;
         _supervisor?.Dispose();
         _supervisor = null;
         _singleInstance?.Dispose();

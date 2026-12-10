@@ -1,0 +1,1261 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Browxai.Core;
+using Browxai.Platform.Windows;
+using Xunit;
+
+namespace Browxai.Core.Tests;
+
+/// <summary>
+/// Unit and live Windows NTFS integration tests for RFC 0028 Slice W3b1:
+/// <see cref="DaemonSettingsWriter"/>, <see cref="DesktopUsageStore"/>,
+/// <see cref="AlwaysAllowPersistenceCoordinator"/>, and
+/// <see cref="OperatorPipeServer.SendDesktopListsAsync"/> (S1, S5, S6, S7, S8, S9, S13).
+/// </summary>
+public sealed class WindowsDaemonSettingsWriterTests
+{
+    private const string SampleAppA = @"path:C:\Tools\Editor\editor.exe";
+    private const string SampleAppB = @"path:C:\Tools\Notes\notes.exe";
+    private const string SampleBanA = @"path:C:\Tools\Banned\blocked.exe";
+    private const string SampleBanB = @"path:C:\Tools\Banned\extra-ban.exe";
+    private const string SampleUnverifiedBan = @"path:C:\Tools\Tampered\unverified-ban.exe";
+    private const string SampleTamperedAllow = @"path:C:\Tools\Tampered\sneaky.exe";
+    private const string SampleHighReachApp = @"path:C:\Tools\Shell\wt.exe";
+    private const string PipeTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    private sealed class StubOwnerAuthenticator : IOwnerAuthenticator
+    {
+        public OwnerAuthenticationResult Result { get; set; } = OwnerAuthenticationResult.Authenticated;
+        public OwnerAuthenticationResult Authenticate(string reason) => Result;
+    }
+
+    private sealed class FakeSealClient : IHelperSealClient
+    {
+        private byte[] _key;
+        public ulong Generation { get; private set; }
+        public SealKeyStoreReadKind StoreKind { get; set; } = SealKeyStoreReadKind.Present;
+        public SealKeyStrength Strength { get; set; } = SealKeyStrength.CngKsp;
+        public string? ReadErrorCode { get; set; }
+        public string? WriteErrorCode { get; set; }
+        public VerifiedPermabanSet VerifiedPermaban { get; set; } = VerifiedPermabanSet.Empty;
+        public List<string> UnverifiedPermaban { get; set; } = [];
+        public int WriteCallCount { get; private set; }
+        public int RotateCallCount { get; private set; }
+        public VerifiedPermabanSet? LastWriteVerifiedPermaban { get; private set; }
+        public Action<ulong>? OnAfterSealMutate { get; set; }
+
+        public FakeSealClient(ulong initialGeneration = 1, byte[]? initialKey = null)
+        {
+            Generation = initialGeneration;
+            _key = initialKey ?? CreateDeterministicKey(0x31);
+        }
+
+        public Task<HelperSealReadOutcome> ReadSealAsync(CancellationToken ct = default)
+        {
+            var enforced = VerifiedPermabanSet.MergeEnforcedPermaban(VerifiedPermaban, UnverifiedPermaban);
+            if (StoreKind == SealKeyStoreReadKind.Missing)
+            {
+                return Task.FromResult(new HelperSealReadOutcome(
+                    SealKeyStoreRead.Missing,
+                    null,
+                    false,
+                    VerifiedPermaban,
+                    UnverifiedPermaban.ToList(),
+                    enforced,
+                    null));
+            }
+            if (StoreKind == SealKeyStoreReadKind.Locked)
+            {
+                return Task.FromResult(new HelperSealReadOutcome(
+                    SealKeyStoreRead.Locked,
+                    Strength,
+                    false,
+                    VerifiedPermaban,
+                    UnverifiedPermaban.ToList(),
+                    enforced,
+                    ReadErrorCode ?? "seal-store-locked"));
+            }
+            if (StoreKind == SealKeyStoreReadKind.Unreadable)
+            {
+                return Task.FromResult(new HelperSealReadOutcome(
+                    SealKeyStoreRead.Unreadable(ReadErrorCode ?? "seal-store-unreadable"),
+                    Strength,
+                    false,
+                    VerifiedPermaban,
+                    UnverifiedPermaban.ToList(),
+                    enforced,
+                    ReadErrorCode ?? "seal-store-unreadable"));
+            }
+
+            var keyCopy = (byte[])_key.Clone();
+            var record = new SealKeyStoreRecord(keyCopy, Generation, VerifiedPermaban.Entries, Strength);
+            return Task.FromResult(new HelperSealReadOutcome(
+                SealKeyStoreRead.Present(record),
+                Strength,
+                false,
+                VerifiedPermaban,
+                UnverifiedPermaban.ToList(),
+                enforced,
+                null));
+        }
+
+        public Task<HelperSealMutateOutcome> WriteSealAsync(
+            VerifiedPermabanSet verifiedPermaban,
+            string userPresence = "best-effort",
+            CancellationToken ct = default)
+        {
+            WriteCallCount++;
+            LastWriteVerifiedPermaban = verifiedPermaban;
+            if (WriteErrorCode is not null)
+            {
+                return Task.FromResult(new HelperSealMutateOutcome(false, ErrorCode: WriteErrorCode));
+            }
+            Generation++;
+            StoreKind = SealKeyStoreReadKind.Present;
+            VerifiedPermaban = verifiedPermaban;
+            var keyCopy = (byte[])_key.Clone();
+            OnAfterSealMutate?.Invoke(Generation);
+            return Task.FromResult(new HelperSealMutateOutcome(
+                Ok: true,
+                KeyBytes: keyCopy,
+                Generation: Generation,
+                Strength: Strength,
+                KeyCheckValue: DesktopSealModel.ComputeKeyCheckValue(keyCopy),
+                VerifiedPermaban: verifiedPermaban,
+                Warnings: [],
+                MustRotateKey: false,
+                ErrorCode: null));
+        }
+
+        public Task<HelperSealMutateOutcome> RotateSealAsync(
+            VerifiedPermabanSet verifiedPermaban,
+            string userPresence = "best-effort",
+            CancellationToken ct = default)
+        {
+            RotateCallCount++;
+            LastWriteVerifiedPermaban = verifiedPermaban;
+            if (WriteErrorCode is not null)
+            {
+                return Task.FromResult(new HelperSealMutateOutcome(false, ErrorCode: WriteErrorCode));
+            }
+            _key = CreateDeterministicKey((byte)(0x40 + RotateCallCount));
+            Generation++;
+            StoreKind = SealKeyStoreReadKind.Present;
+            VerifiedPermaban = verifiedPermaban;
+            var keyCopy = (byte[])_key.Clone();
+            OnAfterSealMutate?.Invoke(Generation);
+            return Task.FromResult(new HelperSealMutateOutcome(
+                Ok: true,
+                KeyBytes: keyCopy,
+                Generation: Generation,
+                Strength: Strength,
+                KeyCheckValue: DesktopSealModel.ComputeKeyCheckValue(keyCopy),
+                VerifiedPermaban: verifiedPermaban,
+                Warnings: [],
+                MustRotateKey: false,
+                ErrorCode: null));
+        }
+
+        public Task<HelperSealStatusOutcome> GetStatusAsync(CancellationToken ct = default) =>
+            Task.FromResult(new HelperSealStatusOutcome(
+                Ok: StoreKind is SealKeyStoreReadKind.Present or SealKeyStoreReadKind.Missing,
+                TpmAvailable: Strength == SealKeyStrength.CngKsp,
+                TpmProbeState: "ready",
+                Strength: Strength,
+                StorePresent: StoreKind == SealKeyStoreReadKind.Present,
+                Generation: StoreKind == SealKeyStoreReadKind.Present ? Generation : null,
+                VerifiedPermaban: VerifiedPermaban,
+                UnverifiedPermaban: UnverifiedPermaban.ToList(),
+                EnforcedPermaban: VerifiedPermabanSet.MergeEnforcedPermaban(VerifiedPermaban, UnverifiedPermaban),
+                ErrorCode: ReadErrorCode));
+
+        private static byte[] CreateDeterministicKey(byte seed)
+        {
+            var buf = new byte[DesktopSealModel.SealKeyBytes];
+            for (var i = 0; i < buf.Length; i++)
+            {
+                buf[i] = (byte)((seed + i * 7) & 0xFF);
+            }
+            return buf;
+        }
+    }
+
+    private sealed class FaultInjectingFileStore : IPrivateSettingsFileStore
+    {
+        private readonly IPrivateSettingsFileStore _inner;
+        public bool FailNextWriteWithIo { get; set; }
+        public int WriteSuccessCount { get; private set; }
+        public Action<string>? OnAfterWriteSuccess { get; set; }
+
+        public FaultInjectingFileStore(IPrivateSettingsFileStore? inner = null)
+        {
+            _inner = inner ?? WindowsPrivateSettingsFileStore.Default;
+        }
+
+        public PrivateFileReadResult ReadBounded(string filePath, int maxBytes) =>
+            _inner.ReadBounded(filePath, maxBytes);
+
+        public void WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
+        {
+            if (FailNextWriteWithIo)
+            {
+                FailNextWriteWithIo = false;
+                throw new IOException("Injected ReplaceFileW failure after seal-write.");
+            }
+            _inner.WriteAtomicWithBackup(filePath, backupPath, data);
+            WriteSuccessCount++;
+            OnAfterWriteSuccess?.Invoke(filePath);
+        }
+    }
+
+    private sealed class RecordingDesktopListsSender : IOperatorDesktopListsSender
+    {
+        public bool IsReady { get; set; } = true;
+        public bool ShouldSucceed { get; set; } = true;
+        public List<OperatorDesktopLists> SentLists { get; } = [];
+        public Action<OperatorDesktopLists>? OnSend { get; set; }
+
+        public Task<bool> SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default)
+        {
+            SentLists.Add(lists);
+            OnSend?.Invoke(lists);
+            return Task.FromResult(IsReady && ShouldSucceed);
+        }
+    }
+
+    private static string CreateTempStateDir(out string rootToClean)
+    {
+        rootToClean = Path.Combine(Path.GetTempPath(), $"browxai-w3b1-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootToClean);
+        // Leave leaf directory non-existent so CreatePrivateDirectory creates it with owner-only D:P ACL on Windows.
+        return Path.Combine(rootToClean, "Browxai");
+    }
+
+    private static void CleanupDir(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    private static OwnerAuthProof MintProof(byte[]? beforeBytes, DaemonSettings proposed, Func<long>? clock = null)
+    {
+        var encoded = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(proposed, DoctorFindingPlatform.Windows);
+        Assert.True(encoded.IsSuccess, $"Proposed settings failed encode: {encoded.Error?.Code}");
+        var digest = OwnerAuthAndGateModel.ComputeChangeDigest(beforeBytes ?? [], encoded.Bytes!);
+        var res = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(),
+            "Approve test settings write",
+            digest,
+            clock);
+        Assert.True(res.IsAuthenticated);
+        return res.Proof!;
+    }
+
+    private static (OperatorPromptFlow Flow, AlwaysAllowPersistGrant Grant, OperatorRequest Request) MintGrantViaPromptFlow(
+        string requestId,
+        string appIdentity,
+        Func<long>? clock = null)
+    {
+        var flow = new OperatorPromptFlow(
+            platform: DoctorFindingPlatform.Windows,
+            alwaysAllowOfferEnabled: true,
+            highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
+            asyncDesktopFacts: true,
+            monotonicNowMs: clock);
+        var req = new OperatorRequest(
+            Id: requestId,
+            Session: "session-w3b1",
+            Kind: OperatorPromptKind.Approval,
+            Scope: "native_desktop_app",
+            Tool: "open_session",
+            Summary: "open app",
+            Prompt: "",
+            Choices: [],
+            Answers: [OperatorDecision.Approve, OperatorDecision.Deny],
+            GrantScopes: ["session"],
+            Truncated: false,
+            OmittedChoices: 0,
+            DaemonTimeoutMs: 90_000,
+            App: appIdentity,
+            Category: "",
+            Rememberable: true);
+
+        var e1 = flow.Present(req);
+        Assert.Contains(e1, e => e.Kind == PromptUIEffectKind.ResolveAppFacts);
+
+        var facts = new DesktopAppFacts(
+            "Editor",
+            DesktopAppSigner.Authenticode("Example Publisher", new string('a', 64)));
+        var e2 = flow.FactsResolved(requestId, facts);
+        Assert.Contains(e2, e => e.Kind == PromptUIEffectKind.Show && e.Content!.CanRemember);
+
+        var e3 = flow.AlertReturned(requestId, new PromptReturn(PromptPress.Button(1), RememberAlways: true));
+        var authEffect = Assert.Single(e3, e => e.Kind == PromptUIEffectKind.Authenticate);
+
+        var authResult = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(),
+            authEffect.AuthReason!,
+            authEffect.AuthChangeDigest!,
+            clock);
+        var e4 = flow.AuthenticationFinished(requestId, authResult);
+        var persistEffect = Assert.Single(e4, e => e.Kind == PromptUIEffectKind.PersistAlwaysAllow);
+        Assert.NotNull(persistEffect.PersistGrant);
+        return (flow, persistEffect.PersistGrant!, req);
+    }
+
+    // --- 1. Live Windows NTFS atomic D:P replace + .bak + RID-500 LA compatibility ---
+
+    [Fact]
+    public void Rid500LocalAdminSddlAliasAcceptedStrictlyForRid500Sid()
+    {
+        const string rid500Sid = "S-1-5-21-123456789-987654321-111222333-500";
+        const string normalUserSid = "S-1-5-21-123456789-987654321-111222333-1001";
+
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", rid500Sid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl($"O:{rid500Sid}D:P(A;;GA;;;{rid500Sid})", rid500Sid));
+        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAG:BAD:P(A;;FA;;;LA)", rid500Sid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x0012019b;;;LA)", rid500Sid, singleInstance: true));
+
+        // Normal non-RID-500 user MUST still strictly reject LA ownership or ACEs!
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", normalUserSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;FA;;;LA)", normalUserSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x0012019b;;;LA)", normalUserSid, singleInstance: true));
+    }
+
+    [Fact]
+    public async Task LiveNtfsAtomicDpWriteAndBackupReplacementEnforcesOwnerOnlyAcls()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await RunLiveNtfsAtomicDpWriteTestWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunLiveNtfsAtomicDpWriteTestWin32()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var ownSid = WindowsSecurityPrimitives.GetCurrentUserSid();
+            var sealClient = new FakeSealClient(initialGeneration: 0) { StoreKind = SealKeyStoreReadKind.Missing };
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient);
+
+            // First write: initial creation (MoveFileExW fallback) creates D:P directory + target.
+            var first = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            var firstRes = await writer.WriteSettingsAsync(null, first);
+            Assert.True(firstRes.Ok, $"First write failed: {firstRes.ErrorCode} {firstRes.Detail}");
+            Assert.Equal(1UL, firstRes.SealGeneration);
+            Assert.True(File.Exists(writer.SettingsPath));
+            Assert.False(File.Exists(writer.BackupPath));
+
+            Assert.True(WindowsSecurityPrimitives.VerifyPathNoReparseAndOwnerDacl(stateDir, ownSid));
+            Assert.True(WindowsSecurityPrimitives.VerifyPathNoReparseAndOwnerDacl(writer.SettingsPath, ownSid));
+            var targetSddl1 = WindowsSecurityPrimitives.ReadPathOwnerAndDaclSddl(writer.SettingsPath);
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(targetSddl1, ownSid));
+
+            // Second write: ReplaceFileW atomically swaps target AND creates D:P .bak with exact prior bytes.
+            var second = firstRes.WrittenSettings!.Clone();
+            second.DesktopListsGeneration = null;
+            second.DesktopListsSeal = null;
+            second.DesktopPermaban = [.. second.DesktopPermaban!, new DesktopPermabanEntry(SampleBanB, "2026-04-20T12:05:00Z")];
+
+            var secondRes = await writer.WriteSettingsAsync(firstRes.WrittenBytes, second);
+            Assert.True(secondRes.Ok, $"Second write failed: {secondRes.ErrorCode} {secondRes.Detail}");
+            Assert.Equal(2UL, secondRes.SealGeneration);
+            Assert.True(File.Exists(writer.SettingsPath));
+            Assert.True(File.Exists(writer.BackupPath));
+
+            var targetSddl2 = WindowsSecurityPrimitives.ReadPathOwnerAndDaclSddl(writer.SettingsPath);
+            var backupSddl = WindowsSecurityPrimitives.ReadPathOwnerAndDaclSddl(writer.BackupPath);
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(targetSddl2, ownSid));
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(backupSddl, ownSid));
+            Assert.Equal(firstRes.WrittenBytes, File.ReadAllBytes(writer.BackupPath));
+            Assert.Equal(secondRes.WrittenBytes, File.ReadAllBytes(writer.SettingsPath));
+
+            // Zero stray temp files left behind.
+            var tempFiles = Directory.GetFiles(stateDir, "*.tmp-*");
+            Assert.Empty(tempFiles);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 2. Live NTFS junction / reparse-point refusal & 8 MiB read cap ---
+
+    [Fact]
+    public async Task LiveNtfsReparsePointJunctionIsRefusedOnReadAndWrite()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await RunLiveNtfsJunctionRefusalTestWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunLiveNtfsJunctionRefusalTestWin32()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"browxai-w3b1-junc-{Guid.NewGuid():N}");
+        var realDir = Path.Combine(root, "real");
+        var junctionDir = Path.Combine(root, "junction");
+        Directory.CreateDirectory(realDir);
+
+        try
+        {
+            var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            var psi = new ProcessStartInfo
+            {
+                FileName = cmdExe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add("mklink");
+            psi.ArgumentList.Add("/J");
+            psi.ArgumentList.Add(junctionDir);
+            psi.ArgumentList.Add(realDir);
+            using var proc = Process.Start(psi)!;
+            proc.WaitForExit(5_000);
+            Assert.Equal(0, proc.ExitCode);
+
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+            using var writer = new DaemonSettingsWriter(junctionDir, sealClient);
+
+            var readRes = await writer.ReadSettingsWithSealAsync();
+            Assert.False(readRes.Ok);
+            Assert.Equal("reparse-point-refused", readRes.ErrorCode);
+
+            var proposed = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            var writeRes = await writer.WriteSettingsAsync(null, proposed);
+            Assert.False(writeRes.Ok);
+            Assert.Equal("reparse-point-refused", writeRes.ErrorCode);
+            Assert.Equal(0, sealClient.WriteCallCount);
+            Assert.False(File.Exists(Path.Combine(realDir, DaemonSettingsWriter.SettingsFileName)));
+
+            // DesktopUsageStore MUST also refuse junctioned directory!
+            var usageStore = new DesktopUsageStore(junctionDir);
+            var usageRead = usageStore.Read();
+            Assert.False(usageRead.Ok);
+            Assert.Equal("reparse-point-refused", usageRead.ErrorCode);
+
+            var usageWrite = usageStore.RecordUse(SampleAppA, forceWrite: true);
+            Assert.False(usageWrite.Ok);
+            Assert.Equal("reparse-point-refused", usageWrite.ErrorCode);
+            Assert.False(File.Exists(Path.Combine(realDir, DesktopUsageModel.FileName)));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(junctionDir))
+                {
+                    Directory.Delete(junctionDir, recursive: false);
+                }
+            }
+            catch
+            {
+                // Best-effort junction removal.
+            }
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task OversizedFileExceeding8MiBAndUnparseableNonEmptyFileFailClosed()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient);
+
+            // Non-empty unparseable JSON on disk refuses fail-closed without touching disk or TPM.
+            var corruptBytes = "{ not valid json"u8.ToArray();
+            WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(writer.SettingsPath, null, corruptBytes);
+
+            var proposed = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            var proof = MintProof(corruptBytes, proposed);
+            var corruptRes = await writer.WriteSettingsAsync(corruptBytes, proposed, proof);
+            Assert.False(corruptRes.Ok);
+            Assert.Equal(0, sealClient.WriteCallCount);
+            Assert.False(proof.IsConsumed);
+            Assert.Equal(corruptBytes, File.ReadAllBytes(writer.SettingsPath));
+
+            // Future version 3 file refuses fail-closed as unsupported-version without touching disk or TPM.
+            var v3Bytes = "{\n  \"version\": 3\n}\n"u8.ToArray();
+            WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(writer.SettingsPath, null, v3Bytes);
+            var v3Res = await writer.WriteSettingsAsync(v3Bytes, proposed);
+            Assert.False(v3Res.Ok);
+            Assert.Equal("unsupported-version", v3Res.ErrorCode);
+            Assert.Equal(0, sealClient.WriteCallCount);
+
+            // > 8 MiB file refuses fail-closed as file-too-large.
+            var huge = new byte[DaemonSettingsWriter.MaxSettingsFileBytes + 128];
+            Array.Fill(huge, (byte)' ');
+            WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(writer.SettingsPath, null, huge);
+            var hugeRead = await writer.ReadSettingsWithSealAsync();
+            Assert.False(hugeRead.Ok);
+            Assert.Equal("file-too-large", hugeRead.ErrorCode);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 3. Compare-before-write TOCTOU refusal (proof & grant NOT consumed, zero TPM advance) ---
+
+    [Fact]
+    public async Task ToctouConcurrentModificationAbortsWithoutConsumingProofGrantOrAdvancingSeal()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+            var initial = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            byte[] initialBytes;
+            using (var setupWriter = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var seed = await setupWriter.WriteSettingsAsync(null, initial);
+                Assert.True(seed.Ok);
+                initialBytes = seed.WrittenBytes!;
+            }
+            var genAfterSeed = sealClient.Generation;
+            var writesAfterSeed = sealClient.WriteCallCount;
+
+            // (a) General WriteSettingsAsync with widening OwnerAuthProof: concurrent edit happens right before TOCTOU re-read.
+            var concurrentBytes = "{\n  \"version\": 2,\n  \"capabilities\": [\"read\"]\n}\n"u8.ToArray();
+            var proposedWidening = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(SampleAppA, "2026-04-20T12:10:00Z", DesktopAllowVia.Settings, null)],
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            var proof = MintProof(initialBytes, proposedWidening);
+
+            using (var toctouWriter = new DaemonSettingsWriter(
+                stateDir,
+                sealClient,
+                beforeToctouReReadHook: () =>
+                    WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(
+                        Path.Combine(stateDir, DaemonSettingsWriter.SettingsFileName),
+                        null,
+                        concurrentBytes)))
+            {
+                var res = await toctouWriter.WriteSettingsAsync(initialBytes, proposedWidening, proof);
+                Assert.False(res.Ok);
+                Assert.Equal("file-changed-concurrently", res.ErrorCode);
+                Assert.Equal(genAfterSeed, sealClient.Generation);
+                Assert.Equal(writesAfterSeed, sealClient.WriteCallCount);
+                Assert.False(proof.IsConsumed);
+                Assert.Equal(concurrentBytes, File.ReadAllBytes(toctouWriter.SettingsPath));
+            }
+
+            // (b) P8 PersistAlwaysAllowAsync with valid grant: concurrent edit right before TOCTOU re-read.
+            WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(
+                Path.Combine(stateDir, DaemonSettingsWriter.SettingsFileName),
+                null,
+                initialBytes);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_toctou_1", SampleAppA);
+            var concurrentBytes2 = "{\n  \"version\": 2,\n  \"capabilities\": [\"read\", \"interact\"]\n}\n"u8.ToArray();
+            using (var toctouWriter2 = new DaemonSettingsWriter(
+                stateDir,
+                sealClient,
+                beforeToctouReReadHook: () =>
+                    WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(
+                        Path.Combine(stateDir, DaemonSettingsWriter.SettingsFileName),
+                        null,
+                        concurrentBytes2)))
+            {
+                var res = await toctouWriter2.PersistAlwaysAllowAsync(grant, "req_toctou_1", SampleAppA);
+                Assert.False(res.Ok);
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+                Assert.Equal("file-changed-concurrently", res.ErrorCode);
+                Assert.Equal(genAfterSeed, sealClient.Generation);
+                Assert.Equal(writesAfterSeed, sealClient.WriteCallCount);
+                Assert.False(grant.IsConsumed);
+                Assert.Equal(concurrentBytes2, File.ReadAllBytes(toctouWriter2.SettingsPath));
+            }
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 4. Crash / failed-replace StaleGeneration recovery test ---
+
+    [Fact]
+    public async Task FailedReplaceAfterSealWriteFailsClosedWithStaleGenerationAndRecoversOnRetry()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 0)
+            {
+                StoreKind = SealKeyStoreReadKind.Missing,
+                UnverifiedPermaban = [SampleUnverifiedBan],
+            };
+            var faultStore = new FaultInjectingFileStore();
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient, fileStore: faultStore);
+
+            // Step 1: Commit valid generation 1 sealed file with 1 allow and 1 permaban.
+            var gen1Proposed = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(SampleAppA, "2026-04-20T12:00:00Z", DesktopAllowVia.Settings, null)],
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+            };
+            var proof1 = MintProof(null, gen1Proposed);
+            var write1 = await writer.WriteSettingsAsync(null, gen1Proposed, proof1);
+            Assert.True(write1.Ok, $"Gen1 write failed: {write1.ErrorCode}");
+            Assert.Equal(1UL, write1.SealGeneration);
+            Assert.Equal(1UL, sealClient.Generation);
+
+            // Step 2: Inject a ReplaceFileW failure right AFTER WriteSealAsync advances store generation to 2!
+            faultStore.FailNextWriteWithIo = true;
+            var gen2Proposed = write1.WrittenSettings!.Clone();
+            gen2Proposed.DesktopListsGeneration = null;
+            gen2Proposed.DesktopListsSeal = null;
+            gen2Proposed.DesktopPermaban = [.. gen2Proposed.DesktopPermaban!, new DesktopPermabanEntry(SampleBanB, "2026-04-20T12:05:00Z")];
+
+            var failedWrite = await writer.WriteSettingsAsync(write1.WrittenBytes, gen2Proposed);
+            Assert.False(failedWrite.Ok);
+            Assert.Equal("file-replace-failed", failedWrite.ErrorCode);
+            // Seal store ALREADY advanced to generation 2 while disk STILL has generation 1!
+            Assert.Equal(2UL, sealClient.Generation);
+            Assert.Equal(write1.WrittenBytes, File.ReadAllBytes(writer.SettingsPath));
+
+            // Step 3: Next read MUST fail closed with StaleGeneration:
+            // allows dropped from ScrubbedBaseline, while verified AND unverified bans stay preserved!
+            var staleRead = await writer.ReadSettingsWithSealAsync();
+            Assert.True(staleRead.Ok);
+            Assert.Equal(DesktopSealVerificationKind.Failed, staleRead.SealVerification.Kind);
+            Assert.Equal(DesktopSealFailureReason.StaleGeneration, staleRead.SealVerification.FailureReason);
+            Assert.Null(staleRead.ScrubbedBaseline.DesktopAlwaysAllow);
+            Assert.NotNull(staleRead.ScrubbedBaseline.DesktopPermaban);
+            Assert.Contains(staleRead.ScrubbedBaseline.DesktopPermaban!, b => b.Id == SampleBanA);
+            Assert.Contains(SampleBanA, staleRead.EnforcedPermaban);
+            Assert.Contains(SampleUnverifiedBan, staleRead.EnforcedPermaban);
+
+            // Step 4: Retry save reads store (gen 2), computes scrubbed baseline, advances to gen 3 (initial + 2),
+            // and replaces daemon-settings.json + .bak atomically!
+            var retryProposed = staleRead.ScrubbedBaseline.Clone();
+            retryProposed.DesktopPermaban = [.. (retryProposed.DesktopPermaban ?? []), new DesktopPermabanEntry(SampleBanB, "2026-04-20T12:06:00Z")];
+            var retryRes = await writer.WriteSettingsAsync(staleRead.RawBytes, retryProposed);
+            Assert.True(retryRes.Ok, $"Retry recovery failed: {retryRes.ErrorCode}");
+            Assert.Equal(3UL, retryRes.SealGeneration);
+            Assert.Equal(3UL, sealClient.Generation);
+            Assert.True(File.Exists(writer.BackupPath));
+
+            // Step 5: Subsequent read verifies cleanly at generation 3!
+            var recoveredRead = await writer.ReadSettingsWithSealAsync();
+            Assert.True(recoveredRead.Ok);
+            Assert.Equal(DesktopSealVerificationKind.Verified, recoveredRead.SealVerification.Kind);
+            Assert.Equal(3UL, recoveredRead.ParsedSettings!.DesktopListsGeneration);
+            Assert.Null(recoveredRead.ParsedSettings.DesktopAlwaysAllow);
+            Assert.Contains(recoveredRead.ParsedSettings.DesktopPermaban!, b => b.Id == SampleBanA);
+            Assert.Contains(recoveredRead.ParsedSettings.DesktopPermaban!, b => b.Id == SampleBanB);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 5. Pre-seal tampered-entry scrubbing & VerifiedPermabanSet-only enforcement ---
+
+    [Fact]
+    public async Task TamperedAllowOnDiskIsScrubbedAndUnverifiedBansNeverEnterVerifiedPermabanSet()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sealClient = new FakeSealClient(initialGeneration: 1)
+            {
+                VerifiedPermaban = VerifiedPermabanSet.FromVerifiedEntries([SampleBanA]),
+                UnverifiedPermaban = [SampleUnverifiedBan],
+            };
+            using var writer = new DaemonSettingsWriter(stateDir, sealClient);
+
+            // Plant a tampered file directly on disk containing an unsealed allow entry + tampered seal.
+            var tampered = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(SampleTamperedAllow, "2026-04-20T12:00:00Z", DesktopAllowVia.Prompt, null)],
+                DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+                DesktopListsGeneration = 1,
+                DesktopListsSeal = Convert.ToBase64String(new byte[32]),
+            };
+            var tamperedEncoded = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(tampered, DoctorFindingPlatform.Windows);
+            Assert.True(tamperedEncoded.IsSuccess);
+            WindowsPrivateSettingsFileStore.Default.WriteAtomicWithBackup(writer.SettingsPath, null, tamperedEncoded.Bytes!);
+
+            // Read sees SealMismatch, drops tampered allow from scrubbed baseline, preserves enforced bans.
+            var readOutcome = await writer.ReadSettingsWithSealAsync();
+            Assert.True(readOutcome.Ok);
+            Assert.Equal(DesktopSealVerificationKind.Failed, readOutcome.SealVerification.Kind);
+            Assert.Equal(DesktopSealFailureReason.SealMismatch, readOutcome.SealVerification.FailureReason);
+            Assert.Null(readOutcome.ScrubbedBaseline.DesktopAlwaysAllow);
+            Assert.Contains(SampleBanA, readOutcome.EnforcedPermaban);
+            Assert.Contains(SampleUnverifiedBan, readOutcome.EnforcedPermaban);
+
+            // Attempting to bless the tampered allow without owner auth MUST fail closed!
+            var naiveAttempt = tampered.Clone();
+            naiveAttempt.DesktopListsGeneration = null;
+            naiveAttempt.DesktopListsSeal = null;
+            naiveAttempt.Settings["browser.headless"] = SettingValue.FromBool(true);
+            var blocked = await writer.WriteSettingsAsync(readOutcome.RawBytes, naiveAttempt);
+            Assert.False(blocked.Ok);
+            Assert.Equal("owner-auth-required", blocked.ErrorCode);
+            Assert.Equal(0, sealClient.WriteCallCount);
+
+            // Performing an unrelated narrowing save starting from ScrubbedBaseline succeeds with Gate == None:
+            // tampered allow is scrubbed and NEVER blessed, and WriteSealAsync receives ONLY VerifiedPermabanSet!
+            var narrowing = readOutcome.ScrubbedBaseline.Clone();
+            narrowing.Settings["browser.headless"] = SettingValue.FromBool(true);
+            var saved = await writer.WriteSettingsAsync(readOutcome.RawBytes, narrowing);
+            Assert.True(saved.Ok, $"Narrowing save failed: {saved.ErrorCode}");
+            Assert.Equal(SettingGate.None, saved.GateDecision!.Gate);
+            Assert.Null(saved.WrittenSettings!.DesktopAlwaysAllow);
+            Assert.Equal(1, sealClient.WriteCallCount);
+            Assert.NotNull(sealClient.LastWriteVerifiedPermaban);
+            Assert.Contains(SampleBanA, sealClient.LastWriteVerifiedPermaban!.Entries);
+            Assert.DoesNotContain(SampleUnverifiedBan, sealClient.LastWriteVerifiedPermaban.Entries);
+            // Yet runtime enforced bans STILL retain unverified ban!
+            Assert.Contains(SampleUnverifiedBan, saved.EnforcedPermaban!);
+
+            // Verify disk bytes contain ZERO trace of the tampered allow entry.
+            var diskText = Encoding.UTF8.GetString(File.ReadAllBytes(writer.SettingsPath));
+            Assert.DoesNotContain(SampleTamperedAllow, diskText, StringComparison.OrdinalIgnoreCase);
+
+            // Also verify RotateSealAsync path passes strictly VerifiedPermabanSet.
+            var rotateProposed = saved.WrittenSettings.Clone();
+            rotateProposed.DesktopListsGeneration = null;
+            rotateProposed.DesktopListsSeal = null;
+            rotateProposed.DesktopPermaban = [.. rotateProposed.DesktopPermaban!, new DesktopPermabanEntry(SampleBanB, "2026-04-20T12:15:00Z")];
+            var rotated = await writer.WriteSettingsAsync(saved.WrittenBytes, rotateProposed, forceRotateKey: true);
+            Assert.True(rotated.Ok, $"Rotate save failed: {rotated.ErrorCode}");
+            Assert.Equal(1, sealClient.RotateCallCount);
+            Assert.DoesNotContain(SampleUnverifiedBan, sealClient.LastWriteVerifiedPermaban!.Entries);
+            Assert.Contains(SampleBanA, sealClient.LastWriteVerifiedPermaban.Entries);
+            Assert.Contains(SampleBanB, sealClient.LastWriteVerifiedPermaban.Entries);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 6. P8 AlwaysAllowPersistGrant end-to-end orchestration, ordering, and failure paths ---
+
+    [Fact]
+    public async Task AlwaysAllowPersistGrantCommitsFirstSendsDesktopListsOnlyOnSavedAndRecordsUsage()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var events = new List<string>();
+            var sealClient = new FakeSealClient(initialGeneration: 1)
+            {
+                VerifiedPermaban = VerifiedPermabanSet.FromVerifiedEntries([SampleBanA]),
+                UnverifiedPermaban = [SampleUnverifiedBan],
+            };
+            var fileStore = new FaultInjectingFileStore
+            {
+                OnAfterWriteSuccess = _ => events.Add("disk-commit"),
+            };
+            var sender = new RecordingDesktopListsSender
+            {
+                OnSend = _ => events.Add("send-desktop-lists"),
+            };
+            var fixedTime = new DateTimeOffset(2026, 4, 20, 14, 30, 0, TimeSpan.Zero);
+            var usageStore = new DesktopUsageStore(stateDir, utcNowProvider: () => fixedTime);
+            using var writer = new DaemonSettingsWriter(
+                stateDir,
+                sealClient,
+                fileStore: fileStore,
+                utcNowProvider: () => fixedTime);
+
+            var (flow, grant, _) = MintGrantViaPromptFlow("req_p8_ok", SampleAppA);
+
+            var coord = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                grant: grant,
+                requestId: "req_p8_ok",
+                appIdentity: SampleAppA,
+                writer: writer,
+                operatorSender: sender,
+                usageStore: usageStore);
+
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Saved, coord.PersistResult);
+            Assert.True(coord.SentDesktopLists);
+            Assert.True(coord.RecordedUsage);
+            Assert.True(grant.IsConsumed);
+
+            // Write-before-send ordering verified strictly!
+            Assert.Equal(["disk-commit", "send-desktop-lists"], events);
+
+            // VerifiedPermabanSet ONLY passed to WriteSealAsync (never unverified ban!).
+            Assert.Contains(SampleBanA, sealClient.LastWriteVerifiedPermaban!.Entries);
+            Assert.DoesNotContain(SampleUnverifiedBan, sealClient.LastWriteVerifiedPermaban.Entries);
+
+            // Sent OperatorDesktopLists contains newly allowed app and enforced bans.
+            var sent = Assert.Single(sender.SentLists);
+            Assert.Contains(SampleAppA, sent.AlwaysAllow);
+            Assert.Contains(SampleBanA, sent.Permaban);
+            Assert.Contains(SampleUnverifiedBan, sent.Permaban);
+            Assert.Null(sent.AlwaysAllowTeams);
+
+            // DesktopUsageStore recorded UTC timestamp only.
+            var usageRead = usageStore.Read();
+            Assert.True(usageRead.Ok);
+            Assert.Equal("2026-04-20T14:30:00Z", usageRead.Usage.Apps[SampleAppA.ToLowerInvariant()]);
+
+            // PromptFlow answers with Remember: Saved!
+            var finalEffects = flow.PersistenceFinished("req_p8_ok", coord.PersistResult);
+            var answer = Assert.Single(finalEffects, e => e.Kind == PromptUIEffectKind.Answer);
+            Assert.Equal(OperatorDecision.Approve, answer.Answer!.Decision);
+            Assert.Equal(OperatorRemember.Saved, answer.Answer.Remember);
+
+            // Replaying the consumed grant MUST refuse, write nothing, and NOT call SendDesktopListsAsync!
+            var replayCoord = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                grant: grant,
+                requestId: "req_p8_ok",
+                appIdentity: SampleAppA,
+                writer: writer,
+                operatorSender: sender,
+                usageStore: usageStore);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, replayCoord.PersistResult);
+            Assert.False(replayCoord.SentDesktopLists);
+            Assert.False(replayCoord.RecordedUsage);
+            Assert.Single(sender.SentLists);
+            Assert.Equal(1, sealClient.WriteCallCount);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task AlwaysAllowPersistRefusalsNeverSendDesktopListsAndAnswerRememberFailed()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var sender = new RecordingDesktopListsSender();
+            var usageStore = new DesktopUsageStore(stateDir);
+
+            // 1. Expired grant (> 60s monotonic clock)
+            var tickMs = 10_000L;
+            var (expiredFlow, expiredGrant, _) = MintGrantViaPromptFlow("req_exp", SampleAppA, () => tickMs);
+            tickMs += AlwaysAllowPersistGrant.DefaultTtlMs + 1;
+            var sealClient = new FakeSealClient(initialGeneration: 1);
+            using (var writer = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    expiredGrant, "req_exp", SampleAppA, writer, sender, usageStore);
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+                Assert.False(outcome.SentDesktopLists);
+                Assert.Equal(0, sealClient.WriteCallCount);
+                Assert.Empty(sender.SentLists);
+
+                var effects = expiredFlow.PersistenceFinished("req_exp", outcome.PersistResult);
+                var ans = Assert.Single(effects, e => e.Kind == PromptUIEffectKind.Answer);
+                Assert.Equal(OperatorDecision.Approve, ans.Answer!.Decision);
+                Assert.Equal(OperatorRemember.Failed, ans.Answer.Remember);
+                Assert.Contains(effects, e => e.Kind == PromptUIEffectKind.Notice);
+            }
+
+            // 2. Identity mismatch
+            var (_, mismatchGrant, _) = MintGrantViaPromptFlow("req_mis", SampleAppA);
+            using (var writer = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    mismatchGrant, "req_mis", SampleAppB, writer, sender, usageStore);
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+                Assert.Equal("grant-identity-mismatch", outcome.ErrorCode);
+                Assert.False(mismatchGrant.IsConsumed);
+                Assert.Equal(0, sealClient.WriteCallCount);
+                Assert.Empty(sender.SentLists);
+            }
+
+            // 3. Multi-entry / unrelated field mutation via proposedOverride
+            var (_, multiGrant, _) = MintGrantViaPromptFlow("req_multi", SampleAppA);
+            using (var writer = new DaemonSettingsWriter(stateDir, sealClient))
+            {
+                var badProposed = new DaemonSettings
+                {
+                    Version = DaemonSettings.VersionV2,
+                    DesktopAlwaysAllow =
+                    [
+                        new DesktopAlwaysAllowEntry(SampleAppA, "2026-04-20T12:00:00Z", DesktopAllowVia.Prompt, null),
+                        new DesktopAlwaysAllowEntry(SampleAppB, "2026-04-20T12:00:00Z", DesktopAllowVia.Prompt, null),
+                    ],
+                };
+                var res = await writer.PersistAlwaysAllowAsync(multiGrant, "req_multi", SampleAppA, proposedOverride: badProposed);
+                Assert.False(res.Ok);
+                Assert.Equal("grant-diff-violation", res.ErrorCode);
+                Assert.False(multiGrant.IsConsumed);
+                Assert.Equal(0, sealClient.WriteCallCount);
+            }
+
+            // 4. H5 BROWX_CONFIG_READONLY refuses BEFORE touching disk/TPM/grant and does NOT send lists
+            var (roFlow, roGrant, _) = MintGrantViaPromptFlow("req_ro", SampleAppA);
+            using (var roWriter = new DaemonSettingsWriter(stateDir, sealClient, isConfigReadOnlyProvider: () => true))
+            {
+                var roGeneral = await roWriter.WriteSettingsAsync(null, new DaemonSettings { Version = DaemonSettings.VersionV2 });
+                Assert.False(roGeneral.Ok);
+                Assert.Equal("config-readonly", roGeneral.ErrorCode);
+
+                var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    roGrant, "req_ro", SampleAppA, roWriter, sender, usageStore);
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+                Assert.Equal("config-readonly", outcome.ErrorCode);
+                Assert.False(roGrant.IsConsumed);
+                Assert.Equal(0, sealClient.WriteCallCount);
+                Assert.Empty(sender.SentLists);
+
+                var effects = roFlow.PersistenceFinished("req_ro", outcome.PersistResult);
+                var ans = Assert.Single(effects, e => e.Kind == PromptUIEffectKind.Answer);
+                Assert.Equal(OperatorDecision.Approve, ans.Answer!.Decision);
+                Assert.Equal(OperatorRemember.Failed, ans.Answer.Remember);
+            }
+
+            // 5. Seal failure (WriteSealAsync fails) refuses, writes nothing, does NOT send lists, answers Remember: Failed
+            var (sealFailFlow, sealFailGrant, _) = MintGrantViaPromptFlow("req_sealfail", SampleAppA);
+            var failingSeal = new FakeSealClient(initialGeneration: 1) { WriteErrorCode = "tpm-unavailable" };
+            using (var writer = new DaemonSettingsWriter(stateDir, failingSeal))
+            {
+                var outcome = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(
+                    sealFailGrant, "req_sealfail", SampleAppA, writer, sender, usageStore);
+                Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, outcome.PersistResult);
+                Assert.Equal("tpm-unavailable", outcome.ErrorCode);
+                Assert.False(outcome.SentDesktopLists);
+                Assert.False(outcome.RecordedUsage);
+                Assert.Empty(sender.SentLists);
+                Assert.False(File.Exists(writer.SettingsPath));
+
+                var effects = sealFailFlow.PersistenceFinished("req_sealfail", outcome.PersistResult);
+                var ans = Assert.Single(effects, e => e.Kind == PromptUIEffectKind.Answer);
+                Assert.Equal(OperatorDecision.Approve, ans.Answer!.Decision);
+                Assert.Equal(OperatorRemember.Failed, ans.Answer.Remember);
+            }
+
+            // 6. Locked seal store blocks even narrowing writes fail-closed (RFC 0023 §2.4)
+            var lockedSeal = new FakeSealClient(initialGeneration: 1) { StoreKind = SealKeyStoreReadKind.Locked };
+            using (var writer = new DaemonSettingsWriter(stateDir, lockedSeal))
+            {
+                var narrow = new DaemonSettings
+                {
+                    Version = DaemonSettings.VersionV2,
+                    DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+                };
+                var res = await writer.WriteSettingsAsync(null, narrow);
+                Assert.False(res.Ok);
+                Assert.Equal("seal-store-locked", res.ErrorCode);
+                Assert.Equal(0, lockedSeal.WriteCallCount);
+            }
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 7. DesktopUsageStore D:P owner-only round-trip, 256-entry / 64 KiB cap, zero window titles ---
+
+    [Fact]
+    public void DesktopUsageStoreEnforcesDpAclBoundsAndZeroWindowTitles()
+    {
+        var stateDir = CreateTempStateDir(out var root);
+        try
+        {
+            var baseUtc = new DateTimeOffset(2026, 4, 20, 10, 0, 0, TimeSpan.Zero);
+            var store = new DesktopUsageStore(stateDir, utcNowProvider: () => baseUtc);
+
+            // Empty store reads cleanly.
+            var empty = store.Read();
+            Assert.True(empty.Ok);
+            Assert.Empty(empty.Usage.Apps);
+
+            // Rejects non-identity / window-title-like strings and built-in permabanned apps (self-app + UAC consent).
+            Assert.False(store.RecordUse("Secret Window Title - Notepad").Ok);
+            Assert.False(store.RecordUse(@"path:C:\Windows\System32\consent.exe").Ok);
+            Assert.False(store.RecordUse(@"path:C:\Tools\Browxai\browxai-desktop-helper.exe").Ok);
+
+            // Records 260 distinct valid apps -> bounded strictly to 256 entries & <= 64 KiB, oldest evicted!
+            for (var i = 0; i < DesktopUsageModel.MaxEntries + 4; i++)
+            {
+                var id = $@"path:C:\Tools\App{i:D3}\app{i:D3}.exe";
+                var res = store.RecordUse(id, baseUtc.AddSeconds(i), forceWrite: true);
+                Assert.True(res.Ok, $"Failed at index {i}: {res.ErrorCode}");
+                Assert.True(res.FlushedToDisk);
+            }
+
+            var finalBytes = File.ReadAllBytes(store.FilePath);
+            Assert.True(finalBytes.Length <= DesktopUsageModel.MaxBytes);
+
+            var finalRead = store.Read();
+            Assert.True(finalRead.Ok);
+            Assert.Equal(DesktopUsageModel.MaxEntries, finalRead.Usage.Apps.Count);
+            Assert.DoesNotContain(@"path:c:\tools\app000\app000.exe", finalRead.Usage.Apps.Keys);
+            Assert.Contains($@"path:c:\tools\app{DesktopUsageModel.MaxEntries + 3:D3}\app{DesktopUsageModel.MaxEntries + 3:D3}.exe", finalRead.Usage.Apps.Keys);
+
+            if (OperatingSystem.IsWindows())
+            {
+                var ownSid = WindowsSecurityPrimitives.GetCurrentUserSid();
+                Assert.True(WindowsSecurityPrimitives.VerifyPathNoReparseAndOwnerDacl(store.FilePath, ownSid));
+                var sddl = WindowsSecurityPrimitives.ReadPathOwnerAndDaclSddl(store.FilePath);
+                Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(sddl, ownSid));
+            }
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    // --- 8. Live OperatorPipeServer.SendDesktopListsAsync over hardened Windows named pipe ---
+
+    [Fact]
+    public async Task LiveOperatorPipeSendDesktopListsDeliversFrameAndHandlesDisconnectSafely()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await RunLiveSendDesktopListsPipeTestWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunLiveSendDesktopListsPipeTestWin32()
+    {
+        var ownPid = (uint)Environment.ProcessId;
+        await using var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
+            Token: PipeTestToken,
+            ExpectedDaemonPid: ownPid));
+
+        var lists = new OperatorDesktopLists(
+            AlwaysAllow: [SampleAppA],
+            Permaban: [SampleBanA],
+            AlwaysAllowTeams: null);
+
+        // Before ready: returns false cleanly (no throw) and flags DesktopListsOutOfSync.
+        Assert.False(await server.SendDesktopListsAsync(lists));
+        Assert.True(server.DesktopListsOutOfSync);
+
+        var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Ready += () => readyTcs.TrySetResult();
+
+        var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
+        using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await client.ConnectAsync(3_000);
+        using var reader = new StreamReader(client, Encoding.UTF8, false, 4096, leaveOpen: true);
+
+        var cNonce = OperatorHandshakeStateMachine.GenerateCsprngNonceHex();
+        var hello = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+        {
+            ["type"] = "hello",
+            ["nonce"] = cNonce,
+            ["browxai"] = "0.29.1",
+            ["pid"] = (int)ownPid,
+        })!;
+        await client.WriteAsync(hello);
+        await client.FlushAsync();
+
+        var welcomeLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(welcomeLine);
+        using var wDoc = JsonDocument.Parse(welcomeLine!);
+        var sNonce = wDoc.RootElement.GetProperty("nonce").GetString()!;
+        var clientProof = OperatorChannelProtocol.ComputeHandshakeProof(PipeTestToken, OperatorProofRole.Browxai, cNonce, sNonce);
+
+        var auth = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
+        {
+            ["type"] = "auth",
+            ["proof"] = clientProof,
+        })!;
+        await client.WriteAsync(auth);
+        await client.FlushAsync();
+
+        var readyLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(readyLine);
+        await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Now authenticated and ready -> SendDesktopListsAsync transmits desktop-lists frame and returns true!
+        Assert.True(await server.SendDesktopListsAsync(lists));
+        Assert.False(server.DesktopListsOutOfSync);
+
+        var frameLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotNull(frameLine);
+        using var frameDoc = JsonDocument.Parse(frameLine!);
+        Assert.Equal("desktop-lists", frameDoc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(SampleAppA, frameDoc.RootElement.GetProperty("alwaysAllow")[0].GetString());
+        Assert.Equal(SampleBanA, frameDoc.RootElement.GetProperty("permaban")[0].GetString());
+
+        await server.DisposeAsync();
+        // After disposal: returns false cleanly without throwing ObjectDisposedException.
+        Assert.False(await server.SendDesktopListsAsync(lists));
+    }
+
+    // --- 9. Explicit runtime gate + highReachAlwaysAllowEnabled + HostCoordinator W3b1 static guard ---
+
+    [Fact]
+    public void RuntimeGateFailureAndExplicitHighReachFlagAlwaysFailClosedForOfferAlwaysAllow()
+    {
+        // Every non-healthy or unwired or read-only runtime gate combination MUST yield OfferAlwaysAllow == false!
+        var failingGates = new (bool PaneWired, SealStoreHealthState Health, bool ReadOnly)[]
+        {
+            (false, SealStoreHealthState.HealthyCngKsp, false),
+            (true, SealStoreHealthState.DpapiFallbackDegraded, false),
+            (true, SealStoreHealthState.DeleteBothFailClosed, false),
+            (true, SealStoreHealthState.MissingOrUnreadableFailClosed, false),
+            (true, SealStoreHealthState.LockedFailClosed, false),
+            (true, SealStoreHealthState.HealthyCngKsp, true),
+        };
+
+        foreach (var (paneWired, health, readOnly) in failingGates)
+        {
+            foreach (var isHighReach in new[] { false, true })
+            {
+                var decision = AlwaysAllowPersistenceCoordinator.EvaluateDesktopOpenGate(
+                    canonicalIdentity: isHighReach ? SampleHighReachApp : SampleAppA,
+                    hasAuthenticatedOperatorChannel: true,
+                    operatorChannelSupportsDesktopPromptV2: true,
+                    isSealedAlwaysAllow: false,
+                    isHighReach: isHighReach,
+                    isMigratedOrInheritedEnvAllow: false,
+                    isEffectivePermabanned: false,
+                    isSelfApp: false,
+                    desktopAppsPaneWired: paneWired,
+                    sealStoreHealth: health,
+                    isConfigReadOnly: readOnly,
+                    highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled);
+
+                Assert.Equal(DesktopOpenGateOutcomeKind.RequireLivePersonPrompt, decision.Kind);
+                Assert.False(decision.OfferAlwaysAllow);
+            }
+        }
+
+        // Explicit highReachAlwaysAllowEnabled: false MUST hide OfferAlwaysAllow for high-reach apps
+        // and require a live prompt even for a sealed high-reach allow!
+        var highReachDisabled = AlwaysAllowPersistenceCoordinator.EvaluateDesktopOpenGate(
+            canonicalIdentity: SampleHighReachApp,
+            hasAuthenticatedOperatorChannel: true,
+            operatorChannelSupportsDesktopPromptV2: true,
+            isSealedAlwaysAllow: false,
+            isHighReach: true,
+            isMigratedOrInheritedEnvAllow: false,
+            isEffectivePermabanned: false,
+            isSelfApp: false,
+            desktopAppsPaneWired: true,
+            sealStoreHealth: SealStoreHealthState.HealthyCngKsp,
+            isConfigReadOnly: false,
+            highReachAlwaysAllowEnabled: false);
+        Assert.Equal(DesktopOpenGateOutcomeKind.RequireLivePersonPrompt, highReachDisabled.Kind);
+        Assert.False(highReachDisabled.OfferAlwaysAllow);
+
+        var highReachSealedDisabled = AlwaysAllowPersistenceCoordinator.EvaluateDesktopOpenGate(
+            canonicalIdentity: SampleHighReachApp,
+            hasAuthenticatedOperatorChannel: true,
+            operatorChannelSupportsDesktopPromptV2: true,
+            isSealedAlwaysAllow: true,
+            isHighReach: true,
+            isMigratedOrInheritedEnvAllow: false,
+            isEffectivePermabanned: false,
+            isSelfApp: false,
+            desktopAppsPaneWired: true,
+            sealStoreHealth: SealStoreHealthState.HealthyCngKsp,
+            isConfigReadOnly: false,
+            highReachAlwaysAllowEnabled: false);
+        Assert.Equal(DesktopOpenGateOutcomeKind.RequireLivePersonPrompt, highReachSealedDisabled.Kind);
+        Assert.False(highReachSealedDisabled.OfferAlwaysAllow);
+
+        // Missing operator channel fails closed with desktop-app-needs-person.
+        var noChannel = AlwaysAllowPersistenceCoordinator.EvaluateDesktopOpenGate(
+            canonicalIdentity: SampleAppA,
+            hasAuthenticatedOperatorChannel: false,
+            operatorChannelSupportsDesktopPromptV2: false,
+            isSealedAlwaysAllow: false,
+            isHighReach: false,
+            isMigratedOrInheritedEnvAllow: false,
+            isEffectivePermabanned: false,
+            isSelfApp: false,
+            desktopAppsPaneWired: true,
+            sealStoreHealth: SealStoreHealthState.HealthyCngKsp,
+            isConfigReadOnly: false,
+            highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled);
+        Assert.Equal(DesktopOpenGateOutcomeKind.RefuseFailClosed, noChannel.Kind);
+        Assert.Equal(DesktopOpenGateDecision.NeedsPersonErrorCode, noChannel.ErrorCode);
+    }
+
+    [Fact]
+    public void HostCoordinatorWiresRuntimeGateExplicitHighReachFlagAndPersistCoordinator()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "windows", "Browxai.App")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+        var hostCoordinatorPath = Path.Combine(dir!.FullName, "windows", "Browxai.App", "Host", "HostCoordinator.cs");
+        var code = Regex.Replace(
+            File.ReadAllText(hostCoordinatorPath),
+            @"//[^\r\n]*|/\*[\s\S]*?\*/",
+            string.Empty);
+
+        Assert.Contains("AlwaysAllowOfferRuntimeGate.Evaluate", code, StringComparison.Ordinal);
+        Assert.Contains("desktopAppsPaneWired: false", code, StringComparison.Ordinal);
+        Assert.Contains("highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled", code, StringComparison.Ordinal);
+        Assert.Contains("alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled", code, StringComparison.Ordinal);
+        Assert.Contains("AlwaysAllowPersistenceCoordinator", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("_ = ", code, StringComparison.Ordinal);
+    }
+}

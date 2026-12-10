@@ -63,6 +63,17 @@ internal sealed class MonotonicRejectionBudget
 }
 
 /// <summary>
+/// Minimal sender seam for pushing updated desktop allow/permaban lists over an
+/// authenticated v2 operator channel ONLY after a sealed file commit succeeds
+/// (RFC 0025 §3.6, RFC 0028 W3 S1).
+/// </summary>
+public interface IOperatorDesktopListsSender
+{
+    bool IsReady { get; }
+    Task<bool> SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default);
+}
+
+/// <summary>
 /// Hardened Windows named-pipe server for the operator channel
 /// (<c>\\.\pipe\browxai-operator-&lt;sid-hash&gt;-&lt;nonce&gt;</c>, RFC 0028 sections 5.1, 5.2, 5.3; S13, S16).
 ///
@@ -78,7 +89,7 @@ internal sealed class MonotonicRejectionBudget
 /// - Drives <see cref="OperatorHandshakeStateMachine"/> over bounded 64 KiB JSON lines
 ///   with CSPRNG nonces, constant-time verify-before-reply, and 5,000 ms handshake timeout.
 /// </summary>
-public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
+public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisposable, IDisposable
 {
     private const uint PipeAccessDuplex = 0x00000003;
     private const uint FileFlagFirstPipeInstance = 0x00080000;
@@ -262,14 +273,45 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
     }
 
-    public async Task SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default)
+    public bool DesktopListsOutOfSync
     {
+        get
+        {
+            lock (_gate)
+            {
+                return _disposed || _machine.DesktopListsOutOfSync;
+            }
+        }
+    }
+
+    public async Task<bool> SendDesktopListsAsync(OperatorDesktopLists lists, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(lists);
         IReadOnlyList<OperatorServerEffect> effects;
         lock (_gate)
         {
+            if (_disposed || _stream is null)
+            {
+                return false;
+            }
+            if (!_machine.IsReady)
+            {
+                _ = _machine.SendDesktopLists(lists);
+                return false;
+            }
             effects = _machine.SendDesktopLists(lists);
         }
-        await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
+        if (effects.Count == 0)
+        {
+            return false;
+        }
+        var shouldClose = await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
+        if (shouldClose)
+        {
+            DisconnectAndClosePipe();
+            return false;
+        }
+        return true;
     }
 
     [SupportedOSPlatform("windows")]

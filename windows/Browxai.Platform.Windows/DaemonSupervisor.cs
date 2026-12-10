@@ -131,6 +131,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public OperatorPipeServer? OperatorServer => _operatorServer;
     public string? ActiveDaemonPipeName { get; private set; }
     public string? ActiveOperatorPipeName { get; private set; }
+    public SealStoreHealthState LastSealStoreHealth { get; private set; } = SealStoreHealthState.MissingOrUnreadableFailClosed;
+    public IReadOnlyList<string> LastEnforcedPermaban { get; private set; } = [];
 
     public event Action<DaemonRuntimeState>? DaemonStateChanged;
     public event Action<DesktopHelperRuntimeState>? HelperStateChanged;
@@ -206,6 +208,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
         var sealClient = new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
         var sealOutcome = await sealClient.ReadSealAsync(ct).ConfigureAwait(false);
+        LastSealStoreHealth = DaemonSettingsWriter.ClassifySealStoreHealth(sealOutcome);
+        LastEnforcedPermaban = sealOutcome.EnforcedPermaban;
 
         // 3. Evaluate handoff & build scrubbed child environment (S8, S10).
         var handoff = DaemonEnvHandoffModel.BuildHandoff(settingsState, sealOutcome.StoreRead);
@@ -446,6 +450,20 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     /// inherited <c>BROWX_CONFIG_READONLY</c> is set (RFC 0023 H5, S8).
     /// </summary>
     public bool CanMutateSettings() => !IsConfigReadOnly;
+
+    /// <summary>
+    /// Construct a digest-pinned <see cref="HelperSealClient"/> bound to the currently
+    /// verified &amp; staged helper binary, or null if the helper has not been staged yet.
+    /// </summary>
+    public HelperSealClient? CreateSealClient()
+    {
+        if (_disposed || _stagedHelper is null)
+        {
+            return null;
+        }
+        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        return new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
+    }
 
     /// <summary>
     /// Format a version footer string through <see cref="HostStringRenderer"/> so

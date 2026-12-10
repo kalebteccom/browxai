@@ -165,6 +165,29 @@ public sealed record HelperSealStatusOutcome(
     string? ErrorCode);
 
 /// <summary>
+/// Injectable contract for the digest-pinned helper seal client so
+/// <see cref="DaemonSettingsWriter"/> can work with both live <see cref="HelperSealClient"/>
+/// and deterministic crash-after-seal test doubles while preserving compile-time
+/// <see cref="VerifiedPermabanSet"/> enforcement on all write/rotate calls (RFC 0028 W3 S7).
+/// </summary>
+public interface IHelperSealClient
+{
+    Task<HelperSealReadOutcome> ReadSealAsync(CancellationToken ct = default);
+
+    Task<HelperSealMutateOutcome> WriteSealAsync(
+        VerifiedPermabanSet verifiedPermaban,
+        string userPresence = "best-effort",
+        CancellationToken ct = default);
+
+    Task<HelperSealMutateOutcome> RotateSealAsync(
+        VerifiedPermabanSet verifiedPermaban,
+        string userPresence = "best-effort",
+        CancellationToken ct = default);
+
+    Task<HelperSealStatusOutcome> GetStatusAsync(CancellationToken ct = default);
+}
+
+/// <summary>
 /// Fail-closed C# client for the digest-pinned <c>browxai-desktop-helper.exe</c>
 /// narrow fixed seal command surface (<c>seal-read</c>, <c>seal-write</c>,
 /// <c>seal-rotate</c>, <c>seal-status</c>; RFC 0028 section 4.3, S7).
@@ -181,7 +204,7 @@ public sealed record HelperSealStatusOutcome(
 ///   but intermediate managed <c>string</c> / <see cref="JsonDocument"/> copies of base64 key text
 ///   in the GC heap are not deterministically zeroizable (documented same-user residual).
 /// </summary>
-public sealed class HelperSealClient
+public sealed class HelperSealClient : IHelperSealClient
 {
     public const int WireVersion = 1;
     public const int MaxStdoutBytes = 64 * 1024;
