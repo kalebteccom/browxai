@@ -86,7 +86,7 @@ public sealed class SettingsAndSealGoldenTests
         }
 
         var parserCases = root.GetProperty("parserCases").EnumerateArray().ToList();
-        Assert.Equal(44, parserCases.Count);
+        Assert.Equal(46, parserCases.Count);
         foreach (var c in parserCases)
         {
             var name = c.GetProperty("name").GetString()!;
