@@ -12,6 +12,10 @@ surface" covers.
 
 - Windows native app foundations: hardened named pipe, sealed key store, tray host, and prompts added as shared libraries and an app project (not yet released as an installable app).
 
+### Fixed
+
+- On macOS, when `daemon-settings.json` fails closed (unreadable or invalid), the launcher now preserves an inherited `BROWX_CAPABILITIES` value that is equal to or stricter than the default capability set (`read,navigation,action,human`), instead of resetting it to the full default set. Absent, wider, retired, or invalid inherited `BROWX_CAPABILITIES` values still reset to defaults.
+
 ### Security
 
 - Windows `browxai serve` refuses an unhardened pipe and stays unavailable until a helper pin exists; Windows approval prompts follow the same person-on-every-open rule with Deny as the default action.

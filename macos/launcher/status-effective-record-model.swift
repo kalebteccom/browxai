@@ -422,6 +422,9 @@ private func effectiveSource(
 
     case .failClosed(_, let mirrored):
         if spec.fileKey == .capabilities {
+            if preservedFailClosedCapabilities(inheritedRaw: inheritedEnvironment[envKey]) != nil {
+                return .launchEnvironment
+            }
             return .failClosed
         }
         if spec.fileKey == .desktopApp {

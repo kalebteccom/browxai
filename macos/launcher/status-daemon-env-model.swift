@@ -20,12 +20,14 @@
 //   high-reach entries are omitted from BROWX_DESKTOP_APPS_SOURCE so they keep
 //   R7 behavior (ask every open, box hidden) until confirmed in Settings.
 // - SECURITY (RFC 0023 section 2.4 & RFC 0025 section 3.4):
-//   * Whole file invalid or unreadable: default capabilities, every posture-widening
-//     env variable cleared regardless of registry status when its inherited value is
-//     wider than default or unparseable, while preserving inherited values proven
-//     equal-or-stricter than the registry default (such as stricter
-//     BROWX_CONFIRM_REQUIRED, tighter caps, higher idle pauses,
-//     BROWX_CHROMIUM_SANDBOX=on, origin restrictions, and permabans).
+//   * Whole file invalid or unreadable: default capabilities (or an inherited
+//     BROWX_CAPABILITIES proven equal-or-stricter than the default set), every
+//     posture-widening env variable cleared regardless of registry status when
+//     its inherited value is wider than default or unparseable, while preserving
+//     inherited values proven equal-or-stricter than the registry default (such
+//     as stricter BROWX_CAPABILITIES, stricter BROWX_CONFIRM_REQUIRED, tighter
+//     caps, higher idle pauses, BROWX_CHROMIUM_SANDBOX=on, origin restrictions,
+//     and permabans).
 //     `BROWX_DESKTOP_APP` and `_SOURCE` are cleared; inherited and keychain-mirrored
 //     permabans STILL apply; operational entries fall back to inherited or default.
 //   * Seal missing, malformed, mismatched, key missing, keychain locked/unreadable,
@@ -283,6 +285,16 @@ private func parseStrictWholeEnvInt(_ raw: String) -> Int? {
     return n
 }
 
+/// Order-preserving exact deduplication of string items.
+private func dedupePreservingOrder(_ items: [String]) -> [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for item in items where seen.insert(item).inserted {
+        out.append(item)
+    }
+    return out
+}
+
 /// True iff an inherited env string for `spec` is valid and proven equal-or-stricter
 /// than the registry default in `spec.widens` direction (RFC 0023 section 2.4).
 /// Any value strictly wider than default, or unparseable/invalid, returns `false`
@@ -297,6 +309,25 @@ func isInheritedValueEqualOrStricterThanDefault(spec: SettingSpec, rawEnvValue: 
     }
 
     switch spec.widens {
+    case .add:
+        guard case .stringList(let defaultList) = spec.defaultValue, !defaultList.isEmpty else {
+            return false
+        }
+        let items = dedupePreservingOrder(splitEnvDesktopList(rawEnvValue))
+        guard !items.isEmpty, let validator = spec.validator else { return false }
+        guard case .valid = validateSettingJSONValue(validator: validator, raw: items) else {
+            return false
+        }
+        let inheritedSet = Set(items)
+        let defaultSet = Set(defaultList)
+        let exceptions = Set(spec.widensExceptions)
+        for item in inheritedSet where !exceptions.contains(item) {
+            if !defaultSet.contains(item) { return false }
+        }
+        for item in defaultSet where exceptions.contains(item) {
+            if !inheritedSet.contains(item) { return false }
+        }
+        return true
     case .remove:
         guard case .stringList(let defaultList) = spec.defaultValue else { return false }
         let items = splitEnvDesktopList(rawEnvValue)
@@ -343,9 +374,20 @@ func isInheritedValueEqualOrStricterThanDefault(spec: SettingSpec, rawEnvValue: 
     case .boolFalse:
         let lower = rawEnvValue.trimmingCharacters(in: .whitespaces).lowercased()
         return lower == "1" || lower == "true"
-    case .add, .set, .none:
+    case .set, .none:
         return false
     }
+}
+
+/// Deduplicated capability list when an inherited `BROWX_CAPABILITIES` value is
+/// valid and equal-or-stricter than `defaultCapabilityNames`; nil when absent,
+/// wider than default, or invalid (so `.failClosed` resets to defaults).
+func preservedFailClosedCapabilities(inheritedRaw: String?) -> [String]? {
+    guard let raw = inheritedRaw,
+        let capSpec = settingSpec(id: "capabilities.enabled"),
+        isInheritedValueEqualOrStricterThanDefault(spec: capSpec, rawEnvValue: raw)
+    else { return nil }
+    return dedupePreservingOrder(splitEnvDesktopList(raw))
 }
 
 /// The daemon's environment after the handoff. `environment` is what the launcher
@@ -469,7 +511,14 @@ func applyDaemonSettingsHandoff(
             }
         }
     case .failClosed(_, let mirrored):
-        out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")
+        // SECURITY (RFC 0023 section 2.4): Never widen an inherited BROWX_CAPABILITIES
+        // proven equal-or-stricter than the default set; reset to defaults when absent,
+        // wider than default, or invalid.
+        if let preservedCaps = preservedFailClosedCapabilities(inheritedRaw: out[capabilitiesEnvKey]) {
+            out[capabilitiesEnvKey] = preservedCaps.joined(separator: ",")
+        } else {
+            out[capabilitiesEnvKey] = defaultCapabilityNames.joined(separator: ",")
+        }
         out.removeValue(forKey: desktopAppEnvKey)
         // SECURITY (RFC 0023 section 2.4): Drop every posture-widening entry regardless
         // of status when its inherited value is wider than the registry default or

@@ -167,6 +167,32 @@ extension StatusModelCheck {
         check(closedBlock65["BROWX_BLOCKED_ORIGINS"] == sixtyFiveBlocks, "handoff env: fail closed keeps 65-entry blocklist")
         let closedEmpty = applyDaemonSettingsHandoff(.failClosed(code: "unreadable"), to: ["PATH": "/usr/bin"])
         check(closedEmpty == ["PATH": "/usr/bin", "BROWX_CAPABILITIES": "read,navigation,action,human"], "handoff env: fail closed with nothing inherited")
+
+        // Stricter-or-equal inherited BROWX_CAPABILITIES MUST survive whole-file fail-closed
+        // so a broken settings file never widens a restricted environment; wider, retired,
+        // blank, or invalid values reset to the default set.
+        let strictCapsCases: [(inherited: String, expected: String, label: String)] = [
+            ("read", "read", "single default cap preserved"),
+            ("read,navigation", "read,navigation", "strict subset preserved"),
+            ("navigation,read", "navigation,read", "reordered subset preserved"),
+            (" read , read ", "read", "duplicate default cap deduplicated and never widened"),
+            ("read,navigation,action,human", "read,navigation,action,human", "equal default set preserved"),
+            ("read,eval", "read,navigation,action,human", "widening cap resets to defaults"),
+            ("read,operator-channel", "read,navigation,action,human", "hard-line cap resets to defaults"),
+            ("read,unstable", "read,navigation,action,human", "retired cap resets to defaults"),
+            ("read,not-a-capability", "read,navigation,action,human", "invalid cap resets to defaults"),
+            ("   ", "read,navigation,action,human", "blank cap list resets to defaults"),
+        ]
+        for tc in strictCapsCases {
+            let env = applyDaemonSettingsHandoff(
+                .failClosed(code: "invalid-json"),
+                to: ["PATH": "/usr/bin", "BROWX_CAPABILITIES": tc.inherited]
+            )
+            check(
+                env["BROWX_CAPABILITIES"] == tc.expected,
+                "handoff env: fail closed caps (\(tc.label)) got \(env["BROWX_CAPABILITIES"] ?? "nil"), expected \(tc.expected)"
+            )
+        }
         check(capabilitiesEnvKey == "BROWX_CAPABILITIES" && desktopAppsEnvKey == "BROWX_DESKTOP_APPS" && desktopAppsSourceEnvKey == "BROWX_DESKTOP_APPS_SOURCE" && desktopPermabanEnvKey == "BROWX_DESKTOP_PERMABAN" && desktopAppEnvKey == "BROWX_DESKTOP_APP" && desktopAxTreeAppsEnvKey == "BROWX_DESKTOP_AX_TREE_APPS", "handoff env: the variable names the daemon reads")
     }
 

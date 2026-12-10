@@ -18,7 +18,12 @@ import {
   serializeSettingForEnv,
   validateSettingValue,
 } from "../../src/settings/settings-validators.js";
-import { resolveCapabilities, resolveConfirmHooks } from "../../src/util/capabilities.js";
+import {
+  DEFAULT_CAPABILITIES,
+  resolveCapabilities,
+  resolveConfirmHooks,
+  type Capability,
+} from "../../src/util/capabilities.js";
 import { envLayer } from "../../src/util/config-store.js";
 import { parseChromiumSandbox } from "../../src/util/chromium-sandbox.js";
 import { resolveRetentionDays } from "../../src/util/diagnostics.js";
@@ -323,8 +328,16 @@ describe("settings-v2-handoff.json parser goldens (RFC 0023 S3)", () => {
 });
 
 describe("settings-v2-handoff.json handoff goldens (RFC 0023 S3)", () => {
-  it("covers registry handoff, empty clearing, onInvalid ignore/strictest, fail-closed widening clearing, seal coupling, and v1 compat", () => {
-    expect(GOLDEN.handoffCases.length).toBeGreaterThanOrEqual(10);
+  it("covers registry handoff, empty clearing, onInvalid ignore/strictest, fail-closed widening clearing, stricter inherited capabilities, seal coupling, and v1 compat", () => {
+    expect(GOLDEN.handoffCases.length).toBeGreaterThanOrEqual(12);
+    expect(
+      GOLDEN.handoffCases.some(
+        (c) =>
+          c.expectedOutcome.startsWith("failClosed:") &&
+          c.expectedEnv.BROWX_CAPABILITIES !== undefined &&
+          c.expectedEnv.BROWX_CAPABILITIES !== DEFAULT_CAPABILITIES.join(","),
+      ),
+    ).toBe(true);
   });
 
   it.each(GOLDEN.handoffCases.map((c) => [c.name, c] as const))(
@@ -362,7 +375,37 @@ describe("settings-v2-handoff.json handoff goldens (RFC 0023 S3)", () => {
               spec.widens.order.indexOf(kept) <= spec.widens.order.indexOf(spec.default));
           expect(isAllowedStricter, `${c.name}: ${spec.env}=${kept} must be <= default`).toBe(true);
         }
-        expect(c.expectedEnv.BROWX_CAPABILITIES, c.name).toBe("read,navigation,action,human");
+        const expectedCapsRaw = c.expectedEnv.BROWX_CAPABILITIES;
+        expect(expectedCapsRaw, c.name).toBeDefined();
+        const expectedCaps = expectedCapsRaw!
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        expect(expectedCaps.length, c.name).toBeGreaterThan(0);
+        const defaultCaps = new Set<string>(DEFAULT_CAPABILITIES);
+        for (const cap of expectedCaps) {
+          expect(defaultCaps.has(cap as Capability), `${c.name}: ${cap} must be in defaults`).toBe(
+            true,
+          );
+        }
+        const inheritedCapsRaw = c.inheritedEnv.BROWX_CAPABILITIES;
+        const inheritedCaps = inheritedCapsRaw
+          ? [
+              ...new Set(
+                inheritedCapsRaw
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              ),
+            ]
+          : [];
+        const inheritedIsEqualOrStricter =
+          inheritedCaps.length > 0 &&
+          validateSettingValue("capability-list", inheritedCaps).ok &&
+          inheritedCaps.every((cap) => defaultCaps.has(cap));
+        expect(expectedCapsRaw, c.name).toBe(
+          inheritedIsEqualOrStricter ? inheritedCaps.join(",") : DEFAULT_CAPABILITIES.join(","),
+        );
         expect(c.expectedEnv.BROWX_DESKTOP_APPS_SOURCE, c.name).toBeUndefined();
       }
     },

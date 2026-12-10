@@ -436,7 +436,8 @@ private func isSettingPending(
         }
         if spec.fileKey == .capabilities {
             let eff = stripLauncherCapabilities(effectiveEntry.value)
-            return eff != defaultCapabilityNames
+            let expected = preservedFailClosedCapabilities(inheritedRaw: inheritedVal) ?? defaultCapabilityNames
+            return eff != expected
         }
         if spec.fileKey == .desktopApp {
             return effectiveEntry.value != nil

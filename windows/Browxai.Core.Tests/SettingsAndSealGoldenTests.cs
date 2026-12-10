@@ -162,7 +162,7 @@ public sealed class SettingsAndSealGoldenTests
         }
 
         var handoffCases = root.GetProperty("handoffCases").EnumerateArray().ToList();
-        Assert.Equal(14, handoffCases.Count);
+        Assert.Equal(16, handoffCases.Count);
         foreach (var c in handoffCases)
         {
             AssertHandoffCase(c, key, includeSignerTeams: true);
@@ -176,7 +176,7 @@ public sealed class SettingsAndSealGoldenTests
         var v2Root = v2Doc.RootElement;
         var v2Key = Convert.FromBase64String(v2Root.GetProperty("testKeyBase64").GetString()!);
         var v2Cases = v2Root.GetProperty("handoffCases").EnumerateArray().ToList();
-        Assert.Equal(14, v2Cases.Count);
+        Assert.Equal(16, v2Cases.Count);
         foreach (var c in v2Cases)
         {
             AssertHandoffCase(c, v2Key, includeSignerTeams: false);

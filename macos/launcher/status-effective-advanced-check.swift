@@ -258,6 +258,39 @@ extension StatusModelCheck {
         check(capRow?.source == .failClosed && capRow?.sourceLabel == "fail-closed", "s6 fail-closed: capabilities row shows fail-closed")
         check(capRow?.isWarning == true, "s6 fail-closed: fail-closed row marked warning")
 
+        // Fail-closed with stricter inherited BROWX_CAPABILITIES preserves the narrower
+        // list and attributes it to launch-environment (never widening to defaults).
+        let strictInherited: [String: String] = [
+            "BROWX_CAPABILITIES": "read,navigation",
+            "BROWX_WORKSPACE": "/tmp/custom-ws",
+        ]
+        var strictEnv = applyDaemonSettingsHandoff(failHandoff, to: strictInherited)
+        strictEnv["BROWX_SOCKET"] = "/tmp/browxai.sock"
+        let strictFinal = applyOperatorHandoff(.withoutChannel(reason: "no-token"), to: strictEnv)
+        let strictRecord = buildDaemonEffectiveRecord(
+            handoff: failHandoff,
+            inheritedEnvironment: strictInherited,
+            finalEnvironment: strictFinal,
+            operatorHandoff: .withoutChannel(reason: "no-token"),
+            daemonPid: 7002)
+        check(
+            strictRecord.entries["capabilities.enabled"]?.source == .launchEnvironment,
+            "s6 fail-closed: stricter inherited capabilities attributed to launch-environment")
+        check(
+            strictRecord.entries["capabilities.enabled"]?.value == "read,navigation",
+            "s6 fail-closed: stricter inherited capabilities value preserved")
+        let strictPane = buildAdvancedPane(AdvancedPaneInput(
+            effectiveRecord: .valid(strictRecord),
+            currentSettings: badState,
+            currentSettingsLastWrite: "2025-12-09T01:00:00Z",
+            launchEnvironment: strictInherited,
+            storeConfig: nil,
+            daemonState: .running(pid: 7002)))
+        let strictCapRow = strictPane.rows.first { $0.id == "capabilities.enabled" }
+        check(
+            strictCapRow?.source == .launchEnvironment && strictCapRow?.isWarning == false,
+            "s6 fail-closed: stricter inherited capabilities row stays launch-environment without warning")
+
         // Seal-failed valid file drops widening settings while keeping operational ones
         let sealSettings = DaemonSettings(
             version: daemonSettingsVersionV2,

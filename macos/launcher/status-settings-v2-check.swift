@@ -352,7 +352,16 @@ extension StatusModelCheck {
             return
         }
         let cases = doc["handoffCases"] as? [[String: Any]] ?? []
-        check(cases.count >= 10, "s3 handoff golden: cases populated")
+        check(cases.count >= 12, "s3 handoff golden: cases populated")
+        let defaultCapsCsv = defaultCapabilityNames.joined(separator: ",")
+        let hasStricterFailClosedCaps = cases.contains { c in
+            guard let outcome = c["expectedOutcome"] as? String, outcome.hasPrefix("failClosed:"),
+                let expected = c["expectedEnv"] as? [String: String],
+                let caps = expected["BROWX_CAPABILITIES"]
+            else { return false }
+            return !caps.isEmpty && caps != defaultCapsCsv
+        }
+        check(hasStricterFailClosedCaps, "s3 handoff golden: covers stricter inherited BROWX_CAPABILITIES on failClosed")
 
         for c in cases {
             let name = c["name"] as? String ?? "?"
