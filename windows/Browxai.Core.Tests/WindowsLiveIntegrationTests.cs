@@ -517,9 +517,6 @@ public sealed class WindowsLiveIntegrationTests
     private delegate uint ComAddRefReleaseDelegate(IntPtr self);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int ComGetInt32Delegate(IntPtr self, out int value);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ComNoArgDelegate(IntPtr self);
 
     [SupportedOSPlatform("windows")]
@@ -562,22 +559,22 @@ public sealed class WindowsLiveIntegrationTests
             ComAddRefReleaseDelegate addRef = _ => 2;
             ComAddRefReleaseDelegate release = _ => 1;
             ComNoArgDelegate stubNoop = _ => 0;
-            ComGetInt32Delegate getStatus = (IntPtr _, out int st) =>
+            Win32OwnerAuthBackend.GetAsyncStatusDelegate getStatus = (IntPtr _, out int st) =>
             {
                 st = (int)WinRtAsyncStatus.Completed;
                 return 0;
             };
-            ComGetInt32Delegate getErrorCode = (IntPtr _, out int ec) =>
+            Win32OwnerAuthBackend.GetAsyncErrorCodeDelegate getErrorCode = (IntPtr _, out int ec) =>
             {
                 ec = 0; // S_OK on normal completion!
                 return 0;
             };
-            ComNoArgDelegate closeFn = _ =>
+            Win32OwnerAuthBackend.CloseAsyncInfoDelegate closeFn = _ =>
             {
                 closedCalled = true;
                 return 0;
             };
-            ComGetInt32Delegate getResults = (IntPtr _, out int res) =>
+            Win32OwnerAuthBackend.GetAsyncResultInt32Delegate getResults = (IntPtr _, out int res) =>
             {
                 getResultsCalled = true;
                 res = 6; // UserConsentVerificationResult.Canceled

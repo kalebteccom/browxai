@@ -770,16 +770,16 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
         out IntPtr asyncOp);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int GetAsyncStatusDelegate(IntPtr self, out int status);
+    internal delegate int GetAsyncStatusDelegate(IntPtr self, out int status);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int GetAsyncErrorCodeDelegate(IntPtr self, out int errorCode);
+    internal delegate int GetAsyncErrorCodeDelegate(IntPtr self, out int errorCode);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int CloseAsyncInfoDelegate(IntPtr self);
+    internal delegate int CloseAsyncInfoDelegate(IntPtr self);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int GetAsyncResultInt32Delegate(IntPtr self, out int result);
+    internal delegate int GetAsyncResultInt32Delegate(IntPtr self, out int result);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct CREDUI_INFO
