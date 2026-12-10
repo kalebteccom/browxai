@@ -790,13 +790,10 @@ public sealed class WindowsLiveIntegrationTests
     [SupportedOSPlatform("windows")]
     private static void RunLiveAuthenticodeNegativeCertTestsWin32()
     {
-        var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        var sourceExe = Path.Combine(systemDir, "where.exe");
-        if (!File.Exists(sourceExe))
-        {
-            sourceExe = Path.Combine(systemDir, "notepad.exe");
-        }
-        Assert.True(File.Exists(sourceExe), $"Expected System32 PE binary at {sourceExe}.");
+        // Use a temp copy of our own unsigned PE (Browxai.Core.dll) so zero Windows catalog signature
+        // can interfere with embedded self-signed / tampered / expired Authenticode verification.
+        var sourcePe = typeof(OperatorPromptModel).Assembly.Location;
+        Assert.True(File.Exists(sourcePe), $"Expected unsigned test PE binary at {sourcePe}.");
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-w2d-negcert-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -813,11 +810,11 @@ public sealed class WindowsLiveIntegrationTests
                 includeUncachedCrlDp: true);
             installedCerts.Add(crlCert);
 
-            var selfSignedExe = Path.Combine(tempDir, "self-signed-crl.exe");
-            File.Copy(sourceExe, selfSignedExe, overwrite: true);
-            SignPeWithInstalledCert(selfSignedExe, crlCert.Thumbprint);
+            var selfSignedPe = Path.Combine(tempDir, "self-signed-crl.dll");
+            File.Copy(sourcePe, selfSignedPe, overwrite: true);
+            SignPeWithInstalledCert(selfSignedPe, crlCert.Thumbprint);
 
-            var crlResult = WindowsAuthenticodeVerifier.VerifyFile(selfSignedExe);
+            var crlResult = WindowsAuthenticodeVerifier.VerifyFile(selfSignedPe);
             Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, crlResult.Outcome);
             Assert.Equal(DesktopAppSignerKind.Unsigned, crlResult.Signer.Kind);
             Assert.False(crlResult.Signer.IsRememberable);
@@ -836,43 +833,52 @@ public sealed class WindowsLiveIntegrationTests
                 Truncated: false,
                 OmittedChoices: 0,
                 DaemonTimeoutMs: 90_000,
-                App: $"path:{selfSignedExe}",
+                App: $"path:{selfSignedPe}",
                 Category: "",
                 Rememberable: true);
             var promptContent = OperatorPromptModel.BuildPromptContent(
                 req,
-                new DesktopAppFacts(crlResult.DisplayName ?? "self-signed-crl", crlResult.Signer, selfSignedExe),
+                new DesktopAppFacts(crlResult.DisplayName ?? "self-signed-crl", crlResult.Signer, selfSignedPe),
                 DoctorFindingPlatform.Windows);
             Assert.False(promptContent.CanRemember);
             Assert.Contains("isn't signed", promptContent.Informative, StringComparison.Ordinal);
 
             // 2. Tampered digest: flip a byte inside the DOS stub of the signed PE -> MUST classify as Unsigned!
-            var tamperedExe = Path.Combine(tempDir, "tampered.exe");
-            File.Copy(selfSignedExe, tamperedExe, overwrite: true);
-            using (var fs = new FileStream(tamperedExe, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            var tamperedPe = Path.Combine(tempDir, "tampered.dll");
+            File.Copy(selfSignedPe, tamperedPe, overwrite: true);
+            using (var fs = new FileStream(tamperedPe, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 fs.Position = 0x48;
                 var b = fs.ReadByte();
                 fs.Position = 0x48;
                 fs.WriteByte((byte)(b ^ 0xFF));
             }
-            var tamperedResult = WindowsAuthenticodeVerifier.VerifyFile(tamperedExe);
+            var tamperedResult = WindowsAuthenticodeVerifier.VerifyFile(tamperedPe);
             Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, tamperedResult.Outcome);
             Assert.Equal(DesktopAppSignerKind.Unsigned, tamperedResult.Signer.Kind);
+            Assert.Equal(WindowsAuthenticodeVerifier.TrustEBadDigest, tamperedResult.HResult);
 
-            // 3. Expired self-signed code-signing cert -> MUST classify as Unsigned!
+            // 3. Expired self-signed code-signing cert: create short-lived cert, sign while valid,
+            //    wait past NotAfter, and confirm verifier rejects expired embedded signature as Unsigned!
+            var expiresAt = DateTimeOffset.UtcNow.AddSeconds(6);
             var expiredCert = CreateAndInstallEphemeralCodeSignCert(
                 subjectCn: $"BrowxaiTestExp_{Guid.NewGuid():N}",
-                notBefore: DateTimeOffset.UtcNow.AddDays(-10),
-                notAfter: DateTimeOffset.UtcNow.AddDays(-1),
+                notBefore: DateTimeOffset.UtcNow.AddMinutes(-10),
+                notAfter: expiresAt,
                 includeUncachedCrlDp: false);
             installedCerts.Add(expiredCert);
 
-            var expiredExe = Path.Combine(tempDir, "expired.exe");
-            File.Copy(sourceExe, expiredExe, overwrite: true);
-            SignPeWithInstalledCert(expiredExe, expiredCert.Thumbprint);
+            var expiredPe = Path.Combine(tempDir, "expired.dll");
+            File.Copy(sourcePe, expiredPe, overwrite: true);
+            SignPeWithInstalledCert(expiredPe, expiredCert.Thumbprint);
 
-            var expiredResult = WindowsAuthenticodeVerifier.VerifyFile(expiredExe);
+            var waitMs = (int)Math.Ceiling((expiresAt.AddSeconds(1) - DateTimeOffset.UtcNow).TotalMilliseconds);
+            if (waitMs > 0)
+            {
+                Thread.Sleep(waitMs);
+            }
+
+            var expiredResult = WindowsAuthenticodeVerifier.VerifyFile(expiredPe);
             Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, expiredResult.Outcome);
             Assert.Equal(DesktopAppSignerKind.Unsigned, expiredResult.Signer.Kind);
         }
@@ -979,11 +985,16 @@ public sealed class WindowsLiveIntegrationTests
         var psExe = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.System),
             @"WindowsPowerShell\v1.0\powershell.exe");
+        var escaped = pePath.Replace("'", "''");
         var script =
             "$ErrorActionPreference='Stop';" +
             $"$c = Get-Item 'Cert:\\CurrentUser\\My\\{thumbprint}';" +
-            $"$r = Set-AuthenticodeSignature -FilePath '{pePath.Replace("'", "''")}' -Certificate $c -HashAlgorithm SHA256;" +
-            "if ($null -eq $r.SignerCertificate) { throw ('Signing did not embed signature: ' + $r.StatusMessage) }";
+            $"$before = (Get-Item '{escaped}').Length;" +
+            $"$r = Set-AuthenticodeSignature -FilePath '{escaped}' -Certificate $c -HashAlgorithm SHA256 -IncludeChain Signer;" +
+            $"$after = (Get-Item '{escaped}').Length;" +
+            $"$g = Get-AuthenticodeSignature -FilePath '{escaped}';" +
+            $"if ($after -le $before -or $null -eq $g.SignerCertificate -or $g.SignerCertificate.Thumbprint -ne '{thumbprint}') {{" +
+            " throw ('Signing did not embed expected signature: status=' + $r.Status + ' msg=' + $r.StatusMessage + ' sz=' + $before + '->' + $after) }";
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
 
         var psi = new ProcessStartInfo
