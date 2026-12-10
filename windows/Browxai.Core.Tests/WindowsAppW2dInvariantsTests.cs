@@ -154,11 +154,14 @@ public sealed class WindowsAppW2dInvariantsTests
     [Fact]
     public void BrowxaiAppNeverCallsAppStringsRenderDirectly()
     {
+        var rawRenderCall = new Regex(@"\bAppStrings\.Render\s*\(", RegexOptions.CultureInvariant);
         foreach (var file in AppSourceFiles().Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
         {
             var content = File.ReadAllText(file);
             var withoutComments = Regex.Replace(content, @"//[^\r\n]*|/\*[\s\S]*?\*/", string.Empty);
-            Assert.DoesNotContain("AppStrings.Render(", withoutComments, StringComparison.Ordinal);
+            Assert.False(
+                rawRenderCall.IsMatch(withoutComments),
+                $"{Path.GetFileName(file)} must route parameterized string rendering through HostStringRenderer, never AppStrings.Render directly.");
         }
     }
 
