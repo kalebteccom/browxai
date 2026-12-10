@@ -518,6 +518,7 @@ pub mod win32_seal {
         NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PERSIST_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG,
         NCRYPT_UI_POLICY, NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
+    use windows::Win32::Security::OBJECT_SECURITY_INFORMATION;
 
     use crate::endpoint::win32_fs::{
         verify_path_no_reparse_and_owner_sddl, write_private_file_atomic,
@@ -776,7 +777,7 @@ pub mod win32_seal {
                 PCWSTR(prop_name.as_ptr()),
                 Some(&mut out),
                 &mut written,
-                NCRYPT_SILENT_FLAG,
+                OBJECT_SECURITY_INFORMATION(NCRYPT_SILENT_FLAG.0),
             )
         }
         .map_err(|_| SealStoreError::AuthenticationFailed)?;
