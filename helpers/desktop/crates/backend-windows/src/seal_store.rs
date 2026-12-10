@@ -855,10 +855,10 @@ pub mod win32_seal {
         is_tpm_absent_hresult(hr.0 as u32)
     }
 
-    /// Probe the hardware TPM CNG Key Storage Provider, separating genuine absence
-    /// from transient/unexpected errors so writes fail closed on probe failure.
-    pub fn probe_tpm_provider() -> TpmProbeResult {
-        let name = to_wide_nul(CNG_TPM_PROVIDER_NAME);
+    /// Probe a named CNG Key Storage Provider, separating genuine absence from
+    /// transient/unexpected errors so writes fail closed on probe failure.
+    pub fn probe_cng_provider_by_name(provider_name: &str) -> TpmProbeResult {
+        let name = to_wide_nul(provider_name);
         let mut handle = NCRYPT_PROV_HANDLE::default();
         // SAFETY: `name` is NUL-terminated UTF-16; `handle` is owned by ProvGuard.
         match unsafe { NCryptOpenStorageProvider(&mut handle, PCWSTR(name.as_ptr()), 0) } {
@@ -866,6 +866,12 @@ pub mod win32_seal {
             Err(err) if is_tpm_genuinely_absent(err.code()) => TpmProbeResult::Absent,
             Err(_) => TpmProbeResult::TransientError,
         }
+    }
+
+    /// Probe the hardware TPM CNG Key Storage Provider, separating genuine absence
+    /// from transient/unexpected errors so writes fail closed on probe failure.
+    pub fn probe_tpm_provider() -> TpmProbeResult {
+        probe_cng_provider_by_name(CNG_TPM_PROVIDER_NAME)
     }
 
     fn open_tpm_provider() -> Result<ProvGuard, SealStoreError> {
@@ -1715,6 +1721,20 @@ pub mod win32_seal {
         owner_sid: &str,
         pinned_cng_base_name: &str,
     ) -> MirrorReadOutcome {
+        read_permaban_mirror_verified_with_probe(
+            seal_store_path,
+            owner_sid,
+            pinned_cng_base_name,
+            probe_tpm_provider,
+        )
+    }
+
+    pub(crate) fn read_permaban_mirror_verified_with_probe(
+        seal_store_path: &Path,
+        owner_sid: &str,
+        pinned_cng_base_name: &str,
+        probe: fn() -> TpmProbeResult,
+    ) -> MirrorReadOutcome {
         let mirror_path = permaban_mirror_path(seal_store_path);
         let seal_exists = seal_store_path.exists();
         if !mirror_path.exists() {
@@ -1723,7 +1743,7 @@ pub mod win32_seal {
             }
             // Both files are absent: return AbsentClean ONLY when the TPM has no
             // existing `<pinned_cng_base_name>.auth.g*` keys.
-            return match probe_tpm_provider() {
+            return match probe() {
                 TpmProbeResult::TransientError => {
                     MirrorReadOutcome::Failed(SealStoreError::ProviderUnavailable)
                 }
@@ -1764,7 +1784,7 @@ pub mod win32_seal {
             return MirrorReadOutcome::Failed(SealStoreError::CorruptRecord);
         }
 
-        match probe_tpm_provider() {
+        match probe() {
             TpmProbeResult::TransientError => {
                 MirrorReadOutcome::Failed(SealStoreError::ProviderUnavailable)
             }
@@ -1928,6 +1948,26 @@ pub mod win32_seal {
         pinned_cng_base_name: &str,
         user_presence: UserPresencePolicy,
     ) -> Result<SealStoreWriteOutcome, SealStoreError> {
+        write_seal_store_next_generation_with_probe(
+            path,
+            owner_sid,
+            key_bytes,
+            last_good_permaban,
+            pinned_cng_base_name,
+            user_presence,
+            probe_tpm_provider,
+        )
+    }
+
+    pub(crate) fn write_seal_store_next_generation_with_probe(
+        path: &Path,
+        owner_sid: &str,
+        key_bytes: &[u8],
+        last_good_permaban: Vec<String>,
+        pinned_cng_base_name: &str,
+        user_presence: UserPresencePolicy,
+        probe: fn() -> TpmProbeResult,
+    ) -> Result<SealStoreWriteOutcome, SealStoreError> {
         if key_bytes.len() != SEAL_KEY_LEN_BYTES {
             return Err(SealStoreError::CorruptRecord);
         }
@@ -1935,9 +1975,10 @@ pub mod win32_seal {
 
         // Verify any prior mirror BEFORE writing so a deleted-both, tampered,
         // truncated, emptied, or downgraded mirror fails closed instead of dropping bans.
-        let mirror_outcome = read_permaban_mirror_verified(path, owner_sid, pinned_cng_base_name);
+        let mirror_outcome =
+            read_permaban_mirror_verified_with_probe(path, owner_sid, pinned_cng_base_name, probe);
 
-        match probe_tpm_provider() {
+        match probe() {
             TpmProbeResult::TransientError => {
                 // Fail closed: never fall back to DPAPI on a transient TPM probe error.
                 Err(SealStoreError::ProviderUnavailable)
@@ -2126,8 +2167,24 @@ pub mod win32_seal {
         owner_sid: &str,
         pinned_cng_base_name: &str,
     ) -> SealStoreReadWithMirror {
-        let mirror_outcome = read_permaban_mirror_verified(path, owner_sid, pinned_cng_base_name);
-        let env_res = read_seal_store_inner(path, owner_sid, pinned_cng_base_name);
+        read_seal_store_verified_with_mirror_with_probe(
+            path,
+            owner_sid,
+            pinned_cng_base_name,
+            probe_tpm_provider,
+        )
+    }
+
+    pub(crate) fn read_seal_store_verified_with_mirror_with_probe(
+        path: &Path,
+        owner_sid: &str,
+        pinned_cng_base_name: &str,
+        probe: fn() -> TpmProbeResult,
+    ) -> SealStoreReadWithMirror {
+        let mirror_outcome =
+            read_permaban_mirror_verified_with_probe(path, owner_sid, pinned_cng_base_name, probe);
+        let env_res =
+            read_seal_store_inner_with_probe(path, owner_sid, pinned_cng_base_name, probe);
         let parseable_file_bans = extract_parseable_bans_from_files_hardened(path, owner_sid);
         let verified_env_bans: &[String] = match &env_res {
             Ok((env, _, _, _)) => &env.last_good_permaban,
@@ -2197,10 +2254,11 @@ pub mod win32_seal {
         }
     }
 
-    fn read_seal_store_inner(
+    fn read_seal_store_inner_with_probe(
         path: &Path,
         owner_sid: &str,
         pinned_cng_base_name: &str,
+        probe: fn() -> TpmProbeResult,
     ) -> Result<
         (
             SealKeyStoreEnvelope,
@@ -2240,7 +2298,12 @@ pub mod win32_seal {
                 if envelope.cng_key_name.as_deref() != Some(pinned_cng_base_name) {
                     return Err(SealStoreError::AuthenticationFailed);
                 }
-                let prov = open_tpm_provider()?;
+                let prov = match probe() {
+                    TpmProbeResult::Available(p) => p,
+                    TpmProbeResult::Absent | TpmProbeResult::TransientError => {
+                        return Err(SealStoreError::ProviderUnavailable);
+                    }
+                };
                 let alg = envelope
                     .auth_key_algorithm
                     .ok_or(SealStoreError::AuthenticationFailed)?;
@@ -2286,7 +2349,7 @@ pub mod win32_seal {
                 super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
                 Ok((envelope, key, SealKeyStrength::CngKsp, active_gen))
             }
-            SealKeyStrength::DpapiFallback => match probe_tpm_provider() {
+            SealKeyStrength::DpapiFallback => match probe() {
                 TpmProbeResult::Available(_) => Err(SealStoreError::DowngradeRefused),
                 TpmProbeResult::TransientError => Err(SealStoreError::ProviderUnavailable),
                 TpmProbeResult::Absent => {
@@ -2661,5 +2724,72 @@ mod tests {
         let mut key = sample_key();
         zeroize_bytes(&mut key);
         assert!(key.iter().all(|&b| b == 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_seal_store_fails_closed_when_tpm_probe_returns_transient_error() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use crate::endpoint::win32_fs::ensure_private_dir;
+        use crate::pipe::server::current_user_sid;
+
+        fn simulated_transient_probe() -> win32_seal::TpmProbeResult {
+            win32_seal::TpmProbeResult::TransientError
+        }
+
+        // Probing a nonexistent CNG provider name must never report Available.
+        assert!(!matches!(
+            win32_seal::probe_cng_provider_by_name("BrowxaiNonExistentCngProvider"),
+            win32_seal::TpmProbeResult::Available(_)
+        ));
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "browxai-seal-transient-{}-{nanos}",
+            std::process::id()
+        ));
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let store_path = dir.join("desktop-lists.sealkey");
+        let mirror_path = permaban_mirror_path(&store_path);
+        let key = sample_key();
+
+        assert_eq!(
+            win32_seal::write_seal_store_next_generation_with_probe(
+                &store_path,
+                &sid,
+                &key,
+                vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
+                "BrowxaiTransientTest",
+                UserPresencePolicy::None,
+                simulated_transient_probe,
+            ),
+            Err(SealStoreError::ProviderUnavailable)
+        );
+        assert!(!store_path.exists());
+        assert!(!mirror_path.exists());
+
+        assert_eq!(
+            win32_seal::read_permaban_mirror_verified_with_probe(
+                &store_path,
+                &sid,
+                "BrowxaiTransientTest",
+                simulated_transient_probe,
+            ),
+            win32_seal::MirrorReadOutcome::Failed(SealStoreError::ProviderUnavailable)
+        );
+        let read = win32_seal::read_seal_store_verified_with_mirror_with_probe(
+            &store_path,
+            &sid,
+            "BrowxaiTransientTest",
+            simulated_transient_probe,
+        );
+        assert_eq!(read.result.err(), Some(SealStoreError::ProviderUnavailable));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

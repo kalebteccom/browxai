@@ -13,17 +13,44 @@ mod live_seal_tests {
         ensure_private_dir, write_private_file_atomic,
     };
     use browxai_desktop_backend_windows::pipe::server::current_user_sid;
+    use browxai_desktop_backend_windows::seal_cli::{
+        win32_cli::{dispatch_seal_command, failure_output, SealCliContext},
+        SealMutateResponse, SealReadResponse, SealStatusResponse, SealSubcommand,
+    };
     use browxai_desktop_backend_windows::seal_store::win32_seal::{
         cng_ksp_delete_key_family, cng_ksp_wrap_key, create_tpm_auth_key_for_crash_window_test,
-        dpapi_protect_user_only, generate_seal_key_bytes, probe_tpm_provider_available,
-        read_permaban_mirror_verified, read_seal_store_verified_with_mirror,
-        write_seal_store_next_generation, MirrorReadOutcome,
+        dpapi_protect_user_only, generate_seal_key_bytes, probe_cng_provider_by_name,
+        probe_tpm_provider, probe_tpm_provider_available, read_permaban_mirror_verified,
+        read_seal_store_verified_with_mirror, write_seal_store_next_generation, MirrorReadOutcome,
+        TpmProbeResult,
     };
     use browxai_desktop_backend_windows::seal_store::{
         compute_key_check_value, evaluate_seal_store_read, permaban_mirror_path,
-        PermabanMirrorRecord, SealKeyStoreEnvelope, SealKeyStrength, SealStoreError,
-        SealStoreReadDecision, UserPresencePolicy, SEAL_STORE_ENVELOPE_VERSION,
+        validate_write_policy, PermabanMirrorRecord, SealKeyStoreEnvelope, SealKeyStrength,
+        SealStoreError, SealStoreReadDecision, UserPresencePolicy, SEAL_STORE_ENVELOPE_VERSION,
     };
+
+    fn require_live_tpm_or_skip(test_name: &str) -> bool {
+        let state = match probe_tpm_provider() {
+            TpmProbeResult::Available(_) => return true,
+            TpmProbeResult::Absent => "absent",
+            TpmProbeResult::TransientError => "transient-error",
+        };
+        let required = std::env::var("BROWX_REQUIRE_LIVE_TPM").as_deref() == Ok("1")
+            || std::env::var("BROWX_REQUIRE_LIVE_HARDWARE").as_deref() == Ok("1");
+        if required {
+            panic!(
+                "{test_name}: hardware TPM provider unavailable on this host \
+                 (probe state: {state}); BROWX_REQUIRE_LIVE_TPM=1 or \
+                 BROWX_REQUIRE_LIVE_HARDWARE=1 requires live hardware TPM."
+            );
+        }
+        eprintln!(
+            "SKIPPED ({test_name}): TPM provider unavailable on this host \
+             (probe state: {state}; set BROWX_REQUIRE_LIVE_TPM=1 to require hardware TPM)"
+        );
+        false
+    }
 
     struct Cleanup {
         dir: PathBuf,
@@ -48,6 +75,11 @@ mod live_seal_tests {
     #[test]
     fn live_tpm_authenticated_seal_store_blocks_planting_replay_downgrade_spoofed_family_and_crash_window(
     ) {
+        if !require_live_tpm_or_skip(
+            "live_tpm_authenticated_seal_store_blocks_planting_replay_downgrade_spoofed_family_and_crash_window",
+        ) {
+            return;
+        }
         let sid = current_user_sid().expect("current user SID");
         let suffix = unique_suffix();
         let dir = std::env::temp_dir().join(format!("browxai-seal-test-{suffix}"));
@@ -396,10 +428,9 @@ mod live_seal_tests {
 
     #[test]
     fn seal_cli_fixed_commands_roundtrip_and_preseed_refusal_live() {
-        use browxai_desktop_backend_windows::seal_cli::{
-            win32_cli::{dispatch_seal_command, SealCliContext},
-            SealMutateResponse, SealReadResponse, SealStatusResponse, SealSubcommand,
-        };
+        if !require_live_tpm_or_skip("seal_cli_fixed_commands_roundtrip_and_preseed_refusal_live") {
+            return;
+        }
 
         let sid = current_user_sid().expect("current_user_sid");
         let suffix = unique_suffix();
@@ -587,6 +618,117 @@ mod live_seal_tests {
         assert_eq!(repair_parsed.last_good_permaban.len(), 261);
         for ban in &legacy_bans {
             assert!(repair_parsed.last_good_permaban.contains(ban));
+        }
+    }
+
+    #[test]
+    fn hosted_runner_safe_seal_store_fails_closed_when_tpm_provider_unavailable() {
+        // Pure policy & unavailable-provider checks run on every Windows host (with or without TPM).
+        assert_eq!(
+            validate_write_policy(false, SealKeyStrength::CngKsp),
+            Err(SealStoreError::ProviderUnavailable)
+        );
+        assert_eq!(
+            validate_write_policy(true, SealKeyStrength::DpapiFallback),
+            Err(SealStoreError::DowngradeRefused)
+        );
+        assert!(!matches!(
+            probe_cng_provider_by_name("BrowxaiUnavailableCngProviderForTest"),
+            TpmProbeResult::Available(_)
+        ));
+
+        for cmd in [
+            SealSubcommand::Status,
+            SealSubcommand::Read,
+            SealSubcommand::Write,
+            SealSubcommand::Rotate,
+        ] {
+            let out = failure_output(cmd, &SealStoreError::ProviderUnavailable);
+            assert!(!out.exit_success);
+            assert!(out.stdout_json.contains("seal-provider-unavailable"));
+            assert!(!out.stdout_json.contains("keyBase64"));
+        }
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-notpm-{suffix}"));
+        let key_base = format!("BrowxaiNoTpmTest_{suffix}");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            key_base: key_base.clone(),
+        };
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let store_path = dir.join("desktop-lists.sealkey");
+        let mirror_path = permaban_mirror_path(&store_path);
+        let ctx = SealCliContext {
+            state_dir: dir.clone(),
+            owner_sid: sid.clone(),
+            pinned_cng_base_name: key_base.clone(),
+        };
+
+        match probe_tpm_provider() {
+            TpmProbeResult::TransientError => {
+                // Hosted Windows runner without TPM 2.0: verify live fail-closed refusal
+                // across write_seal_store_next_generation, seal-write, and seal-status.
+                let key = generate_seal_key_bytes().expect("generate key");
+                assert_eq!(
+                    write_seal_store_next_generation(
+                        &store_path,
+                        &sid,
+                        key.as_bytes(),
+                        vec!["path:c:\\windows\\system32\\consent.exe".to_string()],
+                        &key_base,
+                        UserPresencePolicy::None,
+                    ),
+                    Err(SealStoreError::ProviderUnavailable)
+                );
+                assert!(!store_path.exists());
+                assert!(!mirror_path.exists());
+
+                let write_req = br#"{"version":1,"lastGoodPermaban":[],"userPresence":"none"}"#;
+                let write_out = dispatch_seal_command(SealSubcommand::Write, write_req, &ctx)
+                    .expect("seal-write refusal");
+                assert!(!write_out.exit_success);
+                let write_parsed: SealMutateResponse =
+                    serde_json::from_str(&write_out.stdout_json).expect("parse write refusal");
+                assert!(!write_parsed.ok);
+                assert!(write_parsed.key_base64.is_none());
+                assert_eq!(
+                    write_parsed.error_code.as_deref(),
+                    Some("seal-provider-unavailable")
+                );
+
+                let status_out = dispatch_seal_command(SealSubcommand::Status, b"{}", &ctx)
+                    .expect("seal-status refusal");
+                assert!(!status_out.exit_success);
+                let status_parsed: SealStatusResponse =
+                    serde_json::from_str(&status_out.stdout_json).expect("parse status refusal");
+                assert!(!status_parsed.ok);
+                assert!(!status_parsed.tpm_available);
+                assert_eq!(status_parsed.tpm_probe_state, "transient-error");
+                assert_eq!(
+                    status_parsed.error_code.as_deref(),
+                    Some("seal-provider-unavailable")
+                );
+            }
+            TpmProbeResult::Absent => {
+                assert_eq!(
+                    cng_ksp_wrap_key(&key_base, &[0x11u8; 32]),
+                    Err(SealStoreError::ProviderUnavailable)
+                );
+                let status_out = dispatch_seal_command(SealSubcommand::Status, b"{}", &ctx)
+                    .expect("seal-status absent");
+                assert!(status_out.exit_success);
+                let status_parsed: SealStatusResponse =
+                    serde_json::from_str(&status_out.stdout_json).expect("parse status absent");
+                assert!(status_parsed.ok);
+                assert!(!status_parsed.tpm_available);
+                assert_eq!(status_parsed.tpm_probe_state, "absent");
+                assert!(!status_parsed.store_present);
+            }
+            TpmProbeResult::Available(_) => {
+                assert!(probe_tpm_provider_available());
+            }
         }
     }
 }
