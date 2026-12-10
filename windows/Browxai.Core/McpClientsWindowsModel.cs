@@ -293,6 +293,7 @@ public static class McpClientsWindowsModel
         bool inBrowxai = false, disabled = false, hasExtraKeys = false;
         string? command = null;
         List<string>? args = null;
+        IReadOnlyList<string> currentHeaderPath = [];
 
         for (var i = 0; i < lines.Count; i++)
         {
@@ -300,25 +301,55 @@ public static class McpClientsWindowsModel
             if (trimmed.Length == 0) continue;
             if (trimmed.StartsWith('['))
             {
-                if (!trimmed.EndsWith(']') || trimmed.Length < 3) return new(false, null, null, "invalid-toml");
+                var isArrayTable = trimmed.StartsWith("[[", StringComparison.Ordinal);
+                if (isArrayTable
+                    ? (!trimmed.EndsWith("]]", StringComparison.Ordinal) || trimmed.Length < 5)
+                    : (!trimmed.EndsWith(']') || trimmed.Length < 3))
+                    return new(false, null, null, "invalid-toml");
                 if (inBrowxai) { sectionEnd = i; inBrowxai = false; }
-                var header = trimmed.Trim('[', ']').Trim();
-                if (string.IsNullOrWhiteSpace(header)) return new(false, null, null, "invalid-toml");
-                if (string.Equals(header, $"mcp_servers.{McpServerName}", StringComparison.Ordinal))
+                var inner = isArrayTable ? trimmed[2..^2] : trimmed[1..^1];
+                var headerPath = ParseTomlKeyPath(inner);
+                if (headerPath is null || headerPath.Count == 0) return new(false, null, null, "invalid-toml");
+                currentHeaderPath = headerPath;
+
+                if (StartsWithBrowxaiServerPath(headerPath))
                 {
+                    var isExactOwnedHeader = !isArrayTable
+                        && headerPath.Count == 2
+                        && string.Equals(trimmed, $"[mcp_servers.{McpServerName}]", StringComparison.Ordinal);
+                    if (!isExactOwnedHeader) return new(false, null, null, "unsupported-toml-layout");
                     if (sectionStart >= 0) return new(false, null, null, "duplicate-section");
                     sectionStart = i;
                     inBrowxai = true;
                 }
                 continue;
             }
-            var eqIdx = trimmed.IndexOf('=');
+            var eqIdx = FindUnquotedChar(trimmed, '=');
             if (eqIdx <= 0) return new(false, null, null, "invalid-toml");
-            var key = trimmed[..eqIdx].Trim();
+            var rawKey = trimmed[..eqIdx].Trim();
             var rawVal = trimmed[(eqIdx + 1)..].Trim();
-            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(rawVal)) return new(false, null, null, "invalid-toml");
-            if (!inBrowxai) continue;
+            if (string.IsNullOrEmpty(rawKey) || string.IsNullOrEmpty(rawVal)) return new(false, null, null, "invalid-toml");
 
+            var keyPath = ParseTomlKeyPath(rawKey);
+            if (keyPath is null || keyPath.Count == 0) return new(false, null, null, "invalid-toml");
+            var fullPath = currentHeaderPath.Concat(keyPath).ToList();
+
+            if (!inBrowxai)
+            {
+                if (StartsWithBrowxaiServerPath(fullPath))
+                    return new(false, null, null, "unsupported-toml-layout");
+                if (fullPath.Count == 1
+                    && string.Equals(fullPath[0], "mcp_servers", StringComparison.Ordinal)
+                    && rawVal.StartsWith('{')
+                    && InlineTableReferencesKey(rawVal, McpServerName))
+                    return new(false, null, null, "unsupported-toml-layout");
+                continue;
+            }
+
+            // Inside our exact [mcp_servers.browxai] table, refuse dotted sub-keys or inline tables.
+            if (keyPath.Count > 1 || rawVal.StartsWith('{'))
+                return new(false, null, null, "unsupported-toml-layout");
+            var key = keyPath[0];
             if (key == "command")
             {
                 command = ParseTomlString(rawVal);
@@ -340,6 +371,105 @@ public static class McpClientsWindowsModel
         if (inBrowxai) sectionEnd = lines.Count;
         var found = sectionStart >= 0 ? new CodexBrowxaiSection(sectionStart, sectionEnd, command, args, disabled, hasExtraKeys) : null;
         return new(true, lines, found, null);
+    }
+
+    private static bool StartsWithBrowxaiServerPath(IReadOnlyList<string> path) =>
+        path.Count >= 2
+        && string.Equals(path[0], "mcp_servers", StringComparison.Ordinal)
+        && string.Equals(path[1], McpServerName, StringComparison.Ordinal);
+
+    private static int FindUnquotedChar(string s, char target)
+    {
+        bool inDouble = false, inSingle = false, escaped = false;
+        for (var i = 0; i < s.Length; i++)
+        {
+            var ch = s[i];
+            if (inDouble) { if (escaped) escaped = false; else if (ch == '\\') escaped = true; else if (ch == '"') inDouble = false; }
+            else if (inSingle) { if (ch == '\'') inSingle = false; }
+            else if (ch == '"') inDouble = true;
+            else if (ch == '\'') inSingle = true;
+            else if (ch == target) return i;
+        }
+        return -1;
+    }
+
+    private static List<string>? ParseTomlKeyPath(string raw)
+    {
+        var segments = new List<string>();
+        var i = 0;
+        while (i < raw.Length)
+        {
+            while (i < raw.Length && (raw[i] == ' ' || raw[i] == '\t')) i++;
+            if (i >= raw.Length) return null;
+            if (raw[i] == '"' || raw[i] == '\'')
+            {
+                var quote = raw[i];
+                var start = i++;
+                var escaped = false;
+                while (i < raw.Length)
+                {
+                    if (quote == '"' && escaped) { escaped = false; i++; continue; }
+                    if (quote == '"' && raw[i] == '\\') { escaped = true; i++; continue; }
+                    if (raw[i] == quote) { i++; break; }
+                    i++;
+                }
+                if (i <= start + 1 || raw[i - 1] != quote) return null;
+                var parsed = ParseTomlString(raw[start..i]);
+                if (parsed is null) return null;
+                segments.Add(parsed);
+            }
+            else
+            {
+                var start = i;
+                while (i < raw.Length && (char.IsLetterOrDigit(raw[i]) || raw[i] == '_' || raw[i] == '-')) i++;
+                if (i == start) return null;
+                segments.Add(raw[start..i]);
+            }
+            while (i < raw.Length && (raw[i] == ' ' || raw[i] == '\t')) i++;
+            if (i == raw.Length) break;
+            if (raw[i] != '.') return null;
+            i++;
+            while (i < raw.Length && (raw[i] == ' ' || raw[i] == '\t')) i++;
+            if (i >= raw.Length) return null;
+        }
+        return segments;
+    }
+
+    private static bool InlineTableReferencesKey(string rawVal, string targetKey)
+    {
+        // Fail closed if an inline table assigns `mcp_servers = { ... }` referencing `browxai`
+        // (or is malformed/unclosed).
+        if (!rawVal.StartsWith('{') || !rawVal.EndsWith('}')) return true;
+        var inner = rawVal[1..^1];
+        var depth = 0;
+        bool inDouble = false, inSingle = false, escaped = false;
+        var entryStart = 0;
+        for (var i = 0; i <= inner.Length; i++)
+        {
+            var atEnd = i == inner.Length;
+            var ch = atEnd ? ',' : inner[i];
+            if (!atEnd)
+            {
+                if (inDouble) { if (escaped) escaped = false; else if (ch == '\\') escaped = true; else if (ch == '"') inDouble = false; continue; }
+                if (inSingle) { if (ch == '\'') inSingle = false; continue; }
+                if (ch == '"') { inDouble = true; continue; }
+                if (ch == '\'') { inSingle = true; continue; }
+                if (ch is '{' or '[') { depth++; continue; }
+                if (ch is '}' or ']') { depth--; continue; }
+            }
+            if (depth == 0 && ch == ',')
+            {
+                var entry = inner[entryStart..i].Trim();
+                entryStart = i + 1;
+                if (entry.Length == 0) continue;
+                var eq = FindUnquotedChar(entry, '=');
+                if (eq <= 0) return true;
+                var kp = ParseTomlKeyPath(entry[..eq].Trim());
+                if (kp is null || kp.Count == 0) return true;
+                if (string.Equals(kp[0], targetKey, StringComparison.Ordinal)) return true;
+            }
+        }
+        return depth != 0 || inDouble || inSingle;
     }
 
     private static string StripTomlComment(string line)

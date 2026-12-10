@@ -391,7 +391,9 @@ public static class ConfigJsonRepairModel
             }
             case JsonValueKind.String: return string.Equals(a.GetString(), b.GetString(), StringComparison.Ordinal);
             case JsonValueKind.Number:
-                return a.TryGetDecimal(out var da) && b.TryGetDecimal(out var db) ? da == db : a.GetDouble().Equals(b.GetDouble());
+                if (a.TryGetDecimal(out var da) && b.TryGetDecimal(out var db)) return da == db;
+                return a.TryGetDouble(out var fa) && b.TryGetDouble(out var fb)
+                    && double.IsFinite(fa) && double.IsFinite(fb) && fa.Equals(fb);
             case JsonValueKind.True:
             case JsonValueKind.False:
             case JsonValueKind.Null:

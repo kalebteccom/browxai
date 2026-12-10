@@ -239,45 +239,40 @@ public sealed class TpmResetStateMachine
         {
             return TpmResetAuthorizeResult.Fail("reset-dialog-not-open");
         }
-        var elapsed = _monotonicNowMs() - _activeSession.OpenedAtMonotonicMs;
-        if (elapsed < AccidentalClickGuardMs)
-        {
-            return TpmResetAuthorizeResult.Fail("confirm-delay-not-elapsed");
-        }
-
         var eligibility = EvaluateEligibility(currentObservedStatus);
         if (!eligibility.IsEligible)
         {
             return TpmResetAuthorizeResult.Fail(eligibility.RefusalCode!);
         }
 
-        if (string.IsNullOrEmpty(submittedNonceHex))
+        // Burn the dialog nonce on ANY post-eligibility failure so failed attempts
+        // (timing guard, nonce mismatch, status drift, missing/invalid proof) cannot reuse it.
+        var active = _activeSession;
+        TpmResetAuthorizeResult BurnAndFail(string code)
         {
-            return TpmResetAuthorizeResult.Fail("reset-nonce-mismatch");
+            _consumedNonces.Add(active.DialogNonceHex);
+            _activeSession = null;
+            Phase = TpmResetDialogPhase.Idle;
+            return TpmResetAuthorizeResult.Fail(code);
         }
-        var expectedNonceBytes = Encoding.UTF8.GetBytes(_activeSession.DialogNonceHex);
+
+        var elapsed = _monotonicNowMs() - active.OpenedAtMonotonicMs;
+        if (elapsed < AccidentalClickGuardMs) return BurnAndFail("confirm-delay-not-elapsed");
+
+        if (string.IsNullOrEmpty(submittedNonceHex)) return BurnAndFail("reset-nonce-mismatch");
+        var expectedNonceBytes = Encoding.UTF8.GetBytes(active.DialogNonceHex);
         var actualNonceBytes = Encoding.UTF8.GetBytes(submittedNonceHex);
         if (!CryptographicOperations.FixedTimeEquals(expectedNonceBytes, actualNonceBytes))
-        {
-            return TpmResetAuthorizeResult.Fail("reset-nonce-mismatch");
-        }
+            return BurnAndFail("reset-nonce-mismatch");
 
-        var expectedDigest = ComputeResetDigest(_activeSession.DialogNonceHex, currentObservedStatus);
-        if (!string.Equals(expectedDigest, _activeSession.ResetDigest, StringComparison.Ordinal))
-        {
-            return TpmResetAuthorizeResult.Fail("reset-status-changed");
-        }
+        var expectedDigest = ComputeResetDigest(active.DialogNonceHex, currentObservedStatus);
+        if (!string.Equals(expectedDigest, active.ResetDigest, StringComparison.Ordinal))
+            return BurnAndFail("reset-status-changed");
 
-        if (proof is null)
-        {
-            return TpmResetAuthorizeResult.Fail("owner-auth-required");
-        }
-        if (!proof.Consume(expectedDigest))
-        {
-            return TpmResetAuthorizeResult.Fail("owner-auth-invalid");
-        }
+        if (proof is null) return BurnAndFail("owner-auth-required");
+        if (!proof.Consume(expectedDigest)) return BurnAndFail("owner-auth-invalid");
 
-        _consumedNonces.Add(_activeSession.DialogNonceHex);
+        _consumedNonces.Add(active.DialogNonceHex);
         _activeSession = null;
         Phase = TpmResetDialogPhase.Authorized;
 

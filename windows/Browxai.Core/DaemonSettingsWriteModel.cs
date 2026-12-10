@@ -290,23 +290,11 @@ public static class DaemonSettingsWriteModel
             return DaemonSettingsWritePlanResult.Fail("file-changed-concurrently");
         }
 
-        DaemonSettings baseline;
-        if (expectedBeforeBytes is not null)
+        var (baseline, parseErr, parseDetail) = TryBuildScrubbedBaseline(
+            expectedBeforeBytes, keyStore, platform, windowsSelf);
+        if (parseErr is not null || baseline is null)
         {
-            var parsedBefore = DaemonSettingsParser.Parse(expectedBeforeBytes, platform, windowsSelf);
-            if (parsedBefore.IsSuccess)
-            {
-                var sealCheck = DesktopSealModel.VerifyDesktopListsSeal(parsedBefore.Settings!, keyStore);
-                baseline = ScrubUnverifiedSettings(parsedBefore.Settings!, sealCheck);
-            }
-            else
-            {
-                baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
-            }
-        }
-        else
-        {
-            baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+            return DaemonSettingsWritePlanResult.Fail(parseErr ?? "invalid-file", parseDetail);
         }
 
         var encoded = EncodeDaemonSettingsV2Only(proposed, platform, windowsSelf);
@@ -360,6 +348,8 @@ public static class DaemonSettingsWriteModel
             || !string.Equals(baseline.DesktopApp, proposed.DesktopApp, StringComparison.Ordinal)
             || !StringListsEqual(baseline.AxTreeApps, proposed.AxTreeApps)
             || !PermabanListsEqual(baseline.DesktopPermaban, proposed.DesktopPermaban)
+            || baseline.DesktopListsGeneration != proposed.DesktopListsGeneration
+            || !string.Equals(baseline.DesktopListsSeal, proposed.DesktopListsSeal, StringComparison.Ordinal)
             || !SettingsMapsEqual(baseline.Settings, proposed.Settings))
         {
             return (null, "grant-diff-violation");
@@ -456,23 +446,11 @@ public static class DaemonSettingsWriteModel
             return AlwaysAllowPersistPlanResult.Fail("persist-grant-missing");
         }
 
-        DaemonSettings baseline;
-        if (expectedBeforeBytes is not null)
+        var (baseline, parseErr, parseDetail) = TryBuildScrubbedBaseline(
+            expectedBeforeBytes, keyStore, platform, windowsSelf);
+        if (parseErr is not null || baseline is null)
         {
-            var parsedBefore = DaemonSettingsParser.Parse(expectedBeforeBytes, platform, windowsSelf);
-            if (parsedBefore.IsSuccess)
-            {
-                var sealCheck = DesktopSealModel.VerifyDesktopListsSeal(parsedBefore.Settings!, keyStore);
-                baseline = ScrubUnverifiedSettings(parsedBefore.Settings!, sealCheck);
-            }
-            else
-            {
-                baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
-            }
-        }
-        else
-        {
-            baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+            return AlwaysAllowPersistPlanResult.Fail(parseErr ?? "invalid-file", parseDetail);
         }
 
         var (addedEntry, diffError) = ValidateAlwaysAllowSingleEntryDiff(
@@ -519,23 +497,11 @@ public static class DaemonSettingsWriteModel
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         string? macosTeamId = null)
     {
-        DaemonSettings baseline;
-        if (expectedBeforeBytes is not null)
+        var (baseline, parseErr, parseDetail) = TryBuildScrubbedBaseline(
+            expectedBeforeBytes, keyStore, platform, windowsSelf);
+        if (parseErr is not null || baseline is null)
         {
-            var parsedBefore = DaemonSettingsParser.Parse(expectedBeforeBytes, platform, windowsSelf);
-            if (parsedBefore.IsSuccess)
-            {
-                var sealCheck = DesktopSealModel.VerifyDesktopListsSeal(parsedBefore.Settings!, keyStore);
-                baseline = ScrubUnverifiedSettings(parsedBefore.Settings!, sealCheck);
-            }
-            else
-            {
-                baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
-            }
-        }
-        else
-        {
-            baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+            return AlwaysAllowPersistPlanResult.Fail(parseErr ?? "invalid-file", parseDetail);
         }
 
         var proposed = baseline.Clone();
@@ -563,6 +529,31 @@ public static class DaemonSettingsWriteModel
             effectivePermabanIds,
             platform,
             windowsSelf);
+    }
+
+    /// <summary>
+    /// Parse and scrub existing <c>daemon-settings.json</c> bytes. Deliberate difference from
+    /// Swift's raw write-gate helper: when non-empty on-disk bytes fail parsing (e.g. future
+    /// <c>version: 3</c>, corrupt JSON, or bad entries), Windows refuses the write fail-closed
+    /// with the parser's error code instead of silently falling back to an empty baseline.
+    /// </summary>
+    private static (DaemonSettings? Baseline, string? ErrorCode, string? Detail) TryBuildScrubbedBaseline(
+        byte[]? expectedBeforeBytes,
+        SealKeyStoreRead keyStore,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf)
+    {
+        if (expectedBeforeBytes is null || expectedBeforeBytes.Length == 0)
+        {
+            return (new DaemonSettings { Version = DaemonSettings.VersionV2 }, null, null);
+        }
+        var parsedBefore = DaemonSettingsParser.Parse(expectedBeforeBytes, platform, windowsSelf);
+        if (!parsedBefore.IsSuccess)
+        {
+            return (null, parsedBefore.Error!.Code, parsedBefore.Error.Detail);
+        }
+        var sealCheck = DesktopSealModel.VerifyDesktopListsSeal(parsedBefore.Settings!, keyStore);
+        return (ScrubUnverifiedSettings(parsedBefore.Settings!, sealCheck), null, null);
     }
 
     public static bool SettingsStructurallyEqual(DaemonSettings a, DaemonSettings b) =>

@@ -41,22 +41,35 @@ public sealed class TpmResetAndSettingsWindowModelTests
         Assert.Equal(32, session.DialogNonceHex.Length);
         Assert.False(sm.CanConfirmNow());
 
-        // Premature click before 750 ms accidental-click guard fails closed.
+        // Premature click before 750 ms accidental-click guard fails closed AND burns the dialog nonce!
         nowMs += 500;
-        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+        var prematureProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
             new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
             "reset TPM key family",
             session.ResetDigest,
             monotonicNowMs: () => nowMs).Proof!;
-        var tooEarly = sm.AuthorizeReset(proof, session.DialogNonceHex, status);
+        var tooEarly = sm.AuthorizeReset(prematureProof, session.DialogNonceHex, status);
         Assert.False(tooEarly.IsSuccess);
         Assert.Equal("confirm-delay-not-elapsed", tooEarly.RefusalCode);
-        Assert.False(proof.IsConsumed);
+        Assert.False(prematureProof.IsConsumed);
 
-        // After 750 ms guard elapses, valid nonce + proof succeeds.
+        // Reusing the burned nonce after waiting fails closed with reset-nonce-replayed.
         nowMs += 300;
+        var burnedReuse = sm.AuthorizeReset(prematureProof, session.DialogNonceHex, status);
+        Assert.False(burnedReuse.IsSuccess);
+        Assert.Equal("reset-nonce-replayed", burnedReuse.RefusalCode);
+
+        // Opening a fresh dialog yields a new CSPRNG nonce; after 750 ms, valid nonce + proof succeeds.
+        var fresh = sm.OpenDialog(status).Session!;
+        Assert.NotEqual(session.DialogNonceHex, fresh.DialogNonceHex);
+        nowMs += 800;
         Assert.True(sm.CanConfirmNow());
-        var ok = sm.AuthorizeReset(proof, session.DialogNonceHex, status);
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "reset TPM key family",
+            fresh.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+        var ok = sm.AuthorizeReset(proof, fresh.DialogNonceHex, status);
         Assert.True(ok.IsSuccess, ok.RefusalCode);
         Assert.True(proof.IsConsumed);
         Assert.Equal(TpmResetStateMachine.FixedHelperSubcommand, ok.Plan!.FixedHelperSubcommand);
@@ -74,7 +87,7 @@ public sealed class TpmResetAndSettingsWindowModelTests
         }
 
         // Replaying the consumed nonce fails closed!
-        var replay = sm.AuthorizeReset(proof, session.DialogNonceHex, status);
+        var replay = sm.AuthorizeReset(proof, fresh.DialogNonceHex, status);
         Assert.False(replay.IsSuccess);
         Assert.Equal("reset-nonce-replayed", replay.RefusalCode);
     }
@@ -132,15 +145,35 @@ public sealed class TpmResetAndSettingsWindowModelTests
         Assert.False(wrongNonce.IsSuccess);
         Assert.Equal("reset-nonce-mismatch", wrongNonce.RefusalCode);
         Assert.False(proof2.IsConsumed);
+        // Post-eligibility wrong-nonce failure burned s2's nonce so it cannot be reused.
+        Assert.Equal("reset-nonce-replayed", sm.AuthorizeReset(proof2, s2.DialogNonceHex, status).RefusalCode);
+
+        // Failed auth proof also burns the dialog nonce so retry requires a fresh dialog.
+        var s3 = sm.OpenDialog(status).Session!;
+        nowMs += 1_000;
+        var badDigestProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "reset",
+            "wrong-digest",
+            monotonicNowMs: () => nowMs).Proof!;
+        Assert.Equal("owner-auth-invalid", sm.AuthorizeReset(badDigestProof, s3.DialogNonceHex, status).RefusalCode);
+        Assert.Equal("reset-nonce-replayed", sm.AuthorizeReset(badDigestProof, s3.DialogNonceHex, status).RefusalCode);
 
         // Status changing to ProviderUnavailable mid-dialog refuses before consuming proof.
+        var s4 = sm.OpenDialog(status).Session!;
+        nowMs += 1_000;
+        var proof4 = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "reset",
+            s4.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
         var midTransient = sm.AuthorizeReset(
-            proof2,
-            s2.DialogNonceHex,
+            proof4,
+            s4.DialogNonceHex,
             status with { TpmProbeState = "transient-error" });
         Assert.False(midTransient.IsSuccess);
         Assert.Equal("seal-provider-unavailable", midTransient.RefusalCode);
-        Assert.False(proof2.IsConsumed);
+        Assert.False(proof4.IsConsumed);
     }
 
     [Fact]
@@ -244,7 +277,7 @@ public sealed class TpmResetAndSettingsWindowModelTests
         Assert.Equal(DesktopOpenGateOutcomeKind.RefuseFailClosed, r5NoV2.Kind);
         Assert.Equal(DesktopOpenGateDecision.NeedsPersonErrorCode, r5NoV2.ErrorCode);
 
-        // R5 high-reach sealed allow WITH v2 channel -> AllowWithPassiveNotice.
+        // R5 high-reach sealed allow WITH v2 channel and P8 on -> AllowWithPassiveNotice.
         var r5Ok = DesktopOpenGatePolicy.Evaluate(
             app,
             hasAuthenticatedOperatorChannel: true,
@@ -254,8 +287,22 @@ public sealed class TpmResetAndSettingsWindowModelTests
             isMigratedOrInheritedEnvAllow: false,
             isEffectivePermabanned: false,
             isSelfApp: false,
-            runtimeAlwaysAllowOfferEnabled: true);
+            runtimeAlwaysAllowOfferEnabled: true,
+            highReachAlwaysAllowEnabled: true);
         Assert.Equal(DesktopOpenGateOutcomeKind.AllowWithPassiveNotice, r5Ok.Kind);
+
+        // P8 off: high-reach unlisted hides the Always Allow checkbox; sealed via:settings high-reach still prompts live (R5/R8).
+        var unlistedP8Off = DesktopOpenGatePolicy.Evaluate(
+            app, true, true, isSealedAlwaysAllow: false, isHighReach: true, isMigratedOrInheritedEnvAllow: false,
+            isEffectivePermabanned: false, isSelfApp: false, runtimeAlwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false);
+        Assert.Equal(DesktopOpenGateOutcomeKind.RequireLivePersonPrompt, unlistedP8Off.Kind);
+        Assert.False(unlistedP8Off.OfferAlwaysAllow);
+
+        var sealedHighReachP8Off = DesktopOpenGatePolicy.Evaluate(
+            app, true, true, isSealedAlwaysAllow: true, isHighReach: true, isMigratedOrInheritedEnvAllow: false,
+            isEffectivePermabanned: false, isSelfApp: false, runtimeAlwaysAllowOfferEnabled: true, highReachAlwaysAllowEnabled: false);
+        Assert.Equal(DesktopOpenGateOutcomeKind.RequireLivePersonPrompt, sealedHighReachP8Off.Kind);
+        Assert.False(sealedHighReachP8Off.OfferAlwaysAllow);
 
         // R7 inherited env / migrated high-reach -> requires live prompt with Always Allow hidden!
         var r7 = DesktopOpenGatePolicy.Evaluate(
@@ -297,15 +344,36 @@ public sealed class TpmResetAndSettingsWindowModelTests
 
         // H5 BROWX_CONFIG_READONLY blocks all mutations, Export, and Import.
         var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
-        var roSession = new SettingsEditSession(baseline, isConfigReadOnly: true);
+        var roSession = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: true);
         Assert.False(roSession.CanMutate);
         Assert.Equal("config-readonly", roSession.StageSetting("browser.headless", SettingValue.FromBool(true)).ErrorCode);
         Assert.Equal("config-readonly", roSession.StageCapabilities(["read"]).ErrorCode);
         Assert.Equal("config-readonly", SettingsWindowModel.ExportSettings(baseline, isConfigReadOnly: true).ErrorCode);
         Assert.Equal("config-readonly", SettingsWindowModel.ValidateImportSettings(baseline, isConfigReadOnly: true).ErrorCode);
 
+        // Tampered unverified settings are scrubbed when seeding SettingsEditSession (never carried into edits).
+        var tamperedFile = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry("path:C:\\Apps\\Tampered.exe", "2026-12-10T10:00:00Z", DesktopAllowVia.Prompt, null)],
+            DesktopPermaban = [new DesktopPermabanEntry("path:C:\\Apps\\Bank.exe", "2026-12-10T09:00:00Z")],
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["browser.disableWebSecurity"] = SettingValue.FromBool(true),
+                ["browser.headless"] = SettingValue.FromBool(true),
+            },
+        };
+        var scrubbedSession = new SettingsEditSession(
+            tamperedFile,
+            DesktopSealVerification.Failed(DesktopSealFailureReason.SealMismatch),
+            isConfigReadOnly: false);
+        Assert.Null(scrubbedSession.SeededBaseline.DesktopAlwaysAllow);
+        Assert.False(scrubbedSession.SeededBaseline.Settings.ContainsKey("browser.disableWebSecurity"));
+        Assert.True(scrubbedSession.SeededBaseline.Settings.ContainsKey("browser.headless"));
+        Assert.Single(scrubbedSession.SeededBaseline.DesktopPermaban!);
+
         // Writable batched session stages edits, computes S4 gate, redacts secrets in diff, and supports Discard.
-        var session = new SettingsEditSession(baseline, isConfigReadOnly: false);
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
         Assert.True(session.StageSetting("browser.disableWebSecurity", SettingValue.FromBool(true)).Accepted);
         Assert.True(session.HasPendingChanges);
         var gate = session.EvaluatePendingGate(DoctorFindingPlatform.Windows);
@@ -440,25 +508,31 @@ public sealed class TpmResetAndSettingsWindowModelTests
         Assert.False(StorageWorkspaceGuard.ValidateWorkspacePath(userProfile, localBrowxai, roamingBrowxai, userProfile).Allowed);
         Assert.False(StorageWorkspaceGuard.ValidateWorkspacePath("C:\\Users", localBrowxai, roamingBrowxai, userProfile).Allowed);
 
-        // Dedicated subfolder under user profile succeeds.
+        // Dedicated subfolder under user profile succeeds; reparse-point precondition fails closed.
         var wsOk = StorageWorkspaceGuard.ValidateWorkspacePath(
             "C:\\Users\\TestUser\\BrowxaiWork", localBrowxai, roamingBrowxai, userProfile);
         Assert.True(wsOk.Allowed);
+        Assert.Equal("reparse-point-refused", StorageWorkspaceGuard.ValidateWorkspacePath(
+            "C:\\Users\\TestUser\\BrowxaiWork", localBrowxai, roamingBrowxai, userProfile, isReparsePoint: true).ErrorCode);
 
-        // Diagnostics safe log reveal containment & executable refusal.
+        // Diagnostics safe log reveal: explicit allowlist (.log files and directories ONLY).
         const string logsRoot = "C:\\Users\\TestUser\\AppData\\Local\\Browxai\\Logs";
         Assert.True(SafeLogRevealGuard.ValidateRevealTarget(
-            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, isRegularFileOrDirectory: true).Allowed);
+            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.RegularFile).Allowed);
+        Assert.True(SafeLogRevealGuard.ValidateRevealTarget(
+            logsRoot, logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.Directory).Allowed);
+        Assert.True(SafeLogRevealGuard.ValidateRevealTarget(
+            $"{logsRoot}\\archive", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.Directory).Allowed);
         Assert.Equal("reparse-point-refused", SafeLogRevealGuard.ValidateRevealTarget(
-            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: true, isOwnedByCurrentUser: true, isRegularFileOrDirectory: true).ErrorCode);
+            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: true, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.RegularFile).ErrorCode);
         Assert.Equal("owner-mismatch", SafeLogRevealGuard.ValidateRevealTarget(
-            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: false, isRegularFileOrDirectory: true).ErrorCode);
+            $"{logsRoot}\\browxai.log", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: false, SafeLogRevealTargetKind.RegularFile).ErrorCode);
         Assert.Equal("outside-log-root", SafeLogRevealGuard.ValidateRevealTarget(
-            "C:\\Windows\\System32\\cmd.exe", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, isRegularFileOrDirectory: true).ErrorCode);
-        foreach (var badExt in new[] { "evil.exe", "evil.lnk", "evil.cmd", "evil.bat", "evil.ps1" })
+            "C:\\Windows\\System32\\cmd.exe", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.RegularFile).ErrorCode);
+        foreach (var refusedName in new[] { "evil.exe", "notes.txt", "run.bat", "shortcut.lnk", "script.ps1", "README", ".log", "browxai.log.exe" })
         {
-            Assert.Equal("executable-target-refused", SafeLogRevealGuard.ValidateRevealTarget(
-                $"{logsRoot}\\{badExt}", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, isRegularFileOrDirectory: true).ErrorCode);
+            Assert.Equal("target-not-allowlisted", SafeLogRevealGuard.ValidateRevealTarget(
+                $"{logsRoot}\\{refusedName}", logsRoot, isReparsePoint: false, isOwnedByCurrentUser: true, SafeLogRevealTargetKind.RegularFile).ErrorCode);
         }
     }
 
@@ -570,5 +644,30 @@ public sealed class TpmResetAndSettingsWindowModelTests
         var badToml = McpClientsWindowsModel.TransformCodexTomlConfig(Encoding.UTF8.GetBytes("[unclosed\n"), McpConfigOperation.Add, validExe, false);
         Assert.False(badToml.IsSuccess);
         Assert.Equal("invalid-toml", badToml.ErrorCode);
+
+        // Codex TOML: fail closed (zero mutation) on any non-canonical mcp_servers.browxai form.
+        var unsupportedCodexForms = new[]
+        {
+            "[mcp_servers.browxai.env]\nFOO = \"1\"\n",
+            "[\"mcp_servers\".\"browxai\"]\ncommand = \"C:\\\\Bin\\\\a.exe\"\n",
+            "[mcp_servers.\"browxai\"]\ncommand = \"C:\\\\Bin\\\\a.exe\"\n",
+            "[ mcp_servers . browxai ]\ncommand = \"C:\\\\Bin\\\\a.exe\"\n",
+            "mcp_servers.browxai.command = \"C:\\\\Bin\\\\a.exe\"\n",
+            "mcp_servers = { browxai = { command = \"C:\\\\Bin\\\\a.exe\" } }\n",
+            "mcp_servers.browxai = { command = \"C:\\\\Bin\\\\a.exe\" }\n",
+            "[mcp_servers]\nbrowxai = { command = \"C:\\\\Bin\\\\a.exe\" }\n",
+        };
+        foreach (var rawToml in unsupportedCodexForms)
+        {
+            var rawBytes = Encoding.UTF8.GetBytes(rawToml);
+            foreach (var op in new[] { McpConfigOperation.Add, McpConfigOperation.Remove })
+            {
+                var res = McpClientsWindowsModel.TransformCodexTomlConfig(rawBytes, op, validExe, false);
+                Assert.False(res.IsSuccess, $"Expected fail-closed refusal for: {rawToml}");
+                Assert.False(res.Changed);
+                Assert.Null(res.OutputBytes);
+                Assert.Equal("unsupported-toml-layout", res.ErrorCode);
+            }
+        }
     }
 }

@@ -446,12 +446,21 @@ public sealed class SettingsEditSession
     public bool HasPendingChanges =>
         _pendingSettings.Count > 0 || _capabilitiesEdited || _alwaysAllowEdited || _permabanEdited;
 
-    public SettingsEditSession(DaemonSettings baseline, bool isConfigReadOnly)
+    /// <summary>
+    /// Seed an edit session strictly through <see cref="DaemonSettingsWriteModel.ScrubUnverifiedSettings"/>
+    /// so raw unverified or tampered file state can never be carried into staged edits.
+    /// </summary>
+    public SettingsEditSession(
+        DaemonSettings fileSettings,
+        DesktopSealVerification sealVerification,
+        bool isConfigReadOnly)
     {
-        _baseline = baseline.Clone();
+        _baseline = DaemonSettingsWriteModel.ScrubUnverifiedSettings(fileSettings, sealVerification);
         _baseline.Version = DaemonSettings.VersionV2;
         IsConfigReadOnly = isConfigReadOnly;
     }
+
+    public DaemonSettings SeededBaseline => _baseline.Clone();
 
     public SettingsStageResult StageSetting(string settingId, SettingValue? value)
     {
@@ -577,40 +586,33 @@ public sealed class SettingsEditSession
 /// Pure Storage pane workspace overlap validator (RFC 0028 W3 §2.8 / S10): refuses any
 /// workspace path overlapping <c>%LOCALAPPDATA%\Browxai</c>, <c>%APPDATA%\browxai</c>,
 /// or <c>%USERPROFILE%</c> itself (or its parent).
+/// Precondition: the Win32 adapter MUST resolve junctions and reparse points via
+/// <c>GetFinalPathNameByHandle</c> and pass final resolved paths (plus
+/// <paramref name="isReparsePoint"/>) before calling this guard.
 /// </summary>
 public static class StorageWorkspaceGuard
 {
     public static PathGuardResult ValidateWorkspacePath(
-        string? candidatePath,
-        string? localAppDataBrowxaiDir,
-        string? appDataBrowxaiDir,
-        string? userProfileDir)
+        string? resolvedCandidatePath,
+        string? resolvedLocalAppDataBrowxaiDir,
+        string? resolvedAppDataBrowxaiDir,
+        string? resolvedUserProfileDir,
+        bool isReparsePoint = false)
     {
-        if (string.IsNullOrWhiteSpace(candidatePath))
-        {
-            return PathGuardResult.Refuse("invalid-workspace-path");
-        }
-        var canonicalCandidate = OperatorChannelProtocol.CanonicalizeWindowsPath(candidatePath.Trim().TrimEnd('\\'));
-        if (canonicalCandidate is null)
-        {
-            return PathGuardResult.Refuse("invalid-workspace-path");
-        }
+        if (isReparsePoint) return PathGuardResult.Refuse("reparse-point-refused");
+        if (string.IsNullOrWhiteSpace(resolvedCandidatePath)) return PathGuardResult.Refuse("invalid-workspace-path");
+        var canonicalCandidate = OperatorChannelProtocol.CanonicalizeWindowsPath(resolvedCandidatePath.Trim().TrimEnd('\\'));
+        if (canonicalCandidate is null) return PathGuardResult.Refuse("invalid-workspace-path");
 
-        // Refuse exact match, descendant, OR ancestor of Browxai's own state/config directories.
-        if (OverlapsBidirectionally(canonicalCandidate, localAppDataBrowxaiDir)
-            || OverlapsBidirectionally(canonicalCandidate, appDataBrowxaiDir))
-        {
+        if (OverlapsBidirectionally(canonicalCandidate, resolvedLocalAppDataBrowxaiDir)
+            || OverlapsBidirectionally(canonicalCandidate, resolvedAppDataBrowxaiDir))
             return PathGuardResult.Refuse("workspace-overlaps-browxai-state");
-        }
 
-        // Refuse exact %USERPROFILE% or any ancestor containing %USERPROFILE% (e.g. C:\Users).
-        var canonicalProfile = CanonicalizeDir(userProfileDir);
+        var canonicalProfile = CanonicalizeDir(resolvedUserProfileDir);
         if (canonicalProfile is not null
             && (string.Equals(canonicalCandidate, canonicalProfile, StringComparison.OrdinalIgnoreCase)
                 || IsStrictAncestor(canonicalCandidate, canonicalProfile)))
-        {
             return PathGuardResult.Refuse("workspace-overlaps-user-profile");
-        }
 
         return PathGuardResult.Ok(canonicalCandidate);
     }
@@ -633,39 +635,26 @@ public static class StorageWorkspaceGuard
         descendant.StartsWith(ancestor + "\\", StringComparison.OrdinalIgnoreCase);
 }
 
+public enum SafeLogRevealTargetKind { RegularFile, Directory, Other }
+
 /// <summary>
 /// Pure Diagnostics safe log-reveal validator (RFC 0028 W3 §2.7 / S12): validates the
 /// <c>GetFinalPathNameByHandle</c>-resolved target is contained inside
 /// <c>%LOCALAPPDATA%\Browxai</c>, free of reparse points, owned by the current user SID,
-/// and never an executable or shortcut target.
+/// and matches the explicit allowlist (directories or <c>.log</c> files ONLY).
 /// </summary>
 public static class SafeLogRevealGuard
 {
-    private static readonly HashSet<string> RefusedExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".exe", ".lnk", ".cmd", ".bat", ".ps1", ".vbs", ".vbe",
-        ".js", ".jse", ".msi", ".msp", ".com", ".scr", ".hta", ".pif", ".dll",
-    };
-
     public static PathGuardResult ValidateRevealTarget(
         string? resolvedTargetPath,
         string? resolvedAllowedRootDir,
         bool isReparsePoint,
         bool isOwnedByCurrentUser,
-        bool isRegularFileOrDirectory)
+        SafeLogRevealTargetKind targetKind)
     {
-        if (isReparsePoint)
-        {
-            return PathGuardResult.Refuse("reparse-point-refused");
-        }
-        if (!isOwnedByCurrentUser)
-        {
-            return PathGuardResult.Refuse("owner-mismatch");
-        }
-        if (!isRegularFileOrDirectory)
-        {
-            return PathGuardResult.Refuse("invalid-target-kind");
-        }
+        if (isReparsePoint) return PathGuardResult.Refuse("reparse-point-refused");
+        if (!isOwnedByCurrentUser) return PathGuardResult.Refuse("owner-mismatch");
+        if (targetKind == SafeLogRevealTargetKind.Other) return PathGuardResult.Refuse("invalid-target-kind");
 
         var canonicalTarget = string.IsNullOrWhiteSpace(resolvedTargetPath)
             ? null
@@ -673,29 +662,19 @@ public static class SafeLogRevealGuard
         var canonicalRoot = string.IsNullOrWhiteSpace(resolvedAllowedRootDir)
             ? null
             : OperatorChannelProtocol.CanonicalizeWindowsPath(resolvedAllowedRootDir.Trim().TrimEnd('\\'));
-        if (canonicalTarget is null || canonicalRoot is null)
-        {
-            return PathGuardResult.Refuse("invalid-log-path");
-        }
+        if (canonicalTarget is null || canonicalRoot is null) return PathGuardResult.Refuse("invalid-log-path");
 
         var contained = string.Equals(canonicalTarget, canonicalRoot, StringComparison.OrdinalIgnoreCase)
             || canonicalTarget.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase);
-        if (!contained)
-        {
-            return PathGuardResult.Refuse("outside-log-root");
-        }
+        if (!contained) return PathGuardResult.Refuse("outside-log-root");
 
+        if (targetKind == SafeLogRevealTargetKind.Directory) return PathGuardResult.Ok(canonicalTarget);
+
+        // Explicit allowlist for regular files: strictly non-empty stem + ".log" suffix.
         var lastSep = canonicalTarget.LastIndexOf('\\');
         var fileName = lastSep >= 0 ? canonicalTarget[(lastSep + 1)..] : canonicalTarget;
-        var dot = fileName.LastIndexOf('.');
-        if (dot >= 0)
-        {
-            var ext = fileName[dot..];
-            if (RefusedExtensions.Contains(ext))
-            {
-                return PathGuardResult.Refuse("executable-target-refused");
-            }
-        }
+        if (fileName.Length <= ".log".Length || !fileName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+            return PathGuardResult.Refuse("target-not-allowlisted");
 
         return PathGuardResult.Ok(canonicalTarget);
     }

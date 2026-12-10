@@ -500,7 +500,32 @@ public sealed class DaemonSettingsWriteAndRepairGoldenTests
         Assert.Equal("grant-diff-violation", wideRes.ErrorCode);
         Assert.Null(wideRes.Plan);
 
-        // 7. H5 BROWX_CONFIG_READONLY fails closed.
+        // 7. Tampered DesktopListsGeneration or DesktopListsSeal in proposed diff fails closed.
+        var badGenProposed = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopListsGeneration = 99,
+            DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(canonMis, "2026-12-10T12:01:05Z", DesktopAllowVia.Prompt, null)],
+        };
+        var badGenRes = DaemonSettingsWriteModel.PlanAlwaysAllowPersistWithProposed(
+            grantMismatch, reqMis, canonMis, null, null, keyStore, badGenProposed, isConfigReadOnly: false);
+        Assert.False(badGenRes.IsSuccess);
+        Assert.Equal("grant-diff-violation", badGenRes.ErrorCode);
+        Assert.Null(badGenRes.Plan);
+
+        var badSealProposed = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopListsSeal = Convert.ToBase64String(new byte[32]),
+            DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(canonMis, "2026-12-10T12:01:05Z", DesktopAllowVia.Prompt, null)],
+        };
+        var badSealRes = DaemonSettingsWriteModel.PlanAlwaysAllowPersistWithProposed(
+            grantMismatch, reqMis, canonMis, null, null, keyStore, badSealProposed, isConfigReadOnly: false);
+        Assert.False(badSealRes.IsSuccess);
+        Assert.Equal("grant-diff-violation", badSealRes.ErrorCode);
+        Assert.Null(badSealRes.Plan);
+
+        // 8. H5 BROWX_CONFIG_READONLY fails closed.
         var roRes = DaemonSettingsWriteModel.PlanAlwaysAllowPersist(
             grantMismatch,
             reqMis,
@@ -513,6 +538,98 @@ public sealed class DaemonSettingsWriteAndRepairGoldenTests
         Assert.False(roRes.IsSuccess);
         Assert.Equal("config-readonly", roRes.ErrorCode);
         Assert.Null(roRes.Plan);
+    }
+
+    [Fact]
+    public void NonEmptyUnparseableBeforeBytesRefusesWriteFailClosed()
+    {
+        var keyStore = SealKeyStoreRead.Present(new SealKeyStoreRecord(TestSealKey, 1, []));
+        var proposed = new DaemonSettings { Version = DaemonSettings.VersionV2, Capabilities = ["read"] };
+        long nowMs = 1_000;
+        var (grant, reqId, canonId) = MintGrantViaPromptFlow("req-corrupt", "path:C:\\Program Files\\Vendor\\Notes.exe", () => nowMs);
+
+        var badInputs = new (string Raw, string ExpectedError)[]
+        {
+            ("{\"version\": 3}", "unsupported-version"),
+            ("{not valid json", "invalid-json"),
+            ("{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"not-windows\",\"added\":\"2026-12-10T10:00:00Z\",\"via\":\"prompt\"}]}", "invalid-bundle-id"),
+        };
+        foreach (var (raw, expectedErr) in badInputs)
+        {
+            var rawBytes = Encoding.UTF8.GetBytes(raw);
+            var writeRes = DaemonSettingsWriteModel.PlanSettingsWrite(
+                rawBytes, rawBytes, keyStore, proposed, isConfigReadOnly: false, platform: DoctorFindingPlatform.Windows);
+            Assert.False(writeRes.IsSuccess);
+            Assert.Equal(expectedErr, writeRes.ErrorCode);
+            Assert.Null(writeRes.Plan);
+
+            var persistRes = DaemonSettingsWriteModel.PlanAlwaysAllowPersist(
+                grant, reqId, canonId, "2026-12-10T12:00:00Z", rawBytes, rawBytes, keyStore, isConfigReadOnly: false);
+            Assert.False(persistRes.IsSuccess);
+            Assert.Equal(expectedErr, persistRes.ErrorCode);
+            Assert.Null(persistRes.Plan);
+        }
+        Assert.False(grant.IsConsumed);
+    }
+
+    [Fact]
+    public void WindowsPathAndAumidIdentitiesRoundTripThroughWriteAndP8SingleEntryPersistWithNullTeamId()
+    {
+        long nowMs = 2_000;
+        const string pathId = "path:C:\\Program Files\\Vendor\\Editor.exe";
+        const string aumidId = "aumid:Contoso.NotesApp_1234567890abc!App";
+        var keyStore = SealKeyStoreRead.Present(new SealKeyStoreRecord(TestSealKey, 1, []));
+
+        // 1. P8 single-entry persist for Windows path: identity (teamId: null).
+        var (gPath, rPath, cPath) = MintGrantViaPromptFlow("req-win-path", pathId, () => nowMs);
+        var p1 = DaemonSettingsWriteModel.PlanAlwaysAllowPersist(
+            gPath, rPath, cPath, "2026-12-10T12:00:00Z", null, null, keyStore, isConfigReadOnly: false);
+        Assert.True(p1.IsSuccess, p1.ErrorCode);
+        Assert.Null(p1.Plan!.AddedEntry.TeamId);
+        Assert.DoesNotContain("\"teamId\"", Encoding.UTF8.GetString(p1.Plan.ProposedBytes));
+
+        // Seal committed v2 file at generation 1, then chain a P8 single-entry persist for Windows aumid: identity.
+        var parsed1 = DaemonSettingsParser.Parse(p1.Plan.ProposedBytes, DoctorFindingPlatform.Windows).Settings!;
+        parsed1.DesktopListsGeneration = 1;
+        parsed1.DesktopListsSeal = DesktopSealModel.ComputeDesktopListsSeal(
+            1, parsed1.DesktopAlwaysAllow, parsed1.DesktopPermaban, TestSealKey);
+        var sealedBytes1 = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(parsed1, DoctorFindingPlatform.Windows).Bytes!;
+        Assert.Equal(DesktopSealVerificationKind.Verified, DesktopSealModel.VerifyDesktopListsSeal(parsed1, keyStore).Kind);
+
+        var (gAumid, rAumid, cAumid) = MintGrantViaPromptFlow("req-win-aumid", aumidId, () => nowMs);
+        var p2 = DaemonSettingsWriteModel.PlanAlwaysAllowPersist(
+            gAumid, rAumid, cAumid, "2026-12-10T12:00:05Z", sealedBytes1, sealedBytes1, keyStore, isConfigReadOnly: false);
+        Assert.True(p2.IsSuccess, p2.ErrorCode);
+        var parsed2 = DaemonSettingsParser.Parse(p2.Plan!.ProposedBytes, DoctorFindingPlatform.Windows).Settings!;
+        Assert.Equal(2, parsed2.DesktopAlwaysAllow!.Count);
+        Assert.Equal(pathId, parsed2.DesktopAlwaysAllow[0].Id);
+        Assert.Equal(aumidId, parsed2.DesktopAlwaysAllow[1].Id);
+        Assert.All(parsed2.DesktopAlwaysAllow, e => Assert.Null(e.TeamId));
+
+        // 2. Owner-authenticated PlanSettingsWrite adding a second Windows aumid: entry cleanly.
+        var nextProposed = parsed2.Clone();
+        nextProposed.DesktopListsGeneration = null;
+        nextProposed.DesktopListsSeal = null;
+        nextProposed.DesktopAlwaysAllow = [.. parsed2.DesktopAlwaysAllow, new DesktopAlwaysAllowEntry("aumid:Contoso.Calc_1234567890abc!App", "2026-12-10T12:00:10Z", DesktopAllowVia.Settings, null)];
+        var encodedNext = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(nextProposed, DoctorFindingPlatform.Windows).Bytes!;
+        var digest = OwnerAuthAndGateModel.ComputeChangeDigest(sealedBytes1, encodedNext);
+        var proof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated), "allow Windows app", digest).Proof!;
+        var writeRes = DaemonSettingsWriteModel.PlanSettingsWrite(
+            sealedBytes1, sealedBytes1, keyStore, nextProposed, isConfigReadOnly: false, ownerProof: proof, platform: DoctorFindingPlatform.Windows);
+        Assert.True(writeRes.IsSuccess, writeRes.ErrorCode);
+        Assert.True(proof.IsConsumed);
+        Assert.Equal(SettingGate.Owner, writeRes.Plan!.GateDecision.Gate);
+    }
+
+    [Fact]
+    public void ConfigJsonRepairFailsClosedOnOversizedNonFiniteNumbersLike1e400()
+    {
+        var raw = Encoding.UTF8.GetBytes("{\"user\":{\"capabilities\":[\"read\"]},\"huge\":1e400}");
+        var res = ConfigJsonRepairModel.PlanCapabilityRepair(
+            raw, ["read", "navigation"], CapabilityRepairMode.AddMissing, configReadonly: false);
+        Assert.False(res.IsSuccess);
+        Assert.Equal("edit-failed", res.Refusal!.Code);
     }
 
     [Fact]

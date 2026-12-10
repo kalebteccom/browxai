@@ -377,7 +377,8 @@ public static class DesktopOpenGatePolicy
         bool isMigratedOrInheritedEnvAllow,
         bool isEffectivePermabanned,
         bool isSelfApp,
-        bool runtimeAlwaysAllowOfferEnabled)
+        bool runtimeAlwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled = true)
     {
         if (isSelfApp)
         {
@@ -413,11 +414,24 @@ public static class DesktopOpenGatePolicy
                 OfferAlwaysAllow: false);
         }
 
-        // Row R5: sealed high-reach Always Allow still requires an authenticated v2 channel
-        // to emit the passive notice; without it, fail closed with desktop-app-needs-person.
+        // Row R5/R8: sealed high-reach Always Allow uses passive notice ONLY when P8
+        // (highReachAlwaysAllowEnabled) is on and an authenticated v2 channel is active;
+        // with P8 off, even a sealed via:settings high-reach entry still prompts live.
         if (isSealedAlwaysAllow && isHighReach)
         {
-            if (!hasAuthenticatedOperatorChannel || !operatorChannelSupportsDesktopPromptV2)
+            if (!hasAuthenticatedOperatorChannel)
+            {
+                return new DesktopOpenGateDecision(
+                    DesktopOpenGateOutcomeKind.RefuseFailClosed,
+                    DesktopOpenGateDecision.NeedsPersonErrorCode);
+            }
+            if (!highReachAlwaysAllowEnabled)
+            {
+                return new DesktopOpenGateDecision(
+                    DesktopOpenGateOutcomeKind.RequireLivePersonPrompt,
+                    OfferAlwaysAllow: false);
+            }
+            if (!operatorChannelSupportsDesktopPromptV2)
             {
                 return new DesktopOpenGateDecision(
                     DesktopOpenGateOutcomeKind.RefuseFailClosed,
@@ -441,7 +455,7 @@ public static class DesktopOpenGatePolicy
         }
         return new DesktopOpenGateDecision(
             DesktopOpenGateOutcomeKind.RequireLivePersonPrompt,
-            OfferAlwaysAllow: runtimeAlwaysAllowOfferEnabled);
+            OfferAlwaysAllow: runtimeAlwaysAllowOfferEnabled && (!isHighReach || highReachAlwaysAllowEnabled));
     }
 }
 
