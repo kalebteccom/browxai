@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { NAME, VERSION } from "../server.js";
 import { connectOwnSocket } from "../transport/socket-guard.js";
 import { SocketTransport } from "../transport/socket-transport.js";
+import type { WindowsPipeClientOptions } from "../util/windows-pipe-client.js";
 import { unwrapResult, type SdkTransport } from "./transport.js";
 import { registerTransport } from "./transport-registry.js";
 import type { BrowxaiContentItem } from "./types.js";
@@ -52,6 +53,8 @@ export interface ConnectOptions {
   /** Give up on the handshake after this many milliseconds. Defaults to the MCP
    *  SDK's own limit. */
   readonly handshakeTimeoutMs?: number;
+  /** Optional Windows named-pipe verification pins (PID + processStartTime). */
+  readonly windowsPipe?: WindowsPipeClientOptions;
 }
 
 /**
@@ -62,14 +65,15 @@ export interface ConnectOptions {
  *
  * A Unix socket is checked before the connection opens: it must be a socket, not a
  * symbolic link, owned by the current user and closed to group and others, which is
- * how `browxai serve --socket` creates it. Anything else rejects with
- * `SocketGuardError` and nothing is sent. A Windows pipe is not checked.
+ * how `browxai serve --socket` creates it. Windows named pipes route through the
+ * native verified pipe connector (`SECURITY_IDENTIFICATION` + server PID/SID/IL
+ * verification). Anything else rejects with `SocketGuardError` and nothing is sent.
  */
 export async function connectSocketClient(
   path: string,
   opts: ConnectOptions = {},
 ): Promise<Client> {
-  const socket = await connectOwnSocket(path);
+  const socket = await connectOwnSocket(path, { windowsPipe: opts.windowsPipe });
   const transport = new SocketTransport(socket);
   const client = new Client(
     { name: opts.clientName ?? `${NAME}-sdk`, version: VERSION },

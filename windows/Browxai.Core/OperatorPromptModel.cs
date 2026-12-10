@@ -1,0 +1,2130 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Browxai.Core;
+
+public enum ApprovalVerb
+{
+    Open,
+    Launch,
+}
+
+public enum DesktopAppSignerKind
+{
+    Unsigned,
+    Apple,
+    IdentifiedDeveloper,
+    MicrosoftStore,
+    AuthenticodeSigned,
+    Revoked,
+    RevocationCheckIncomplete,
+    SignatureNotChecked,
+}
+
+public sealed record DesktopAppSigner(
+    DesktopAppSignerKind Kind,
+    string? PublisherName = null,
+    string? BoundSignerId = null)
+{
+    public static readonly DesktopAppSigner Unsigned = new(DesktopAppSignerKind.Unsigned);
+    public static readonly DesktopAppSigner Revoked = new(DesktopAppSignerKind.Revoked);
+    public static readonly DesktopAppSigner RevocationIncomplete = new(DesktopAppSignerKind.RevocationCheckIncomplete);
+    public static readonly DesktopAppSigner SignatureNotChecked = new(DesktopAppSignerKind.SignatureNotChecked);
+    public static readonly DesktopAppSigner Apple = new(DesktopAppSignerKind.Apple, "Apple", DesktopIdentity.DesktopSignerApple);
+
+    public static DesktopAppSigner IdentifiedDeveloper(string developerName, string teamId) =>
+        new(DesktopAppSignerKind.IdentifiedDeveloper, developerName, teamId);
+
+    public static DesktopAppSigner Authenticode(string publisherName, string signerId) =>
+        new(DesktopAppSignerKind.AuthenticodeSigned, publisherName, signerId);
+
+    public static DesktopAppSigner Store(string publisherName, string packageFamilyName) =>
+        new(DesktopAppSignerKind.MicrosoftStore, publisherName, packageFamilyName);
+
+    /// <summary>
+    /// HARD INVARIANT: unsigned / unverified apps are NEVER rememberable.
+    /// </summary>
+    public bool IsRememberable => Kind switch
+    {
+        DesktopAppSignerKind.Apple => !string.IsNullOrWhiteSpace(BoundSignerId),
+        DesktopAppSignerKind.IdentifiedDeveloper => !string.IsNullOrWhiteSpace(PublisherName)
+            && !string.IsNullOrWhiteSpace(BoundSignerId),
+        DesktopAppSignerKind.MicrosoftStore => !string.IsNullOrWhiteSpace(BoundSignerId),
+        DesktopAppSignerKind.AuthenticodeSigned => !string.IsNullOrWhiteSpace(PublisherName)
+            && !string.IsNullOrWhiteSpace(BoundSignerId),
+        _ => false,
+    };
+}
+
+public sealed record DesktopAppFacts(
+    string? DisplayName = null,
+    DesktopAppSigner? Signer = null,
+    string? BundleOrExecutablePath = null,
+    string? AppCategoryType = null)
+{
+    public static readonly DesktopAppFacts Empty = new();
+    public DesktopAppSigner EffectiveSigner => Signer ?? DesktopAppSigner.Unsigned;
+}
+
+public enum PromptAccessoryKind
+{
+    None,
+    Choices,
+    Text,
+    SecretText,
+    AlwaysAllow,
+}
+
+public sealed record PromptAccessory(
+    PromptAccessoryKind Kind,
+    IReadOnlyList<string>? Choices = null,
+    string? AlwaysAllowLabel = null,
+    string? AlwaysAllowHelp = null)
+{
+    public static readonly PromptAccessory None = new(PromptAccessoryKind.None);
+    public static readonly PromptAccessory PlainText = new(PromptAccessoryKind.Text);
+    public static readonly PromptAccessory SecretText = new(PromptAccessoryKind.SecretText);
+
+    public static PromptAccessory FromChoices(IReadOnlyList<string> choices) =>
+        new(PromptAccessoryKind.Choices, Choices: choices);
+
+    public static PromptAccessory FromAlwaysAllow(string label, string help) =>
+        new(PromptAccessoryKind.AlwaysAllow, AlwaysAllowLabel: label, AlwaysAllowHelp: help);
+
+    public string WireName => Kind switch
+    {
+        PromptAccessoryKind.None => "none",
+        PromptAccessoryKind.Choices => "choices",
+        PromptAccessoryKind.Text => "text",
+        PromptAccessoryKind.SecretText => "secret-text",
+        PromptAccessoryKind.AlwaysAllow => "always-allow",
+        _ => "none",
+    };
+}
+
+public enum PromptActionKind
+{
+    Deny,
+    Allow,
+    Done,
+    Abort,
+    Confirm,
+    Pick,
+    PickSelected,
+    SubmitText,
+}
+
+public sealed record PromptAction(
+    PromptActionKind Kind,
+    bool? ConfirmValue = null,
+    int? PickIndex = null)
+{
+    public static readonly PromptAction Deny = new(PromptActionKind.Deny);
+    public static readonly PromptAction Allow = new(PromptActionKind.Allow);
+    public static readonly PromptAction Done = new(PromptActionKind.Done);
+    public static readonly PromptAction Abort = new(PromptActionKind.Abort);
+    public static readonly PromptAction PickSelected = new(PromptActionKind.PickSelected);
+    public static readonly PromptAction SubmitText = new(PromptActionKind.SubmitText);
+    public static PromptAction Confirm(bool yes) => new(PromptActionKind.Confirm, ConfirmValue: yes);
+    public static PromptAction Pick(int index) => new(PromptActionKind.Pick, PickIndex: index);
+}
+
+public sealed record PromptContent(
+    OperatorPromptKind Kind,
+    string Title,
+    string Informative,
+    IReadOnlyList<string> Buttons,
+    IReadOnlyList<PromptAction> Actions,
+    PromptAction Escape,
+    PromptAccessory Accessory,
+    bool NeedsOwnerAuthentication,
+    string? AuthenticationReason,
+    string? AppName = null,
+    string? CanonicalIdentityLine = null,
+    string? SignerLine = null,
+    string? IconPath = null,
+    bool CanRemember = false,
+    string? AlwaysAuthenticationReason = null)
+{
+    /// <summary>First button is always the default (Deny on every approval).</summary>
+    public int DefaultButtonIndex => 0;
+
+    /// <summary>RFC 0025 &amp; S1 invariant: Always Allow checkbox is always unchecked by default.</summary>
+    public bool AlwaysAllowCheckedByDefault => false;
+
+    /// <summary>RFC 0025 &amp; S1 invariant: Always Allow checkbox never takes initial keyboard focus.</summary>
+    public bool AlwaysAllowInitialFocus => false;
+}
+
+public enum PromptPressKind
+{
+    Button,
+    Escape,
+    Abandoned,
+}
+
+public sealed record PromptPress(PromptPressKind Kind, int ButtonIndex = -1)
+{
+    public static PromptPress Button(int index) => new(PromptPressKind.Button, index);
+    public static readonly PromptPress Escape = new(PromptPressKind.Escape);
+    public static readonly PromptPress Abandoned = new(PromptPressKind.Abandoned);
+}
+
+public sealed record PromptReturn(
+    PromptPress Press,
+    int? Selected = null,
+    string? Text = null,
+    bool RememberAlways = false);
+
+public enum PromptOutcomeKind
+{
+    Answer,
+    Authenticate,
+}
+
+public sealed record PromptOutcome(
+    PromptOutcomeKind Kind,
+    OperatorUIAnswer? Answer = null,
+    string? Notice = null,
+    string? AuthReason = null,
+    bool RememberAlways = false)
+{
+    public static PromptOutcome FromAnswer(OperatorUIAnswer answer, string? notice = null) =>
+        new(PromptOutcomeKind.Answer, Answer: answer, Notice: notice);
+
+    public static PromptOutcome FromAuthenticate(string reason, bool rememberAlways) =>
+        new(PromptOutcomeKind.Authenticate, AuthReason: reason, RememberAlways: rememberAlways);
+}
+
+public enum DesktopAlwaysAllowPersistResult
+{
+    Saved,
+    Failed,
+    Cancelled,
+}
+
+public enum PromptUIEffectKind
+{
+    ResolveAppFacts,
+    CancelAppFacts,
+    Show,
+    AbortAlert,
+    Authenticate,
+    CancelAuthentication,
+    PersistAlwaysAllow,
+    CancelPersistence,
+    Answer,
+    Notice,
+}
+
+public sealed record PromptUIEffect(
+    PromptUIEffectKind Kind,
+    string? Id = null,
+    string? AppIdentity = null,
+    PromptContent? Content = null,
+    string? AuthReason = null,
+    string? AuthChangeDigest = null,
+    OperatorUIAnswer? Answer = null,
+    string? Notice = null)
+{
+    public static PromptUIEffect ResolveAppFacts(string id, string appIdentity) =>
+        new(PromptUIEffectKind.ResolveAppFacts, Id: id, AppIdentity: appIdentity);
+
+    public static PromptUIEffect CancelAppFacts(string id) =>
+        new(PromptUIEffectKind.CancelAppFacts, Id: id);
+
+    public static PromptUIEffect Show(string id, PromptContent content) =>
+        new(PromptUIEffectKind.Show, Id: id, Content: content);
+
+    public static PromptUIEffect AbortAlert(string id) =>
+        new(PromptUIEffectKind.AbortAlert, Id: id);
+
+    public static PromptUIEffect Authenticate(string id, string reason, string changeDigest) =>
+        new(PromptUIEffectKind.Authenticate, Id: id, AuthReason: reason, AuthChangeDigest: changeDigest);
+
+    public static PromptUIEffect CancelAuthentication(string id) =>
+        new(PromptUIEffectKind.CancelAuthentication, Id: id);
+
+    public static PromptUIEffect PersistAlwaysAllow(string id, string appIdentity) =>
+        new(PromptUIEffectKind.PersistAlwaysAllow, Id: id, AppIdentity: appIdentity);
+
+    public static PromptUIEffect CancelPersistence(string id) =>
+        new(PromptUIEffectKind.CancelPersistence, Id: id);
+
+    public static PromptUIEffect FromAnswer(string id, OperatorUIAnswer answer) =>
+        new(PromptUIEffectKind.Answer, Id: id, Answer: answer);
+
+    public static PromptUIEffect FromNotice(string notice) =>
+        new(PromptUIEffectKind.Notice, Notice: notice);
+}
+
+public enum ToastClickAction
+{
+    None,
+    FocusApp,
+    FocusApprovalWindow,
+}
+
+/// <summary>
+/// Passive Windows toast notification model enforcing RFC 0028 section 4.1 (S3):
+/// Windows toasts NEVER carry Allow or Approve action buttons; they are strictly
+/// passive notices or click-to-focus reminders.
+/// </summary>
+public sealed record PassiveToastNotice(
+    string Title,
+    string Body,
+    ToastClickAction ClickAction = ToastClickAction.None)
+{
+    /// <summary>S3 invariant: action buttons are structurally forbidden on Windows toasts.</summary>
+    public IReadOnlyList<string> ActionButtons => Array.Empty<string>();
+}
+
+public sealed record DesktopCooldownDenialOutcome(
+    bool InCooldown,
+    int DenialsInWindow,
+    long? CooldownUntilMs = null);
+
+public enum PromptBeginStatus
+{
+    Acquired,
+    Busy,
+    Cooldown,
+}
+
+public sealed record PromptBeginResult(
+    PromptBeginStatus Status,
+    Guid? LeaseToken = null,
+    string? ErrorCode = null,
+    int CooldownRemainingMinutes = 0);
+
+/// <summary>
+/// Single-pending desktop prompt gate and per-identity 10-minute rolling denial
+/// cooldown matching <c>src/engine/adapters/desktop/desktop-prompt-cooldown.ts</c>
+/// (RFC 0025 section 1.3 &amp; Q10, RFC 0028 S1).
+/// </summary>
+public sealed class DesktopPromptCooldown
+{
+    public const int DenialThreshold = 3;
+    public const long WindowMs = 10 * 60 * 1_000L;
+    public const long DurationMs = 10 * 60 * 1_000L;
+    public const int MaxTrackedIdentities = 512;
+
+    public const string PromptBusyCode = "desktop-app-prompt-busy";
+    public const string PromptCooldownCode = "desktop-app-prompt-cooldown";
+
+    private sealed class DenialRecord
+    {
+        public List<long> Timestamps { get; } = [];
+        public long CooldownUntilMs { get; set; }
+    }
+
+    private readonly Func<long> _monotonicNowMs;
+    private readonly Dictionary<string, DenialRecord> _records = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _lruOrder = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _lruNodes = new(StringComparer.Ordinal);
+    private Guid? _pendingLease;
+
+    /// <summary>
+    /// Create a prompt cooldown gate backed by a monotonic millisecond clock
+    /// (<see cref="Environment.TickCount64"/> by default so wall-clock jumps never
+    /// bypass or stall the 10-minute cooldown window).
+    /// </summary>
+    public DesktopPromptCooldown(Func<long>? monotonicNowMs = null)
+    {
+        _monotonicNowMs = monotonicNowMs ?? (() => Environment.TickCount64);
+    }
+
+    public bool IsPending => _pendingLease.HasValue;
+    public int TrackedIdentityCount => _records.Count;
+
+    public long CooldownRemainingMs(string canonicalIdentityKey)
+    {
+        if (!_records.TryGetValue(canonicalIdentityKey, out var rec))
+        {
+            return 0;
+        }
+        var now = _monotonicNowMs();
+        if (rec.CooldownUntilMs > now)
+        {
+            return rec.CooldownUntilMs - now;
+        }
+        if (rec.CooldownUntilMs > 0)
+        {
+            rec.CooldownUntilMs = 0;
+            if (rec.Timestamps.Count == 0)
+            {
+                RemoveRecord(canonicalIdentityKey);
+            }
+        }
+        return 0;
+    }
+
+    public bool IsInCooldown(string canonicalIdentityKey) => CooldownRemainingMs(canonicalIdentityKey) > 0;
+
+    public PromptBeginResult BeginPrompt(string canonicalIdentityKey)
+    {
+        var remaining = CooldownRemainingMs(canonicalIdentityKey);
+        if (remaining > 0)
+        {
+            var minutes = (int)Math.Max(1, Math.Ceiling(remaining / 60_000.0));
+            return new PromptBeginResult(
+                PromptBeginStatus.Cooldown,
+                LeaseToken: null,
+                ErrorCode: PromptCooldownCode,
+                CooldownRemainingMinutes: minutes);
+        }
+
+        if (_pendingLease.HasValue)
+        {
+            return new PromptBeginResult(
+                PromptBeginStatus.Busy,
+                LeaseToken: null,
+                ErrorCode: PromptBusyCode);
+        }
+
+        var token = Guid.NewGuid();
+        _pendingLease = token;
+        return new PromptBeginResult(PromptBeginStatus.Acquired, LeaseToken: token);
+    }
+
+    public void ReleasePrompt(Guid leaseToken)
+    {
+        if (_pendingLease == leaseToken)
+        {
+            _pendingLease = null;
+        }
+    }
+
+    /// <summary>
+    /// Record an explicit operator denial for <paramref name="canonicalIdentityKey"/>.
+    /// Timeouts, dropped channels, and cancellations must NOT call this method.
+    /// </summary>
+    public DesktopCooldownDenialOutcome RecordDenial(string canonicalIdentityKey)
+    {
+        var now = _monotonicNowMs();
+        if (!_records.TryGetValue(canonicalIdentityKey, out var rec))
+        {
+            rec = new DenialRecord();
+            _records[canonicalIdentityKey] = rec;
+        }
+
+        rec.Timestamps.RemoveAll(ts => now - ts >= WindowMs);
+        rec.Timestamps.Add(now);
+        var denialsInWindow = rec.Timestamps.Count;
+
+        if (denialsInWindow >= DenialThreshold)
+        {
+            rec.CooldownUntilMs = now + DurationMs;
+            rec.Timestamps.Clear();
+            TouchAndEnforceCap(canonicalIdentityKey, now);
+            return new DesktopCooldownDenialOutcome(true, denialsInWindow, rec.CooldownUntilMs);
+        }
+
+        TouchAndEnforceCap(canonicalIdentityKey, now);
+        return new DesktopCooldownDenialOutcome(false, denialsInWindow);
+    }
+
+    /// <summary>Clear denial history after an explicit owner-authenticated approval.</summary>
+    public void RecordApproval(string canonicalIdentityKey)
+    {
+        RemoveRecord(canonicalIdentityKey);
+    }
+
+    private void TouchAndEnforceCap(string key, long now)
+    {
+        if (_lruNodes.TryGetValue(key, out var existing))
+        {
+            _lruOrder.Remove(existing);
+            _lruOrder.AddLast(existing);
+        }
+        else
+        {
+            var node = _lruOrder.AddLast(key);
+            _lruNodes[key] = node;
+        }
+
+        if (_records.Count <= MaxTrackedIdentities)
+        {
+            return;
+        }
+
+        var expired = new List<string>();
+        foreach (var (k, v) in _records)
+        {
+            var activeCooldown = v.CooldownUntilMs > now;
+            var activeDenials = v.Timestamps.Any(ts => now - ts < WindowMs);
+            if (!activeCooldown && !activeDenials)
+            {
+                expired.Add(k);
+            }
+        }
+        foreach (var k in expired)
+        {
+            RemoveRecord(k);
+        }
+
+        while (_records.Count > MaxTrackedIdentities && _lruOrder.First is { } oldest)
+        {
+            RemoveRecord(oldest.Value);
+        }
+    }
+
+    private void RemoveRecord(string key)
+    {
+        _records.Remove(key);
+        if (_lruNodes.Remove(key, out var node))
+        {
+            _lruOrder.Remove(node);
+        }
+    }
+}
+
+/// <summary>
+/// Pure view model and spoofing sanitizer for Windows operator approval prompts
+/// and <c>await_human</c> prompts (RFC 0028 sections 4.1, 4.2; S1, S2, S3, S5).
+/// </summary>
+public static class OperatorPromptModel
+{
+    public const int AppNameMaxChars = 60;
+    public const int DeveloperNameMaxChars = 60;
+    public const int SessionMaxChars = 64;
+    public const int SummaryMaxChars = 500;
+    public const int PromptTextMaxChars = 1_000;
+    public const int ToolMaxChars = 64;
+    public const int AppIdMaxChars = 200;
+    public const int ChoiceMaxChars = OperatorChannelProtocol.MaxChoiceChars;
+    public const int ChoiceButtonMaxChars = 40;
+    public const int MaxChoiceButtons = 3;
+    public const int MaxCombiningRun = 8;
+
+    public const bool DesktopAlwaysAllowOfferEnabled = true;
+    public const bool DesktopHighReachAlwaysAllowEnabled = true;
+
+    public static readonly IReadOnlyList<string> KnownApprovalScopes =
+    [
+        "navigate_off_allowlist",
+        "byob_action",
+        "native_device_app",
+        "native_desktop_app",
+        "native_secret_type",
+        "permission",
+        "notification",
+    ];
+
+    public static readonly IReadOnlyList<string> HighReachCategories =
+    [
+        "terminal",
+        "script-editor",
+        "browser",
+        "password-manager",
+        "system-settings",
+        "installer",
+        "remote-access",
+        "security",
+        "file-manager",
+    ];
+
+    // --- Display-name & untrusted text spoofing sanitizer (S2) ---
+
+    private enum EscapeState
+    {
+        None,
+        Escape,
+        Csi,
+        Osc,
+        OscEscape,
+    }
+
+    /// <summary>
+    /// Sanitize untrusted display text into a single safe line (RFC 0028 section 4.1 S2):
+    /// strips ANSI CSI/OSC escape sequences, all Unicode bidi overrides/isolates/marks
+    /// (U+202A..U+202E, U+2066..U+2069, U+200E, U+200F, U+061C), format characters (Cf
+    /// except ZWJ/ZWNJ), all Cc control characters, noncharacters/U+FFFC, leading/post-quote
+    /// combining marks (and caps combining runs at 8), converts double quotes to single
+    /// quotes, collapses whitespace to single spaces, and truncates to <paramref name="maxChars"/>.
+    /// </summary>
+    public static string SanitizeOneLine(string? raw, int maxChars = AppNameMaxChars)
+    {
+        if (string.IsNullOrEmpty(raw) || maxChars <= 0)
+        {
+            return "";
+        }
+
+        // Bound scan work even on pathological payloads full of stripped scalars.
+        var scanCap = Math.Min(raw.Length, checked(4 * maxChars + 256));
+        var escapedStripped = StripUnsafeScalars(raw.AsSpan(0, scanCap));
+
+        var sb = new StringBuilder(Math.Min(escapedStripped.Length, maxChars));
+        Rune? previous = null;
+        var lastSpace = false;
+        var combiningRun = 0;
+
+        foreach (var rune in escapedStripped.EnumerateRunes())
+        {
+            var val = rune.Value;
+            if (val == '\n' || val == '\r' || val == '\t' || val == ' '
+                || val == 0x85 || val == 0x2028 || val == 0x2029)
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    previous = new Rune(' ');
+                }
+                lastSpace = true;
+                combiningRun = 0;
+                continue;
+            }
+
+            if (IsCombiningMark(rune))
+            {
+                if (previous is null || IsCombiningBarrier(previous.Value))
+                {
+                    continue;
+                }
+                combiningRun++;
+                if (combiningRun > MaxCombiningRun)
+                {
+                    continue;
+                }
+            }
+            else
+            {
+                combiningRun = 0;
+            }
+
+            lastSpace = false;
+            var kept = val == '"' ? new Rune('\'') : rune;
+            sb.Append(kept.ToString());
+            previous = kept;
+        }
+
+        var result = sb.ToString().TrimEnd(' ');
+        return TruncateToScalarCap(result, maxChars);
+    }
+
+    private static string StripUnsafeScalars(ReadOnlySpan<char> input)
+    {
+        var sb = new StringBuilder(input.Length);
+        var state = EscapeState.None;
+
+        var i = 0;
+        while (i < input.Length)
+        {
+            if (Rune.DecodeFromUtf16(input[i..], out var rune, out var consumed) != System.Buffers.OperationStatus.Done)
+            {
+                // Drop lone surrogates.
+                i++;
+                continue;
+            }
+            i += consumed;
+            var v = rune.Value;
+
+            switch (state)
+            {
+                case EscapeState.None:
+                    break;
+                case EscapeState.Escape:
+                    if (v == 0x5B) { state = EscapeState.Csi; continue; }
+                    if (v == 0x5D) { state = EscapeState.Osc; continue; }
+                    state = EscapeState.None;
+                    if (v >= 0x20 && v <= 0x7E) { continue; }
+                    break;
+                case EscapeState.Csi:
+                    if (v >= 0x20 && v <= 0x3F) { continue; }
+                    if (v >= 0x40 && v <= 0x7E) { state = EscapeState.None; continue; }
+                    state = EscapeState.None;
+                    break;
+                case EscapeState.Osc:
+                case EscapeState.OscEscape:
+                    if (v == 0x07 || v == 0x9C || (state == EscapeState.OscEscape && v == 0x5C))
+                    {
+                        state = EscapeState.None;
+                        continue;
+                    }
+                    if (v == 0x0A || v == 0x0D || v == 0x85 || v == 0x2028 || v == 0x2029)
+                    {
+                        state = EscapeState.None;
+                    }
+                    else
+                    {
+                        state = v == 0x1B ? EscapeState.OscEscape : EscapeState.Osc;
+                        continue;
+                    }
+                    break;
+            }
+
+            if (v == 0x1B) { state = EscapeState.Escape; continue; }
+            if (v == 0x9B) { state = EscapeState.Csi; continue; }
+            if (v == 0x9D) { state = EscapeState.Osc; continue; }
+
+            // Preserve line breaks and tabs so the one-line pass collapses them cleanly to spaces.
+            if (v == 0x0A || v == 0x0D || v == 0x09 || v == 0x85 || v == 0x2028 || v == 0x2029)
+            {
+                sb.Append(' ');
+                continue;
+            }
+
+            if (IsRemovedUnsafeScalar(rune))
+            {
+                continue;
+            }
+
+            sb.Append(rune.ToString());
+        }
+
+        return sb.ToString();
+    }
+
+    public static bool IsRemovedUnsafeScalar(Rune rune)
+    {
+        var v = rune.Value;
+        if (v < 0x20 || (v >= 0x7F && v <= 0x9F))
+        {
+            return true;
+        }
+        // Explicit bidi overrides, isolates, and directional marks (S2).
+        if ((v >= 0x202A && v <= 0x202E)
+            || (v >= 0x2066 && v <= 0x2069)
+            || v == 0x200E
+            || v == 0x200F
+            || v == 0x061C)
+        {
+            return true;
+        }
+        // Preserve ZWNJ/ZWJ for emoji and scripts that require them; they cannot reorder text.
+        if (v == 0x200C || v == 0x200D)
+        {
+            return false;
+        }
+        // Object replacement, noncharacters, surrogates.
+        if (v == 0xFFFC
+            || (v >= 0xD800 && v <= 0xDFFF)
+            || (v >= 0xFDD0 && v <= 0xFDEF)
+            || (v & 0xFFFE) == 0xFFFE)
+        {
+            return true;
+        }
+        var cat = Rune.GetUnicodeCategory(rune);
+        return cat is UnicodeCategory.Format
+            or UnicodeCategory.Control
+            or UnicodeCategory.Surrogate
+            or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator;
+    }
+
+    private static bool IsCombiningMark(Rune rune) =>
+        Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.EnclosingMark
+            or UnicodeCategory.SpacingCombiningMark;
+
+    private static bool IsCombiningBarrier(Rune rune) =>
+        rune.Value is ' ' or '\n' or '\t' or '"' or '\'';
+
+    private static string TruncateToScalarCap(string text, int maxChars)
+    {
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        var graphemeList = new List<string>();
+        while (elements.MoveNext())
+        {
+            graphemeList.Add(elements.GetTextElement());
+        }
+        if (graphemeList.Count <= maxChars)
+        {
+            return text;
+        }
+        if (maxChars <= 3)
+        {
+            return string.Concat(graphemeList.Take(maxChars));
+        }
+        var kept = string.Concat(graphemeList.Take(maxChars - 3)).TrimEnd(' ');
+        return kept + "...";
+    }
+
+    // --- Canonical Windows identity and signer presentation (S2) ---
+
+    /// <summary>
+    /// Canonical Windows identity label: normalized executable basename for <c>path:</c>
+    /// or Package Family Name for <c>aumid:</c> (RFC 0028 section 4.1 S2).
+    /// </summary>
+    public static string? FormatWindowsCanonicalIdentity(string rawIdentity)
+    {
+        var parsed = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(rawIdentity);
+        if (parsed is null)
+        {
+            return null;
+        }
+        if (parsed.Form == WindowsDesktopIdentityForm.Path)
+        {
+            var lastSep = parsed.CanonicalValue.LastIndexOf('\\');
+            var baseName = lastSep >= 0 ? parsed.CanonicalValue[(lastSep + 1)..] : parsed.CanonicalValue;
+            return SanitizeOneLine(baseName, AppNameMaxChars);
+        }
+        var bang = parsed.CanonicalValue.IndexOf('!');
+        var pfn = bang >= 0 ? parsed.CanonicalValue[..bang] : parsed.CanonicalValue;
+        return SanitizeOneLine(pfn, AppNameMaxChars);
+    }
+
+    public static string FormatSignerLine(
+        DesktopAppSigner signer,
+        DoctorFindingPlatform platform,
+        AppStrings? strings = null)
+    {
+        var s = strings ?? AppStrings.EnglishFallback;
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            return signer.Kind switch
+            {
+                DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(s, signer.PublisherName, "Microsoft Store"),
+                DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+                DesktopAppSignerKind.Apple => BuildWindowsSignedPublisherLine(s, "Apple", "Apple"),
+                DesktopAppSignerKind.IdentifiedDeveloper => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+                DesktopAppSignerKind.Revoked => s.Text("windows.prompt.signer.revoked"),
+                DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
+                DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
+                _ => s.Text("windows.prompt.signer.unsigned"),
+            };
+        }
+
+        return signer.Kind switch
+        {
+            DesktopAppSignerKind.Apple => "Made by Apple.",
+            DesktopAppSignerKind.IdentifiedDeveloper => string.IsNullOrEmpty(SanitizeOneLine(signer.PublisherName, DeveloperNameMaxChars))
+                ? "Unsigned app (unverified developer)."
+                : $"By {SanitizeOneLine(signer.PublisherName, DeveloperNameMaxChars)}.",
+            DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(s, signer.PublisherName, "Microsoft Store"),
+            DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+            DesktopAppSignerKind.Revoked => s.Text("windows.prompt.signer.revoked"),
+            DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
+            DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
+            _ => "Unsigned app (unverified developer).",
+        };
+    }
+
+    private static string BuildWindowsSignedPublisherLine(
+        AppStrings strings,
+        string? publisherName,
+        string? defaultPublisher)
+    {
+        var clean = SanitizeOneLine(publisherName, DeveloperNameMaxChars);
+        if (string.IsNullOrEmpty(clean))
+        {
+            if (defaultPublisher is null)
+            {
+                return strings.Text("windows.prompt.signer.unsigned");
+            }
+            return strings.Text(
+                "windows.prompt.signer.signed-by",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["publisher"] = defaultPublisher });
+        }
+        return strings.Text(
+            "windows.prompt.signer.signed-by",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["publisher"] = clean });
+    }
+
+    // --- Approval policy and eligibility (S1) ---
+
+    public static ApprovalVerb VerbOf(OperatorRequest request) =>
+        string.Equals(request.Tool, "desktop_app_launch", StringComparison.Ordinal)
+            ? ApprovalVerb.Launch
+            : ApprovalVerb.Open;
+
+    public static bool NeedsOwnerAuthentication(OperatorRequest request) =>
+        request.Kind == OperatorPromptKind.Approval
+        && OperatorChannelProtocol.PersonOnlyScopes.Contains(request.Scope);
+
+    public static bool IsDesktopApprovalShowable(
+        OperatorRequest request,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+    {
+        if (request.Kind != OperatorPromptKind.Approval
+            || !string.Equals(request.Scope, "native_desktop_app", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return platform switch
+        {
+            DoctorFindingPlatform.Windows => OperatorChannelProtocol.TryParseWindowsDesktopIdentity(request.App) is not null,
+            DoctorFindingPlatform.Macos => DesktopIdentity.IsValidBundleId(request.App),
+            _ => false,
+        };
+    }
+
+    public static bool IsPromptShowable(OperatorRequest request)
+    {
+        if (request.Kind == OperatorPromptKind.Choose)
+        {
+            return request.Choices.Count > 0 && request.Choices.Count <= OperatorChannelProtocol.MaxChoices;
+        }
+        return true;
+    }
+
+    public static string? EffectiveHighReachCategory(
+        OperatorRequest request,
+        DesktopAppFacts facts,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+    {
+        if (!string.IsNullOrEmpty(request.Category))
+        {
+            return request.Category;
+        }
+        if (string.IsNullOrEmpty(request.App))
+        {
+            return null;
+        }
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            return DesktopHighReach.CategoryForWindows(request.App);
+        }
+        var fromTable = DesktopHighReach.CategoryForMacos(request.App);
+        if (fromTable is not null)
+        {
+            return fromTable;
+        }
+        if (string.Equals(facts.AppCategoryType, "public.app-category.developer-tools", StringComparison.Ordinal))
+        {
+            return "script-editor";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Evaluate whether the "Always allow" checkbox may be offered (R4 to R7, S1, RFC 0025 P8):
+    /// requires <c>rememberable == true</c> from daemon (keeps R7 env high-reach
+    /// non-rememberable), not in active denial cooldown (<paramref name="inCooldown"/> == false),
+    /// valid non-permabanned/non-self identity, verified signer (unsigned apps NEVER
+    /// rememberable), and respects P8 high-reach toggle.
+    /// </summary>
+    public static bool CanOfferAlwaysAllow(
+        OperatorRequest request,
+        DesktopAppFacts facts,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null,
+        bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false)
+    {
+        if (!alwaysAllowOfferEnabled || inCooldown)
+        {
+            return false;
+        }
+        if (!IsDesktopApprovalShowable(request, platform))
+        {
+            return false;
+        }
+        if (!request.Rememberable)
+        {
+            return false;
+        }
+        if (IsBuiltInOrSelfApp(request.App, platform, windowsSelf))
+        {
+            return false;
+        }
+        // Structural-only developer-tools apps on macOS stay non-rememberable.
+        if (platform == DoctorFindingPlatform.Macos
+            && DesktopHighReach.CategoryForMacos(request.App) is null
+            && string.Equals(facts.AppCategoryType, "public.app-category.developer-tools", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (!highReachAlwaysAllowEnabled)
+        {
+            var effectiveCategory = EffectiveHighReachCategory(request, facts, platform);
+            if (!string.IsNullOrEmpty(effectiveCategory))
+            {
+                return false;
+            }
+        }
+        return facts.EffectiveSigner.IsRememberable;
+    }
+
+    private static bool IsBuiltInOrSelfApp(
+        string app,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf)
+    {
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            return OperatorChannelProtocol.IsWindowsBuiltInPermabanned(app, windowsSelf);
+        }
+        return DesktopIdentity.IsBuiltInPermabanned(app, platform);
+    }
+
+    public static string? ScopeAuthenticationReason(string scope) => scope switch
+    {
+        "native_desktop_app" => "let an AI agent open a desktop app",
+        "native_device_app" => "let an AI agent open an app on your phone",
+        "native_secret_type" => "let an AI agent fill a saved password",
+        _ => null,
+    };
+
+    public static string CategoryLabel(string category) => category switch
+    {
+        "browser" => "a web browser",
+        "terminal" => "a terminal",
+        "script-editor" => "an automation app",
+        "password-manager" => "a password manager",
+        "system-settings" => "a system tool",
+        "installer" => "a software installer",
+        "remote-access" => "a remote access app",
+        "security" => "a security tool",
+        "file-manager" => "a file manager",
+        "unsigned" => "an unsigned app",
+        _ => "a broad-access app",
+    };
+
+    public static string CategoryRiskLine(string category, string appName, DoctorFindingPlatform platform) => category switch
+    {
+        "browser" => $"{appName} is a browser. AI can see pages and your signed-in accounts.",
+        "terminal" => $"{appName} is a terminal. AI can run commands and reach any file.",
+        "script-editor" => $"{appName} runs automations. AI can write and run scripts as you.",
+        "password-manager" => $"{appName} holds secrets. AI could see your passwords and private keys.",
+        "system-settings" => platform == DoctorFindingPlatform.Windows
+            ? $"{appName} is a system tool. AI can view activity or change Windows settings."
+            : $"{appName} is a system tool. AI can view activity or change Mac settings.",
+        "installer" => $"{appName} manages software. AI can install, update, or remove apps.",
+        "remote-access" => $"{appName} connects to other computers. AI could control those devices.",
+        "security" => platform == DoctorFindingPlatform.Windows
+            ? $"{appName} is a security tool. AI can view logs or change Windows accounts."
+            : $"{appName} is a security tool. AI can view logs or change Mac accounts.",
+        "file-manager" => $"{appName} accesses your files. AI can open, move, or delete files.",
+        "unsigned" => $"{appName} isn't signed. Only allow it if you trust where it came from.",
+        _ => $"{appName} has broad access. AI may reach data outside this app.",
+    };
+
+    private static (string Title, string Lead) ScopeWords(string scope, DoctorFindingPlatform platform) => scope switch
+    {
+        "navigate_off_allowlist" => (
+            "Open a website outside your allowed sites?",
+            "An AI agent wants to visit a website that isn't on your allowed sites list."),
+        "byob_action" => (
+            "Allow an action in your browser?",
+            "An AI agent wants to act in your connected browser, where you may be signed in."),
+        "native_device_app" => (
+            "Allow an app on your phone?",
+            "An AI agent wants to open or install an app on your connected phone."),
+        "native_desktop_app" => (
+            "Allow a desktop app?",
+            platform == DoctorFindingPlatform.Windows
+                ? "An AI agent wants to use an app on your PC."
+                : "An AI agent wants to use an app on your Mac."),
+        "native_secret_type" => (
+            "Allow filling in a saved password?",
+            "An AI agent wants to type a saved password into a field. The password stays hidden."),
+        "permission" => (
+            "Allow a website permission?",
+            "A website is asking for a browser permission."),
+        "notification" => (
+            "Allow website notifications?",
+            "A website wants to show notifications."),
+        _ => (
+            "Allow this AI action?",
+            "Browxai paused this action until you choose Allow or Deny."),
+    };
+
+    private static string SessionLine(OperatorRequest request)
+    {
+        var cleaned = SanitizeOneLine(request.Session, SessionMaxChars);
+        var label = string.IsNullOrEmpty(cleaned) ? "(none)" : cleaned;
+        return $"Agent label (unverified): \"{label}\"";
+    }
+
+    private static string AuthPromptLine(DoctorFindingPlatform platform, AppStrings strings) =>
+        platform == DoctorFindingPlatform.Windows
+            ? strings.Text("windows.prompt.auth-line")
+            : strings.Text("prompt.authLine");
+
+    /// <summary>
+    /// Build complete prompt view model for any <see cref="OperatorRequest"/>.
+    /// </summary>
+    public static PromptContent BuildPromptContent(
+        OperatorRequest request,
+        DesktopAppFacts? facts = null,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null,
+        bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false,
+        AppStrings? strings = null)
+    {
+        var s = strings ?? AppStrings.EnglishFallback;
+        if (request.Kind != OperatorPromptKind.Approval)
+        {
+            return BuildHumanPrompt(request, s);
+        }
+
+        var effectiveFacts = facts ?? DesktopAppFacts.Empty;
+        if (IsDesktopApprovalShowable(request, platform))
+        {
+            return BuildDesktopApprovalPrompt(
+                request,
+                effectiveFacts,
+                platform,
+                windowsSelf,
+                alwaysAllowOfferEnabled,
+                highReachAlwaysAllowEnabled,
+                inCooldown,
+                s);
+        }
+
+        return BuildGenericApprovalPrompt(request, platform, s);
+    }
+
+    private static PromptContent BuildDesktopApprovalPrompt(
+        OperatorRequest request,
+        DesktopAppFacts facts,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf,
+        bool alwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled,
+        bool inCooldown,
+        AppStrings strings)
+    {
+        var cleanDisplay = SanitizeOneLine(facts.DisplayName, AppNameMaxChars);
+        var appName = string.IsNullOrEmpty(cleanDisplay) ? strings.Text("prompt.appNameFallback") : cleanDisplay;
+        var verb = VerbOf(request);
+        var appParams = new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = appName };
+        var title = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.ask.launch.title", appParams)
+            : strings.Text("prompt.desktop.ask.open.title", appParams);
+        var body = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.ask.launch.body", appParams)
+            : strings.Text("prompt.desktop.ask.open.body", appParams);
+        var actionLine = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.actionLine.launch")
+            : strings.Text("prompt.desktop.actionLine.open");
+
+        var signer = facts.EffectiveSigner;
+        var signerLine = FormatSignerLine(signer, platform, strings);
+        string? canonicalIdentityLine = null;
+
+        var lines = new List<string> { body };
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            var canonicalId = FormatWindowsCanonicalIdentity(request.App) ?? "(unknown)";
+            canonicalIdentityLine = $"{canonicalId} ({signerLine})";
+            lines.Add($"App identity: {canonicalIdentityLine}");
+        }
+        else
+        {
+            lines.Add(signerLine);
+        }
+
+        lines.Add(actionLine);
+
+        var effectiveCategory = EffectiveHighReachCategory(request, facts, platform);
+        if (!string.IsNullOrEmpty(effectiveCategory))
+        {
+            lines.Add(CategoryRiskLine(effectiveCategory, appName, platform));
+        }
+        if (signer.Kind == DesktopAppSignerKind.Unsigned)
+        {
+            lines.Add(strings.Text("prompt.desktop.risk.unsigned", appParams));
+        }
+        if (request.AxTree)
+        {
+            lines.Add(strings.Text("prompt.desktop.risk.axTree", appParams));
+        }
+        if (request.BackgroundAx)
+        {
+            lines.Add(strings.Text("prompt.desktop.risk.backgroundInput", appParams));
+        }
+
+        lines.Add(SessionLine(request));
+        lines.Add(AuthPromptLine(platform, strings));
+
+        var canRemember = CanOfferAlwaysAllow(
+            request,
+            facts,
+            platform,
+            windowsSelf,
+            alwaysAllowOfferEnabled,
+            highReachAlwaysAllowEnabled,
+            inCooldown);
+
+        var accessory = PromptAccessory.None;
+        string? alwaysAuthReason = null;
+        if (canRemember)
+        {
+            var label = strings.Text("prompt.desktop.always.label", appParams);
+            var settingsPlace = strings.Text("settings.desktopApps.settingsPlace");
+            var help = !string.IsNullOrEmpty(effectiveCategory)
+                ? (platform == DoctorFindingPlatform.Windows
+                    ? strings.Text("windows.prompt.always-high-reach-help", appParams)
+                    : strings.Text(
+                        "prompt.desktop.always.helpHighReach",
+                        new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["appName"] = appName,
+                            ["settingsPlace"] = settingsPlace,
+                        }))
+                : strings.Text(
+                    "prompt.desktop.always.help",
+                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["appName"] = appName,
+                        ["settingsPlace"] = settingsPlace,
+                    });
+            accessory = PromptAccessory.FromAlwaysAllow(label, help);
+            alwaysAuthReason = strings.Text("prompt.desktop.authReason.always", appParams);
+        }
+
+        var onceReason = verb == ApprovalVerb.Launch
+            ? strings.Text("prompt.desktop.authReason.once.launch", appParams)
+            : strings.Text("prompt.desktop.authReason.once.open", appParams);
+
+        return new PromptContent(
+            Kind: OperatorPromptKind.Approval,
+            Title: title,
+            Informative: string.Join("\n", lines),
+            Buttons: [strings.Text("prompt.button.deny"), strings.Text("prompt.button.allow")],
+            Actions: [PromptAction.Deny, PromptAction.Allow],
+            Escape: PromptAction.Deny,
+            Accessory: accessory,
+            NeedsOwnerAuthentication: true,
+            AuthenticationReason: onceReason,
+            AppName: appName,
+            CanonicalIdentityLine: canonicalIdentityLine,
+            SignerLine: signerLine,
+            IconPath: facts.BundleOrExecutablePath,
+            CanRemember: canRemember,
+            AlwaysAuthenticationReason: alwaysAuthReason);
+    }
+
+    private static PromptContent BuildGenericApprovalPrompt(
+        OperatorRequest request,
+        DoctorFindingPlatform platform,
+        AppStrings strings)
+    {
+        var (title, lead) = ScopeWords(request.Scope, platform);
+        var needsAuth = NeedsOwnerAuthentication(request);
+        var lines = new List<string> { lead, "" };
+
+        if (!KnownApprovalScopes.Contains(request.Scope, StringComparer.Ordinal))
+        {
+            lines.Add($"Safety check: {SanitizeOneLine(request.Scope, ToolMaxChars)}");
+        }
+        lines.Add($"Action requested: {SanitizeOneLine(request.Tool, ToolMaxChars)}");
+
+        if (!string.IsNullOrEmpty(request.App))
+        {
+            var cleanApp = SanitizeOneLine(request.App, AppIdMaxChars);
+            lines.Add(string.Equals(request.Scope, "native_device_app", StringComparison.Ordinal)
+                ? $"Phone app: {cleanApp}"
+                : $"App: {cleanApp}");
+        }
+
+        if (!string.IsNullOrEmpty(request.Category))
+        {
+            lines.Add($"App type: {CategoryLabel(request.Category)}");
+        }
+
+        var cleanSummary = SanitizeOneLine(request.Summary, SummaryMaxChars);
+        lines.Add($"Request (not verified): \"{(string.IsNullOrEmpty(cleanSummary) ? "(none)" : cleanSummary)}\"");
+        lines.Add(SessionLine(request));
+        if (request.Truncated)
+        {
+            lines.Add("Some text was shortened to fit here.");
+        }
+        lines.Add("");
+        lines.Add("Allow applies only to this one request.");
+        if (needsAuth)
+        {
+            lines.Add(AuthPromptLine(platform, strings));
+        }
+
+        return new PromptContent(
+            Kind: OperatorPromptKind.Approval,
+            Title: title,
+            Informative: string.Join("\n", lines),
+            Buttons: [strings.Text("prompt.button.deny"), strings.Text("prompt.button.allow")],
+            Actions: [PromptAction.Deny, PromptAction.Allow],
+            Escape: PromptAction.Deny,
+            Accessory: PromptAccessory.None,
+            NeedsOwnerAuthentication: needsAuth,
+            AuthenticationReason: needsAuth ? ScopeAuthenticationReason(request.Scope) : null);
+    }
+
+    private static string ChoiceTitle(int index, string raw, int maxChars)
+    {
+        var clean = SanitizeOneLine(raw, maxChars);
+        return $"{index + 1}. {(string.IsNullOrEmpty(clean) ? "(empty)" : clean)}";
+    }
+
+    private static PromptContent BuildHumanPrompt(OperatorRequest request, AppStrings strings)
+    {
+        var lines = new List<string>();
+        string title;
+        List<string> buttons;
+        List<PromptAction> actions;
+        var accessory = PromptAccessory.None;
+
+        switch (request.Kind)
+        {
+            case OperatorPromptKind.Acknowledge:
+                title = strings.Text("prompt.human.acknowledge.title");
+                lines.Add(strings.Text("prompt.human.acknowledge.lead"));
+                buttons = [strings.Text("prompt.human.button.ok"), strings.Text("prompt.human.button.abort")];
+                actions = [PromptAction.Done, PromptAction.Abort];
+                break;
+            case OperatorPromptKind.Confirm:
+                title = strings.Text("prompt.human.confirm.title");
+                lines.Add(strings.Text("prompt.human.confirm.lead"));
+                buttons = [strings.Text("prompt.human.button.no"), strings.Text("prompt.human.button.yes")];
+                actions = [PromptAction.Confirm(false), PromptAction.Confirm(true)];
+                break;
+            case OperatorPromptKind.Choose:
+            {
+                title = strings.Text("prompt.human.choose.title");
+                lines.Add(strings.Text("prompt.human.choose.lead"));
+                var bounded = request.Choices.Take(OperatorChannelProtocol.MaxChoices).ToList();
+                if (bounded.Count <= MaxChoiceButtons)
+                {
+                    buttons = [strings.Text("prompt.human.button.cancel")];
+                    actions = [PromptAction.Abort];
+                    for (var i = 0; i < bounded.Count; i++)
+                    {
+                        buttons.Add(ChoiceTitle(i, bounded[i], ChoiceButtonMaxChars));
+                        actions.Add(PromptAction.Pick(i));
+                    }
+                }
+                else
+                {
+                    buttons = [strings.Text("prompt.human.button.cancel"), strings.Text("prompt.human.button.choose")];
+                    actions = [PromptAction.Abort, PromptAction.PickSelected];
+                    var items = new List<string>(bounded.Count);
+                    for (var i = 0; i < bounded.Count; i++)
+                    {
+                        items.Add(ChoiceTitle(i, bounded[i], ChoiceMaxChars));
+                    }
+                    accessory = PromptAccessory.FromChoices(items);
+                }
+                break;
+            }
+            default:
+                title = strings.Text("prompt.human.input.title");
+                lines.Add(strings.Text("prompt.human.input.lead"));
+                if (request.Secret)
+                {
+                    lines.Add(strings.Text("prompt.human.input.secretHint"));
+                }
+                buttons = [strings.Text("prompt.human.button.ok"), strings.Text("prompt.human.button.cancel")];
+                actions = [PromptAction.SubmitText, PromptAction.Abort];
+                accessory = request.Secret ? PromptAccessory.SecretText : PromptAccessory.PlainText;
+                break;
+        }
+
+        lines.Add("");
+        var cleanPrompt = SanitizeOneLine(request.Prompt, PromptTextMaxChars);
+        lines.Add($"Message from agent (not verified): \"{(string.IsNullOrEmpty(cleanPrompt) ? "(none)" : cleanPrompt)}\"");
+
+        if (request.Kind == OperatorPromptKind.Choose && request.Choices.Count <= MaxChoiceButtons)
+        {
+            lines.Add("Options from agent (not verified):");
+            for (var i = 0; i < request.Choices.Count; i++)
+            {
+                lines.Add(ChoiceTitle(i, request.Choices[i], ChoiceMaxChars));
+            }
+        }
+
+        if (request.OmittedChoices > 0)
+        {
+            lines.Add(request.OmittedChoices == 1
+                ? "1 more option wasn't shown."
+                : $"{request.OmittedChoices} more options weren't shown.");
+        }
+
+        lines.Add(SessionLine(request));
+        if (request.Truncated)
+        {
+            lines.Add("Some text was shortened to fit here.");
+        }
+
+        return new PromptContent(
+            Kind: request.Kind,
+            Title: title,
+            Informative: string.Join("\n", lines),
+            Buttons: buttons,
+            Actions: actions,
+            Escape: PromptAction.Abort,
+            Accessory: accessory,
+            NeedsOwnerAuthentication: false,
+            AuthenticationReason: null);
+    }
+
+    // --- Outcome evaluation ---
+
+    public static PromptOutcome EvaluateOutcome(
+        OperatorRequest request,
+        PromptContent content,
+        PromptReturn ret,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null,
+        bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
+        bool inCooldown = false)
+    {
+        var refusal = PromptOutcome.FromAnswer(new OperatorUIAnswer(request.Refusal));
+        PromptAction action;
+        switch (ret.Press.Kind)
+        {
+            case PromptPressKind.Button:
+                if (ret.Press.ButtonIndex < 0 || ret.Press.ButtonIndex >= content.Actions.Count)
+                {
+                    return refusal;
+                }
+                action = content.Actions[ret.Press.ButtonIndex];
+                break;
+            case PromptPressKind.Escape:
+                action = content.Escape;
+                break;
+            default:
+                return refusal;
+        }
+
+        if (request.Kind == OperatorPromptKind.Approval)
+        {
+            if (action.Kind == PromptActionKind.Deny)
+            {
+                return PromptOutcome.FromAnswer(new OperatorUIAnswer(OperatorDecision.Deny));
+            }
+            if (action.Kind == PromptActionKind.Allow)
+            {
+                if (content.NeedsOwnerAuthentication || NeedsOwnerAuthentication(request))
+                {
+                    var highReachAllowed = highReachAlwaysAllowEnabled
+                        || (string.IsNullOrEmpty(request.Category)
+                            && EffectiveHighReachCategory(request, DesktopAppFacts.Empty, platform) is null);
+                    var remember = alwaysAllowOfferEnabled
+                        && !inCooldown
+                        && ret.RememberAlways
+                        && content.CanRemember
+                        && request.Rememberable
+                        && IsDesktopApprovalShowable(request, platform)
+                        && highReachAllowed
+                        && !IsBuiltInOrSelfApp(request.App, platform, windowsSelf);
+
+                    const string fallbackReason = "let an AI agent continue";
+                    if (remember)
+                    {
+                        var reason = content.AlwaysAuthenticationReason
+                            ?? content.AuthenticationReason
+                            ?? ScopeAuthenticationReason(request.Scope)
+                            ?? fallbackReason;
+                        return PromptOutcome.FromAuthenticate(reason, rememberAlways: true);
+                    }
+                    var onceReason = content.AuthenticationReason
+                        ?? ScopeAuthenticationReason(request.Scope)
+                        ?? fallbackReason;
+                    return PromptOutcome.FromAuthenticate(onceReason, rememberAlways: false);
+                }
+
+                return PromptOutcome.FromAnswer(new OperatorUIAnswer(OperatorDecision.Approve));
+            }
+            return refusal;
+        }
+
+        return (request.Kind, action.Kind) switch
+        {
+            (OperatorPromptKind.Acknowledge, PromptActionKind.Done) =>
+                PromptOutcome.FromAnswer(new OperatorUIAnswer(OperatorDecision.Done)),
+            (OperatorPromptKind.Confirm, PromptActionKind.Confirm) when action.ConfirmValue.HasValue =>
+                PromptOutcome.FromAnswer(new OperatorUIAnswer(
+                    OperatorDecision.Done,
+                    OperatorAnswerValue.FromBool(action.ConfirmValue.Value))),
+            (OperatorPromptKind.Choose, PromptActionKind.Pick)
+                when action.PickIndex is { } idx && idx >= 0 && idx < request.Choices.Count =>
+                PromptOutcome.FromAnswer(new OperatorUIAnswer(
+                    OperatorDecision.Done,
+                    OperatorAnswerValue.FromIndex(idx))),
+            (OperatorPromptKind.Choose, PromptActionKind.PickSelected)
+                when ret.Selected is { } sel && sel >= 0 && sel < request.Choices.Count =>
+                PromptOutcome.FromAnswer(new OperatorUIAnswer(
+                    OperatorDecision.Done,
+                    OperatorAnswerValue.FromIndex(sel))),
+            (OperatorPromptKind.Input, PromptActionKind.SubmitText) when ret.Text is not null =>
+                ret.Text.Length <= OperatorChannelProtocol.MaxInputChars
+                    ? PromptOutcome.FromAnswer(new OperatorUIAnswer(
+                        OperatorDecision.Done,
+                        OperatorAnswerValue.FromText(ret.Text)))
+                    : PromptOutcome.FromAnswer(
+                        new OperatorUIAnswer(OperatorDecision.Abort),
+                        $"Your answer was over {OperatorChannelProtocol.MaxInputChars} characters, so the question was cancelled."),
+            _ => refusal,
+        };
+    }
+
+    // --- Digest binding for single-use OwnerAuthProof (S5) ---
+
+    /// <summary>
+    /// Compute canonical length-prefixed SHA-256 digest binding a single-use
+    /// <see cref="OwnerAuthProof"/> to one prompt instance: request ID, scope,
+    /// verb (<c>open</c>/<c>launch</c>), target app/scope, session, remember flag,
+    /// and a per-prompt cryptographic random <paramref name="promptNonce"/> so a
+    /// proof minted for one flow or dismissed prompt can never validate in another.
+    /// </summary>
+    public static string ComputeApprovalAuthDigest(
+        string requestId,
+        string scope,
+        ApprovalVerb verb,
+        string appOrTarget,
+        string session,
+        bool rememberAlways,
+        string promptNonce)
+    {
+        if (string.IsNullOrWhiteSpace(promptNonce) || promptNonce.Length < 16)
+        {
+            throw new ArgumentException("Per-prompt auth nonce must be at least 16 characters.", nameof(promptNonce));
+        }
+        var verbStr = verb == ApprovalVerb.Launch ? "launch" : "open";
+        var remStr = rememberAlways ? "1" : "0";
+        var transcript =
+            "browxai-operator-prompt-auth-v2\n" +
+            $"id:{requestId.Length}:{requestId}\n" +
+            $"scope:{scope.Length}:{scope}\n" +
+            $"verb:{verbStr.Length}:{verbStr}\n" +
+            $"target:{appOrTarget.Length}:{appOrTarget}\n" +
+            $"session:{session.Length}:{session}\n" +
+            $"remember:{remStr.Length}:{remStr}\n" +
+            $"nonce:{promptNonce.Length}:{promptNonce}\n";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(transcript)));
+    }
+
+    public static string CooldownNotice(string appName, int minutes)
+    {
+        var safeName = SanitizeOneLine(appName, AppNameMaxChars);
+        if (string.IsNullOrEmpty(safeName))
+        {
+            safeName = "this app";
+        }
+        var mins = Math.Max(1, minutes);
+        return $"Paused requests for {safeName} for {mins} min after {DesktopPromptCooldown.DenialThreshold} denials.";
+    }
+
+    // --- Localized notices and passive toasts (S3) ---
+
+    public static string? AbandonNotice(OperatorPromptKind kind, OperatorAbandonCause cause)
+    {
+        if (cause == OperatorAbandonCause.Shutdown)
+        {
+            return null;
+        }
+        if (kind == OperatorPromptKind.Approval)
+        {
+            return cause switch
+            {
+                OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
+                    "An approval prompt timed out and was denied.",
+                OperatorAbandonCause.Cancelled =>
+                    "An approval prompt was cancelled by the agent.",
+                OperatorAbandonCause.Disconnected =>
+                    "An approval prompt closed because Browxai disconnected.",
+                _ => null,
+            };
+        }
+        return cause switch
+        {
+            OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
+                "An agent's question timed out before it was answered.",
+            OperatorAbandonCause.Cancelled =>
+                "An agent cancelled its question.",
+            OperatorAbandonCause.Disconnected =>
+                "An agent's question closed because Browxai disconnected.",
+            _ => null,
+        };
+    }
+
+    public static string? AuthenticationNotice(
+        OperatorRequest request,
+        OwnerAuthenticationResult result,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+    {
+        if (result == OwnerAuthenticationResult.Authenticated)
+        {
+            return null;
+        }
+        var noun = IsDesktopApprovalShowable(request, platform)
+            ? (VerbOf(request) == ApprovalVerb.Launch ? "app launch" : "app access")
+            : "request";
+        return result switch
+        {
+            OwnerAuthenticationResult.Cancelled => $"You cancelled verification, so the {noun} was denied.",
+            OwnerAuthenticationResult.Failed => $"Verification failed, so the {noun} was denied.",
+            OwnerAuthenticationResult.Unavailable => platform == DoctorFindingPlatform.Windows
+                ? $"Windows Hello and password verification are unavailable, so the {noun} was denied."
+                : $"Your Mac couldn't check Touch ID or your password, so the {noun} was denied.",
+            _ => $"Verification failed, so the {noun} was denied.",
+        };
+    }
+
+    public static string PersistSavedNotice(string appName) =>
+        $"{SanitizeOneLine(appName, AppNameMaxChars)} was added to Always Allowed Apps.";
+
+    public static string PersistFailedNotice(string appName) =>
+        $"Allowed {SanitizeOneLine(appName, AppNameMaxChars)} once, but couldn't save it. Next time will ask.";
+
+    /// <summary>
+    /// Build a strictly passive Windows toast notice for an R5 high-reach saved-allow
+    /// open (RFC 0025 P8, RFC 0028 S3). Contains zero Allow/Approve buttons.
+    /// </summary>
+    public static PassiveToastNotice BuildHighReachOpenToast(string displayName, AppStrings? strings = null)
+    {
+        var s = strings ?? AppStrings.EnglishFallback;
+        var safeName = SanitizeOneLine(displayName, AppNameMaxChars);
+        if (string.IsNullOrEmpty(safeName))
+        {
+            safeName = s.Text("prompt.appNameFallback");
+        }
+        return new PassiveToastNotice(
+            Title: s.Text("windows.toast.opened-title"),
+            Body: s.Text("windows.toast.opened-body", new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = safeName }),
+            ClickAction: ToastClickAction.FocusApp);
+    }
+
+    /// <summary>
+    /// Build a strictly passive click-to-focus toast reminder when an approval prompt
+    /// is waiting (RFC 0028 S3). Contains zero Allow/Approve buttons.
+    /// </summary>
+    public static PassiveToastNotice BuildPendingApprovalReminderToast(string title, AppStrings? strings = null)
+    {
+        var s = strings ?? AppStrings.EnglishFallback;
+        var safeTitle = SanitizeOneLine(title, AppNameMaxChars);
+        if (string.IsNullOrEmpty(safeTitle))
+        {
+            safeTitle = s.Text("windows.toast.pending-fallback");
+        }
+        return new PassiveToastNotice(
+            Title: s.Text("windows.toast.pending-title"),
+            Body: safeTitle,
+            ClickAction: ToastClickAction.FocusApprovalWindow);
+    }
+}
+
+public enum PromptFlowPhaseKind
+{
+    Idle,
+    ResolvingFacts,
+    Alert,
+    Closing,
+    Authenticating,
+    Persisting,
+}
+
+/// <summary>
+/// Pure prompt flow coordinator state machine mirroring Swift <c>PromptFlow</c>:
+/// one prompt on screen at a time, async app-facts resolution, single-use
+/// <see cref="OwnerAuthProof"/> gated approval, write-then-answer persistence
+/// with never-silent late-save notices, and isolated typed-secret handling.
+/// </summary>
+public sealed class OperatorPromptFlow
+{
+    private const int AbandonedPersistingCap = 32;
+    private const int InvalidatedDigestCap = 256;
+
+    private readonly DoctorFindingPlatform _platform;
+    private readonly WindowsRuntimeSelfIdentity? _windowsSelf;
+    private readonly bool _alwaysAllowOfferEnabled;
+    private readonly bool _highReachAlwaysAllowEnabled;
+    private readonly bool _asyncDesktopFacts;
+    private readonly DesktopPromptCooldown _cooldown;
+    private readonly Func<OperatorRequest, DesktopAppFacts, bool, PromptContent> _buildContent;
+
+    private readonly Queue<OperatorRequest> _waiting = new();
+    private readonly Dictionary<string, string> _abandonedPersisting = new(StringComparer.Ordinal);
+    private readonly Queue<string> _abandonedOrder = new();
+    private readonly HashSet<string> _invalidatedAuthDigests = new(StringComparer.Ordinal);
+    private readonly Queue<string> _invalidatedDigestOrder = new();
+
+    private OperatorRequest? _activeRequest;
+    private PromptContent? _activeContent;
+    private string? _closingId;
+    private bool _authRememberAlways;
+    private string? _authAppName;
+    private string? _expectedAuthDigest;
+    private Guid? _activeCooldownLease;
+    private string? _activeCooldownKey;
+
+    public PromptFlowPhaseKind Phase { get; private set; } = PromptFlowPhaseKind.Idle;
+    public int WaitingCount => _waiting.Count;
+    public string? ActiveRequestId => _activeRequest?.Id;
+    public string? ExpectedAuthDigest => _expectedAuthDigest;
+    public DesktopPromptCooldown Cooldown => _cooldown;
+
+    public OperatorPromptFlow(
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null,
+        bool alwaysAllowOfferEnabled = OperatorPromptModel.DesktopAlwaysAllowOfferEnabled,
+        bool highReachAlwaysAllowEnabled = OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
+        bool asyncDesktopFacts = false,
+        Func<OperatorRequest, DesktopAppFacts, PromptContent>? contentBuilder = null,
+        DesktopPromptCooldown? cooldown = null,
+        AppStrings? strings = null)
+    {
+        _platform = platform;
+        _windowsSelf = windowsSelf;
+        _alwaysAllowOfferEnabled = alwaysAllowOfferEnabled;
+        _highReachAlwaysAllowEnabled = highReachAlwaysAllowEnabled;
+        _asyncDesktopFacts = asyncDesktopFacts;
+        _cooldown = cooldown ?? new DesktopPromptCooldown();
+        var effectiveStrings = strings ?? AppStrings.EnglishFallback;
+        _buildContent = contentBuilder is not null
+            ? (req, facts, inCooldown) =>
+            {
+                var built = contentBuilder(req, facts);
+                if (inCooldown && built.CanRemember)
+                {
+                    return built with
+                    {
+                        CanRemember = false,
+                        Accessory = built.Accessory.Kind == PromptAccessoryKind.AlwaysAllow
+                            ? PromptAccessory.None
+                            : built.Accessory,
+                        AlwaysAuthenticationReason = null,
+                    };
+                }
+                return built;
+            }
+            : ((req, facts, inCooldown) => OperatorPromptModel.BuildPromptContent(
+                req,
+                facts,
+                _platform,
+                _windowsSelf,
+                _alwaysAllowOfferEnabled,
+                _highReachAlwaysAllowEnabled,
+                inCooldown,
+                effectiveStrings));
+    }
+
+    /// <summary>
+    /// Check whether Always Allow is eligible for <paramref name="request"/> in this
+    /// flow (strictly false while the identity is in active denial cooldown).
+    /// </summary>
+    public bool AlwaysAllowEligible(OperatorRequest request, DesktopAppFacts facts)
+    {
+        var key = CanonicalCooldownKey(request);
+        var inCooldown = key is not null && _cooldown.IsInCooldown(key);
+        return OperatorPromptModel.CanOfferAlwaysAllow(
+            request,
+            facts,
+            _platform,
+            _windowsSelf,
+            _alwaysAllowOfferEnabled,
+            _highReachAlwaysAllowEnabled,
+            inCooldown);
+    }
+
+    public IReadOnlyList<PromptUIEffect> Present(OperatorRequest request)
+    {
+        if (!OperatorPromptModel.IsPromptShowable(request))
+        {
+            return [PromptUIEffect.FromAnswer(request.Id, new OperatorUIAnswer(request.Refusal))];
+        }
+        if (Phase != PromptFlowPhaseKind.Idle)
+        {
+            _waiting.Enqueue(request);
+            return [];
+        }
+
+        var cooldownKey = CanonicalCooldownKey(request);
+        if (cooldownKey is not null)
+        {
+            var begin = _cooldown.BeginPrompt(cooldownKey);
+            if (begin.Status == PromptBeginStatus.Cooldown)
+            {
+                var label = _platform == DoctorFindingPlatform.Windows
+                    ? (OperatorPromptModel.FormatWindowsCanonicalIdentity(request.App) ?? "this app")
+                    : OperatorPromptModel.SanitizeOneLine(request.App, OperatorPromptModel.AppNameMaxChars);
+                return
+                [
+                    PromptUIEffect.FromAnswer(request.Id, new OperatorUIAnswer(OperatorDecision.Deny)),
+                    PromptUIEffect.FromNotice(OperatorPromptModel.CooldownNotice(label, begin.CooldownRemainingMinutes)),
+                ];
+            }
+            if (begin.Status == PromptBeginStatus.Busy)
+            {
+                return [PromptUIEffect.FromAnswer(request.Id, new OperatorUIAnswer(OperatorDecision.Deny))];
+            }
+            _activeCooldownLease = begin.LeaseToken;
+            _activeCooldownKey = cooldownKey;
+        }
+
+        if (_asyncDesktopFacts && OperatorPromptModel.IsDesktopApprovalShowable(request, _platform))
+        {
+            Phase = PromptFlowPhaseKind.ResolvingFacts;
+            _activeRequest = request;
+            return [PromptUIEffect.ResolveAppFacts(request.Id, request.App)];
+        }
+        var inCooldown = cooldownKey is not null && _cooldown.IsInCooldown(cooldownKey);
+        var shown = _buildContent(request, DesktopAppFacts.Empty, inCooldown);
+        Phase = PromptFlowPhaseKind.Alert;
+        _activeRequest = request;
+        _activeContent = shown;
+        return [PromptUIEffect.Show(request.Id, shown)];
+    }
+
+    public IReadOnlyList<PromptUIEffect> FactsResolved(string id, DesktopAppFacts facts)
+    {
+        if (Phase != PromptFlowPhaseKind.ResolvingFacts || _activeRequest is null || _activeRequest.Id != id)
+        {
+            return [];
+        }
+        var inCooldown = _activeCooldownKey is not null && _cooldown.IsInCooldown(_activeCooldownKey);
+        var shown = _buildContent(_activeRequest, facts, inCooldown);
+        Phase = PromptFlowPhaseKind.Alert;
+        _activeContent = shown;
+        return [PromptUIEffect.Show(id, shown)];
+    }
+
+    public IReadOnlyList<PromptUIEffect> Dismissed(string id, OperatorAbandonCause cause)
+    {
+        List<PromptUIEffect> WithNotice(OperatorPromptKind kind, params PromptUIEffect[] effects)
+        {
+            var list = new List<PromptUIEffect>(effects);
+            var notice = OperatorPromptModel.AbandonNotice(kind, cause);
+            if (notice is not null)
+            {
+                list.Add(PromptUIEffect.FromNotice(notice));
+            }
+            return list;
+        }
+
+        if (Phase == PromptFlowPhaseKind.ResolvingFacts && _activeRequest?.Id == id)
+        {
+            var kind = _activeRequest.Kind;
+            ResetActive();
+            var effects = WithNotice(kind, PromptUIEffect.CancelAppFacts(id));
+            effects.AddRange(Promote());
+            return effects;
+        }
+
+        if (Phase == PromptFlowPhaseKind.Alert && _activeRequest?.Id == id)
+        {
+            var kind = _activeRequest.Kind;
+            ReleaseCooldownLease();
+            Phase = PromptFlowPhaseKind.Closing;
+            _closingId = id;
+            _activeRequest = null;
+            _activeContent = null;
+            return WithNotice(kind, PromptUIEffect.AbortAlert(id));
+        }
+
+        if (Phase == PromptFlowPhaseKind.Authenticating && _activeRequest?.Id == id)
+        {
+            var kind = _activeRequest.Kind;
+            // Invalidate the in-flight prompt's auth digest so any late proof
+            // arriving after cancel/dismiss cannot validate even on ID reuse.
+            InvalidateDigest(_expectedAuthDigest);
+            ResetActive();
+            var effects = WithNotice(kind, PromptUIEffect.CancelAuthentication(id));
+            effects.AddRange(Promote());
+            return effects;
+        }
+
+        if (Phase == PromptFlowPhaseKind.Persisting && _activeRequest?.Id == id)
+        {
+            var kind = _activeRequest.Kind;
+            RecordAbandonedPersist(id, _authAppName ?? "an unnamed app");
+            ResetActive();
+            var effects = WithNotice(kind, PromptUIEffect.CancelPersistence(id));
+            effects.AddRange(Promote());
+            return effects;
+        }
+
+        // Check waiting queue.
+        if (_waiting.Count > 0)
+        {
+            OperatorRequest? removed = null;
+            var remaining = new Queue<OperatorRequest>(_waiting.Count);
+            while (_waiting.Count > 0)
+            {
+                var item = _waiting.Dequeue();
+                if (removed is null && item.Id == id)
+                {
+                    removed = item;
+                }
+                else
+                {
+                    remaining.Enqueue(item);
+                }
+            }
+            while (remaining.Count > 0)
+            {
+                _waiting.Enqueue(remaining.Dequeue());
+            }
+            if (removed is not null)
+            {
+                return WithNotice(removed.Kind);
+            }
+        }
+
+        return [];
+    }
+
+    public IReadOnlyList<PromptUIEffect> AlertReturned(string id, PromptReturn ret)
+    {
+        if (Phase == PromptFlowPhaseKind.Closing && _closingId == id)
+        {
+            ResetActive();
+            return Promote();
+        }
+
+        if (Phase == PromptFlowPhaseKind.Alert && _activeRequest is { } req && req.Id == id && _activeContent is { } shown)
+        {
+            var inCooldown = _activeCooldownKey is not null && _cooldown.IsInCooldown(_activeCooldownKey);
+            var outcome = OperatorPromptModel.EvaluateOutcome(
+                req,
+                shown,
+                ret,
+                _platform,
+                _windowsSelf,
+                _alwaysAllowOfferEnabled,
+                _highReachAlwaysAllowEnabled,
+                inCooldown);
+
+            if (outcome.Kind == PromptOutcomeKind.Authenticate)
+            {
+                var target = string.IsNullOrEmpty(req.App) ? req.Scope : req.App;
+                var promptNonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+                var digest = OperatorPromptModel.ComputeApprovalAuthDigest(
+                    req.Id,
+                    req.Scope,
+                    OperatorPromptModel.VerbOf(req),
+                    target,
+                    req.Session,
+                    outcome.RememberAlways,
+                    promptNonce);
+                Phase = PromptFlowPhaseKind.Authenticating;
+                _activeContent = null;
+                _authRememberAlways = outcome.RememberAlways;
+                _authAppName = shown.AppName ?? "an unnamed app";
+                _expectedAuthDigest = digest;
+                return [PromptUIEffect.Authenticate(id, outcome.AuthReason!, digest)];
+            }
+
+            var cooldownKey = _activeCooldownKey;
+            var appName = shown.AppName ?? "this app";
+            ResetActive();
+            var effects = new List<PromptUIEffect> { PromptUIEffect.FromAnswer(id, outcome.Answer!) };
+            if (outcome.Notice is not null)
+            {
+                effects.Add(PromptUIEffect.FromNotice(outcome.Notice));
+            }
+            // Record explicit operator denials (button press or Escape) toward the
+            // 3-denial / 10-minute cooldown; abandoned alerts do not count.
+            if (cooldownKey is not null
+                && outcome.Answer?.Decision == OperatorDecision.Deny
+                && ret.Press.Kind is PromptPressKind.Button or PromptPressKind.Escape)
+            {
+                var denial = _cooldown.RecordDenial(cooldownKey);
+                if (denial.InCooldown)
+                {
+                    var mins = (int)Math.Max(1, Math.Ceiling(DesktopPromptCooldown.DurationMs / 60_000.0));
+                    effects.Add(PromptUIEffect.FromNotice(OperatorPromptModel.CooldownNotice(appName, mins)));
+                }
+            }
+            effects.AddRange(Promote());
+            return effects;
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// Complete authentication using a single-use, digest-bound <see cref="OwnerAuthProofResult"/>
+    /// (RFC 0028 section 4.2, S5). Unproved approvals are structurally impossible:
+    /// any missing, invalidated, replayed, or mismatched proof fails closed to Deny.
+    /// </summary>
+    public IReadOnlyList<PromptUIEffect> AuthenticationFinished(string id, OwnerAuthProofResult proofResult)
+    {
+        if (Phase != PromptFlowPhaseKind.Authenticating || _activeRequest is not { } req || req.Id != id)
+        {
+            return [];
+        }
+
+        var expected = _expectedAuthDigest;
+        if (!proofResult.IsAuthenticated
+            || proofResult.Proof is null
+            || string.IsNullOrEmpty(expected)
+            || _invalidatedAuthDigests.Contains(expected)
+            || !proofResult.Proof.Consume(expected))
+        {
+            var status = proofResult.Status == OwnerAuthenticationResult.Authenticated
+                ? OwnerAuthenticationResult.Failed
+                : proofResult.Status;
+            return CompleteAuthFailure(req, status);
+        }
+
+        return CompleteAuthSuccess(req);
+    }
+
+    private IReadOnlyList<PromptUIEffect> CompleteAuthFailure(OperatorRequest req, OwnerAuthenticationResult status)
+    {
+        InvalidateDigest(_expectedAuthDigest);
+        ResetActive();
+        var effects = new List<PromptUIEffect>
+        {
+            PromptUIEffect.FromAnswer(req.Id, new OperatorUIAnswer(OperatorDecision.Deny)),
+        };
+        var notice = OperatorPromptModel.AuthenticationNotice(req, status, _platform);
+        if (notice is not null)
+        {
+            effects.Add(PromptUIEffect.FromNotice(notice));
+        }
+        effects.AddRange(Promote());
+        return effects;
+    }
+
+    private IReadOnlyList<PromptUIEffect> CompleteAuthSuccess(OperatorRequest req)
+    {
+        var rememberAlways = _authRememberAlways;
+        var appName = _authAppName ?? "an unnamed app";
+        var cooldownKey = _activeCooldownKey;
+        var inCooldown = cooldownKey is not null && _cooldown.IsInCooldown(cooldownKey);
+        var highReachAllowed = _highReachAlwaysAllowEnabled
+            || (string.IsNullOrEmpty(req.Category)
+                && OperatorPromptModel.EffectiveHighReachCategory(req, DesktopAppFacts.Empty, _platform) is null);
+        var builtInBanned = _platform == DoctorFindingPlatform.Windows
+            ? OperatorChannelProtocol.IsWindowsBuiltInPermabanned(req.App, _windowsSelf)
+            : DesktopIdentity.IsBuiltInPermabanned(req.App, _platform);
+
+        if (_alwaysAllowOfferEnabled
+            && !inCooldown
+            && rememberAlways
+            && req.Rememberable
+            && OperatorPromptModel.IsDesktopApprovalShowable(req, _platform)
+            && highReachAllowed
+            && !builtInBanned)
+        {
+            Phase = PromptFlowPhaseKind.Persisting;
+            _authAppName = appName;
+            _expectedAuthDigest = null;
+            return [PromptUIEffect.PersistAlwaysAllow(req.Id, req.App)];
+        }
+
+        if (cooldownKey is not null)
+        {
+            _cooldown.RecordApproval(cooldownKey);
+        }
+        ResetActive();
+        var effects = new List<PromptUIEffect>
+        {
+            PromptUIEffect.FromAnswer(req.Id, new OperatorUIAnswer(OperatorDecision.Approve)),
+        };
+        effects.AddRange(Promote());
+        return effects;
+    }
+
+    public IReadOnlyList<PromptUIEffect> PersistenceFinished(string id, DesktopAlwaysAllowPersistResult result)
+    {
+        if (Phase == PromptFlowPhaseKind.Persisting && _activeRequest is { } req && req.Id == id)
+        {
+            var appName = _authAppName ?? "an unnamed app";
+            var cooldownKey = _activeCooldownKey;
+            ResetActive();
+            if (result == DesktopAlwaysAllowPersistResult.Cancelled)
+            {
+                return Promote();
+            }
+            if (cooldownKey is not null)
+            {
+                _cooldown.RecordApproval(cooldownKey);
+            }
+            var remember = result == DesktopAlwaysAllowPersistResult.Saved
+                ? OperatorRemember.Saved
+                : OperatorRemember.Failed;
+            var notice = result == DesktopAlwaysAllowPersistResult.Saved
+                ? OperatorPromptModel.PersistSavedNotice(appName)
+                : OperatorPromptModel.PersistFailedNotice(appName);
+            var effects = new List<PromptUIEffect>
+            {
+                PromptUIEffect.FromAnswer(id, new OperatorUIAnswer(OperatorDecision.Approve, Remember: remember)),
+                PromptUIEffect.FromNotice(notice),
+            };
+            effects.AddRange(Promote());
+            return effects;
+        }
+
+        if (_abandonedPersisting.Remove(id, out var lateAppName))
+        {
+            if (result == DesktopAlwaysAllowPersistResult.Saved)
+            {
+                return [PromptUIEffect.FromNotice(OperatorPromptModel.PersistSavedNotice(lateAppName))];
+            }
+        }
+
+        return [];
+    }
+
+    private string? CanonicalCooldownKey(OperatorRequest request)
+    {
+        if (!OperatorPromptModel.IsDesktopApprovalShowable(request, _platform))
+        {
+            return null;
+        }
+        if (_platform == DoctorFindingPlatform.Windows)
+        {
+            return OperatorChannelProtocol.TryParseWindowsDesktopIdentity(request.App)?.ComparisonKey;
+        }
+        return $"macos:bundle:{request.App.ToLowerInvariant()}";
+    }
+
+    private void InvalidateDigest(string? digest)
+    {
+        if (string.IsNullOrEmpty(digest) || !_invalidatedAuthDigests.Add(digest))
+        {
+            return;
+        }
+        _invalidatedDigestOrder.Enqueue(digest);
+        while (_invalidatedAuthDigests.Count > InvalidatedDigestCap && _invalidatedDigestOrder.Count > 0)
+        {
+            _invalidatedAuthDigests.Remove(_invalidatedDigestOrder.Dequeue());
+        }
+    }
+
+    private void RecordAbandonedPersist(string id, string appName)
+    {
+        _abandonedPersisting[id] = appName;
+        _abandonedOrder.Enqueue(id);
+        while (_abandonedPersisting.Count > AbandonedPersistingCap && _abandonedOrder.Count > 0)
+        {
+            var oldest = _abandonedOrder.Dequeue();
+            _abandonedPersisting.Remove(oldest);
+        }
+    }
+
+    private void ReleaseCooldownLease()
+    {
+        if (_activeCooldownLease is { } lease)
+        {
+            _cooldown.ReleasePrompt(lease);
+            _activeCooldownLease = null;
+        }
+        _activeCooldownKey = null;
+    }
+
+    private void ResetActive()
+    {
+        ReleaseCooldownLease();
+        Phase = PromptFlowPhaseKind.Idle;
+        _activeRequest = null;
+        _activeContent = null;
+        _closingId = null;
+        _authRememberAlways = false;
+        _authAppName = null;
+        _expectedAuthDigest = null;
+    }
+
+    private List<PromptUIEffect> Promote()
+    {
+        if (Phase != PromptFlowPhaseKind.Idle || _waiting.Count == 0)
+        {
+            return [];
+        }
+        return [.. Present(_waiting.Dequeue())];
+    }
+}

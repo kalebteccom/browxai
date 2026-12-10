@@ -1,0 +1,78 @@
+{
+  "terminal": [
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wt.exe",
+    "conhost.exe",
+    "bash.exe",
+    "wsl.exe",
+    "microsoft.windowsterminal_8wekyb3d8bbwe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "warp.exe",
+    "hyper.exe",
+    "tabby.exe"
+  ],
+  "script-editor": [
+    "powershell_ise.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "code.exe",
+    "code - insiders.exe",
+    "cursor.exe",
+    "zed.exe"
+  ],
+  "browser": [
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "iexplore.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "arc.exe",
+    "tor.exe",
+    "duckduckgo.exe"
+  ],
+  "password-manager": [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "protonpass.exe",
+    "dashlane.exe"
+  ],
+  "system-settings": [
+    "control.exe",
+    "mmc.exe",
+    "regedit.exe",
+    "taskmgr.exe",
+    "systemsettings.exe",
+    "windows.immersivecontrolpanel_cw5n1h2txyewy"
+  ],
+  "installer": [
+    "msiexec.exe",
+    "winget.exe",
+    "appinstaller.exe",
+    "msstore.exe",
+    "microsoft.windowsstore_8wekyb3d8bbwe"
+  ],
+  "remote-access": [
+    "mstsc.exe",
+    "teamviewer.exe",
+    "anydesk.exe",
+    "msra.exe",
+    "rustdesk.exe",
+    "parsecd.exe"
+  ],
+  "security": [
+    "microsoft.sechealthui_8wekyb3d8bbwe",
+    "netplwiz.exe",
+    "useraccountcontrolsettings.exe",
+    "credwiz.exe",
+    "eventvwr.exe"
+  ],
+  "file-manager": ["explorer.exe"]
+}

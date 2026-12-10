@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Browxai.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <WebView2EnableCsWinRTProjection>false</WebView2EnableCsWinRTProjection>
+    <DefaultLanguage>en-US</DefaultLanguage>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <!--
+    Modular Windows App SDK 1.8 packages with exact pinned versions (no AI/ML/Widgets bloat).
+    Microsoft.Web.WebView2 is an unavoidable transitive WinMD metadata dependency of
+    Microsoft.WindowsAppSDK.WinUI; ExcludeAssets="runtime;native;contentFiles;build;buildTransitive"
+    plus WebView2EnableCsWinRTProjection=false and the output-scrubbing target below guarantee
+    zero WebView2 binaries (WebView2Loader.dll, Microsoft.Web.WebView2.*.dll) in build output,
+    and Browxai.App has zero WebView2 API/XAML usage (RFC 0028 S11).
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="[1.8.260803003]" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="[1.8.260803002]" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="[1.8.260921001]" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="[10.0.26100.4654]" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.3179.45]" ExcludeAssets="runtime;native;contentFiles;build;buildTransitive" PrivateAssets="all" />
+  </ItemGroup>
+
+  <Target Name="StripTransitiveWebView2Outputs" AfterTargets="ResolveReferences;ResolveAssemblyReferences;AssignTargetPaths;GetCopyToOutputDirectoryItems">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.Web.WebView2', System.StringComparison.OrdinalIgnoreCase)) or '%(Filename)' == 'WebView2Loader'" />
+      <Content Remove="@(Content)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.Web.WebView2', System.StringComparison.OrdinalIgnoreCase)) or '%(Filename)' == 'WebView2Loader'" />
+      <None Remove="@(None)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.Web.WebView2', System.StringComparison.OrdinalIgnoreCase)) or '%(Filename)' == 'WebView2Loader'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Browxai.Core\Browxai.Core.csproj" GlobalPropertiesToRemove="RuntimeIdentifier" />
+    <ProjectReference Include="..\Browxai.Platform.Windows\Browxai.Platform.Windows.csproj" GlobalPropertiesToRemove="RuntimeIdentifier" />
+  </ItemGroup>
+</Project>

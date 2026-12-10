@@ -1,32 +1,38 @@
-// The check every client makes on a daemon's Unix socket before it connects, and the
-// one function that opens the connection after it. `browxai call`, `browxai tools`, the
-// SDK's socket transport and `browxai bridge` all connect here.
+// The check every client makes on a daemon's Unix socket or Windows named pipe
+// before it connects, and the one function that opens the connection after it.
+// `browxai call`, `browxai tools`, the SDK's socket transport and `browxai bridge`
+// all connect here.
 //
-// The daemon creates its socket owned by the user who started it, at mode 0600
-// (`listenPrivate` in src/cli/serve-socket.ts). A client sends tool arguments, which
-// can hold a password or a session cookie, to whatever answers at the path it was
-// given. So before connecting it confirms the path is what a daemon of this user
-// would have made: a socket, not a symbolic link, owned by this user, and closed to
-// group and others. Only the last path component is checked. The directory that
-// holds it is the caller's choice.
+// On POSIX, the daemon creates its socket owned by the user who started it, at
+// mode 0600 (`listenPrivate` in src/cli/serve-socket.ts). Before connecting,
+// `assertOwnSocket` confirms the path is a real socket, not a symlink, owned by
+// this user, and closed to group and others.
 //
-// A Windows named pipe has no file mode and no owner to read, so the check is
-// skipped for a pipe path and on Windows.
+// On Windows named pipes (RFC 0028 section 5.2), `assertOwnSocket` validates
+// strict local pipe syntax (`\\.\pipe\<leaf>` with no traversal or control
+// characters), and `connectOwnSocket` routes through the native verified pipe
+// client (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` plus
+// `GetNamedPipeServerProcessId` SID verification), failing closed with
+// `SocketGuardError` if verification fails or no native verifier is present.
 
 import { lstatSync, type Stats } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection } from "node:net";
+import type { Duplex } from "node:stream";
+import { isPipePath, validateWindowsPipePathStrict } from "../util/windows-pipe.js";
+import {
+  connectVerifiedWindowsPipe,
+  readVerifiedWindowsPipeEndpointSync,
+  type ReadEndpointHelperOptions,
+  type WindowsPipeClientOptions,
+} from "../util/windows-pipe-client.js";
+import type { PipeEndpointRecord } from "../util/windows-pipe-endpoint.js";
 
-/** A Windows named pipe (`\\.\pipe\name`, or `//./pipe/name`). It has no file
- *  mode and no file on disk. */
-export function isPipePath(path: string): boolean {
-  return /^(\\\\|\/\/)[.?][\\/]pipe[\\/]/i.test(path);
-}
+export { isPipePath };
 
-/** The socket at the path is not one this user's daemon made. The message is meant
- *  to be printed as is. */
+/** The socket or pipe at the path is not one this user's daemon made. */
 export class SocketGuardError extends Error {}
 
-/** Mode bits that let the group or others reach the socket. */
+/** Mode bits that let the group or others reach a POSIX socket. */
 const GROUP_AND_OTHER_BITS = 0o077;
 
 /** What the guard reads. A test passes its own. */
@@ -43,7 +49,7 @@ const realDeps: SocketGuardDeps = {
   platform: process.platform,
 };
 
-/** Why the path fails the check, or undefined when it passes. */
+/** Why a POSIX path fails the check, or undefined when it passes. */
 function refusal(path: string, stat: Stats, uid: number): string | undefined {
   if (stat.isSymbolicLink()) {
     return `${path} is a symbolic link. Pass the path of the socket itself.`;
@@ -60,28 +66,82 @@ function refusal(path: string, stat: Stats, uid: number): string | undefined {
 }
 
 /**
- * Throw {@link SocketGuardError} unless `path` is a Unix socket owned by the current
- * user and closed to group and others. A path with nothing at it throws the `lstat`
- * error as is (`ENOENT`), so a caller can tell a missing daemon from a refused one.
- * A pipe path, and any path on Windows, passes unchecked.
+ * Throw {@link SocketGuardError} unless `path` is either:
+ * - a valid local Windows named pipe (`\\.\pipe\<leaf>` with no traversal/control chars), or
+ * - on POSIX, a Unix socket owned by the current user and closed to group and others.
+ * A missing POSIX socket throws the `lstat` error as is (`ENOENT`).
  */
 export function assertOwnSocket(path: string, deps: SocketGuardDeps = realDeps): void {
-  if (deps.platform === "win32" || isPipePath(path)) return;
+  if (isPipePath(path)) {
+    const check = validateWindowsPipePathStrict(path);
+    if (!check.ok) throw new SocketGuardError(`refusing to connect: ${check.reason}`);
+    return;
+  }
+  if (deps.platform === "win32") return;
   const uid = deps.uid();
   if (uid === undefined) return;
   const why = refusal(path, deps.lstat(path), uid);
   if (why !== undefined) throw new SocketGuardError(`refusing to connect: ${why}`);
 }
 
-/** Check the socket at `path` with {@link assertOwnSocket}, then connect to it. */
-export function connectOwnSocket(path: string): Promise<Socket> {
-  return new Promise((resolve, reject) => {
-    try {
-      assertOwnSocket(path);
-    } catch (err) {
-      reject(err instanceof Error ? err : new Error(String(err)));
-      return;
+export interface ConnectOwnSocketOptions {
+  /** Options forwarded to the hardened Windows named-pipe client connector. */
+  readonly windowsPipe?: WindowsPipeClientOptions;
+  /** Platform override for cross-platform tests. */
+  readonly platform?: NodeJS.Platform;
+  /** Injectable endpoint reader for unit tests (defaults to `readVerifiedWindowsPipeEndpointSync`). */
+  readonly readEndpoint?: (opts?: ReadEndpointHelperOptions) => PipeEndpointRecord | undefined;
+}
+
+/**
+ * Check `path` with {@link assertOwnSocket}, then connect to it.
+ * Windows named pipes ALWAYS route through {@link connectVerifiedWindowsPipe}
+ * (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` + server SID check) and
+ * fail closed with {@link SocketGuardError} if unverified.
+ */
+export async function connectOwnSocket(
+  path: string,
+  opts: ConnectOwnSocketOptions = {},
+): Promise<Duplex> {
+  const platform = opts.platform ?? process.platform;
+  assertOwnSocket(path, { ...realDeps, platform });
+
+  if (isPipePath(path) || platform === "win32") {
+    let windowsPipe = opts.windowsPipe;
+    // Auto-pin server PID and creation time from the verified endpoint file
+    // whenever a caller dials a Windows daemon pipe without explicit pins.
+    // Match pipe paths case-insensitively on Windows, and fail closed if an
+    // active endpoint record names a different pipe.
+    if (isPipePath(path) && windowsPipe?.expectedServerPid === undefined) {
+      const readEp = opts.readEndpoint ?? readVerifiedWindowsPipeEndpointSync;
+      const ep = readEp({
+        helperBinary: windowsPipe?.helperBinary,
+        expectedPin: windowsPipe?.expectedPin,
+        alreadyStaged: windowsPipe?.alreadyStaged,
+        env: windowsPipe?.env,
+      });
+      if (ep) {
+        if (ep.pipe.toLowerCase() !== path.toLowerCase()) {
+          throw new SocketGuardError(
+            "refusing to connect: requested Windows pipe does not match the active verified endpoint record",
+          );
+        }
+        windowsPipe = {
+          ...windowsPipe,
+          expectedServerPid: ep.pid,
+          expectedServerStartTime: ep.processStartTime,
+        };
+      }
     }
+    try {
+      return await connectVerifiedWindowsPipe(path, windowsPipe);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new SocketGuardError(msg);
+    }
+  }
+
+  return new Promise<Duplex>((resolve, reject) => {
     const socket = createConnection({ path }, () => resolve(socket));
     socket.once("error", reject);
   });

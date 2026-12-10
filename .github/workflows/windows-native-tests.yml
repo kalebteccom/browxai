@@ -1,0 +1,98 @@
+name: windows-native-tests
+
+# Path-filtered Windows native verification workflow (RFC 0028 section 11.1).
+#
+# Runs on push to `main` (for Windows / helper path changes), `helpers-v*` tags,
+# and manual `workflow_dispatch` (no `pull_request` trigger), with zero secrets,
+# pinned actions, and read-only repository permissions.
+# Note: GitHub-hosted windows-latest runners have no hardware TPM (relevant for W1b seal-store tests).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "helpers-v*"
+    paths:
+      - "helpers/desktop/**"
+      - "windows/**"
+      - "scripts/gen-settings-registry.mjs"
+      - "scripts/gen-doctor-findings.mjs"
+      - "test/fixtures/app-settings/**"
+      - "test/fixtures/doctor/**"
+      - "src/util/windows-*"
+      - "src/cli/serve*"
+      - "src/cli/shell-connect.ts"
+      - "src/transport/socket-guard*"
+      - "src/helper/operator-*"
+      - "src/engine/adapters/desktop/connect-windows*"
+      - ".github/workflows/windows-native-tests.yml"
+
+permissions: {}
+
+concurrency:
+  group: windows-native-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run Windows Rust formatting, clippy, and live named-pipe tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location helpers/desktop
+          try {
+            $want = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+            if (-not $want) { throw "rust-toolchain.toml missing channel" }
+            rustup toolchain install $want --profile minimal --component rustfmt --component clippy
+            rustup show active-toolchain
+            cargo fmt --check
+            cargo clippy --locked --all-targets -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings
+            cargo test --locked -p browxai-desktop-backend-windows -p browxai-desktop-helper
+          } finally {
+            Pop-Location
+          }
+      - name: Run Windows TypeScript named-pipe suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run `
+            src/util/windows-pipe.test.ts `
+            src/util/windows-pipe-client.test.ts `
+            src/cli/serve-windows-pipe.test.ts `
+            src/transport/socket-guard.test.ts `
+            src/helper/operator-protocol.test.ts `
+            src/engine/adapters/desktop/connect-windows.test.ts
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: windows/global.json
+      - name: Run Browxai.Core shared golden tests (.NET 10 locked-mode)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet --info
+          dotnet restore windows/Browxai.Core.sln --locked-mode --configfile windows/nuget.config
+          dotnet test windows/Browxai.Core.sln --configuration Release --no-restore
+      - name: Build Browxai.App WinUI 3 shell (Release x64, locked-mode)
+        shell: pwsh
+        env:
+          BROWX_REQUIRE_APP_BUILD_OUTPUT: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet restore windows/Browxai.App/Browxai.App.csproj --locked-mode --configfile windows/nuget.config
+          dotnet build windows/Browxai.App/Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64
+          $webview = Get-ChildItem -Recurse "windows/Browxai.App/bin/x64/Release" | Where-Object { $_.Name -like "*WebView2*" }
+          if ($webview) { throw "Unexpected WebView2 binary in build output: $($webview.FullName -join ', ')" }
+          dotnet test windows/Browxai.Core.sln --configuration Release --no-restore --filter "FullyQualifiedName~BrowxaiAppExcludesWebView2"

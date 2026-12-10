@@ -40,7 +40,7 @@ describe("takeOperatorEnv", () => {
   );
 });
 
-describe("checkOperatorSocket", () => {
+describe.skipIf(process.platform === "win32")("checkOperatorSocket (POSIX)", () => {
   const cleanup: Array<() => void> = [];
   afterEach(() => {
     for (const c of cleanup.splice(0)) c();
@@ -115,6 +115,26 @@ describe("checkOperatorSocket", () => {
     ["refuses a relative path", "d.sock", { state: "unsafe" }],
   ])("%s", (_label, path, expected) => {
     expect(checkOperatorSocket(path)).toMatchObject(expected);
+  });
+});
+
+describe("checkOperatorSocket (Windows named pipes)", () => {
+  it("validates Windows named pipes on win32 without leaking paths in unsafe reasons", () => {
+    const valid = "\\\\.\\pipe\\browxai-operator-0123456789abcdef-0123456789abcdef0123456789abcdef";
+    expect(checkOperatorSocket(valid, { platform: "win32" })).toEqual({ state: "ok" });
+
+    for (const bad of [
+      "C:\\temp\\op.sock",
+      "\\\\server\\pipe\\browxai-operator",
+      "\\\\.\\pipe\\",
+      "\\\\.\\pipe\\a\\b",
+      "\\\\.\\pipe\\..",
+      "\\\\.\\pipe\\bad\x00name",
+    ]) {
+      const res = checkOperatorSocket(bad, { platform: "win32" });
+      expect(res.state, bad).toBe("unsafe");
+      expect(JSON.stringify(res)).not.toContain(bad);
+    }
   });
 });
 

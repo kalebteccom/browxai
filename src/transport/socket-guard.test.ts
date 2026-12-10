@@ -1,8 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  type Stats,
+} from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatHardenedWindowsPipeName } from "../util/windows-pipe.js";
+import { WINDOWS_PIPE_VERIFIED_MARKER } from "../util/windows-pipe-client.js";
 import {
   assertOwnSocket,
   connectOwnSocket,
@@ -83,10 +97,30 @@ describe("assertOwnSocket", () => {
     ).not.toThrow();
   });
 
-  it("recognises Windows pipe names", () => {
+  it("recognises Windows pipe names and rejects malformed/traversal pipes", () => {
     expect(isPipePath("\\\\.\\pipe\\browxai")).toBe(true);
     expect(isPipePath("//./pipe/browxai")).toBe(true);
     expect(isPipePath("/tmp/browxai.sock")).toBe(false);
+
+    for (const bad of [
+      "\\\\.\\pipe\\",
+      "\\\\.\\pipe\\a\\b",
+      "\\\\.\\pipe\\..",
+      "\\\\.\\pipe\\bad\x00pipe",
+    ]) {
+      expect(() => assertOwnSocket(bad, deps(fakeStat({})))).toThrow(SocketGuardError);
+    }
+  });
+
+  it("refuses connectOwnSocket on a Windows pipe when no verified native pipe client is present", async () => {
+    await expect(
+      connectOwnSocket(
+        "\\\\.\\pipe\\browxai-daemon-0123456789abcdef-0123456789abcdef0123456789abcdef",
+        {
+          windowsPipe: { env: {} },
+        },
+      ),
+    ).rejects.toThrow(SocketGuardError);
   });
 });
 
@@ -153,5 +187,104 @@ describe.skipIf(process.platform === "win32")("connectOwnSocket against real fil
     await expect(connectOwnSocket(join(dir, "none.sock"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  });
+});
+
+describe("connectOwnSocket Windows named-pipe endpoint pinning", () => {
+  const sampleSid = "S-1-5-21-3623811015-3361044348-30300820-1013";
+  const endpointPipe = formatHardenedWindowsPipeName(
+    "daemon",
+    sampleSid,
+    "0123456789abcdef0123456789abcdef",
+  );
+  const otherPipe = formatHardenedWindowsPipeName(
+    "daemon",
+    sampleSid,
+    "fedcba9876543210fedcba9876543210",
+  );
+
+  it("matches Windows endpoint pipe case-insensitively and auto-pins PID and processStartTime", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "browxai-sg-pin-"));
+    try {
+      const binDir = join(tmp, ".browxai-helpers", "bin");
+      mkdirSync(binDir, { recursive: true });
+      const binPath = join(binDir, "browxai-desktop-helper.exe");
+      const payload = Buffer.from("pinned-helper");
+      writeFileSync(binPath, payload);
+      const pin = {
+        sha256: createHash("sha256").update(payload).digest("hex"),
+        bytes: payload.byteLength,
+      };
+
+      let capturedArgs: readonly string[] = [];
+      const ee = new EventEmitter();
+      const stderr = new PassThrough();
+      const child = Object.assign(ee, {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr,
+        killed: false,
+        exitCode: null as number | null,
+        kill: () => true,
+      }) as unknown as ChildProcess;
+
+      const upperCasePipe = `\\\\.\\pipe\\${endpointPipe.slice("\\\\.\\pipe\\".length).toUpperCase()}`;
+      const stream = await connectOwnSocket(upperCasePipe, {
+        platform: "win32",
+        readEndpoint: () => ({
+          version: 1,
+          pipe: endpointPipe,
+          pid: 6060,
+          processStartTime: "133800000000000000",
+          startedAt: "2026-12-10T10:00:00Z",
+        }),
+        windowsPipe: {
+          helperBinary: binPath,
+          expectedPin: pin,
+          spawn: (_bin, args) => {
+            capturedArgs = args;
+            queueMicrotask(() => {
+              stderr.write(`${WINDOWS_PIPE_VERIFIED_MARKER}\n`);
+            });
+            return child;
+          },
+        },
+      });
+      expect(capturedArgs).toEqual([
+        "pipe-connect",
+        "--pipe",
+        upperCasePipe,
+        "--expected-pid",
+        "6060",
+        "--expected-start-time",
+        "133800000000000000",
+      ]);
+      stream.destroy();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed when an active endpoint record names a different Windows pipe", async () => {
+    let spawned = false;
+    await expect(
+      connectOwnSocket(otherPipe, {
+        platform: "win32",
+        readEndpoint: () => ({
+          version: 1,
+          pipe: endpointPipe,
+          pid: 6060,
+          processStartTime: "133800000000000000",
+          startedAt: "2026-12-10T10:00:00Z",
+        }),
+        windowsPipe: {
+          spawn: () => {
+            spawned = true;
+            throw new Error("should never spawn");
+          },
+        },
+      }),
+    ).rejects.toThrow(SocketGuardError);
+    expect(spawned).toBe(false);
   });
 });

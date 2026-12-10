@@ -132,6 +132,15 @@ describe("high-reach-macos.json", () => {
   });
 });
 
+describe("high-reach-windows.json", () => {
+  it("equals the Windows table in desktop-high-reach.ts, category order included", () => {
+    const table = golden<Record<string, string[]>>("high-reach-windows.json");
+    const source = highReachEntries("windows");
+    expect(Object.keys(table)).toEqual(Object.keys(source));
+    expect(table).toEqual(source);
+  });
+});
+
 interface ShapeCase {
   name: string;
   text: string;

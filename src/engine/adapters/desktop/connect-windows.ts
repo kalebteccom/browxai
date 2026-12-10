@@ -15,8 +15,18 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
 import { userInfo } from "node:os";
+import type { Duplex } from "node:stream";
+import {
+  formatHardenedWindowsPipeName,
+  redactedWindowsPipeLabel,
+  WINDOWS_PIPE_PREFIX as SHARED_WINDOWS_PIPE_PREFIX,
+} from "../../../util/windows-pipe.js";
+import {
+  connectVerifiedWindowsPipe,
+  stageVerifiedHelperBinarySync,
+  type WindowsPipeHelperPin,
+} from "../../../util/windows-pipe-client.js";
 import type { DesktopDriver } from "../../desktop-types.js";
 import { DesktopHelperClient, type DesktopClientOptions } from "./desktop-client.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
@@ -29,8 +39,6 @@ import {
   type HelperLayoutContext,
 } from "./helper-layout.js";
 import {
-  assertSafeHelperOverride,
-  HELPER_PATH_ENV,
   HELPER_PINS,
   pinFor,
   verifyHelperDigest,
@@ -39,7 +47,7 @@ import {
 } from "./helper-pins.js";
 
 /** Prefix required on every Windows local named pipe path. */
-export const WINDOWS_PIPE_PREFIX = "\\\\.\\pipe\\";
+export const WINDOWS_PIPE_PREFIX = SHARED_WINDOWS_PIPE_PREFIX;
 
 /** Env var overriding the Windows helper pipe path (tests and manual verification). */
 export const WINDOWS_HELPER_PIPE_ENV = "BROWX_DESKTOP_HELPER_PIPE";
@@ -92,6 +100,19 @@ export function windowsPipeNameForUser(username: string): string {
   const path = `${WINDOWS_PIPE_PREFIX}browxai-desktop-${sanitized}`;
   validateWindowsPipePath(path);
   return path;
+}
+
+/** Derive a hardened SID-hash + 128-bit nonce desktop pipe (`RFC 0028 section 5.1`):
+ *  `\\.\pipe\browxai-desktop-<sid-hash>-<nonce>`. */
+export function windowsPipeNameForSid(userSid: string, nonce?: string): string {
+  try {
+    return formatHardenedWindowsPipeName("desktop", userSid, nonce);
+  } catch (err) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.windowsPipeError,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /** Derive a per-session nonce pipe `\\.\pipe\browxai-desktop-<nonce>`. */
@@ -187,26 +208,21 @@ export interface ConnectWindowsDeps {
 
 const MISSING_HINT =
   "the windows-app engine reaches Windows through the browxai desktop helper over its " +
-  "user-only named pipe, and nothing answered. Install the helper (`browxai desktop helper install`), " +
-  "start browxai-desktop-helper in the logged-on interactive session, or set BROWX_DESKTOP_HELPER_PATH / BROWX_DESKTOP_HELPER_PIPE.";
+  "user-only named pipe, and nothing answered. Install the digest-pinned helper (`browxai desktop helper install`), " +
+  "start browxai-desktop-helper in the logged-on interactive session, or set BROWX_DESKTOP_HELPER_PIPE.";
 
-/** Resolve and verify the Windows helper binary path (D20 pin or explicit override). */
+/** Resolve and digest-verify the Windows helper binary strictly from pinned releases (never from env). */
 export async function resolveVerifiedWindowsHelper(
   deps: Pick<ConnectWindowsDeps, "ctx" | "arch" | "pins"> = {},
 ): Promise<string> {
   const ctx = deps.ctx ?? realHelperContext();
-  const override = ctx.env[HELPER_PATH_ENV]?.trim();
-  if (override) {
-    return assertSafeHelperOverride(override, { platform: ctx.platform, uid: ctx.uid });
-  }
-
   const arch = deps.arch ?? process.arch;
   const pin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS);
   if (!pin) {
     throw new DesktopError(
       "windows-app-helper-missing",
       `no Windows desktop helper release is pinned for ${ctx.platform}-${arch} yet. ` +
-        `Set ${HELPER_PATH_ENV} to a local helper binary or ${WINDOWS_HELPER_PIPE_ENV} to a running helper pipe.`,
+        `Install a pinned helper release or set ${WINDOWS_HELPER_PIPE_ENV} to a running helper pipe.`,
     );
   }
 
@@ -294,70 +310,60 @@ function waitForHelperListening(child: ChildProcess, timeoutMs: number): Promise
   });
 }
 
-function connectNetPipe(pipePath: string, timeoutMs: number): Promise<DesktopTransport> {
-  return new Promise<DesktopTransport>((resolve, reject) => {
-    const sock: Socket = createConnection(pipePath);
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      sock.destroy();
-      reject(
-        new DesktopError(
-          DESKTOP_EXTRA_CODES.helperTimeout,
-          `timed out connecting to Windows desktop helper pipe ${pipePath} after ${timeoutMs} ms.`,
-        ),
-      );
-    }, timeoutMs);
-
-    sock.once("error", (err: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sock.destroy();
-      reject(err);
-    });
-
-    sock.once("connect", () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sock.setEncoding("utf8");
-      const dataListeners: Array<(chunk: string) => void> = [];
-      const closeListeners: Array<(reason?: Error) => void> = [];
-      let closed = false;
-      let lastError: Error | undefined;
-      const notifyClose = (reason?: Error): void => {
-        if (closed) return;
-        closed = true;
-        for (const listener of closeListeners) listener(reason);
-      };
-      sock.on("data", (chunk: string) => {
-        for (const listener of dataListeners) listener(chunk);
-      });
-      sock.on("error", (err: Error) => {
-        lastError = err;
-      });
-      sock.on("close", () => notifyClose(lastError));
-      resolve({
-        send(line: string): void {
-          if (!closed && !sock.destroyed) sock.write(line, "utf8");
-        },
-        onData(listener: (chunk: string) => void): void {
-          dataListeners.push(listener);
-        },
-        onClose(listener: (reason?: Error) => void): void {
-          closeListeners.push(listener);
-          if (closed) listener(lastError);
-        },
-        close(): void {
-          if (closed) return;
-          notifyClose();
-          sock.destroy();
-        },
-      });
-    });
+function wrapVerifiedDuplex(stream: Duplex): DesktopTransport {
+  stream.setEncoding("utf8");
+  const dataListeners: Array<(chunk: string) => void> = [];
+  const closeListeners: Array<(reason?: Error) => void> = [];
+  let closed = false;
+  let lastError: Error | undefined;
+  const notifyClose = (reason?: Error): void => {
+    if (closed) return;
+    closed = true;
+    for (const listener of closeListeners) listener(reason);
+  };
+  stream.on("data", (chunk: string) => {
+    for (const listener of dataListeners) listener(chunk);
   });
+  stream.on("error", (err: Error) => {
+    lastError = err;
+  });
+  stream.on("close", () => notifyClose(lastError));
+  return {
+    send(line: string): void {
+      if (!closed && !stream.destroyed) stream.write(line, "utf8");
+    },
+    onData(listener: (chunk: string) => void): void {
+      dataListeners.push(listener);
+    },
+    onClose(listener: (reason?: Error) => void): void {
+      closeListeners.push(listener);
+      if (closed) listener(lastError);
+    },
+    close(): void {
+      if (closed) return;
+      notifyClose();
+      stream.destroy();
+    },
+  };
+}
+
+async function connectHardenedPipe(
+  pipePath: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  stagedBinary?: string,
+  expectedPin?: WindowsPipeHelperPin,
+  expectedServerPid?: number,
+): Promise<DesktopTransport> {
+  const stream = await connectVerifiedWindowsPipe(pipePath, {
+    helperBinary: stagedBinary,
+    expectedPin,
+    alreadyStaged: stagedBinary !== undefined,
+    expectedServerPid,
+    timeoutMs,
+    env,
+  });
+  return wrapVerifiedDuplex(stream);
 }
 
 async function connectExistingPipe(
@@ -366,29 +372,41 @@ async function connectExistingPipe(
 ): Promise<DesktopDriver> {
   validateWindowsPipePath(pipePath);
   const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const env = deps.ctx?.env ?? deps.env ?? process.env;
   try {
     const transport = deps.connectPipe
       ? await deps.connectPipe(pipePath)
-      : await connectNetPipe(pipePath, timeoutMs);
+      : await connectHardenedPipe(pipePath, timeoutMs, env);
     return new DesktopHelperClient(transport, deps.client);
   } catch (err) {
     if (err instanceof DesktopError) throw err;
     throw new DesktopError(
       "windows-app-helper-missing",
-      `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
+      `${MISSING_HINT} (${redactedWindowsPipeLabel(pipePath)}: ${err instanceof Error ? err.message : String(err)})`,
     );
   }
 }
 
 async function spawnAndConnectWindowsHelper(
   binary: string,
+  pin: HelperPin,
   env: NodeJS.ProcessEnv,
   deps: ConnectWindowsDeps,
 ): Promise<DesktopDriver> {
+  // Stage verified helper bytes into a per-run private directory once and reuse
+  // that exact staged path for BOTH the desktop helper spawn and pipe verifier
+  // spawn (eliminating verify-then-spawn TOCTOU and any second path lookup).
+  const staged = stageVerifiedHelperBinarySync(binary, { sha256: pin.sha256, bytes: pin.bytes });
+  if (!staged) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperDigestMismatch,
+      "Windows desktop helper failed digest staging verification before spawn.",
+    );
+  }
   const pipePath = windowsPipeNameWithNonce(deps.nonce);
   const childEnv = buildWindowsHelperEnv(env);
   const spawnFn = deps.spawn ?? defaultSpawn;
-  const child = spawnFn(binary, ["--socket", pipePath], childEnv);
+  const child = spawnFn(staged.path, ["--socket", pipePath], childEnv);
 
   const cleanup = (): void => {
     try {
@@ -396,6 +414,7 @@ async function spawnAndConnectWindowsHelper(
     } catch {
       /* child already exited */
     }
+    staged.cleanup();
   };
 
   try {
@@ -405,7 +424,14 @@ async function spawnAndConnectWindowsHelper(
     const timeoutMs = deps.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     const rawTransport = deps.connectPipe
       ? await deps.connectPipe(pipePath)
-      : await connectNetPipe(pipePath, timeoutMs);
+      : await connectHardenedPipe(
+          pipePath,
+          timeoutMs,
+          env,
+          staged.path,
+          { sha256: pin.sha256, bytes: pin.bytes },
+          child.pid,
+        );
     const wrapped: DesktopTransport = {
       send: (line) => rawTransport.send(line),
       onData: (listener) => rawTransport.onData(listener),
@@ -421,12 +447,12 @@ async function spawnAndConnectWindowsHelper(
     if (err instanceof DesktopError) throw err;
     throw new DesktopError(
       "windows-app-helper-missing",
-      `${MISSING_HINT} (${pipePath}: ${err instanceof Error ? err.message : String(err)})`,
+      `${MISSING_HINT} (${redactedWindowsPipeLabel(pipePath)}: ${err instanceof Error ? err.message : String(err)})`,
     );
   }
 }
 
-/** Connect to the Windows desktop helper named pipe (or spawn the verified binary on a nonce pipe). */
+/** Connect to the Windows desktop helper named pipe (or spawn the digest-pinned staged binary on a nonce pipe). */
 export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promise<DesktopDriver> {
   const env = deps.ctx?.env ?? deps.env ?? process.env;
   const explicitPipe = deps.pipePath ?? env[WINDOWS_HELPER_PIPE_ENV]?.trim();
@@ -434,14 +460,19 @@ export async function connectWindowsHelper(deps: ConnectWindowsDeps = {}): Promi
     return connectExistingPipe(explicitPipe, deps);
   }
 
-  // Try resolving a verified helper binary (BROWX_DESKTOP_HELPER_PATH or pinned D20 binary).
+  // Resolve the digest-pinned helper binary (never via unpinned env var).
   const ctx: HelperLayoutContext = deps.ctx ?? { ...realHelperContext(), env };
-  const hasExplicitBinary = Boolean(ctx.env[HELPER_PATH_ENV]?.trim());
   const arch = deps.arch ?? process.arch;
-  const hasPin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS) !== null;
-  if (hasExplicitBinary || hasPin || deps.spawn) {
+  const pin = pinFor(ctx.platform, arch, deps.pins ?? HELPER_PINS);
+  if (pin !== null || deps.spawn) {
     const binary = await resolveVerifiedWindowsHelper({ ctx, arch: deps.arch, pins: deps.pins });
-    return spawnAndConnectWindowsHelper(binary, env, deps);
+    if (!pin) {
+      throw new DesktopError(
+        "windows-app-helper-missing",
+        `no Windows desktop helper release is pinned for ${ctx.platform}-${arch} yet.`,
+      );
+    }
+    return spawnAndConnectWindowsHelper(binary, pin, env, deps);
   }
 
   // Fallback to a standing user pipe (`\\.\pipe\browxai-desktop-<user>`) if already running.

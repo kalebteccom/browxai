@@ -69,8 +69,9 @@ import { assertByobAttach } from "../../src/session/byob-attach.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GENERATED_SWIFT = "macos/launcher/status-settings-registry.generated.swift";
+const GENERATED_CSHARP = "windows/Browxai.Core/SettingsRegistry.generated.cs";
 const GENERATOR_SCRIPT = "scripts/gen-settings-registry.mjs";
-const SKIP_DIRS = new Set(["node_modules", "target", "dist", ".git"]);
+const SKIP_DIRS = new Set(["node_modules", "target", "dist", ".git", "bin", "obj"]);
 const BINARY_EXT =
   /\.(png|jpe?g|gif|webp|icns|ico|pdf|woff2?|ttf|zip|tar|gz|dex|jar|class|o|a|dylib|so|exe|bin)$/i;
 const WILDCARD_ENV_RE = /BROWX_[A-Z0-9_]*_\*(?!\/)/g;
@@ -93,8 +94,20 @@ function nonTestSourceFiles(roots: readonly string[]): string[] {
   for (const r of roots) {
     for (const full of walkFiles(join(ROOT, r))) {
       const p = rel(full);
-      if (p.endsWith(".test.ts") || p.endsWith(".test.mjs") || p.endsWith("-check.swift")) continue;
-      if (p.startsWith("src/settings/") || p === GENERATED_SWIFT || p === GENERATOR_SCRIPT) {
+      if (
+        p.endsWith(".test.ts") ||
+        p.endsWith(".test.mjs") ||
+        p.endsWith("-check.swift") ||
+        p.includes(".Tests/")
+      ) {
+        continue;
+      }
+      if (
+        p.startsWith("src/settings/") ||
+        p === GENERATED_SWIFT ||
+        p === GENERATED_CSHARP ||
+        p === GENERATOR_SCRIPT
+      ) {
         continue;
       }
       if (BINARY_EXT.test(p)) continue;
@@ -151,9 +164,9 @@ describe("settings registry inventory", () => {
     registry.entries.map((e) => e.env).filter((v): v is string => v !== null),
   );
 
-  it("accounts for every BROWX_* match in src/, macos/, helpers/, and scripts/ with zero unregistered or stale names", () => {
+  it("accounts for every BROWX_* match in src/, macos/, windows/, helpers/, and scripts/ with zero unregistered or stale names", () => {
     const found = new Set<string>();
-    for (const full of nonTestSourceFiles(["src", "macos", "helpers", "scripts"])) {
+    for (const full of nonTestSourceFiles(["src", "macos", "windows", "helpers", "scripts"])) {
       const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) found.add(m[0]);
     }
@@ -176,7 +189,7 @@ describe("settings registry inventory", () => {
     }
 
     const violations: string[] = [];
-    for (const full of nonTestSourceFiles(["src", "macos", "helpers", "scripts"])) {
+    for (const full of nonTestSourceFiles(["src", "macos", "windows", "helpers", "scripts"])) {
       const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(DYNAMIC_ENV_RE)) {
         violations.push(`${rel(full)}: ${m[0]}`);

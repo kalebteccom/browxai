@@ -21,7 +21,7 @@
 // forced the CLI to reach into the SDK package surface — an ownership
 // inversion. A neutral transport module is the seam both ends import.
 
-import type { Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
@@ -40,7 +40,7 @@ const READ_BUFFER_SLACK_BYTES = 1;
 const NEWLINE = 0x0a;
 
 export class SocketTransport implements Transport {
-  private readonly _socket: Socket;
+  private readonly _socket: Duplex;
   private readonly _readBuffer: ReadBuffer;
   private readonly _maxMessageBytes: number;
   /** Bytes buffered since the last newline: the length of the line in progress. */
@@ -52,7 +52,7 @@ export class SocketTransport implements Transport {
   public onerror?: (error: Error) => void;
   public onmessage?: (message: JSONRPCMessage) => void;
 
-  constructor(socket: Socket, opts: { maxMessageBytes?: number } = {}) {
+  constructor(socket: Duplex, opts: { maxMessageBytes?: number } = {}) {
     this._socket = socket;
     this._maxMessageBytes = opts.maxMessageBytes ?? MAX_SOCKET_MESSAGE_BYTES;
     this._readBuffer = new ReadBuffer({

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Browxai.App.Prompts.AwaitHumanWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid
+        x:Name="RootPanel"
+        Width="460"
+        Padding="20"
+        RowSpacing="14"
+        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+        KeyDown="OnRootKeyDown">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock
+            x:Name="TitleText"
+            Grid.Row="0"
+            Style="{ThemeResource SubtitleTextBlockStyle}"
+            TextWrapping="Wrap" />
+
+        <!-- Keyboard-scrollable informative body -->
+        <ScrollViewer
+            x:Name="InformativeScrollViewer"
+            Grid.Row="1"
+            IsTabStop="True"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <TextBlock
+                x:Name="InformativeText"
+                Style="{ThemeResource BodyTextBlockStyle}"
+                TextWrapping="Wrap" />
+        </ScrollViewer>
+
+        <!-- Dynamic input accessory: ListView (Choices), TextBox (Text), or PasswordBox (SecretText) -->
+        <StackPanel Grid.Row="2" Spacing="8">
+            <ListView
+                x:Name="ChoicesListView"
+                MaxHeight="180"
+                SelectionMode="Single"
+                Visibility="Collapsed" />
+
+            <TextBox
+                x:Name="PlainInputBox"
+                MaxLength="2000"
+                Visibility="Collapsed" />
+
+            <!-- S1/Secret isolation: secret inputs stay masked in PasswordBox and are never logged or shown in notices -->
+            <PasswordBox
+                x:Name="SecretInputBox"
+                MaxLength="2000"
+                PasswordRevealMode="Hidden"
+                Visibility="Collapsed" />
+        </StackPanel>
+
+        <!-- Pinned bottom action row: buttons rendered strictly from PromptContent.Buttons (MinHeight 44px) -->
+        <StackPanel
+            x:Name="ButtonsPanel"
+            Grid.Row="3"
+            Orientation="Horizontal"
+            HorizontalAlignment="Right"
+            Spacing="10" />
+    </Grid>
+</Window>

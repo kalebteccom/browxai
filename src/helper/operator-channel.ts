@@ -24,10 +24,11 @@
 // whether the daemon is slow, gone, or never connected. Nothing here approves
 // on its own, and a dropped connection never falls back to DevTools.
 
-import { createConnection, type Socket } from "node:net";
 import { randomBytes } from "node:crypto";
+import type { Duplex } from "node:stream";
 import { log } from "../util/logging.js";
 import { PACKAGE_VERSION } from "../util/version.js";
+import { bindOperatorStream, openOperatorTransport } from "./operator-dial.js";
 import {
   capabilityMissing,
   withStartTimeCapability,
@@ -131,7 +132,7 @@ class OperatorLink implements OperatorChannel {
   readonly #path: string;
   readonly #token: string;
   #state: State = "down";
-  #sock: Socket | null = null;
+  #sock: Duplex | null = null;
   #buf = "";
   #helloNonce = "";
   #daemonNonce = "";
@@ -307,37 +308,44 @@ class OperatorLink implements OperatorChannel {
     }
     this.#lastUnsafe = "";
     if (check.state === "missing") return this.#scheduleRetry();
-    const sock = createConnection(this.#path);
-    sock.setEncoding("utf8");
+    openOperatorTransport(this.#path, undefined, {
+      isClosed: () => this.#state === "closed",
+      onConnected: (stream, alreadyConnected) => this.#attachStream(stream, alreadyConnected),
+      onDialFailed: () => {
+        log.warn("operator channel Windows pipe verification failed");
+        this.#scheduleRetry();
+      },
+    });
+  }
+
+  #attachStream(sock: Duplex, alreadyConnected: boolean): void {
     this.#sock = sock;
     this.#state = "hello";
     this.#buf = "";
     this.#helloNonce = randomBytes(16).toString("hex");
     this.#handshake = setTimeout(() => sock.destroy(), HANDSHAKE_TIMEOUT_MS);
-    sock.on("connect", () => {
-      this.#send({
-        type: "hello",
-        nonce: this.#helloNonce,
-        browxai: PACKAGE_VERSION,
-        pid: process.pid,
-      });
-    });
-    sock.on("data", (chunk: string) => this.#onData(sock, chunk));
-    // Node's connect errors name the socket path in their message. Log the code only.
-    sock.on("error", (e: NodeJS.ErrnoException) => {
-      if (this.#sock === sock) log.warn("operator channel connection error", { code: e.code });
-    });
-    sock.on("close", () => {
-      if (this.#sock !== sock) return;
-      this.#sock = null;
-      this.#clearHandshake();
-      // A stream never outlives the connection it started on. A redial gets
-      // none until the daemon asks again.
-      this.#views?.stopAll("channel-down");
-      if (this.#state === "closed") return;
-      this.#features.clear();
-      this.#state = "down";
-      this.#scheduleRetry();
+    bindOperatorStream(sock, alreadyConnected, {
+      onReadyToHello: () =>
+        this.#send({
+          type: "hello",
+          nonce: this.#helloNonce,
+          browxai: PACKAGE_VERSION,
+          pid: process.pid,
+        }),
+      onData: (chunk) => this.#onData(sock, chunk),
+      onError: (e) => {
+        if (this.#sock === sock) log.warn("operator channel connection error", { code: e.code });
+      },
+      onClose: () => {
+        if (this.#sock !== sock) return;
+        this.#sock = null;
+        this.#clearHandshake();
+        this.#views?.stopAll("channel-down");
+        if (this.#state === "closed") return;
+        this.#features.clear();
+        this.#state = "down";
+        this.#scheduleRetry();
+      },
     });
   }
 
@@ -375,7 +383,7 @@ class OperatorLink implements OperatorChannel {
 
   // ---------- inbound ----------
 
-  #onData(sock: Socket, chunk: string): void {
+  #onData(sock: Duplex, chunk: string): void {
     if (this.#sock !== sock) return;
     this.#buf += chunk;
     let nl = this.#buf.indexOf("\n");
@@ -389,7 +397,7 @@ class OperatorLink implements OperatorChannel {
     if (this.#buf.length > MAX_FRAME_BYTES) sock.destroy();
   }
 
-  #onLine(sock: Socket, line: string): void {
+  #onLine(sock: Duplex, line: string): void {
     let frame: unknown;
     try {
       frame = JSON.parse(line);
@@ -418,7 +426,7 @@ class OperatorLink implements OperatorChannel {
     }
   }
 
-  #onWelcome(sock: Socket, f: Record<string, unknown>): void {
+  #onWelcome(sock: Duplex, f: Record<string, unknown>): void {
     if (f.type !== "welcome" || typeof f.nonce !== "string" || f.nonce.length > 128) {
       return void sock.destroy();
     }
@@ -437,7 +445,7 @@ class OperatorLink implements OperatorChannel {
     });
   }
 
-  #onReady(sock: Socket, f: Record<string, unknown>): void {
+  #onReady(sock: Duplex, f: Record<string, unknown>): void {
     if (f.type !== "ready") return void sock.destroy();
     this.#clearHandshake();
     this.#features = parseReadyFeatures(f);

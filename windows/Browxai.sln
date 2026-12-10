@@ -1,0 +1,36 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Browxai.Core", "Browxai.Core\Browxai.Core.csproj", "{B6D1C2A4-5F31-4B28-9E12-7D843B910A01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Browxai.Platform.Windows", "Browxai.Platform.Windows\Browxai.Platform.Windows.csproj", "{B6D1C2A4-5F31-4B28-9E12-7D843B910A03}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Browxai.Core.Tests", "Browxai.Core.Tests\Browxai.Core.Tests.csproj", "{B6D1C2A4-5F31-4B28-9E12-7D843B910A02}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Browxai.App", "Browxai.App\Browxai.App.csproj", "{B6D1C2A4-5F31-4B28-9E12-7D843B910A04}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A01}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A01}.Debug|x64.Build.0 = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A01}.Release|x64.ActiveCfg = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A01}.Release|x64.Build.0 = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A03}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A03}.Debug|x64.Build.0 = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A03}.Release|x64.ActiveCfg = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A03}.Release|x64.Build.0 = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A02}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A02}.Debug|x64.Build.0 = Debug|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A02}.Release|x64.ActiveCfg = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A02}.Release|x64.Build.0 = Release|Any CPU
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A04}.Debug|x64.ActiveCfg = Debug|x64
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A04}.Debug|x64.Build.0 = Debug|x64
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A04}.Release|x64.ActiveCfg = Release|x64
+		{B6D1C2A4-5F31-4B28-9E12-7D843B910A04}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+EndGlobal

@@ -12,6 +12,9 @@ import { createTranslator } from "../i18n/translate.js";
 import { connectSocketClient, resolveEndpointPath } from "../sdk/transport-socket.js";
 import { readSetupRecord, setupRecordPath } from "../setup/setup-record-file.js";
 import { SocketGuardError } from "../transport/socket-guard.js";
+import { isPipePath, redactedWindowsPipeLabel } from "../util/windows-pipe.js";
+import { readVerifiedWindowsPipeEndpointSync } from "../util/windows-pipe-client.js";
+import type { PipeEndpointRecord } from "../util/windows-pipe-endpoint.js";
 import { appSocketPath } from "./macos-app.js";
 
 /** The daemon could not be reached. The message is meant to be printed as is. */
@@ -26,13 +29,26 @@ export function socketPathOf(value: string): string {
   return /^(unix|pipe):\/\//.test(value) ? resolveEndpointPath(value) : value;
 }
 
-/** True when the Browxai.app daemon socket exists at its default macOS path.
- *  Checks with `lstatSync` (never follows symlinks); `connectOwnSocket` still
- *  enforces ownership and mode before connecting. */
+/** Read the verified Windows daemon endpoint record (`pipe-endpoint.json`) on `win32`. */
+export function detectWindowsAppEndpoint(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): PipeEndpointRecord | undefined {
+  if (platform !== "win32") return undefined;
+  return readVerifiedWindowsPipeEndpointSync({ env });
+}
+
+/** True when the Browxai app daemon socket or Windows verified endpoint exists.
+ *  On macOS, checks with `lstatSync` (never follows symlinks). On Windows,
+ *  validates `%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json` via the native
+ *  `pipe-read-endpoint` verifier (full directory ACL chain + live listener PID). */
 export function detectAppSocket(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string | undefined {
+  if (platform === "win32") {
+    return detectWindowsAppEndpoint(platform)?.pipe;
+  }
   if (platform !== "darwin") return undefined;
   const candidate = appSocketPath({}, home);
   try {
@@ -115,10 +131,20 @@ export async function connectDaemon(
   } catch (err) {
     throw new DaemonUnreachableError(err instanceof Error ? err.message : String(err));
   }
+  const windowsEndpoint = isPipePath(path) ? detectWindowsAppEndpoint() : undefined;
+  const windowsPipe =
+    windowsEndpoint && windowsEndpoint.pipe === path
+      ? {
+          expectedServerPid: windowsEndpoint.pid,
+          expectedServerStartTime: windowsEndpoint.processStartTime,
+        }
+      : undefined;
+  const safePathLabel = isPipePath(path) ? redactedWindowsPipeLabel(path) : path;
   try {
     return await connectSocketClient(path, {
       clientName: "browxai-cli",
       handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
+      windowsPipe,
     });
   } catch (err) {
     if (err instanceof SocketGuardError) {
@@ -140,13 +166,13 @@ export async function connectDaemon(
           setupCompleted: opts.setupCompleted,
           findingCode,
           verbose: opts.verbose,
-          detail: `socket ${path} (${errno ?? why})`,
+          detail: `socket ${safePathLabel} (${errno ?? why})`,
         }),
       );
     }
 
     const { t } = createTranslator(opts.lang ?? DEFAULT_LANG);
-    const command = `browxai serve --socket ${path}`;
+    const command = `browxai serve --socket ${safePathLabel}`;
     let base: string;
     if (errno === "ENOENT") {
       base = t("errors.shell.socket-missing", { command, code: "service.not-running" });
@@ -155,7 +181,7 @@ export async function connectDaemon(
     } else {
       base = t("errors.shell.connect-failed", { code: "service.not-answering" });
     }
-    const detail = opts.verbose ? `\n  details: socket ${path} (${errno ?? why})` : "";
+    const detail = opts.verbose ? `\n  details: socket ${safePathLabel} (${errno ?? why})` : "";
     throw new DaemonUnreachableError(`${base}${detail}`);
   }
 }

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="Browxai.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- Light, Dark, and HighContrast theme dictionaries (docs/ui-rules.md; >= 3:1 status contrast) -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="BrowxaiBrandFillBrush" Color="#7E22CE" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillHoverBrush" Color="#6B21A8" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillPressedBrush" Color="#581C87" />
+                    <SolidColorBrush x:Key="BrowxaiBrandBorderBrush" Color="#581C87" />
+                    <SolidColorBrush x:Key="BrowxaiBrandForegroundBrush" Color="#FAF8FF" />
+                    <SolidColorBrush x:Key="BrowxaiStatusActiveBrush" Color="#15803D" />
+                    <SolidColorBrush x:Key="BrowxaiStatusWarningBrush" Color="#B45309" />
+                    <SolidColorBrush x:Key="BrowxaiStatusStoppedBrush" Color="#B91C1C" />
+                    <SolidColorBrush x:Key="BrowxaiStatusNeutralBrush" Color="#526071" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="BrowxaiBrandFillBrush" Color="#7E22CE" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillHoverBrush" Color="#9333EA" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillPressedBrush" Color="#6B21A8" />
+                    <SolidColorBrush x:Key="BrowxaiBrandBorderBrush" Color="#A855F7" />
+                    <SolidColorBrush x:Key="BrowxaiBrandForegroundBrush" Color="#FAF8FF" />
+                    <SolidColorBrush x:Key="BrowxaiStatusActiveBrush" Color="#4ADE80" />
+                    <SolidColorBrush x:Key="BrowxaiStatusWarningBrush" Color="#FBBF24" />
+                    <SolidColorBrush x:Key="BrowxaiStatusStoppedBrush" Color="#F87171" />
+                    <SolidColorBrush x:Key="BrowxaiStatusNeutralBrush" Color="#94A3B8" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="BrowxaiBrandFillBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="BrowxaiBrandFillPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="BrowxaiBrandBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="BrowxaiBrandForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="BrowxaiStatusActiveBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="BrowxaiStatusWarningBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="BrowxaiStatusStoppedBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="BrowxaiStatusNeutralBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- Brand primary button style (used on Deny and Finish setup; adapts cleanly to Light/Dark/HighContrast) -->
+            <Style x:Key="BrowxaiBrandButtonStyle" TargetType="Button">
+                <Setter Property="MinHeight" Value="44" />
+                <Setter Property="Padding" Value="14,10" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Background" Value="{ThemeResource BrowxaiBrandFillBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource BrowxaiBrandForegroundBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource BrowxaiBrandBorderBrush}" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -83,22 +83,24 @@ describe("connect-windows", () => {
     ).toBe(true);
   });
 
-  it("resolves verified Windows helper via override or pinned SHA-256 digest", async () => {
+  it("ignores unpinned BROWX_DESKTOP_HELPER_PATH and requires pinned SHA-256 digest", async () => {
     const dir = makeTempDir();
     const bin = join(dir, "browxai-desktop-helper.exe");
     writeFileSync(bin, "fake-windows-helper-binary");
 
-    // 1. Explicit override path succeeds on win32 context.
-    const fromOverride = await resolveVerifiedWindowsHelper({
-      ctx: {
-        env: { BROWX_DESKTOP_HELPER_PATH: bin },
-        home: dir,
-        platform: "win32",
-        uid: undefined,
-      },
-      arch: "x64",
-    });
-    expect(fromOverride).toBe(bin);
+    // 1. Unpinned BROWX_DESKTOP_HELPER_PATH env override is ignored and fails closed.
+    await expect(
+      resolveVerifiedWindowsHelper({
+        ctx: {
+          env: { BROWX_DESKTOP_HELPER_PATH: bin },
+          home: dir,
+          platform: "win32",
+          uid: undefined,
+        },
+        arch: "x64",
+        pins: { "linux-x64": null, "linux-arm64": null, "win32-x64": null },
+      }),
+    ).rejects.toThrow(/^windows-app-helper-missing: /);
 
     // 2. Empty pin refuses cleanly with windows-app-helper-missing.
     await expect(
@@ -161,10 +163,14 @@ describe("connect-windows", () => {
     ).rejects.toThrow(/^desktop-helper-digest-mismatch: /);
   });
 
-  it("spawns verified Windows helper on a per-session nonce pipe and kills child on close", async () => {
+  it("spawns digest-pinned Windows helper on a per-session nonce pipe and kills child on close", async () => {
     const dir = makeTempDir();
-    const bin = join(dir, "browxai-desktop-helper.exe");
-    writeFileSync(bin, "stub");
+    const helperDir = join(dir, ".browxai-helpers");
+    const paths = helperPaths(helperDir, "win32");
+    mkdirSync(paths.bin, { recursive: true });
+    const payload = Buffer.from("pinned-windows-helper-stub");
+    writeFileSync(paths.binary, payload);
+    const sha256 = createHash("sha256").update(payload).digest("hex");
 
     const desk = defaultDesktop();
     desk.hello.platform = "windows";
@@ -188,7 +194,7 @@ describe("connect-windows", () => {
     const driver = await connectWindowsHelper({
       ctx: {
         env: {
-          BROWX_DESKTOP_HELPER_PATH: bin,
+          BROWX_DESKTOP_HELPER_DIR: helperDir,
           USERNAME: "Alice",
           SECRET_VAR: "do-not-pass",
         },
@@ -196,11 +202,25 @@ describe("connect-windows", () => {
         platform: "win32",
         uid: undefined,
       },
+      arch: "x64",
+      pins: {
+        "linux-x64": null,
+        "linux-arm64": null,
+        "win32-x64": {
+          version: "0.1.0",
+          url: "https://github.com/kalebteccom/browxai/releases/download/v0.1.0/helper.exe",
+          sha256,
+          bytes: payload.length,
+        },
+      },
       nonce: "deadbeef1234",
       spawn: (binary, args, env) => {
         spawnedBinary = binary;
         spawnedArgs = args;
         spawnedEnv = env;
+        // Must spawn a private staged copy (not the mutable source path) with verified bytes.
+        expect(binary).not.toBe(paths.binary);
+        expect(readFileSync(binary)).toEqual(payload);
         return fakeChild;
       },
       connectPipe: async (pipePath) => {
@@ -209,7 +229,7 @@ describe("connect-windows", () => {
       },
     });
     try {
-      expect(spawnedBinary).toBe(bin);
+      expect(spawnedBinary).not.toBe(paths.binary);
       expect(spawnedArgs).toEqual(["--socket", "\\\\.\\pipe\\browxai-desktop-deadbeef1234"]);
       expect(spawnedEnv).toEqual({ USERNAME: "Alice" });
       expect(seenPipes).toEqual(["\\\\.\\pipe\\browxai-desktop-deadbeef1234"]);
@@ -219,6 +239,7 @@ describe("connect-windows", () => {
       await driver.close();
     }
     expect(killed).toBe(true);
+    expect(existsSync(spawnedBinary)).toBe(false);
   });
 
   it("connects over an injected standing pipe and exchanges hello and refusal codes", async () => {
