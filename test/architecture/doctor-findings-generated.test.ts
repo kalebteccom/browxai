@@ -12,8 +12,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  CSHARP_PATH,
   REGISTRY_PATH,
   SWIFT_PATH,
+  generateDoctorFindingsCSharp,
   generateDoctorFindingsSwift,
   readRegistry,
 } from "../../scripts/gen-doctor-findings.mjs";
@@ -34,10 +36,15 @@ describe("generated Swift doctor findings", () => {
     expect(read(SWIFT_PATH)).toBe(generateDoctorFindingsSwift(readRegistry(ROOT)));
   });
 
+  it("the checked-in C# file equals a fresh generation", () => {
+    expect(read(CSHARP_PATH)).toBe(generateDoctorFindingsCSharp(readRegistry(ROOT)));
+  });
+
   it("the generator refuses a value it cannot write as a plain literal", () => {
     const registry = readRegistry(ROOT) as { findings: { details: string[] }[] };
     registry.findings[0]!.details = ['a"); exit(0); ("'];
     expect(() => generateDoctorFindingsSwift(registry)).toThrow(/Swift literal/);
+    expect(() => generateDoctorFindingsCSharp(registry)).toThrow(/C# literal/);
   });
 
   it("build-app.sh checks for the generated file and compiles it into the launcher", () => {

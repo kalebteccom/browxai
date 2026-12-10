@@ -13,8 +13,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  CSHARP_PATH,
   REGISTRY_PATH,
   SWIFT_PATH,
+  generateSettingsRegistryCSharp,
   generateSettingsRegistrySwift,
   readRegistry,
 } from "../../scripts/gen-settings-registry.mjs";
@@ -35,14 +37,20 @@ describe("generated Swift settings registry", () => {
     expect(read(SWIFT_PATH)).toBe(generateSettingsRegistrySwift(readRegistry(ROOT)));
   });
 
-  it("the generator refuses values it cannot write safely as Swift literals", () => {
+  it("the checked-in C# file equals a fresh generation", () => {
+    expect(read(CSHARP_PATH)).toBe(generateSettingsRegistryCSharp(readRegistry(ROOT)));
+  });
+
+  it("the generator refuses values it cannot write safely as Swift or C# literals", () => {
     const byId = readRegistry(ROOT) as { entries: { id: string }[] };
     byId.entries[0]!.id = 'a"); exit(0); ("';
     expect(() => generateSettingsRegistrySwift(byId)).toThrow(/Swift identifier literal/);
+    expect(() => generateSettingsRegistryCSharp(byId)).toThrow(/C# identifier literal/);
 
     const byTitle = readRegistry(ROOT) as { entries: { title: string }[] };
     byTitle.entries[0]!.title = "Bad \\(exit(0))";
     expect(() => generateSettingsRegistrySwift(byTitle)).toThrow(/Swift text literal/);
+    expect(() => generateSettingsRegistryCSharp(byTitle)).toThrow(/C# text literal/);
   });
 
   it("build-app.sh checks for the generated file and compiles it into the launcher", () => {

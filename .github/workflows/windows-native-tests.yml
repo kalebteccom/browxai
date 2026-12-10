@@ -16,6 +16,11 @@ on:
       - "helpers-v*"
     paths:
       - "helpers/desktop/**"
+      - "windows/**"
+      - "scripts/gen-settings-registry.mjs"
+      - "scripts/gen-doctor-findings.mjs"
+      - "test/fixtures/app-settings/**"
+      - "test/fixtures/doctor/**"
       - "src/util/windows-*"
       - "src/cli/serve*"
       - "src/cli/shell-connect.ts"
@@ -65,7 +70,14 @@ jobs:
           pnpm exec vitest run `
             src/util/windows-pipe.test.ts `
             src/util/windows-pipe-client.test.ts `
+            src/util/windows-env-handoff.test.ts `
             src/cli/serve-windows-pipe.test.ts `
             src/transport/socket-guard.test.ts `
             src/helper/operator-protocol.test.ts `
             src/engine/adapters/desktop/connect-windows.test.ts
+      - name: Run Browxai.Core shared golden tests (.NET 10)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet --info
+          dotnet test windows/Browxai.Core.sln --configuration Release
