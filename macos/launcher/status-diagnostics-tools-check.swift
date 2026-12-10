@@ -705,5 +705,34 @@ extension StatusModelCheck {
         check(badInheritedTools.plugins.rows.isEmpty, "tools: traversal in inherited BROWX_PLUGINS never shown as plugin")
         check(!badInheritedTools.plugins.addButton.enabled, "tools: traversal in inherited BROWX_PLUGINS disables edits")
         check(badInheritedTools.plugins.invalidInheritedNotice != nil, "tools: traversal in inherited BROWX_PLUGINS shows notice")
+
+        // 16. Exhaustive ASCII 0..127 and boundary tests for `isValidNpmPackageName`
+        let allowedFirst = Set("abcdefghijklmnopqrstuvwxyz0123456789~-")
+        let allowedLater = Set("abcdefghijklmnopqrstuvwxyz0123456789._~-")
+        var asciiMismatches = 0
+        for code in 0...127 {
+            let ch = Character(UnicodeScalar(code)!)
+            let wantFirst = allowedFirst.contains(ch)
+            let wantLater = allowedLater.contains(ch)
+            if isValidNpmPackageName("\(ch)a") != wantFirst { asciiMismatches += 1 }
+            if isValidNpmPackageName("a\(ch)") != wantLater { asciiMismatches += 1 }
+            if isValidNpmPackageName("@\(ch)a/pkg") != wantFirst { asciiMismatches += 1 }
+            if isValidNpmPackageName("@a\(ch)/pkg") != wantLater { asciiMismatches += 1 }
+            if isValidNpmPackageName("@scope/\(ch)a") != wantFirst { asciiMismatches += 1 }
+            if isValidNpmPackageName("@scope/a\(ch)") != wantLater { asciiMismatches += 1 }
+        }
+        check(asciiMismatches == 0, "npm pkg validator: exact parity across all 128 ASCII code points")
+        check(
+            isValidNpmPackageName(String(repeating: "a", count: maxNpmPackageNameLength)),
+            "npm pkg validator: accepts 214-char name")
+        check(
+            !isValidNpmPackageName(String(repeating: "a", count: maxNpmPackageNameLength + 1)),
+            "npm pkg validator: refuses 215-char name")
+        for badEdge in [
+            "", "\\..", "..", ".", "_x", "Foo", "@scope/Foo", "a/b", "@a/b/c",
+            "a:b", "file:x", "git+https://x",
+        ] {
+            check(!isValidNpmPackageName(badEdge), "npm pkg validator: refuses '\(badEdge)'")
+        }
     }
 }

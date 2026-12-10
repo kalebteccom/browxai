@@ -1653,7 +1653,51 @@
           "code": "invalid-npm-package-name"
         },
         {
+          "value": ["\\.."],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": [".."],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["."],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["_x"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["Foo"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["@scope/Foo"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["a/b"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["@a/b/c"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["a:b"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["file:x"],
+          "code": "invalid-npm-package-name"
+        },
+        {
           "value": ["file:../local"],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": ["git+https://x"],
           "code": "invalid-npm-package-name"
         },
         {
@@ -1690,6 +1734,12 @@
         },
         {
           "value": [""],
+          "code": "invalid-npm-package-name"
+        },
+        {
+          "value": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
           "code": "invalid-npm-package-name"
         }
       ]

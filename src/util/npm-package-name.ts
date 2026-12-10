@@ -7,7 +7,7 @@
 
 export const MAX_NPM_PACKAGE_NAME_LENGTH = 214;
 
-const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9._~-]*\/)?[a-z0-9-~][a-z0-9._~-]*$/;
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
 
 export function isValidNpmPackageName(name: string): boolean {
   return (

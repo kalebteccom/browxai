@@ -10,7 +10,13 @@
 // `plugins.json`.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve as resolvePath } from "node:path";
+import {
+  isAbsolute as isAbsolutePath,
+  join,
+  relative as relativePath,
+  resolve as resolvePath,
+  sep as pathSep,
+} from "node:path";
 import { ZodError } from "zod";
 import { log } from "../util/logging.js";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
@@ -180,7 +186,7 @@ export type ResolveResult =
  * `kalebtec` only for a verified first-party install (see `./trust.js`).
  */
 export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin): ResolveResult {
-  if (!isValidNpmPackageName(decl.name)) {
+  if (decl.name.includes("\\") || !isValidNpmPackageName(decl.name)) {
     return {
       kind: "invalid-manifest",
       name: decl.name,
@@ -188,6 +194,22 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
     };
   }
   const pkgRoot = join(paths.nodeModulesDir, decl.name);
+  const resolvedModulesDir = resolvePath(paths.nodeModulesDir);
+  const resolvedPkgRoot = resolvePath(pkgRoot);
+  const relPkg = relativePath(resolvedModulesDir, resolvedPkgRoot);
+  if (
+    !relPkg ||
+    relPkg === "." ||
+    relPkg === ".." ||
+    relPkg.startsWith(`..${pathSep}`) ||
+    isAbsolutePath(relPkg)
+  ) {
+    return {
+      kind: "invalid-manifest",
+      name: decl.name,
+      error: `invalid plugin package name ${JSON.stringify(decl.name)}: resolves outside node_modules`,
+    };
+  }
   const pkgJsonPath = join(pkgRoot, "package.json");
   if (!existsSync(pkgJsonPath)) {
     return { kind: "not-installed", name: decl.name };
