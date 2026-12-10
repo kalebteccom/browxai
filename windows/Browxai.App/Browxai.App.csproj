@@ -31,7 +31,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Browxai.Core\Browxai.Core.csproj" />
-    <ProjectReference Include="..\Browxai.Platform.Windows\Browxai.Platform.Windows.csproj" />
+    <ProjectReference Include="..\Browxai.Core\Browxai.Core.csproj" GlobalPropertiesToRemove="RuntimeIdentifier" />
+    <ProjectReference Include="..\Browxai.Platform.Windows\Browxai.Platform.Windows.csproj" GlobalPropertiesToRemove="RuntimeIdentifier" />
   </ItemGroup>
 </Project>
