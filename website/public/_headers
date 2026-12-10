@@ -11,6 +11,14 @@
 /shots/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Installer entry points redirect to the latest GitHub Release asset (RFC 0026).
+# Never cache the redirect.
+/install.sh
+  Cache-Control: no-store
+
+/install.sh.sha256
+  Cache-Control: no-store
+
 # Baseline security headers for every response.
 /*
   X-Content-Type-Options: nosniff

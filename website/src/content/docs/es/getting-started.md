@@ -115,6 +115,37 @@ stdio. Si lo ejecutas a mano en una terminal, espera a que se conecte un
 cliente; usa `browxai doctor` para revisar Node, el navegador, el espacio de
 trabajo y tus ajustes.
 
+### Instalar en Linux y servidores
+
+En Linux (`x64` o `arm64`) cada versión trae su propio Node, así que la máquina
+no necesita Node ni `sudo`. Descarga el script, revísalo y ejecútalo:
+
+```bash
+curl -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 https://browxai.com/install.sh
+curl -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 https://browxai.com/install.sh.sha256
+sha256sum -c install.sh.sha256
+less install.sh
+sh install.sh
+```
+
+`https://browxai.com/install.sh` redirige al `install.sh` adjunto a la última
+versión estable en GitHub. El archivo `.sha256` sale de la misma versión, así
+que `sha256sum -c` detecta una descarga dañada. No demuestra quién construyó el
+script: léelo y deja que el instalador compruebe la atestación de la versión
+(abajo). `sh install.sh --dry-run` muestra cada paso y no cambia nada.
+
+El instalador:
+
+- se ejecuta como tu usuario y se niega a ejecutarse como root, en CI o en un
+  Mac (en un Mac, usa la app de arriba);
+- instala en `~/.local/share/browxai` (o `$XDG_DATA_HOME/browxai`) y enlaza
+  `browxai` en un directorio seguro de tu `PATH`, normalmente `~/.local/bin`. Si
+  no hay ninguno, imprime la línea `export` que debes añadir y no toca tu perfil
+  de shell;
+- verifica el SHA-256 del tarball de la versión y, cuando la CLI de GitHub (`gh`)
+  está instalada y con sesión iniciada, también ejecuta `gh attestation verify`.
+  Sin `gh` lo indica, y solo el SHA-256 protegió la descarga.
+
 ## Conéctalo a un cliente MCP
 
 Si instalaste `Browxai.app` en un Mac, abre **Browxai** desde la barra de menús
