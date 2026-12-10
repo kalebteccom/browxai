@@ -71,20 +71,23 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
     private readonly Func<string>? _ownerSidProvider;
     private readonly Action<string, string?>? _afterReplaceBeforePostDaclHook;
     private readonly Func<string, string?, bool>? _rollbackOverride;
+    private readonly bool _requireParentDpDacl;
 
     public WindowsPrivateSettingsFileStore(Func<string>? ownerSidProvider = null)
-        : this(ownerSidProvider, null, null)
+        : this(ownerSidProvider, null, null, requireParentDpDacl: true)
     {
     }
 
     internal WindowsPrivateSettingsFileStore(
         Func<string>? ownerSidProvider,
         Action<string, string?>? afterReplaceBeforePostDaclHook,
-        Func<string, string?, bool>? rollbackOverride = null)
+        Func<string, string?, bool>? rollbackOverride = null,
+        bool requireParentDpDacl = true)
     {
         _ownerSidProvider = ownerSidProvider;
         _afterReplaceBeforePostDaclHook = afterReplaceBeforePostDaclHook;
         _rollbackOverride = rollbackOverride;
+        _requireParentDpDacl = requireParentDpDacl;
     }
 
     public PrivateFileReadResult ReadBounded(string filePath, int maxBytes)
@@ -127,7 +130,8 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
                 data,
                 sid,
                 _afterReplaceBeforePostDaclHook,
-                _rollbackOverride);
+                _rollbackOverride,
+                _requireParentDpDacl);
         }
 
         return WriteAtomicWithBackupPortable(

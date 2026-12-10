@@ -25,7 +25,6 @@ internal static class GoldenFixtures
             ? WindowsPathResolver.GetLongPathOrOriginalWin32(raw)
             : raw;
     }
-
     public static string FixturePath(params string[] parts)
     {
         var all = new string[parts.Length + 3];

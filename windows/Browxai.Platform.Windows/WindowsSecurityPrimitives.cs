@@ -1252,7 +1252,9 @@ public static class WindowsSecurityPrimitives
         ReadOnlySpan<byte> data,
         string ownerSid,
         Action<string, string?>? afterReplaceBeforePostDaclHook = null,
-        Func<string, string?, bool>? rollbackOverride = null)
+        Func<string, string?, bool>? rollbackOverride = null,
+        bool requireParentDpDacl = true,
+        byte[]? explicitDpBackupBytes = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -1279,7 +1281,14 @@ public static class WindowsSecurityPrimitives
             }
         }
 
-        CreatePrivateDirectory(parent, ownerSid);
+        if (requireParentDpDacl)
+        {
+            CreatePrivateDirectory(parent, ownerSid);
+        }
+        else
+        {
+            EnsureExistingOrCreatePrivateDirectory(parent, ownerSid);
+        }
 
         var sddl = BuildUserOnlyFsSddl(ownerSid);
         using var sd = CreateSecurityDescriptorFromSddl(sddl);
@@ -1315,6 +1324,8 @@ public static class WindowsSecurityPrimitives
             }
         }
 
+        var useExplicitBackup = targetExists && backupPath is not null && explicitDpBackupBytes is not null;
+        var createdExplicitBackup = false;
         var tmpName = $"{Path.GetFileName(targetPath)}.tmp-{Guid.NewGuid():N}";
         var tmpPath = Path.Combine(parent, tmpName);
         var sa = new NativeMethods.SECURITY_ATTRIBUTES
@@ -1327,61 +1338,22 @@ public static class WindowsSecurityPrimitives
         var swapped = false;
         try
         {
-            var handle = NativeMethods.CreateFileW(
-                tmpPath,
-                NativeMethods.GenericWrite | NativeMethods.ReadControl | NativeMethods.WriteDac,
-                0,
-                ref sa,
-                NativeMethods.CreateNew,
-                NativeMethods.FileAttributeNormal | NativeMethods.FileFlagWriteThrough,
-                IntPtr.Zero);
-            if (handle == NativeMethods.InvalidHandleValue || handle == IntPtr.Zero)
+            if (useExplicitBackup)
             {
-                throw new IOException($"CreateFileW temp file failed (err={Marshal.GetLastWin32Error()}).");
+                // Create same-dir backup file with explicit O:<sid>D:P SECURITY_ATTRIBUTES BEFORE
+                // writing a single byte so sensitive tokens are never momentarily readable by others.
+                WriteNewProtectedFileWin32(backupPath!, explicitDpBackupBytes!, ownerSid, sd, ref sa);
+                createdExplicitBackup = true;
             }
-            using (var safeFile = new SafeFileHandle(handle, ownsHandle: true))
-            {
-                // Harden and verify owner-only D:P DACL via binary EqualSid BEFORE swapping!
-                if (!VerifyHandleOwnerAndFsDacl(safeFile, ownerSid))
-                {
-                    if (!NativeMethods.SetKernelObjectSecurity(
-                            safeFile.DangerousGetHandle(),
-                            NativeMethods.DaclSecurityInformation,
-                            sd.DangerousGetHandle())
-                        || !VerifyHandleOwnerAndFsDacl(safeFile, ownerSid))
-                    {
-                        throw new UnauthorizedAccessException("Temp file failed owner-only D:P ACL verification.");
-                    }
-                }
 
-                var buffer = data.ToArray();
-                var writtenTotal = 0;
-                while (writtenTotal < buffer.Length)
-                {
-                    var slice = writtenTotal == 0 ? buffer : buffer.AsSpan(writtenTotal).ToArray();
-                    if (!NativeMethods.WriteFile(
-                            safeFile.DangerousGetHandle(),
-                            slice,
-                            (uint)slice.Length,
-                            out var written,
-                            IntPtr.Zero) || written == 0)
-                    {
-                        throw new IOException($"WriteFile failed (err={Marshal.GetLastWin32Error()}).");
-                    }
-                    writtenTotal += (int)written;
-                }
-                if (!NativeMethods.FlushFileBuffers(safeFile.DangerousGetHandle()))
-                {
-                    throw new IOException($"FlushFileBuffers failed (err={Marshal.GetLastWin32Error()}).");
-                }
-            }
+            WriteNewProtectedFileWin32(tmpPath, data, ownerSid, sd, ref sa);
 
             if (targetExists)
             {
                 if (!NativeMethods.ReplaceFileW(
                         targetPath,
                         tmpPath,
-                        backupPath,
+                        useExplicitBackup ? null : backupPath,
                         NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
                         IntPtr.Zero,
                         IntPtr.Zero))
@@ -1438,6 +1410,7 @@ public static class WindowsSecurityPrimitives
                 try
                 {
                     afterReplaceBeforePostDaclHook?.Invoke(targetPath, null);
+                    EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, sd);
                     if (!VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
                     {
                         throw new UnauthorizedAccessException("Created target file failed owner-only D:P ACL verification.");
@@ -1459,19 +1432,160 @@ public static class WindowsSecurityPrimitives
         {
             if (!swapped)
             {
-                try
+                TryDeleteFileQuietly(tmpPath);
+                if (createdExplicitBackup && backupPath is not null)
                 {
-                    if (File.Exists(tmpPath))
-                    {
-                        File.Delete(tmpPath);
-                    }
-                }
-                catch
-                {
-                    // Best-effort cleanup of temp file.
+                    TryDeleteFileQuietly(backupPath);
                 }
             }
             throw;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void WriteNewProtectedFileWin32(
+        string filePath,
+        ReadOnlySpan<byte> data,
+        string ownerSid,
+        SafeLocalAllocHandle sd,
+        ref NativeMethods.SECURITY_ATTRIBUTES sa)
+    {
+        var handle = NativeMethods.CreateFileW(
+            filePath,
+            NativeMethods.GenericWrite | NativeMethods.ReadControl | NativeMethods.WriteDac,
+            0,
+            ref sa,
+            NativeMethods.CreateNew,
+            NativeMethods.FileAttributeNormal | NativeMethods.FileFlagWriteThrough,
+            IntPtr.Zero);
+        if (handle == NativeMethods.InvalidHandleValue || handle == IntPtr.Zero)
+        {
+            throw new IOException($"CreateFileW failed (err={Marshal.GetLastWin32Error()}).");
+        }
+        using var safeFile = new SafeFileHandle(handle, ownsHandle: true);
+        if (!VerifyHandleOwnerAndFsDacl(safeFile, ownerSid))
+        {
+            if (!NativeMethods.SetKernelObjectSecurity(
+                    safeFile.DangerousGetHandle(),
+                    NativeMethods.DaclSecurityInformation,
+                    sd.DangerousGetHandle())
+                || !VerifyHandleOwnerAndFsDacl(safeFile, ownerSid))
+            {
+                throw new UnauthorizedAccessException("New file failed owner-only D:P ACL verification.");
+            }
+        }
+
+        var buffer = data.ToArray();
+        var writtenTotal = 0;
+        while (writtenTotal < buffer.Length)
+        {
+            var slice = writtenTotal == 0 ? buffer : buffer.AsSpan(writtenTotal).ToArray();
+            if (!NativeMethods.WriteFile(
+                    safeFile.DangerousGetHandle(),
+                    slice,
+                    (uint)slice.Length,
+                    out var written,
+                    IntPtr.Zero) || written == 0)
+            {
+                throw new IOException($"WriteFile failed (err={Marshal.GetLastWin32Error()}).");
+            }
+            writtenTotal += (int)written;
+        }
+        if (!NativeMethods.FlushFileBuffers(safeFile.DangerousGetHandle()))
+        {
+            throw new IOException($"FlushFileBuffers failed (err={Marshal.GetLastWin32Error()}).");
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EnsureExistingOrCreatePrivateDirectory(string directoryPath, string ownerSid)
+    {
+        var full = Path.GetFullPath(directoryPath).TrimEnd('\\');
+        var attrs = NativeMethods.GetFileAttributesW(full);
+        if (attrs != NativeMethods.InvalidFileAttributes)
+        {
+            if ((attrs & NativeMethods.FileAttributeReparsePoint) != 0
+                || (attrs & NativeMethods.FileAttributeDirectory) == 0)
+            {
+                throw new UnauthorizedAccessException("Parent directory failed reparse or directory verification.");
+            }
+            return;
+        }
+
+        var missingSegments = new System.Collections.Generic.Stack<string>();
+        var current = full;
+        while (!string.IsNullOrEmpty(current) && !(current.Length <= 2 && current.EndsWith(':')))
+        {
+            var curAttrs = NativeMethods.GetFileAttributesW(current);
+            if (curAttrs != NativeMethods.InvalidFileAttributes)
+            {
+                if ((curAttrs & NativeMethods.FileAttributeReparsePoint) != 0
+                    || (curAttrs & NativeMethods.FileAttributeDirectory) == 0)
+                {
+                    throw new UnauthorizedAccessException("Ancestor directory failed reparse or directory verification.");
+                }
+                break;
+            }
+            missingSegments.Push(current);
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            current = parent.TrimEnd('\\');
+        }
+
+        while (missingSegments.Count > 0)
+        {
+            CreatePrivateDirectory(missingSegments.Pop(), ownerSid);
+        }
+    }
+
+    /// <summary>
+    /// Delete a regular file strictly if it is NOT a reparse point, NOT a directory,
+    /// and (on Windows) owned by <paramref name="ownerSid"/> via binary <c>EqualSid</c>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool TryDeleteOwnedNonReparseFile(string filePath, string ownerSid)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(filePath) || !IsValidSid(ownerSid))
+        {
+            return false;
+        }
+        var attrs = NativeMethods.GetFileAttributesW(filePath);
+        if (attrs == NativeMethods.InvalidFileAttributes
+            || (attrs & NativeMethods.FileAttributeReparsePoint) != 0
+            || (attrs & NativeMethods.FileAttributeDirectory) != 0)
+        {
+            return false;
+        }
+        if (!VerifyPathOwnerOnlyEqualSid(filePath, ownerSid))
+        {
+            return false;
+        }
+        try
+        {
+            File.Delete(filePath);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteFileQuietly(string filePath)
+    {
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of temp/backup file on pre-swap error.
         }
     }
 
