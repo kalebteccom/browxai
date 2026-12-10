@@ -12,6 +12,10 @@ surface" covers.
 
 - Windows native app foundations: hardened named pipe, sealed key store, tray host, and prompts added as shared libraries and an app project (not yet released as an installable app).
 
+### Changed
+
+- The macOS setup wizard, command-line tool step, first-run state, and Health view now follow the app language in English and Spanish (169 localized strings in `wizard.*`, `first-run.*`, and `health.*`).
+
 ### Fixed
 
 - On macOS, when `daemon-settings.json` fails closed (unreadable or invalid), the launcher now preserves an inherited `BROWX_CAPABILITIES` value that is equal to or stricter than the default capability set (`read,navigation,action,human`), instead of resetting it to the full default set. Absent, wider, retired, or invalid inherited `BROWX_CAPABILITIES` values still reset to defaults.
