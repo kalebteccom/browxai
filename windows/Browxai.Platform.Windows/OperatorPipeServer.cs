@@ -209,6 +209,10 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         var safeHandle = new SafePipeHandle(ptr, ownsHandle: true);
         try
         {
+            if (!WindowsSecurityPrimitives.VerifyKernelPipeDacl(safeHandle, sid, singleInstance: true))
+            {
+                throw new UnauthorizedAccessException("Operator pipe kernel DACL failed narrowed owner-only D:P validation.");
+            }
             var kernelSddl = WindowsSecurityPrimitives.ReadHandleOwnerAndDaclSddl(
                 safeHandle,
                 WindowsSecurityPrimitives.NativeMethods.SeKernelObject);

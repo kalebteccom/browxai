@@ -81,6 +81,11 @@ public static class WindowsSecurityPrimitives
     /// <summary>Owner-only protected mutex access mask (<c>MUTEX_ALL_ACCESS</c>).</summary>
     public const string MutexOwnerAccessSddl = "0x001f0001";
 
+    internal const uint PipeSingleInstanceAccessMask = 0x0012019Bu;
+    internal const uint PipeMultiInstanceAccessMask = 0x0012019Fu;
+    internal const uint FsGenericAllAccessMask = 0x10000000u;
+    internal const uint FsFileAllAccessMask = 0x001F01FFu;
+
     public const uint SecurityMandatoryUntrustedRid = 0x0000;
     public const uint SecurityMandatoryLowRid = 0x1000;
     public const uint SecurityMandatoryMediumRid = 0x2000;
@@ -184,86 +189,379 @@ public static class WindowsSecurityPrimitives
 
     /// <summary>
     /// Verify an SDDL string returned by the OS for a named pipe includes the mandatory
-    /// owner prefix <c>O:&lt;sid&gt;</c> and grants ONLY the exact narrowed owner-only
-    /// <c>D:P</c> access mask (rejecting missing <c>O:</c>, <c>D:PAI</c>, <c>GA</c>,
-    /// <c>FA</c>, <c>WRITE_DAC</c>, <c>WRITE_OWNER</c>, <c>DELETE</c>, and any non-owner ACEs).
+    /// owner matching <paramref name="expectedSid"/> (resolved via Win32 <c>EqualSid</c>
+    /// on Windows so SDDL aliases such as <c>LA</c>/<c>BA</c>/<c>SY</c> work cleanly)
+    /// and grants ONLY the exact narrowed owner-only <c>D:P</c> access mask (rejecting
+    /// missing owner, <c>D:PAI</c>, <c>GA</c>, <c>FA</c>, <c>WRITE_DAC</c>,
+    /// <c>WRITE_OWNER</c>, <c>DELETE</c>, SACLs, deny/audit ACEs, and any non-owner ACEs).
     /// </summary>
     public static bool ValidateUserOnlyPipeSddl(string sddl, string expectedSid, bool singleInstance)
     {
-        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl))
+        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl) || !string.Equals(sddl, sddl.Trim(), StringComparison.Ordinal) || sddl.Contains('\0'))
         {
             return false;
         }
-        var canonical = expectedSid.Trim().ToUpperInvariant();
-        if (!ValidateRequiredOwnerPrefix(sddl, canonical, out var daclSection))
+        ReadOnlySpan<uint> allowedMasks = singleInstance
+            ? [PipeSingleInstanceAccessMask]
+            : [PipeMultiInstanceAccessMask];
+        if (OperatingSystem.IsWindows())
         {
-            return false;
+            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks, allowOiciFlags: false);
         }
-        if (!daclSection.StartsWith("D:P(", StringComparison.Ordinal))
-        {
-            return false;
-        }
-        var allowedMasks = singleInstance
-            ? new[] { PipeSingleInstanceAccessSddl, "0x12019b" }
-            : new[] { PipeMultiInstanceAccessSddl, "0x12019f", "FRFW" };
-        var body = daclSection[3..];
-        foreach (var mask in allowedMasks)
-        {
-            if (string.Equals(body, $"(A;;{mask};;;{canonical})", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-        return false;
+        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks, allowOiciFlags: false);
     }
 
     /// <summary>
-    /// Verify an NTFS file or directory SDDL string includes the mandatory owner prefix
-    /// <c>O:&lt;sid&gt;</c> and grants ONLY owner-only <c>D:P</c> (<c>GA</c> or expanded
-    /// <c>FA</c>, optionally with <c>OICI</c> inheritance flags on directories; strictly
-    /// rejecting missing <c>O:</c>, <c>D:PAI</c>, and any non-owner ACEs).
+    /// Verify an NTFS file or directory SDDL string includes the mandatory owner matching
+    /// <paramref name="expectedSid"/> (resolved via Win32 <c>EqualSid</c> on Windows) and
+    /// grants ONLY owner-only <c>D:P</c> (<c>GA</c> or expanded <c>FA</c>, optionally
+    /// with <c>OICI</c> inheritance flags on directories; strictly rejecting missing
+    /// owner, <c>D:PAI</c>, SACLs, deny/audit ACEs, and any non-owner ACEs).
     /// </summary>
     public static bool ValidateUserOnlyFsSddl(string sddl, string expectedSid)
     {
-        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl))
+        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl) || !string.Equals(sddl, sddl.Trim(), StringComparison.Ordinal) || sddl.Contains('\0'))
         {
             return false;
         }
-        var canonical = expectedSid.Trim().ToUpperInvariant();
-        if (!ValidateRequiredOwnerPrefix(sddl, canonical, out var daclSection))
+        ReadOnlySpan<uint> allowedMasks = [FsGenericAllAccessMask, FsFileAllAccessMask];
+        if (OperatingSystem.IsWindows())
         {
-            return false;
+            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks, allowOiciFlags: true);
         }
-        if (!daclSection.StartsWith("D:P(", StringComparison.Ordinal))
-        {
-            return false;
-        }
-        var body = daclSection[3..];
-        var allowed = new[]
-        {
-            $"(A;;GA;;;{canonical})",
-            $"(A;;FA;;;{canonical})",
-            $"(A;OICI;GA;;;{canonical})",
-            $"(A;OICI;FA;;;{canonical})",
-        };
-        return allowed.Any(a => string.Equals(body, a, StringComparison.OrdinalIgnoreCase));
+        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks, allowOiciFlags: true);
     }
 
     /// <summary>
-    /// Verify that a kernel object's SDDL string starts with <c>O:&lt;expectedSid&gt;</c>
-    /// (matching the current user's SID).
+    /// Verify that a kernel object's SDDL string has an explicit owner matching
+    /// <paramref name="expectedSid"/> (resolved via Win32 <c>EqualSid</c> on Windows)
+    /// and carries no <c>S:</c> SACL or <c>D:PAI</c> auto-inherited DACL.
     /// </summary>
     public static bool ValidateRequiredOwnerSid(string sddl, string expectedSid)
     {
-        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl))
+        if (!IsValidSid(expectedSid) || string.IsNullOrWhiteSpace(sddl) || !string.Equals(sddl, sddl.Trim(), StringComparison.Ordinal) || sddl.Contains('\0'))
         {
             return false;
         }
-        var canonical = expectedSid.Trim().ToUpperInvariant();
-        return ValidateRequiredOwnerPrefix(sddl, canonical, out _);
+        if (OperatingSystem.IsWindows())
+        {
+            return ValidateRequiredOwnerSddlWin32(sddl, expectedSid.Trim());
+        }
+        return ValidateRequiredOwnerPrefixPortable(sddl, expectedSid.Trim().ToUpperInvariant(), out _);
     }
 
-    private static bool ValidateRequiredOwnerPrefix(string sddl, string canonicalSid, out string daclSection)
+    [SupportedOSPlatform("windows")]
+    private static bool ValidateSddlWin32(
+        string sddl,
+        string expectedSid,
+        ReadOnlySpan<uint> allowedMasks,
+        bool allowOiciFlags)
+    {
+        if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl,
+                NativeMethods.SddlRevision1,
+                out var sdPtr,
+                out _) || sdPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var sdGuard = new SafeLocalAllocHandle(sdPtr);
+        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid, allowedMasks, allowOiciFlags);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool ValidateRequiredOwnerSddlWin32(string sddl, string expectedSid)
+    {
+        if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl,
+                NativeMethods.SddlRevision1,
+                out var sdPtr,
+                out _) || sdPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var sdGuard = new SafeLocalAllocHandle(sdPtr);
+        return ValidateRequiredOwnerSdWin32(sdPtr, expectedSid);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool ValidateRequiredOwnerSdWin32(IntPtr sdPtr, string expectedSid)
+    {
+        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid))
+        {
+            return false;
+        }
+        if (!NativeMethods.ConvertStringSidToSidW(expectedSid.Trim(), out var expectedSidPtr)
+            || expectedSidPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var expectedSidGuard = new SafeLocalAllocHandle(expectedSidPtr);
+        if (!NativeMethods.IsValidSid(expectedSidPtr))
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetSecurityDescriptorControl(sdPtr, out var control, out _))
+        {
+            return false;
+        }
+        if ((control & NativeMethods.SeSaclPresent) != 0)
+        {
+            return false;
+        }
+        if ((control & NativeMethods.SeDaclPresent) != 0
+            && (control & NativeMethods.SeDaclAutoInherited) != 0)
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetSecurityDescriptorOwner(sdPtr, out var ownerPtr, out var ownerDefaulted))
+        {
+            return false;
+        }
+        if (ownerDefaulted || ownerPtr == IntPtr.Zero || !NativeMethods.IsValidSid(ownerPtr))
+        {
+            return false;
+        }
+        return NativeMethods.EqualSid(ownerPtr, expectedSidPtr);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool ValidateSecurityDescriptorWin32(
+        IntPtr sdPtr,
+        string expectedSid,
+        ReadOnlySpan<uint> allowedMasks,
+        bool allowOiciFlags)
+    {
+        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid))
+        {
+            return false;
+        }
+        if (!NativeMethods.ConvertStringSidToSidW(expectedSid.Trim(), out var expectedSidPtr)
+            || expectedSidPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var expectedSidGuard = new SafeLocalAllocHandle(expectedSidPtr);
+        if (!NativeMethods.IsValidSid(expectedSidPtr))
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetSecurityDescriptorControl(sdPtr, out var control, out _))
+        {
+            return false;
+        }
+        if ((control & NativeMethods.SeDaclPresent) == 0
+            || (control & NativeMethods.SeDaclProtected) == 0)
+        {
+            return false;
+        }
+        if ((control & NativeMethods.SeDaclAutoInherited) != 0
+            || (control & NativeMethods.SeDaclAutoInheritReq) != 0
+            || (control & NativeMethods.SeDaclDefaulted) != 0
+            || (control & NativeMethods.SeSaclPresent) != 0)
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetSecurityDescriptorOwner(sdPtr, out var ownerPtr, out var ownerDefaulted))
+        {
+            return false;
+        }
+        if (ownerDefaulted
+            || ownerPtr == IntPtr.Zero
+            || !NativeMethods.IsValidSid(ownerPtr)
+            || !NativeMethods.EqualSid(ownerPtr, expectedSidPtr))
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetSecurityDescriptorDacl(sdPtr, out var daclPresent, out var daclPtr, out var daclDefaulted))
+        {
+            return false;
+        }
+        if (!daclPresent || daclDefaulted || daclPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetAclInformation(
+                daclPtr,
+                out var aclSizeInfo,
+                (uint)Marshal.SizeOf<NativeMethods.ACL_SIZE_INFORMATION>(),
+                NativeMethods.AclSizeInformation))
+        {
+            return false;
+        }
+        if (aclSizeInfo.AceCount != 1)
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetAce(daclPtr, 0, out var acePtr) || acePtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        var header = Marshal.PtrToStructure<NativeMethods.ACE_HEADER>(acePtr);
+        if (header.AceType != NativeMethods.AccessAllowedAceType)
+        {
+            return false;
+        }
+        var validFlags = header.AceFlags == 0
+            || (allowOiciFlags && header.AceFlags == (NativeMethods.ObjectInheritAce | NativeMethods.ContainerInheritAce));
+        if (!validFlags)
+        {
+            return false;
+        }
+        if (header.AceSize < Marshal.SizeOf<NativeMethods.ACCESS_ALLOWED_ACE>())
+        {
+            return false;
+        }
+
+        var ace = Marshal.PtrToStructure<NativeMethods.ACCESS_ALLOWED_ACE>(acePtr);
+        var maskMatched = false;
+        foreach (var allowed in allowedMasks)
+        {
+            if (ace.Mask == allowed)
+            {
+                maskMatched = true;
+                break;
+            }
+        }
+        if (!maskMatched)
+        {
+            return false;
+        }
+
+        var sidOffset = Marshal.OffsetOf<NativeMethods.ACCESS_ALLOWED_ACE>(nameof(NativeMethods.ACCESS_ALLOWED_ACE.SidStart)).ToInt32();
+        var trusteePtr = IntPtr.Add(acePtr, sidOffset);
+        if (!NativeMethods.IsValidSid(trusteePtr))
+        {
+            return false;
+        }
+        var trusteeLen = NativeMethods.GetLengthSid(trusteePtr);
+        if (header.AceSize < (uint)sidOffset + trusteeLen)
+        {
+            return false;
+        }
+        return NativeMethods.EqualSid(trusteePtr, expectedSidPtr);
+    }
+
+    private static bool IsDomainRidSid(string canonicalSid, string expectedRid)
+    {
+        var parts = canonicalSid.Split('-');
+        return parts.Length == 8
+            && parts[0] == "S"
+            && parts[1] == "1"
+            && parts[2] == "5"
+            && parts[3] == "21"
+            && parts[7] == expectedRid;
+    }
+
+    private static bool PortableSddlSidMatches(string token, string canonicalExpectedSid)
+    {
+        if (string.Equals(token, canonicalExpectedSid, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return token.ToUpperInvariant() switch
+        {
+            "SY" => canonicalExpectedSid == "S-1-5-18",
+            "BA" => canonicalExpectedSid == "S-1-5-32-544",
+            "BU" => canonicalExpectedSid == "S-1-5-32-545",
+            "BG" => canonicalExpectedSid == "S-1-5-32-546",
+            "WD" => canonicalExpectedSid == "S-1-1-0",
+            "AU" => canonicalExpectedSid == "S-1-5-11",
+            "OW" => canonicalExpectedSid == "S-1-3-4",
+            "CO" => canonicalExpectedSid == "S-1-3-0",
+            "LS" => canonicalExpectedSid == "S-1-5-19",
+            "NS" => canonicalExpectedSid == "S-1-5-20",
+            "LA" => IsDomainRidSid(canonicalExpectedSid, "500"),
+            "LG" => IsDomainRidSid(canonicalExpectedSid, "501"),
+            _ => false,
+        };
+    }
+
+    private static bool TryParsePortableAccessMask(string rights, out uint mask)
+    {
+        mask = 0;
+        if (rights.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            var hex = rights[2..];
+            return hex.Length is > 0 and <= 8
+                && uint.TryParse(hex, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out mask);
+        }
+        switch (rights.ToUpperInvariant())
+        {
+            case "GA":
+                mask = FsGenericAllAccessMask;
+                return true;
+            case "FA":
+                mask = FsFileAllAccessMask;
+                return true;
+            case "FRFW":
+                mask = PipeMultiInstanceAccessMask;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool ValidateSddlPortable(
+        string sddl,
+        string canonicalSid,
+        ReadOnlySpan<uint> allowedMasks,
+        bool allowOiciFlags)
+    {
+        if (!ValidateRequiredOwnerPrefixPortable(sddl, canonicalSid, out var daclSection))
+        {
+            return false;
+        }
+        if (!daclSection.StartsWith("D:P(", StringComparison.Ordinal) || !daclSection.EndsWith(')'))
+        {
+            return false;
+        }
+        var aceInner = daclSection[4..^1];
+        if (aceInner.Contains('(') || aceInner.Contains(')'))
+        {
+            return false;
+        }
+        var fields = aceInner.Split(';');
+        if (fields.Length != 6)
+        {
+            return false;
+        }
+        if (!string.Equals(fields[0], "A", StringComparison.OrdinalIgnoreCase)
+            || fields[3].Length != 0
+            || fields[4].Length != 0)
+        {
+            return false;
+        }
+        var validFlags = fields[1].Length == 0
+            || (allowOiciFlags && string.Equals(fields[1], "OICI", StringComparison.OrdinalIgnoreCase));
+        if (!validFlags)
+        {
+            return false;
+        }
+        if (!TryParsePortableAccessMask(fields[2], out var mask))
+        {
+            return false;
+        }
+        var maskMatched = false;
+        foreach (var allowed in allowedMasks)
+        {
+            if (mask == allowed)
+            {
+                maskMatched = true;
+                break;
+            }
+        }
+        return maskMatched && PortableSddlSidMatches(fields[5], canonicalSid);
+    }
+
+    private static bool ValidateRequiredOwnerPrefixPortable(string sddl, string canonicalSid, out string daclSection)
     {
         daclSection = string.Empty;
         if (!sddl.StartsWith("O:", StringComparison.Ordinal))
@@ -273,30 +571,29 @@ public static class WindowsSecurityPrimitives
         var dIdx = sddl.IndexOf("D:", StringComparison.Ordinal);
         if (dIdx <= 2)
         {
-            // Owner-only query without DACL is valid for ValidateRequiredOwnerSid when no G:/S: follows.
             var ownerOnly = sddl[2..];
             var gOnlyIdx = ownerOnly.IndexOf("G:", StringComparison.Ordinal);
             if (gOnlyIdx >= 0)
             {
                 ownerOnly = ownerOnly[..gOnlyIdx];
             }
-            return string.Equals(ownerOnly, canonicalSid, StringComparison.OrdinalIgnoreCase)
+            return ownerOnly.Length > 0
+                && PortableSddlSidMatches(ownerOnly, canonicalSid)
                 && !sddl.Contains("S:", StringComparison.Ordinal);
         }
         var ownerPart = sddl[2..dIdx];
-        // Strip optional primary group G:... segment if present.
         var gIdx = ownerPart.IndexOf("G:", StringComparison.Ordinal);
         if (gIdx >= 0)
         {
             ownerPart = ownerPart[..gIdx];
         }
-        if (!string.Equals(ownerPart, canonicalSid, StringComparison.OrdinalIgnoreCase))
+        if (ownerPart.Length == 0 || !PortableSddlSidMatches(ownerPart, canonicalSid))
         {
             return false;
         }
         daclSection = sddl[dIdx..];
-        // Reject inherited DACLs and any trailing SACL / extra sections after the single ACE.
         return !daclSection.Contains("D:PAI", StringComparison.OrdinalIgnoreCase)
+            && !daclSection.Contains("D:PAR", StringComparison.OrdinalIgnoreCase)
             && !daclSection.Contains("S:", StringComparison.Ordinal);
     }
 
@@ -522,6 +819,67 @@ public static class WindowsSecurityPrimitives
             peerIl));
     }
 
+    /// <summary>
+    /// Query a live named-pipe kernel handle via <c>GetSecurityInfo</c> and verify its
+    /// binary <c>SECURITY_DESCRIPTOR</c> directly with <c>EqualSid</c>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool VerifyKernelPipeDacl(SafeHandle handle, string expectedSid, bool singleInstance)
+    {
+        if (!OperatingSystem.IsWindows() || !IsValidSid(expectedSid))
+        {
+            return false;
+        }
+        var secInfo = NativeMethods.OwnerSecurityInformation | NativeMethods.DaclSecurityInformation;
+        var rc = NativeMethods.GetSecurityInfo(
+            handle.DangerousGetHandle(),
+            NativeMethods.SeKernelObject,
+            secInfo,
+            out _,
+            out _,
+            out _,
+            out _,
+            out var sdPtr);
+        if (rc != 0 || sdPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var sdGuard = new SafeLocalAllocHandle(sdPtr);
+        ReadOnlySpan<uint> allowedMasks = singleInstance
+            ? [PipeSingleInstanceAccessMask]
+            : [PipeMultiInstanceAccessMask];
+        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks, allowOiciFlags: false);
+    }
+
+    /// <summary>
+    /// Query a live kernel object handle via <c>GetSecurityInfo</c> and verify its
+    /// binary owner SID directly with <c>EqualSid</c>.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool VerifyHandleOwnerSid(SafeHandle handle, int objectType, string expectedSid)
+    {
+        if (!OperatingSystem.IsWindows() || !IsValidSid(expectedSid))
+        {
+            return false;
+        }
+        var secInfo = NativeMethods.OwnerSecurityInformation | NativeMethods.DaclSecurityInformation;
+        var rc = NativeMethods.GetSecurityInfo(
+            handle.DangerousGetHandle(),
+            objectType,
+            secInfo,
+            out _,
+            out _,
+            out _,
+            out _,
+            out var sdPtr);
+        if (rc != 0 || sdPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+        using var sdGuard = new SafeLocalAllocHandle(sdPtr);
+        return ValidateRequiredOwnerSdWin32(sdPtr, expectedSid.Trim());
+    }
+
     [SupportedOSPlatform("windows")]
     public static bool VerifyPathNoReparseAndOwnerDacl(string path, string expectedSid)
     {
@@ -537,8 +895,23 @@ public static class WindowsSecurityPrimitives
             {
                 return false;
             }
-            var sddl = ReadPathOwnerAndDaclSddl(path);
-            return ValidateUserOnlyFsSddl(sddl, expectedSid);
+            var secInfo = NativeMethods.OwnerSecurityInformation | NativeMethods.DaclSecurityInformation;
+            var rc = NativeMethods.GetNamedSecurityInfoW(
+                path,
+                NativeMethods.SeFileObject,
+                secInfo,
+                out _,
+                out _,
+                out _,
+                out _,
+                out var sdPtr);
+            if (rc != 0 || sdPtr == IntPtr.Zero)
+            {
+                return false;
+            }
+            using var sdGuard = new SafeLocalAllocHandle(sdPtr);
+            ReadOnlySpan<uint> allowedMasks = [FsGenericAllAccessMask, FsFileAllAccessMask];
+            return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks, allowOiciFlags: true);
         }
         catch
         {
@@ -804,6 +1177,16 @@ public static class WindowsSecurityPrimitives
         internal const uint SddlRevision1 = 1;
         internal const uint OwnerSecurityInformation = 0x00000001;
         internal const uint DaclSecurityInformation = 0x00000004;
+        internal const ushort SeDaclPresent = 0x0004;
+        internal const ushort SeDaclDefaulted = 0x0008;
+        internal const ushort SeSaclPresent = 0x0010;
+        internal const ushort SeDaclAutoInheritReq = 0x0100;
+        internal const ushort SeDaclAutoInherited = 0x0400;
+        internal const ushort SeDaclProtected = 0x1000;
+        internal const int AclSizeInformation = 2;
+        internal const byte AccessAllowedAceType = 0;
+        internal const byte ObjectInheritAce = 0x01;
+        internal const byte ContainerInheritAce = 0x02;
         internal const int SeFileObject = 1;
         internal const int SeKernelObject = 6;
         internal const uint ProcessQueryLimitedInformation = 0x1000;
@@ -845,6 +1228,30 @@ public static class WindowsSecurityPrimitives
         {
             public uint LowPart;
             public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ACL_SIZE_INFORMATION
+        {
+            public uint AceCount;
+            public uint AclBytesInUse;
+            public uint AclBytesFree;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ACE_HEADER
+        {
+            public byte AceType;
+            public byte AceFlags;
+            public ushort AceSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ACCESS_ALLOWED_ACE
+        {
+            public ACE_HEADER Header;
+            public uint Mask;
+            public uint SidStart;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -896,6 +1303,55 @@ public static class WindowsSecurityPrimitives
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool ConvertSidToStringSidW(IntPtr Sid, out IntPtr StringSid);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ConvertStringSidToSidW(string StringSid, out IntPtr Sid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool EqualSid(IntPtr pSid1, IntPtr pSid2);
+
+        [DllImport("advapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsValidSid(IntPtr pSid);
+
+        [DllImport("advapi32.dll")]
+        internal static extern uint GetLengthSid(IntPtr pSid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetSecurityDescriptorOwner(
+            IntPtr pSecurityDescriptor,
+            out IntPtr pOwner,
+            [MarshalAs(UnmanagedType.Bool)] out bool lpbOwnerDefaulted);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetSecurityDescriptorControl(
+            IntPtr pSecurityDescriptor,
+            out ushort pControl,
+            out uint lpdwRevision);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetSecurityDescriptorDacl(
+            IntPtr pSecurityDescriptor,
+            [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclPresent,
+            out IntPtr pDacl,
+            [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclDefaulted);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetAclInformation(
+            IntPtr pAcl,
+            out ACL_SIZE_INFORMATION pAclInformation,
+            uint nAclInformationLength,
+            int dwAclInformationClass);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetAce(IntPtr pAcl, uint dwAceIndex, out IntPtr pAce);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         internal static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);

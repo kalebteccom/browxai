@@ -80,6 +80,108 @@ public sealed class WindowsHostAdaptersTests
         Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:S-1-5-18D:P(A;;0x001f0001;;;S-1-5-18)", SampleSid));
     }
 
+    [Fact]
+    public void SddlValidatorsResolveWellKnownAliasesAndRejectMismatchesAndBroadGrants()
+    {
+        const string baSid = "S-1-5-32-544";
+        const string sySid = "S-1-5-18";
+
+        // BA alias accepted ONLY for S-1-5-32-544.
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;0x12019b;;;BA)", baSid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;0x12019b;;;BA)", baSid, singleInstance: false));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;0x12019f;;;BA)", baSid, singleInstance: false));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;FRFW;;;BA)", baSid, singleInstance: false));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;FRFW;;;BA)", baSid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;0x12019b;;;BA)", SampleSid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:BAD:P(A;;0x12019b;;;BA)", sySid, singleInstance: true));
+
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", baSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;GA;;;BA)", baSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;OICI;FA;;;BA)", baSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", SampleSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", sySid));
+        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:BAD:P(A;;0x1f0001;;;BA)", baSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:BAD:P(A;;0x1f0001;;;BA)", SampleSid));
+
+        // SY alias accepted ONLY for S-1-5-18.
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:SYD:P(A;;0x12019b;;;SY)", sySid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:SYD:P(A;;0x12019b;;;SY)", SampleSid, singleInstance: true));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:SYD:P(A;;0x12019b;;;SY)", baSid, singleInstance: true));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:SYD:P(A;;FA;;;SY)", sySid));
+        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:SYD:P(A;;GA;;;SY)", sySid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:SYD:P(A;;FA;;;SY)", SampleSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:SYD:P(A;;FA;;;SY)", baSid));
+        Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:SYD:P(A;;0x1f0001;;;SY)", sySid));
+        Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:SYD:P(A;;0x1f0001;;;SY)", baSid));
+
+        // WD, AU, OW, CO, mismatched owner/trustee, extra ACEs, unprotected D:, D:PAI,
+        // deny ACE, empty/null DACL, SACL, OICI on pipe, and wider masks ALL refused.
+        var rejectedPipe = new[]
+        {
+            "D:P(A;;0x12019b;;;BA)",
+            "O:BAD:P(A;;0x12019b;;;SY)",
+            "O:SYD:P(A;;0x12019b;;;BA)",
+            "O:WDD:P(A;;0x12019b;;;WD)",
+            "O:AUD:P(A;;0x12019b;;;AU)",
+            "O:BAD:P(A;;0x12019b;;;OW)",
+            "O:BAD:P(A;;0x12019b;;;CO)",
+            "O:BAD:P(A;;0x12019b;;;BA)(A;;0x12019b;;;WD)",
+            "O:BAD:(A;;0x12019b;;;BA)",
+            "O:BAD:PAI(A;;0x12019b;;;BA)",
+            "O:BAD:P(D;;0x12019b;;;BA)",
+            "O:BAD:P",
+            "O:BAD:NO_ACCESS_CONTROL",
+            "O:BAD:P(A;;0x12019b;;;BA)S:(AU;FA;GA;;;WD)",
+            "O:BAD:P(A;OICI;0x12019b;;;BA)",
+            "O:BAD:P(A;;GA;;;BA)",
+            "O:BAD:P(A;;FA;;;BA)",
+            "O:BAD:P(A;;0x0016019b;;;BA)",
+        };
+        foreach (var bad in rejectedPipe)
+        {
+            foreach (var target in new[] { SampleSid, baSid, sySid })
+            {
+                Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(bad, target, singleInstance: true));
+                Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl(bad, target, singleInstance: false));
+            }
+        }
+
+        var rejectedFs = new[]
+        {
+            "D:P(A;;FA;;;BA)",
+            "O:WDD:P(A;;FA;;;WD)",
+            "O:AUD:P(A;;FA;;;AU)",
+            "O:BAD:P(A;;FA;;;OW)",
+            "O:BAD:P(A;;FA;;;CO)",
+            "O:BAD:P(A;;FA;;;BA)(A;;FA;;;WD)",
+            "O:BAD:(A;;FA;;;BA)",
+            "O:BAD:PAI(A;;FA;;;BA)",
+            "O:BAD:P(D;;FA;;;BA)",
+            "O:BAD:P",
+            "O:BAD:NO_ACCESS_CONTROL",
+            "O:BAD:P(A;;FA;;;BA)S:(AU;FA;GA;;;WD)",
+        };
+        foreach (var bad in rejectedFs)
+        {
+            foreach (var target in new[] { SampleSid, baSid, sySid })
+            {
+                Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(bad, target));
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            const string domainAdmin500 = "S-1-5-21-3623811015-3361044348-30300820-500";
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019b;;;LA)", domainAdmin500, singleInstance: true));
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;0x12019b;;;LA)", SampleSid, singleInstance: true));
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", domainAdmin500));
+            Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;GA;;;LA)", domainAdmin500));
+            Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", SampleSid));
+            Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;0x1f0001;;;LA)", domainAdmin500));
+            Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;0x1f0001;;;LA)", SampleSid));
+        }
+    }
+
     // --- WindowsPathResolver canonicalization & UNC/ADS refusal ---
 
     [Fact]

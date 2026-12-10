@@ -234,11 +234,23 @@ pub enum PipeInstanceMode {
 /// `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, and `FILE_CREATE_PIPE_INSTANCE`).
 pub const PIPE_SINGLE_INSTANCE_ACCESS_SDDL: &str = "0x0012019b";
 
+/// Exact numeric Win32 access mask for single-instance named pipes (`0x0012019b`).
+pub const PIPE_SINGLE_INSTANCE_ACCESS_MASK: u32 = 0x0012_019b;
+
 /// Narrowed named-pipe access mask for multi-instance listener pipes:
 /// `FILE_GENERIC_READ | FILE_GENERIC_WRITE` (`0x0012019f`, SDDL `FRFW`), which
 /// adds only `FILE_CREATE_PIPE_INSTANCE` while still omitting `WRITE_DAC`,
 /// `WRITE_OWNER`, and `DELETE`.
 pub const PIPE_MULTI_INSTANCE_ACCESS_SDDL: &str = "0x0012019f";
+
+/// Exact numeric Win32 access mask for multi-instance named pipes (`0x0012019f`, `FRFW`).
+pub const PIPE_MULTI_INSTANCE_ACCESS_MASK: u32 = 0x0012_019f;
+
+/// `GENERIC_ALL` (`GA`) access mask (`0x10000000`) used in owner-only NTFS DACLs.
+pub const FS_GENERIC_ALL_ACCESS_MASK: u32 = 0x1000_0000;
+
+/// `FILE_ALL_ACCESS` (`FA`) access mask (`0x001f01ff`) expanded by NTFS for `GA`.
+pub const FS_FILE_ALL_ACCESS_MASK: u32 = 0x001f_01ff;
 
 /// Build a protected DACL SDDL string granting Generic All ONLY to `user_sid`
 /// for private NTFS files and directories (`D:P(A;;GA;;;<sid>)`).
@@ -279,13 +291,145 @@ pub fn build_pipe_owner_and_dacl_sddl(
     Ok(format!("O:{canonical}D:P(A;;{rights};;;{canonical})"))
 }
 
+#[cfg(not(windows))]
+fn is_domain_rid_sid(canonical_sid: &str, expected_rid: &str) -> bool {
+    let parts: Vec<&str> = canonical_sid.split('-').collect();
+    parts.len() == 8
+        && parts[0] == "S"
+        && parts[1] == "1"
+        && parts[2] == "5"
+        && parts[3] == "21"
+        && parts[7] == expected_rid
+}
+
+#[cfg(not(windows))]
+fn portable_sddl_sid_matches(token: &str, canonical_expected_sid: &str) -> bool {
+    if token.eq_ignore_ascii_case(canonical_expected_sid) {
+        return true;
+    }
+    match token.to_ascii_uppercase().as_str() {
+        "SY" => canonical_expected_sid == "S-1-5-18",
+        "BA" => canonical_expected_sid == "S-1-5-32-544",
+        "BU" => canonical_expected_sid == "S-1-5-32-545",
+        "BG" => canonical_expected_sid == "S-1-5-32-546",
+        "WD" => canonical_expected_sid == "S-1-1-0",
+        "AU" => canonical_expected_sid == "S-1-5-11",
+        "OW" => canonical_expected_sid == "S-1-3-4",
+        "CO" => canonical_expected_sid == "S-1-3-0",
+        "LS" => canonical_expected_sid == "S-1-5-19",
+        "NS" => canonical_expected_sid == "S-1-5-20",
+        "LA" => is_domain_rid_sid(canonical_expected_sid, "500"),
+        "LG" => is_domain_rid_sid(canonical_expected_sid, "501"),
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn parse_sddl_access_mask(rights: &str) -> Option<u32> {
+    if let Some(hex) = rights
+        .strip_prefix("0x")
+        .or_else(|| rights.strip_prefix("0X"))
+    {
+        if hex.is_empty() || hex.len() > 8 {
+            return None;
+        }
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    match rights.to_ascii_uppercase().as_str() {
+        "GA" => Some(FS_GENERIC_ALL_ACCESS_MASK),
+        "FA" => Some(FS_FILE_ALL_ACCESS_MASK),
+        "FRFW" => Some(PIPE_MULTI_INSTANCE_ACCESS_MASK),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn validate_sddl_portable(
+    sddl: &str,
+    expected_sid: &str,
+    allowed_masks: &[u32],
+    require_owner: bool,
+) -> Result<(), String> {
+    let sid = expected_sid.trim();
+    if !is_valid_sid(sid) {
+        return Err("invalid expected Windows SID.".to_string());
+    }
+    if sddl.is_empty() || sddl.trim() != sddl || sddl.contains('\0') {
+        return Err("invalid SDDL string.".to_string());
+    }
+    let canonical = sid.to_ascii_uppercase();
+    if sddl.contains("S:") {
+        return Err("SACL section is not allowed.".to_string());
+    }
+
+    let Some(d_idx) = sddl.find("D:") else {
+        return Err("SDDL is missing a DACL section.".to_string());
+    };
+    let prefix = &sddl[..d_idx];
+    if prefix.is_empty() {
+        if require_owner {
+            return Err("SDDL is missing required owner prefix.".to_string());
+        }
+    } else {
+        let Some(after_o) = prefix.strip_prefix("O:") else {
+            return Err("SDDL has unexpected section before DACL.".to_string());
+        };
+        let owner_token = match after_o.find("G:") {
+            Some(g_idx) => &after_o[..g_idx],
+            None => after_o,
+        };
+        if owner_token.is_empty() || !portable_sddl_sid_matches(owner_token, &canonical) {
+            return Err("SDDL owner SID does not match expected user SID.".to_string());
+        }
+    }
+
+    let dacl_section = &sddl[d_idx..];
+    let Some(aces_str) = dacl_section.strip_prefix("D:P(") else {
+        return Err("SDDL DACL is not strictly protected D:P.".to_string());
+    };
+    let Some(ace_inner) = aces_str.strip_suffix(')') else {
+        return Err("SDDL DACL has malformed ACE terminator.".to_string());
+    };
+    // Reject multiple ACEs (any extra '(' or ')').
+    if ace_inner.contains('(') || ace_inner.contains(')') {
+        return Err("SDDL DACL must contain exactly one ACE.".to_string());
+    }
+    let fields: Vec<&str> = ace_inner.split(';').collect();
+    if fields.len() != 6 {
+        return Err("SDDL ACE must have exactly 6 fields.".to_string());
+    }
+    // (AceType;AceFlags;Rights;ObjectGuid;InheritObjectGuid;AccountSid)
+    if !fields[0].eq_ignore_ascii_case("A")
+        || !fields[1].is_empty()
+        || !fields[3].is_empty()
+        || !fields[4].is_empty()
+    {
+        return Err("SDDL ACE has disallowed type, flags, or object GUID.".to_string());
+    }
+    let Some(mask) = parse_sddl_access_mask(fields[2]) else {
+        return Err("SDDL ACE has unrecognized access mask.".to_string());
+    };
+    if !allowed_masks.contains(&mask) {
+        return Err("SDDL ACE access mask does not match expected policy.".to_string());
+    }
+    if !portable_sddl_sid_matches(fields[5], &canonical) {
+        return Err("SDDL ACE trustee SID does not match expected user SID.".to_string());
+    }
+    Ok(())
+}
+
 /// Verify a named-pipe SDDL string grants ONLY the exact narrowed owner-only
 /// `D:P` access mask required for `mode`:
 /// - `SingleInstance`: strictly `0x0012019b` (rejects `0x0012019f`/`FRFW`)
 /// - `MultiInstance`: strictly `0x0012019f` / `FRFW` (rejects `0x0012019b`)
 ///
-/// Always rejects `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, `D:PAI`,
-/// and any wildcard/group/secondary ACEs.
+/// On Windows, parses the SDDL with `ConvertStringSecurityDescriptorToSecurityDescriptorW`
+/// and verifies binary `SECURITY_DESCRIPTOR` control bits, single ACE, exact access mask,
+/// and `EqualSid` for both owner and ACE trustee (handling Windows SDDL aliases such as
+/// `LA`, `BA`, and `SY`).
+///
+/// Always rejects missing `O:` owner, `GA`, `FA`, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`,
+/// `D:PAI`, `S:` SACLs, deny/audit ACEs, and any wildcard/group/secondary ACEs.
 pub fn validate_user_only_pipe_sddl(
     sddl: &str,
     expected_sid: &str,
@@ -295,22 +439,24 @@ pub fn validate_user_only_pipe_sddl(
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
-    let canonical = sid.to_ascii_uppercase();
-    let allowed: &[&str] = match mode {
-        PipeInstanceMode::SingleInstance => &[PIPE_SINGLE_INSTANCE_ACCESS_SDDL, "0x12019b"],
-        PipeInstanceMode::MultiInstance => &[PIPE_MULTI_INSTANCE_ACCESS_SDDL, "0x12019f", "FRFW"],
+    let expected_mask = match mode {
+        PipeInstanceMode::SingleInstance => PIPE_SINGLE_INSTANCE_ACCESS_MASK,
+        PipeInstanceMode::MultiInstance => PIPE_MULTI_INSTANCE_ACCESS_MASK,
     };
-    for rights in allowed {
-        let dacl = format!("D:P(A;;{rights};;;{canonical})");
-        let owned = format!("O:{canonical}{dacl}");
-        if sddl.eq_ignore_ascii_case(&dacl) || sddl.eq_ignore_ascii_case(&owned) {
-            return Ok(());
+    let ok = {
+        #[cfg(windows)]
+        {
+            server::validate_sddl_via_win32(sddl, sid, &[expected_mask], true)
         }
-    }
-    Err(
+        #[cfg(not(windows))]
+        {
+            validate_sddl_portable(sddl, sid, &[expected_mask], true)
+        }
+    };
+    ok.map_err(|_| {
         "refusing non-owner-only or wrong-mode pipe SDDL (expected strict narrowed protected D:P DACL)."
-            .to_string(),
-    )
+            .to_string()
+    })
 }
 
 /// Verify an SDDL string grants access exclusively to `expected_sid` with a
@@ -325,13 +471,19 @@ pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), Str
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
-    let canonical = sid.to_ascii_uppercase();
-    let expected_dacl = format!("D:P(A;;GA;;;{canonical})");
-    let expected_owned = format!("O:{canonical}{expected_dacl}");
-    if sddl == expected_dacl || sddl == expected_owned {
-        return Ok(());
-    }
-    Err("refusing non-owner-only pipe SDDL (expected strict protected D:P DACL).".to_string())
+    let ok = {
+        #[cfg(windows)]
+        {
+            server::validate_sddl_via_win32(sddl, sid, &[FS_GENERIC_ALL_ACCESS_MASK], false)
+        }
+        #[cfg(not(windows))]
+        {
+            validate_sddl_portable(sddl, sid, &[FS_GENERIC_ALL_ACCESS_MASK], false)
+        }
+    };
+    ok.map_err(|_| {
+        "refusing non-owner-only pipe SDDL (expected strict protected D:P DACL).".to_string()
+    })
 }
 
 /// Verify an NTFS file/directory read-back SDDL string grants access exclusively
@@ -345,13 +497,19 @@ pub fn validate_user_only_fs_sddl(sddl: &str, expected_sid: &str) -> Result<(), 
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
-    let canonical = sid.to_ascii_uppercase();
-    let expected_fa = format!("D:P(A;;FA;;;{canonical})");
-    let expected_owned_fa = format!("O:{canonical}{expected_fa}");
-    if sddl == expected_fa || sddl == expected_owned_fa {
-        return Ok(());
-    }
-    Err("refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string())
+    let ok = {
+        #[cfg(windows)]
+        {
+            server::validate_sddl_via_win32(sddl, sid, &[FS_FILE_ALL_ACCESS_MASK], false)
+        }
+        #[cfg(not(windows))]
+        {
+            validate_sddl_portable(sddl, sid, &[FS_FILE_ALL_ACCESS_MASK], false)
+        }
+    };
+    ok.map_err(|_| {
+        "refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string()
+    })
 }
 
 /// Constant-format check that the connecting peer's SID equals our user SID.
@@ -473,7 +631,7 @@ pub mod server {
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::ptr;
 
-    use windows::core::{PCWSTR, PWSTR};
+    use windows::core::{BOOL, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
         ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED,
@@ -481,15 +639,20 @@ pub mod server {
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+        ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
     };
     use windows::Win32::Security::Cryptography::{
         BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     };
     use windows::Win32::Security::{
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenHasRestrictions,
-        TokenIntegrityLevel, TokenIsAppContainer, TokenUser, PSECURITY_DESCRIPTOR,
-        SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+        AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetLengthSid,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+        TokenHasRestrictions, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT,
+        SE_DACL_PROTECTED, SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -514,11 +677,248 @@ pub mod server {
     use crate::sha256::encode_lower_hex;
 
     use super::{
-        build_owner_and_dacl_sddl, build_pipe_owner_and_dacl_sddl, redacted_pipe_label,
-        validate_pipe_name, validate_user_only_pipe_sddl, validate_user_only_sddl,
-        verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity, PipeInstanceMode,
+        build_owner_and_dacl_sddl, build_pipe_owner_and_dacl_sddl, is_valid_sid,
+        redacted_pipe_label, validate_pipe_name, validate_user_only_pipe_sddl,
+        validate_user_only_sddl, verify_peer_security, ExpectedPeerPolicy, PeerTokenSecurity,
+        PipeInstanceMode, FS_FILE_ALL_ACCESS_MASK, FS_GENERIC_ALL_ACCESS_MASK,
+        PIPE_MULTI_INSTANCE_ACCESS_MASK, PIPE_SINGLE_INSTANCE_ACCESS_MASK,
         SECURITY_MANDATORY_MEDIUM_RID,
     };
+
+    const ACCESS_ALLOWED_ACE_TYPE_VALUE: u8 = 0;
+
+    /// Validate a binary Win32 `SECURITY_DESCRIPTOR` directly using `EqualSid`,
+    /// `GetSecurityDescriptorControl`, `GetSecurityDescriptorOwner`,
+    /// `GetSecurityDescriptorDacl`, `GetAclInformation`, and `GetAce`.
+    ///
+    /// Enforces:
+    /// - `SE_DACL_PRESENT` and `SE_DACL_PROTECTED` (`D:P`)
+    /// - Rejects `SE_DACL_AUTO_INHERITED` (`D:PAI`), `SE_DACL_AUTO_INHERIT_REQ` (`D:PAR`),
+    ///   `SE_DACL_DEFAULTED`, and `SE_SACL_PRESENT` (`S:`)
+    /// - Owner SID (required when `require_owner` is true, and always verified when present)
+    ///   is non-defaulted, valid, and `EqualSid(owner_sid, expected_sid)` is true
+    /// - Non-null DACL with `AceCount == 1`
+    /// - Single ACE is `ACCESS_ALLOWED_ACE_TYPE`, `AceFlags == 0`, exact access mask in
+    ///   `allowed_masks`, and `EqualSid(ace_trustee_sid, expected_sid)` is true
+    pub(crate) fn verify_security_descriptor_against_sid(
+        sd: PSECURITY_DESCRIPTOR,
+        expected_sid: &str,
+        allowed_masks: &[u32],
+        require_owner: bool,
+    ) -> Result<(), String> {
+        if sd.0.is_null() {
+            return Err("security descriptor pointer is null.".to_string());
+        }
+        let trimmed = expected_sid.trim();
+        if !is_valid_sid(trimmed) {
+            return Err("invalid expected Windows SID.".to_string());
+        }
+        let sid_wide = to_wide_nul(trimmed);
+        let mut expected_psid = PSID(ptr::null_mut());
+        // SAFETY: `sid_wide` is NUL-terminated UTF-16; `expected_psid` is guarded by LocalAllocGuard.
+        unsafe { ConvertStringSidToSidW(PCWSTR(sid_wide.as_ptr()), &mut expected_psid) }
+            .map_err(|_| "ConvertStringSidToSidW failed for expected SID.".to_string())?;
+        let _expected_sid_guard = LocalAllocGuard(HLOCAL(expected_psid.0));
+        // SAFETY: `expected_psid` is valid for the lifetime of `_expected_sid_guard`.
+        if expected_psid.0.is_null() || !unsafe { IsValidSid(expected_psid) }.as_bool() {
+            return Err("expected Windows SID failed IsValidSid.".to_string());
+        }
+
+        let mut control: u16 = 0;
+        let mut revision: u32 = 0;
+        // SAFETY: `sd` is a valid security descriptor for the duration of this call.
+        unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) }
+            .map_err(|_| "GetSecurityDescriptorControl failed.".to_string())?;
+        if (control & SE_DACL_PRESENT.0) == 0 || (control & SE_DACL_PROTECTED.0) == 0 {
+            return Err("security descriptor lacks protected D:P DACL.".to_string());
+        }
+        if (control & SE_DACL_AUTO_INHERITED.0) != 0
+            || (control & SE_DACL_AUTO_INHERIT_REQ.0) != 0
+            || (control & SE_DACL_DEFAULTED.0) != 0
+            || (control & SE_SACL_PRESENT.0) != 0
+        {
+            return Err("security descriptor has forbidden control flags.".to_string());
+        }
+
+        let mut owner_sid = PSID(ptr::null_mut());
+        let mut owner_defaulted = BOOL(0);
+        // SAFETY: `sd` is valid; `owner_sid` points inside `sd`.
+        unsafe { GetSecurityDescriptorOwner(sd, &mut owner_sid, &mut owner_defaulted) }
+            .map_err(|_| "GetSecurityDescriptorOwner failed.".to_string())?;
+        if owner_defaulted.as_bool() {
+            return Err("security descriptor owner must not be defaulted.".to_string());
+        }
+        if owner_sid.0.is_null() {
+            if require_owner {
+                return Err("security descriptor is missing required owner SID.".to_string());
+            }
+        } else {
+            // SAFETY: both SIDs are valid pointers checked above.
+            if !unsafe { IsValidSid(owner_sid) }.as_bool()
+                || unsafe { EqualSid(owner_sid, expected_psid) }.is_err()
+            {
+                return Err(
+                    "security descriptor owner SID does not match expected user.".to_string(),
+                );
+            }
+        }
+
+        let mut dacl_present = BOOL(0);
+        let mut dacl_ptr: *mut ACL = ptr::null_mut();
+        let mut dacl_defaulted = BOOL(0);
+        // SAFETY: `sd` is valid; `dacl_ptr` points inside `sd` when present.
+        unsafe {
+            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl_ptr, &mut dacl_defaulted)
+        }
+        .map_err(|_| "GetSecurityDescriptorDacl failed.".to_string())?;
+        if !dacl_present.as_bool() || dacl_defaulted.as_bool() || dacl_ptr.is_null() {
+            return Err("security descriptor DACL is absent, defaulted, or null.".to_string());
+        }
+
+        let mut size_info = ACL_SIZE_INFORMATION::default();
+        // SAFETY: `dacl_ptr` is non-null and valid inside `sd`.
+        unsafe {
+            GetAclInformation(
+                dacl_ptr,
+                (&mut size_info as *mut ACL_SIZE_INFORMATION).cast::<c_void>(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        }
+        .map_err(|_| "GetAclInformation failed.".to_string())?;
+        if size_info.AceCount != 1 {
+            return Err("security descriptor DACL must contain exactly one ACE.".to_string());
+        }
+
+        let mut ace_ptr: *mut c_void = ptr::null_mut();
+        // SAFETY: `AceCount == 1`, so index 0 is in bounds.
+        unsafe { GetAce(dacl_ptr, 0, &mut ace_ptr) }
+            .map_err(|_| "GetAce(0) failed.".to_string())?;
+        if ace_ptr.is_null() {
+            return Err("GetAce(0) returned null.".to_string());
+        }
+
+        // SAFETY: `ace_ptr` points to a valid Win32 ACE starting with `ACE_HEADER`.
+        let header = unsafe { *(ace_ptr.cast::<ACE_HEADER>()) };
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE_VALUE {
+            return Err("DACL ACE must be ACCESS_ALLOWED_ACE_TYPE.".to_string());
+        }
+        if header.AceFlags != 0 {
+            return Err("DACL ACE must not carry inheritance or unexpected flags.".to_string());
+        }
+        if (header.AceSize as usize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>() {
+            return Err("DACL ACE size is smaller than ACCESS_ALLOWED_ACE.".to_string());
+        }
+
+        // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` and `AceSize >= size_of::<ACCESS_ALLOWED_ACE>()`.
+        let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+        if !allowed_masks.contains(&ace.Mask) {
+            return Err("DACL ACE access mask does not match expected policy.".to_string());
+        }
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        let trustee_sid = PSID(ptr::addr_of!(ace.SidStart) as *mut c_void);
+        // SAFETY: `trustee_sid` points to inline SID at `SidStart` inside the ACE buffer.
+        if !unsafe { IsValidSid(trustee_sid) }.as_bool() {
+            return Err("DACL ACE trustee SID is invalid.".to_string());
+        }
+        let trustee_len = unsafe { GetLengthSid(trustee_sid) } as usize;
+        if (header.AceSize as usize) < sid_offset.saturating_add(trustee_len) {
+            return Err("DACL ACE size does not cover inline trustee SID.".to_string());
+        }
+        // SAFETY: both `trustee_sid` and `expected_psid` passed `IsValidSid`.
+        if unsafe { EqualSid(trustee_sid, expected_psid) }.is_err() {
+            return Err("DACL ACE trustee SID does not match expected user.".to_string());
+        }
+        Ok(())
+    }
+
+    /// Parse `sddl` via `ConvertStringSecurityDescriptorToSecurityDescriptorW` and
+    /// validate its binary `SECURITY_DESCRIPTOR` using `EqualSid`.
+    pub(crate) fn validate_sddl_via_win32(
+        sddl: &str,
+        expected_sid: &str,
+        allowed_masks: &[u32],
+        require_owner: bool,
+    ) -> Result<(), String> {
+        if sddl.is_empty() || sddl.trim() != sddl || sddl.contains('\0') {
+            return Err("invalid SDDL string.".to_string());
+        }
+        let sddl_wide = to_wide_nul(sddl);
+        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+        // SAFETY: `sddl_wide` is NUL-terminated UTF-16; `sd` is guarded by SecurityDescriptorGuard.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl_wide.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        }
+        .map_err(|_| "ConvertStringSecurityDescriptorToSecurityDescriptorW failed.".to_string())?;
+        let sd_guard = SecurityDescriptorGuard(sd);
+        verify_security_descriptor_against_sid(
+            sd_guard.0,
+            expected_sid,
+            allowed_masks,
+            require_owner,
+        )
+    }
+
+    /// Validate a binary NTFS `SECURITY_DESCRIPTOR` directly from `GetNamedSecurityInfoW`
+    /// requiring explicit matching owner (`EqualSid`) and strict protected `D:P` DACL
+    /// (`GA` or `FA`).
+    pub fn verify_fs_security_descriptor(
+        sd: PSECURITY_DESCRIPTOR,
+        expected_sid: &str,
+    ) -> Result<(), String> {
+        verify_security_descriptor_against_sid(
+            sd,
+            expected_sid,
+            &[FS_GENERIC_ALL_ACCESS_MASK, FS_FILE_ALL_ACCESS_MASK],
+            true,
+        )
+        .map_err(|_| {
+            "refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string()
+        })
+    }
+
+    /// Query a live named-pipe kernel handle via `GetSecurityInfo` and verify its
+    /// binary `SECURITY_DESCRIPTOR` directly using `EqualSid` for owner and single ACE.
+    pub fn verify_pipe_handle_security_descriptor(
+        handle: HANDLE,
+        expected_sid: &str,
+        mode: PipeInstanceMode,
+    ) -> Result<(), String> {
+        let mut sd = PSECURITY_DESCRIPTOR(ptr::null_mut());
+        let flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        // SAFETY: `handle` is an open kernel object handle; `sd` is guarded by LocalAllocGuard.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                flags,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut sd),
+            )
+        };
+        if status.0 != 0 || sd.0.is_null() {
+            return Err(format!("GetSecurityInfo failed (err={}).", status.0));
+        }
+        let _sd_guard = LocalAllocGuard(HLOCAL(sd.0));
+        let expected_mask = match mode {
+            PipeInstanceMode::SingleInstance => PIPE_SINGLE_INSTANCE_ACCESS_MASK,
+            PipeInstanceMode::MultiInstance => PIPE_MULTI_INSTANCE_ACCESS_MASK,
+        };
+        verify_security_descriptor_against_sid(sd, expected_sid, &[expected_mask], true).map_err(
+            |_| {
+                "refusing non-owner-only or wrong-mode pipe SDDL (expected strict narrowed protected D:P DACL)."
+                    .to_string()
+            },
+        )
+    }
 
     pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1857,5 +2257,283 @@ mod tests {
             verify_peer_identity(SAMPLE_SID, "S-1-5-21-100-200-300-9999", 1, 1, None, 4242)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn validates_sddl_well_known_aliases_and_rejects_mismatches_and_broad_grants() {
+        const BA_SID: &str = "S-1-5-32-544";
+        const SY_SID: &str = "S-1-5-18";
+
+        // BA alias matches ONLY S-1-5-32-544.
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;0x12019b;;;BA)",
+            BA_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;0x12019b;;;BA)",
+            BA_SID,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_err());
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;0x12019f;;;BA)",
+            BA_SID,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;FRFW;;;BA)",
+            BA_SID,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;0x12019b;;;BA)",
+            SAMPLE_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_pipe_sddl(
+            "O:BAD:P(A;;0x12019b;;;BA)",
+            SY_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_fs_sddl("O:BAD:P(A;;FA;;;BA)", BA_SID).is_ok());
+        assert!(validate_user_only_fs_sddl("O:BAD:P(A;;GA;;;BA)", BA_SID).is_ok());
+        assert!(validate_user_only_fs_sddl("O:BAD:P(A;;FA;;;BA)", SAMPLE_SID).is_err());
+        assert!(validate_user_only_fs_sddl("O:BAD:P(A;;FA;;;BA)", SY_SID).is_err());
+
+        // SY alias matches ONLY S-1-5-18.
+        assert!(validate_user_only_pipe_sddl(
+            "O:SYD:P(A;;0x12019b;;;SY)",
+            SY_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:SYD:P(A;;0x12019b;;;SY)",
+            SAMPLE_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_pipe_sddl(
+            "O:SYD:P(A;;0x12019b;;;SY)",
+            BA_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_fs_sddl("O:SYD:P(A;;FA;;;SY)", SY_SID).is_ok());
+        assert!(validate_user_only_fs_sddl("O:SYD:P(A;;GA;;;SY)", SY_SID).is_ok());
+        assert!(validate_user_only_fs_sddl("O:SYD:P(A;;FA;;;SY)", SAMPLE_SID).is_err());
+        assert!(validate_user_only_fs_sddl("O:SYD:P(A;;FA;;;SY)", BA_SID).is_err());
+
+        // Missing O:, mismatched owner vs trustee, WD/AU/OW/CO, extra ACEs, unprotected D:,
+        // D:PAI, deny ACE, empty/null DACL, SACL, and wider masks are ALL refused.
+        let rejected_pipe = [
+            "D:P(A;;0x12019b;;;BA)",
+            "O:BAD:P(A;;0x12019b;;;SY)",
+            "O:SYD:P(A;;0x12019b;;;BA)",
+            "O:WDD:P(A;;0x12019b;;;WD)",
+            "O:AUD:P(A;;0x12019b;;;AU)",
+            "O:BAD:P(A;;0x12019b;;;OW)",
+            "O:BAD:P(A;;0x12019b;;;CO)",
+            "O:BAD:P(A;;0x12019b;;;BA)(A;;0x12019b;;;WD)",
+            "O:BAD:(A;;0x12019b;;;BA)",
+            "O:BAD:PAI(A;;0x12019b;;;BA)",
+            "O:BAD:P(D;;0x12019b;;;BA)",
+            "O:BAD:P",
+            "O:BAD:NO_ACCESS_CONTROL",
+            "O:BAD:P(A;;0x12019b;;;BA)S:(AU;FA;GA;;;WD)",
+            "O:BAD:P(A;;GA;;;BA)",
+            "O:BAD:P(A;;FA;;;BA)",
+            "O:BAD:P(A;;0x0016019b;;;BA)",
+        ];
+        for bad in rejected_pipe {
+            for target_sid in [SAMPLE_SID, BA_SID, SY_SID] {
+                assert!(
+                    validate_user_only_pipe_sddl(bad, target_sid, PipeInstanceMode::SingleInstance)
+                        .is_err(),
+                    "SingleInstance pipe validator must reject {bad} for {target_sid}"
+                );
+                assert!(
+                    validate_user_only_pipe_sddl(bad, target_sid, PipeInstanceMode::MultiInstance)
+                        .is_err(),
+                    "MultiInstance pipe validator must reject {bad} for {target_sid}"
+                );
+            }
+        }
+
+        let rejected_fs = [
+            "O:WDD:P(A;;FA;;;WD)",
+            "O:AUD:P(A;;FA;;;AU)",
+            "O:BAD:P(A;;FA;;;OW)",
+            "O:BAD:P(A;;FA;;;CO)",
+            "O:BAD:P(A;;FA;;;BA)(A;;FA;;;WD)",
+            "O:BAD:(A;;FA;;;BA)",
+            "O:BAD:PAI(A;;FA;;;BA)",
+            "O:BAD:P(D;;FA;;;BA)",
+            "O:BAD:P",
+            "O:BAD:NO_ACCESS_CONTROL",
+            "O:BAD:P(A;;FA;;;BA)S:(AU;FA;GA;;;WD)",
+        ];
+        for bad in rejected_fs {
+            for target_sid in [SAMPLE_SID, BA_SID, SY_SID] {
+                assert!(
+                    validate_user_only_fs_sddl(bad, target_sid).is_err(),
+                    "FS validator must reject {bad} for {target_sid}"
+                );
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn portable_sddl_validator_handles_la_rid_500_alias() {
+        const DOMAIN_ADMIN_500: &str = "S-1-5-21-3623811015-3361044348-30300820-500";
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;0x12019b;;;LA)",
+            DOMAIN_ADMIN_500,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;0x12019b;;;LA)",
+            SAMPLE_SID,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_fs_sddl("O:LAD:P(A;;FA;;;LA)", DOMAIN_ADMIN_500).is_ok());
+        assert!(validate_user_only_fs_sddl("O:LAD:P(A;;GA;;;LA)", DOMAIN_ADMIN_500).is_ok());
+        assert!(validate_user_only_fs_sddl("O:LAD:P(A;;FA;;;LA)", SAMPLE_SID).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_sddl_equal_sid_resolves_local_admin_la_alias_strictly() {
+        use std::ffi::c_void;
+        use std::ptr;
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::HLOCAL;
+        use windows::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSidToSidW,
+        };
+        use windows::Win32::Security::PSID;
+
+        // Resolve the machine's actual local Administrator RID-500 numeric SID (S-1-5-21-...-500).
+        let la_wide = server::to_wide_nul("LA");
+        let mut la_psid = PSID(ptr::null_mut());
+        unsafe { ConvertStringSidToSidW(PCWSTR(la_wide.as_ptr()), &mut la_psid) }
+            .expect("ConvertStringSidToSidW(LA)");
+        let _la_guard = server::LocalAllocGuard(HLOCAL(la_psid.0));
+        let mut la_str_wide = PWSTR::null();
+        unsafe { ConvertSidToStringSidW(la_psid, &mut la_str_wide) }
+            .expect("ConvertSidToStringSidW(LA)");
+        let _la_str_guard = server::LocalAllocGuard(HLOCAL(la_str_wide.0.cast::<c_void>()));
+        let local_admin_sid = unsafe { la_str_wide.to_string() }.expect("UTF-16 LA SID");
+        assert!(
+            local_admin_sid.starts_with("S-1-5-21-") && local_admin_sid.ends_with("-500"),
+            "expected numeric S-1-5-21-...-500 local admin SID, got {local_admin_sid}"
+        );
+
+        // Accepted when expected_sid equals this machine's real local Administrator RID-500 SID.
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;0x12019b;;;LA)",
+            &local_admin_sid,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;0x12019b;;;LA)",
+            &local_admin_sid,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_err());
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;0x12019f;;;LA)",
+            &local_admin_sid,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;FRFW;;;LA)",
+            &local_admin_sid,
+            PipeInstanceMode::MultiInstance
+        )
+        .is_ok());
+        assert!(validate_user_only_pipe_sddl(
+            "O:LAD:P(A;;FRFW;;;LA)",
+            &local_admin_sid,
+            PipeInstanceMode::SingleInstance
+        )
+        .is_err());
+        assert!(validate_user_only_fs_sddl("O:LAD:P(A;;FA;;;LA)", &local_admin_sid).is_ok());
+        assert!(validate_user_only_fs_sddl("O:LAD:P(A;;GA;;;LA)", &local_admin_sid).is_ok());
+
+        // Refused for any other user SID, including a foreign domain's RID-500 SID, BA, SY, and current user if non-500.
+        let foreign_rid_500 = "S-1-5-21-111-222-333-500";
+        let current_sid = server::current_user_sid().expect("current_user_sid");
+        let mut wrong_sids = vec![SAMPLE_SID, foreign_rid_500, "S-1-5-32-544", "S-1-5-18"];
+        if !current_sid.eq_ignore_ascii_case(&local_admin_sid) {
+            wrong_sids.push(&current_sid);
+        }
+        for wrong in wrong_sids {
+            assert!(
+                validate_user_only_pipe_sddl(
+                    "O:LAD:P(A;;0x12019b;;;LA)",
+                    wrong,
+                    PipeInstanceMode::SingleInstance
+                )
+                .is_err(),
+                "LA pipe SDDL must be refused for {wrong}"
+            );
+            assert!(
+                validate_user_only_fs_sddl("O:LAD:P(A;;FA;;;LA)", wrong).is_err(),
+                "LA NTFS SDDL must be refused for {wrong}"
+            );
+        }
+
+        // Refused even for local_admin_sid when DACL is unprotected, inherited, multi-ACE,
+        // uses OW/WD/AU, has a deny ACE, or grants a wider mask on a pipe.
+        for bad_pipe in [
+            "O:LAD:P(A;;0x12019b;;;LA)(A;;0x12019b;;;WD)",
+            "O:LAD:P(A;;0x12019b;;;LA)(A;;0x12019b;;;AU)",
+            "O:LAD:P(A;;0x12019b;;;OW)",
+            "O:LAD:(A;;0x12019b;;;LA)",
+            "O:LAD:PAI(A;;0x12019b;;;LA)",
+            "O:LAD:P(A;;GA;;;LA)",
+            "O:LAD:P(A;;FA;;;LA)",
+            "O:LAD:P(D;;0x12019b;;;LA)",
+            "O:LAD:P",
+            "O:LAD:NO_ACCESS_CONTROL",
+            "O:LAD:P(A;;0x12019b;;;LA)S:(AU;FA;GA;;;WD)",
+        ] {
+            assert!(
+                validate_user_only_pipe_sddl(
+                    bad_pipe,
+                    &local_admin_sid,
+                    PipeInstanceMode::SingleInstance
+                )
+                .is_err(),
+                "expected pipe validator to refuse {bad_pipe}"
+            );
+        }
+        for bad_fs in [
+            "O:LAD:P(A;;FA;;;LA)(A;;FA;;;WD)",
+            "O:LAD:P(A;;FA;;;OW)",
+            "O:LAD:(A;;FA;;;LA)",
+            "O:LAD:PAI(A;;FA;;;LA)",
+            "O:LAD:P(D;;FA;;;LA)",
+            "O:LAD:P",
+            "O:LAD:NO_ACCESS_CONTROL",
+            "O:LAD:P(A;;FA;;;LA)S:(AU;FA;GA;;;WD)",
+        ] {
+            assert!(
+                validate_user_only_fs_sddl(bad_fs, &local_admin_sid).is_err(),
+                "expected FS validator to refuse {bad_fs}"
+            );
+        }
     }
 }

@@ -126,10 +126,10 @@ public sealed class SingleInstanceGuard : IDisposable
             var ownerMatches = false;
             try
             {
-                var existingSddl = WindowsSecurityPrimitives.ReadHandleOwnerAndDaclSddl(
+                ownerMatches = WindowsSecurityPrimitives.VerifyHandleOwnerSid(
                     safeHandle,
-                    WindowsSecurityPrimitives.NativeMethods.SeKernelObject);
-                ownerMatches = WindowsSecurityPrimitives.ValidateRequiredOwnerSid(existingSddl, sid);
+                    WindowsSecurityPrimitives.NativeMethods.SeKernelObject,
+                    sid);
             }
             catch
             {
