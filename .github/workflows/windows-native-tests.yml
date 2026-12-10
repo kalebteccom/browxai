@@ -87,9 +87,12 @@ jobs:
           dotnet test windows/Browxai.Core.sln --configuration Release --no-restore
       - name: Build Browxai.App WinUI 3 shell (Release x64, locked-mode)
         shell: pwsh
+        env:
+          BROWX_REQUIRE_APP_BUILD_OUTPUT: "1"
         run: |
           $ErrorActionPreference = 'Stop'
           dotnet restore windows/Browxai.App/Browxai.App.csproj --locked-mode --configfile windows/nuget.config
           dotnet build windows/Browxai.App/Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64
           $webview = Get-ChildItem -Recurse "windows/Browxai.App/bin/x64/Release" | Where-Object { $_.Name -like "*WebView2*" }
           if ($webview) { throw "Unexpected WebView2 binary in build output: $($webview.FullName -join ', ')" }
+          dotnet test windows/Browxai.Core.sln --configuration Release --no-restore --filter "FullyQualifiedName~BrowxaiAppExcludesWebView2"

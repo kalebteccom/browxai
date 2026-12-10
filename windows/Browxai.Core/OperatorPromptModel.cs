@@ -22,6 +22,7 @@ public enum DesktopAppSignerKind
     IdentifiedDeveloper,
     MicrosoftStore,
     AuthenticodeSigned,
+    Revoked,
     RevocationCheckIncomplete,
     SignatureNotChecked,
 }
@@ -32,6 +33,7 @@ public sealed record DesktopAppSigner(
     string? BoundSignerId = null)
 {
     public static readonly DesktopAppSigner Unsigned = new(DesktopAppSignerKind.Unsigned);
+    public static readonly DesktopAppSigner Revoked = new(DesktopAppSignerKind.Revoked);
     public static readonly DesktopAppSigner RevocationIncomplete = new(DesktopAppSignerKind.RevocationCheckIncomplete);
     public static readonly DesktopAppSigner SignatureNotChecked = new(DesktopAppSignerKind.SignatureNotChecked);
     public static readonly DesktopAppSigner Apple = new(DesktopAppSignerKind.Apple, "Apple", DesktopIdentity.DesktopSignerApple);
@@ -782,6 +784,7 @@ public static class OperatorPromptModel
                 DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
                 DesktopAppSignerKind.Apple => BuildWindowsSignedPublisherLine(s, "Apple", "Apple"),
                 DesktopAppSignerKind.IdentifiedDeveloper => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+                DesktopAppSignerKind.Revoked => s.Text("windows.prompt.signer.revoked"),
                 DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
                 DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
                 _ => s.Text("windows.prompt.signer.unsigned"),
@@ -796,6 +799,7 @@ public static class OperatorPromptModel
                 : $"By {SanitizeOneLine(signer.PublisherName, DeveloperNameMaxChars)}.",
             DesktopAppSignerKind.MicrosoftStore => BuildWindowsSignedPublisherLine(s, signer.PublisherName, "Microsoft Store"),
             DesktopAppSignerKind.AuthenticodeSigned => BuildWindowsSignedPublisherLine(s, signer.PublisherName, null),
+            DesktopAppSignerKind.Revoked => s.Text("windows.prompt.signer.revoked"),
             DesktopAppSignerKind.RevocationCheckIncomplete => s.Text("windows.prompt.signer.revocation-incomplete"),
             DesktopAppSignerKind.SignatureNotChecked => s.Text("windows.prompt.signer.not-checked"),
             _ => "Unsigned app (unverified developer).",

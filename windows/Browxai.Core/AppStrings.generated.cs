@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 516;
+    public const int KeyCount = 517;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(516, StringComparer.Ordinal)
+        new Dictionary<string, string>(517, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -334,6 +334,7 @@ public sealed class AppStrings
             ["windows.prompt.auth-line"] = "windows.prompt.auth-line",
             ["windows.prompt.signer.signed-by"] = "windows.prompt.signer.signed-by",
             ["windows.prompt.signer.unsigned"] = "windows.prompt.signer.unsigned",
+            ["windows.prompt.signer.revoked"] = "windows.prompt.signer.revoked",
             ["windows.prompt.signer.revocation-incomplete"] = "windows.prompt.signer.revocation-incomplete",
             ["windows.prompt.signer.not-checked"] = "windows.prompt.signer.not-checked",
             ["windows.prompt.always-high-reach-help"] = "windows.prompt.always-high-reach-help",
@@ -549,7 +550,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(516, StringComparer.Ordinal)
+        new Dictionary<string, string>(517, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -858,6 +859,7 @@ public sealed class AppStrings
             ["windows.prompt.auth-line"] = "windows/prompt/auth-line",
             ["windows.prompt.signer.signed-by"] = "windows/prompt/signer/signed-by",
             ["windows.prompt.signer.unsigned"] = "windows/prompt/signer/unsigned",
+            ["windows.prompt.signer.revoked"] = "windows/prompt/signer/revoked",
             ["windows.prompt.signer.revocation-incomplete"] = "windows/prompt/signer/revocation-incomplete",
             ["windows.prompt.signer.not-checked"] = "windows/prompt/signer/not-checked",
             ["windows.prompt.always-high-reach-help"] = "windows/prompt/always-high-reach-help",
@@ -1083,7 +1085,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(516, StringComparer.Ordinal)
+        new Dictionary<string, string>(517, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -1392,6 +1394,7 @@ public sealed class AppStrings
             ["windows.prompt.auth-line"] = "Windows Hello or your Windows password confirms Allow.",
             ["windows.prompt.signer.signed-by"] = "Signed by {publisher}",
             ["windows.prompt.signer.unsigned"] = "Unsigned",
+            ["windows.prompt.signer.revoked"] = "This app's signature was revoked.",
             ["windows.prompt.signer.revocation-incomplete"] = "Signature could not be fully checked",
             ["windows.prompt.signer.not-checked"] = "Signature not checked",
             ["windows.prompt.always-high-reach-help"] = "This permanently lets AI open {appName} on every future request without asking. You will see a notice on each use, and you can remove it in Settings > Desktop Apps.",

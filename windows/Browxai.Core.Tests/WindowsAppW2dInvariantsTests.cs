@@ -211,7 +211,7 @@ public sealed class WindowsAppW2dInvariantsTests
         Assert.Equal(OperatorDecision.Abort, outcome.Answer!.Decision);
     }
 
-    // --- Item 2: Cache-only whole-chain revocation & catalog-not-checked mapping ---
+    // --- Item 2 & Delta Items 3, 4: Cache-only whole-chain revocation, untrusted-root precedence, & Revoked ---
 
     [Fact]
     public void ColdCacheRevocationAndUncheckedCatalogMapHonestlyAndNeverRemember()
@@ -220,14 +220,51 @@ public sealed class WindowsAppW2dInvariantsTests
             AuthenticodeTrustOutcome.Verified,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.ErrorSuccess));
         Assert.Equal(
+            AuthenticodeTrustOutcome.Revoked,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.CertERevoked));
+        Assert.Equal(
+            AuthenticodeTrustOutcome.Revoked,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(
+                WindowsAuthenticodeVerifier.CertERevocationFailure,
+                chainErrorStatus: WindowsAuthenticodeVerifier.CertTrustIsRevoked));
+        Assert.Equal(
             AuthenticodeTrustOutcome.RevocationCheckIncomplete,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.CertERevocationFailure));
+        Assert.Equal(
+            AuthenticodeTrustOutcome.RevocationCheckIncomplete,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(
+                WindowsAuthenticodeVerifier.CertERevocationFailure,
+                chainErrorStatus: WindowsAuthenticodeVerifier.CertTrustRevocationStatusUnknown
+                    | WindowsAuthenticodeVerifier.CertTrustIsOfflineRevocation));
         Assert.Equal(
             AuthenticodeTrustOutcome.RevocationCheckIncomplete,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.CryptENoRevocationCheck));
         Assert.Equal(
             AuthenticodeTrustOutcome.RevocationCheckIncomplete,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.CryptERevocationOffline));
+
+        // Delta item 3: Untrusted-root, expired, or partial-chain errors ALWAYS take precedence over revocation errors!
+        Assert.Equal(
+            AuthenticodeTrustOutcome.UnsignedOrInvalid,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(
+                WindowsAuthenticodeVerifier.CertERevocationFailure,
+                chainErrorStatus: WindowsAuthenticodeVerifier.CertTrustIsUntrustedRoot
+                    | WindowsAuthenticodeVerifier.CertTrustRevocationStatusUnknown));
+        Assert.Equal(
+            AuthenticodeTrustOutcome.UnsignedOrInvalid,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(
+                WindowsAuthenticodeVerifier.CryptERevocationOffline,
+                chainErrorStatus: WindowsAuthenticodeVerifier.CertTrustIsNotTimeValid
+                    | WindowsAuthenticodeVerifier.CertTrustIsOfflineRevocation));
+        Assert.Equal(
+            AuthenticodeTrustOutcome.UnsignedOrInvalid,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(
+                WindowsAuthenticodeVerifier.CryptENoRevocationCheck,
+                chainErrorStatus: WindowsAuthenticodeVerifier.CertTrustIsPartialChain));
+        Assert.Equal(
+            AuthenticodeTrustOutcome.UnsignedOrInvalid,
+            WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.TrustEBadDigest));
+
         Assert.Equal(
             AuthenticodeTrustOutcome.SignatureNotChecked,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.TrustENoSignature, catalogResolutionFailed: true));
@@ -235,9 +272,17 @@ public sealed class WindowsAppW2dInvariantsTests
             AuthenticodeTrustOutcome.UnsignedOrInvalid,
             WindowsAuthenticodeVerifier.ClassifyTrustStatus(WindowsAuthenticodeVerifier.TrustENoSignature, catalogResolutionFailed: false));
 
-        // RevocationCheckIncomplete and SignatureNotChecked are NEVER rememberable and NEVER render "Signed by ...".
+        // Revoked, RevocationCheckIncomplete, and SignatureNotChecked are NEVER rememberable and NEVER render "Signed by ...".
+        Assert.False(DesktopAppSigner.Revoked.IsRememberable);
         Assert.False(DesktopAppSigner.RevocationIncomplete.IsRememberable);
         Assert.False(DesktopAppSigner.SignatureNotChecked.IsRememberable);
+
+        var enRevokedLine = OperatorPromptModel.FormatSignerLine(
+            DesktopAppSigner.Revoked,
+            DoctorFindingPlatform.Windows,
+            AppStrings.EnglishFallback);
+        Assert.Equal("This app's signature was revoked.", enRevokedLine);
+        Assert.DoesNotContain("Signed by", enRevokedLine, StringComparison.OrdinalIgnoreCase);
 
         var enRevLine = OperatorPromptModel.FormatSignerLine(
             DesktopAppSigner.RevocationIncomplete,
@@ -256,11 +301,90 @@ public sealed class WindowsAppW2dInvariantsTests
         var esResw = ParseResw("es-ES");
         var esStrings = AppStrings.FromReswTable(esResw);
         Assert.Equal(
+            "Se revocó la firma de esta app.",
+            OperatorPromptModel.FormatSignerLine(DesktopAppSigner.Revoked, DoctorFindingPlatform.Windows, esStrings));
+        Assert.Equal(
             "No se pudo comprobar la firma por completo",
             OperatorPromptModel.FormatSignerLine(DesktopAppSigner.RevocationIncomplete, DoctorFindingPlatform.Windows, esStrings));
         Assert.Equal(
             "Firma sin comprobar",
             OperatorPromptModel.FormatSignerLine(DesktopAppSigner.SignatureNotChecked, DoctorFindingPlatform.Windows, esStrings));
+    }
+
+    // --- Delta Item 2: Pure PE VS_VERSION_INFO parser bound to open handle ---
+
+    [Fact]
+    public void PeVersionInfoReaderExtractsFileDescriptionOrProductNameAndFailsClosedOnMalformedBytes()
+    {
+        static byte[] BuildBlock(string key, ushort type, byte[]? valueBytes, ushort? explicitValueLen, params byte[][] children)
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms, System.Text.Encoding.Unicode, leaveOpen: true);
+            bw.Write((ushort)0); // placeholder wLength
+            bw.Write(explicitValueLen ?? (ushort)(valueBytes?.Length ?? 0));
+            bw.Write(type);
+            bw.Write(System.Text.Encoding.Unicode.GetBytes(key + "\0"));
+            while ((ms.Length & 3) != 0) bw.Write((byte)0);
+            if (valueBytes is { Length: > 0 })
+            {
+                bw.Write(valueBytes);
+                while ((ms.Length & 3) != 0) bw.Write((byte)0);
+            }
+            foreach (var child in children)
+            {
+                bw.Write(child);
+                while ((ms.Length & 3) != 0) bw.Write((byte)0);
+            }
+            var bytes = ms.ToArray();
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(0, 2), (ushort)bytes.Length);
+            return bytes;
+        }
+
+        static byte[] BuildStringEntry(string key, string value)
+        {
+            var valBytes = System.Text.Encoding.Unicode.GetBytes(value + "\0");
+            return BuildBlock(key, type: 1, valBytes, explicitValueLen: (ushort)(value.Length + 1));
+        }
+
+        var enTable = BuildBlock(
+            "040904B0",
+            type: 1,
+            valueBytes: null,
+            explicitValueLen: 0,
+            BuildStringEntry("ProductName", "Example Suite"),
+            BuildStringEntry("FileDescription", "Example Editor"));
+        var frTable = BuildBlock(
+            "040C04B0",
+            type: 1,
+            valueBytes: null,
+            explicitValueLen: 0,
+            BuildStringEntry("FileDescription", "Editeur Exemple"));
+        var sfi = BuildBlock("StringFileInfo", type: 1, valueBytes: null, explicitValueLen: 0, frTable, enTable);
+        var root = BuildBlock("VS_VERSION_INFO", type: 0, valueBytes: new byte[52], explicitValueLen: 52, sfi);
+
+        // Prefers en-US (0409) FileDescription over non-English tables and over ProductName.
+        Assert.Equal("Example Editor", PeVersionInfoReader.TryParseVersionInfoResource(root));
+
+        // Falls back to ProductName when FileDescription is absent.
+        var prodOnlyTable = BuildBlock(
+            "040904B0",
+            type: 1,
+            valueBytes: null,
+            explicitValueLen: 0,
+            BuildStringEntry("ProductName", "Fallback Product"));
+        var prodOnlyRoot = BuildBlock(
+            "VS_VERSION_INFO",
+            type: 0,
+            valueBytes: new byte[52],
+            explicitValueLen: 52,
+            BuildBlock("StringFileInfo", type: 1, valueBytes: null, explicitValueLen: 0, prodOnlyTable));
+        Assert.Equal("Fallback Product", PeVersionInfoReader.TryParseVersionInfoResource(prodOnlyRoot));
+
+        // Malformed / truncated / non-PE inputs fail closed to null.
+        Assert.Null(PeVersionInfoReader.TryParseVersionInfoResource(ReadOnlySpan<byte>.Empty));
+        Assert.Null(PeVersionInfoReader.TryParseVersionInfoResource(new byte[] { 0xFF, 0xFF, 0x00, 0x00, 0x01, 0x00 }));
+        using var notPe = new MemoryStream("not-a-pe-binary"u8.ToArray());
+        Assert.Null(PeVersionInfoReader.TryReadDisplayName(notPe));
     }
 
     // --- Item 6: 5-second resolver timeout/fault fail-closed & StopDaemon/ConnectionClosed lease release ---
@@ -448,8 +572,19 @@ public sealed class WindowsAppW2dInvariantsTests
             Assert.DoesNotContain("CoreWebView2", withoutComments, StringComparison.OrdinalIgnoreCase);
         }
 
-        // If build output exists on disk, assert zero WebView2 runtime/native DLLs were emitted!
+        // If build output exists on disk (or when CI requires it via BROWX_REQUIRE_APP_BUILD_OUTPUT=1),
+        // fail closed if Browxai.App.exe / Browxai.App.pri are missing or ANY WebView2 binary leaked!
         var binDir = Path.Combine(AppDir, "bin");
+        var requireBuildOutput = string.Equals(
+            Environment.GetEnvironmentVariable("BROWX_REQUIRE_APP_BUILD_OUTPUT"),
+            "1",
+            StringComparison.Ordinal);
+        if (requireBuildOutput)
+        {
+            Assert.True(Directory.Exists(binDir), $"BROWX_REQUIRE_APP_BUILD_OUTPUT=1 requires {binDir} to exist.");
+            Assert.NotEmpty(Directory.EnumerateFiles(binDir, "Browxai.App.exe", SearchOption.AllDirectories));
+            Assert.NotEmpty(Directory.EnumerateFiles(binDir, "Browxai.App.pri", SearchOption.AllDirectories));
+        }
         if (Directory.Exists(binDir))
         {
             var leaked = Directory.EnumerateFiles(binDir, "*WebView2*", SearchOption.AllDirectories).ToList();
@@ -564,6 +699,7 @@ public sealed class WindowsAppW2dInvariantsTests
         {
             var code = Regex.Replace(File.ReadAllText(file), @"//[^\r\n]*|/\*[\s\S]*?\*/", string.Empty);
             Assert.DoesNotContain("CryptQueryObject", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("FileVersionInfo", code, StringComparison.Ordinal);
         }
 
         var coordCode = Regex.Replace(
@@ -676,6 +812,19 @@ public sealed class WindowsAppW2dInvariantsTests
             .SingleOrDefault(e => string.Equals(e.Attribute("key")?.Value, "signatureValidationMode", StringComparison.OrdinalIgnoreCase))
             ?.Attribute("value")?.Value;
         Assert.Equal("require", sigMode);
+
+        var repoSigner = nugetCfg.Descendants("trustedSigners").Descendants("repository")
+            .SingleOrDefault(e => string.Equals(e.Attribute("name")?.Value, "nuget.org", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(repoSigner);
+        Assert.Equal("https://api.nuget.org/v3/index.json", repoSigner!.Attribute("serviceIndex")?.Value);
+        var trustedCerts = repoSigner.Descendants("certificate").ToList();
+        Assert.True(trustedCerts.Count >= 3, "nuget.org trustedSigners must pin official repository certificate fingerprints.");
+        Assert.All(trustedCerts, c =>
+        {
+            Assert.Equal("SHA256", c.Attribute("hashAlgorithm")?.Value);
+            Assert.Equal("false", c.Attribute("allowUntrustedRoot")?.Value);
+            Assert.Equal(64, (c.Attribute("fingerprint")?.Value ?? string.Empty).Length);
+        });
     }
 
     // --- S18: Repository hygiene inside windows/Browxai.App/ ---

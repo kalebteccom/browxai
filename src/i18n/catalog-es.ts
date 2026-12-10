@@ -661,6 +661,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.prompt.auth-line": "Windows Hello o tu contraseña de Windows confirman Permitir.",
   "windows.prompt.signer.signed-by": "Firmada por {publisher}",
   "windows.prompt.signer.unsigned": "Sin firma",
+  "windows.prompt.signer.revoked": "Se revocó la firma de esta app.",
   "windows.prompt.signer.revocation-incomplete": "No se pudo comprobar la firma por completo",
   "windows.prompt.signer.not-checked": "Firma sin comprobar",
   "windows.prompt.always-high-reach-help":

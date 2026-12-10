@@ -3,10 +3,13 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Formats.Asn1;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -713,11 +716,14 @@ public sealed class WindowsLiveIntegrationTests
         Assert.Contains("Microsoft", sysResult.Signer.PublisherName!, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(sysResult.Signer.BoundSignerId);
         Assert.Equal(64, sysResult.Signer.BoundSignerId!.Length);
+        Assert.False(
+            string.IsNullOrWhiteSpace(sysResult.DisplayName),
+            $"Expected PE VS_VERSION_INFO DisplayName from the same locked handle for {targetExe}.");
 
         // (b) Handle-locking / swap-after-verify proof: copy a signed binary to a temp file and prove
         // that while VerifyFileInternal holds its FILE_SHARE_READ handle, any concurrent writer trying
-        // to swap/overwrite the file fails with IOException (sharing violation), and the returned
-        // signer comes strictly from the verified open handle state!
+        // to swap/overwrite the file fails with IOException (sharing violation), and both the returned
+        // DisplayName and signer come strictly from the verified open handle state!
         var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-w2d-auth-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         var tempExe = Path.Combine(tempDir, "signed-copy.exe");
@@ -742,6 +748,7 @@ public sealed class WindowsLiveIntegrationTests
 
             Assert.True(writerBlocked, "FILE_SHARE_READ single handle MUST block concurrent writers during verification.");
             Assert.Equal(AuthenticodeTrustOutcome.Verified, copyResult.Outcome);
+            Assert.Equal(sysResult.DisplayName, copyResult.DisplayName);
             Assert.Equal(sysResult.Signer.PublisherName, copyResult.Signer.PublisherName);
             Assert.Equal(sysResult.Signer.BoundSignerId, copyResult.Signer.BoundSignerId);
 
@@ -767,5 +774,234 @@ public sealed class WindowsLiveIntegrationTests
                 // Best-effort temp cleanup.
             }
         }
+    }
+
+    [Fact]
+    public void LiveAuthenticodeVerifierRejectsSelfSignedWithCrlTamperedAndExpiredCerts()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        RunLiveAuthenticodeNegativeCertTestsWin32();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RunLiveAuthenticodeNegativeCertTestsWin32()
+    {
+        var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var sourceExe = Path.Combine(systemDir, "where.exe");
+        if (!File.Exists(sourceExe))
+        {
+            sourceExe = Path.Combine(systemDir, "notepad.exe");
+        }
+        Assert.True(File.Exists(sourceExe), $"Expected System32 PE binary at {sourceExe}.");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-w2d-negcert-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var installedCerts = new List<X509Certificate2>();
+
+        try
+        {
+            // 1. Self-signed code-signing cert WITH an uncached CRL Distribution Point (OID 2.5.29.31):
+            //    MUST classify as Unsigned (NOT RevocationCheckIncomplete!) and display unsigned risk line.
+            var crlCert = CreateAndInstallEphemeralCodeSignCert(
+                subjectCn: $"BrowxaiTestCrl_{Guid.NewGuid():N}",
+                notBefore: DateTimeOffset.UtcNow.AddHours(-1),
+                notAfter: DateTimeOffset.UtcNow.AddHours(2),
+                includeUncachedCrlDp: true);
+            installedCerts.Add(crlCert);
+
+            var selfSignedExe = Path.Combine(tempDir, "self-signed-crl.exe");
+            File.Copy(sourceExe, selfSignedExe, overwrite: true);
+            SignPeWithInstalledCert(selfSignedExe, crlCert.Thumbprint);
+
+            var crlResult = WindowsAuthenticodeVerifier.VerifyFile(selfSignedExe);
+            Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, crlResult.Outcome);
+            Assert.Equal(DesktopAppSignerKind.Unsigned, crlResult.Signer.Kind);
+            Assert.False(crlResult.Signer.IsRememberable);
+
+            var req = new OperatorRequest(
+                Id: "req_neg_crl",
+                Session: "agent-neg",
+                Kind: OperatorPromptKind.Approval,
+                Scope: "native_desktop_app",
+                Tool: "open_session",
+                Summary: "open self-signed app",
+                Prompt: "",
+                Choices: [],
+                Answers: [OperatorDecision.Approve, OperatorDecision.Deny],
+                GrantScopes: ["session"],
+                Truncated: false,
+                OmittedChoices: 0,
+                DaemonTimeoutMs: 90_000,
+                App: $"path:{selfSignedExe}",
+                Category: "",
+                Rememberable: true);
+            var promptContent = OperatorPromptModel.BuildPromptContent(
+                req,
+                new DesktopAppFacts(crlResult.DisplayName ?? "self-signed-crl", crlResult.Signer, selfSignedExe),
+                DoctorFindingPlatform.Windows);
+            Assert.False(promptContent.CanRemember);
+            Assert.Contains("isn't signed", promptContent.Informative, StringComparison.Ordinal);
+
+            // 2. Tampered digest: flip a byte inside the DOS stub of the signed PE -> MUST classify as Unsigned!
+            var tamperedExe = Path.Combine(tempDir, "tampered.exe");
+            File.Copy(selfSignedExe, tamperedExe, overwrite: true);
+            using (var fs = new FileStream(tamperedExe, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                fs.Position = 0x48;
+                var b = fs.ReadByte();
+                fs.Position = 0x48;
+                fs.WriteByte((byte)(b ^ 0xFF));
+            }
+            var tamperedResult = WindowsAuthenticodeVerifier.VerifyFile(tamperedExe);
+            Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, tamperedResult.Outcome);
+            Assert.Equal(DesktopAppSignerKind.Unsigned, tamperedResult.Signer.Kind);
+
+            // 3. Expired self-signed code-signing cert -> MUST classify as Unsigned!
+            var expiredCert = CreateAndInstallEphemeralCodeSignCert(
+                subjectCn: $"BrowxaiTestExp_{Guid.NewGuid():N}",
+                notBefore: DateTimeOffset.UtcNow.AddDays(-10),
+                notAfter: DateTimeOffset.UtcNow.AddDays(-1),
+                includeUncachedCrlDp: false);
+            installedCerts.Add(expiredCert);
+
+            var expiredExe = Path.Combine(tempDir, "expired.exe");
+            File.Copy(sourceExe, expiredExe, overwrite: true);
+            SignPeWithInstalledCert(expiredExe, expiredCert.Thumbprint);
+
+            var expiredResult = WindowsAuthenticodeVerifier.VerifyFile(expiredExe);
+            Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, expiredResult.Outcome);
+            Assert.Equal(DesktopAppSignerKind.Unsigned, expiredResult.Signer.Kind);
+        }
+        finally
+        {
+            try
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var cert in installedCerts)
+                {
+                    try
+                    {
+                        store.Remove(cert);
+                    }
+                    catch
+                    {
+                        // Best-effort cert removal.
+                    }
+                    try
+                    {
+                        if (cert.GetRSAPrivateKey() is RSACng rsaCng)
+                        {
+                            rsaCng.Key.Delete();
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort CNG key cleanup.
+                    }
+                    cert.Dispose();
+                }
+            }
+            catch
+            {
+                // Best-effort store cleanup.
+            }
+
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort temp dir cleanup.
+            }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static X509Certificate2 CreateAndInstallEphemeralCodeSignCert(
+        string subjectCn,
+        DateTimeOffset notBefore,
+        DateTimeOffset notAfter,
+        bool includeUncachedCrlDp)
+    {
+        using var rsa = RSA.Create(2048);
+        var certReq = new CertificateRequest(
+            $"CN={subjectCn}",
+            rsa,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        certReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        certReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        certReq.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new Oid("1.3.6.1.5.5.7.3.3") },
+            critical: true));
+
+        if (includeUncachedCrlDp)
+        {
+            var asn = new AsnWriter(AsnEncodingRules.DER);
+            using (asn.PushSequence())
+            using (asn.PushSequence())
+            using (asn.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+            using (asn.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+            {
+                asn.WriteCharacterString(
+                    UniversalTagNumber.IA5String,
+                    "http://crl.invalid/browxai-test.crl",
+                    new Asn1Tag(TagClass.ContextSpecific, 6, isConstructed: false));
+            }
+            certReq.CertificateExtensions.Add(new X509Extension("2.5.29.31", asn.Encode(), critical: false));
+        }
+
+        using var ephemeral = certReq.CreateSelfSigned(notBefore, notAfter);
+        var pkcs12Bytes = ephemeral.Export(X509ContentType.Pkcs12);
+        var persisted = X509CertificateLoader.LoadPkcs12(
+            pkcs12Bytes,
+            password: null,
+            keyStorageFlags: X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet);
+
+        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(OpenFlags.ReadWrite);
+        store.Add(persisted);
+        return persisted;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void SignPeWithInstalledCert(string pePath, string thumbprint)
+    {
+        var psExe = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            @"WindowsPowerShell\v1.0\powershell.exe");
+        var script =
+            "$ErrorActionPreference='Stop';" +
+            $"$c = Get-Item 'Cert:\\CurrentUser\\My\\{thumbprint}';" +
+            $"$r = Set-AuthenticodeSignature -FilePath '{pePath.Replace("'", "''")}' -Certificate $c -HashAlgorithm SHA256;" +
+            "if ($null -eq $r.SignerCertificate) { throw ('Signing did not embed signature: ' + $r.StatusMessage) }";
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = psExe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-EncodedCommand");
+        psi.ArgumentList.Add(encoded);
+
+        using var proc = Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        Assert.True(proc.WaitForExit(30_000), "Set-AuthenticodeSignature timed out.");
+        Assert.True(proc.ExitCode == 0, $"Set-AuthenticodeSignature failed (rc={proc.ExitCode}): {stdout} {stderr}");
     }
 }

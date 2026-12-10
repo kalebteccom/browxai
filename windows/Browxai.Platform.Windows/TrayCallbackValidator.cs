@@ -10,6 +10,11 @@ namespace Browxai.Platform.Windows;
 /// <c>HIWORD(lParam)</c> carries the registered icon ID (<c>uID</c>). Any message whose
 /// <c>HIWORD(lParam)</c> does not match the registered icon ID or whose event code is unrecognized
 /// is ignored fail-closed.
+///
+/// Security boundary: payload validation reduces forged or stray tray messages without
+/// authenticating the Win32 message sender; a same-integrity process using <c>PostMessage</c>
+/// can still open the tray flyout or context menu (worst case is a UI pop-up, never silent
+/// approval or action execution).
 /// </summary>
 public static class TrayCallbackValidator
 {

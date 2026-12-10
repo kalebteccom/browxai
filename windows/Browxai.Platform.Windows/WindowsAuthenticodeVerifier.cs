@@ -13,6 +13,7 @@ namespace Browxai.Platform.Windows;
 public enum AuthenticodeTrustOutcome
 {
     Verified,
+    Revoked,
     RevocationCheckIncomplete,
     SignatureNotChecked,
     UnsignedOrInvalid,
@@ -22,32 +23,53 @@ public sealed record AuthenticodeVerificationResult(
     AuthenticodeTrustOutcome Outcome,
     DesktopAppSigner Signer,
     int HResult,
-    bool UsedCatalog = false);
+    bool UsedCatalog = false,
+    string? DisplayName = null);
 
 /// <summary>
-/// Single-handle, TOCTOU-free Windows Authenticode verifier (RFC 0028 W2d security items 1 &amp; 2):
+/// Single-handle, TOCTOU-free Windows Authenticode verifier and PE version-info reader
+/// (RFC 0028 W2d security items 1, 2, and delta items 2, 3, 4, 5):
 /// - Opens the target executable ONCE with <c>CreateFileW(GENERIC_READ, FILE_SHARE_READ)</c>
 ///   (blocking all writers while verifying).
+/// - Reads <c>FileDescription</c>/<c>ProductName</c> via <see cref="PeVersionInfoReader"/> from
+///   that exact locked handle (zero path-based <c>FileVersionInfo.GetVersionInfo</c>).
 /// - Passes that exact open handle as <c>hFile</c> / <c>hMemberFile</c> to <c>WinVerifyTrust</c>
 ///   with <c>WTD_REVOKE_WHOLECHAIN</c> + <c>WTD_CACHE_ONLY_URL_RETRIEVAL</c> (zero network I/O).
 /// - Resolves catalog-signed Windows binaries (such as <c>System32\notepad.exe</c>) via
 ///   <c>CryptCATAdminAcquireContext2</c> + <c>CryptCATAdminCalcHashFromFileHandle2</c> +
 ///   <c>CryptCATAdminEnumCatalogFromHash</c> + <c>WINTRUST_CATALOG_INFO</c> on the same open handle.
+/// - Inspects <c>WTHelperProvDataFromStateData</c> -&gt; <c>WTHelperGetProvSignerFromChain</c> -&gt;
+///   <c>pChainContext-&gt;TrustStatus.dwErrorStatus</c> BEFORE <c>WTD_STATEACTION_CLOSE</c> so
+///   revoked certs map to <see cref="DesktopAppSigner.Revoked"/> and untrusted-root / expired /
+///   bad-digest chain errors ALWAYS take precedence over cache-only revocation-incomplete errors.
 /// - Extracts the signer certificate directly from the still-open verified trust state via
-///   <c>WTHelperProvDataFromStateData</c> -&gt; <c>WTHelperGetProvSignerFromChain</c> -&gt;
-///   <c>WTHelperGetProvCertFromChain</c> -&gt; <c>CertGetNameStringW</c> BEFORE closing state data
-///   (zero <c>CryptQueryObject</c> calls).
+///   <c>WTHelperGetProvCertFromChain</c> -&gt; <c>CertGetNameStringW</c> (zero <c>CryptQueryObject</c>).
 /// - Maps cold-cache revocation errors (<c>CERT_E_REVOCATION_FAILURE</c>,
-///   <c>CRYPT_E_NO_REVOCATION_CHECK</c>, <c>CRYPT_E_REVOCATION_OFFLINE</c>) honestly to
-///   <see cref="DesktopAppSigner.RevocationIncomplete"/> (never verified signer line).
+///   <c>CRYPT_E_NO_REVOCATION_CHECK</c>, <c>CRYPT_E_REVOCATION_OFFLINE</c>) with an otherwise valid
+///   chain honestly to <see cref="DesktopAppSigner.RevocationIncomplete"/> (never verified signer line).
+///
+/// Security boundary: the verified signer line and display name prove the signer and metadata of
+/// the bytes at that path at verification time, NOT what the daemon later launches.
 /// </summary>
 public static class WindowsAuthenticodeVerifier
 {
     public const int ErrorSuccess = 0;
     public const int TrustENoSignature = unchecked((int)0x800B0100);
+    public const int CertERevoked = unchecked((int)0x800B010C);
     public const int CertERevocationFailure = unchecked((int)0x800B010E);
+    public const int TrustEBadDigest = unchecked((int)0x80096010);
     public const int CryptENoRevocationCheck = unchecked((int)0x80092012);
     public const int CryptERevocationOffline = unchecked((int)0x80092013);
+
+    public const uint CertTrustIsNotTimeValid = 0x00000001;
+    public const uint CertTrustIsRevoked = 0x00000004;
+    public const uint CertTrustIsNotSignatureValid = 0x00000008;
+    public const uint CertTrustIsUntrustedRoot = 0x00000020;
+    public const uint CertTrustRevocationStatusUnknown = 0x00000040;
+    public const uint CertTrustIsPartialChain = 0x00010000;
+    public const uint CertTrustIsOfflineRevocation = 0x01000000;
+    private const uint RevocationIncompleteOnlyMask =
+        CertTrustRevocationStatusUnknown | CertTrustIsOfflineRevocation;
 
     private const uint GenericRead = 0x80000000;
     private const uint FileShareRead = 0x00000001;
@@ -69,23 +91,54 @@ public static class WindowsAuthenticodeVerifier
     private static readonly Guid DriverActionVerify = new("F750E6C3-38EE-11D1-85E5-00C04FC295EE");
 
     /// <summary>
-    /// Pure classifier mapping a <c>WinVerifyTrust</c> HRESULT and catalog-lookup status
-    /// into a fail-closed <see cref="AuthenticodeTrustOutcome"/> (items 1 &amp; 2).
+    /// Pure classifier mapping a <c>WinVerifyTrust</c> HRESULT, certificate chain trust error mask,
+    /// signer error, and catalog-lookup status into a fail-closed <see cref="AuthenticodeTrustOutcome"/>.
+    /// Revoked takes top precedence; untrusted-root / expired / bad-signature / partial-chain errors
+    /// ALWAYS take precedence over cache-only revocation-incomplete errors.
     /// </summary>
-    public static AuthenticodeTrustOutcome ClassifyTrustStatus(int hresult, bool catalogResolutionFailed = false)
+    public static AuthenticodeTrustOutcome ClassifyTrustStatus(
+        int hresult,
+        bool catalogResolutionFailed = false,
+        uint chainErrorStatus = 0,
+        int signerError = 0)
     {
+        if (hresult == CertERevoked
+            || signerError == CertERevoked
+            || (chainErrorStatus & CertTrustIsRevoked) != 0)
+        {
+            return AuthenticodeTrustOutcome.Revoked;
+        }
+
+        // Untrusted-root, partial-chain, expired, or any non-revocation chain error ALWAYS wins
+        // before classifying a revocation error as RevocationCheckIncomplete!
+        if ((chainErrorStatus & ~RevocationIncompleteOnlyMask) != 0)
+        {
+            return AuthenticodeTrustOutcome.UnsignedOrInvalid;
+        }
+
+        if (signerError != 0
+            && signerError is not (CertERevocationFailure or CryptENoRevocationCheck or CryptERevocationOffline))
+        {
+            return AuthenticodeTrustOutcome.UnsignedOrInvalid;
+        }
+
         if (hresult == ErrorSuccess)
         {
-            return AuthenticodeTrustOutcome.Verified;
+            return chainErrorStatus == 0
+                ? AuthenticodeTrustOutcome.Verified
+                : AuthenticodeTrustOutcome.RevocationCheckIncomplete;
         }
+
         if (hresult is CertERevocationFailure or CryptENoRevocationCheck or CryptERevocationOffline)
         {
             return AuthenticodeTrustOutcome.RevocationCheckIncomplete;
         }
+
         if (catalogResolutionFailed)
         {
             return AuthenticodeTrustOutcome.SignatureNotChecked;
         }
+
         return AuthenticodeTrustOutcome.UnsignedOrInvalid;
     }
 
@@ -131,11 +184,15 @@ public static class WindowsAuthenticodeVerifier
 
         onHandleLockedBeforeVerify?.Invoke(fileHandle);
 
+        // Read PE VS_VERSION_INFO display name directly from the same locked FILE_SHARE_READ handle
+        // via RandomAccess.Read (no path re-open, no FileVersionInfo.GetVersionInfo TOCTOU).
+        var displayName = PeVersionInfoReader.TryReadDisplayName(fileHandle);
+
         // 1. Try embedded PE signature directly on the open file handle.
         var embedded = VerifyEmbeddedSignatureOnHandle(canonicalExecutablePath, fileHandle);
         if (embedded.Outcome != AuthenticodeTrustOutcome.UnsignedOrInvalid || embedded.HResult != TrustENoSignature)
         {
-            return embedded;
+            return embedded with { DisplayName = displayName };
         }
 
         // 2. Embedded signature absent: rewind handle to byte 0 and resolve Windows catalog signature
@@ -144,11 +201,14 @@ public static class WindowsAuthenticodeVerifier
         var sha256Catalog = VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: "SHA256");
         if (sha256Catalog.Outcome != AuthenticodeTrustOutcome.UnsignedOrInvalid || sha256Catalog.HResult != TrustENoSignature)
         {
-            return sha256Catalog;
+            return sha256Catalog with { DisplayName = displayName };
         }
 
         _ = SetFilePointerEx(fileHandle.DangerousGetHandle(), 0, IntPtr.Zero, FileBegin);
-        return VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: null);
+        return VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: null) with
+        {
+            DisplayName = displayName,
+        };
     }
 
     [SupportedOSPlatform("windows")]
@@ -417,7 +477,16 @@ public static class WindowsAuthenticodeVerifier
         bool usedCatalog,
         bool catalogResolutionFailed)
     {
-        var outcome = ClassifyTrustStatus(status, catalogResolutionFailed);
+        var (hasChainContext, chainErrorStatus, signerError) = ExtractChainDiagnosticsFromState(stateData);
+        var outcome = ClassifyTrustStatus(status, catalogResolutionFailed, chainErrorStatus, signerError);
+
+        // Fail closed: never report RevocationCheckIncomplete unless WinVerifyTrust actually produced
+        // a signer chain context confirming zero untrusted-root / expiry / signature errors.
+        if (outcome == AuthenticodeTrustOutcome.RevocationCheckIncomplete && !hasChainContext)
+        {
+            outcome = AuthenticodeTrustOutcome.UnsignedOrInvalid;
+        }
+
         switch (outcome)
         {
             case AuthenticodeTrustOutcome.Verified:
@@ -437,6 +506,13 @@ public static class WindowsAuthenticodeVerifier
                     status,
                     UsedCatalog: usedCatalog);
             }
+
+            case AuthenticodeTrustOutcome.Revoked:
+                return new AuthenticodeVerificationResult(
+                    AuthenticodeTrustOutcome.Revoked,
+                    DesktopAppSigner.Revoked,
+                    status,
+                    UsedCatalog: usedCatalog);
 
             case AuthenticodeTrustOutcome.RevocationCheckIncomplete:
                 return new AuthenticodeVerificationResult(
@@ -459,6 +535,49 @@ public static class WindowsAuthenticodeVerifier
                     status,
                     UsedCatalog: usedCatalog);
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static (bool HasChainContext, uint ChainErrorStatus, int SignerError) ExtractChainDiagnosticsFromState(IntPtr stateData)
+    {
+        if (stateData == IntPtr.Zero)
+        {
+            return (false, 0, 0);
+        }
+        var provData = WTHelperProvDataFromStateData(stateData);
+        if (provData == IntPtr.Zero)
+        {
+            return (false, 0, 0);
+        }
+        var provSignerPtr = WTHelperGetProvSignerFromChain(provData, idxSigner: 0, fCounterSigner: false, idxCounterSigner: 0);
+        if (provSignerPtr == IntPtr.Zero)
+        {
+            return (false, 0, 0);
+        }
+
+        var minSgnrSize = (uint)Marshal.SizeOf<CRYPT_PROVIDER_SGNR>();
+        var cbStruct = unchecked((uint)Marshal.ReadInt32(provSignerPtr));
+        if (cbStruct < minSgnrSize)
+        {
+            return (false, 0, 0);
+        }
+
+        var provSigner = Marshal.PtrToStructure<CRYPT_PROVIDER_SGNR>(provSignerPtr);
+        var signerError = unchecked((int)provSigner.dwError);
+        if (provSigner.pChainContext == IntPtr.Zero)
+        {
+            return (false, 0, signerError);
+        }
+
+        var minChainSize = (uint)Marshal.SizeOf<CERT_CHAIN_CONTEXT>();
+        var cbChain = unchecked((uint)Marshal.ReadInt32(provSigner.pChainContext));
+        if (cbChain < minChainSize)
+        {
+            return (false, 0, signerError);
+        }
+
+        var chainCtx = Marshal.PtrToStructure<CERT_CHAIN_CONTEXT>(provSigner.pChainContext);
+        return (true, chainCtx.TrustStatus.dwErrorStatus, signerError);
     }
 
     [SupportedOSPlatform("windows")]
@@ -567,6 +686,42 @@ public static class WindowsAuthenticodeVerifier
         public uint cbStruct;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
         public string wszCatalogFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME
+    {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CRYPT_PROVIDER_SGNR
+    {
+        public uint cbStruct;
+        public FILETIME sftVerifyAsOf;
+        public uint csCertChain;
+        public IntPtr pasCertChain;
+        public uint dwSignerType;
+        public IntPtr psSigner;
+        public uint dwError;
+        public uint csCounterSigners;
+        public IntPtr pasCounterSigners;
+        public IntPtr pChainContext;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CERT_TRUST_STATUS
+    {
+        public uint dwErrorStatus;
+        public uint dwInfoStatus;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CERT_CHAIN_CONTEXT
+    {
+        public uint cbSize;
+        public CERT_TRUST_STATUS TrustStatus;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -1,7 +1,6 @@
 #nullable enable
 
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,9 +16,9 @@ namespace Browxai.App.Host;
 /// Security invariants:
 /// - Always resolves NTFS junctions and symlinks through <see cref="WindowsPathResolver.Default"/>
 ///   (<c>GetFinalPathNameByHandle</c>) and refuses UNC/ADS/reserved/8.3 paths before opening.
-/// - Delegates signature verification strictly to <see cref="WindowsAuthenticodeVerifier"/>
-///   (single <c>FILE_SHARE_READ</c> handle, cache-only whole-chain revocation, catalog lookup on
-///   the same handle, and <c>WTHelper*</c> verified trust-state extraction; zero <c>CryptQueryObject</c>).
+/// - Delegates both PE <c>VS_VERSION_INFO</c> display-name extraction and Authenticode verification
+///   strictly to <see cref="WindowsAuthenticodeVerifier"/> on a single <c>FILE_SHARE_READ</c> handle
+///   (zero path-based <c>FileVersionInfo.GetVersionInfo</c>, zero <c>CryptQueryObject</c>).
 /// </summary>
 public static class DesktopAppFactsResolver
 {
@@ -55,33 +54,14 @@ public static class DesktopAppFactsResolver
         }
 
         var canonicalPath = resolved.CanonicalPath;
-        var displayName = ReadDisplayName(canonicalPath) ?? Path.GetFileNameWithoutExtension(canonicalPath);
         var verification = WindowsAuthenticodeVerifier.VerifyFile(canonicalPath);
+        var displayName = !string.IsNullOrWhiteSpace(verification.DisplayName)
+            ? verification.DisplayName
+            : Path.GetFileNameWithoutExtension(canonicalPath);
 
         return new DesktopAppFacts(
             DisplayName: displayName,
             Signer: verification.Signer,
             BundleOrExecutablePath: canonicalPath);
-    }
-
-    private static string? ReadDisplayName(string executablePath)
-    {
-        try
-        {
-            var info = FileVersionInfo.GetVersionInfo(executablePath);
-            if (!string.IsNullOrWhiteSpace(info.FileDescription))
-            {
-                return info.FileDescription;
-            }
-            if (!string.IsNullOrWhiteSpace(info.ProductName))
-            {
-                return info.ProductName;
-            }
-        }
-        catch
-        {
-            // Fall back cleanly to filename stem.
-        }
-        return null;
     }
 }

@@ -643,6 +643,7 @@ export const EN = {
   "windows.prompt.auth-line": "Windows Hello or your Windows password confirms Allow.",
   "windows.prompt.signer.signed-by": "Signed by {publisher}",
   "windows.prompt.signer.unsigned": "Unsigned",
+  "windows.prompt.signer.revoked": "This app's signature was revoked.",
   "windows.prompt.signer.revocation-incomplete": "Signature could not be fully checked",
   "windows.prompt.signer.not-checked": "Signature not checked",
   "windows.prompt.always-high-reach-help":

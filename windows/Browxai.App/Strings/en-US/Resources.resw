@@ -981,6 +981,9 @@
   <data name="windows.prompt.signer.unsigned" xml:space="preserve">
     <value>Unsigned</value>
   </data>
+  <data name="windows.prompt.signer.revoked" xml:space="preserve">
+    <value>This app's signature was revoked.</value>
+  </data>
   <data name="windows.prompt.signer.revocation-incomplete" xml:space="preserve">
     <value>Signature could not be fully checked</value>
   </data>
