@@ -64,15 +64,18 @@ public sealed class WindowsLiveIntegrationTests
 
             var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var noticeTcs = new TaskCompletionSource<OperatorDesktopOpenNotice>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string? rejectedCode = null;
+            OperatorCloseReason? closedReason = null;
             server.Ready += () => readyTcs.TrySetResult();
             server.DesktopOpenNoticeReceived += n => noticeTcs.TrySetResult(n);
+            server.PeerRejected += c => rejectedCode = c;
+            server.ConnectionClosed += r => closedReason = r;
 
             var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
             using var client = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(3_000);
 
             using var reader = new StreamReader(client, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-            using var writer = new StreamWriter(client, new UTF8Encoding(false), bufferSize: 4096, leaveOpen: true) { AutoFlush = true };
 
             var clientNonce = OperatorHandshakeStateMachine.GenerateCsprngNonceHex();
             var hello = OperatorChannelProtocol.EncodeFrame(new Dictionary<string, object?>
@@ -86,7 +89,9 @@ public sealed class WindowsLiveIntegrationTests
             await client.FlushAsync();
 
             var welcomeLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.NotNull(welcomeLine);
+            Assert.True(
+                welcomeLine is not null,
+                $"Expected welcome frame but got EOF (rejected={rejectedCode}, closed={closedReason}, internalErr={server.LastInternalError}).");
             using var welcomeDoc = JsonDocument.Parse(welcomeLine!);
             Assert.Equal("welcome", welcomeDoc.RootElement.GetProperty("type").GetString());
             var serverNonce = welcomeDoc.RootElement.GetProperty("nonce").GetString()!;

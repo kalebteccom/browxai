@@ -6,7 +6,6 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Browxai.Core;
@@ -50,11 +49,6 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     private const uint PipeWait = 0x00000000;
     private const uint PipeRejectRemoteClients = 0x00000008;
     private const uint PipeBufferBytes = 64 * 1024;
-    private const int ErrorIoPending = 997;
-    private const int ErrorPipeConnected = 535;
-    private const int ErrorNoData = 232;
-    private const uint WaitObject0 = 0;
-    private const uint Infinite = 0xFFFFFFFF;
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
     private readonly OperatorHandshakeStateMachine _machine;
@@ -63,7 +57,6 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     private readonly ManualResetEventSlim _pidReady = new(false);
     private readonly bool _requireExpectedPidBeforeVerify;
 
-    private SafePipeHandle? _pipeHandle;
     private NamedPipeServerStream? _stream;
     private Task? _serveTask;
     private uint? _expectedDaemonPid;
@@ -73,6 +66,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     public string PipeName { get; }
     public string OwnerSid { get; }
     public string VerifiedKernelSddl { get; }
+    public string? LastInternalError { get; private set; }
     public bool IsReady
     {
         get
@@ -95,13 +89,13 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         string pipeName,
         string ownerSid,
         string verifiedKernelSddl,
-        SafePipeHandle pipeHandle,
+        NamedPipeServerStream stream,
         OperatorPipeServerOptions options)
     {
         PipeName = pipeName;
         OwnerSid = ownerSid;
         VerifiedKernelSddl = verifiedKernelSddl;
-        _pipeHandle = pipeHandle;
+        _stream = stream;
         _expectedDaemonPid = options.ExpectedDaemonPid;
         _expectedDaemonStartTime100ns = options.ExpectedDaemonStartTime100ns;
         _requireExpectedPidBeforeVerify = options.RequireExpectedDaemonPidBeforeVerify;
@@ -174,7 +168,9 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                 throw new UnauthorizedAccessException("Operator pipe kernel SDDL failed narrowed owner-only D:P validation.");
             }
 
-            var server = new OperatorPipeServer(pipeName, sid, kernelSddl, safeHandle, options);
+            // Wrap the pre-created hardened overlapped handle in NamedPipeServerStream for safe IOCP async I/O.
+            var stream = new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, safeHandle);
+            var server = new OperatorPipeServer(pipeName, sid, kernelSddl, stream, options);
             server.StartAcceptLoop();
             return server;
         }
@@ -232,16 +228,20 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     [SupportedOSPlatform("windows")]
     private async Task ServeSingleConnectionAsync(CancellationToken ct)
     {
-        var pipeHandle = _pipeHandle;
-        if (pipeHandle is null || pipeHandle.IsInvalid || pipeHandle.IsClosed)
+        NamedPipeServerStream? stream;
+        lock (_gate)
+        {
+            stream = _stream;
+        }
+        if (stream is null)
         {
             return;
         }
 
         try
         {
-            var accepted = await WaitForClientConnectOverlappedAsync(pipeHandle, ct).ConfigureAwait(false);
-            if (!accepted || ct.IsCancellationRequested)
+            await stream.WaitForConnectionAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
             {
                 return;
             }
@@ -267,7 +267,8 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                 }
             }
 
-            if (!GetNamedPipeClientProcessId(pipeHandle.DangerousGetHandle(), out var clientPid) || clientPid == 0)
+            var rawHandle = stream.SafePipeHandle.DangerousGetHandle();
+            if (!GetNamedPipeClientProcessId(rawHandle, out var clientPid) || clientPid == 0)
             {
                 PeerRejected?.Invoke("client-pid-query-failed");
                 ConnectionClosed?.Invoke(OperatorCloseReason.PeerRefused);
@@ -287,7 +288,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                 clientPid,
                 expectedPid: expectedPid,
                 expectedStartTime100ns: expectedStart,
-                requeryPid: () => GetNamedPipeClientProcessId(pipeHandle.DangerousGetHandle(), out var rePid) ? rePid : null);
+                requeryPid: () => GetNamedPipeClientProcessId(rawHandle, out var rePid) ? rePid : null);
 
             if (!peerCheck.Ok)
             {
@@ -310,12 +311,6 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                     expectedDaemonPid: expectedPid.HasValue ? checked((int)expectedPid.Value) : null);
             }
 
-            var stream = new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: true, pipeHandle);
-            lock (_gate)
-            {
-                _stream = stream;
-            }
-
             if (await ExecuteEffectsAsync(connectEffects, ct).ConfigureAwait(false))
             {
                 DisconnectAndClosePipe();
@@ -328,8 +323,9 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         {
             // Clean shutdown.
         }
-        catch
+        catch (Exception ex)
         {
+            LastInternalError = ex.GetType().Name;
             IReadOnlyList<OperatorServerEffect> discEffects;
             lock (_gate)
             {
@@ -471,96 +467,36 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         return shouldClose;
     }
 
-    [SupportedOSPlatform("windows")]
-    private static Task<bool> WaitForClientConnectOverlappedAsync(SafeHandle pipeHandle, CancellationToken ct)
-    {
-        return Task.Run(() =>
-        {
-            using var ioEvent = new ManualResetEvent(false);
-            using var cancelEvent = new ManualResetEvent(false);
-            using var reg = ct.Register(() =>
-            {
-                try
-                {
-                    cancelEvent.Set();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Event already disposed on exit.
-                }
-            });
-
-            var ov = new NativeOverlapped
-            {
-                EventHandle = ioEvent.SafeWaitHandle.DangerousGetHandle(),
-            };
-
-            if (ConnectNamedPipe(pipeHandle.DangerousGetHandle(), ref ov))
-            {
-                return true;
-            }
-            var err = Marshal.GetLastWin32Error();
-            if (err == ErrorPipeConnected)
-            {
-                return true;
-            }
-            if (err == ErrorNoData)
-            {
-                return false;
-            }
-            if (err != ErrorIoPending)
-            {
-                return false;
-            }
-
-            var handles = new[]
-            {
-                ioEvent.SafeWaitHandle.DangerousGetHandle(),
-                cancelEvent.SafeWaitHandle.DangerousGetHandle(),
-            };
-            var wait = WaitForMultipleObjects((uint)handles.Length, handles, bWaitAll: false, Infinite);
-            if (wait == WaitObject0)
-            {
-                return GetOverlappedResult(pipeHandle.DangerousGetHandle(), ref ov, out _, bWait: true);
-            }
-
-            _ = CancelIoEx(pipeHandle.DangerousGetHandle(), ref ov);
-            _ = GetOverlappedResult(pipeHandle.DangerousGetHandle(), ref ov, out _, bWait: true);
-            return false;
-        });
-    }
-
     private void DisconnectAndClosePipe()
     {
         NamedPipeServerStream? stream;
-        SafePipeHandle? handle;
         lock (_gate)
         {
             stream = _stream;
             _stream = null;
-            handle = _pipeHandle;
-            _pipeHandle = null;
         }
-
-        if (handle is not null && !handle.IsInvalid && !handle.IsClosed && OperatingSystem.IsWindows())
+        if (stream is null)
         {
-            _ = DisconnectNamedPipe(handle.DangerousGetHandle());
+            return;
         }
         try
         {
-            stream?.Dispose();
+            if (stream.IsConnected)
+            {
+                stream.Disconnect();
+            }
         }
         catch
         {
-            // Ignore errors during teardown.
+            // Ignore disconnect errors during teardown.
         }
         try
         {
-            handle?.Dispose();
+            stream.Dispose();
         }
         catch
         {
-            // Ignore errors during teardown.
+            // Ignore disposal errors during teardown.
         }
     }
 
@@ -618,32 +554,5 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ConnectNamedPipe(IntPtr hNamedPipe, ref NativeOverlapped lpOverlapped);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DisconnectNamedPipe(IntPtr hNamedPipe);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientProcessId(IntPtr Pipe, out uint ClientProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetOverlappedResult(
-        IntPtr hFile,
-        ref NativeOverlapped lpOverlapped,
-        out uint lpNumberOfBytesTransferred,
-        [MarshalAs(UnmanagedType.Bool)] bool bWait);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CancelIoEx(IntPtr hFile, ref NativeOverlapped lpOverlapped);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint WaitForMultipleObjects(
-        uint nCount,
-        IntPtr[] lpHandles,
-        [MarshalAs(UnmanagedType.Bool)] bool bWaitAll,
-        uint dwMilliseconds);
 }
