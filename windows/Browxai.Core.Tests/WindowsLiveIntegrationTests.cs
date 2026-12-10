@@ -544,7 +544,7 @@ public sealed class WindowsLiveIntegrationTests
             var closedCalled = false;
             var getResultsCalled = false;
 
-            ComQueryInterfaceDelegate qi = (_, ref Guid riid, out IntPtr ppv) =>
+            ComQueryInterfaceDelegate qi = (IntPtr _, ref Guid riid, out IntPtr ppv) =>
             {
                 if (riid == Win32OwnerAuthBackend.IidAsyncOperationVerificationResult)
                 {
@@ -562,12 +562,12 @@ public sealed class WindowsLiveIntegrationTests
             ComAddRefReleaseDelegate addRef = _ => 2;
             ComAddRefReleaseDelegate release = _ => 1;
             ComNoArgDelegate stubNoop = _ => 0;
-            ComGetInt32Delegate getStatus = (_, out int st) =>
+            ComGetInt32Delegate getStatus = (IntPtr _, out int st) =>
             {
                 st = (int)WinRtAsyncStatus.Completed;
                 return 0;
             };
-            ComGetInt32Delegate getErrorCode = (_, out int ec) =>
+            ComGetInt32Delegate getErrorCode = (IntPtr _, out int ec) =>
             {
                 ec = 0; // S_OK on normal completion!
                 return 0;
@@ -577,7 +577,7 @@ public sealed class WindowsLiveIntegrationTests
                 closedCalled = true;
                 return 0;
             };
-            ComGetInt32Delegate getResults = (_, out int res) =>
+            ComGetInt32Delegate getResults = (IntPtr _, out int res) =>
             {
                 getResultsCalled = true;
                 res = 6; // UserConsentVerificationResult.Canceled
