@@ -51,22 +51,23 @@ pub mod win32_listener {
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_PIPE_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE,
+        DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+    };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 
     use crate::endpoint::win32_fs::{write_endpoint_file_atomic, EndpointFileGuard};
     use crate::endpoint::{PipeEndpointRecord, PIPE_ENDPOINT_VERSION};
     use crate::pipe::server::{
-        build_owner_only_sd, current_user_sid, generate_nonce_hex, to_wide_nul, verify_client_sid,
-        HandleGuard, PipeStream,
+        build_owner_only_sd, connect_named_pipe_overlapped, current_user_sid, generate_nonce_hex,
+        to_wide_nul, verify_client_sid, HandleGuard, OverlappedPipeStream,
     };
     use crate::pipe::{pipe_name_for_role, PipeRole};
 
@@ -86,9 +87,9 @@ pub mod win32_listener {
         };
         let pipe_wide = to_wide_nul(pipe_name);
         let open_mode = if first_instance {
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
         } else {
-            PIPE_ACCESS_DUPLEX
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
         };
         // SAFETY: `pipe_wide` is NUL-terminated UTF-16 and `sa` carries our strict D:P DACL.
         let handle = unsafe {
@@ -147,8 +148,8 @@ pub mod win32_listener {
     }
 
     fn copy_loop(src: HANDLE, dst: HANDLE) {
-        let mut reader = PipeStream(src);
-        let mut writer = PipeStream(dst);
+        let mut reader = OverlappedPipeStream(src);
+        let mut writer = OverlappedPipeStream(dst);
         let mut buf = [0u8; 16 * 1024];
         loop {
             match reader.read(&mut buf) {
@@ -194,11 +195,8 @@ pub mod win32_listener {
         {
             return;
         }
-        // SAFETY: wait for the single parent daemon process to connect to the one-shot relay pipe.
-        if let Err(err) = unsafe { ConnectNamedPipe(daemon_pipe.0, None) } {
-            if err.code() != ERROR_PIPE_CONNECTED.into() {
-                return;
-            }
+        if connect_named_pipe_overlapped(daemon_pipe.0).is_err() {
+            return;
         }
         // Strictly require the internal relay peer to be `daemon_pid` with matching user SID.
         if verify_client_sid(daemon_pipe.0, &owner_sid, Some(daemon_pid)).is_err() {
@@ -263,6 +261,21 @@ pub mod win32_listener {
             None
         };
 
+        let cleanup_path = endpoint_path.map(Path::to_path_buf);
+        thread::spawn(move || {
+            let mut stdin = io::stdin().lock();
+            let mut sink = [0u8; 64];
+            while let Ok(n) = stdin.read(&mut sink) {
+                if n == 0 {
+                    break;
+                }
+            }
+            if let Some(p) = cleanup_path {
+                let _ = std::fs::remove_file(p);
+            }
+            std::process::exit(0);
+        });
+
         let stdout_lock = Arc::new(Mutex::new(()));
         emit_event(
             &stdout_lock,
@@ -272,12 +285,7 @@ pub mod win32_listener {
         )?;
 
         loop {
-            // SAFETY: blocks until a local client connects; ERROR_PIPE_CONNECTED is success.
-            if let Err(err) = unsafe { ConnectNamedPipe(current_pipe.0, None) } {
-                if err.code() != ERROR_PIPE_CONNECTED.into() {
-                    return Err(format!("ConnectNamedPipe failed: {err}"));
-                }
-            }
+            connect_named_pipe_overlapped(current_pipe.0)?;
             let connected = current_pipe;
             current_pipe = create_hardened_pipe_instance(
                 pipe_name,

@@ -176,9 +176,27 @@ export class WindowsNativePipeListener implements HardenedWindowsPipeListener {
     }
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     this.#active = false;
+    const child = this.#child;
+    if (child && !child.killed && child.exitCode === null) {
+      try {
+        child.stdin?.end();
+      } catch {
+        /* stdin already closed */
+      }
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 250);
+        child.once("exit", finish);
+      });
+    }
     this.#killChild();
-    return Promise.resolve();
   }
 }

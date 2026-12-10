@@ -317,8 +317,8 @@ pub mod server {
 
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+        ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -340,9 +340,10 @@ pub mod server {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+        CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
     use browxai_desktop_core::{dispatch_line, DesktopBackend};
     use browxai_desktop_protocol::MAX_FRAME_BYTES;
@@ -503,6 +504,108 @@ pub mod server {
                 // SAFETY: owned Win32 handle closed once on drop.
                 let _ = unsafe { CloseHandle(self.0) };
             }
+        }
+    }
+
+    /// Full-duplex overlapped pipe stream (avoids Win32 NPFS synchronous
+    /// ReadFile/WriteFile serialization deadlocks when reading and writing
+    /// concurrently on two threads).
+    pub(crate) struct OverlappedPipeStream(pub HANDLE);
+
+    fn new_manual_event() -> io::Result<HandleGuard> {
+        // SAFETY: creates an unnamed manual-reset unsignaled event handle owned by HandleGuard.
+        let ev = unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| io::Error::other(format!("CreateEventW failed: {e}")))?;
+        Ok(HandleGuard(ev))
+    }
+
+    pub(crate) fn connect_named_pipe_overlapped(pipe: HANDLE) -> Result<(), String> {
+        let ev = new_manual_event().map_err(|e| e.to_string())?;
+        let mut ov = OVERLAPPED {
+            hEvent: ev.0,
+            ..Default::default()
+        };
+        // SAFETY: `pipe` was opened with FILE_FLAG_OVERLAPPED and `ov` stays pinned until GetOverlappedResult.
+        match unsafe { ConnectNamedPipe(pipe, Some(&mut ov)) } {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if err.code() == ERROR_PIPE_CONNECTED.into() {
+                    return Ok(());
+                }
+                if err.code() == ERROR_IO_PENDING.into() {
+                    let mut transferred: u32 = 0;
+                    // SAFETY: waits for overlapped ConnectNamedPipe completion on `ov`.
+                    unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, true) }.map_err(
+                        |e| format!("GetOverlappedResult(ConnectNamedPipe) failed: {e}"),
+                    )?;
+                    return Ok(());
+                }
+                Err(format!("ConnectNamedPipe failed: {err}"))
+            }
+        }
+    }
+
+    impl Read for OverlappedPipeStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let ev = new_manual_event()?;
+            let mut ov = OVERLAPPED {
+                hEvent: ev.0,
+                ..Default::default()
+            };
+            let mut read_bytes: u32 = 0;
+            // SAFETY: `self.0` was opened with FILE_FLAG_OVERLAPPED; `buf` and `ov` outlive completion.
+            let res = unsafe { ReadFile(self.0, Some(buf), None, Some(&mut ov)) };
+            match res {
+                Ok(()) => {
+                    // SAFETY: completed synchronously; query transferred byte count.
+                    unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) }
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    Ok(read_bytes as usize)
+                }
+                Err(err) if err.code() == ERROR_IO_PENDING.into() => {
+                    // SAFETY: wait for overlapped ReadFile to complete.
+                    match unsafe { GetOverlappedResult(self.0, &ov, &mut read_bytes, true) } {
+                        Ok(()) => Ok(read_bytes as usize),
+                        Err(wait_err) if wait_err.code() == ERROR_BROKEN_PIPE.into() => Ok(0),
+                        Err(wait_err) => Err(io::Error::other(wait_err.to_string())),
+                    }
+                }
+                Err(err) if err.code() == ERROR_BROKEN_PIPE.into() => Ok(0),
+                Err(err) => Err(io::Error::other(err.to_string())),
+            }
+        }
+    }
+
+    impl Write for OverlappedPipeStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let ev = new_manual_event()?;
+            let mut ov = OVERLAPPED {
+                hEvent: ev.0,
+                ..Default::default()
+            };
+            let mut written: u32 = 0;
+            // SAFETY: `self.0` was opened with FILE_FLAG_OVERLAPPED; `buf` and `ov` outlive completion.
+            let res = unsafe { WriteFile(self.0, Some(buf), None, Some(&mut ov)) };
+            match res {
+                Ok(()) => {
+                    // SAFETY: completed synchronously; query written byte count.
+                    unsafe { GetOverlappedResult(self.0, &ov, &mut written, true) }
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    Ok(written as usize)
+                }
+                Err(err) if err.code() == ERROR_IO_PENDING.into() => {
+                    // SAFETY: wait for overlapped WriteFile to complete.
+                    unsafe { GetOverlappedResult(self.0, &ov, &mut written, true) }
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    Ok(written as usize)
+                }
+                Err(err) => Err(io::Error::other(err.to_string())),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            // SAFETY: `self.0` is a valid connected named pipe handle.
+            unsafe { FlushFileBuffers(self.0) }.map_err(|e| io::Error::other(e.to_string()))
         }
     }
 
@@ -667,14 +770,15 @@ pub mod client {
         DuplicateHandle, DUPLICATE_SAME_ACCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
-        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
+        OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
     use windows::Win32::System::Threading::GetCurrentProcess;
 
     use super::server::{
-        current_user_sid, to_wide_nul, verify_pid_same_user_and_session, HandleGuard, PipeStream,
+        current_user_sid, to_wide_nul, verify_pid_same_user_and_session, HandleGuard,
+        OverlappedPipeStream,
     };
     use super::validate_pipe_name;
 
@@ -717,17 +821,17 @@ pub mod client {
 
     impl Read for VerifiedPipeClient {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            PipeStream(self.handle.0).read(buf)
+            OverlappedPipeStream(self.handle.0).read(buf)
         }
     }
 
     impl Write for VerifiedPipeClient {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            PipeStream(self.handle.0).write(buf)
+            OverlappedPipeStream(self.handle.0).write(buf)
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            PipeStream(self.handle.0).flush()
+            OverlappedPipeStream(self.handle.0).flush()
         }
     }
 
@@ -741,7 +845,9 @@ pub mod client {
         validate_pipe_name(pipe_name)?;
         let own_sid = current_user_sid()?;
         let wide = to_wide_nul(pipe_name);
-        let flags = FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
+        let flags = FILE_FLAGS_AND_ATTRIBUTES(
+            SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0 | FILE_FLAG_OVERLAPPED.0,
+        );
 
         // SAFETY: `wide` is NUL-terminated UTF-16; impersonation floor is SECURITY_IDENTIFICATION.
         let handle = unsafe {
@@ -786,7 +892,7 @@ pub mod client {
         eprintln!("browxai-pipe-connect: verified");
 
         let reader_thread = thread::spawn(move || {
-            let mut pipe_in = PipeStream(HANDLE(reader_raw as *mut std::ffi::c_void));
+            let mut pipe_in = OverlappedPipeStream(HANDLE(reader_raw as *mut std::ffi::c_void));
             let mut stdout = io::stdout().lock();
             let mut buf = [0u8; 16 * 1024];
             loop {
@@ -802,7 +908,7 @@ pub mod client {
             }
         });
 
-        let mut pipe_out = PipeStream(HANDLE(writer_raw as *mut std::ffi::c_void));
+        let mut pipe_out = OverlappedPipeStream(HANDLE(writer_raw as *mut std::ffi::c_void));
         let mut stdin = io::stdin().lock();
         let mut buf = [0u8; 16 * 1024];
         loop {
