@@ -89,6 +89,13 @@ function walkFiles(dir: string, acc: string[] = []): string[] {
 
 const rel = (abs: string): string => relative(ROOT, abs).split("\\").join("/");
 
+// Exclude Rust integration tests (`helpers/**/tests/**`) from product source scans:
+// test-only controls like `BROWX_REQUIRE_LIVE_*` live there and are never registered
+// as product settings. Production Rust code under `helpers/**/src/**` remains scanned.
+const RUST_INTEGRATION_TEST_RE = /^helpers\/(?:.+\/)?tests\//;
+const isRustIntegrationTestPath = (relPath: string): boolean =>
+  RUST_INTEGRATION_TEST_RE.test(relPath);
+
 function nonTestSourceFiles(roots: readonly string[]): string[] {
   const out: string[] = [];
   for (const r of roots) {
@@ -98,7 +105,8 @@ function nonTestSourceFiles(roots: readonly string[]): string[] {
         p.endsWith(".test.ts") ||
         p.endsWith(".test.mjs") ||
         p.endsWith("-check.swift") ||
-        p.includes(".Tests/")
+        p.includes(".Tests/") ||
+        isRustIntegrationTestPath(p)
       ) {
         continue;
       }
@@ -163,6 +171,35 @@ describe("settings registry inventory", () => {
   const registeredEnvs = new Set(
     registry.entries.map((e) => e.env).filter((v): v is string => v !== null),
   );
+
+  it("excludes Rust integration tests under helpers/**/tests/** without hiding src/ or helpers/**/src/**", () => {
+    const rustIntegrationTest =
+      "helpers/desktop/crates/backend-windows/tests/windows_seal_store.rs";
+    const rustSourcePaths = [
+      "helpers/desktop/crates/backend-windows/src/seal_store.rs",
+      "helpers/desktop/crates/bin/src/main.rs",
+      "helpers/desktop/crates/backend-windows/src/tests_helper.rs",
+    ];
+    const tsSourcePaths = ["src/util/config-store.ts", "src/tests/hypothetical.ts"];
+
+    expect(isRustIntegrationTestPath(rustIntegrationTest)).toBe(true);
+    for (const p of [...rustSourcePaths, ...tsSourcePaths]) {
+      expect(isRustIntegrationTestPath(p), p).toBe(false);
+    }
+
+    const helperRelPaths = new Set(nonTestSourceFiles(["helpers"]).map(rel));
+    expect(helperRelPaths.has(rustIntegrationTest)).toBe(false);
+    expect(helperRelPaths.has("helpers/desktop/crates/backend-windows/src/seal_store.rs")).toBe(
+      true,
+    );
+    expect(helperRelPaths.has("helpers/desktop/crates/protocol/src/lib.rs")).toBe(true);
+
+    const srcRelPaths = new Set(nonTestSourceFiles(["src"]).map(rel));
+    expect(srcRelPaths.has("src/util/config-store.ts")).toBe(true);
+    for (const p of srcRelPaths) {
+      expect(isRustIntegrationTestPath(p), p).toBe(false);
+    }
+  });
 
   it("accounts for every BROWX_* match in src/, macos/, windows/, helpers/, and scripts/ with zero unregistered or stale names", () => {
     const found = new Set<string>();
