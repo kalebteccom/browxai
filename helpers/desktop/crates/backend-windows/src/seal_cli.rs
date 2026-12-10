@@ -340,9 +340,8 @@ pub mod win32_cli {
     /// any untrusted `LOCALAPPDATA` environment variable override.
     pub fn resolve_known_local_app_data() -> Result<PathBuf, String> {
         // SAFETY: `SHGetKnownFolderPath` allocates a wide string freed via `CoTaskMemFree`.
-        let raw =
-            unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT.0 as u32, None) }
-                .map_err(|_| "failed to resolve Windows LocalAppData known folder.".to_string())?;
+        let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
+            .map_err(|_| "failed to resolve Windows LocalAppData known folder.".to_string())?;
         let path_str = unsafe { raw.to_string() };
         // SAFETY: `raw.0` was allocated by `SHGetKnownFolderPath`.
         unsafe { CoTaskMemFree(Some(raw.0.cast())) };

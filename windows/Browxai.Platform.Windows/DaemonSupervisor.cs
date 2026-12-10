@@ -145,7 +145,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         _getUserSid = getUserSid ?? DefaultGetUserSid;
         _writePrivateFile = writePrivateFile ?? DefaultWritePrivateFile;
         _readSettingsFile = readSettingsFile ?? DefaultReadSettingsFile;
-        _strings = strings ?? AppStrings.English;
+        _strings = strings ?? AppStrings.EnglishFallback;
 
         var inherited = config.InheritedEnvironment ?? SnapshotProcessEnvironment();
         IsConfigReadOnly = inherited.TryGetValue(ConfigReadOnlyEnvKey, out var ro) && !string.IsNullOrWhiteSpace(ro);

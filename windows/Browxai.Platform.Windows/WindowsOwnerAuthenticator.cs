@@ -386,7 +386,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
         resultValue = -1;
         // Poll IAsyncInfo::get_Status (IInspectable 6 + IAsyncInfo Id=6, Status=7 -> vtable slot 7).
         var asyncInfoIid = new Guid("00000036-0000-0000-C000-000000000046");
-        var hr = Marshal.QueryInterface(asyncOpPtr, ref asyncInfoIid, out var asyncInfoPtr);
+        var hr = Marshal.QueryInterface(asyncOpPtr, in asyncInfoIid, out var asyncInfoPtr);
         if (hr < 0 || asyncInfoPtr == IntPtr.Zero)
         {
             return false;

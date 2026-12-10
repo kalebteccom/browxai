@@ -23,7 +23,7 @@ public sealed class WindowsHostAdaptersTests
     public void HostStringRendererStripsBidiControlAndAnsiBeforeAppStringsRender()
     {
         var maliciousAppName = "\u202E\u001b[31mNotepad\u001b]0;spoof\x07\r\n\t\0.exe\u2066";
-        var notice = HostStringRenderer.FormatDesktopOpenNotice(AppStrings.English, maliciousAppName);
+        var notice = HostStringRenderer.FormatDesktopOpenNotice(AppStrings.EnglishFallback, maliciousAppName);
 
         // S3: Passive toast has zero action buttons.
         Assert.Empty(notice.ActionButtons);
@@ -37,7 +37,7 @@ public sealed class WindowsHostAdaptersTests
         Assert.Contains("Notepad .exe", notice.Body);
 
         var maliciousNode = "26.13.1\u202E\u001b[1m\r\nFAKE";
-        var footer = HostStringRenderer.FormatVersionFooter(AppStrings.English, "0.29.1", maliciousNode);
+        var footer = HostStringRenderer.FormatVersionFooter(AppStrings.EnglishFallback, "0.29.1", maliciousNode);
         Assert.DoesNotContain("\u202E", footer);
         Assert.DoesNotContain("\u001b", footer);
         Assert.DoesNotContain("\r", footer);
@@ -45,7 +45,7 @@ public sealed class WindowsHostAdaptersTests
         Assert.Contains("Version 0.29.1", footer);
 
         var maliciousCode = "\u202Eseal-failed\x1b[31m\n\0inject";
-        var proposalMsg = HostStringRenderer.FormatInvalidSettingsProposal(AppStrings.English, maliciousCode);
+        var proposalMsg = HostStringRenderer.FormatInvalidSettingsProposal(AppStrings.EnglishFallback, maliciousCode);
         Assert.DoesNotContain("\u202E", proposalMsg);
         Assert.DoesNotContain("\u001b", proposalMsg);
         Assert.DoesNotContain("\n", proposalMsg);
