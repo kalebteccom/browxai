@@ -16,9 +16,12 @@
 //!   in production); `envelope.cng_key_name` is validated against that pin and never
 //!   trusted to select an alternate key family or bypass the monotonic counter.
 //! - Signing public-key hash pinning: the SHA-256 digest of the active auth key's
-//!   exported public key blob is persisted on the wrap key (`BrowxaiSealAuthPubHashV2`)
-//!   and verified in constant time before `NCryptVerifySignature` so replacing
-//!   `<base>.auth.g<gen>` with a different key fails closed.
+//!   exported public key blob and the generation number are bound inside the
+//!   `<base>.wrap` RSA-OAEP-SHA256 wrapped payload (`BXW2 || gen || pubhash || key`)
+//!   (since `Microsoft Platform Crypto Provider` returns `NTE_NOT_SUPPORTED` for
+//!   arbitrary custom persisted key properties), and verified in constant time
+//!   alongside `NCryptVerifySignature` so replacing `<base>.auth.g<gen>` with a
+//!   different key or transplanting a wrapped blob across generations fails closed.
 //! - User-presence policy (`NCRYPT_UI_PROTECT_KEY_FLAG`) is applied to the auth
 //!   key used on write/sign/rotate (the widening-edit path) so launch-time reads
 //!   (`NCryptVerifySignature` + wrap-key decrypt) do not prompt on every start.
@@ -72,8 +75,50 @@ pub const CNG_TPM_PROVIDER_NAME: &str = "Microsoft Platform Crypto Provider";
 /// Default CNG KSP base name (`<base>.wrap` + `<base>.auth.g<gen>`).
 pub const DEFAULT_CNG_KEY_BASE_NAME: &str = "BrowxaiDesktopListsSealV2";
 
-/// Custom persisted CNG property on `<base>.wrap` pinning SHA-256(active auth public key).
-pub const CNG_AUTH_PUBHASH_PROPERTY: &str = "BrowxaiSealAuthPubHashV2";
+/// Magic header for the `<base>.wrap`-encrypted payload binding generation,
+/// active signing public-key SHA-256 hash, and the 256-bit HMAC seal key:
+/// `BXW2 (4) || generation_le (8) || auth_pubhash (32) || seal_key (32) = 76 bytes`.
+pub const CNG_WRAPPED_PAYLOAD_MAGIC: &[u8; 4] = b"BXW2";
+pub const CNG_WRAPPED_PAYLOAD_LEN: usize = 4 + 8 + 32 + SEAL_KEY_LEN_BYTES;
+
+/// Encode the `<base>.wrap` plaintext payload binding `generation`, `auth_pubhash`,
+/// and `seal_key` into a zeroizing buffer.
+pub fn encode_cng_wrapped_payload(
+    generation: u64,
+    auth_pubhash: &[u8; 32],
+    seal_key: &[u8],
+) -> Result<ZeroizingKey, SealStoreError> {
+    if generation == 0 || seal_key.len() != SEAL_KEY_LEN_BYTES {
+        return Err(SealStoreError::CorruptRecord);
+    }
+    let mut buf = Vec::with_capacity(CNG_WRAPPED_PAYLOAD_LEN);
+    buf.extend_from_slice(CNG_WRAPPED_PAYLOAD_MAGIC);
+    buf.extend_from_slice(&generation.to_le_bytes());
+    buf.extend_from_slice(auth_pubhash);
+    buf.extend_from_slice(seal_key);
+    Ok(ZeroizingKey::new(buf))
+}
+
+/// Decode and validate a decrypted `<base>.wrap` payload against `expected_generation`,
+/// returning `(pinned_auth_pubhash, zeroizing_seal_key)`.
+pub fn decode_cng_wrapped_payload(
+    raw: &[u8],
+    expected_generation: u64,
+) -> Result<([u8; 32], ZeroizingKey), SealStoreError> {
+    if raw.len() != CNG_WRAPPED_PAYLOAD_LEN || &raw[0..4] != CNG_WRAPPED_PAYLOAD_MAGIC {
+        return Err(SealStoreError::AuthenticationFailed);
+    }
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&raw[4..12]);
+    let wrapped_gen = u64::from_le_bytes(gen_bytes);
+    if wrapped_gen == 0 || wrapped_gen != expected_generation {
+        return Err(SealStoreError::AuthenticationFailed);
+    }
+    let mut pubhash = [0u8; 32];
+    pubhash.copy_from_slice(&raw[12..44]);
+    let seal_key = ZeroizingKey::new(raw[44..CNG_WRAPPED_PAYLOAD_LEN].to_vec());
+    Ok((pubhash, seal_key))
+}
 
 /// Label recorded in effective diagnostics to distinguish TPM-backed CNG KSP
 /// from the explicitly weaker per-user DPAPI fallback.
@@ -507,18 +552,17 @@ pub mod win32_seal {
     use windows::Win32::Security::Cryptography::{
         BCryptGenRandom, CryptProtectData, CryptUnprotectData, NCryptCreatePersistedKey,
         NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptEnumKeys, NCryptExportKey,
-        NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptGetProperty, NCryptKeyName,
-        NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash,
-        NCryptVerifySignature, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM,
-        BCRYPT_OAEP_PADDING_INFO, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAPUBLIC_BLOB,
-        BCRYPT_RSA_ALGORITHM, BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        CERT_KEY_SPEC, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, NCRYPT_ALLOW_DECRYPT_FLAG,
+        NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptKeyName, NCryptOpenKey,
+        NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash, NCryptVerifySignature,
+        BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_OAEP_PADDING_INFO,
+        BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSA_ALGORITHM,
+        BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG, CERT_KEY_SPEC,
+        CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, NCRYPT_ALLOW_DECRYPT_FLAG,
         NCRYPT_ALLOW_SIGNING_FLAG, NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE,
         NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PAD_OAEP_FLAG,
-        NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PERSIST_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG,
-        NCRYPT_UI_POLICY, NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
+        NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG, NCRYPT_UI_POLICY,
+        NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
-    use windows::Win32::Security::OBJECT_SECURITY_INFORMATION;
 
     use crate::endpoint::win32_fs::{
         verify_path_no_reparse_and_owner_sddl, write_private_file_atomic,
@@ -729,64 +773,6 @@ pub mod win32_seal {
         Ok(sha256_bytes(&blob))
     }
 
-    fn set_pinned_auth_pubhash_on_wrap_key(
-        wrap_key: NCRYPT_KEY_HANDLE,
-        pub_hash: &[u8; 32],
-    ) -> Result<(), SealStoreError> {
-        let prop_name = to_wide_nul(CNG_AUTH_PUBHASH_PROPERTY);
-        // SAFETY: persists the 32-byte SHA-256 hash of the active auth key's public
-        // key as a KSP persisted property on `<base>.wrap`.
-        unsafe {
-            NCryptSetProperty(
-                wrap_key.into(),
-                PCWSTR(prop_name.as_ptr()),
-                pub_hash,
-                NCRYPT_PERSIST_FLAG,
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)
-    }
-
-    fn read_pinned_auth_pubhash_from_wrap_key(
-        prov: &ProvGuard,
-        pinned_base_name: &str,
-    ) -> Result<[u8; 32], SealStoreError> {
-        let wrap_name = cng_wrap_key_name(pinned_base_name);
-        let key_wide = to_wide_nul(&wrap_name);
-        let mut key = NCRYPT_KEY_HANDLE::default();
-        // SAFETY: opens existing wrap key strictly by pinned base name.
-        unsafe {
-            NCryptOpenKey(
-                prov.0,
-                &mut key,
-                PCWSTR(key_wide.as_ptr()),
-                CERT_KEY_SPEC(0),
-                NCRYPT_SILENT_FLAG,
-            )
-        }
-        .map_err(|_| SealStoreError::AuthenticationFailed)?;
-        let guard = KeyGuard(key);
-
-        let prop_name = to_wide_nul(CNG_AUTH_PUBHASH_PROPERTY);
-        let mut out = [0u8; 32];
-        let mut written: u32 = 0;
-        // SAFETY: reads the 32-byte persisted public-key hash pin from `<base>.wrap`.
-        unsafe {
-            NCryptGetProperty(
-                guard.0.into(),
-                PCWSTR(prop_name.as_ptr()),
-                Some(&mut out),
-                &mut written,
-                OBJECT_SECURITY_INFORMATION(NCRYPT_SILENT_FLAG.0),
-            )
-        }
-        .map_err(|_| SealStoreError::AuthenticationFailed)?;
-        if written != 32 {
-            return Err(SealStoreError::AuthenticationFailed);
-        }
-        Ok(out)
-    }
-
     fn open_or_create_tpm_wrap_key(
         prov: &ProvGuard,
         wrap_name: &str,
@@ -958,10 +944,10 @@ pub mod win32_seal {
         pinned_base_name: &str,
         generation: u64,
         alg: SealAuthAlgorithm,
+        pinned_pubhash: &[u8; 32],
         digest: &[u8; 32],
         signature: &[u8],
     ) -> Result<(), SealStoreError> {
-        let pinned_pubhash = read_pinned_auth_pubhash_from_wrap_key(prov, pinned_base_name)?;
         let auth_name = cng_auth_key_name(pinned_base_name, generation);
         let key_wide = to_wide_nul(&auth_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
@@ -978,9 +964,9 @@ pub mod win32_seal {
         .map_err(|_| SealStoreError::AuthenticationFailed)?;
         let guard = KeyGuard(key);
 
-        // Verify the signing key's public key hash matches the pin stored on `<base>.wrap`.
+        // Verify the signing key's public key hash matches the pin bound inside `<base>.wrap`.
         let actual_pubhash = export_public_key_sha256(guard.0, alg)?;
-        if !constant_time_eq(&actual_pubhash, &pinned_pubhash) {
+        if !constant_time_eq(&actual_pubhash, pinned_pubhash) {
             return Err(SealStoreError::AuthenticationFailed);
         }
 
@@ -1421,15 +1407,16 @@ pub mod win32_seal {
 
                 let wrap_name = cng_wrap_key_name(pinned_cng_base_name);
                 let wrap_key = open_or_create_tpm_wrap_key(&prov, &wrap_name)?;
-                let wrapped = cng_ksp_wrap_with_key(wrap_key.0, key_bytes)?;
 
                 let auth_name = cng_auth_key_name(pinned_cng_base_name, generation);
                 let (auth_key, auth_alg, effective_up) =
                     create_tpm_auth_key(&prov, &auth_name, user_presence)?;
 
-                // Pin the new auth key's public key hash on `<base>.wrap`.
+                // Bind generation + auth public-key SHA-256 hash + seal key inside `<base>.wrap`.
                 let auth_pubhash = export_public_key_sha256(auth_key.0, auth_alg)?;
-                set_pinned_auth_pubhash_on_wrap_key(wrap_key.0, &auth_pubhash)?;
+                let wrapped_payload =
+                    encode_cng_wrapped_payload(generation, &auth_pubhash, key_bytes)?;
+                let wrapped = cng_ksp_wrap_with_key(wrap_key.0, wrapped_payload.as_bytes())?;
 
                 let mut envelope = SealKeyStoreEnvelope {
                     version: SEAL_STORE_ENVELOPE_VERSION,
@@ -1572,7 +1559,12 @@ pub mod win32_seal {
                     }
                 }
 
-                // Verify public-key hash pin AND TPM signature BEFORE NCryptDecrypt.
+                // Unwrap `<base>.wrap` payload to extract (pinned_pubhash, seal_key) bound
+                // to `envelope.generation`, then verify auth key pubhash pin AND TPM signature.
+                let unwrapped_payload = cng_ksp_unwrap_key(pinned_cng_base_name, &wrapped)?;
+                let (pinned_pubhash, key) =
+                    decode_cng_wrapped_payload(unwrapped_payload.as_bytes(), envelope.generation)?;
+
                 let transcript =
                     canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
                 let digest = sha256_bytes(&transcript);
@@ -1581,11 +1573,11 @@ pub mod win32_seal {
                     pinned_cng_base_name,
                     envelope.generation,
                     alg,
+                    &pinned_pubhash,
                     &digest,
                     &sig_bytes,
                 )?;
 
-                let key = cng_ksp_unwrap_key(pinned_cng_base_name, &wrapped)?;
                 super::verify_key_check_value(key.as_bytes(), &envelope.key_check_value)?;
                 Ok((envelope, key, SealKeyStrength::CngKsp, active_gen))
             }
@@ -1649,6 +1641,28 @@ mod tests {
         // Crash window: TPM has g2 while envelope file still shows g1 -> next must be 3.
         assert_eq!(compute_next_generation(Some(2), Some(1)), Ok(3));
         assert_eq!(compute_next_generation(Some(1), Some(5)), Ok(6));
+    }
+
+    #[test]
+    fn wrapped_payload_binds_generation_and_auth_pubhash() {
+        let key = sample_key();
+        let pubhash = sha256_bytes(b"test-auth-public-key");
+        let encoded = encode_cng_wrapped_payload(3, &pubhash, &key).expect("encode");
+        assert_eq!(encoded.as_bytes().len(), CNG_WRAPPED_PAYLOAD_LEN);
+        let (decoded_pub, decoded_key) =
+            decode_cng_wrapped_payload(encoded.as_bytes(), 3).expect("decode");
+        assert_eq!(decoded_pub, pubhash);
+        assert_eq!(decoded_key.as_bytes(), &key);
+        // Transplanted generation fails closed.
+        assert_eq!(
+            decode_cng_wrapped_payload(encoded.as_bytes(), 4).err(),
+            Some(SealStoreError::AuthenticationFailed)
+        );
+        // Raw 32-byte key without BXW2 header fails closed.
+        assert_eq!(
+            decode_cng_wrapped_payload(&key, 3).err(),
+            Some(SealStoreError::AuthenticationFailed)
+        );
     }
 
     #[test]

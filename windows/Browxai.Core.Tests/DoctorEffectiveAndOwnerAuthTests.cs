@@ -163,12 +163,14 @@ public sealed class DoctorEffectiveAndOwnerAuthTests
             new("com.example.bank", "2026-12-08T10:07:00Z"),
         };
         var seal = DesktopSealModel.ComputeDesktopListsSeal(1, allow, ban, key);
-        var settings = new DaemonSettings(
-            Version: 2,
-            DesktopAlwaysAllow: allow,
-            DesktopPermaban: ban,
-            DesktopListsGeneration: 1,
-            DesktopListsSeal: seal);
+        var settings = new DaemonSettings
+        {
+            Version = 2,
+            DesktopAlwaysAllow = allow,
+            DesktopPermaban = ban,
+            DesktopListsGeneration = 1,
+            DesktopListsSeal = seal,
+        };
         var keyStore = SealKeyStoreRead.Present(new SealKeyStoreRecord(key, 1, ["com.example.mirrored"]));
         var handoff = DaemonEnvHandoffModel.BuildHandoff(DaemonSettingsState.Valid(settings), keyStore);
 
