@@ -255,7 +255,7 @@ fn live_client_rejects_mismatched_pid_or_start_time_before_sending_bytes() {
     )
     .expect_err("mismatched start time must fail closed");
     assert!(
-        err2.contains("windows-app-peer-start-time-mismatch"),
+        err2.contains("windows-app-peer-start-mismatch"),
         "got: {err2}"
     );
     server_thread2.join().expect("server thread 2");
@@ -287,8 +287,24 @@ fn live_ntfs_endpoint_file_enforces_dp_acl_stale_listener_refusal_and_cleanup() 
     let stale_err = read_endpoint_file_verified(&ep_path, &sid)
         .expect_err("stale endpoint with wrong start time must fail closed");
     assert!(
-        stale_err.contains("endpoint-listener-stale"),
-        "expected endpoint-listener-stale, got: {stale_err}"
+        stale_err.contains("windows-app-peer-start-mismatch"),
+        "expected windows-app-peer-start-mismatch, got: {stale_err}"
+    );
+
+    // 1b. Dead PID record must also fail closed.
+    let dead_record = PipeEndpointRecord {
+        version: PIPE_ENDPOINT_VERSION,
+        pipe: pipe_name.clone(),
+        pid: u32::MAX - 3,
+        process_start_time: self_start.to_string(),
+        started_at: "2026-12-10T09:00:00Z".to_string(),
+    };
+    write_endpoint_file_atomic(&ep_path, &dead_record, &sid).expect("write dead pid endpoint");
+    let dead_err = read_endpoint_file_verified(&ep_path, &sid)
+        .expect_err("stale endpoint with dead PID must fail closed");
+    assert!(
+        dead_err.contains("endpoint-listener-stale"),
+        "expected endpoint-listener-stale, got: {dead_err}"
     );
 
     // 2. Atomic rewrite deletes stale file and persists live listener record with strict D:P ACL.
