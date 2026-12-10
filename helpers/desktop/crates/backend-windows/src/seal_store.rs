@@ -1985,9 +1985,9 @@ pub mod win32_seal {
                 }
             }
             MirrorReadOutcome::StaleButSignatureVerified { bans, .. } => {
-                let err = env_res.err().unwrap_or(SealStoreError::StaleGeneration);
                 let merged =
                     sorted_union_permabans(&[verified_env_bans, &bans, &parseable_file_bans]);
+                let err = env_res.err().unwrap_or(SealStoreError::StaleGeneration);
                 SealStoreReadWithMirror {
                     result: Err(err),
                     mirrored_permaban: merged,
