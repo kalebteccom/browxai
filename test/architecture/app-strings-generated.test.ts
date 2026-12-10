@@ -1,9 +1,12 @@
-// Drift and wiring guard for the generated macOS .strings catalogs
-// (RFC 0024 section 6.4, RFC 0025 section 5.1). CI builds no Swift, so it
-// compares text: the checked-in macos/launcher/{en,es}.lproj/Localizable.strings
-// must equal a fresh run of scripts/gen-app-strings.ts over the TS catalogs.
-// Info.plist.in, scripts/macos/build-app.sh, and the local Swift self-check
-// are also pinned so the bundle and self-check cannot silently drift apart.
+// Drift and wiring guard for the generated macOS .strings catalogs, Windows
+// MakePRI-safe en-US/es-ES .resw catalogs, and Browxai.Core AppStrings.generated.cs
+// (RFC 0024 section 6.4, RFC 0025 section 5.1, RFC 0028 section 6.5).
+//
+// CI compares text: the checked-in macos/launcher/{en,es}.lproj/Localizable.strings,
+// windows/Browxai.App/Strings/{en-US,es-ES}/Resources.resw, and
+// windows/Browxai.Core/AppStrings.generated.cs must equal a fresh run of
+// scripts/gen-app-strings.ts over the TS catalogs, with zero MakePRI dotted
+// parent/leaf collisions.
 //
 // Fix a failure with `pnpm exec tsx scripts/gen-app-strings.ts` and commit.
 
@@ -13,8 +16,17 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  CSHARP_APP_STRINGS_PATH,
+  RESW_PATHS,
   STRINGS_PATHS,
+  buildWindowsKeyPlan,
+  escapeCSharpStringLiteral,
   escapeStringsLiteral,
+  escapeXmlAttr,
+  escapeXmlText,
+  findMakePriCollisions,
+  generateAppStringsCSharp,
+  generateReswFile,
   generateStringsFile,
   isAppStringKey,
 } from "../../scripts/gen-app-strings.js";
@@ -24,6 +36,31 @@ import { ES } from "../../src/i18n/catalog-es.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
+
+function parseReswDataEntries(xml: string): Array<{ name: string; value: string }> {
+  const entries: Array<{ name: string; value: string }> = [];
+  const dataPattern =
+    /<data name="([^"]+)" xml:space="preserve">\n\s*<value>([\s\S]*?)<\/value>(?:\n\s*<comment>[\s\S]*?<\/comment>)?\n\s*<\/data>/g;
+  for (const match of xml.matchAll(dataPattern)) {
+    const rawValue = match[2]!
+      .replaceAll("&#xD;", "\r")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&apos;", "'")
+      .replaceAll("&amp;", "&");
+    entries.push({ name: match[1]!, value: rawValue });
+  }
+  return entries;
+}
+
+function placeholdersOf(text: string): string[] {
+  const names = new Set<string>();
+  for (const match of text.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/g)) {
+    names.add(match[1]!);
+  }
+  return [...names].sort();
+}
 
 describe("generated macOS Localizable.strings", () => {
   it("checked-in en and es Localizable.strings equal a fresh generation", () => {
@@ -97,5 +134,129 @@ describe("generated macOS Localizable.strings", () => {
     const command = /\/\/ Run on macOS:\n([\s\S]*?)\n\nimport/.exec(header)?.[1] ?? "";
     expect(command).toContain("macos/launcher/status-strings-check.swift");
     expect(header).toMatch(/\n\s+checkAppStrings\(\)\n/);
+  });
+});
+
+describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
+  it("checked-in en-US/es-ES Resources.resw and AppStrings.generated.cs equal a fresh generation", () => {
+    expect(read(RESW_PATHS.en)).toBe(generateReswFile(EN, "en"));
+    expect(read(RESW_PATHS.es)).toBe(generateReswFile(ES, "es"));
+    expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
+  });
+
+  it("has zero MakePRI dotted parent/leaf collisions, exact 443-key parity, and excludes agent.*", () => {
+    const enXml = read(RESW_PATHS.en);
+    const esXml = read(RESW_PATHS.es);
+    const cs = read(CSHARP_APP_STRINGS_PATH);
+
+    const enEntries = parseReswDataEntries(enXml);
+    const esEntries = parseReswDataEntries(esXml);
+    const enKeys = enEntries.map((entry) => entry.name);
+    const esKeys = esEntries.map((entry) => entry.name);
+
+    expect(enEntries.length).toBe(443);
+    expect(esEntries.length).toBe(443);
+    expect(enKeys).toEqual(esKeys);
+    expect(findMakePriCollisions(enKeys)).toEqual([]);
+    expect(findMakePriCollisions(esKeys)).toEqual([]);
+
+    // Colliding parent key prompt.desktop.alwaysUsed is rewritten to .self while its child stays intact.
+    expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
+    expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
+    expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
+    expect(cs).toContain("public const int KeyCount = 443;");
+    expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
+    expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
+    expect(cs).toContain(
+      '["prompt.desktop.alwaysUsed.action"] = "prompt.desktop.alwaysUsed.action",',
+    );
+    expect(cs).toContain(
+      '["prompt.desktop.alwaysUsed.action"] = "prompt/desktop/alwaysUsed/action",',
+    );
+
+    for (const agentKey of Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."))) {
+      expect(enXml).not.toContain(`name="${agentKey}"`);
+      expect(esXml).not.toContain(`name="${agentKey}"`);
+      expect(cs).not.toContain(`"${agentKey}"`);
+    }
+
+    // Verify placeholder parity and XML-escaped special characters round-trip cleanly.
+    const enByName = new Map(enEntries.map((entry) => [entry.name, entry.value]));
+    const esByName = new Map(esEntries.map((entry) => [entry.name, entry.value]));
+    for (const name of enKeys) {
+      expect(placeholdersOf(enByName.get(name)!), name).toEqual(
+        placeholdersOf(esByName.get(name)!),
+      );
+    }
+    expect(enXml).toContain("<value>Settings &gt; Desktop Apps</value>");
+    expect(enXml).toContain("<value>Turn off &amp; restart</value>");
+    expect(esXml).toContain("<value>Ajustes &gt; Apps de escritorio</value>");
+  });
+
+  it("rewrites multi-level and case-insensitive dotted parent collisions to .self", () => {
+    const nested = buildWindowsKeyPlan([
+      "wizard.step",
+      "wizard.step.title",
+      "wizard.step.title.sub",
+    ]);
+    expect(nested.collidingParentKeys).toEqual(["wizard.step", "wizard.step.title"]);
+    expect(nested.catalogToReswKey.get("wizard.step")).toBe("wizard.step.self");
+    expect(nested.catalogToReswKey.get("wizard.step.title")).toBe("wizard.step.title.self");
+    expect(nested.catalogToReswKey.get("wizard.step.title.sub")).toBe("wizard.step.title.sub");
+    expect(nested.catalogToLoaderKey.get("wizard.step")).toBe("wizard/step/self");
+    expect(findMakePriCollisions([...nested.catalogToReswKey.values()])).toEqual([]);
+
+    const ciParent = buildWindowsKeyPlan(["Prompt.Desktop", "prompt.desktop.title"]);
+    expect(ciParent.collidingParentKeys).toEqual(["Prompt.Desktop"]);
+    expect(ciParent.catalogToReswKey.get("Prompt.Desktop")).toBe("Prompt.Desktop.self");
+    expect(findMakePriCollisions([...ciParent.catalogToReswKey.values()])).toEqual([]);
+  });
+
+  it("fails closed on residual .self collisions, case-insensitive duplicates, invalid keys, and locale drift", () => {
+    expect(() => buildWindowsKeyPlan([])).toThrow(/must not be empty/);
+    expect(() => buildWindowsKeyPlan(["a", "a.b", "a.self"])).toThrow(
+      /MakePRI collision remains after \.self rewrite/,
+    );
+    expect(() => buildWindowsKeyPlan(["a", "a.b", "a.self.sub"])).toThrow(
+      /MakePRI collision remains after \.self rewrite/,
+    );
+    expect(() => buildWindowsKeyPlan(["foo.Bar", "foo.bar"])).toThrow(
+      /case-insensitive duplicate catalog key/,
+    );
+    for (const badKey of [
+      "",
+      ".leading",
+      "trailing.",
+      "double..dot",
+      "slash/key",
+      "space key",
+      'q"uote',
+    ]) {
+      expect(() => buildWindowsKeyPlan([badKey]), badKey).toThrow(/invalid catalog key/);
+    }
+    expect(findMakePriCollisions(["a.b", "a.b.c"])).toEqual([
+      'dotted parent/leaf collision on key: "a.b"',
+    ]);
+    expect(() =>
+      generateAppStringsCSharp({ "wizard.a": "One", "wizard.b": "Two" }, { "wizard.a": "Uno" }),
+    ).toThrow(/en\/es app key mismatch/);
+  });
+
+  it("escapes XML and C# literals and refuses illegal control bytes and lone surrogates", () => {
+    expect(escapeXmlText("A & B < C > D\r")).toBe("A &amp; B &lt; C &gt; D&#xD;");
+    expect(escapeXmlAttr(`"a" & 'b'`)).toBe("&quot;a&quot; &amp; &apos;b&apos;");
+    expect(escapeCSharpStringLiteral('Say "hi" \\ now\n\t\u2028\u2029')).toBe(
+      'Say \\"hi\\" \\\\ now\\n\\t\\u2028\\u2029',
+    );
+    for (const bad of [
+      "bad\u0000byte",
+      "del\u007fchar",
+      "lone\ud800high",
+      "lone\udc00low",
+      "non\uffffchar",
+    ]) {
+      expect(() => escapeXmlText(bad)).toThrow(/XML text/);
+      expect(() => escapeCSharpStringLiteral(bad)).toThrow(/C# string literal/);
+    }
   });
 });
