@@ -195,6 +195,43 @@ pub fn parse_mutate_seal_request(raw: &[u8]) -> Result<SealMutateRequest, String
     Ok(req)
 }
 
+/// Maximum stdout JSON response byte budget enforced on helper seal commands.
+pub const MAX_STDOUT_JSON_BYTES: usize = 64 * 1024;
+
+/// Validate that a `seal-write` or `seal-rotate` mutation respects the permaban
+/// entry count and byte-size cap while allowing `seal-rotate` to repair an
+/// existing legacy over-cap store without dropping any verified ban.
+///
+/// - Within cap: allowed.
+/// - Over cap + `seal-rotate` with zero new additions beyond `prior_verified`:
+///   allowed so key rotation repairs the store while preserving every verified ban.
+/// - Over cap + `seal-write` OR `seal-rotate` attempting to add new entries:
+///   refused with `"cap-exceeded"`.
+pub fn check_permaban_mutation_policy(
+    cmd: SealSubcommand,
+    prior_verified: &[String],
+    requested: &[String],
+) -> Result<(), &'static str> {
+    let candidate = crate::seal_store::sorted_union_permabans(&[prior_verified, requested]);
+    if validate_permaban_bounds(&candidate).is_ok() {
+        return Ok(());
+    }
+    let prior_lower: std::collections::HashSet<String> = prior_verified
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_new_additions = requested.iter().any(|entry| {
+        let key = entry.trim().to_ascii_lowercase();
+        !key.is_empty() && !prior_lower.contains(&key)
+    });
+    if cmd == SealSubcommand::Rotate && !has_new_additions {
+        Ok(())
+    } else {
+        Err("cap-exceeded")
+    }
+}
+
 /// Inspect raw bytes of `daemon-settings.json` to decide whether a sealed v2
 /// settings file currently exists (mirrors `DesktopSealModel.HasV2SealedDesktopFields`).
 pub fn bytes_have_v2_sealed_settings_fields(raw: &[u8]) -> bool {
@@ -329,14 +366,14 @@ pub mod win32_cli {
         TpmProbeResult,
     };
     use crate::seal_store::{
-        evaluate_seal_store_read, sorted_union_permabans, SealStoreError, SealStoreReadDecision,
-        DEFAULT_CNG_KEY_BASE_NAME,
+        evaluate_seal_store_read, SealStoreError, SealStoreReadDecision, DEFAULT_CNG_KEY_BASE_NAME,
     };
 
     use super::{
-        bytes_have_v2_sealed_settings_fields, parse_empty_seal_request, parse_mutate_seal_request,
-        seal_error_code, validate_permaban_bounds, SealCliOutput, SealMutateResponse,
-        SealReadResponse, SealStatusResponse, SealSubcommand, MAX_SETTINGS_INSPECT_BYTES,
+        bytes_have_v2_sealed_settings_fields, check_permaban_mutation_policy,
+        parse_empty_seal_request, parse_mutate_seal_request, seal_error_code,
+        validate_permaban_bounds, SealCliOutput, SealMutateResponse, SealReadResponse,
+        SealStatusResponse, SealSubcommand, MAX_SETTINGS_INSPECT_BYTES, MAX_STDOUT_JSON_BYTES,
         SEAL_CLI_VERSION,
     };
 
@@ -590,6 +627,28 @@ pub mod win32_cli {
                                 user_presence_policy,
                                 ..
                             }) => {
+                                if validate_permaban_bounds(&read.verified_permaban).is_err() {
+                                    let resp = SealReadResponse {
+                                        version: SEAL_CLI_VERSION,
+                                        command: cmd.as_str().to_string(),
+                                        status: "failed".to_string(),
+                                        key_base64: None,
+                                        generation: Some(generation),
+                                        strength: Some(eval_strength),
+                                        user_presence_policy: Some(user_presence_policy),
+                                        must_rotate_key: false,
+                                        verified_permaban: Vec::new(),
+                                        unverified_permaban: Vec::new(),
+                                        error_code: Some("cap-exceeded".to_string()),
+                                    };
+                                    let json = serde_json::to_string(&resp).map_err(|_| {
+                                        "failed to serialize seal-read response.".to_string()
+                                    })?;
+                                    return Ok(SealCliOutput {
+                                        stdout_json: json,
+                                        exit_success: false,
+                                    });
+                                }
                                 let resp = SealReadResponse {
                                     version: SEAL_CLI_VERSION,
                                     command: cmd.as_str().to_string(),
@@ -606,6 +665,29 @@ pub mod win32_cli {
                                 let json = serde_json::to_string(&resp).map_err(|_| {
                                     "failed to serialize seal-read response.".to_string()
                                 })?;
+                                if json.len() > MAX_STDOUT_JSON_BYTES {
+                                    let bounded = SealReadResponse {
+                                        version: SEAL_CLI_VERSION,
+                                        command: cmd.as_str().to_string(),
+                                        status: "failed".to_string(),
+                                        key_base64: None,
+                                        generation: Some(generation),
+                                        strength: Some(eval_strength),
+                                        user_presence_policy: Some(user_presence_policy),
+                                        must_rotate_key: false,
+                                        verified_permaban: Vec::new(),
+                                        unverified_permaban: Vec::new(),
+                                        error_code: Some("cap-exceeded".to_string()),
+                                    };
+                                    let bounded_json =
+                                        serde_json::to_string(&bounded).map_err(|_| {
+                                            "failed to serialize seal-read response.".to_string()
+                                        })?;
+                                    return Ok(SealCliOutput {
+                                        stdout_json: bounded_json,
+                                        exit_success: false,
+                                    });
+                                }
                                 Ok(SealCliOutput {
                                     stdout_json: json,
                                     exit_success: true,
@@ -697,9 +779,11 @@ pub mod win32_cli {
                     | MirrorReadOutcome::StaleButSignatureVerified { bans, .. } => bans.clone(),
                     _ => Vec::new(),
                 };
-                let candidate_merged =
-                    sorted_union_permabans(&[&prior_verified_bans, &req.last_good_permaban]);
-                if validate_permaban_bounds(&candidate_merged).is_err() {
+                if let Err(code) = check_permaban_mutation_policy(
+                    cmd,
+                    &prior_verified_bans,
+                    &req.last_good_permaban,
+                ) {
                     let resp = SealMutateResponse {
                         version: SEAL_CLI_VERSION,
                         command: cmd.as_str().to_string(),
@@ -712,7 +796,7 @@ pub mod win32_cli {
                         must_rotate_key: false,
                         last_good_permaban: Vec::new(),
                         warnings: Vec::new(),
-                        error_code: Some("permaban-list-exceeds-cap".to_string()),
+                        error_code: Some(code.to_string()),
                     };
                     let json = serde_json::to_string(&resp)
                         .map_err(|_| "failed to serialize seal mutation response.".to_string())?;
@@ -979,5 +1063,42 @@ mod tests {
         assert!(bytes_have_v2_sealed_settings_fields(
             br#"{"version":2,"settings":{"browser.headless":true}}"#
         ));
+    }
+
+    #[test]
+    fn over_cap_rotate_preserves_legacy_verified_bans_while_refusing_new_additions() {
+        let legacy_over_cap: Vec<String> = (0..260)
+            .map(|i| format!("path:c:\\legacy\\app{i:03}.exe"))
+            .collect();
+        assert!(validate_permaban_bounds(&legacy_over_cap).is_err());
+
+        // seal-rotate with no new entries repairs cleanly without dropping any verified ban.
+        assert_eq!(
+            check_permaban_mutation_policy(SealSubcommand::Rotate, &legacy_over_cap, &[]),
+            Ok(())
+        );
+        // seal-rotate repeating an already-verified entry (case-insensitive) also succeeds.
+        assert_eq!(
+            check_permaban_mutation_policy(
+                SealSubcommand::Rotate,
+                &legacy_over_cap,
+                &["PATH:C:\\LEGACY\\APP000.EXE".to_string()],
+            ),
+            Ok(())
+        );
+        // seal-rotate adding a brand-new entry beyond the cap is refused with cap-exceeded.
+        assert_eq!(
+            check_permaban_mutation_policy(
+                SealSubcommand::Rotate,
+                &legacy_over_cap,
+                &["path:c:\\new\\extra.exe".to_string()],
+            ),
+            Err("cap-exceeded")
+        );
+        // seal-write on an over-cap store is refused with cap-exceeded.
+        assert_eq!(
+            check_permaban_mutation_policy(SealSubcommand::Write, &legacy_over_cap, &[]),
+            Err("cap-exceeded")
+        );
     }
 }

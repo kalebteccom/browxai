@@ -339,29 +339,111 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
 {
     public static readonly WindowsSchtasksBackend Instance = new();
 
+    /// <summary>
+    /// Locale-independent classifier for <c>schtasks.exe /Query /TN &lt;name&gt; /XML</c>.
+    /// Never matches localized English error text so it works identically on every Windows
+    /// display language (including <c>es-ES</c>, <c>de-DE</c>, <c>ja-JP</c>, and <c>en-US</c>):
+    /// - Exit code 0: parses the language-independent Task Scheduler XML (<c>&lt;Task&gt;</c>
+    ///   and <c>&lt;Settings&gt;&lt;Enabled&gt;</c>); malformed XML fails closed as <c>Unknown</c>.
+    /// - Exit code 1 with empty stdout (and no explicit <c>0x80070005</c> access-denied HRESULT):
+    ///   task not present -&gt; <c>Disabled</c>.
+    /// - Timeouts, spawn failures, unexpected exit codes, or access-denied HRESULTs -&gt; <c>Unknown</c>.
+    /// </summary>
     public static WindowsStartupState ClassifySchtasksQueryResult(SchtasksRunResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        if (result.TimedOut || result.ExitCode < 0)
+        if (result.TimedOut || result.ExitCode < 0 || result.ExitCode > 1)
         {
             return WindowsStartupState.Unknown;
         }
         if (result.ExitCode == 0)
         {
-            return WindowsStartupState.Enabled;
+            return ParseTaskXmlEnabledState(result.Stdout);
         }
-        var combined = $"{result.Stderr}\n{result.Stdout}";
-        if (combined.Contains("cannot find the file", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("cannot find the path", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("0x80070002", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("0x80070003", StringComparison.OrdinalIgnoreCase))
+
+        // ExitCode == 1: task not found on any Windows locale produces empty stdout and a localized stderr.
+        if (!string.IsNullOrWhiteSpace(result.Stdout))
         {
-            return WindowsStartupState.Disabled;
+            return WindowsStartupState.Unknown;
         }
-        // Any unexpected failure (access denied, Task Scheduler service error, policy, etc.)
-        // fails closed as Unknown instead of pretending the startup task is Disabled.
-        return WindowsStartupState.Unknown;
+        if (result.Stderr.Contains("0x80070005", StringComparison.OrdinalIgnoreCase)
+            || result.Stderr.Contains("E_ACCESSDENIED", StringComparison.OrdinalIgnoreCase))
+        {
+            return WindowsStartupState.Unknown;
+        }
+        return WindowsStartupState.Disabled;
+    }
+
+    private static WindowsStartupState ParseTaskXmlEnabledState(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml))
+        {
+            return WindowsStartupState.Unknown;
+        }
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                IgnoreWhitespace = true,
+            };
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr, settings);
+            var sawTaskRoot = false;
+            var insideSettings = false;
+            var enabled = true;
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    if (!sawTaskRoot)
+                    {
+                        if (!string.Equals(reader.LocalName, "Task", StringComparison.Ordinal))
+                        {
+                            return WindowsStartupState.Unknown;
+                        }
+                        sawTaskRoot = true;
+                    }
+                    else if (string.Equals(reader.LocalName, "Settings", StringComparison.Ordinal))
+                    {
+                        insideSettings = !reader.IsEmptyElement;
+                    }
+                    else if (insideSettings && string.Equals(reader.LocalName, "Enabled", StringComparison.Ordinal))
+                    {
+                        var val = reader.ReadElementContentAsString().Trim();
+                        if (string.Equals(val, "false", StringComparison.OrdinalIgnoreCase))
+                        {
+                            enabled = false;
+                        }
+                        else if (string.Equals(val, "true", StringComparison.OrdinalIgnoreCase))
+                        {
+                            enabled = true;
+                        }
+                        else
+                        {
+                            return WindowsStartupState.Unknown;
+                        }
+                    }
+                }
+                else if (reader.NodeType == XmlNodeType.EndElement
+                    && string.Equals(reader.LocalName, "Settings", StringComparison.Ordinal))
+                {
+                    insideSettings = false;
+                }
+            }
+            if (!sawTaskRoot)
+            {
+                return WindowsStartupState.Unknown;
+            }
+            return enabled ? WindowsStartupState.Enabled : WindowsStartupState.Disabled;
+        }
+        catch
+        {
+            return WindowsStartupState.Unknown;
+        }
     }
 
     public async Task<WindowsStartupState> QueryTaskStateAsync(string taskFullName, CancellationToken ct = default)
@@ -370,7 +452,7 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         {
             return WindowsStartupState.Unavailable;
         }
-        var result = await RunSchtasksAsync(["/Query", "/TN", taskFullName], ct).ConfigureAwait(false);
+        var result = await RunSchtasksAsync(["/Query", "/TN", taskFullName, "/XML"], ct).ConfigureAwait(false);
         return ClassifySchtasksQueryResult(result);
     }
 

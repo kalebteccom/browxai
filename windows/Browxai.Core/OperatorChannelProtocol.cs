@@ -441,9 +441,48 @@ public static class OperatorChannelProtocol
         @"^[A-Za-z]:\\[^*?""<>|/:]+$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly Regex WindowsShortNamePattern = new(
-        @"~\d+(?:\.[^.]+)?$",
+    private static readonly Regex WindowsShortNameBasePattern = new(
+        @"^[A-Z0-9!#$%&'()\-@^_`{}~]{1,6}~[1-9][0-9]{0,3}$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex WindowsShortNameExtPattern = new(
+        @"^[A-Z0-9!#$%&'()\-@^_`{}~]{1,3}$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Detect lexical Windows NTFS 8.3 short-name segments (such as <c>PROGRA~1</c> or
+    /// <c>MICROS~2.EXE</c>: uppercase 8.3 charset, base length &lt;= 8 ending in <c>~[1-9]\d*</c>,
+    /// optional 1..3-char extension, total length &lt;= 12) without falsely rejecting legitimate
+    /// lowercase filenames like <c>backup~1</c>. On live Windows, <c>WindowsPathResolver</c>
+    /// additionally runs <c>GetLongPathNameW</c> to reject any real 8.3 alias regardless of case.
+    /// </summary>
+    public static bool IsWindowsShortNameSegment(string segment)
+    {
+        if (string.IsNullOrEmpty(segment) || segment.Length > 12)
+        {
+            return false;
+        }
+        var dotIdx = segment.IndexOf('.');
+        string basePart;
+        if (dotIdx >= 0)
+        {
+            if (segment.IndexOf('.', dotIdx + 1) >= 0)
+            {
+                return false;
+            }
+            basePart = segment[..dotIdx];
+            var extPart = segment[(dotIdx + 1)..];
+            if (!WindowsShortNameExtPattern.IsMatch(extPart))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            basePart = segment;
+        }
+        return basePart.Length <= 8 && WindowsShortNameBasePattern.IsMatch(basePart);
+    }
 
     public static int ClassLimit(OperatorPromptClass promptClass) => promptClass switch
     {
@@ -1393,7 +1432,7 @@ public static class OperatorChannelProtocol
             {
                 return null;
             }
-            if (WindowsShortNamePattern.IsMatch(seg) || IsWindowsReservedDeviceSegment(seg))
+            if (IsWindowsShortNameSegment(seg) || IsWindowsReservedDeviceSegment(seg))
             {
                 return null;
             }

@@ -21,7 +21,46 @@ public sealed record OperatorPipeServerOptions(
     OperatorPromptSupport? Support = null,
     IReadOnlyList<string>? Features = null,
     WindowsRuntimeSelfIdentity? WindowsSelfIdentity = null,
-    string? PipeNameOverride = null);
+    string? PipeNameOverride = null,
+    int MaxRejectionsPerWindow = OperatorPipeServer.DefaultMaxRejectionsPerWindow,
+    long RejectionWindowMs = OperatorPipeServer.DefaultRejectionWindowMs);
+
+/// <summary>
+/// Monotonic sliding-window rejection budget for pre-auth operator pipe probes.
+/// Once <see cref="MaxRejections"/> rejections occur within <see cref="WindowMs"/>,
+/// trips fail-closed (<c>daemon-channel-attacked</c>).
+/// </summary>
+internal sealed class MonotonicRejectionBudget
+{
+    private readonly Queue<long> _timestamps = new();
+
+    public int MaxRejections { get; }
+    public long WindowMs { get; }
+
+    public MonotonicRejectionBudget(int maxRejections, long windowMs)
+    {
+        if (maxRejections <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxRejections), "MaxRejections must be positive.");
+        }
+        if (windowMs <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(windowMs), "WindowMs must be positive.");
+        }
+        MaxRejections = maxRejections;
+        WindowMs = windowMs;
+    }
+
+    public bool RecordRejectionAndCheckExceeded(long nowMs)
+    {
+        while (_timestamps.Count > 0 && nowMs - _timestamps.Peek() >= WindowMs)
+        {
+            _timestamps.Dequeue();
+        }
+        _timestamps.Enqueue(nowMs);
+        return _timestamps.Count >= MaxRejections;
+    }
+}
 
 /// <summary>
 /// Hardened Windows named-pipe server for the operator channel
@@ -48,14 +87,20 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     private const uint PipeReadmodeByte = 0x00000000;
     private const uint PipeWait = 0x00000000;
     private const uint PipeRejectRemoteClients = 0x00000008;
+    public const int DefaultMaxRejectionsPerWindow = 20;
+    public const long DefaultRejectionWindowMs = 10_000;
+    public const int PrePidWaitTimeoutMs = 500;
+    public const string ChannelAttackedErrorCode = "daemon-channel-attacked";
+
     private const uint PipeBufferBytes = 64 * 1024;
     private const int RejectedConnectBackoffMs = 50;
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
     private readonly OperatorHandshakeStateMachine _machine;
+    private readonly MonotonicRejectionBudget _rejectionBudget;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cts = new();
-    private readonly ManualResetEventSlim _pidReady = new(false);
+    private readonly TaskCompletionSource _pidReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool _requireExpectedPidBeforeVerify;
 
     private NamedPipeServerStream? _stream;
@@ -68,6 +113,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     public string OwnerSid { get; }
     public string VerifiedKernelSddl { get; }
     public string? LastInternalError { get; private set; }
+    public bool IsChannelAttacked { get; private set; }
     public bool IsReady
     {
         get
@@ -85,6 +131,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     public event Action<OperatorDesktopOpenNotice>? DesktopOpenNoticeReceived;
     public event Action<OperatorCloseReason>? ConnectionClosed;
     public event Action<string>? PeerRejected;
+    public event Action<string>? ChannelAttacked;
 
     private OperatorPipeServer(
         string pipeName,
@@ -100,9 +147,10 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         _expectedDaemonPid = options.ExpectedDaemonPid;
         _expectedDaemonStartTime100ns = options.ExpectedDaemonStartTime100ns;
         _requireExpectedPidBeforeVerify = options.RequireExpectedDaemonPidBeforeVerify;
+        _rejectionBudget = new MonotonicRejectionBudget(options.MaxRejectionsPerWindow, options.RejectionWindowMs);
         if (_expectedDaemonPid.HasValue || !_requireExpectedPidBeforeVerify)
         {
-            _pidReady.Set();
+            _pidReadyTcs.TrySetResult();
         }
         _machine = new OperatorHandshakeStateMachine(
             options.Token,
@@ -197,7 +245,7 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
             _expectedDaemonPid = daemonPid;
             _expectedDaemonStartTime100ns = daemonStartTime100ns;
         }
-        _pidReady.Set();
+        _pidReadyTcs.TrySetResult();
     }
 
     public async Task AnswerAsync(string requestId, OperatorUIAnswer answer, CancellationToken ct = default)
@@ -263,6 +311,23 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
                     return;
                 }
 
+                // Enforce bounded sliding-window rejection budget: trip fail-closed if flooded.
+                bool attacked;
+                lock (_gate)
+                {
+                    attacked = _rejectionBudget.RecordRejectionAndCheckExceeded(Environment.TickCount64);
+                    if (attacked)
+                    {
+                        IsChannelAttacked = true;
+                    }
+                }
+                if (attacked)
+                {
+                    ChannelAttacked?.Invoke(ChannelAttackedErrorCode);
+                    ConnectionClosed?.Invoke(OperatorCloseReason.PeerRefused);
+                    return;
+                }
+
                 // Rejected probe or failed pre-auth handshake: disconnect this client while
                 // keeping the single-instance pipe handle pinned, back off briefly, and keep listening.
                 if (!DisconnectClientForReuse(stream))
@@ -302,21 +367,23 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
     [SupportedOSPlatform("windows")]
     private async Task<bool> HandleConnectedClientAsync(NamedPipeServerStream stream, CancellationToken ct)
     {
-        // Wait briefly if caller is pinning the just-spawned daemon PID before verifying peer.
-        if (_requireExpectedPidBeforeVerify && !_pidReady.IsSet)
+        // Wait asynchronously (short bounded timeout) if caller is pinning the just-spawned daemon PID.
+        if (_requireExpectedPidBeforeVerify && !_pidReadyTcs.Task.IsCompleted)
         {
             try
             {
-                _pidReady.Wait(TimeSpan.FromMilliseconds(OperatorHandshakeStateMachine.HandshakeTimeoutMs), ct);
+                await _pidReadyTcs.Task
+                    .WaitAsync(TimeSpan.FromMilliseconds(PrePidWaitTimeoutMs), ct)
+                    .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
-            if (!_pidReady.IsSet)
+            catch (TimeoutException)
             {
                 PeerRejected?.Invoke("expected-daemon-pid-timeout");
                 ConnectionClosed?.Invoke(OperatorCloseReason.PidMismatch);
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
                 return false;
             }
         }
@@ -592,7 +659,6 @@ public sealed class OperatorPipeServer : IAsyncDisposable, IDisposable
         {
             _machine.Dispose();
         }
-        _pidReady.Dispose();
         _cts.Dispose();
     }
 

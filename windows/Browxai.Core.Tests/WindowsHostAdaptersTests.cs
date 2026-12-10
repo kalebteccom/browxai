@@ -107,11 +107,19 @@ public sealed class WindowsHostAdaptersTests
         var shortName = WindowsPathResolver.NormalizeKernelFinalPath(@"\\?\C:\PROGRA~1\App\tool.exe", traversedReparsePoint: false);
         Assert.False(shortName.Ok);
 
-        // Pre-open input validation MUST strictly reject 8.3 short names and non-rooted paths
-        // BEFORE GetFinalPathNameByHandleW can silently normalize them.
+        // Pre-open input validation MUST strictly reject 8.3 short names (e.g. PROGRA~1, MICROS~2.EXE)
+        // and non-rooted paths BEFORE handle open, while allowing legitimate non-8.3 filenames like backup~1.
         var inputShort = WindowsPathResolver.ValidateInputPath(@"C:\PROGRA~1\Browxai\Browxai.exe");
         Assert.False(inputShort.Ok);
         Assert.Equal("short-name-path-refused", inputShort.ErrorCode);
+
+        var inputShortExt = WindowsPathResolver.ValidateInputPath(@"C:\Apps\MICROS~2.EXE");
+        Assert.False(inputShortExt.Ok);
+        Assert.Equal("short-name-path-refused", inputShortExt.ErrorCode);
+
+        var inputLegitTilde = WindowsPathResolver.ValidateInputPath(@"C:\Apps\backup~1\Browxai.exe");
+        Assert.True(inputLegitTilde.Ok);
+        Assert.Equal(@"C:\Apps\backup~1\Browxai.exe", inputLegitTilde.CanonicalPath);
 
         var inputRelative = WindowsPathResolver.ValidateInputPath(@"Apps\Browxai\Browxai.exe");
         Assert.False(inputRelative.Ok);
@@ -286,6 +294,43 @@ public sealed class WindowsHostAdaptersTests
         Assert.Throws<ArgumentException>(() => VerifiedPermabanSet.FromVerifiedEntries(tooMany));
         var tooBig = Enumerable.Range(0, 40).Select(i => $@"path:C:\Apps\{new string('x', 500)}\a{i}.exe");
         Assert.Throws<ArgumentException>(() => VerifiedPermabanSet.FromVerifiedEntries(tooBig));
+
+        // 7. HelperSealClient.ReadSealAsync fails closed (zero key!) when verifiedPermaban exceeds cap.
+        var overCapJsonArray = string.Join(",", Enumerable.Range(0, VerifiedPermabanSet.MaxEntries + 1).Select(i => $"\"path:C:\\\\Legacy\\\\a{i:D3}.exe\""));
+        var overCapRunner = new FakeSealRunner((_, _, _) => new HelperCommandExecutionResult(
+            0,
+            $$"""{"version":1,"command":"seal-read","status":"active","keyBase64":"{{keyB64}}","generation":4,"strength":"cng-ksp","mustRotateKey":false,"verifiedPermaban":[{{overCapJsonArray}}],"unverifiedPermaban":[]}""",
+            ""));
+        var overCapRead = await new HelperSealClient("staged.exe", overCapRunner, inherited).ReadSealAsync();
+        Assert.Equal(SealKeyStoreReadKind.Unreadable, overCapRead.StoreRead.Kind);
+        Assert.Null(overCapRead.StoreRead.Record);
+        Assert.Equal("helper-seal-permaban-bounds-exceeded", overCapRead.ErrorCode);
+    }
+
+    [Fact]
+    public void MonotonicRejectionBudgetTripsAtLimitAndExpiresOutsideWindow()
+    {
+        var budget = new MonotonicRejectionBudget(maxRejections: 3, windowMs: 10_000);
+        Assert.False(budget.RecordRejectionAndCheckExceeded(1_000));
+        Assert.False(budget.RecordRejectionAndCheckExceeded(2_000));
+        // Advance past window for first entry (1_000 -> 11_000 evicts 1_000).
+        Assert.False(budget.RecordRejectionAndCheckExceeded(11_000));
+        // Third rejection inside [2_000, 11_500] trips budget!
+        Assert.True(budget.RecordRejectionAndCheckExceeded(11_500));
+    }
+
+    [Fact]
+    public void SingleInstanceGuardRefusesForeignOwnerSquat()
+    {
+        Assert.Equal(
+            SingleInstanceAcquireStatus.Primary,
+            SingleInstanceGuard.ClassifyAcquireOutcome(alreadyExists: false, ownerMatchesCurrentUser: true));
+        Assert.Equal(
+            SingleInstanceAcquireStatus.SecondaryExistingSameUser,
+            SingleInstanceGuard.ClassifyAcquireOutcome(alreadyExists: true, ownerMatchesCurrentUser: true));
+        Assert.Equal(
+            SingleInstanceAcquireStatus.RefusedForeignOwner,
+            SingleInstanceGuard.ClassifyAcquireOutcome(alreadyExists: true, ownerMatchesCurrentUser: false));
     }
 
     private sealed class InfiniteByteStream(byte fillByte) : Stream
@@ -419,26 +464,36 @@ public sealed class WindowsHostAdaptersTests
     }
 
     [Fact]
-    public void SchtasksQueryClassifierDistinguishesNotFoundFromErrorsAndTimeouts()
+    public void SchtasksQueryClassifierIsLocaleIndependentAndHandlesSpanishStderr()
     {
+        const string enabledXml = """<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Settings><Enabled>true</Enabled></Settings></Task>""";
+        const string disabledXml = """<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Settings><Enabled>false</Enabled></Settings></Task>""";
+
         Assert.Equal(
             WindowsStartupState.Enabled,
-            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(0, "TaskName: \\Browxai\\BrowxaiLogonStart", "")));
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(0, enabledXml, "")));
+        Assert.Equal(
+            WindowsStartupState.Disabled,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(0, disabledXml, "")));
+        Assert.Equal(
+            WindowsStartupState.Unknown,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(0, "not-xml", "")));
+        // Spanish (es-ES) localized missing-task stderr classifies identically to en-US!
+        Assert.Equal(
+            WindowsStartupState.Disabled,
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: El sistema no puede encontrar el archivo especificado.")));
         Assert.Equal(
             WindowsStartupState.Disabled,
             WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: The system cannot find the file specified.")));
         Assert.Equal(
-            WindowsStartupState.Disabled,
-            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: The system cannot find the path specified.")));
-        Assert.Equal(
             WindowsStartupState.Unknown,
-            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: Access is denied.")));
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: 0x80070005")));
         Assert.Equal(
             WindowsStartupState.Unknown,
             WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(-1, "", "schtasks-timeout", TimedOut: true)));
         Assert.Equal(
             WindowsStartupState.Unknown,
-            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(1, "", "ERROR: Task Scheduler service is not running.")));
+            WindowsSchtasksBackend.ClassifySchtasksQueryResult(new SchtasksRunResult(2, "", "unexpected")));
     }
 
     // --- WindowsOwnerAuthenticator S4 & S5 ---

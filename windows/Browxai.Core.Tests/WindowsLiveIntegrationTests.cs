@@ -255,6 +255,31 @@ public sealed class WindowsLiveIntegrationTests
                 Assert.True(server.IsReady);
             }
         }
+
+        // 4. Bounded rejection budget: hitting MaxRejectionsPerWindow trips daemon-channel-attacked and closes listener!
+        await using (var server = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
+            Token: TestToken,
+            ExpectedDaemonPid: ownPid + 999_999,
+            MaxRejectionsPerWindow: 2,
+            RejectionWindowMs: 10_000)))
+        {
+            var attackedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.ChannelAttacked += code => attackedTcs.TrySetResult(code);
+
+            var leaf = server.PipeName[WindowsSecurityPrimitives.PipePrefix.Length..];
+            for (var i = 0; i < 2; i++)
+            {
+                using var probe = new NamedPipeClientStream(".", leaf, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await probe.ConnectAsync(3_000);
+                // Wait briefly for server to reject and disconnect before sending next probe.
+                await Task.Delay(120);
+            }
+
+            var attackedCode = await attackedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(OperatorPipeServer.ChannelAttackedErrorCode, attackedCode);
+            Assert.True(server.IsChannelAttacked);
+            Assert.False(server.IsReady);
+        }
     }
 
     [Fact]
@@ -376,6 +401,14 @@ public sealed class WindowsLiveIntegrationTests
             var strictReal = WindowsPathResolver.Default.ResolveStrictNoReparsePath(expectedReal.CanonicalPath!);
             Assert.True(strictReal.Ok);
             Assert.False(strictReal.TraversedReparsePoint);
+
+            // 4. Legitimate non-8.3 filename `backup~1` succeeds on real NTFS (not falsely rejected!).
+            var tildeDir = Path.Combine(baseDir, "backup~1");
+            Directory.CreateDirectory(tildeDir);
+            var tildeFile = Path.Combine(tildeDir, "tool.exe");
+            File.WriteAllBytes(tildeFile, "MZ"u8.ToArray());
+            var tildeRes = WindowsPathResolver.Default.ResolveFinalCanonicalPath(tildeFile);
+            Assert.True(tildeRes.Ok, $"Expected legitimate backup~1 path to resolve, got {tildeRes.ErrorCode}");
         }
         finally
         {
@@ -415,15 +448,26 @@ public sealed class WindowsLiveIntegrationTests
         using (var first = SingleInstanceGuard.Acquire(suffix))
         {
             Assert.True(first.IsPrimaryInstance);
+            Assert.Equal(SingleInstanceAcquireStatus.Primary, first.Status);
             Assert.True(first.ExistingOwnerMatchesCurrentUser);
+            Assert.False(first.IsRefusedForeignOwner);
             using var second = SingleInstanceGuard.Acquire(suffix);
             Assert.False(second.IsPrimaryInstance);
+            Assert.Equal(SingleInstanceAcquireStatus.SecondaryExistingSameUser, second.Status);
             Assert.True(second.ExistingOwnerMatchesCurrentUser);
+            Assert.False(second.IsRefusedForeignOwner);
         }
         using (var third = SingleInstanceGuard.Acquire(suffix))
         {
             Assert.True(third.IsPrimaryInstance);
         }
+
+        // Verify live locale-independent schtasks /Query /TN ... /XML returns Disabled for absent task (even on es-ES Windows!).
+        var missingTaskState = WindowsSchtasksBackend.Instance
+            .QueryTaskStateAsync($@"\Browxai\BrowxaiAbsentTest_{Guid.NewGuid():N}")
+            .GetAwaiter()
+            .GetResult();
+        Assert.Equal(WindowsStartupState.Disabled, missingTaskState);
 
         // Verify C# SHGetKnownFolderPath(FOLDERID_LocalAppData)\Browxai matches canonical LocalApplicationData\Browxai
         // (same shell API used by Rust seal_cli::win32_cli::default_state_dir).

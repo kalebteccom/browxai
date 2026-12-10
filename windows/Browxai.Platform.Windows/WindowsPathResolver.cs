@@ -4,7 +4,6 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Text.RegularExpressions;
 using Browxai.Core;
 using Microsoft.Win32.SafeHandles;
 
@@ -56,10 +55,6 @@ public interface IWindowsPathResolver
 public sealed class WindowsPathResolver : IWindowsPathResolver
 {
     public static readonly WindowsPathResolver Default = new();
-
-    private static readonly Regex ShortNameSegmentPattern = new(
-        @"~\d+(?:\.[^.]+)?$",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary><c>FOLDERID_LocalAppData</c> ({F1B32785-6FBA-4FCF-9D55-7B8E7F157091}).</summary>
     private static readonly Guid FolderIdLocalAppData = new("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
@@ -113,10 +108,11 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
         {
             return PathResolutionResult.Failure("ads-path-refused");
         }
-        // Reject 8.3 short-name segments BEFORE GetFinalPathNameByHandleW can silently expand them.
+        // Reject lexical 8.3 short-name segments (e.g. PROGRA~1) BEFORE handle open while allowing
+        // legitimate filenames like backup~1 (live Windows also checks GetLongPathNameW for aliases).
         foreach (var seg in rawPath[3..].Split('\\'))
         {
-            if (seg.Length > 0 && ShortNameSegmentPattern.IsMatch(seg))
+            if (seg.Length > 0 && OperatorChannelProtocol.IsWindowsShortNameSegment(seg))
             {
                 return PathResolutionResult.Failure("short-name-path-refused");
             }
@@ -251,6 +247,13 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     [SupportedOSPlatform("windows")]
     private static PathResolutionResult ResolveFinalPathWin32(string canonicalInputPath, int ancestorCheckDepth)
     {
+        // Reject ANY real NTFS 8.3 short-name alias (even typed in lowercase like C:\progra~1\...)
+        // by verifying GetLongPathNameW matches the input path case-insensitively before opening handle.
+        if (ExpandsToDifferentLongPathWin32(canonicalInputPath))
+        {
+            return PathResolutionResult.Failure("short-name-path-refused");
+        }
+
         var traversedReparse = HasReparsePointInChainWin32(canonicalInputPath, ancestorCheckDepth);
 
         var handle = CreateFileW(
@@ -320,6 +323,30 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
         }
         return false;
     }
+
+    [SupportedOSPlatform("windows")]
+    private static bool ExpandsToDifferentLongPathWin32(string canonicalInputPath)
+    {
+        var required = GetLongPathNameW(canonicalInputPath, null, 0);
+        if (required == 0 || required > 32_768)
+        {
+            return false;
+        }
+        var buffer = new char[required];
+        var written = GetLongPathNameW(canonicalInputPath, buffer, (uint)buffer.Length);
+        if (written == 0 || written >= buffer.Length)
+        {
+            return false;
+        }
+        var longPath = new string(buffer, 0, (int)written);
+        return !string.Equals(canonicalInputPath, longPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetLongPathNameW(
+        string lpszShortPath,
+        [Out] char[]? lpszLongPath,
+        uint cchBuffer);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateFileW(

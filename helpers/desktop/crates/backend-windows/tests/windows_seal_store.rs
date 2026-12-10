@@ -531,5 +531,62 @@ mod live_seal_tests {
             rotate_parsed.last_good_permaban,
             vec!["path:c:\\windows\\system32\\notepad.exe".to_string()]
         );
+
+        // 6. Legacy over-cap store (260 verified bans > 256 cap):
+        //    - seal-read fails closed with cap-exceeded, zero key, and <= 64 KiB JSON.
+        //    - seal-rotate adding a new 261st ban refuses with cap-exceeded.
+        //    - seal-rotate with empty new additions repairs cleanly (gen 4) and preserves
+        //      ALL 260 verified bans without dropping a single one!
+        let legacy_bans: Vec<String> = (0..260)
+            .map(|i| format!("path:c:\\legacy\\app{i:03}.exe"))
+            .collect();
+        let legacy_key = generate_seal_key_bytes().expect("generate legacy key");
+        write_seal_store_next_generation(
+            &ctx.seal_store_path(),
+            &sid,
+            legacy_key.as_bytes(),
+            legacy_bans.clone(),
+            &ctx.pinned_cng_base_name,
+            UserPresencePolicy::None,
+        )
+        .expect("plant legacy over-cap verified store (gen 3)");
+
+        let read_overcap =
+            dispatch_seal_command(SealSubcommand::Read, b"{}", &ctx).expect("seal-read over-cap");
+        assert!(!read_overcap.exit_success);
+        assert!(read_overcap.stdout_json.len() <= 64 * 1024);
+        let overcap_parsed: SealReadResponse =
+            serde_json::from_str(&read_overcap.stdout_json).expect("parse overcap read");
+        assert_eq!(overcap_parsed.status, "failed");
+        assert!(overcap_parsed.key_base64.is_none());
+        assert_eq!(overcap_parsed.error_code.as_deref(), Some("cap-exceeded"));
+
+        let rotate_add_req =
+            br#"{"version":1,"lastGoodPermaban":["path:c:\\new\\extra.exe"],"userPresence":"none"}"#;
+        let rotate_add = dispatch_seal_command(SealSubcommand::Rotate, rotate_add_req, &ctx)
+            .expect("seal-rotate add beyond cap");
+        assert!(!rotate_add.exit_success);
+        let rotate_add_parsed: SealMutateResponse =
+            serde_json::from_str(&rotate_add.stdout_json).expect("parse rotate_add");
+        assert!(!rotate_add_parsed.ok);
+        assert!(rotate_add_parsed.key_base64.is_none());
+        assert_eq!(
+            rotate_add_parsed.error_code.as_deref(),
+            Some("cap-exceeded")
+        );
+
+        let rotate_repair = dispatch_seal_command(SealSubcommand::Rotate, rotate_req, &ctx)
+            .expect("seal-rotate repair legacy over-cap");
+        assert!(rotate_repair.exit_success);
+        let repair_parsed: SealMutateResponse =
+            serde_json::from_str(&rotate_repair.stdout_json).expect("parse repair");
+        assert!(repair_parsed.ok);
+        assert_eq!(repair_parsed.generation, Some(4));
+        assert!(repair_parsed.key_base64.is_some());
+        // Original gen-1 notepad.exe + all 260 legacy bans = 261 verified bans preserved, zero dropped!
+        assert_eq!(repair_parsed.last_good_permaban.len(), 261);
+        for ban in &legacy_bans {
+            assert!(repair_parsed.last_good_permaban.contains(ban));
+        }
     }
 }

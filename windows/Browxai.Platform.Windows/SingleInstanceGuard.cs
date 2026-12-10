@@ -8,6 +8,25 @@ using Microsoft.Win32.SafeHandles;
 namespace Browxai.Platform.Windows;
 
 /// <summary>
+/// Outcome of acquiring the per-user single-instance mutex.
+/// </summary>
+public enum SingleInstanceAcquireStatus
+{
+    /// <summary>This process created and owns the mutex as the primary instance.</summary>
+    Primary,
+
+    /// <summary>An existing mutex owned by the current user SID already exists (benign secondary launch).</summary>
+    SecondaryExistingSameUser,
+
+    /// <summary>
+    /// Fail-closed refusal: the mutex already exists but its kernel object owner SID did not
+    /// match the current user (or owner verification failed). Callers MUST refuse to treat this
+    /// as a benign secondary launch.
+    /// </summary>
+    RefusedForeignOwner,
+}
+
+/// <summary>
 /// Per-user, per-session Windows single-instance named mutex
 /// (<c>Local\BrowxaiApp-&lt;sid-hash&gt;</c>) with a protected owner-only <c>D:P</c>
 /// DACL so a second launch activates the existing instance cleanly and never
@@ -18,29 +37,51 @@ namespace Browxai.Platform.Windows;
 /// cannot intercept the operator pipe or daemon socket because those use fresh
 /// per-start CSPRNG nonces, <c>FILE_FLAG_FIRST_PIPE_INSTANCE</c>, peer PID +
 /// creation-time pinning, and mutual HMAC authentication. On <c>ERROR_ALREADY_EXISTS</c>,
-/// the existing mutex kernel object's owner SID is verified against the current user SID.
+/// the existing mutex kernel object's owner SID is verified against the current user SID
+/// and any mismatch fails closed with <see cref="SingleInstanceAcquireStatus.RefusedForeignOwner"/>.
 /// </summary>
 public sealed class SingleInstanceGuard : IDisposable
 {
+    public const string ForeignOwnerSquatErrorCode = "mutex-foreign-owner-squat";
     private const int ErrorAlreadyExists = 183;
 
     private readonly SafeWaitHandle? _mutexHandle;
     private bool _disposed;
 
     public string MutexName { get; }
-    public bool IsPrimaryInstance { get; }
+    public SingleInstanceAcquireStatus Status { get; }
+    public bool IsPrimaryInstance => Status == SingleInstanceAcquireStatus.Primary;
     public bool ExistingOwnerMatchesCurrentUser { get; }
+    public bool IsRefusedForeignOwner => Status == SingleInstanceAcquireStatus.RefusedForeignOwner;
+    public string? ErrorCode => IsRefusedForeignOwner ? ForeignOwnerSquatErrorCode : null;
 
     private SingleInstanceGuard(
         string mutexName,
-        bool isPrimaryInstance,
+        SingleInstanceAcquireStatus status,
         bool existingOwnerMatchesCurrentUser,
         SafeWaitHandle? handle)
     {
         MutexName = mutexName;
-        IsPrimaryInstance = isPrimaryInstance;
+        Status = status;
         ExistingOwnerMatchesCurrentUser = existingOwnerMatchesCurrentUser;
         _mutexHandle = handle;
+    }
+
+    /// <summary>
+    /// Pure classification of <c>CreateMutexW</c> + kernel owner-SID verification so callers
+    /// and unit tests verify fail-closed refusal when an existing mutex is not owned by the current user.
+    /// </summary>
+    public static SingleInstanceAcquireStatus ClassifyAcquireOutcome(
+        bool alreadyExists,
+        bool ownerMatchesCurrentUser)
+    {
+        if (!alreadyExists)
+        {
+            return SingleInstanceAcquireStatus.Primary;
+        }
+        return ownerMatchesCurrentUser
+            ? SingleInstanceAcquireStatus.SecondaryExistingSameUser
+            : SingleInstanceAcquireStatus.RefusedForeignOwner;
     }
 
     public static string BuildMutexName(string userSid, string? suffix = null)
@@ -95,16 +136,17 @@ public sealed class SingleInstanceGuard : IDisposable
                 ownerMatches = false;
             }
             safeHandle.Dispose();
+            var status = ClassifyAcquireOutcome(alreadyExists: true, ownerMatchesCurrentUser: ownerMatches);
             return new SingleInstanceGuard(
                 mutexName,
-                isPrimaryInstance: false,
+                status: status,
                 existingOwnerMatchesCurrentUser: ownerMatches,
                 handle: null);
         }
 
         return new SingleInstanceGuard(
             mutexName,
-            isPrimaryInstance: true,
+            status: SingleInstanceAcquireStatus.Primary,
             existingOwnerMatchesCurrentUser: true,
             handle: safeHandle);
     }

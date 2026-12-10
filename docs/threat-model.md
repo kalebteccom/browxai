@@ -532,14 +532,20 @@ here:
   launches the bundled daemon with `CreateProcessW(CREATE_SUSPENDED)`, assigns it
   to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object, and pins both the child
   PID and exact `GetProcessTimes` creation timestamp before calling
-  `ResumeThread`. Rejected pre-auth probes are disconnected while keeping the
-  pipe handle pinned so a same-user probe cannot deny service before the daemon
-  connects. The per-start 256-bit `BROWX_OPERATOR_TOKEN` is passed via the child
-  process's Unicode environment block (cleared from the launcher's dictionary and
-  native buffer right after `CreateProcessW`, and deleted by Node's
-  `takeOperatorEnv()` at startup). Two same-user residuals remain documented
-  within the out-of-scope compromised local-user boundary: (1) a same-user
-  process can inspect the child daemon's PEB environment block before
+  `ResumeThread`. Single-probe denial of service is reduced, not removed:
+  rejected pre-auth probes are disconnected while keeping the pipe handle pinned
+  up to a bounded sliding-window rejection budget (20 rejections per 10 seconds),
+  after which the host stops listening and fails closed
+  (`daemon-channel-attacked`). The per-start 256-bit `BROWX_OPERATOR_TOKEN` is
+  passed via the child process's Unicode environment block (cleared from the
+  launcher's dictionary and native buffer right after `CreateProcessW`, and
+  deleted by Node's `takeOperatorEnv()` at startup). After mirror or
+  seal-envelope tampering, `seal-rotate` persists only TPM-verified bans;
+  unverified bans from a tampered envelope are enforced in memory on the
+  fail-closed read and dropped on rotation by design so unverified entries are
+  never promoted into a TPM-signed store. Two same-user residuals remain
+  documented within the out-of-scope compromised local-user boundary: (1) a
+  same-user process can inspect the child daemon's PEB environment block before
   `takeOperatorEnv()` runs until an inherited-handle handoff lands in the daemon,
   and (2) transient JSON/managed string copies of base64 seal keys are not
   deterministically zeroized across serializer/GC buffers (decoded `byte[]` key

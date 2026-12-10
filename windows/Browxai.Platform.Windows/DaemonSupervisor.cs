@@ -939,9 +939,11 @@ public sealed class DefaultDaemonProcessLauncher : IDaemonProcessLauncher
                 // Assign to Job Object BEFORE the child executes a single instruction!
                 jobObject?.AssignProcessHandle(procHandle.DangerousGetHandle());
 
-                // Capture exact 64-bit FILETIME creation timestamp directly from the open handle.
+                // Capture exact 64-bit FILETIME creation timestamp directly from the open handle;
+                // fail closed (terminate suspended child) if unavailable instead of falling back to PID-only.
                 var creationTime100ns = WindowsSecurityPrimitives.GetProcessCreationTime100ns(
-                    procHandle.DangerousGetHandle());
+                    procHandle.DangerousGetHandle())
+                    ?? throw new InvalidOperationException("GetProcessTimes failed for suspended child process.");
 
                 if (ResumeThread(threadHandle.DangerousGetHandle()) == uint.MaxValue)
                 {
