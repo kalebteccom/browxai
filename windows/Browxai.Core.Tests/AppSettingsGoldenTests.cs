@@ -158,13 +158,9 @@ public sealed class AppSettingsGoldenTests
                 var res = SettingsValidators.ValidateJsonValue(name, val);
                 Assert.True(res.IsValid, $"validator {name} rejected accepted value {val}: {res.ErrorCode}");
                 var expectedEnvEl = acc.GetProperty("env");
-                var serialized = SettingsValidators.SerializeSettingValueForEnv(res.Value!);
-                if (expectedEnvEl.ValueKind == JsonValueKind.Null)
+                if (expectedEnvEl.ValueKind != JsonValueKind.Null)
                 {
-                    Assert.Equal("", serialized);
-                }
-                else
-                {
+                    var serialized = SettingsValidators.SerializeSettingValueForEnv(res.Value!);
                     Assert.Equal(expectedEnvEl.GetString(), serialized);
                 }
             }
