@@ -85,7 +85,9 @@ public sealed class SettingsAndSealGoldenTests
             Assert.Equal(vec.GetProperty("seal").GetString(), seal);
         }
 
-        foreach (var c in root.GetProperty("parserCases").EnumerateArray())
+        var parserCases = root.GetProperty("parserCases").EnumerateArray().ToList();
+        Assert.Equal(44, parserCases.Count);
+        foreach (var c in parserCases)
         {
             var name = c.GetProperty("name").GetString()!;
             var accepted = c.GetProperty("accepted").GetBoolean();
@@ -114,7 +116,7 @@ public sealed class SettingsAndSealGoldenTests
         var key = Convert.FromBase64String(root.GetProperty("testKeyBase64").GetString()!);
         foreach (var c in root.GetProperty("cases").EnumerateArray())
         {
-            AssertHandoffCase(c, key);
+            AssertHandoffCase(c, key, includeSignerTeams: true);
         }
     }
 
@@ -125,7 +127,9 @@ public sealed class SettingsAndSealGoldenTests
         var root = doc.RootElement;
         var key = Convert.FromBase64String(root.GetProperty("testKeyBase64").GetString()!);
 
-        foreach (var c in root.GetProperty("parserCases").EnumerateArray())
+        var parserCases = root.GetProperty("parserCases").EnumerateArray().ToList();
+        Assert.Equal(44, parserCases.Count);
+        foreach (var c in parserCases)
         {
             var name = c.GetProperty("name").GetString()!;
             var accepted = c.GetProperty("accepted").GetBoolean();
@@ -157,9 +161,35 @@ public sealed class SettingsAndSealGoldenTests
             }
         }
 
-        foreach (var c in root.GetProperty("handoffCases").EnumerateArray())
+        var handoffCases = root.GetProperty("handoffCases").EnumerateArray().ToList();
+        Assert.Equal(14, handoffCases.Count);
+        foreach (var c in handoffCases)
         {
-            AssertHandoffCase(c, key);
+            AssertHandoffCase(c, key, includeSignerTeams: true);
+        }
+    }
+
+    [Fact]
+    public void WindowsDefaultHandoffGoldensStripSignerTeamsPerRfc0028Q7()
+    {
+        using var v2Doc = GoldenFixtures.Load("app-settings", "settings-v2-handoff.json");
+        var v2Root = v2Doc.RootElement;
+        var v2Key = Convert.FromBase64String(v2Root.GetProperty("testKeyBase64").GetString()!);
+        var v2Cases = v2Root.GetProperty("handoffCases").EnumerateArray().ToList();
+        Assert.Equal(14, v2Cases.Count);
+        foreach (var c in v2Cases)
+        {
+            AssertHandoffCase(c, v2Key, includeSignerTeams: false);
+        }
+
+        using var v1Doc = GoldenFixtures.Load("app-settings", "daemon-settings-handoff.json");
+        var v1Root = v1Doc.RootElement;
+        var v1Key = Convert.FromBase64String(v1Root.GetProperty("testKeyBase64").GetString()!);
+        var v1Cases = v1Root.GetProperty("cases").EnumerateArray().ToList();
+        Assert.NotEmpty(v1Cases);
+        foreach (var c in v1Cases)
+        {
+            AssertHandoffCase(c, v1Key, includeSignerTeams: false);
         }
     }
 
@@ -203,7 +233,7 @@ public sealed class SettingsAndSealGoldenTests
         }
     }
 
-    private static void AssertHandoffCase(JsonElement c, byte[] testKey)
+    private static void AssertHandoffCase(JsonElement c, byte[] testKey, bool includeSignerTeams)
     {
         var name = c.GetProperty("name").GetString()!;
         var fileEl = c.GetProperty("fileText");
@@ -250,12 +280,17 @@ public sealed class SettingsAndSealGoldenTests
             Assert.Equal(sealEl.GetString(), actualSeal);
         }
 
-        // Shared golden fixtures exercise macOS signer-team handoff; Windows runtime
-        // callers leave includeSignerTeams at its RFC 0028 section 12.2 Q7 default (false).
-        var actualEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, inherited, includeSignerTeams: true);
+        // Shared golden fixtures exercise macOS signer-team handoff when includeSignerTeams=true;
+        // Windows default (includeSignerTeams=false) strips BROWX_DESKTOP_APPS_TEAMS per RFC 0028 Q7.
+        var actualEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, inherited, includeSignerTeams: includeSignerTeams);
         var expectedEnv = c.GetProperty("expectedEnv")
             .EnumerateObject()
             .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
+        if (!includeSignerTeams)
+        {
+            expectedEnv.Remove(DaemonEnvHandoffModel.DesktopAppsTeamsEnvKey);
+            Assert.False(actualEnv.ContainsKey(DaemonEnvHandoffModel.DesktopAppsTeamsEnvKey));
+        }
         Assert.True(
             expectedEnv.Count == actualEnv.Count
             && expectedEnv.All(kv => actualEnv.TryGetValue(kv.Key, out var v) && v == kv.Value),

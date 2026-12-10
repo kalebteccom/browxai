@@ -476,6 +476,7 @@ export function generateSettingsRegistryCSharp(registry) {
     .filter(
       (e) =>
         e.env !== null &&
+        e.fileKey === null &&
         (e.status === "settable" || e.hardLine?.rule === "H5") &&
         !e.kind.includes("widening") &&
         !e.kind.includes("secret") &&

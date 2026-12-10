@@ -228,6 +228,7 @@ public sealed class DoctorEffectiveAndOwnerAuthTests
         Assert.NotEmpty(SettingsRegistry.OperationalOrNarrowingEnvKeys);
         Assert.Contains("BROWX_HEADLESS", SettingsRegistry.OperationalOrNarrowingEnvKeys);
         Assert.DoesNotContain("BROWX_DISABLE_WEB_SECURITY", SettingsRegistry.OperationalOrNarrowingEnvKeys);
+        Assert.DoesNotContain("BROWX_DESKTOP_APP", SettingsRegistry.OperationalOrNarrowingEnvKeys);
 
         Assert.Equal("script-editor", DesktopHighReach.CategoryForWindows("path:C:\\Program Files\\VSCode\\code.exe"));
         Assert.Equal("file-manager", DesktopHighReach.CategoryForWindows("path:C:\\Windows\\explorer.exe"));

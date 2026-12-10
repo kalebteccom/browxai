@@ -19,8 +19,9 @@ mod live_seal_tests {
         read_seal_store_verified_with_mirror, write_seal_store_next_generation,
     };
     use browxai_desktop_backend_windows::seal_store::{
-        compute_key_check_value, evaluate_seal_store_read, SealKeyStoreEnvelope, SealKeyStrength,
-        SealStoreError, SealStoreReadDecision, UserPresencePolicy, SEAL_STORE_ENVELOPE_VERSION,
+        compute_key_check_value, evaluate_seal_store_read, permaban_mirror_path,
+        PermabanMirrorRecord, SealKeyStoreEnvelope, SealKeyStrength, SealStoreError,
+        SealStoreReadDecision, UserPresencePolicy, SEAL_STORE_ENVELOPE_VERSION,
     };
 
     struct Cleanup {
@@ -108,7 +109,9 @@ mod live_seal_tests {
             }
         );
 
+        let mirror_path = permaban_mirror_path(&store_path);
         let saved_gen1_bytes = fs::read(&store_path).expect("save gen 1 bytes");
+        let saved_gen1_mirror = fs::read(&mirror_path).expect("save gen 1 mirror");
 
         if tpm_available {
             // 1. Public-key planting attack: encrypt an attacker key under the public
@@ -173,6 +176,9 @@ mod live_seal_tests {
             assert_eq!(read_env3.generation, 3);
             assert_eq!(read_key3.as_bytes(), key3.as_bytes());
 
+            let saved_gen3_bytes = fs::read(&store_path).expect("save gen 3 bytes");
+            let saved_gen3_mirror = fs::read(&mirror_path).expect("save gen 3 mirror");
+
             // 4. Anti-replay attack: restore genuinely TPM-signed gen 1 envelope -> StaleGeneration + bans preserved.
             write_private_file_atomic(&store_path, &saved_gen1_bytes, &sid).expect("replay gen1");
             let replay_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
@@ -204,6 +210,130 @@ mod live_seal_tests {
                 Some(SealStoreError::DowngradeRefused)
             );
             assert_eq!(downgrade_read.mirrored_permaban, bans);
+
+            // Restore clean gen 3 envelope before testing signed permaban mirror attacks.
+            write_private_file_atomic(&store_path, &saved_gen3_bytes, &sid).expect("restore gen3");
+
+            // 6. Delete mirror alongside existing seal file -> BOTH read and write fail closed.
+            fs::remove_file(&mirror_path).expect("delete mirror");
+            let del_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(
+                del_read.result.err(),
+                Some(SealStoreError::LockedOrUnreadable)
+            );
+            assert_eq!(
+                write_seal_store_next_generation(
+                    &store_path,
+                    &sid,
+                    key3.as_bytes(),
+                    Vec::new(),
+                    &key_base,
+                    UserPresencePolicy::None,
+                )
+                .err(),
+                Some(SealStoreError::LockedOrUnreadable)
+            );
+
+            // 7. Truncate mirror to 0 bytes -> BOTH read and write fail closed.
+            write_private_file_atomic(&mirror_path, b"", &sid).expect("truncate mirror");
+            let trunc_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(trunc_read.result.err(), Some(SealStoreError::CorruptRecord));
+            assert_eq!(
+                write_seal_store_next_generation(
+                    &store_path,
+                    &sid,
+                    key3.as_bytes(),
+                    Vec::new(),
+                    &key_base,
+                    UserPresencePolicy::None,
+                )
+                .err(),
+                Some(SealStoreError::CorruptRecord)
+            );
+
+            // 8. Empty mirror (`lastGoodPermaban: []`) -> signature fails -> BOTH read and write fail closed.
+            let mut emptied_mirror: PermabanMirrorRecord =
+                serde_json::from_slice(&saved_gen3_mirror).expect("parse gen3 mirror");
+            emptied_mirror.last_good_permaban.clear();
+            let emptied_bytes = serde_json::to_vec_pretty(&emptied_mirror).expect("json");
+            write_private_file_atomic(&mirror_path, &emptied_bytes, &sid).expect("write emptied");
+            let empty_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(
+                empty_read.result.err(),
+                Some(SealStoreError::AuthenticationFailed)
+            );
+            assert_eq!(
+                write_seal_store_next_generation(
+                    &store_path,
+                    &sid,
+                    key3.as_bytes(),
+                    Vec::new(),
+                    &key_base,
+                    UserPresencePolicy::None,
+                )
+                .err(),
+                Some(SealStoreError::AuthenticationFailed)
+            );
+
+            // 9. Downgrade mirror (replay saved gen 1 mirror onto gen 3 store) -> BOTH read and write fail closed.
+            write_private_file_atomic(&mirror_path, &saved_gen1_mirror, &sid)
+                .expect("downgrade mirror");
+            let dg_mirror_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(
+                dg_mirror_read.result.err(),
+                Some(SealStoreError::StaleGeneration)
+            );
+            assert_eq!(
+                write_seal_store_next_generation(
+                    &store_path,
+                    &sid,
+                    key3.as_bytes(),
+                    Vec::new(),
+                    &key_base,
+                    UserPresencePolicy::None,
+                )
+                .err(),
+                Some(SealStoreError::StaleGeneration)
+            );
+
+            // Restore valid gen 3 mirror.
+            write_private_file_atomic(&mirror_path, &saved_gen3_mirror, &sid)
+                .expect("restore gen3 mirror");
+
+            // 10. Tampered u64::MAX generation in envelope fails read as CorruptRecord
+            //     with verified mirror bans preserved, AND recovery write advances cleanly
+            //     to gen 4 while unioning prior verified mirror bans with new bans.
+            let mut max_env = read_env3.clone();
+            max_env.generation = u64::MAX;
+            let max_env_bytes = serde_json::to_vec_pretty(&max_env).expect("max env json");
+            write_private_file_atomic(&store_path, &max_env_bytes, &sid).expect("write max gen");
+            let max_read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            assert_eq!(max_read.result.err(), Some(SealStoreError::CorruptRecord));
+            assert_eq!(max_read.mirrored_permaban, bans);
+
+            let key4 = generate_seal_key_bytes().expect("generate key 4");
+            let new_ban = "path:c:\\windows\\system32\\cmd.exe".to_string();
+            let (env4, strength4) = write_seal_store_next_generation(
+                &store_path,
+                &sid,
+                key4.as_bytes(),
+                vec![new_ban.clone()],
+                &key_base,
+                UserPresencePolicy::None,
+            )
+            .expect("recovery write past u64::MAX succeeds cleanly");
+            assert_eq!(strength4, SealKeyStrength::CngKsp);
+            assert_eq!(env4.generation, 4);
+            assert_eq!(
+                env4.last_good_permaban,
+                vec![bans[0].clone(), new_ban.clone()]
+            );
+
+            let read4 = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+            let (read_env4, read_key4, _, _) = read4.result.expect("read gen 4");
+            assert_eq!(read_env4.generation, 4);
+            assert_eq!(read_key4.as_bytes(), key4.as_bytes());
+            assert_eq!(read4.mirrored_permaban, vec![bans[0].clone(), new_ban]);
         }
     }
 }
