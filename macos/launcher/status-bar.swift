@@ -136,7 +136,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             self?.companionPane = pane
             if pane == .mcpClients { self?.refreshMcp() }
             if pane == .capabilities { self?.refreshCapabilities() }
-            if pane == .approvals || pane == .sites { self?.refreshApprovalsSites() }
+            if pane == .approvals || pane == .sites || pane == .diagnostics || pane == .tools {
+                self?.refreshApprovalsSites()
+            }
             if pane == .settings { self?.updateRunner?.refresh() }
             if pane == .advanced { self?.refreshAdvanced() }
         }
@@ -1056,7 +1058,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.present()
         refreshMcp()
         if companionPane == .capabilities { refreshCapabilities() }
-        if companionPane == .approvals || companionPane == .sites { refreshApprovalsSites() }
+        if companionPane == .approvals || companionPane == .sites || companionPane == .diagnostics || companionPane == .tools {
+            refreshApprovalsSites()
+        }
         if companionPane == .advanced { refreshAdvanced() }
         triggerRefresh()
         startOpenTimer()
@@ -1265,6 +1269,20 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 current.lastNotice = lastApprovalsSitesNotice
                 return buildSitesPane(current, strings: .mainBundle)
             },
+            diagnostics: settingsPaneInput.map { input in
+                var current = input
+                current.busy = pendingAction != nil
+                current.daemonState = snapshot.daemon
+                current.lastNotice = lastApprovalsSitesNotice
+                return buildDiagnosticsPane(current, strings: .mainBundle)
+            },
+            tools: settingsPaneInput.map { input in
+                var current = input
+                current.busy = pendingAction != nil
+                current.daemonState = snapshot.daemon
+                current.lastNotice = lastApprovalsSitesNotice
+                return buildToolsPane(current, strings: .mainBundle)
+            },
             advanced: advancedInput.map { buildAdvancedPane($0) })
     }
 
@@ -1347,7 +1365,100 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let daemon = lastSnapshot?.daemon {
             input.daemonState = daemon
         }
-        switch prepareSettingsPaneWrite(mutation, input: input, strings: strings) {
+        let prepared = prepareSettingsPaneWrite(mutation, input: input, strings: strings)
+        confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
+    }
+
+    // MARK: - Diagnostics and Tools panes (RFC 0023 S9 Tools, S11 Diagnostics)
+
+    private func handleDiagnosticsToolsAction(_ action: DiagnosticsToolsAction) {
+        let strings = AppStrings.mainBundle
+        switch action {
+        case .reloadDiagnostics, .reloadTools:
+            lastApprovalsSitesNotice = nil
+            refreshApprovalsSites()
+        case .promptSetRetentionDays:
+            guard pendingAction == nil else { return }
+            let currentDays = settingsPaneInput.map {
+                buildDiagnosticsPane($0, strings: strings).retention.currentDays
+            } ?? 30
+            guard let raw = promptForSitesEntry(
+                title: strings.text("diagnostics.retention.prompt-title"),
+                body: strings.text("diagnostics.retention.prompt-body"),
+                placeholder: strings.text("diagnostics.retention.placeholder"),
+                initialValue: String(currentDays),
+                confirmLabel: strings.text("settings-write.sheet.confirm"),
+                cancelLabel: strings.text("settings-write.sheet.cancel"))
+            else { return }
+            confirmAndRunDiagnosticsToolsMutation(.setRetentionDays(rawText: raw))
+        case .revealDaemonLog:
+            let path = daemonLogPath()
+            let fm = FileManager.default
+            if fm.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            } else {
+                let parent = (path as NSString).deletingLastPathComponent
+                if fm.fileExists(atPath: parent) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: parent))
+                } else {
+                    let message = strings.text("diagnostics.log.missing")
+                    lastApprovalsSitesNotice = message
+                    lastFeedback = ActionFeedback(message: message)
+                    renderCurrentState()
+                }
+            }
+        case .copyDaemonLogPath:
+            let path = daemonLogPath()
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(path, forType: .string)
+            lastFeedback = ActionFeedback(message: strings.text("diagnostics.log.copied"))
+            renderCurrentState()
+        case .selectToolProfile(let value):
+            confirmAndRunDiagnosticsToolsMutation(.setToolProfile(value))
+        case .selectToolList(let value):
+            confirmAndRunDiagnosticsToolsMutation(.setToolList(value))
+        case .toggleExtractStrict(let on):
+            confirmAndRunDiagnosticsToolsMutation(.setExtractStrict(on))
+        case .promptAddPlugin:
+            guard pendingAction == nil else { return }
+            guard let raw = promptForSitesEntry(
+                title: strings.text("tools.plugins.add-title"),
+                body: strings.text("tools.plugins.add-body"),
+                placeholder: strings.text("tools.plugins.placeholder"),
+                confirmLabel: strings.text("tools.button.add"),
+                cancelLabel: strings.text("settings-write.sheet.cancel"))
+            else { return }
+            confirmAndRunDiagnosticsToolsMutation(.addPlugin(raw))
+        case .removePlugin(let name):
+            confirmAndRunDiagnosticsToolsMutation(.removePlugin(name))
+        case .resetSetting(let id):
+            confirmAndRunDiagnosticsToolsMutation(.resetSetting(id: id))
+        }
+    }
+
+    private func confirmAndRunDiagnosticsToolsMutation(_ mutation: DiagnosticsToolsMutation) {
+        guard pendingAction == nil else { return }
+        let strings = AppStrings.mainBundle
+        guard var input = settingsPaneInput else {
+            lastFeedback = ActionFeedback(message: strings.text("settings-write.reading"))
+            renderCurrentState()
+            return
+        }
+        input.busy = pendingAction != nil
+        if let daemon = lastSnapshot?.daemon {
+            input.daemonState = daemon
+        }
+        let prepared = prepareDiagnosticsToolsWrite(mutation, input: input, strings: strings)
+        confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
+    }
+
+    private func confirmAndRunPreparedSettingsWrite(
+        _ result: Result<PreparedSettingsPaneWrite, SettingsPaneWriteRefusal>,
+        daemonState: DaemonState
+    ) {
+        let strings = AppStrings.mainBundle
+        switch result {
         case .failure(let refusal):
             let message = refusal.localizedMessage(strings: strings)
             lastApprovalsSitesNotice = message
@@ -1355,7 +1466,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             renderCurrentState()
         case .success(let prepared):
             let validatedLabel = validatedCurrentAgentLabel()
-            if case .running = input.daemonState, validatedLabel == nil {
+            if case .running = daemonState, validatedLabel == nil {
                 refuseInvalidBundleID()
                 return
             }
@@ -1384,7 +1495,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.runSettingsPaneWrite(
                         prepared,
                         authProof: authProof,
-                        daemonState: input.daemonState,
+                        daemonState: daemonState,
                         label: validatedLabel)
                 }
             }
@@ -1811,6 +1922,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .mcpJsonOperation(let client, let operation): confirmAndRunMcpJson(client, operation)
         case .capabilitySetting(let action): handleCapabilityAction(action)
         case .approvalsSitesSetting(let action): handleApprovalsSitesAction(action)
+        case .diagnosticsToolsSetting(let action): handleDiagnosticsToolsAction(action)
         case .reloadAdvanced: refreshAdvanced()
         case .quit: quitApp(nil)
         }
@@ -1889,7 +2001,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.refreshCapabilities()
                 }
                 if self.companion.isShown,
-                    self.companionPane == .approvals || self.companionPane == .sites,
+                    self.companionPane == .approvals || self.companionPane == .sites
+                        || self.companionPane == .diagnostics || self.companionPane == .tools,
                     self.settingsPaneDaemon != snapshot.daemon
                 {
                     self.refreshApprovalsSites()
@@ -2055,7 +2168,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     title: row.title, action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
                 item.target = self
             case .copyText, .openReleaseNotes, .showOnboarding, .resumeOnboarding, .mcpOperation, .mcpJsonOperation,
-                .capabilitySetting, .approvalsSitesSetting, .openDesktopAppsSettings, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
+                .capabilitySetting, .approvalsSitesSetting, .diagnosticsToolsSetting, .openDesktopAppsSettings, .showUpdates, .setUpdateAutoCheck, .reloadAdvanced:
                 item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             case .openCompanion:
                 item = NSMenuItem(

@@ -724,6 +724,69 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "sites.validation.duplicate": "Esa entrada ya está en la lista.",
   "sites.validation.too-many": "Esta lista alcanzó el número máximo de entradas.",
 
+  "diagnostics.pane.title": "Diagnóstico",
+  "diagnostics.pane.intro":
+    "Gestione cuánto tiempo se conservan los registros de diagnóstico de sesión y abra el archivo de registro del servicio de Browxai.",
+  "diagnostics.retention.title": "Retención de diagnóstico",
+  "diagnostics.retention.desc":
+    "Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Use 0 para conservar todos los archivos de diagnóstico.",
+  "diagnostics.retention.keep-all": "Conservar todo (0 días)",
+  "diagnostics.retention.days.one": "{count} día",
+  "diagnostics.retention.days.other": "{count} días",
+  "diagnostics.retention.change-button": "Cambiar...",
+  "diagnostics.retention.prompt-title": "Establecer retención de diagnóstico",
+  "diagnostics.retention.prompt-body":
+    "Introduzca el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.",
+  "diagnostics.retention.placeholder": "30",
+  "diagnostics.retention.validation-invalid": "Introduzca un número entero de días (0 o mayor).",
+  "diagnostics.log.section": "REGISTRO DEL SERVICIO",
+  "diagnostics.log.title": "Archivo de registro del servicio",
+  "diagnostics.log.desc":
+    "Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.",
+  "diagnostics.log.reveal-button": "Mostrar en Finder",
+  "diagnostics.log.copy-button": "Copiar ruta",
+  "diagnostics.log.copied": "Ruta del registro del servicio copiada.",
+  "diagnostics.log.missing": "El archivo de registro del servicio todavía no se ha creado.",
+
+  "tools.pane.title": "Herramientas",
+  "tools.pane.intro":
+    "Configure qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.",
+  "tools.section.listing": "LISTA DE HERRAMIENTAS",
+  "tools.profile.title": "Perfil de herramientas",
+  "tools.profile.desc":
+    "Elija cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.",
+  "tools.profile.option.full": "Completo (todas las herramientas)",
+  "tools.profile.option.core": "Básico (conjunto esencial y catálogo)",
+  "tools.profile.option.agy-compact": "Compacto (descripciones breves)",
+  "tools.list.title": "Modo de lista de herramientas",
+  "tools.list.desc":
+    "Elija si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.",
+  "tools.list.option.enabled": "Solo herramientas habilitadas",
+  "tools.list.option.all": "Todas las herramientas registradas",
+  "tools.section.behavior": "COMPORTAMIENTO",
+  "tools.extract-strict.title": "Claves estrictas en extract",
+  "tools.extract-strict.desc":
+    "Convierte las advertencias por claves de origen desconocidas en extract en rechazos.",
+  "tools.extract-strict.value.on": "Activado",
+  "tools.extract-strict.value.off": "Desactivado",
+  "tools.plugins.title": "Complementos habilitados",
+  "tools.plugins.desc":
+    "Complementos que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.",
+  "tools.plugins.empty": "No hay complementos habilitados.",
+  "tools.plugins.add-button": "Añadir complemento...",
+  "tools.plugins.add-title": "Añadir complemento habilitado",
+  "tools.plugins.add-body":
+    "Introduzca el nombre del paquete o complemento para permitir al inicio, como @acme/audit o acme-audit.",
+  "tools.plugins.placeholder": "@acme/audit",
+  "tools.plugins.widen-risk":
+    "Habilitar un complemento permite que su código se ejecute dentro del servicio de Browxai al iniciarse.",
+  "tools.button.add": "Añadir",
+  "tools.button.remove": "Quitar",
+  "tools.validation.invalid-plugin":
+    "Introduzca un nombre de complemento no vacío sin comas ni caracteres de control.",
+  "tools.validation.duplicate": "Ese complemento ya está en la lista.",
+  "tools.validation.too-many": "Esta lista alcanzó el número máximo de entradas.",
+
   "settings-write.source.file": "Ajustes de Browxai",
   "settings-write.source.env": "entorno de inicio",
   "settings-write.source.default": "predeterminado",

@@ -78,6 +78,7 @@
 //     macos/launcher/status-advanced-model.swift macos/launcher/status-effective-advanced-check.swift \
 //     macos/launcher/status-approvals-sites-model.swift macos/launcher/status-approvals-sites-io.swift \
 //     macos/launcher/status-approvals-sites-check.swift \
+//     macos/launcher/status-diagnostics-tools-model.swift macos/launcher/status-diagnostics-tools-check.swift \
 //     macos/launcher/status-owner-auth-model.swift macos/launcher/status-owner-auth-check.swift \
 //     macos/launcher/status-update-version-model.swift macos/launcher/status-update-release-model.swift \
 //     macos/launcher/status-update-verify-model.swift macos/launcher/status-update-verify-check.swift \
@@ -1181,8 +1182,8 @@ enum StatusModelCheck {
 
         // MCP Clients and Settings panes (macos/launcher/status-companion-model.swift)
         check(
-            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "Approvals", "Sites", "MCP Clients", "Settings", "Advanced"],
-            "companion: eight sidebar panes including Approvals, Sites, and Advanced")
+            CompanionPane.allCases.map { $0.title } == ["Overview", "Permissions", "Capabilities", "Approvals", "Sites", "Diagnostics", "Tools", "MCP Clients", "Settings", "Advanced"],
+            "companion: ten sidebar panes including Approvals, Sites, Diagnostics, Tools, and Advanced")
         check(jsonStringLiteral("a/b") == "\"a/b\"", "json literal: plain path")
         check(jsonStringLiteral("a\"b\\c") == "\"a\\\"b\\\\c\"", "json literal: quote and backslash")
         check(jsonStringLiteral("a\nb") == "\"a\\nb\"", "json literal: newline")
@@ -1919,6 +1920,7 @@ enum StatusModelCheck {
         checkCommandLink()
         // Approvals and Sites panes, gated writes, single-use OwnerAuthProof, TOCTOU, tamper protection, readonly, en/es (status-approvals-sites-check.swift)
         checkApprovalsAndSitesPanes()
+        checkDiagnosticsAndToolsPanes()
 
         if failures > 0 {
             FileHandle.standardError.write(Data(("status-model-check: \(failures) of \(checks) failed\n").utf8))

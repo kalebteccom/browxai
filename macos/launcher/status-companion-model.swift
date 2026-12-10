@@ -11,6 +11,8 @@ enum CompanionPane: Int, CaseIterable, Equatable {
     case capabilities
     case approvals
     case sites
+    case diagnostics
+    case tools
     case mcpClients
     case settings
     case advanced
@@ -22,6 +24,8 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         case .capabilities: return "Capabilities"
         case .approvals: return "Approvals"
         case .sites: return "Sites"
+        case .diagnostics: return "Diagnostics"
+        case .tools: return "Tools"
         case .mcpClients: return "MCP Clients"
         case .settings: return "Settings"
         case .advanced: return "Advanced"
@@ -36,6 +40,8 @@ enum CompanionPane: Int, CaseIterable, Equatable {
         case .capabilities: return "switch.2"
         case .approvals: return "checkmark.shield"
         case .sites: return "globe"
+        case .diagnostics: return "doc.text.magnifyingglass"
+        case .tools: return "wrench.and.screwdriver"
         case .mcpClients: return "link"
         case .settings: return "gearshape"
         case .advanced: return "list.bullet.rectangle"

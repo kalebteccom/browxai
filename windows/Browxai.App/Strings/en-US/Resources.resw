@@ -1161,6 +1161,153 @@
   <data name="sites.validation.too-many" xml:space="preserve">
     <value>This list has reached the maximum number of entries.</value>
   </data>
+  <data name="diagnostics.pane.title" xml:space="preserve">
+    <value>Diagnostics</value>
+  </data>
+  <data name="diagnostics.pane.intro" xml:space="preserve">
+    <value>Manage how long session diagnostic logs are kept and open the Browxai service log file.</value>
+  </data>
+  <data name="diagnostics.retention.title" xml:space="preserve">
+    <value>Diagnostics retention</value>
+  </data>
+  <data name="diagnostics.retention.desc" xml:space="preserve">
+    <value>Days that diagnostic JSONL session folders are kept before cleanup. Use 0 to keep all diagnostic files.</value>
+  </data>
+  <data name="diagnostics.retention.keep-all" xml:space="preserve">
+    <value>Keep all (0 days)</value>
+  </data>
+  <data name="diagnostics.retention.days.one" xml:space="preserve">
+    <value>{count} day</value>
+  </data>
+  <data name="diagnostics.retention.days.other" xml:space="preserve">
+    <value>{count} days</value>
+  </data>
+  <data name="diagnostics.retention.change-button" xml:space="preserve">
+    <value>Change...</value>
+  </data>
+  <data name="diagnostics.retention.prompt-title" xml:space="preserve">
+    <value>Set diagnostics retention</value>
+  </data>
+  <data name="diagnostics.retention.prompt-body" xml:space="preserve">
+    <value>Enter the number of days to keep diagnostic session folders, or 0 to keep all files.</value>
+  </data>
+  <data name="diagnostics.retention.placeholder" xml:space="preserve">
+    <value>30</value>
+  </data>
+  <data name="diagnostics.retention.validation-invalid" xml:space="preserve">
+    <value>Enter a whole number of days (0 or higher).</value>
+  </data>
+  <data name="diagnostics.log.section" xml:space="preserve">
+    <value>SERVICE LOG</value>
+  </data>
+  <data name="diagnostics.log.title" xml:space="preserve">
+    <value>Daemon log file</value>
+  </data>
+  <data name="diagnostics.log.desc" xml:space="preserve">
+    <value>Read-only path where the Browxai background service writes its log output.</value>
+  </data>
+  <data name="diagnostics.log.reveal-button" xml:space="preserve">
+    <value>Reveal in Finder</value>
+  </data>
+  <data name="diagnostics.log.copy-button" xml:space="preserve">
+    <value>Copy path</value>
+  </data>
+  <data name="diagnostics.log.copied" xml:space="preserve">
+    <value>Daemon log path copied.</value>
+  </data>
+  <data name="diagnostics.log.missing" xml:space="preserve">
+    <value>The daemon log file has not been created yet.</value>
+  </data>
+  <data name="tools.pane.title" xml:space="preserve">
+    <value>Tools</value>
+  </data>
+  <data name="tools.pane.intro" xml:space="preserve">
+    <value>Configure which tools MCP clients see, strict schema validation for extract, and enabled plugins.</value>
+  </data>
+  <data name="tools.section.listing" xml:space="preserve">
+    <value>TOOL LISTING</value>
+  </data>
+  <data name="tools.profile.title" xml:space="preserve">
+    <value>Tool profile</value>
+  </data>
+  <data name="tools.profile.desc" xml:space="preserve">
+    <value>Choose how many tools are listed to MCP clients. Tools outside the profile stay callable by name.</value>
+  </data>
+  <data name="tools.profile.option.full" xml:space="preserve">
+    <value>Full (all tools)</value>
+  </data>
+  <data name="tools.profile.option.core" xml:space="preserve">
+    <value>Core (essential set + catalog)</value>
+  </data>
+  <data name="tools.profile.option.agy-compact" xml:space="preserve">
+    <value>Compact (short descriptions)</value>
+  </data>
+  <data name="tools.list.title" xml:space="preserve">
+    <value>Tool list mode</value>
+  </data>
+  <data name="tools.list.desc" xml:space="preserve">
+    <value>Choose whether to list only runnable tools or every registered tool, including disabled ones.</value>
+  </data>
+  <data name="tools.list.option.enabled" xml:space="preserve">
+    <value>Enabled tools only</value>
+  </data>
+  <data name="tools.list.option.all" xml:space="preserve">
+    <value>All registered tools</value>
+  </data>
+  <data name="tools.section.behavior" xml:space="preserve">
+    <value>BEHAVIOR</value>
+  </data>
+  <data name="tools.extract-strict.title" xml:space="preserve">
+    <value>Strict extract hint keys</value>
+  </data>
+  <data name="tools.extract-strict.desc" xml:space="preserve">
+    <value>Turn unknown extract source hint key warnings into refusals.</value>
+  </data>
+  <data name="tools.extract-strict.value.on" xml:space="preserve">
+    <value>On</value>
+  </data>
+  <data name="tools.extract-strict.value.off" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="tools.plugins.title" xml:space="preserve">
+    <value>Enabled plugins</value>
+  </data>
+  <data name="tools.plugins.desc" xml:space="preserve">
+    <value>Plugins that saved configuration may load at service startup. Plugins run code inside the Browxai service.</value>
+  </data>
+  <data name="tools.plugins.empty" xml:space="preserve">
+    <value>No plugins enabled.</value>
+  </data>
+  <data name="tools.plugins.add-button" xml:space="preserve">
+    <value>Add plugin...</value>
+  </data>
+  <data name="tools.plugins.add-title" xml:space="preserve">
+    <value>Add enabled plugin</value>
+  </data>
+  <data name="tools.plugins.add-body" xml:space="preserve">
+    <value>Enter the package or plugin name to allow at startup, such as @acme/audit or acme-audit.</value>
+  </data>
+  <data name="tools.plugins.placeholder" xml:space="preserve">
+    <value>@acme/audit</value>
+  </data>
+  <data name="tools.plugins.widen-risk" xml:space="preserve">
+    <value>Enabling a plugin lets its code run inside the Browxai service when the service starts.</value>
+  </data>
+  <data name="tools.button.add" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="tools.button.remove" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="tools.validation.invalid-plugin" xml:space="preserve">
+    <value>Enter a non-empty plugin name without commas or control characters.</value>
+  </data>
+  <data name="tools.validation.duplicate" xml:space="preserve">
+    <value>That plugin is already on the list.</value>
+  </data>
+  <data name="tools.validation.too-many" xml:space="preserve">
+    <value>This list has reached the maximum number of entries.</value>
+  </data>
   <data name="settings-write.source.file" xml:space="preserve">
     <value>Browxai settings</value>
   </data>

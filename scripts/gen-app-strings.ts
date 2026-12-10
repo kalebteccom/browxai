@@ -66,6 +66,8 @@ export function isAppStringKey(key: string): boolean {
   if (key.startsWith("health.")) return true;
   if (key.startsWith("approvals.")) return true;
   if (key.startsWith("sites.")) return true;
+  if (key.startsWith("diagnostics.")) return true;
+  if (key.startsWith("tools.")) return true;
   if (key.startsWith("settings-write.")) return true;
   if (key.startsWith("popover.")) return true;
   if (key.startsWith("tray.")) return true;

@@ -1161,6 +1161,153 @@
   <data name="sites.validation.too-many" xml:space="preserve">
     <value>Esta lista alcanzó el número máximo de entradas.</value>
   </data>
+  <data name="diagnostics.pane.title" xml:space="preserve">
+    <value>Diagnóstico</value>
+  </data>
+  <data name="diagnostics.pane.intro" xml:space="preserve">
+    <value>Gestione cuánto tiempo se conservan los registros de diagnóstico de sesión y abra el archivo de registro del servicio de Browxai.</value>
+  </data>
+  <data name="diagnostics.retention.title" xml:space="preserve">
+    <value>Retención de diagnóstico</value>
+  </data>
+  <data name="diagnostics.retention.desc" xml:space="preserve">
+    <value>Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Use 0 para conservar todos los archivos de diagnóstico.</value>
+  </data>
+  <data name="diagnostics.retention.keep-all" xml:space="preserve">
+    <value>Conservar todo (0 días)</value>
+  </data>
+  <data name="diagnostics.retention.days.one" xml:space="preserve">
+    <value>{count} día</value>
+  </data>
+  <data name="diagnostics.retention.days.other" xml:space="preserve">
+    <value>{count} días</value>
+  </data>
+  <data name="diagnostics.retention.change-button" xml:space="preserve">
+    <value>Cambiar...</value>
+  </data>
+  <data name="diagnostics.retention.prompt-title" xml:space="preserve">
+    <value>Establecer retención de diagnóstico</value>
+  </data>
+  <data name="diagnostics.retention.prompt-body" xml:space="preserve">
+    <value>Introduzca el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.</value>
+  </data>
+  <data name="diagnostics.retention.placeholder" xml:space="preserve">
+    <value>30</value>
+  </data>
+  <data name="diagnostics.retention.validation-invalid" xml:space="preserve">
+    <value>Introduzca un número entero de días (0 o mayor).</value>
+  </data>
+  <data name="diagnostics.log.section" xml:space="preserve">
+    <value>REGISTRO DEL SERVICIO</value>
+  </data>
+  <data name="diagnostics.log.title" xml:space="preserve">
+    <value>Archivo de registro del servicio</value>
+  </data>
+  <data name="diagnostics.log.desc" xml:space="preserve">
+    <value>Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.</value>
+  </data>
+  <data name="diagnostics.log.reveal-button" xml:space="preserve">
+    <value>Mostrar en Finder</value>
+  </data>
+  <data name="diagnostics.log.copy-button" xml:space="preserve">
+    <value>Copiar ruta</value>
+  </data>
+  <data name="diagnostics.log.copied" xml:space="preserve">
+    <value>Ruta del registro del servicio copiada.</value>
+  </data>
+  <data name="diagnostics.log.missing" xml:space="preserve">
+    <value>El archivo de registro del servicio todavía no se ha creado.</value>
+  </data>
+  <data name="tools.pane.title" xml:space="preserve">
+    <value>Herramientas</value>
+  </data>
+  <data name="tools.pane.intro" xml:space="preserve">
+    <value>Configure qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.</value>
+  </data>
+  <data name="tools.section.listing" xml:space="preserve">
+    <value>LISTA DE HERRAMIENTAS</value>
+  </data>
+  <data name="tools.profile.title" xml:space="preserve">
+    <value>Perfil de herramientas</value>
+  </data>
+  <data name="tools.profile.desc" xml:space="preserve">
+    <value>Elija cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.</value>
+  </data>
+  <data name="tools.profile.option.full" xml:space="preserve">
+    <value>Completo (todas las herramientas)</value>
+  </data>
+  <data name="tools.profile.option.core" xml:space="preserve">
+    <value>Básico (conjunto esencial y catálogo)</value>
+  </data>
+  <data name="tools.profile.option.agy-compact" xml:space="preserve">
+    <value>Compacto (descripciones breves)</value>
+  </data>
+  <data name="tools.list.title" xml:space="preserve">
+    <value>Modo de lista de herramientas</value>
+  </data>
+  <data name="tools.list.desc" xml:space="preserve">
+    <value>Elija si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.</value>
+  </data>
+  <data name="tools.list.option.enabled" xml:space="preserve">
+    <value>Solo herramientas habilitadas</value>
+  </data>
+  <data name="tools.list.option.all" xml:space="preserve">
+    <value>Todas las herramientas registradas</value>
+  </data>
+  <data name="tools.section.behavior" xml:space="preserve">
+    <value>COMPORTAMIENTO</value>
+  </data>
+  <data name="tools.extract-strict.title" xml:space="preserve">
+    <value>Claves estrictas en extract</value>
+  </data>
+  <data name="tools.extract-strict.desc" xml:space="preserve">
+    <value>Convierte las advertencias por claves de origen desconocidas en extract en rechazos.</value>
+  </data>
+  <data name="tools.extract-strict.value.on" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="tools.extract-strict.value.off" xml:space="preserve">
+    <value>Desactivado</value>
+  </data>
+  <data name="tools.plugins.title" xml:space="preserve">
+    <value>Complementos habilitados</value>
+  </data>
+  <data name="tools.plugins.desc" xml:space="preserve">
+    <value>Complementos que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.</value>
+  </data>
+  <data name="tools.plugins.empty" xml:space="preserve">
+    <value>No hay complementos habilitados.</value>
+  </data>
+  <data name="tools.plugins.add-button" xml:space="preserve">
+    <value>Añadir complemento...</value>
+  </data>
+  <data name="tools.plugins.add-title" xml:space="preserve">
+    <value>Añadir complemento habilitado</value>
+  </data>
+  <data name="tools.plugins.add-body" xml:space="preserve">
+    <value>Introduzca el nombre del paquete o complemento para permitir al inicio, como @acme/audit o acme-audit.</value>
+  </data>
+  <data name="tools.plugins.placeholder" xml:space="preserve">
+    <value>@acme/audit</value>
+  </data>
+  <data name="tools.plugins.widen-risk" xml:space="preserve">
+    <value>Habilitar un complemento permite que su código se ejecute dentro del servicio de Browxai al iniciarse.</value>
+  </data>
+  <data name="tools.button.add" xml:space="preserve">
+    <value>Añadir</value>
+  </data>
+  <data name="tools.button.remove" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
+  <data name="tools.validation.invalid-plugin" xml:space="preserve">
+    <value>Introduzca un nombre de complemento no vacío sin comas ni caracteres de control.</value>
+  </data>
+  <data name="tools.validation.duplicate" xml:space="preserve">
+    <value>Ese complemento ya está en la lista.</value>
+  </data>
+  <data name="tools.validation.too-many" xml:space="preserve">
+    <value>Esta lista alcanzó el número máximo de entradas.</value>
+  </data>
   <data name="settings-write.source.file" xml:space="preserve">
     <value>Ajustes de Browxai</value>
   </data>

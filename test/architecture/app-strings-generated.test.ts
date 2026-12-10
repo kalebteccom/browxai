@@ -76,6 +76,8 @@ describe("generated macOS Localizable.strings", () => {
     const healthKeys = Object.keys(EN).filter((k) => k.startsWith("health."));
     const approvalsKeys = Object.keys(EN).filter((k) => k.startsWith("approvals."));
     const sitesKeys = Object.keys(EN).filter((k) => k.startsWith("sites."));
+    const diagnosticsKeys = Object.keys(EN).filter((k) => k.startsWith("diagnostics."));
+    const toolsKeys = Object.keys(EN).filter((k) => k.startsWith("tools."));
     const settingsWriteKeys = Object.keys(EN).filter((k) => k.startsWith("settings-write."));
     const popoverKeys = Object.keys(EN).filter((k) => k.startsWith("popover."));
     const trayKeys = Object.keys(EN).filter((k) => k.startsWith("tray."));
@@ -89,6 +91,8 @@ describe("generated macOS Localizable.strings", () => {
     expect(healthKeys.length).toBe(30);
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
+    expect(diagnosticsKeys.length).toBe(19);
+    expect(toolsKeys.length).toBe(30);
     expect(settingsWriteKeys.length).toBe(42);
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(58);
@@ -103,6 +107,8 @@ describe("generated macOS Localizable.strings", () => {
       ...healthKeys,
       ...approvalsKeys,
       ...sitesKeys,
+      ...diagnosticsKeys,
+      ...toolsKeys,
       ...settingsWriteKeys,
       ...popoverKeys,
       ...trayKeys,
@@ -176,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 686;");
+    expect(cs).toContain("public const int KeyCount = 735;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

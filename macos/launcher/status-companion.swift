@@ -201,6 +201,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private var lastDesktopLists: DesktopListsPane?
     private var lastApprovals: ApprovalsPane?
     private var lastSites: SitesPane?
+    private var lastDiagnostics: DiagnosticsPane?
+    private var lastTools: ToolsPane?
     private var lastAdvanced: AdvancedPane?
 
     var isShown: Bool { window?.isVisible ?? false }
@@ -283,6 +285,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         desktopLists: DesktopListsPane? = nil,
         approvals: ApprovalsPane? = nil,
         sites: SitesPane? = nil,
+        diagnostics: DiagnosticsPane? = nil,
+        tools: ToolsPane? = nil,
         advanced: AdvancedPane? = nil
     ) {
         lastOverview = overview
@@ -294,6 +298,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         lastDesktopLists = desktopLists
         lastApprovals = approvals
         lastSites = sites
+        lastDiagnostics = diagnostics
+        lastTools = tools
         lastAdvanced = advanced
         content.setStatus(overview.popover.feedback)
         renderSelectedPane()
@@ -315,6 +321,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     /// confirms or writes, and the next render puts the switch back if nothing changed.
     @objc private func capabilitySwitchChanged(_ sender: Any) {
         if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+    }
+
+    @objc private func popUpChanged(_ sender: Any) {
+        guard let popup = sender as? ActionPopUpButton else { return }
+        let idx = popup.indexOfSelectedItem
+        guard idx >= 0 && idx < popup.optionActions.count else { return }
+        onAction?(popup.optionActions[idx])
     }
 
     @objc private func switchChanged(_ sender: NSSwitch) {
@@ -371,6 +384,20 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             fillSites(stack, pane, width: width)
+        case .diagnostics:
+            guard let pane = lastDiagnostics else {
+                stack.addArrangedSubview(
+                    makeLabel(AppStrings.mainBundle.text("settings-write.reading"), font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
+                return
+            }
+            fillDiagnostics(stack, pane, width: width)
+        case .tools:
+            guard let pane = lastTools else {
+                stack.addArrangedSubview(
+                    makeLabel(AppStrings.mainBundle.text("settings-write.reading"), font: .systemFont(ofSize: 15), color: .secondaryLabelColor))
+                return
+            }
+            fillTools(stack, pane, width: width)
         case .mcpClients:
             fillMcpClients(stack, lastMcpCards, lastSnippets, width: width)
         case .settings:
@@ -1289,6 +1316,274 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(actionRow)
         }
     }
+
+    // MARK: - Diagnostics and Tools panes (RFC 0023 S9 Tools, S11 Diagnostics)
+
+    private func settingMetaLabel(
+        sourceLabel: String,
+        unusualFormatTag: String?,
+        pendingRestart: Bool,
+        pendingLabel: String?
+    ) -> NSTextField {
+        var metaParts: [String] = [sourceLabel]
+        if let unusual = unusualFormatTag { metaParts.append(unusual) }
+        if let pending = pendingLabel { metaParts.append(pending) }
+        return makeLabel(
+            metaParts.joined(separator: "  |  "),
+            font: .systemFont(ofSize: 11),
+            color: (pendingRestart || unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor)
+    }
+
+    private func fillDiagnostics(_ stack: NSStackView, _ pane: DiagnosticsPane, width: CGFloat) {
+        let rowWidth = width - 28
+        stack.addArrangedSubview(paneTitle(pane.title))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(pane.intro, size: 13, color: .secondaryLabelColor, width: width, lines: 4), width))
+
+        if !pane.notices.isEmpty {
+            stack.addArrangedSubview(settingsPaneNoticesCard(pane.notices, width: width))
+        }
+
+        let topActions = NSStackView(views: [button(pane.reloadButton)])
+        topActions.orientation = .horizontal
+        topActions.spacing = 8
+        stack.addArrangedSubview(topActions)
+
+        let ret = pane.retention
+        let retHeader = NSStackView(views: [
+            makeLabel(ret.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
+            spacerView(),
+            settingMetaLabel(
+                sourceLabel: ret.sourceLabel,
+                unusualFormatTag: ret.unusualFormatTag,
+                pendingRestart: ret.pendingRestart,
+                pendingLabel: ret.pendingLabel),
+        ])
+        retHeader.orientation = .horizontal
+        retHeader.alignment = .centerY
+        retHeader.spacing = 8
+        stack.addArrangedSubview(fixedWidth(retHeader, width))
+
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(ret.description, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        if let invalidNotice = ret.invalidInheritedNotice {
+            stack.addArrangedSubview(settingsPaneNoticesCard([invalidNotice], width: width))
+        }
+
+        var retTrailing: [NSView] = [smallButton(ret.changeButton)]
+        if let resetBtn = ret.resetButton {
+            retTrailing.append(smallButton(resetBtn))
+        }
+        let valueLabel = makeLabel(
+            ret.formattedValue,
+            font: .systemFont(ofSize: 13, weight: .medium),
+            color: .labelColor)
+        let retRow = NSStackView(views: [valueLabel, spacerView()] + retTrailing)
+        retRow.orientation = .horizontal
+        retRow.alignment = .centerY
+        retRow.spacing = 8
+        stack.addArrangedSubview(groupedCard([fixedWidth(retRow, rowWidth)], width: width))
+
+        let log = pane.log
+        stack.addArrangedSubview(sectionTitle(log.sectionTitle))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(log.description, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        let pathLabel = makeLabel(
+            log.displayPath,
+            font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+            color: .labelColor,
+            lines: 2)
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.preferredMaxLayoutWidth = max(140, rowWidth - 180)
+        let logRow = NSStackView(views: [
+            pathLabel,
+            spacerView(),
+            smallButton(log.copyButton),
+            smallButton(log.revealButton),
+        ])
+        logRow.orientation = .horizontal
+        logRow.alignment = .centerY
+        logRow.spacing = 8
+        stack.addArrangedSubview(groupedCard([fixedWidth(logRow, rowWidth)], width: width))
+    }
+
+    private func toolsPickerCard(_ row: ToolsPickerRow, width: CGFloat) -> NSView {
+        let rowWidth = width - 28
+        let popup = ActionPopUpButton(frame: .zero, pullsDown: false)
+        popup.optionActions = row.options.map(\.action)
+        for opt in row.options {
+            popup.addItem(withTitle: opt.title)
+        }
+        if let idx = row.options.firstIndex(where: { $0.value == row.selectedValue }) {
+            popup.selectItem(at: idx)
+        }
+        popup.isEnabled = row.enabled
+        popup.target = self
+        popup.action = #selector(popUpChanged(_:))
+        popup.setAccessibilityLabel(row.title)
+        popup.setContentHuggingPriority(.required, for: .horizontal)
+
+        var trailing: [NSView] = [popup]
+        if let resetBtn = row.resetButton {
+            trailing.append(smallButton(resetBtn))
+        }
+        let topRow = NSStackView(views: [
+            makeLabel(row.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor),
+            spacerView(),
+        ] + trailing)
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 8
+
+        let metaRow = NSStackView(views: [
+            wrapped(row.description, size: 11, color: .secondaryLabelColor, width: max(180, rowWidth - 160), lines: 3),
+            spacerView(),
+            settingMetaLabel(
+                sourceLabel: row.sourceLabel,
+                unusualFormatTag: row.unusualFormatTag,
+                pendingRestart: row.pendingRestart,
+                pendingLabel: row.pendingLabel),
+        ])
+        metaRow.orientation = .horizontal
+        metaRow.alignment = .top
+        metaRow.spacing = 8
+
+        var rows: [NSView] = [fixedWidth(topRow, rowWidth), fixedWidth(metaRow, rowWidth)]
+        if let invalidNotice = row.invalidInheritedNotice {
+            let noticeRow = NSStackView(views: [
+                stateDot(.warning),
+                wrapped(invalidNotice, size: 11, color: .labelColor, width: rowWidth - 20, lines: 3),
+            ])
+            noticeRow.orientation = .horizontal
+            noticeRow.alignment = .centerY
+            noticeRow.spacing = 8
+            rows.append(fixedWidth(noticeRow, rowWidth))
+        }
+        return groupedCard(rows, width: width)
+    }
+
+    private func fillTools(_ stack: NSStackView, _ pane: ToolsPane, width: CGFloat) {
+        let rowWidth = width - 28
+        stack.addArrangedSubview(paneTitle(pane.title))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(pane.intro, size: 13, color: .secondaryLabelColor, width: width, lines: 4), width))
+
+        if !pane.notices.isEmpty {
+            stack.addArrangedSubview(settingsPaneNoticesCard(pane.notices, width: width))
+        }
+
+        let topActions = NSStackView(views: [button(pane.reloadButton)])
+        topActions.orientation = .horizontal
+        topActions.spacing = 8
+        stack.addArrangedSubview(topActions)
+
+        stack.addArrangedSubview(sectionTitle(pane.listingSectionTitle))
+        stack.addArrangedSubview(toolsPickerCard(pane.toolProfile, width: width))
+        stack.addArrangedSubview(toolsPickerCard(pane.toolList, width: width))
+
+        stack.addArrangedSubview(sectionTitle(pane.behaviorSectionTitle))
+        let strict = pane.extractStrict
+        let strictSwitch = ActionSwitch()
+        strictSwitch.state = strict.isOn ? .on : .off
+        strictSwitch.isEnabled = strict.enabled
+        strictSwitch.rowAction = strict.toggleAction
+        strictSwitch.target = self
+        strictSwitch.action = #selector(capabilitySwitchChanged(_:))
+        strictSwitch.setAccessibilityLabel(strict.title)
+        var strictTrailing: [NSView] = [strictSwitch]
+        if let resetBtn = strict.resetButton {
+            strictTrailing.append(smallButton(resetBtn))
+        }
+        let strictTop = NSStackView(views: [
+            makeLabel(strict.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor),
+            spacerView(),
+        ] + strictTrailing)
+        strictTop.orientation = .horizontal
+        strictTop.alignment = .centerY
+        strictTop.spacing = 8
+        let strictMeta = NSStackView(views: [
+            wrapped(strict.description, size: 11, color: .secondaryLabelColor, width: max(180, rowWidth - 160), lines: 3),
+            spacerView(),
+            settingMetaLabel(
+                sourceLabel: strict.sourceLabel,
+                unusualFormatTag: strict.unusualFormatTag,
+                pendingRestart: strict.pendingRestart,
+                pendingLabel: strict.pendingLabel),
+        ])
+        strictMeta.orientation = .horizontal
+        strictMeta.alignment = .top
+        strictMeta.spacing = 8
+        var strictRows: [NSView] = [fixedWidth(strictTop, rowWidth), fixedWidth(strictMeta, rowWidth)]
+        if let invalidNotice = strict.invalidInheritedNotice {
+            let noticeRow = NSStackView(views: [
+                stateDot(.warning),
+                wrapped(invalidNotice, size: 11, color: .labelColor, width: rowWidth - 20, lines: 3),
+            ])
+            noticeRow.orientation = .horizontal
+            noticeRow.alignment = .centerY
+            noticeRow.spacing = 8
+            strictRows.append(fixedWidth(noticeRow, rowWidth))
+        }
+        stack.addArrangedSubview(groupedCard(strictRows, width: width))
+
+        let plugins = pane.plugins
+        let pluginsHeader = NSStackView(views: [
+            makeLabel(plugins.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
+            spacerView(),
+            settingMetaLabel(
+                sourceLabel: plugins.sourceLabel,
+                unusualFormatTag: plugins.unusualFormatTag,
+                pendingRestart: plugins.pendingRestart,
+                pendingLabel: plugins.pendingLabel),
+        ])
+        pluginsHeader.orientation = .horizontal
+        pluginsHeader.alignment = .centerY
+        pluginsHeader.spacing = 8
+        stack.addArrangedSubview(fixedWidth(pluginsHeader, width))
+
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(plugins.description, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+
+        if let invalidNotice = plugins.invalidInheritedNotice {
+            stack.addArrangedSubview(settingsPaneNoticesCard([invalidNotice], width: width))
+        }
+
+        if plugins.rows.isEmpty {
+            stack.addArrangedSubview(groupedCard([
+                fixedWidth(wrapped(plugins.emptyText, size: 12, color: .secondaryLabelColor, width: rowWidth, lines: 3), rowWidth),
+            ], width: width))
+        } else {
+            stack.addArrangedSubview(groupedCard(plugins.rows.map { item in
+                let nameLabel = makeLabel(
+                    item.name,
+                    font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+                    color: .labelColor,
+                    lines: 2)
+                nameLabel.lineBreakMode = .byTruncatingMiddle
+                nameLabel.preferredMaxLayoutWidth = max(140, rowWidth - 110)
+                let row = NSStackView(views: [nameLabel, spacerView(), smallButton(item.removeButton)])
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = 8
+                return fixedWidth(row, rowWidth)
+            }, width: width))
+        }
+
+        var pluginButtons: [NSView] = [button(plugins.addButton)]
+        if let resetBtn = plugins.resetButton {
+            pluginButtons.append(button(resetBtn))
+        }
+        let pluginActionRow = NSStackView(views: pluginButtons)
+        pluginActionRow.orientation = .horizontal
+        pluginActionRow.spacing = 8
+        stack.addArrangedSubview(pluginActionRow)
+    }
+}
+
+private final class ActionPopUpButton: NSPopUpButton {
+    var optionActions: [MenuRow.Action] = []
 }
 
 /// Show the localized confirmation sheet for one Approvals or Sites change.
@@ -1310,6 +1605,7 @@ func promptForSitesEntry(
     title: String,
     body: String,
     placeholder: String,
+    initialValue: String = "",
     confirmLabel: String,
     cancelLabel: String
 ) -> String? {
@@ -1320,6 +1616,7 @@ func promptForSitesEntry(
     alert.addButton(withTitle: confirmLabel)
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
     field.placeholderString = placeholder
+    field.stringValue = initialValue
     alert.accessoryView = field
     NSApp.activate(ignoringOtherApps: true)
     guard alert.runModal() == .alertSecondButtonReturn else { return nil }
