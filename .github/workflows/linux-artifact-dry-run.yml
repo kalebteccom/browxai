@@ -1,0 +1,65 @@
+name: linux-artifact-dry-run
+
+# Tag-less dry run of the Linux release artifact (RFC 0026, slice N4).
+#
+# Builds the x64 tarball exactly as release.yml does (two packs compared byte for
+# byte, then `bin/browxai --version` on the bundled Node), then installs it with the
+# unmodified scripts/install.sh inside one throwaway Debian container that has no
+# Node, no npm and no sudo. The container maps github.com to loopback, serves the
+# release files over HTTPS with a test CA and runs a stub `gh`, so every download,
+# checksum, provenance, link, upgrade and failure path of the installer runs for
+# real. See test/scripts/linux-installer-container.sh.
+#
+# Runs on push to `main` for the Linux artifact files and by hand with
+# `workflow_dispatch` (no `pull_request`, no tag trigger), with zero secrets, pinned
+# actions and read-only repository permissions. It creates no tag, mints no OIDC
+# token and touches no GitHub Release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/install.sh"
+      - "scripts/linux/**"
+      - "packaging/node-pins.json"
+      - "pnpm-lock.yaml"
+      - "test/scripts/linux-installer-container.sh"
+      - "test/scripts/linux-installer-container/**"
+      - "test/scripts/check-signer-workflow.sh"
+      - "src/cli/linux-tarball.ts"
+      - "src/cli/doctor-runtime.ts"
+      - "src/cli/runtime.ts"
+      - "src/setup/command-link.ts"
+      - ".github/workflows/linux-artifact-dry-run.yml"
+
+permissions: {}
+
+concurrency:
+  group: linux-artifact-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-installer-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      # No `cache: pnpm`, as in release.yml: the job builds what ships.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm build
+      - name: Check the --signer-workflow value against gh
+        run: bash test/scripts/check-signer-workflow.sh
+      - name: Build the x64 tarball (packs twice and compares, then runs bin/browxai --version)
+        run: scripts/linux/build-tarball.sh --arch x64 --verify-reproducible --out out-linux
+      - name: Install it in a clean no-Node container
+        run: bash test/scripts/linux-installer-container.sh --release-dir out-linux
