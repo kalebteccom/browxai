@@ -1,9 +1,10 @@
 //! Narrow fixed JSON stdin/stdout command surface for the Windows authenticated
-//! TPM/CNG seal store (RFC 0028 sections 4.3, 12.1; W2c S7):
+//! TPM/CNG seal store (RFC 0028 sections 4.3, 12.1; W2c / W3b2 S7):
 //! - `seal-read`
 //! - `seal-write`
 //! - `seal-rotate`
 //! - `seal-status`
+//! - `seal-reset-family`
 //!
 //! Security invariants:
 //! - Accepts ZERO path or key-name arguments from the caller (CLI or JSON).
@@ -34,7 +35,8 @@ use std::io::Read;
 use serde::{Deserialize, Serialize};
 
 use crate::seal_store::{
-    SealKeyStrength, SealStoreError, UserPresencePolicy, DEFAULT_CNG_KEY_BASE_NAME,
+    reset_seal_store_key_family_with_ops, KeyAclPosture, SealKeyStrength, SealResetOps,
+    SealStoreError, UserPresencePolicy, DEFAULT_CNG_KEY_BASE_NAME,
 };
 
 /// Maximum stdin JSON bytes accepted by any seal subcommand.
@@ -64,6 +66,7 @@ pub enum SealSubcommand {
     Write,
     Rotate,
     Status,
+    ResetFamily,
 }
 
 impl SealSubcommand {
@@ -73,6 +76,7 @@ impl SealSubcommand {
             "seal-write" => Some(Self::Write),
             "seal-rotate" => Some(Self::Rotate),
             "seal-status" => Some(Self::Status),
+            "seal-reset-family" => Some(Self::ResetFamily),
             _ => None,
         }
     }
@@ -83,6 +87,7 @@ impl SealSubcommand {
             Self::Write => "seal-write",
             Self::Rotate => "seal-rotate",
             Self::Status => "seal-status",
+            Self::ResetFamily => "seal-reset-family",
         }
     }
 }
@@ -94,6 +99,14 @@ impl SealSubcommand {
 pub struct SealEmptyRequest {
     #[serde(default)]
     pub version: Option<u32>,
+}
+
+/// Request payload for `seal-reset-family` (bounded version-only JSON `{ "version": 1 }`;
+/// zero path, key-name, or caller-auth confirm fields allowed).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealResetFamilyRequest {
+    pub version: u32,
 }
 
 /// Request payload for `seal-write` and `seal-rotate` (no path, key-name, or raw
@@ -195,6 +208,23 @@ pub fn parse_mutate_seal_request(raw: &[u8]) -> Result<SealMutateRequest, String
     Ok(req)
 }
 
+/// Parse and validate stdin JSON for `seal-reset-family`: strictly `{ "version": 1 }`
+/// with `deny_unknown_fields` (zero path, key-name, or caller-auth confirm fields).
+pub fn parse_reset_family_request(raw: &[u8]) -> Result<SealResetFamilyRequest, String> {
+    let trimmed = std::str::from_utf8(raw)
+        .map_err(|_| "seal-reset-family stdin must be valid UTF-8.".to_string())?
+        .trim();
+    if trimmed.is_empty() {
+        return Err("seal-reset-family requires a version-only JSON request on stdin.".to_string());
+    }
+    let req: SealResetFamilyRequest = serde_json::from_str(trimmed)
+        .map_err(|_| "malformed or unexpected fields in seal-reset-family request.".to_string())?;
+    if req.version != SEAL_CLI_VERSION {
+        return Err("unsupported seal-reset-family request version.".to_string());
+    }
+    Ok(req)
+}
+
 /// Maximum stdout JSON response byte budget enforced on helper seal commands.
 pub const MAX_STDOUT_JSON_BYTES: usize = 64 * 1024;
 
@@ -276,6 +306,8 @@ pub struct SealReadResponse {
     pub strength: Option<SealKeyStrength>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_presence_policy: Option<UserPresencePolicy>,
+    #[serde(default)]
+    pub key_acl_posture: KeyAclPosture,
     pub must_rotate_key: bool,
     pub verified_permaban: Vec<String>,
     pub unverified_permaban: Vec<String>,
@@ -320,13 +352,86 @@ pub struct SealStatusResponse {
     pub tpm_probe_state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<SealKeyStrength>,
+    #[serde(default)]
+    pub key_acl_posture: KeyAclPosture,
     pub store_present: bool,
+    #[serde(default)]
+    pub mirror_present: bool,
+    #[serde(default)]
+    pub tpm_auth_keys_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_auth_key_generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
     pub verified_permaban: Vec<String>,
     pub unverified_permaban: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+}
+
+/// Structured value-free response for `seal-reset-family`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealResetFamilyResponse {
+    pub version: u32,
+    pub command: String,
+    pub ok: bool,
+    pub deleted_key_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenged_generation: Option<u64>,
+    /// `true` when the challenge signature verified from the highest-generation
+    /// auth key whose CNG UI policy includes `NCRYPT_UI_PROTECT_KEY_FLAG`,
+    /// invoked without `NCRYPT_SILENT_FLAG` (does not directly prove an
+    /// interactive OS dialog was rendered).
+    #[serde(default)]
+    pub ui_protected_key_signed: bool,
+    #[serde(default)]
+    pub partial_reset: bool,
+    pub key_acl_posture: KeyAclPosture,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// Cross-platform dispatch for `seal-reset-family` using an injectable [`SealResetOps`]
+/// implementation so stdin parsing, delete-both guards, UI-protected key challenge
+/// signing, post-sign file re-checks, exact retry-convergent key deletion order,
+/// partial failure reporting, and structured JSON output are unit-tested on every OS.
+pub fn dispatch_reset_family_with_ops(
+    stdin_bytes: &[u8],
+    pinned_base: &str,
+    ops: &mut impl SealResetOps,
+) -> Result<SealCliOutput, String> {
+    let _req = parse_reset_family_request(stdin_bytes)?;
+    let resp = match reset_seal_store_key_family_with_ops(pinned_base, ops) {
+        Ok(outcome) => SealResetFamilyResponse {
+            version: SEAL_CLI_VERSION,
+            command: SealSubcommand::ResetFamily.as_str().to_string(),
+            ok: true,
+            deleted_key_count: outcome.deleted_key_count,
+            challenged_generation: Some(outcome.challenged_generation),
+            ui_protected_key_signed: outcome.ui_protected_key_signed,
+            partial_reset: false,
+            key_acl_posture: outcome.key_acl_posture,
+            error_code: None,
+        },
+        Err(fail) => SealResetFamilyResponse {
+            version: SEAL_CLI_VERSION,
+            command: SealSubcommand::ResetFamily.as_str().to_string(),
+            ok: false,
+            deleted_key_count: fail.deleted_key_count,
+            challenged_generation: fail.challenged_generation,
+            ui_protected_key_signed: fail.ui_protected_key_signed,
+            partial_reset: fail.partial_reset,
+            key_acl_posture: fail.key_acl_posture,
+            error_code: Some(seal_error_code(&fail.error)),
+        },
+    };
+    let json = serde_json::to_string(&resp)
+        .map_err(|_| "failed to serialize seal-reset-family response.".to_string())?;
+    Ok(SealCliOutput {
+        stdout_json: json,
+        exit_success: resp.ok,
+    })
 }
 
 /// Result of dispatching a seal subcommand: stdout JSON line + whether the
@@ -361,20 +466,23 @@ pub mod win32_cli {
     use crate::endpoint::win32_fs::verify_path_no_reparse_and_owner_sddl;
     use crate::pipe::server::current_user_sid;
     use crate::seal_store::win32_seal::{
-        generate_seal_key_bytes, probe_tpm_provider, read_permaban_mirror_verified_with_probe,
-        read_seal_store_verified_with_mirror_with_probe,
-        write_seal_store_next_generation_with_probe, MirrorReadOutcome, TpmProbeResult,
+        acquire_seal_store_mutation_lock, detect_key_acl_posture_for_family,
+        enumerate_tpm_auth_generations, generate_seal_key_bytes, probe_tpm_provider,
+        read_permaban_mirror_verified_with_probe, read_seal_store_verified_with_mirror_with_probe,
+        reset_seal_store_key_family, write_seal_store_next_generation_with_probe,
+        MirrorReadOutcome, TpmProbeResult,
     };
     use crate::seal_store::{
-        evaluate_seal_store_read, SealStoreError, SealStoreReadDecision, DEFAULT_CNG_KEY_BASE_NAME,
+        evaluate_seal_store_read, permaban_mirror_path, SealStoreError, SealStoreReadDecision,
+        DEFAULT_CNG_KEY_BASE_NAME,
     };
 
     use super::{
         bytes_have_v2_sealed_settings_fields, check_permaban_mutation_policy,
-        parse_empty_seal_request, parse_mutate_seal_request, seal_error_code,
-        validate_permaban_bounds, SealCliOutput, SealMutateResponse, SealReadResponse,
-        SealStatusResponse, SealSubcommand, MAX_SETTINGS_INSPECT_BYTES, MAX_STDOUT_JSON_BYTES,
-        SEAL_CLI_VERSION,
+        parse_empty_seal_request, parse_mutate_seal_request, parse_reset_family_request,
+        seal_error_code, validate_permaban_bounds, SealCliOutput, SealMutateResponse,
+        SealReadResponse, SealResetFamilyResponse, SealStatusResponse, SealSubcommand,
+        MAX_SETTINGS_INSPECT_BYTES, MAX_STDOUT_JSON_BYTES, SEAL_CLI_VERSION,
     };
 
     /// Fixed context for seal subcommand execution. Production callers always use
@@ -485,11 +593,24 @@ pub mod win32_cli {
         match cmd {
             SealSubcommand::Status => {
                 parse_empty_seal_request(stdin_bytes)?;
-                let (tpm_available, tpm_probe_state) = match probe() {
+                let key_acl_posture = detect_key_acl_posture_for_family(&ctx.pinned_cng_base_name);
+                let (tpm_available, mut tpm_probe_state) = match probe() {
                     TpmProbeResult::Available(_) => (true, "available".to_string()),
                     TpmProbeResult::Absent => (false, "absent".to_string()),
                     TpmProbeResult::TransientError => (false, "transient-error".to_string()),
                 };
+                let (tpm_auth_keys_present, highest_auth_key_generation) = if tpm_available {
+                    match enumerate_tpm_auth_generations(&ctx.pinned_cng_base_name) {
+                        Ok(gens) => (!gens.is_empty(), gens.last().map(|(g, _)| *g)),
+                        Err(_) => {
+                            tpm_probe_state = "transient-error".to_string();
+                            (false, None)
+                        }
+                    }
+                } else {
+                    (false, None)
+                };
+                let mirror_present = permaban_mirror_path(&store_path).exists();
                 let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
@@ -506,7 +627,11 @@ pub mod win32_cli {
                         tpm_available,
                         tpm_probe_state,
                         strength: None,
+                        key_acl_posture,
                         store_present: false,
+                        mirror_present,
+                        tpm_auth_keys_present,
+                        highest_auth_key_generation,
                         generation: None,
                         verified_permaban: Vec::new(),
                         unverified_permaban: Vec::new(),
@@ -527,7 +652,11 @@ pub mod win32_cli {
                             tpm_available,
                             tpm_probe_state,
                             strength: Some(strength),
+                            key_acl_posture,
                             store_present: true,
+                            mirror_present,
+                            tpm_auth_keys_present,
+                            highest_auth_key_generation,
                             generation: Some(env.generation),
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
@@ -540,7 +669,11 @@ pub mod win32_cli {
                             tpm_available,
                             tpm_probe_state,
                             strength: None,
+                            key_acl_posture,
                             store_present: store_path.exists(),
+                            mirror_present,
+                            tpm_auth_keys_present,
+                            highest_auth_key_generation,
                             generation: None,
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
@@ -558,6 +691,7 @@ pub mod win32_cli {
 
             SealSubcommand::Read => {
                 parse_empty_seal_request(stdin_bytes)?;
+                let key_acl_posture = detect_key_acl_posture_for_family(&ctx.pinned_cng_base_name);
                 let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
@@ -574,6 +708,7 @@ pub mod win32_cli {
                         generation: None,
                         strength: None,
                         user_presence_policy: None,
+                        key_acl_posture,
                         must_rotate_key: false,
                         verified_permaban: Vec::new(),
                         unverified_permaban: Vec::new(),
@@ -610,6 +745,7 @@ pub mod win32_cli {
                                     generation: None,
                                     strength: None,
                                     user_presence_policy: None,
+                                    key_acl_posture,
                                     must_rotate_key: false,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
@@ -649,6 +785,7 @@ pub mod win32_cli {
                                         generation: Some(generation),
                                         strength: Some(eval_strength),
                                         user_presence_policy: Some(user_presence_policy),
+                                        key_acl_posture,
                                         must_rotate_key: false,
                                         verified_permaban: Vec::new(),
                                         unverified_permaban: Vec::new(),
@@ -670,6 +807,7 @@ pub mod win32_cli {
                                     generation: Some(generation),
                                     strength: Some(eval_strength),
                                     user_presence_policy: Some(user_presence_policy),
+                                    key_acl_posture,
                                     must_rotate_key: false,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
@@ -687,6 +825,7 @@ pub mod win32_cli {
                                         generation: Some(generation),
                                         strength: Some(eval_strength),
                                         user_presence_policy: Some(user_presence_policy),
+                                        key_acl_posture,
                                         must_rotate_key: false,
                                         verified_permaban: Vec::new(),
                                         unverified_permaban: Vec::new(),
@@ -719,6 +858,7 @@ pub mod win32_cli {
                                     generation: Some(env.generation),
                                     strength: Some(strength),
                                     user_presence_policy: Some(env.user_presence_policy),
+                                    key_acl_posture,
                                     must_rotate_key,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
@@ -741,6 +881,7 @@ pub mod win32_cli {
                                     generation: None,
                                     strength: None,
                                     user_presence_policy: None,
+                                    key_acl_posture,
                                     must_rotate_key: false,
                                     verified_permaban: read.verified_permaban,
                                     unverified_permaban: read.unverified_permaban,
@@ -765,6 +906,7 @@ pub mod win32_cli {
                             generation: None,
                             strength: None,
                             user_presence_policy: None,
+                            key_acl_posture,
                             must_rotate_key: false,
                             verified_permaban: read.verified_permaban,
                             unverified_permaban: read.unverified_permaban,
@@ -780,8 +922,56 @@ pub mod win32_cli {
                 }
             }
 
+            SealSubcommand::ResetFamily => {
+                let _req = parse_reset_family_request(stdin_bytes)?;
+                let _mutation_lock =
+                    match acquire_seal_store_mutation_lock(&ctx.owner_sid, &ctx.state_dir) {
+                        Ok(lock) => lock,
+                        Err(err) => return Ok(failure_output(cmd, &err)),
+                    };
+                let resp = match reset_seal_store_key_family(
+                    &store_path,
+                    &ctx.owner_sid,
+                    &ctx.pinned_cng_base_name,
+                ) {
+                    Ok(outcome) => SealResetFamilyResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        ok: true,
+                        deleted_key_count: outcome.deleted_key_count,
+                        challenged_generation: Some(outcome.challenged_generation),
+                        ui_protected_key_signed: outcome.ui_protected_key_signed,
+                        partial_reset: false,
+                        key_acl_posture: outcome.key_acl_posture,
+                        error_code: None,
+                    },
+                    Err(fail) => SealResetFamilyResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        ok: false,
+                        deleted_key_count: fail.deleted_key_count,
+                        challenged_generation: fail.challenged_generation,
+                        ui_protected_key_signed: fail.ui_protected_key_signed,
+                        partial_reset: fail.partial_reset,
+                        key_acl_posture: fail.key_acl_posture,
+                        error_code: Some(seal_error_code(&fail.error)),
+                    },
+                };
+                let json = serde_json::to_string(&resp)
+                    .map_err(|_| "failed to serialize seal-reset-family response.".to_string())?;
+                Ok(SealCliOutput {
+                    stdout_json: json,
+                    exit_success: resp.ok,
+                })
+            }
+
             SealSubcommand::Write | SealSubcommand::Rotate => {
                 let req = parse_mutate_seal_request(stdin_bytes)?;
+                let _mutation_lock =
+                    match acquire_seal_store_mutation_lock(&ctx.owner_sid, &ctx.state_dir) {
+                        Ok(lock) => lock,
+                        Err(err) => return Ok(failure_output(cmd, &err)),
+                    };
                 let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
@@ -937,6 +1127,7 @@ pub mod win32_cli {
     /// Fail closed with a structured JSON error if `SealCliContext::production()` fails.
     pub fn failure_output(cmd: SealSubcommand, err: &SealStoreError) -> SealCliOutput {
         let code = seal_error_code(err);
+        let key_acl_posture = detect_key_acl_posture_for_family(DEFAULT_CNG_KEY_BASE_NAME);
         let json = match cmd {
             SealSubcommand::Read => serde_json::to_string(&SealReadResponse {
                 version: SEAL_CLI_VERSION,
@@ -946,6 +1137,7 @@ pub mod win32_cli {
                 generation: None,
                 strength: None,
                 user_presence_policy: None,
+                key_acl_posture,
                 must_rotate_key: false,
                 verified_permaban: Vec::new(),
                 unverified_permaban: Vec::new(),
@@ -958,10 +1150,25 @@ pub mod win32_cli {
                 tpm_available: false,
                 tpm_probe_state: "transient-error".to_string(),
                 strength: None,
+                key_acl_posture,
                 store_present: false,
+                mirror_present: false,
+                tpm_auth_keys_present: false,
+                highest_auth_key_generation: None,
                 generation: None,
                 verified_permaban: Vec::new(),
                 unverified_permaban: Vec::new(),
+                error_code: Some(code),
+            }),
+            SealSubcommand::ResetFamily => serde_json::to_string(&SealResetFamilyResponse {
+                version: SEAL_CLI_VERSION,
+                command: cmd.as_str().to_string(),
+                ok: false,
+                deleted_key_count: 0,
+                challenged_generation: None,
+                ui_protected_key_signed: false,
+                partial_reset: false,
+                key_acl_posture,
                 error_code: Some(code),
             }),
             SealSubcommand::Write | SealSubcommand::Rotate => {
@@ -997,7 +1204,7 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn parses_only_fixed_four_seal_subcommands() {
+    fn parses_only_fixed_five_seal_subcommands() {
         assert_eq!(
             SealSubcommand::parse("seal-read"),
             Some(SealSubcommand::Read)
@@ -1013,6 +1220,10 @@ mod tests {
         assert_eq!(
             SealSubcommand::parse("seal-status"),
             Some(SealSubcommand::Status)
+        );
+        assert_eq!(
+            SealSubcommand::parse("seal-reset-family"),
+            Some(SealSubcommand::ResetFamily)
         );
         assert_eq!(SealSubcommand::parse("seal-delete"), None);
         assert_eq!(SealSubcommand::parse("seal-reset"), None);
@@ -1203,5 +1414,280 @@ mod tests {
 
         assert!(!ctx.seal_store_path().exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seal_reset_family_rejects_unknown_fields_empty_stdin_and_confirm_flags() {
+        assert!(parse_reset_family_request(br#"{"version":1}"#).is_ok());
+        assert!(parse_reset_family_request(b"").is_err());
+        assert!(parse_reset_family_request(b"{}").is_err());
+        assert!(parse_reset_family_request(br#"{"version":2}"#).is_err());
+        assert!(parse_reset_family_request(br#"{"version":1,"path":"C:\\evil"}"#).is_err());
+        assert!(parse_reset_family_request(br#"{"version":1,"cngKeyName":"other"}"#).is_err());
+        assert!(parse_reset_family_request(br#"{"version":1,"confirm":true}"#).is_err());
+        assert!(parse_reset_family_request(br#"{"version":1,"force":true}"#).is_err());
+    }
+
+    struct StubCliResetOps {
+        files_present: (bool, bool),
+        post_sign_files_present: Option<(bool, bool)>,
+        probe: crate::seal_store::ResetTpmProbe,
+        sign_result: Result<bool, SealStoreError>,
+        delete_result: Result<usize, (SealStoreError, usize)>,
+        posture: KeyAclPosture,
+        check_files_calls: usize,
+        sign_called: bool,
+        delete_called: bool,
+        deleted_keys: Vec<String>,
+    }
+
+    impl SealResetOps for StubCliResetOps {
+        fn verify_state_dir(&mut self) -> Result<(), SealStoreError> {
+            Ok(())
+        }
+        fn check_files_present(&mut self) -> Result<(bool, bool), SealStoreError> {
+            self.check_files_calls += 1;
+            if self.check_files_calls >= 2 {
+                if let Some(post) = self.post_sign_files_present {
+                    return Ok(post);
+                }
+            }
+            Ok(self.files_present)
+        }
+        fn probe_tpm_auth_keys(&mut self, _pinned_base: &str) -> crate::seal_store::ResetTpmProbe {
+            self.probe.clone()
+        }
+        fn generate_challenge(&mut self) -> Result<[u8; 32], SealStoreError> {
+            Ok([0x42u8; 32])
+        }
+        fn sign_challenge_with_auth_key(
+            &mut self,
+            _pinned_base: &str,
+            _generation: u64,
+            _challenge: &[u8; 32],
+        ) -> Result<bool, SealStoreError> {
+            self.sign_called = true;
+            assert!(!self.delete_called, "sign must run before delete");
+            self.sign_result.clone()
+        }
+        fn delete_exact_keys(
+            &mut self,
+            key_names: &[String],
+        ) -> Result<usize, (SealStoreError, usize)> {
+            assert!(self.sign_called, "delete must never run before sign");
+            self.delete_called = true;
+            self.deleted_keys = key_names.to_vec();
+            self.delete_result.clone()
+        }
+        fn key_acl_posture(&self) -> KeyAclPosture {
+            self.posture
+        }
+    }
+
+    #[test]
+    fn seal_reset_family_cli_enforces_delete_both_ui_consent_recheck_and_partial_failure() {
+        use crate::seal_store::ResetTpmProbe;
+
+        // 1. Store present -> seal-reset-not-required, exit_success = false, zero delete.
+        let mut store_present_ops = StubCliResetOps {
+            files_present: (true, false),
+            post_sign_files_present: None,
+            probe: ResetTpmProbe::Available(vec![(
+                2,
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g2"),
+            )]),
+            sign_result: Ok(true),
+            delete_result: Ok(2),
+            posture: KeyAclPosture::UnpackagedSameUser,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut store_present_ops,
+        )
+        .expect("dispatch");
+        assert!(!out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert!(!parsed.ok);
+        assert!(!parsed.ui_protected_key_signed);
+        assert!(!parsed.partial_reset);
+        assert_eq!(
+            parsed.error_code.as_deref(),
+            Some("seal-reset-not-required")
+        );
+        assert_eq!(parsed.deleted_key_count, 0);
+        assert!(!store_present_ops.delete_called);
+
+        // 2. ProviderUnavailable -> seal-provider-unavailable, exit_success = false, zero delete.
+        let mut transient_ops = StubCliResetOps {
+            files_present: (false, false),
+            post_sign_files_present: None,
+            probe: ResetTpmProbe::Unavailable,
+            sign_result: Ok(true),
+            delete_result: Ok(0),
+            posture: KeyAclPosture::UnpackagedSameUser,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut transient_ops,
+        )
+        .expect("dispatch");
+        assert!(!out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert_eq!(
+            parsed.error_code.as_deref(),
+            Some("seal-provider-unavailable")
+        );
+        assert!(!transient_ops.delete_called);
+
+        // 3. Unprotected key or cancelled op -> seal-user-presence-required, zero delete.
+        let mut cancelled_ops = StubCliResetOps {
+            files_present: (false, false),
+            post_sign_files_present: None,
+            probe: ResetTpmProbe::Available(vec![(
+                4,
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4"),
+            )]),
+            sign_result: Err(SealStoreError::UserPresenceRequired),
+            delete_result: Ok(0),
+            posture: KeyAclPosture::UnpackagedSameUser,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut cancelled_ops,
+        )
+        .expect("dispatch");
+        assert!(!out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert!(!parsed.ui_protected_key_signed);
+        assert_eq!(
+            parsed.error_code.as_deref(),
+            Some("seal-user-presence-required")
+        );
+        assert!(cancelled_ops.sign_called);
+        assert!(!cancelled_ops.delete_called);
+
+        // 4. Mirror recreated during signing -> aborts with seal-reset-not-required, zero delete.
+        let mut recreated_ops = StubCliResetOps {
+            files_present: (false, false),
+            post_sign_files_present: Some((false, true)),
+            probe: ResetTpmProbe::Available(vec![(
+                4,
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4"),
+            )]),
+            sign_result: Ok(true),
+            delete_result: Ok(2),
+            posture: KeyAclPosture::UnpackagedSameUser,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut recreated_ops,
+        )
+        .expect("dispatch");
+        assert!(!out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert_eq!(
+            parsed.error_code.as_deref(),
+            Some("seal-reset-not-required")
+        );
+        assert!(!recreated_ops.delete_called);
+
+        // 5. Partial delete failure reports real deletedKeyCount + partialReset=true + seal-reset-partial.
+        let mut partial_ops = StubCliResetOps {
+            files_present: (false, false),
+            post_sign_files_present: None,
+            probe: ResetTpmProbe::Available(vec![
+                (1, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g1")),
+                (4, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4")),
+            ]),
+            sign_result: Ok(true),
+            delete_result: Err((SealStoreError::ProviderUnavailable, 2)),
+            posture: KeyAclPosture::UnpackagedSameUser,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut partial_ops,
+        )
+        .expect("dispatch");
+        assert!(!out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert!(!parsed.ok);
+        assert!(parsed.partial_reset);
+        assert!(parsed.ui_protected_key_signed);
+        assert_eq!(parsed.deleted_key_count, 2);
+        assert_eq!(parsed.error_code.as_deref(), Some("seal-reset-partial"));
+
+        // 6. Exact delete-both + UI-protected key signature succeeds -> deletes exact probed keys
+        //    in strict retry-convergent order (g1 -> wrap -> g4) and reports uiProtectedKeySigned=true.
+        let mut ok_ops = StubCliResetOps {
+            files_present: (false, false),
+            post_sign_files_present: None,
+            probe: ResetTpmProbe::Available(vec![
+                (1, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g1")),
+                (4, format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4")),
+            ]),
+            sign_result: Ok(true),
+            delete_result: Ok(3),
+            posture: KeyAclPosture::MsixPackageAcl,
+            check_files_calls: 0,
+            sign_called: false,
+            delete_called: false,
+            deleted_keys: Vec::new(),
+        };
+        let out = dispatch_reset_family_with_ops(
+            br#"{"version":1}"#,
+            DEFAULT_CNG_KEY_BASE_NAME,
+            &mut ok_ops,
+        )
+        .expect("dispatch");
+        assert!(out.exit_success);
+        let parsed: SealResetFamilyResponse =
+            serde_json::from_str(&out.stdout_json).expect("parse");
+        assert!(parsed.ok);
+        assert!(parsed.ui_protected_key_signed);
+        assert!(!parsed.partial_reset);
+        assert_eq!(parsed.command, "seal-reset-family");
+        assert_eq!(parsed.deleted_key_count, 3);
+        assert_eq!(parsed.challenged_generation, Some(4));
+        assert_eq!(parsed.key_acl_posture, KeyAclPosture::MsixPackageAcl);
+        assert!(parsed.error_code.is_none());
+        assert!(ok_ops.sign_called && ok_ops.delete_called);
+        assert_eq!(
+            ok_ops.deleted_keys,
+            vec![
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g1"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.wrap"),
+                format!("{DEFAULT_CNG_KEY_BASE_NAME}.auth.g4"),
+            ]
+        );
     }
 }

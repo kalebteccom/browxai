@@ -57,7 +57,25 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     public static readonly WindowsPathResolver Default = new();
 
     /// <summary><c>FOLDERID_LocalAppData</c> ({F1B32785-6FBA-4FCF-9D55-7B8E7F157091}).</summary>
-    private static readonly Guid FolderIdLocalAppData = new("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
+    internal static readonly Guid FolderIdLocalAppData = new("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
+
+    /// <summary><c>FOLDERID_RoamingAppData</c> ({3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}).</summary>
+    internal static readonly Guid FolderIdRoamingAppData = new("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D");
+
+    /// <summary><c>FOLDERID_Profile</c> ({5E6C858F-0E22-4760-9AFE-EA3317B67173}).</summary>
+    internal static readonly Guid FolderIdProfile = new("5E6C858F-0E22-4760-9AFE-EA3317B67173");
+
+    /// <summary><c>FOLDERID_Programs</c> ({A77F5D77-2E2B-44C3-A6A2-ABA601054A51}).</summary>
+    internal static readonly Guid FolderIdPrograms = new("A77F5D77-2E2B-44C3-A6A2-ABA601054A51");
+
+    /// <summary><c>FOLDERID_CommonPrograms</c> ({0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}).</summary>
+    internal static readonly Guid FolderIdCommonPrograms = new("0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8");
+
+    /// <summary><c>FOLDERID_ProgramFiles</c> ({905E63B6-C1BF-494E-B29C-65B732D3D21A}).</summary>
+    internal static readonly Guid FolderIdProgramFiles = new("905E63B6-C1BF-494E-B29C-65B732D3D21A");
+
+    /// <summary><c>FOLDERID_Windows</c> ({F38BF404-1D43-42F2-9305-67DE0B28FC23}).</summary>
+    internal static readonly Guid FolderIdWindows = new("F38BF404-1D43-42F2-9305-67DE0B28FC23");
 
     private const uint FileReadAttributes = 0x0080;
     private const uint FileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
@@ -192,6 +210,33 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
             var combined = Path.Combine(localAppData, "Browxai");
             var canonical = OperatorChannelProtocol.CanonicalizeWindowsPath(combined);
             return canonical ?? throw new InvalidOperationException("Canonicalization of Browxai state directory failed.");
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(rawPtr);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static string? TryGetKnownFolderCanonicalPath(Guid folderId)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        var hr = SHGetKnownFolderPath(in folderId, KfFlagDefault, IntPtr.Zero, out var rawPtr);
+        if (hr != 0 || rawPtr == IntPtr.Zero)
+        {
+            return null;
+        }
+        try
+        {
+            var raw = Marshal.PtrToStringUni(rawPtr);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+            return OperatorChannelProtocol.CanonicalizeWindowsPath(raw.Trim().TrimEnd('\\'));
         }
         finally
         {

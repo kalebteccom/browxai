@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Browxai.App.Settings.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="RootGrid" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <NavigationView x:Name="NavView" Grid.Row="0" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Auto" OpenPaneLength="240" SelectionChanged="OnNavSelectionChanged">
+            <NavigationView.AutoSuggestBox>
+                <AutoSuggestBox x:Name="SidebarSearchBox" MinHeight="44" QueryIcon="Find" TextChanged="OnSearchTextChanged" SuggestionChosen="OnSearchSuggestionChosen" QuerySubmitted="OnSearchQuerySubmitted" />
+            </NavigationView.AutoSuggestBox>
+
+            <Grid Padding="24,16,24,16" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <InfoBar x:Name="ReadOnlyInfoBar" Grid.Row="0" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+                <InfoBar x:Name="FallbackInfoBar" Grid.Row="1" Severity="Error" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+                <TextBlock x:Name="StatusBannerText" Grid.Row="2" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                <Grid x:Name="PaneHostGrid" Grid.Row="3" />
+            </Grid>
+        </NavigationView>
+
+        <Border Grid.Row="1" Padding="20,12,20,12" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="PendingSummaryText" Grid.Column="0" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                <Button x:Name="ReloadButton" Grid.Column="1" MinHeight="44" Click="OnReloadClick" />
+                <Button x:Name="DiscardButton" Grid.Column="2" MinHeight="44" IsEnabled="False" Click="OnDiscardClick" />
+                <Button x:Name="ApplyButton" Grid.Column="3" MinHeight="44" IsEnabled="False" Style="{StaticResource BrowxaiBrandButtonStyle}" Click="OnApplyClick" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

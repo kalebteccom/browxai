@@ -143,25 +143,42 @@ public static class DaemonSettingsParser
         "id", "added",
     };
 
-    public static IReadOnlyList<DesktopEntryValidation> ValidateDesktopEntries(IReadOnlyList<string> entries)
+    public static bool SameDesktopId(string a, string b, DoctorFindingPlatform platform = DoctorFindingPlatform.Macos)
+    {
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            var pa = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(a);
+            var pb = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(b);
+            if (pa is not null && pb is not null)
+            {
+                return string.Equals(pa.CanonicalFormatted, pb.CanonicalFormatted, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return DesktopIdentity.SameId(a, b);
+    }
+
+    public static IReadOnlyList<DesktopEntryValidation> ValidateDesktopEntries(
+        IReadOnlyList<string> entries,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
         var seen = new List<string>();
         var result = new DesktopEntryValidation[entries.Count];
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (!DesktopIdentity.IsValidBundleId(entry))
+            var singleErr = ValidateSingleDesktopId(entry, platform, windowsSelf);
+            if (singleErr is not null)
             {
-                result[i] = DesktopEntryValidation.NotBundleId;
+                result[i] = singleErr.Code switch
+                {
+                    "self-app" => DesktopEntryValidation.SelfApp,
+                    "built-in-ban" => DesktopEntryValidation.BuiltInBan,
+                    _ => DesktopEntryValidation.NotBundleId,
+                };
                 continue;
             }
-            var ban = DesktopIdentity.MatchBuiltInPermaban(entry, DoctorFindingPlatform.Macos);
-            if (ban is not null)
-            {
-                result[i] = ban.IsSelf ? DesktopEntryValidation.SelfApp : DesktopEntryValidation.BuiltInBan;
-                continue;
-            }
-            if (seen.Any(s => DesktopIdentity.SameId(s, entry)))
+            if (seen.Any(s => SameDesktopId(s, entry, platform)))
             {
                 result[i] = DesktopEntryValidation.Duplicate;
                 continue;
@@ -172,10 +189,28 @@ public static class DaemonSettingsParser
         return result;
     }
 
-    private static DaemonSettingsError? ValidateSingleDesktopId(string id)
+    internal static DaemonSettingsError? ValidateSingleDesktopId(
+        string id,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
+        if (platform == DoctorFindingPlatform.Windows)
+        {
+            var parsed = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(id);
+            if (parsed is null) return DaemonSettingsError.InvalidBundleId(id);
+            if (OperatorChannelProtocol.IsWindowsSelfApp(parsed.CanonicalFormatted, windowsSelf))
+            {
+                return DaemonSettingsError.SelfApp(id);
+            }
+            if (DesktopIdentity.MatchBuiltInPermaban(parsed.CanonicalFormatted, DoctorFindingPlatform.Windows) is not null)
+            {
+                return DaemonSettingsError.BuiltInBan(id);
+            }
+            return null;
+        }
+
         if (!DesktopIdentity.IsValidBundleId(id)) return DaemonSettingsError.InvalidBundleId(id);
-        var ban = DesktopIdentity.MatchBuiltInPermaban(id, DoctorFindingPlatform.Macos);
+        var ban = DesktopIdentity.MatchBuiltInPermaban(id, platform);
         if (ban is not null)
         {
             return ban.IsSelf ? DaemonSettingsError.SelfApp(id) : DaemonSettingsError.BuiltInBan(id);
@@ -196,9 +231,21 @@ public static class DaemonSettingsParser
     }
 
     public static DaemonSettingsParseResult Parse(string text) =>
-        Parse(System.Text.Encoding.UTF8.GetBytes(text));
+        Parse(System.Text.Encoding.UTF8.GetBytes(text), DoctorFindingPlatform.Macos, null);
 
-    public static DaemonSettingsParseResult Parse(ReadOnlySpan<byte> utf8Bytes)
+    public static DaemonSettingsParseResult Parse(
+        string text,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf = null) =>
+        Parse(System.Text.Encoding.UTF8.GetBytes(text), platform, windowsSelf);
+
+    public static DaemonSettingsParseResult Parse(ReadOnlySpan<byte> utf8Bytes) =>
+        Parse(utf8Bytes, DoctorFindingPlatform.Macos, null);
+
+    public static DaemonSettingsParseResult Parse(
+        ReadOnlySpan<byte> utf8Bytes,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
         using var doc = StrictJson.ParseStrict(utf8Bytes);
         if (doc is null) return DaemonSettingsParseResult.Fail(DaemonSettingsError.InvalidJson);
@@ -270,7 +317,7 @@ public static class DaemonSettingsParser
             {
                 var list = TryGetStringList(appsEl);
                 if (list is null) return DaemonSettingsParseResult.Fail(DaemonSettingsError.WrongType("desktopApps"));
-                var states = ValidateDesktopEntries(list);
+                var states = ValidateDesktopEntries(list, platform, windowsSelf);
                 for (var i = 0; i < list.Count; i++)
                 {
                     var err = states[i] switch
@@ -295,13 +342,13 @@ public static class DaemonSettingsParser
         {
             if (props.TryGetValue("desktopAlwaysAllow", out var allowEl))
             {
-                var (entries, err) = ParseAlwaysAllowList(allowEl);
+                var (entries, err) = ParseAlwaysAllowList(allowEl, platform, windowsSelf);
                 if (err is not null) return DaemonSettingsParseResult.Fail(err);
                 settings.DesktopAlwaysAllow = entries;
             }
             if (props.TryGetValue("desktopPermaban", out var banEl))
             {
-                var (entries, err) = ParsePermabanList(banEl);
+                var (entries, err) = ParsePermabanList(banEl, platform, windowsSelf);
                 if (err is not null) return DaemonSettingsParseResult.Fail(err);
                 settings.DesktopPermaban = entries;
             }
@@ -384,10 +431,10 @@ public static class DaemonSettingsParser
                 return DaemonSettingsParseResult.Fail(DaemonSettingsError.WrongType("desktopApp"));
             }
             var app = appEl.GetString()!;
-            var idErr = ValidateSingleDesktopId(app);
+            var idErr = ValidateSingleDesktopId(app, platform, windowsSelf);
             if (idErr is not null) return DaemonSettingsParseResult.Fail(idErr);
-            if (!allowedIds.Any(id => DesktopIdentity.SameId(id, app))
-                || bannedIds.Any(id => DesktopIdentity.SameId(id, app)))
+            if (!allowedIds.Any(id => SameDesktopId(id, app, platform))
+                || bannedIds.Any(id => SameDesktopId(id, app, platform)))
             {
                 return DaemonSettingsParseResult.Fail(DaemonSettingsError.DefaultNotListed(app));
             }
@@ -402,7 +449,7 @@ public static class DaemonSettingsParser
         {
             var list = TryGetStringList(treeEl);
             if (list is null) return DaemonSettingsParseResult.Fail(DaemonSettingsError.WrongType("axTreeApps"));
-            var states = ValidateDesktopEntries(list);
+            var states = ValidateDesktopEntries(list, platform, windowsSelf);
             for (var i = 0; i < list.Count; i++)
             {
                 var err = states[i] switch
@@ -418,7 +465,7 @@ public static class DaemonSettingsParser
             }
             foreach (var entry in list)
             {
-                if (!allowedIds.Any(id => DesktopIdentity.SameId(id, entry)))
+                if (!allowedIds.Any(id => SameDesktopId(id, entry, platform)))
                 {
                     return DaemonSettingsParseResult.Fail(DaemonSettingsError.AxTreeAppNotListed(entry));
                 }
@@ -432,8 +479,8 @@ public static class DaemonSettingsParser
             var treeIds = settings.AxTreeApps ?? [];
             foreach (var entry in enhVal.StringListValue!)
             {
-                if (!allowedIds.Any(id => DesktopIdentity.SameId(id, entry))
-                    || !treeIds.Any(id => DesktopIdentity.SameId(id, entry)))
+                if (!allowedIds.Any(id => SameDesktopId(id, entry, platform))
+                    || !treeIds.Any(id => SameDesktopId(id, entry, platform)))
                 {
                     return DaemonSettingsParseResult.Fail(DaemonSettingsError.AxEnhancedAppNotListed(entry));
                 }
@@ -443,7 +490,10 @@ public static class DaemonSettingsParser
         return DaemonSettingsParseResult.Ok(settings);
     }
 
-    private static (List<DesktopAlwaysAllowEntry>? Entries, DaemonSettingsError? Error) ParseAlwaysAllowList(JsonElement raw)
+    private static (List<DesktopAlwaysAllowEntry>? Entries, DaemonSettingsError? Error) ParseAlwaysAllowList(
+        JsonElement raw,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf)
     {
         if (raw.ValueKind != JsonValueKind.Array)
         {
@@ -471,9 +521,9 @@ public static class DaemonSettingsParser
                 return (null, DaemonSettingsError.InvalidEntry("id"));
             }
             var id = idEl.GetString()!;
-            var idErr = ValidateSingleDesktopId(id);
+            var idErr = ValidateSingleDesktopId(id, platform, windowsSelf);
             if (idErr is not null) return (null, idErr);
-            if (seen.Any(s => DesktopIdentity.SameId(s, id)))
+            if (seen.Any(s => SameDesktopId(s, id, platform)))
             {
                 return (null, DaemonSettingsError.DuplicateApp(id));
             }
@@ -493,13 +543,19 @@ public static class DaemonSettingsParser
             string? teamId = null;
             if (obj.TryGetValue("teamId", out var teamEl))
             {
+                if (platform == DoctorFindingPlatform.Windows)
+                {
+                    return (null, DaemonSettingsError.InvalidEntry("teamId"));
+                }
                 if (teamEl.ValueKind != JsonValueKind.String || !DesktopIdentity.IsValidDesktopSignerTeamId(teamEl.GetString()!))
                 {
                     return (null, DaemonSettingsError.InvalidEntry("teamId"));
                 }
                 teamId = teamEl.GetString()!;
             }
-            if ((via == DesktopAllowVia.Prompt || via == DesktopAllowVia.Settings) && teamId is null)
+            if (platform != DoctorFindingPlatform.Windows
+                && (via == DesktopAllowVia.Prompt || via == DesktopAllowVia.Settings)
+                && teamId is null)
             {
                 return (null, DaemonSettingsError.InvalidEntry("teamId"));
             }
@@ -509,7 +565,10 @@ public static class DaemonSettingsParser
         return (outList, null);
     }
 
-    private static (List<DesktopPermabanEntry>? Entries, DaemonSettingsError? Error) ParsePermabanList(JsonElement raw)
+    private static (List<DesktopPermabanEntry>? Entries, DaemonSettingsError? Error) ParsePermabanList(
+        JsonElement raw,
+        DoctorFindingPlatform platform,
+        WindowsRuntimeSelfIdentity? windowsSelf)
     {
         if (raw.ValueKind != JsonValueKind.Array)
         {
@@ -537,9 +596,9 @@ public static class DaemonSettingsParser
                 return (null, DaemonSettingsError.InvalidEntry("id"));
             }
             var id = idEl.GetString()!;
-            var idErr = ValidateSingleDesktopId(id);
+            var idErr = ValidateSingleDesktopId(id, platform, windowsSelf);
             if (idErr is not null) return (null, idErr);
-            if (seen.Any(s => DesktopIdentity.SameId(s, id)))
+            if (seen.Any(s => SameDesktopId(s, id, platform)))
             {
                 return (null, DaemonSettingsError.DuplicateApp(id));
             }

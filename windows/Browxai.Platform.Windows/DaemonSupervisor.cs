@@ -110,6 +110,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     private static readonly HashSet<string> ExtraAllowedInheritedForHandoff = BuildAllowedInheritedEnvKeys();
 
     private readonly DaemonSupervisorConfig _config;
+    private readonly WindowsRuntimeSelfIdentity? _effectiveWindowsSelf;
     private readonly IDaemonProcessLauncher _launcher;
     private readonly IHelperSealProcessRunner? _sealRunnerOverride;
     private readonly IWindowsPathResolver _pathResolver;
@@ -131,6 +132,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public OperatorPipeServer? OperatorServer => _operatorServer;
     public string? ActiveDaemonPipeName { get; private set; }
     public string? ActiveOperatorPipeName { get; private set; }
+    public SealStoreHealthState LastSealStoreHealth { get; private set; } = SealStoreHealthState.MissingOrUnreadableFailClosed;
+    public IReadOnlyList<string> LastEnforcedPermaban { get; private set; } = [];
 
     public event Action<DaemonRuntimeState>? DaemonStateChanged;
     public event Action<DesktopHelperRuntimeState>? HelperStateChanged;
@@ -147,12 +150,13 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
+        _effectiveWindowsSelf = config.WindowsSelfIdentity ?? ResolveDefaultWindowsSelfIdentity();
         _launcher = launcher ?? DefaultDaemonProcessLauncher.Instance;
         _sealRunnerOverride = sealRunnerOverride;
         _pathResolver = pathResolver ?? WindowsPathResolver.Default;
         _getUserSid = getUserSid ?? DefaultGetUserSid;
         _writePrivateFile = writePrivateFile ?? DefaultWritePrivateFile;
-        _readSettingsFile = readSettingsFile ?? DefaultReadSettingsFile;
+        _readSettingsFile = readSettingsFile ?? ((p, sid) => ReadSettingsFileWithPlatform(p, sid, _effectiveWindowsSelf));
         _strings = strings ?? AppStrings.EnglishFallback;
 
         var inherited = config.InheritedEnvironment ?? SnapshotProcessEnvironment();
@@ -170,6 +174,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         {
             return new DaemonLaunchOutcome(true, DaemonState, ActiveDaemonPipeName, ActiveOperatorPipeName);
         }
+
+        // Security item 2: reset seal health fail-closed BEFORE any early return so a failed
+        // restart can never retain a stale HealthyCngKsp value from a previous launch.
+        LastSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed;
 
         // 1. Verify and stage digest-pinned helper binary (S7, S13).
         var helperVerify = HelperBinaryVerifier.VerifyAndStage(
@@ -206,9 +214,15 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
         var sealClient = new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
         var sealOutcome = await sealClient.ReadSealAsync(ct).ConfigureAwait(false);
+        LastSealStoreHealth = DaemonSettingsWriter.ClassifySealStoreHealth(sealOutcome);
+        LastEnforcedPermaban = sealOutcome.EnforcedPermaban;
 
         // 3. Evaluate handoff & build scrubbed child environment (S8, S10).
-        var handoff = DaemonEnvHandoffModel.BuildHandoff(settingsState, sealOutcome.StoreRead);
+        var handoff = DaemonEnvHandoffModel.BuildHandoff(
+            settingsState,
+            sealOutcome.StoreRead,
+            platform: DoctorFindingPlatform.Windows,
+            windowsSelf: _effectiveWindowsSelf);
         // Zero any unwrapped seal key bytes immediately after BuildHandoff finishes verifying the seal!
         if (sealOutcome.StoreRead.Record is { Key: { } unwrappedKey })
         {
@@ -311,7 +325,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
             proc.Exited += OnDaemonProcessExited;
 
-            // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction & sealKeyStrength (S9).
+            // 7. Build and atomically write daemon-effective.json with RFC 0023 S6 redaction, sealKeyStrength & sealKeyAclPosture (S9).
             var effectiveRecord = DaemonEffectiveRecordModel.Build(
                 handoff: handoff,
                 inheritedEnvironment: inheritedEnv,
@@ -321,7 +335,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                 settingsFilePath: DaemonEffectiveRecordModel.WindowsDefaultSettingsDisplayPath,
                 settingsFileLastWrite: settingsLastWriteIso,
                 sealKeyStrength: sealOutcome.Strength,
-                daemonPid: proc.Pid > 0 ? proc.Pid : null);
+                daemonPid: proc.Pid > 0 ? proc.Pid : null,
+                sealKeyAclPosture: string.Equals(sealOutcome.KeyAclPosture, "unknown", StringComparison.Ordinal)
+                    ? null
+                    : sealOutcome.KeyAclPosture);
 
             var effectiveBytes = DaemonEffectiveRecordModel.Encode(effectiveRecord);
             var effectivePath = Path.Combine(_config.StateDirectory, "daemon-effective.json");
@@ -448,6 +465,20 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public bool CanMutateSettings() => !IsConfigReadOnly;
 
     /// <summary>
+    /// Construct a digest-pinned <see cref="HelperSealClient"/> bound to the currently
+    /// verified &amp; staged helper binary, or null if the helper has not been staged yet.
+    /// </summary>
+    public HelperSealClient? CreateSealClient()
+    {
+        if (_disposed || _stagedHelper is null)
+        {
+            return null;
+        }
+        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        return new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
+    }
+
+    /// <summary>
     /// Format a version footer string through <see cref="HostStringRenderer"/> so
     /// daemon/helper-reported version values are sanitized before <see cref="AppStrings.Render"/>.
     /// </summary>
@@ -550,7 +581,29 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         File.WriteAllBytes(path, data);
     }
 
-    private static (DaemonSettingsState State, string? LastWriteIso) DefaultReadSettingsFile(string path, string ownerSid)
+    internal static WindowsRuntimeSelfIdentity? ResolveDefaultWindowsSelfIdentity()
+    {
+        var dir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            dir = AppContext.BaseDirectory;
+        }
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return null;
+        }
+        var trimmed = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return null;
+        }
+        return new WindowsRuntimeSelfIdentity(PackageFamilyName: null, InstallRootPath: trimmed);
+    }
+
+    internal static (DaemonSettingsState State, string? LastWriteIso) ReadSettingsFileWithPlatform(
+        string path,
+        string ownerSid,
+        WindowsRuntimeSelfIdentity? windowsSelf)
     {
         if (!File.Exists(path))
         {
@@ -576,7 +629,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                 return (DaemonSettingsState.Unreadable, null);
             }
             var bytes = File.ReadAllBytes(path);
-            var parsed = DaemonSettingsParser.Parse(bytes);
+            var parsed = DaemonSettingsParser.Parse(bytes, DoctorFindingPlatform.Windows, windowsSelf);
             var lastWriteIso = DesktopIdentity.FormatDesktopTimestamp(info.LastWriteTimeUtc);
             return parsed.IsSuccess
                 ? (DaemonSettingsState.Valid(parsed.Settings!), lastWriteIso)

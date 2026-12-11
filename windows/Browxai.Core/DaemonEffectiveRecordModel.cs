@@ -60,7 +60,8 @@ public sealed record EffectiveSettingsFileMetadata(
     EffectiveHandoffStatus HandoffStatus,
     string? FailClosedCode,
     string? SealFailureCode,
-    SealKeyStrength? SealKeyStrength = null);
+    SealKeyStrength? SealKeyStrength = null,
+    string? SealKeyAclPosture = null);
 
 public sealed record EffectiveSettingEntry
 {
@@ -458,13 +459,17 @@ public static class DaemonEffectiveRecordModel
         string? settingsFileLastWrite = null,
         SealKeyStrength? sealKeyStrength = null,
         int? daemonPid = null,
-        DateTimeOffset? recordedAt = null)
+        DateTimeOffset? recordedAt = null,
+        string? sealKeyAclPosture = null)
     {
         var now = recordedAt ?? DateTimeOffset.UtcNow;
+        var normalizedAclPosture = sealKeyAclPosture is "msix-package-acl" or "unpackaged-same-user" or "unknown"
+            ? sealKeyAclPosture
+            : null;
         EffectiveSettingsFileMetadata meta = handoff.Kind switch
         {
             DaemonSettingsHandoffKind.NoFile => new EffectiveSettingsFileMetadata(
-                settingsFilePath, null, null, EffectiveHandoffStatus.Applied, null, null, sealKeyStrength),
+                settingsFilePath, null, null, EffectiveHandoffStatus.Applied, null, null, sealKeyStrength, normalizedAclPosture),
             DaemonSettingsHandoffKind.Apply => new EffectiveSettingsFileMetadata(
                 settingsFilePath,
                 handoff.Settings!.Version,
@@ -472,7 +477,8 @@ public static class DaemonEffectiveRecordModel
                 EffectiveHandoffStatus.Applied,
                 null,
                 handoff.Seal?.Kind == DesktopSealVerificationKind.Failed ? handoff.Seal.FailureReason?.RawValue() : null,
-                sealKeyStrength),
+                sealKeyStrength,
+                normalizedAclPosture),
             _ => new EffectiveSettingsFileMetadata(
                 settingsFilePath,
                 null,
@@ -480,7 +486,8 @@ public static class DaemonEffectiveRecordModel
                 EffectiveHandoffStatus.FailClosed,
                 handoff.FailClosedCode,
                 null,
-                sealKeyStrength),
+                sealKeyStrength,
+                normalizedAclPosture),
         };
 
         var entries = new Dictionary<string, EffectiveSettingEntry>(StringComparer.Ordinal);
@@ -575,6 +582,10 @@ public static class DaemonEffectiveRecordModel
         lines.Add($"    \"lastWrite\": {OptStr(meta.LastWrite)},");
         lines.Add($"    \"path\": {StrictJson.EncodeStringLiteral(meta.Path)},");
         lines.Add($"    \"sealFailureCode\": {OptStr(meta.SealFailureCode)},");
+        if (!string.IsNullOrEmpty(meta.SealKeyAclPosture))
+        {
+            lines.Add($"    \"sealKeyAclPosture\": {StrictJson.EncodeStringLiteral(meta.SealKeyAclPosture)},");
+        }
         if (meta.SealKeyStrength is not null)
         {
             lines.Add($"    \"sealKeyStrength\": {StrictJson.EncodeStringLiteral(meta.SealKeyStrength.Value.RawValue())},");
@@ -647,6 +658,18 @@ public static class DaemonEffectiveRecordModel
         string? OptMetaStr(string name) =>
             metaEl.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
 
+        string? keyAclPosture = null;
+        if (metaEl.TryGetProperty("sealKeyAclPosture", out var kapEl) && kapEl.ValueKind != JsonValueKind.Null)
+        {
+            if (kapEl.ValueKind != JsonValueKind.String) return null;
+            var rawPosture = kapEl.GetString();
+            if (rawPosture is not ("msix-package-acl" or "unpackaged-same-user" or "unknown"))
+            {
+                return null;
+            }
+            keyAclPosture = rawPosture;
+        }
+
         SealKeyStrength? strength = null;
         if (metaEl.TryGetProperty("sealKeyStrength", out var skEl) && skEl.ValueKind != JsonValueKind.Null)
         {
@@ -662,7 +685,8 @@ public static class DaemonEffectiveRecordModel
             hs.Value,
             OptMetaStr("failClosedCode"),
             OptMetaStr("sealFailureCode"),
-            strength);
+            strength,
+            keyAclPosture);
 
         if (!root.TryGetProperty("entries", out var entriesEl) || entriesEl.ValueKind != JsonValueKind.Object)
         {

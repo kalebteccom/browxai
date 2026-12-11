@@ -108,7 +108,9 @@ public static class DaemonEnvHandoffModel
 
     public static DaemonSettingsHandoff BuildHandoff(
         DaemonSettingsState state,
-        SealKeyStoreRead keyStore)
+        SealKeyStoreRead keyStore,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Macos,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
         var mirrored = keyStore.MirroredPermaban;
         switch (state.Kind)
@@ -149,7 +151,7 @@ public static class DaemonEnvHandoffModel
                 }
                 if (settings.DesktopApps is not null
                     && (settings.DesktopApps.Count > DesktopIdentity.MaxDesktopApps
-                        || DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopApps).Any(s => s != DesktopEntryValidation.Valid)))
+                        || DaemonSettingsParser.ValidateDesktopEntries(settings.DesktopApps, platform, windowsSelf).Any(s => s != DesktopEntryValidation.Valid)))
                 {
                     return DaemonSettingsHandoff.FailClosed("invalid-bundle-id", mirrored);
                 }
@@ -157,15 +159,18 @@ public static class DaemonEnvHandoffModel
                 {
                     var ids = settings.DesktopAlwaysAllow.Select(e => e.Id).ToList();
                     if (settings.DesktopAlwaysAllow.Count > DesktopIdentity.MaxDesktopListEntries
-                        || DaemonSettingsParser.ValidateDesktopEntries(ids).Any(s => s != DesktopEntryValidation.Valid)
+                        || DaemonSettingsParser.ValidateDesktopEntries(ids, platform, windowsSelf).Any(s => s != DesktopEntryValidation.Valid)
                         || settings.DesktopAlwaysAllow.Any(e => !DesktopIdentity.IsValidDesktopTimestamp(e.Added)))
                     {
                         return DaemonSettingsHandoff.FailClosed("invalid-bundle-id", mirrored);
                     }
-                    if (settings.DesktopAlwaysAllow.Any(e =>
-                        e.TeamId is not null
-                            ? !DesktopIdentity.IsValidDesktopSignerTeamId(e.TeamId)
-                            : e.Via is DesktopAllowVia.Prompt or DesktopAllowVia.Settings))
+                    var badTeamId = platform == DoctorFindingPlatform.Windows
+                        ? settings.DesktopAlwaysAllow.Any(e => e.TeamId is not null)
+                        : settings.DesktopAlwaysAllow.Any(e =>
+                            e.TeamId is not null
+                                ? !DesktopIdentity.IsValidDesktopSignerTeamId(e.TeamId)
+                                : e.Via is DesktopAllowVia.Prompt or DesktopAllowVia.Settings);
+                    if (badTeamId)
                     {
                         return DaemonSettingsHandoff.FailClosed("invalid-entry", mirrored);
                     }
@@ -174,7 +179,7 @@ public static class DaemonEnvHandoffModel
                 {
                     var ids = settings.DesktopPermaban.Select(e => e.Id).ToList();
                     if (settings.DesktopPermaban.Count > DesktopIdentity.MaxDesktopListEntries
-                        || DaemonSettingsParser.ValidateDesktopEntries(ids).Any(s => s != DesktopEntryValidation.Valid)
+                        || DaemonSettingsParser.ValidateDesktopEntries(ids, platform, windowsSelf).Any(s => s != DesktopEntryValidation.Valid)
                         || settings.DesktopPermaban.Any(e => !DesktopIdentity.IsValidDesktopTimestamp(e.Added)))
                     {
                         return DaemonSettingsHandoff.FailClosed("invalid-bundle-id", mirrored);
@@ -184,19 +189,19 @@ public static class DaemonEnvHandoffModel
                 var bannedIds = settings.PermabannedDesktopIds;
                 if (settings.DesktopApp is not null)
                 {
-                    if (!allowedIds.Any(id => DesktopIdentity.SameId(id, settings.DesktopApp))
-                        || bannedIds.Any(id => DesktopIdentity.SameId(id, settings.DesktopApp)))
+                    if (!allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, settings.DesktopApp, platform))
+                        || bannedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, settings.DesktopApp, platform)))
                     {
                         return DaemonSettingsHandoff.FailClosed("default-not-listed", mirrored);
                     }
                 }
                 if (settings.AxTreeApps is not null)
                 {
-                    if (DaemonSettingsParser.ValidateDesktopEntries(settings.AxTreeApps).Any(s => s != DesktopEntryValidation.Valid))
+                    if (DaemonSettingsParser.ValidateDesktopEntries(settings.AxTreeApps, platform, windowsSelf).Any(s => s != DesktopEntryValidation.Valid))
                     {
                         return DaemonSettingsHandoff.FailClosed("invalid-bundle-id", mirrored);
                     }
-                    if (settings.AxTreeApps.Any(e => !allowedIds.Any(id => DesktopIdentity.SameId(id, e))))
+                    if (settings.AxTreeApps.Any(e => !allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))))
                     {
                         return DaemonSettingsHandoff.FailClosed("ax-tree-app-not-listed", mirrored);
                     }

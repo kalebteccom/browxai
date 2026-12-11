@@ -731,4 +731,160 @@ mod live_seal_tests {
             }
         }
     }
+
+    #[test]
+    fn live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix() {
+        use browxai_desktop_backend_windows::seal_cli::{
+            win32_cli::{dispatch_seal_command, SealCliContext},
+            SealMutateResponse, SealResetFamilyResponse, SealStatusResponse, SealSubcommand,
+        };
+        use browxai_desktop_backend_windows::seal_store::win32_seal::enumerate_tpm_auth_generations;
+        use browxai_desktop_backend_windows::seal_store::KeyAclPosture;
+
+        if !require_live_tpm_or_skip("live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix")
+        {
+            return;
+        }
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-reset-smoke-{suffix}"));
+        let key_base = format!("BrowxaiTestResetSmoke_{suffix}");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            key_base: key_base.clone(),
+        };
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let ctx = SealCliContext {
+            state_dir: dir.clone(),
+            owner_sid: sid.clone(),
+            pinned_cng_base_name: key_base.clone(),
+        };
+
+        // 1. Seed gen 1 and rotate to gen 2 under the isolated test-only prefix.
+        let write1_req = br#"{"version":1,"lastGoodPermaban":["path:c:\\windows\\system32\\consent.exe"],"userPresence":"none"}"#;
+        let write1 = dispatch_seal_command(SealSubcommand::Write, write1_req, &ctx)
+            .expect("seal-write gen 1");
+        assert!(write1.exit_success);
+        let write2 = dispatch_seal_command(SealSubcommand::Rotate, write1_req, &ctx)
+            .expect("seal-rotate gen 2");
+        assert!(write2.exit_success);
+        let write2_parsed: SealMutateResponse =
+            serde_json::from_str(&write2.stdout_json).expect("parse write2");
+        assert_eq!(write2_parsed.generation, Some(2));
+
+        // 2. While store & mirror exist, seal-reset-family MUST refuse seal-reset-not-required.
+        let refuse_active =
+            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
+                .expect("refuse active");
+        assert!(!refuse_active.exit_success);
+        let refuse_active_parsed: SealResetFamilyResponse =
+            serde_json::from_str(&refuse_active.stdout_json).expect("parse refuse_active");
+        assert!(!refuse_active_parsed.ok);
+        assert_eq!(
+            refuse_active_parsed.error_code.as_deref(),
+            Some("seal-reset-not-required")
+        );
+        assert_eq!(refuse_active_parsed.deleted_key_count, 0);
+
+        // 3. Delete BOTH desktop-lists.sealkey and permaban-mirror.json -> exact delete-both state.
+        let store_path = ctx.seal_store_path();
+        let mirror_path = permaban_mirror_path(&store_path);
+        fs::remove_file(&store_path).expect("delete sealkey");
+        fs::remove_file(&mirror_path).expect("delete mirror");
+
+        // 4. seal-status reports exact delete-both state + honest unpackaged keyAclPosture.
+        let status_db = dispatch_seal_command(SealSubcommand::Status, b"{}", &ctx)
+            .expect("seal-status delete-both");
+        assert!(!status_db.exit_success);
+        let status_db_parsed: SealStatusResponse =
+            serde_json::from_str(&status_db.stdout_json).expect("parse status_db");
+        assert!(!status_db_parsed.ok);
+        assert!(status_db_parsed.tpm_available);
+        assert_eq!(status_db_parsed.tpm_probe_state, "available");
+        assert!(!status_db_parsed.store_present);
+        assert!(!status_db_parsed.mirror_present);
+        assert!(status_db_parsed.tpm_auth_keys_present);
+        assert_eq!(status_db_parsed.highest_auth_key_generation, Some(2));
+        assert_eq!(
+            status_db_parsed.key_acl_posture,
+            KeyAclPosture::UnpackagedSameUser
+        );
+
+        // 5. Because headless CI/SSH creates non-interactive test keys with userPresence:"none"
+        //    (lacking NCRYPT_UI_PROTECT_KEY_FLAG), live seal-reset-family MUST refuse fail-closed
+        //    with seal-user-presence-required, uiProtectedKeySigned=false, and delete ZERO keys!
+        //    (The full UI-protected uiProtectedKeySigned=true delete path is covered by unit tests
+        //    through reset_seal_store_key_family_with_ops; Cleanup removes this test prefix.)
+        let reset_refused =
+            dispatch_seal_command(SealSubcommand::ResetFamily, br#"{"version":1}"#, &ctx)
+                .expect("seal-reset-family unprotected key");
+        assert!(
+            !reset_refused.exit_success,
+            "stdout={}",
+            reset_refused.stdout_json
+        );
+        let reset_parsed: SealResetFamilyResponse =
+            serde_json::from_str(&reset_refused.stdout_json).expect("parse reset_refused");
+        assert!(!reset_parsed.ok);
+        assert_eq!(reset_parsed.command, "seal-reset-family");
+        assert!(!reset_parsed.ui_protected_key_signed);
+        assert!(!reset_parsed.partial_reset);
+        assert_eq!(reset_parsed.deleted_key_count, 0);
+        assert_eq!(reset_parsed.challenged_generation, Some(2));
+        assert_eq!(
+            reset_parsed.key_acl_posture,
+            KeyAclPosture::UnpackagedSameUser
+        );
+        assert_eq!(
+            reset_parsed.error_code.as_deref(),
+            Some("seal-user-presence-required")
+        );
+
+        // Confirm ZERO keys were deleted from TPM PCP!
+        let remaining = enumerate_tpm_auth_generations(&key_base).expect("enum after refusal");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, 2);
+    }
+
+    #[test]
+    fn live_seal_store_mutation_lock_serializes_concurrent_writers_and_reset() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use browxai_desktop_backend_windows::seal_store::win32_seal::acquire_seal_store_mutation_lock_with_timeout;
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-lock-test-{suffix}"));
+
+        // Hold the per-state-directory private Win32 named mutex on Thread 1.
+        let lock1 = acquire_seal_store_mutation_lock_with_timeout(&sid, &dir, 1_000)
+            .expect("acquire initial lock");
+
+        // Thread 2 attempting to acquire with a short timeout MUST fail closed with LockedOrUnreadable!
+        let sid2 = sid.clone();
+        let dir2 = dir.clone();
+        let contended = thread::spawn(move || {
+            acquire_seal_store_mutation_lock_with_timeout(&sid2, &dir2, 120).err()
+        })
+        .join()
+        .expect("join contended thread");
+        assert_eq!(contended, Some(SealStoreError::LockedOrUnreadable));
+
+        // Thread 3 waits on a barrier then blocks until Thread 1 releases, proving strict serialization.
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_bg = Arc::clone(&barrier);
+        let sid3 = sid.clone();
+        let dir3 = dir.clone();
+        let waiter = thread::spawn(move || {
+            barrier_bg.wait();
+            let _lock3 = acquire_seal_store_mutation_lock_with_timeout(&sid3, &dir3, 3_000)
+                .expect("acquire after holder drops");
+        });
+        barrier.wait();
+        thread::sleep(std::time::Duration::from_millis(80));
+        drop(lock1);
+        waiter.join().expect("waiter acquired cleanly after drop");
+    }
 }
