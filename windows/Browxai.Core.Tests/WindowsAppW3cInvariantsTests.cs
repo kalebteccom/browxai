@@ -45,8 +45,35 @@ public sealed class WindowsAppW3cInvariantsTests
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+    private static string NormalizeLineEndings(string text) =>
+        text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    private static string ReadNormalizedText(string path) =>
+        NormalizeLineEndings(File.ReadAllText(path));
+
     private static string StripComments(string text) =>
-        Regex.Replace(text, @"//[^\r\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->", string.Empty);
+        Regex.Replace(NormalizeLineEndings(text), @"//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->", string.Empty);
+
+    private static string ExtractBraceBalancedBody(string code, int openBraceIndex)
+    {
+        var depth = 0;
+        for (var i = openBraceIndex; i < code.Length; i++)
+        {
+            if (code[i] == '{')
+            {
+                depth++;
+            }
+            else if (code[i] == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return code.Substring(openBraceIndex, i - openBraceIndex + 1);
+                }
+            }
+        }
+        return code.Substring(openBraceIndex);
+    }
 
     [Fact]
     public void SettingsWindowDialogsAndW3c1PanesExistWithZeroWebView2AndFlatSolidSurfaces()
@@ -134,7 +161,7 @@ public sealed class WindowsAppW3cInvariantsTests
         }
 
         // SettingsWindow shell uses flat SolidBackgroundFillColorSecondaryBrush.
-        var shellXaml = File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml"));
+        var shellXaml = ReadNormalizedText(Path.Combine(SettingsDir, "SettingsWindow.xaml"));
         Assert.Contains("SolidBackgroundFillColorSecondaryBrush", shellXaml, StringComparison.Ordinal);
     }
 
@@ -263,7 +290,7 @@ public sealed class WindowsAppW3cInvariantsTests
     [Fact]
     public void TpmResetDialogAndPickerEnforceGuardNoncesPartialIndeterminateAndNoFreeTextIdentity()
     {
-        var resetXaml = File.ReadAllText(Path.Combine(SettingsDir, "TpmResetDialog.xaml"));
+        var resetXaml = ReadNormalizedText(Path.Combine(SettingsDir, "TpmResetDialog.xaml"));
         var resetCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "TpmResetDialog.xaml.cs")));
 
         Assert.Contains("DefaultButton=\"Close\"", resetXaml, StringComparison.Ordinal);
@@ -476,7 +503,7 @@ public sealed class WindowsAppW3cInvariantsTests
         Assert.DoesNotContain("?? latestObserved", resetCs, StringComparison.Ordinal);
 
         // 4. InstalledAppPickerDialog has NO ListView nested inside ScrollViewer, handles load error, warns on high-reach.
-        var pickerXaml = File.ReadAllText(Path.Combine(SettingsDir, "InstalledAppPickerDialog.xaml"));
+        var pickerXaml = ReadNormalizedText(Path.Combine(SettingsDir, "InstalledAppPickerDialog.xaml"));
         Assert.DoesNotContain("<ScrollViewer", pickerXaml, StringComparison.Ordinal);
         Assert.Contains("HighReachWarningBar", pickerXaml, StringComparison.Ordinal);
         var pickerCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "InstalledAppPickerDialog.xaml.cs")));
@@ -506,10 +533,16 @@ public sealed class WindowsAppW3cInvariantsTests
             Assert.DoesNotContain(": \"unknown\"", code, StringComparison.Ordinal);
 
             // Every async void handler must contain a try/catch guard so UI exceptions never crash the process.
+            // Verify identically against both LF-normalized and CRLF-converted text so checkout line endings
+            // never affect the scan.
+            var crlfStripped = StripComments(code.Replace("\n", "\r\n", StringComparison.Ordinal));
+            Assert.Equal(code, crlfStripped);
             foreach (Match m in Regex.Matches(code, @"\basync\s+void\s+\w+\s*\([^)]*\)\s*\{"))
             {
-                var snippet = code.Substring(m.Index, Math.Min(400, code.Length - m.Index));
-                Assert.True(snippet.Contains("try", StringComparison.Ordinal),
+                var openBrace = m.Index + m.Length - 1;
+                var body = ExtractBraceBalancedBody(code, openBrace);
+                Assert.True(
+                    body.Contains("try", StringComparison.Ordinal) && body.Contains("catch", StringComparison.Ordinal),
                     $"async void handler in {rel} must be wrapped in try/catch.");
             }
         }
@@ -638,7 +671,7 @@ public sealed class WindowsAppW3cInvariantsTests
     [Fact]
     public void AllSixteenPanesAreLiveWithZeroPlaceholdersAndEnforceW3c2SecurityAndUxInvariants()
     {
-        var winXaml = File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml"));
+        var winXaml = ReadNormalizedText(Path.Combine(SettingsDir, "SettingsWindow.xaml"));
         var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
 
         // Zero W3c2 placeholders remain anywhere in SettingsWindow or AppStrings.
@@ -699,7 +732,7 @@ public sealed class WindowsAppW3cInvariantsTests
         // Every pane XAML has zero nested ListView inside ScrollViewer.
         foreach (var xamlFile in SettingsFiles(".xaml"))
         {
-            var text = File.ReadAllText(xamlFile);
+            var text = ReadNormalizedText(xamlFile);
             if (text.Contains("<ScrollViewer", StringComparison.Ordinal))
             {
                 Assert.DoesNotContain("<ListView", text, StringComparison.Ordinal);
@@ -883,7 +916,7 @@ public sealed class WindowsAppW3cInvariantsTests
         Assert.Contains("_bridge.AuthenticateOwner(", repairBody, StringComparison.Ordinal);
 
         // Capability risk wording parity against src/util/capabilities.ts CAPABILITY_WARNINGS.
-        var capTs = File.ReadAllText(Path.Combine(RepoRoot, "src", "util", "capabilities.ts"));
+        var capTs = ReadNormalizedText(Path.Combine(RepoRoot, "src", "util", "capabilities.ts"));
         Assert.Contains("with your real cookies and logins", capTs, StringComparison.Ordinal);
         Assert.Contains("screenshots are not masked", capTs, StringComparison.Ordinal);
         Assert.Contains("approve the confirmation prompts that hold its own actions", capTs, StringComparison.Ordinal);

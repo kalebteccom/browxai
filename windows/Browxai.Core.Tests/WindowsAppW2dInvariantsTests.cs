@@ -59,6 +59,15 @@ public sealed class WindowsAppW2dInvariantsTests
 
     private static string AppDir => Path.Combine(RepoRoot, "windows", "Browxai.App");
 
+    private static string ReadNormalizedText(string path) =>
+        File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    private static string StripComments(string text, bool includeXmlComments = false) =>
+        Regex.Replace(
+            text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'),
+            includeXmlComments ? @"//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->" : @"//[^\n]*|/\*[\s\S]*?\*/",
+            string.Empty);
+
     private static IEnumerable<string> AppSourceFiles()
     {
         return Directory.EnumerateFiles(AppDir, "*.*", SearchOption.AllDirectories)
@@ -566,8 +575,7 @@ public sealed class WindowsAppW2dInvariantsTests
 
         foreach (var file in AppSourceFiles())
         {
-            var content = File.ReadAllText(file);
-            var withoutComments = Regex.Replace(content, @"//[^\r\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->", string.Empty);
+            var withoutComments = StripComments(File.ReadAllText(file), includeXmlComments: true);
             Assert.DoesNotContain("WebView2", withoutComments, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CoreWebView2", withoutComments, StringComparison.OrdinalIgnoreCase);
         }
@@ -659,7 +667,7 @@ public sealed class WindowsAppW2dInvariantsTests
             f.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)
             && !Path.GetFileName(f).Equals("App.xaml", StringComparison.OrdinalIgnoreCase)))
         {
-            var raw = File.ReadAllText(xamlFile);
+            var raw = ReadNormalizedText(xamlFile);
             Assert.False(hexColorRx.IsMatch(raw), $"Hardcoded hex color found in {Path.GetFileName(xamlFile)}. Use ThemeResource brushes from App.xaml.");
 
             var doc = XDocument.Load(xamlFile);
@@ -680,12 +688,12 @@ public sealed class WindowsAppW2dInvariantsTests
         }
 
         // Deny button uses BrowxaiBrandButtonStyle (NOT AccentButtonStyle).
-        var approvalXaml = File.ReadAllText(Path.Combine(AppDir, "Prompts", "ApprovalPromptWindow.xaml"));
+        var approvalXaml = ReadNormalizedText(Path.Combine(AppDir, "Prompts", "ApprovalPromptWindow.xaml"));
         Assert.Contains("BrowxaiBrandButtonStyle", approvalXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("AccentButtonStyle", approvalXaml, StringComparison.Ordinal);
 
         // No dead Acrylic/Mica backdrop call in TrayFlyoutWindow.xaml.cs.
-        var flyoutCs = File.ReadAllText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml.cs"));
+        var flyoutCs = ReadNormalizedText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml.cs"));
         Assert.DoesNotContain("DesktopAcrylicBackdrop", flyoutCs, StringComparison.Ordinal);
         Assert.DoesNotContain("MicaBackdrop", flyoutCs, StringComparison.Ordinal);
     }
@@ -697,15 +705,12 @@ public sealed class WindowsAppW2dInvariantsTests
     {
         foreach (var file in AppSourceFiles().Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
         {
-            var code = Regex.Replace(File.ReadAllText(file), @"//[^\r\n]*|/\*[\s\S]*?\*/", string.Empty);
+            var code = StripComments(File.ReadAllText(file));
             Assert.DoesNotContain("CryptQueryObject", code, StringComparison.Ordinal);
             Assert.DoesNotContain("FileVersionInfo", code, StringComparison.Ordinal);
         }
 
-        var coordCode = Regex.Replace(
-            File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")),
-            @"//[^\r\n]*|/\*[\s\S]*?\*/",
-            string.Empty);
+        var coordCode = StripComments(File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")));
         Assert.DoesNotContain("_ = ", coordCode, StringComparison.Ordinal);
         Assert.Contains("alwaysAllowOfferEnabled: false", coordCode, StringComparison.Ordinal);
     }
@@ -724,7 +729,7 @@ public sealed class WindowsAppW2dInvariantsTests
         Assert.Equal("asInvoker", execLevel!.Attribute("level")?.Value);
         Assert.Equal("false", execLevel.Attribute("uiAccess")?.Value);
 
-        var raw = File.ReadAllText(manifestPath);
+        var raw = ReadNormalizedText(manifestPath);
         Assert.DoesNotContain("requireAdministrator", raw, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("highestAvailable", raw, StringComparison.OrdinalIgnoreCase);
 
@@ -741,8 +746,7 @@ public sealed class WindowsAppW2dInvariantsTests
         var rawRenderCall = new Regex(@"\bAppStrings\.Render\s*\(", RegexOptions.CultureInvariant);
         foreach (var file in AppSourceFiles().Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
         {
-            var content = File.ReadAllText(file);
-            var withoutComments = Regex.Replace(content, @"//[^\r\n]*|/\*[\s\S]*?\*/", string.Empty);
+            var withoutComments = StripComments(File.ReadAllText(file));
             Assert.False(
                 rawRenderCall.IsMatch(withoutComments),
                 $"{Path.GetFileName(file)} must route parameterized string rendering through HostStringRenderer, never AppStrings.Render directly.");
@@ -754,8 +758,8 @@ public sealed class WindowsAppW2dInvariantsTests
     [Fact]
     public void TrayFlyoutEnforcesZeroMouseHookAndNonTruncatingFooter()
     {
-        var flyoutXaml = File.ReadAllText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml"));
-        var flyoutCs = File.ReadAllText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml.cs"));
+        var flyoutXaml = ReadNormalizedText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml"));
+        var flyoutCs = ReadNormalizedText(Path.Combine(AppDir, "Tray", "TrayFlyoutWindow.xaml.cs"));
 
         Assert.Contains("x:Name=\"FooterVersionText\"", flyoutXaml, StringComparison.Ordinal);
         Assert.Contains("TextTrimming=\"None\"", flyoutXaml, StringComparison.Ordinal);
@@ -764,7 +768,7 @@ public sealed class WindowsAppW2dInvariantsTests
 
         foreach (var file in AppSourceFiles())
         {
-            var code = Regex.Replace(File.ReadAllText(file), @"//[^\r\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->", string.Empty);
+            var code = StripComments(File.ReadAllText(file), includeXmlComments: true);
             Assert.DoesNotContain("SetWindowsHookEx", code, StringComparison.Ordinal);
             Assert.DoesNotContain("WH_MOUSE_LL", code, StringComparison.Ordinal);
         }
@@ -842,7 +846,7 @@ public sealed class WindowsAppW2dInvariantsTests
 
         foreach (var file in filesToScan)
         {
-            var text = File.ReadAllText(file);
+            var text = ReadNormalizedText(file);
             Assert.DoesNotContain("\u2013", text, StringComparison.Ordinal);
             Assert.DoesNotContain("\u2014", text, StringComparison.Ordinal);
             Assert.DoesNotContain(bannedPhrase, text, StringComparison.OrdinalIgnoreCase);

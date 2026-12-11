@@ -163,9 +163,8 @@ public sealed class WindowsInstalledAppsEnumerator
         {
             foreach (var root in _startMenuRoots)
             {
-                if (ct.IsCancellationRequested || sw.Elapsed >= _timeout)
+                if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
                 {
-                    timedOut = sw.Elapsed >= _timeout;
                     break;
                 }
                 if (shortcutsScanned >= _maxShortcutsToScan || seen.Count >= _maxReturnedApps)
@@ -196,12 +195,12 @@ public sealed class WindowsInstalledAppsEnumerator
             if (msixTimedOut)
             {
                 timedOut = true;
+                truncated = true;
             }
             foreach (var raw in msixApps)
             {
-                if (ct.IsCancellationRequested || sw.Elapsed >= _timeout)
+                if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
                 {
-                    timedOut = sw.Elapsed >= _timeout;
                     break;
                 }
                 if (seen.Count >= _maxReturnedApps)
@@ -215,6 +214,7 @@ public sealed class WindowsInstalledAppsEnumerator
         else if (sw.Elapsed >= _timeout)
         {
             timedOut = true;
+            truncated = true;
         }
 
         var ordered = seen.Values
@@ -224,10 +224,21 @@ public sealed class WindowsInstalledAppsEnumerator
 
         return new InstalledAppsEnumerationResult(
             Apps: ordered,
-            Truncated: truncated,
+            Truncated: truncated || timedOut,
             TimedOut: timedOut,
             StartMenuShortcutsScanned: shortcutsScanned,
             MsixPackagesScanned: msixScanned);
+    }
+
+    private bool IsBudgetExpired(Stopwatch sw, CancellationToken ct, ref bool timedOut, ref bool truncated)
+    {
+        if (sw.Elapsed >= _timeout)
+        {
+            timedOut = true;
+            truncated = true;
+            return true;
+        }
+        return ct.IsCancellationRequested;
     }
 
     /// <summary><c>SLDF_HAS_DARWINID</c> (MSI-advertised shortcut flag; refused before COM <c>IShellLinkW</c>).</summary>
@@ -409,9 +420,8 @@ public sealed class WindowsInstalledAppsEnumerator
 
         while (stack.Count > 0)
         {
-            if (ct.IsCancellationRequested || sw.Elapsed >= _timeout)
+            if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
             {
-                timedOut = sw.Elapsed >= _timeout;
                 return;
             }
             if (shortcutsScanned >= _maxShortcutsToScan || seen.Count >= _maxReturnedApps)
@@ -433,9 +443,8 @@ public sealed class WindowsInstalledAppsEnumerator
 
             foreach (var lnkPath in files)
             {
-                if (ct.IsCancellationRequested || sw.Elapsed >= _timeout)
+                if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
                 {
-                    timedOut = sw.Elapsed >= _timeout;
                     return;
                 }
                 if (shortcutsScanned >= _maxShortcutsToScan || seen.Count >= _maxReturnedApps)
@@ -449,11 +458,15 @@ public sealed class WindowsInstalledAppsEnumerator
                 }
 
                 shortcutsScanned++;
-                ProcessShortcut(lnkPath, windowsSelf, allows, bans, seen);
+                ProcessShortcut(lnkPath, windowsSelf, allows, bans, seen, sw, ct, ref timedOut, ref truncated);
             }
 
-            if (depth >= _maxDirectoryDepth)
+            if (depth >= _maxDirectoryDepth || IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
             {
+                if (timedOut || ct.IsCancellationRequested)
+                {
+                    return;
+                }
                 continue;
             }
 
@@ -469,6 +482,10 @@ public sealed class WindowsInstalledAppsEnumerator
 
             foreach (var sub in subDirs)
             {
+                if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
+                {
+                    return;
+                }
                 if (IsSafeNonReparseDirectory(sub))
                 {
                     stack.Push((sub, depth + 1));
@@ -482,16 +499,29 @@ public sealed class WindowsInstalledAppsEnumerator
         WindowsRuntimeSelfIdentity? windowsSelf,
         IReadOnlyList<string> allows,
         IReadOnlyList<string> bans,
-        Dictionary<string, InstalledWindowsAppCandidate> seen)
+        Dictionary<string, InstalledWindowsAppCandidate> seen,
+        Stopwatch sw,
+        CancellationToken ct,
+        ref bool timedOut,
+        ref bool truncated)
     {
-        var rawTarget = _shortcutResolver.TryResolveShortcutTargetPath(lnkPath, _maxShortcutFileBytes);
-        if (!IsAllowedExecutableTargetPath(rawTarget))
+        if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
+        {
+            return;
+        }
+
+        var rawTarget = _shortcutResolver is WindowsShortcutTargetResolver concreteResolver
+            ? concreteResolver.TryResolveShortcutTargetPath(lnkPath, _maxShortcutFileBytes, () => ct.IsCancellationRequested || sw.Elapsed >= _timeout)
+            : _shortcutResolver.TryResolveShortcutTargetPath(lnkPath, _maxShortcutFileBytes);
+        if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated) || !IsAllowedExecutableTargetPath(rawTarget))
         {
             return;
         }
 
         var resolved = _pathResolver.ResolveFinalCanonicalPath(rawTarget!);
-        if (!resolved.Ok || string.IsNullOrEmpty(resolved.CanonicalPath))
+        if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated)
+            || !resolved.Ok
+            || string.IsNullOrEmpty(resolved.CanonicalPath))
         {
             return;
         }
@@ -513,6 +543,11 @@ public sealed class WindowsInstalledAppsEnumerator
             return;
         }
         if (seen.ContainsKey(parsed.ComparisonKey))
+        {
+            return;
+        }
+
+        if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
         {
             return;
         }
@@ -772,7 +807,13 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
     private static readonly Guid ClsidShellLink = new("00021401-0000-0000-C000-000000000046");
     private static readonly Guid IidShellLinkW = new("000214F9-0000-0000-C000-000000000046");
 
-    public string? TryResolveShortcutTargetPath(string shortcutPath, int maxFileBytes)
+    public string? TryResolveShortcutTargetPath(string shortcutPath, int maxFileBytes) =>
+        TryResolveShortcutTargetPath(shortcutPath, maxFileBytes, shouldStopBeforeComFallback: null);
+
+    internal string? TryResolveShortcutTargetPath(
+        string shortcutPath,
+        int maxFileBytes,
+        Func<bool>? shouldStopBeforeComFallback)
     {
         if (string.IsNullOrWhiteSpace(shortcutPath) || maxFileBytes <= 0)
         {
@@ -820,6 +861,11 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
         if (!string.IsNullOrWhiteSpace(binaryTarget))
         {
             return binaryTarget;
+        }
+
+        if (shouldStopBeforeComFallback?.Invoke() == true)
+        {
+            return null;
         }
 
         if (_comFallbackOverride is not null)
@@ -1168,6 +1214,12 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
                     continue;
                 }
 
+                if (ct.IsCancellationRequested || sw.Elapsed >= remainingBudget)
+                {
+                    timedOut = sw.Elapsed >= remainingBudget;
+                    break;
+                }
+
                 var resolvedRoot = WindowsPathResolver.Default.ResolveFinalCanonicalPath(rootFolder);
                 if (!resolvedRoot.Ok
                     || resolvedRoot.TraversedReparsePoint
@@ -1175,6 +1227,12 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
                     || !IsAllowedMsixPackageRoot(resolvedRoot.CanonicalPath, programFilesDir, systemRootDir))
                 {
                     continue;
+                }
+
+                if (ct.IsCancellationRequested || sw.Elapsed >= remainingBudget)
+                {
+                    timedOut = sw.Elapsed >= remainingBudget;
+                    break;
                 }
 
                 var manifestPath = Path.Combine(resolvedRoot.CanonicalPath, "AppxManifest.xml");
