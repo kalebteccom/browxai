@@ -59,7 +59,7 @@ interface Session {
 
 /** The fingerprints of the panels browxai ships, compiled in by the player
  *  build. A manifest panel not on this list asks the reviewer before it runs. */
-declare const __BROWX_FIRST_PARTY__: readonly string[];
+declare const __FIRST_PARTY_FINGERPRINTS__: readonly string[];
 
 /** The open session, so a panel dropped after load can join it. */
 let current: Session | undefined;
@@ -70,7 +70,7 @@ function panelIntake(shell: Shell): PanelIntake {
   intake ??= createPanelIntake({
     // A bundle built without the define has no first-party panels: every manifest
     // panel then asks before it runs.
-    pinned: typeof __BROWX_FIRST_PARTY__ === "undefined" ? [] : __BROWX_FIRST_PARTY__,
+    pinned: typeof __FIRST_PARTY_FINGERPRINTS__ === "undefined" ? [] : __FIRST_PARTY_FINGERPRINTS__,
     ask: askConsent,
     toDef: (manifest) => sandboxedPanel(manifest),
     notice: (text) => (text ? renderNotice(shell, text.title, text.detail) : clearNotice(shell)),

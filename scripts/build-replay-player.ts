@@ -48,7 +48,7 @@ const STYLE_SLOT = "/*__BROWX_STYLE__*/";
 const RRWEB_SLOT = "/*__BROWX_RRWEB__*/";
 const PLAYER_SLOT = "/*__BROWX_PLAYER__*/";
 const ARTIFACT_SLOT = "/*__BROWX_ARTIFACT__*/";
-const PANELS_SLOT = "/*__BROWX_PANELS__*/";
+const PANELS_SLOT = "/*__PLAYER_PANELS__*/";
 
 /** `</script>` inside an inlined script ends the tag, whatever the JS parser
  *  thinks. Every inlined blob goes through this. */
@@ -57,11 +57,11 @@ function escapeForScript(source: string): string {
 }
 
 /** `pinned` is the fingerprint list of the panels browxai ships. It is compiled
- *  into the bundle as `__BROWX_FIRST_PARTY__`, so a panel added to a built file
+ *  into the bundle as `__FIRST_PARTY_FINGERPRINTS__`, so a panel added to a built file
  *  afterwards cannot put itself on it and skips the reviewer's confirmation. */
 async function bundlePlayer(pinned: readonly string[]): Promise<string> {
   const result = await build({
-    define: { __BROWX_FIRST_PARTY__: JSON.stringify(pinned) },
+    define: { __FIRST_PARTY_FINGERPRINTS__: JSON.stringify(pinned) },
     entryPoints: [join(PLAYER_SRC, "main.ts")],
     bundle: true,
     format: "iife",

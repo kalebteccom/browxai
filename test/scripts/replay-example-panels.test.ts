@@ -136,6 +136,7 @@ describe("the default player", () => {
   it("carries the element panel, validated again on read, and not the other example", async () => {
     const html = await buildPlayerHtml();
     expect(html).not.toContain("__BROWX_");
+    expect(html).not.toContain("__PLAYER_PANELS__");
     const slot = html.match(/id="browx-panels">([\s\S]*?)<\/script>/);
     const set = readPanels(slot?.[1] ?? "");
     expect(set.refused).toEqual([]);
@@ -145,7 +146,7 @@ describe("the default player", () => {
 
   it("pins the fingerprint of the element panel, and only that one, into the bundle", async () => {
     const html = await buildPlayerHtml();
-    expect(html).not.toContain("__BROWX_FIRST_PARTY__");
+    expect(html).not.toContain("__FIRST_PARTY_FINGERPRINTS__");
     const examples = await loadExamplePanels();
     for (const panel of examples) {
       const pinned = html.includes(panelFingerprint(panel));

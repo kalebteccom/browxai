@@ -45,7 +45,7 @@ function errorsOf(result: PanelTextResult): readonly string[] {
 
 /** A player shell as the build leaves it before any panel is embedded. */
 function emptyPlayer(): string {
-  return SHELL.replace("/*__BROWX_PANELS__*/", "[]");
+  return SHELL.replace("/*__PLAYER_PANELS__*/", "[]");
 }
 
 describe("loadPanelText", () => {
@@ -151,7 +151,7 @@ describe("serializePanels and readPanels", () => {
   });
 
   it("reads an unfilled slot as no panels", () => {
-    expect(readPanels("/*__BROWX_PANELS__*/").panels).toEqual([]);
+    expect(readPanels("/*__PLAYER_PANELS__*/").panels).toEqual([]);
     expect(readPanels("  \n  ").panels).toEqual([]);
   });
 
