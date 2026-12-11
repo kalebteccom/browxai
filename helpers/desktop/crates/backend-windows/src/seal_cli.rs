@@ -361,9 +361,9 @@ pub mod win32_cli {
     use crate::endpoint::win32_fs::verify_path_no_reparse_and_owner_sddl;
     use crate::pipe::server::current_user_sid;
     use crate::seal_store::win32_seal::{
-        generate_seal_key_bytes, probe_tpm_provider, read_permaban_mirror_verified,
-        read_seal_store_verified_with_mirror, write_seal_store_next_generation, MirrorReadOutcome,
-        TpmProbeResult,
+        generate_seal_key_bytes, probe_tpm_provider, read_permaban_mirror_verified_with_probe,
+        read_seal_store_verified_with_mirror_with_probe,
+        write_seal_store_next_generation_with_probe, MirrorReadOutcome, TpmProbeResult,
     };
     use crate::seal_store::{
         evaluate_seal_store_read, SealStoreError, SealStoreReadDecision, DEFAULT_CNG_KEY_BASE_NAME,
@@ -470,21 +470,31 @@ pub mod win32_cli {
         stdin_bytes: &[u8],
         ctx: &SealCliContext,
     ) -> Result<SealCliOutput, String> {
+        dispatch_seal_command_with_probe(cmd, stdin_bytes, ctx, probe_tpm_provider)
+    }
+
+    pub(crate) fn dispatch_seal_command_with_probe(
+        cmd: SealSubcommand,
+        stdin_bytes: &[u8],
+        ctx: &SealCliContext,
+        probe: fn() -> TpmProbeResult,
+    ) -> Result<SealCliOutput, String> {
         let store_path = ctx.seal_store_path();
         let settings_path = ctx.settings_file_path();
 
         match cmd {
             SealSubcommand::Status => {
                 parse_empty_seal_request(stdin_bytes)?;
-                let (tpm_available, tpm_probe_state) = match probe_tpm_provider() {
+                let (tpm_available, tpm_probe_state) = match probe() {
                     TpmProbeResult::Available(_) => (true, "available".to_string()),
                     TpmProbeResult::Absent => (false, "absent".to_string()),
                     TpmProbeResult::TransientError => (false, "transient-error".to_string()),
                 };
-                let mirror_outcome = read_permaban_mirror_verified(
+                let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
                     &ctx.pinned_cng_base_name,
+                    probe,
                 );
                 let resp = if !store_path.exists()
                     && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
@@ -503,10 +513,11 @@ pub mod win32_cli {
                         error_code: None,
                     }
                 } else {
-                    let read = read_seal_store_verified_with_mirror(
+                    let read = read_seal_store_verified_with_mirror_with_probe(
                         &store_path,
                         &ctx.owner_sid,
                         &ctx.pinned_cng_base_name,
+                        probe,
                     );
                     match read.result {
                         Ok((env, _key, strength, _tpm_gen)) => SealStatusResponse {
@@ -547,10 +558,11 @@ pub mod win32_cli {
 
             SealSubcommand::Read => {
                 parse_empty_seal_request(stdin_bytes)?;
-                let mirror_outcome = read_permaban_mirror_verified(
+                let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
                     &ctx.pinned_cng_base_name,
+                    probe,
                 );
                 if !store_path.exists() && matches!(mirror_outcome, MirrorReadOutcome::AbsentClean)
                 {
@@ -575,11 +587,12 @@ pub mod win32_cli {
                     });
                 }
 
-                let tpm_available = matches!(probe_tpm_provider(), TpmProbeResult::Available(_));
-                let read = read_seal_store_verified_with_mirror(
+                let tpm_available = matches!(probe(), TpmProbeResult::Available(_));
+                let read = read_seal_store_verified_with_mirror_with_probe(
                     &store_path,
                     &ctx.owner_sid,
                     &ctx.pinned_cng_base_name,
+                    probe,
                 );
                 match read.result {
                     Ok((env, key, strength, tpm_active_gen)) => {
@@ -769,10 +782,11 @@ pub mod win32_cli {
 
             SealSubcommand::Write | SealSubcommand::Rotate => {
                 let req = parse_mutate_seal_request(stdin_bytes)?;
-                let mirror_outcome = read_permaban_mirror_verified(
+                let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
                     &ctx.owner_sid,
                     &ctx.pinned_cng_base_name,
+                    probe,
                 );
                 let prior_verified_bans: Vec<String> = match &mirror_outcome {
                     MirrorReadOutcome::Verified { bans, .. }
@@ -814,12 +828,12 @@ pub mod win32_cli {
                 } else {
                     // RFC 0025 section 2.3 & RFC 0028 section 4.3: evaluate_seal_store_read MUST
                     // run inside seal-write too so a pre-seeded key store is NEVER preserved.
-                    let tpm_available =
-                        matches!(probe_tpm_provider(), TpmProbeResult::Available(_));
-                    let existing = read_seal_store_verified_with_mirror(
+                    let tpm_available = matches!(probe(), TpmProbeResult::Available(_));
+                    let existing = read_seal_store_verified_with_mirror_with_probe(
                         &store_path,
                         &ctx.owner_sid,
                         &ctx.pinned_cng_base_name,
+                        probe,
                     );
                     match existing.result {
                         Ok((env, key, strength, tpm_active_gen)) => {
@@ -855,13 +869,14 @@ pub mod win32_cli {
                 };
 
                 let write_res = key_result.and_then(|key| {
-                    let outcome = write_seal_store_next_generation(
+                    let outcome = write_seal_store_next_generation_with_probe(
                         &store_path,
                         &ctx.owner_sid,
                         key.as_bytes(),
                         req.last_good_permaban,
                         &ctx.pinned_cng_base_name,
                         req.user_presence,
+                        probe,
                     )?;
                     Ok((key, outcome))
                 });
@@ -1100,5 +1115,93 @@ mod tests {
             check_permaban_mutation_policy(SealSubcommand::Write, &legacy_over_cap, &[]),
             Err("cap-exceeded")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_seal_cli_fails_closed_when_tpm_probe_returns_transient_error() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use crate::endpoint::win32_fs::ensure_private_dir;
+        use crate::pipe::server::current_user_sid;
+        use crate::seal_store::win32_seal::TpmProbeResult;
+
+        fn simulated_transient_probe() -> TpmProbeResult {
+            TpmProbeResult::TransientError
+        }
+
+        let sid = current_user_sid().expect("current_user_sid");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "browxai-seal-cli-transient-{}-{nanos}",
+            std::process::id()
+        ));
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let ctx = win32_cli::SealCliContext {
+            state_dir: dir.clone(),
+            owner_sid: sid,
+            pinned_cng_base_name: "BrowxaiCliTransientTest".to_string(),
+        };
+
+        let status = win32_cli::dispatch_seal_command_with_probe(
+            SealSubcommand::Status,
+            b"{}",
+            &ctx,
+            simulated_transient_probe,
+        )
+        .expect("seal-status");
+        assert!(!status.exit_success);
+        let status_parsed: SealStatusResponse =
+            serde_json::from_str(&status.stdout_json).expect("parse status");
+        assert!(!status_parsed.ok);
+        assert!(!status_parsed.tpm_available);
+        assert_eq!(status_parsed.tpm_probe_state, "transient-error");
+        assert_eq!(
+            status_parsed.error_code.as_deref(),
+            Some("seal-provider-unavailable")
+        );
+
+        let read = win32_cli::dispatch_seal_command_with_probe(
+            SealSubcommand::Read,
+            b"{}",
+            &ctx,
+            simulated_transient_probe,
+        )
+        .expect("seal-read");
+        assert!(!read.exit_success);
+        let read_parsed: SealReadResponse =
+            serde_json::from_str(&read.stdout_json).expect("parse read");
+        assert_eq!(read_parsed.status, "failed");
+        assert!(read_parsed.key_base64.is_none());
+        assert_eq!(
+            read_parsed.error_code.as_deref(),
+            Some("seal-provider-unavailable")
+        );
+
+        let mutate_req = br#"{"version":1,"lastGoodPermaban":[],"userPresence":"none"}"#;
+        for cmd in [SealSubcommand::Write, SealSubcommand::Rotate] {
+            let out = win32_cli::dispatch_seal_command_with_probe(
+                cmd,
+                mutate_req,
+                &ctx,
+                simulated_transient_probe,
+            )
+            .expect("seal mutate");
+            assert!(!out.exit_success);
+            let parsed: SealMutateResponse =
+                serde_json::from_str(&out.stdout_json).expect("parse mutate");
+            assert!(!parsed.ok);
+            assert!(parsed.key_base64.is_none());
+            assert_eq!(
+                parsed.error_code.as_deref(),
+                Some("seal-provider-unavailable")
+            );
+        }
+
+        assert!(!ctx.seal_store_path().exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

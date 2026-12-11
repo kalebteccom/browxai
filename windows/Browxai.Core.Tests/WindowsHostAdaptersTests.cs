@@ -245,7 +245,7 @@ public sealed class WindowsHostAdaptersTests
     [Fact]
     public void HelperBinaryVerifierEnforcesSha256PinAndStagesPrivately()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"browxai-w2c-helper-test-{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(GoldenFixtures.GetCanonicalTempPath(), $"browxai-w2c-helper-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
         try
         {
@@ -819,7 +819,7 @@ public sealed class WindowsHostAdaptersTests
     [Fact]
     public async Task DaemonSupervisorScrubsEnvPreservesReadonlyAndBansRedactsEffectiveRecordAndStopsHelper()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"browxai-w2c-sup-test-{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(GoldenFixtures.GetCanonicalTempPath(), $"browxai-w2c-sup-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
         try
         {

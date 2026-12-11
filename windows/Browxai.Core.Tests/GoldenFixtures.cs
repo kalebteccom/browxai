@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using Browxai.Platform.Windows;
 
 namespace Browxai.Core.Tests;
 
@@ -11,6 +12,19 @@ internal static class GoldenFixtures
     private static readonly Lazy<string> RepoRootLazy = new(FindRepoRoot);
 
     public static string RepoRoot => RepoRootLazy.Value;
+
+    /// <summary>
+    /// Return the process temp directory expanded to its long NTFS path on Windows
+    /// so accounts with usernames longer than 8 characters (such as CI runners whose
+    /// TEMP contains an 8.3 alias) produce canonical local paths for path-resolver tests.
+    /// </summary>
+    public static string GetCanonicalTempPath()
+    {
+        var raw = Path.GetTempPath();
+        return OperatingSystem.IsWindows()
+            ? WindowsPathResolver.GetLongPathOrOriginalWin32(raw)
+            : raw;
+    }
 
     public static string FixturePath(params string[] parts)
     {

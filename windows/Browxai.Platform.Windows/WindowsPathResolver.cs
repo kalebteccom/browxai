@@ -325,20 +325,30 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool ExpandsToDifferentLongPathWin32(string canonicalInputPath)
+    internal static string GetLongPathOrOriginalWin32(string path)
     {
-        var required = GetLongPathNameW(canonicalInputPath, null, 0);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return path;
+        }
+        var required = GetLongPathNameW(path, null, 0);
         if (required == 0 || required > 32_768)
         {
-            return false;
+            return path;
         }
         var buffer = new char[required];
-        var written = GetLongPathNameW(canonicalInputPath, buffer, (uint)buffer.Length);
+        var written = GetLongPathNameW(path, buffer, (uint)buffer.Length);
         if (written == 0 || written >= buffer.Length)
         {
-            return false;
+            return path;
         }
-        var longPath = new string(buffer, 0, (int)written);
+        return new string(buffer, 0, (int)written);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool ExpandsToDifferentLongPathWin32(string canonicalInputPath)
+    {
+        var longPath = GetLongPathOrOriginalWin32(canonicalInputPath);
         return !string.Equals(canonicalInputPath, longPath, StringComparison.OrdinalIgnoreCase);
     }
 

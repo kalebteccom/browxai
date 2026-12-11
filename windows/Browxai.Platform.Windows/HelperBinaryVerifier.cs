@@ -267,7 +267,11 @@ public static class HelperBinaryVerifier
             return HelperVerificationResult.Failure("helper-digest-mismatch");
         }
 
-        var root = string.IsNullOrWhiteSpace(stagingRootDirectory) ? Path.GetTempPath() : stagingRootDirectory;
+        var root = string.IsNullOrWhiteSpace(stagingRootDirectory)
+            ? (OperatingSystem.IsWindows()
+                ? WindowsPathResolver.GetLongPathOrOriginalWin32(Path.GetTempPath())
+                : Path.GetTempPath())
+            : stagingRootDirectory;
         var stageDir = Path.Combine(root, $"browxai-helper-stage-{Guid.NewGuid():N}");
         var stagedPath = Path.Combine(stageDir, HelperExecutableFileName);
 

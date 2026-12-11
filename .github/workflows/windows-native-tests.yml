@@ -38,7 +38,7 @@ concurrency:
 jobs:
   test-windows-x64:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -49,6 +49,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Push-Location helpers/desktop
           try {
             $want = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
@@ -61,12 +62,16 @@ jobs:
           } finally {
             Pop-Location
           }
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
+        with:
+          node-version: 26
       - name: Run Windows TypeScript named-pipe suites
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          corepack enable
-          pnpm install --frozen-lockfile
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm install --frozen-lockfile --ignore-scripts
           pnpm exec vitest run `
             src/util/windows-pipe.test.ts `
             src/util/windows-pipe-client.test.ts `
@@ -82,17 +87,29 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet --info
-          dotnet restore windows/Browxai.Core.sln --locked-mode --configfile windows/nuget.config
-          dotnet test windows/Browxai.Core.sln --configuration Release --no-restore
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location windows
+          try {
+            dotnet --info
+            dotnet restore Browxai.Core.sln --locked-mode --configfile nuget.config
+            dotnet test Browxai.Core.sln --configuration Release --no-restore
+          } finally {
+            Pop-Location
+          }
       - name: Build Browxai.App WinUI 3 shell (Release x64, locked-mode)
         shell: pwsh
         env:
           BROWX_REQUIRE_APP_BUILD_OUTPUT: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet restore windows/Browxai.App/Browxai.App.csproj --locked-mode --configfile windows/nuget.config
-          dotnet build windows/Browxai.App/Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64
-          $webview = Get-ChildItem -Recurse "windows/Browxai.App/bin/x64/Release" | Where-Object { $_.Name -like "*WebView2*" }
-          if ($webview) { throw "Unexpected WebView2 binary in build output: $($webview.FullName -join ', ')" }
-          dotnet test windows/Browxai.Core.sln --configuration Release --no-restore --filter "FullyQualifiedName~BrowxaiAppExcludesWebView2"
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location windows
+          try {
+            dotnet restore Browxai.App/Browxai.App.csproj --locked-mode --configfile nuget.config
+            dotnet build Browxai.App/Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64
+            $webview = Get-ChildItem -Recurse "Browxai.App/bin/x64/Release" | Where-Object { $_.Name -like "*WebView2*" }
+            if ($webview) { throw "Unexpected WebView2 binary in build output: $($webview.FullName -join ', ')" }
+            dotnet test Browxai.Core.sln --configuration Release --no-restore --filter "FullyQualifiedName~BrowxaiAppExcludesWebView2"
+          } finally {
+            Pop-Location
+          }
