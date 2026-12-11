@@ -50,7 +50,9 @@ public sealed record SettingsHostSnapshot(
     IReadOnlyList<DoctorFindingSpec> HealthFindings,
     string DaemonLogPath,
     WorkspacePluginsJsonSummary WorkspacePlugins,
-    IReadOnlyList<string> InheritedEnvPlugins);
+    IReadOnlyList<string> InheritedEnvPlugins,
+    WindowsCommandLinkInspection? CommandInspection = null,
+    string? SetupRecordIgnoredReason = null);
 
 /// <summary>
 /// Result of a settings write including whether the daemon was restarted or live desktop
@@ -119,6 +121,9 @@ public interface ISettingsHostBridge
         nint parentHwnd,
         CancellationToken ct = default);
     Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default);
+    void OpenSetupWizard(bool reviewMode = true);
+    Task<WindowsCommandLinkInstallResult> InstallOrRepairCommandLinkAsync(CancellationToken ct = default);
+    Task<WindowsCommandLinkUninstallResult> UninstallCommandLinkAsync(CancellationToken ct = default);
 }
 
 /// <summary>
@@ -154,10 +159,13 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
     private readonly Func<DesktopAppUsage> _readUsage;
     private readonly Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? _repairUserConfig;
+    private readonly Action<bool>? _openSetupWizard;
 
     private readonly ConfigJsonRepairAdapter? _configRepairAdapter;
     private readonly McpClientConfigAdapter _mcpClientAdapter;
     private readonly SafeLogRevealAdapter _logRevealAdapter;
+    private readonly WindowsCommandLinkAdapter _commandLinkAdapter;
+    private readonly SetupRecordFileAdapter _setupRecordAdapter;
     private readonly string? _bridgeExecutablePath;
 
     public AppStrings Strings => _getStrings();
@@ -195,7 +203,10 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> resetKeyFamily,
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
         Func<DesktopAppUsage> readUsage,
-        Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? repairUserConfig = null)
+        Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? repairUserConfig = null,
+        Action<bool>? openSetupWizard = null,
+        WindowsCommandLinkAdapter? commandLinkAdapter = null,
+        SetupRecordFileAdapter? setupRecordAdapter = null)
     {
         _getStrings = getStrings;
         _getLanguageCode = getLanguageCode;
@@ -224,6 +235,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         _authenticateOwner = authenticateOwner;
         _readUsage = readUsage;
         _repairUserConfig = repairUserConfig;
+        _openSetupWizard = openSetupWizard;
 
         var defaultConfigPath = ConfigJsonRepairAdapter.ResolveDefaultUserConfigPath();
         _configRepairAdapter = !string.IsNullOrWhiteSpace(defaultConfigPath)
@@ -231,6 +243,8 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             : null;
         _mcpClientAdapter = new McpClientConfigAdapter(isConfigReadOnlyProvider: _isConfigReadOnly);
         _logRevealAdapter = new SafeLogRevealAdapter(allowedRootDir: _stateDirectory);
+        _commandLinkAdapter = commandLinkAdapter ?? new WindowsCommandLinkAdapter(ownPackageFamilyName: selfIdentity?.PackageFamilyName);
+        _setupRecordAdapter = setupRecordAdapter ?? new SetupRecordFileAdapter();
         _bridgeExecutablePath = ResolveBridgeExecutablePath();
     }
 
@@ -286,6 +300,12 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         var mcpClients = await Task.Run(
             () => _mcpClientAdapter.InspectAllClients(_bridgeExecutablePath, includeHidden: false),
             ct).ConfigureAwait(false);
+        var commandInspection = await Task.Run(
+            () => _commandLinkAdapter.Inspect(_bridgeExecutablePath),
+            ct).ConfigureAwait(false);
+        var setupRecordRead = await Task.Run(
+            () => _setupRecordAdapter.ReadCurrent(),
+            ct).ConfigureAwait(false);
 
         var daemonState = _getDaemonState();
         var helperState = _getHelperState();
@@ -337,7 +357,9 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             HealthFindings: findings,
             DaemonLogPath: logPath,
             WorkspacePlugins: workspacePlugins,
-            InheritedEnvPlugins: envPlugins);
+            InheritedEnvPlugins: envPlugins,
+            CommandInspection: commandInspection,
+            SetupRecordIgnoredReason: setupRecordRead.State == SetupRecordReadState.Ignored ? setupRecordRead.IgnoredReason : null);
     }
 
     public OwnerAuthProofResult AuthenticateOwner(nint parentHwnd, string reason, string changeDigest) =>
@@ -478,6 +500,15 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     public Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default) =>
         _openWindowsStartupSettings(ct);
 
+    public void OpenSetupWizard(bool reviewMode = true) =>
+        _openSetupWizard?.Invoke(reviewMode);
+
+    public Task<WindowsCommandLinkInstallResult> InstallOrRepairCommandLinkAsync(CancellationToken ct = default) =>
+        Task.Run(() => _commandLinkAdapter.RepairUserCommandLink(_bridgeExecutablePath), ct);
+
+    public Task<WindowsCommandLinkUninstallResult> UninstallCommandLinkAsync(CancellationToken ct = default) =>
+        Task.Run(() => _commandLinkAdapter.UninstallUserCommandLink(), ct);
+
     private IReadOnlyList<DoctorFindingSpec> EvaluateDoctorFindings(
         DaemonSettings fileSettings,
         DaemonEffectiveRecord? effective,
@@ -581,9 +612,8 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     {
         var candidates = new[]
         {
-            Path.Combine(AppContext.BaseDirectory, "Resources", "bin", "browxai.exe"),
-            Path.Combine(AppContext.BaseDirectory, "browxai.exe"),
-            Environment.ProcessPath,
+            Path.Combine(AppContext.BaseDirectory, "Resources", "bin", CommandLinkModel.WindowsAliasFileName),
+            Path.Combine(AppContext.BaseDirectory, CommandLinkModel.WindowsAliasFileName),
         };
         foreach (var candidate in candidates)
         {

@@ -523,6 +523,7 @@ public static class TrayFlyoutModel
                 ? new NativeContextMenuItem(s.Text("tray.action.stop-service"), TrayActionKind.StopDaemon, Enabled: !busy)
                 : new NativeContextMenuItem(s.Text("tray.action.start-service"), TrayActionKind.StartDaemon, Enabled: !busy),
             new NativeContextMenuItem(s.Text("popover.footer.open"), TrayActionKind.OpenBrowxai, Enabled: true),
+            new NativeContextMenuItem(s.Text("tray.action.open-wizard"), TrayActionKind.OpenWizard, Enabled: true),
         };
 
         if (snapshot.Helper.IsStoppable)

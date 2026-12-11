@@ -114,6 +114,25 @@ The Team ID and the notary keychain profile name come from the environment (`BRO
 9. Update the tap: put `browxai.rb` at `Casks/browxai.rb` in the tap repository (`kalebteccom/homebrew-tap` is the proposed name, the owner creates it once, see RFC 0012, "Homebrew"), then run `brew style --cask kalebteccom/tap/browxai` and `brew audit --cask --online kalebteccom/tap/browxai`. The audit needs up-to-date Command Line Tools. The generated cask is meant to pass both with no hand edit, so a style offense is a bug in `packaging/homebrew/browxai.rb` or `make-cask.sh`. On a Mac that has the previous release installed, run `brew upgrade --cask browxai`. Check that the app opens with no Gatekeeper warning, that `browxai doctor` shows the `macos-app` row as signed with the expected team id, and that earlier permission grants still apply.
 10. Record the run. Like a by-hand engine run in [`docs/ai-context/release-process/engine-evidence.md`](docs/ai-context/release-process/engine-evidence.md), a macOS app release writes down the macOS version it was verified on (`sw_vers -productVersion`), the architecture, the app version and the date, in the CHANGELOG line for the release. Never record a serial number, a hostname or a certificate name. An app release with no recorded run is `not run`.
 
+## Windows app (Microsoft Store MSIX, manual)
+
+The Windows native app ([RFC 0028](docs/rfcs/0028-windows-native-app.md)) ships
+as a Microsoft Store MSIX package with zero CI signing secrets and no signing
+certificate of ours. CI and local dev builds produce an unsigned MSIX with a
+placeholder package identity via `scripts/windows/build-msix-unsigned.ps1` and
+verify payload invariants via `scripts/windows/verify-msix-payload.mjs`.
+
+For an official Windows app release, the release operator builds locally from
+the signed release tag (or verifies every staged file against an attested
+`payload-manifest.sha256`), stamps the Store-reserved identity values locally,
+runs the hardware TPM seal-store test suite, uploads the unsigned package to
+Microsoft Partner Center (where Microsoft signs it during certification), and
+attaches the submitted `.msix.sha256` and Store listing URL to the GitHub
+Release. Follow the full operator procedure in
+[`docs/windows-store-submission.md`](docs/windows-store-submission.md) and the
+live hardware checklist in
+[`docs/ai-context/testing/windows-manual-checks.md`](docs/ai-context/testing/windows-manual-checks.md).
+
 ## Desktop helper artifacts (Linux and Windows, RFC 0016 D20)
 
 Linux (`linux-x64`, `linux-arm64`) and Windows (`win32-x64`) desktop helper binaries live in the Cargo workspace under `helpers/desktop/` and are outside the npm tarball. Until a release publishes signed helper artifacts, the pin slots in `src/engine/adapters/desktop/helper-pins.ts` stay `null` and `browxai desktop helper install` refuses with `desktop-helper-not-published`.

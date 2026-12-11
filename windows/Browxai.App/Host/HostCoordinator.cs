@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Browxai.App.Prompts;
 using Browxai.App.Settings;
 using Browxai.App.Tray;
+using Browxai.App.Wizard;
 using Browxai.Core;
 using Browxai.Platform.Windows;
 using Microsoft.UI.Dispatching;
@@ -52,6 +53,13 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private AwaitHumanWindow? _activeHumanWindow;
     private SettingsWindow? _settingsWindow;
     private SettingsHostBridge? _settingsBridge;
+    private WizardWindow? _wizardWindow;
+    private WizardHostBridge? _wizardBridge;
+    private readonly SetupRecordFileAdapter _setupRecordAdapter = new();
+    private readonly WindowsCommandLinkAdapter _commandLinkAdapter;
+    private SetupRecord? _setupRecord;
+    private string? _setupRecordIgnoredReason;
+    private bool _wizardFinishedLater;
     private CancellationTokenSource? _activeFactsCts;
     private readonly DesktopPromptProbeGate _promptProbeGate = new();
     private readonly SingleFlightSealHealthProber _liveSealProber = new();
@@ -82,6 +90,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _languageCode = LocalizedAppStrings.DetectInitialLanguageCode();
         _strings = LocalizedAppStrings.CreateDefault();
         (_packagingMode, _selfIdentity) = MsixStartupTaskBackend.DetectPackagingAndSelfIdentity();
+        _commandLinkAdapter = new WindowsCommandLinkAdapter(ownPackageFamilyName: _selfIdentity?.PackageFamilyName);
         _appVersion = ResolveAppVersion();
         _stateDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -160,6 +169,40 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private async Task InitializeBackgroundAsync()
     {
+        try
+        {
+            var recordRead = await Task.Run(() => _setupRecordAdapter.ReadCurrent()).ConfigureAwait(false);
+            var finishedLater = await Task.Run(() => _setupRecordAdapter.ReadFinishLaterFlag()).ConfigureAwait(false);
+            var loadedRecord = recordRead.State == SetupRecordReadState.Ok ? recordRead.Record : null;
+            var ignoredReason = recordRead.State == SetupRecordReadState.Ignored ? recordRead.IgnoredReason : null;
+
+            EnqueueUi(() =>
+            {
+                _setupRecord = loadedRecord;
+                _setupRecordIgnoredReason = ignoredReason;
+                _wizardFinishedLater = finishedLater;
+                if (ignoredReason is "malformed" or "invalid")
+                {
+                    _feedback = new TrayActionFeedback(
+                        LocalizedAppStrings.Render(_strings, "tray.feedback.setup-record-corrupt"),
+                        ActionTitle: LocalizedAppStrings.Render(_strings, "tray.action.open-wizard"),
+                        Action: TrayActionKind.OpenWizard);
+                }
+                if (loadedRecord?.Language?.Value is { } savedLang)
+                {
+                    SetLanguageForUi(savedLang.WireValue());
+                }
+                else
+                {
+                    RefreshTrayUi();
+                }
+            });
+        }
+        catch
+        {
+            // Fail cleanly to facts-only startup if setup-record cannot be read.
+        }
+
         if (_startupRegistration is not null)
         {
             var state = await _startupRegistration.QueryStateAsync().ConfigureAwait(false);
@@ -175,6 +218,32 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             await StartDaemonActionAsync().ConfigureAwait(false);
         }
+
+        // Default-on first-run wizard auto-open (RFC 0024 section 3 / RFC 0028 W4):
+        // opens only when !completedOnce && !finishedLater/skipped && no approval prompt active.
+        EnqueueUi(() =>
+        {
+            if (_disposed || _isShuttingDown)
+            {
+                return;
+            }
+            var approvalActive = _activeApprovalWindow is not null || _activeHumanWindow is not null;
+            if (WizardStateModel.ShouldAutoOpenWizard(
+                    _setupRecord,
+                    _wizardFinishedLater,
+                    approvalActive,
+                    setupRecordUnreadable: _setupRecordIgnoredReason is not null))
+            {
+                try
+                {
+                    OpenOrActivateWizardWindow(WindowsWizardOpenMode.FirstLaunch);
+                }
+                catch
+                {
+                    // Never break headless or tray startup if the wizard window cannot open.
+                }
+            }
+        });
     }
 
     private DaemonSupervisorConfig BuildSupervisorConfig()
@@ -229,17 +298,31 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         return null;
     }
 
-    private TrayStatusSnapshot BuildSnapshot() => new(
-        Daemon: _daemonState,
-        Helper: _helperState,
-        StartupMode: _packagingMode,
-        StartupState: _startupState,
-        AppVersion: _appVersion,
-        ReleaseChannel: _packagingMode == StartupRegistrationMode.MsixStartupTask ? "store" : "dev",
-        FirstRunCompleted: true,
-        SealKeyStrength: _sealKeyStrength,
-        SealFailureCode: _sealFailureCode,
-        ConfigReadOnly: _supervisor?.IsConfigReadOnly == true);
+    private TrayStatusSnapshot BuildSnapshot()
+    {
+        var summary = WizardStateModel.BuildFirstRunTraySummary(
+            new WindowsWizardFacts
+            {
+                Daemon = _daemonState,
+                ServiceAnswering = _daemonState.Status == DaemonRuntimeStatus.Running,
+                StartupMode = _packagingMode,
+                StartupState = _startupState,
+            },
+            _setupRecord);
+        return new TrayStatusSnapshot(
+            Daemon: _daemonState,
+            Helper: _helperState,
+            StartupMode: _packagingMode,
+            StartupState: _startupState,
+            AppVersion: _appVersion,
+            ReleaseChannel: _packagingMode == StartupRegistrationMode.MsixStartupTask ? "store" : "dev",
+            FirstRunCompleted: summary.FirstRunCompleted,
+            FirstRunCurrentStep: summary.CurrentStep,
+            FirstRunTotalSteps: summary.TotalSteps,
+            SealKeyStrength: _sealKeyStrength,
+            SealFailureCode: _sealFailureCode,
+            ConfigReadOnly: _supervisor?.IsConfigReadOnly == true);
+    }
 
     private void RefreshTrayUi()
     {
@@ -301,12 +384,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 break;
 
             case TrayActionKind.OpenWizard:
-                EnqueueUi(() =>
-                {
-                    var label = LocalizedAppStrings.Render(_strings, "tray.feedback.settings-coming-soon");
-                    _feedback = new TrayActionFeedback(label);
-                    RefreshTrayUi();
-                });
+                EnqueueUi(() => OpenOrActivateWizardWindow(WindowsWizardOpenMode.Resume));
                 break;
 
             case TrayActionKind.Quit:
@@ -957,7 +1035,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             resetKeyFamily: ResetTpmKeyFamilyForUiAsync,
             authenticateOwner: AuthenticateOwnerForUi,
             readUsage: () => _usageStore?.Read().Usage ?? DesktopAppUsage.Empty,
-            repairUserConfig: RepairUserConfigCapabilitiesForUiAsync);
+            repairUserConfig: RepairUserConfigCapabilitiesForUiAsync,
+            openSetupWizard: review => EnqueueUi(() => OpenOrActivateWizardWindow(
+                review ? WindowsWizardOpenMode.Review : WindowsWizardOpenMode.Resume)),
+            commandLinkAdapter: _commandLinkAdapter,
+            setupRecordAdapter: _setupRecordAdapter);
 
         var window = new SettingsWindow(bridge, initialPane);
         window.Closed += (_, _) =>
@@ -973,11 +1055,84 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         window.Activate();
     }
 
+    private void OpenOrActivateWizardWindow(WindowsWizardOpenMode mode)
+    {
+        if (_disposed || _isShuttingDown)
+        {
+            return;
+        }
+
+        _flyoutWindow?.BeginModalPrompt();
+        _flyoutWindow?.EndModalPrompt();
+
+        if (_wizardWindow is { } existing)
+        {
+            existing.ReopenWithMode(mode);
+            existing.Activate();
+            return;
+        }
+
+        var bridge = new WizardHostBridge(
+            getStrings: () => _strings,
+            getLanguageCode: () => _languageCode,
+            setLanguageCode: SetLanguageForUi,
+            setupRecordAdapter: _setupRecordAdapter,
+            commandLinkAdapter: _commandLinkAdapter,
+            selfIdentity: _selfIdentity,
+            startupMode: _packagingMode,
+            isConfigReadOnly: () => _supervisor?.IsConfigReadOnly == true,
+            getDaemonState: () => _daemonState,
+            getOperatorChannelState: () => (_boundOperatorServer?.IsReady == true, _boundOperatorServer is not null),
+            queryStartupState: QueryStartupStateForUiAsync,
+            applyStartupToggle: ApplyStartupToggleForSettingsAsync,
+            openWindowsStartupSettings: _ => OpenWindowsSettingsUriAsync(StartupTaskModel.WindowsStartupSettingsUri),
+            startDaemon: _ => StartDaemonActionAsync(),
+            readSettings: ReadSettingsForUiAsync,
+            writeSettings: WriteSettingsForUiAsync,
+            authenticateOwner: AuthenticateOwnerForUi,
+            onSetupStateChanged: () => ObserveTask(RefreshSetupRecordStateAsync()));
+
+        var window = new WizardWindow(bridge, mode);
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_wizardWindow, window))
+            {
+                _wizardWindow = null;
+                _wizardBridge = null;
+            }
+            ObserveTask(RefreshSetupRecordStateAsync());
+        };
+        _wizardBridge = bridge;
+        _wizardWindow = window;
+        window.Activate();
+    }
+
+    private async Task RefreshSetupRecordStateAsync()
+    {
+        try
+        {
+            var recordRead = await Task.Run(() => _setupRecordAdapter.ReadCurrent()).ConfigureAwait(false);
+            var finishedLater = await Task.Run(() => _setupRecordAdapter.ReadFinishLaterFlag()).ConfigureAwait(false);
+            EnqueueUi(() =>
+            {
+                _setupRecord = recordRead.State == SetupRecordReadState.Ok ? recordRead.Record : null;
+                _setupRecordIgnoredReason = recordRead.State == SetupRecordReadState.Ignored ? recordRead.IgnoredReason : null;
+                _wizardFinishedLater = finishedLater;
+                RefreshTrayUi();
+            });
+        }
+        catch
+        {
+            // Keep prior cached setup state on transient read error.
+        }
+    }
+
     private void SetLanguageForUi(string languageCode)
     {
         var normalized = string.Equals(languageCode, "es", StringComparison.OrdinalIgnoreCase) ? "es" : "en";
         _languageCode = normalized;
         _strings = LocalizedAppStrings.CreateForLanguage(normalized);
+        _wizardBridge?.NotifyLanguageChanged();
         RefreshTrayUi();
     }
 
@@ -1552,6 +1707,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             DismissActivePromptOnDisconnect();
             UnbindOperatorPipeServer();
             CloseActiveModals(abandoned: true);
+            _wizardWindow?.Close();
+            _wizardWindow = null;
+            _wizardBridge = null;
             _settingsWindow?.Close();
             _settingsWindow = null;
             _flyoutWindow?.PrepareForShutdown();

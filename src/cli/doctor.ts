@@ -27,6 +27,7 @@ import { toolListRow } from "./doctor-tool-list.js";
 import { toolProfileRow } from "./doctor-tool-profile.js";
 import { chromiumSandboxRow } from "./doctor-chromium-sandbox.js";
 import { macosAppCheckDetailed } from "./doctor-macos-daemon.js";
+import { windowsAppCheck } from "./doctor-windows-app.js";
 import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
 import { androidDeviceChecks, androidPinchChecks } from "./doctor-android-device.js";
@@ -209,6 +210,12 @@ export async function runDoctor(
   // Informational: it warns, it never fails doctor.
   const macosApp = await macosAppCheckDetailed({ verbose: opts.verbose, lang });
   if (macosApp) checks.push(macosApp.row);
+
+  // 1b2. Windows only: MSIX package state, signature kind, StartupTask status,
+  // seal key strength, and daemon pipe reachability (RFC 0028 section 7.3).
+  // Informational or warning only; never fails doctor.
+  const windowsApp = await windowsAppCheck();
+  if (windowsApp) checks.push(windowsApp);
 
   // 1c. Whether browxai runs from a runtime directory that updates it, and what
   // that runtime's updater last found. Reads local files only.

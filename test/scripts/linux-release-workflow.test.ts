@@ -205,11 +205,13 @@ describe("packaging/node-pins.json", () => {
       "darwin-x64",
       "linux-arm64",
       "linux-x64",
+      "win-x64",
     ]);
     for (const [target, entry] of Object.entries(pins.tarballs)) {
       expect(entry.sha256, target).toMatch(/^[0-9a-f]{64}$/);
+      const extPattern = target.startsWith("win-") ? "\\.zip" : "\\.tar\\.(xz|gz)";
       expect(entry.filename, target).toMatch(
-        new RegExp(`^node-v${pins.version.replaceAll(".", "\\.")}-${target}\\.tar\\.(xz|gz)$`),
+        new RegExp(`^node-v${pins.version.replaceAll(".", "\\.")}-${target}${extPattern}$`),
       );
     }
   });
