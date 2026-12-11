@@ -147,6 +147,12 @@ Using native GitHub-hosted runners (`ubuntu-24.04` and `ubuntu-24.04-arm`) lets 
 
 **libc floor:** official Node 26 Linux builds link dynamically against glibc >= 2.28 and `libstdc++` >= 6.0.25. Alpine Linux and other musl-based distributions are explicitly unsupported by the tarball installer in v1; users on Alpine install the npm package or use a glibc-based container image.
 
+**System libraries (prerequisites).** The official `node-v26.13.1-linux-x64` binary lists these shared libraries as needed (read from its ELF dynamic section on 2026-12-11): `libatomic.so.1`, `libstdc++.so.6`, `libgcc_s.so.1`, and the glibc set (`libc`, `libm`, `libdl`, `libpthread`, with symbol versions up to `GLIBC_2.28`). A minimal image can lack any of them. `libatomic` is the one that bites: it ships as `libatomic1` on Debian and Ubuntu and `libatomic` on Fedora and RHEL, and a fresh `debian:bookworm-slim` does not have it. The installer therefore runs the staged `node --version` before it moves `current`. A missing library fails the install with the library and package named, and any other start failure prints Node's own message. Either way it exits 1, removes what it staged and leaves an earlier install as it was.
+
+**Finding, 2026-12-11.** The first run of `linux-artifact-dry-run.yml` on `main` (run 48795396179, merge `e9dd8bcb`) installed cleanly in `debian:bookworm-slim` and every install check passed, then `node/bin/node` failed with `libatomic.so.1: cannot open shared object file` (exit 127). `install.sh` had reported success for a Node that could not start. The check above and a container scenario that installs without `libatomic` first, then with it, close that gap.
+
+**Another pinned build.** The unofficial `node-v26.13.1-linux-x64-glibc-217` build (`unofficial-builds.nodejs.org`) lists only the glibc set as needed (`libc`, `libm`, `libdl`, `libpthread`, `ld-linux`, up to `GLIBC_2.17`), so it would avoid `libatomic`, `libstdc++` and `libgcc_s` and lower the glibc floor. It is outside the official `nodejs.org/dist` release and its signed `SHASUMS256.txt`, so switching needs its own decision on trust and on the pin process in `RELEASING.md`. This change keeps the official build.
+
 ### 3.2 Deterministic packing and double-build verification
 
 Reproducibility covers two layers:

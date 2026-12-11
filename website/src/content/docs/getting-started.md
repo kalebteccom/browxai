@@ -136,7 +136,18 @@ The installer:
   profile alone;
 - verifies the SHA-256 of the release tarball, and when the GitHub CLI (`gh`) is
   installed and signed in, also runs `gh attestation verify`. Without `gh` it
-  says so, and only the SHA-256 protected the download.
+  says so, and only the SHA-256 protected the download;
+- starts the bundled Node once (`node --version`) before it switches to the new
+  version. If that fails it installs nothing, leaves any earlier install as it
+  was, and says why.
+
+The bundled Node is the official glibc build. It needs glibc 2.28 or later, so
+Alpine and other musl distributions are not supported (use the npm package
+there). A minimal image can also lack the system libraries it links:
+`libatomic` (package `libatomic1` on Debian and Ubuntu, `libatomic` on Fedora
+and RHEL), plus `libstdc++` and `libgcc`, which most images already have. On a
+bare `debian:bookworm-slim`, run `apt-get install libatomic1` first. The
+installer names the missing library when Node cannot start.
 
 ## Wire it into an MCP client
 

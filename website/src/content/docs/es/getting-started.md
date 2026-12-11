@@ -144,7 +144,19 @@ El instalador:
   de shell;
 - verifica el SHA-256 del tarball de la versión y, cuando la CLI de GitHub (`gh`)
   está instalada y con sesión iniciada, también ejecuta `gh attestation verify`.
-  Sin `gh` lo indica, y solo el SHA-256 protegió la descarga.
+  Sin `gh` lo indica, y solo el SHA-256 protegió la descarga;
+- arranca una vez el Node incluido (`node --version`) antes de cambiar a la
+  versión nueva. Si falla, no instala nada, deja intacta cualquier instalación
+  anterior y explica el motivo.
+
+El Node incluido es la compilación oficial con glibc. Necesita glibc 2.28 o
+posterior, así que Alpine y otras distribuciones con musl no son compatibles
+(usa el paquete de npm ahí). Una imagen mínima también puede carecer de las
+bibliotecas del sistema que enlaza: `libatomic` (paquete `libatomic1` en Debian
+y Ubuntu, `libatomic` en Fedora y RHEL), además de `libstdc++` y `libgcc`, que
+la mayoría de las imágenes ya traen. En un `debian:bookworm-slim` limpio,
+ejecuta antes `apt-get install libatomic1`. El instalador nombra la biblioteca
+que falta cuando Node no arranca.
 
 ## Conéctalo a un cliente MCP
 
