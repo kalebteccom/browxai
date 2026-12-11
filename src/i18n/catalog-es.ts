@@ -892,6 +892,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.action.stop-helper": "Detener ayudante de escritorio",
   "tray.action.quit-app": "Salir de Browxai",
   "tray.action.open-startup-settings": "Abrir inicio en Configuración",
+  "tray.action.open-wizard": "Guía de configuración...",
   "tray.row.service": "Servicio en segundo plano",
   "tray.row.helper": "Ayudante de escritorio",
   "tray.row.startup": "Iniciar al entrar en Windows",
@@ -924,8 +925,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.feedback.service-start-failed":
     "No se pudo iniciar el servicio de Browxai. Inténtalo de nuevo.",
   "tray.feedback.channel-rejected": "Se bloqueó una conexión en segundo plano por tu seguridad.",
-  "tray.feedback.settings-coming-soon":
-    "Los ajustes completos aún no están disponibles en esta versión de prueba.",
   "tray.a11y.service-toggle": "Activar o desactivar el servicio en segundo plano de Browxai",
   "tray.a11y.toggle-on": "Activado",
   "tray.a11y.toggle-off": "Desactivado",
@@ -1509,7 +1508,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.general.language-es": "Español",
   "windows.settings.general.setup-title": "Configurar de nuevo",
   "windows.settings.general.setup-desc":
-    "La configuración inicial guiada aún no está disponible en esta compilación.",
+    "Repasa la configuración guiada de Browxai para revisar el servicio, las herramientas de IA, las capacidades y la herramienta de línea de comandos.",
+  "windows.settings.general.setup-button": "Abrir asistente de configuración",
   "windows.settings.general.updates-title": "Actualizaciones",
   "windows.settings.general.updates-desc":
     "Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.",
@@ -1622,6 +1622,46 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Permitir conexión de ayudante de escritorio sin firma",
   "windows.settings.title.trust-android-pinch-dex-path":
     "Anulación del paquete ayudante de Android",
+
+  // Asistente inicial de Windows (es-ES, tuteo)
+  "windows.wizard.welcome.summary":
+    "Browxai permite a tus herramientas de IA usar un navegador y, con tu permiso, las apps de este PC con Windows.",
+  "windows.wizard.welcome.updates-title": "Actualizaciones",
+  "windows.wizard.welcome.updates-note":
+    "Las instalaciones de Microsoft Store reciben actualizaciones automáticamente. Las copias independientes mantienen la versión que instalaste.",
+  "windows.wizard.service.startup-note":
+    "Opcional: activa Iniciar al entrar en Windows para que Browxai esté listo al abrir tu sesión.",
+  "windows.wizard.clients.intro":
+    "Conecta Browxai a una herramienta de IA instalada en este PC. Nada cambia hasta que eliges Conectar.",
+  "windows.wizard.consent.desktop-subtitle":
+    "Permite que los agentes pidan leer y controlar las apps de Windows que autorices. Al activar esto te pedirá Windows Hello o tu contraseña de Windows.",
+  "windows.wizard.consent.approvals-line-2":
+    "Algunas respuestas y ajustes te pedirán Windows Hello o tu contraseña de Windows.",
+  "windows.wizard.consent.confirm-on-body":
+    "Los agentes conectados a Browxai podrán pedir leer o controlar las apps de Windows que autorices. Browxai siempre te preguntará antes de abrir una app.",
+  "windows.wizard.consent.auth-reason":
+    "confirmar la activación de apps de escritorio en Windows para Browxai",
+  "windows.wizard.example.title": "¿Dejar que la IA abra {appName}?",
+  "windows.wizard.example.identity": "notepad.exe (Firmado por Example Publisher)",
+  "windows.wizard.example.body":
+    "Solicitado por {session}: {summary}. En una solicitud real, Windows Hello o tu contraseña de Windows confirman Permitir.",
+  "windows.wizard.example.feedback-allow":
+    "Solo ejemplo: pulsaste Permitir. No se aprobó ninguna solicitud ni se guardó nada.",
+  "windows.wizard.example.feedback-deny":
+    "Solo ejemplo: pulsaste Denegar. No se envió ninguna solicitud ni se guardó nada.",
+  "windows.wizard.command.headline": "Usa browxai en PowerShell o Símbolo del sistema",
+  "windows.wizard.command.status-alias":
+    "browxai está listo para ejecutarse en PowerShell mediante el alias de app de Windows.",
+  "windows.wizard.command.status-user-bin":
+    "browxai está listo para ejecutarse en PowerShell desde tu carpeta personal de Browxai.",
+  "windows.wizard.command.can-install":
+    "Añade un comando browxai en tu carpeta personal de Browxai y lo agrega a tu PATH de usuario.",
+  "windows.wizard.command.installed":
+    "Se instaló browxai en tu carpeta personal de Browxai. Abre una nueva ventana de terminal para usarlo.",
+  "windows.wizard.command.unavailable":
+    "No se encontró el lanzador integrado de browxai en esta copia de Browxai.",
+  "windows.wizard.command.shadowed-summary":
+    "Otro comando browxai aparece antes en tu PATH, así que Browxai no lo modificó.",
 
   ...DESKTOP_ES,
 };

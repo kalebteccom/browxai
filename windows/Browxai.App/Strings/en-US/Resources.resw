@@ -1542,6 +1542,9 @@
   <data name="tray.action.open-startup-settings" xml:space="preserve">
     <value>Open Startup Settings</value>
   </data>
+  <data name="tray.action.open-wizard" xml:space="preserve">
+    <value>Setup guide...</value>
+  </data>
   <data name="tray.row.service" xml:space="preserve">
     <value>Background service</value>
   </data>
@@ -1622,9 +1625,6 @@
   </data>
   <data name="tray.feedback.channel-rejected" xml:space="preserve">
     <value>A background connection was blocked for your safety.</value>
-  </data>
-  <data name="tray.feedback.settings-coming-soon" xml:space="preserve">
-    <value>Companion settings are not available in this preview build yet.</value>
   </data>
   <data name="tray.a11y.service-toggle" xml:space="preserve">
     <value>Toggle Browxai background service</value>
@@ -2842,7 +2842,10 @@
     <value>Set up again</value>
   </data>
   <data name="windows.settings.general.setup-desc" xml:space="preserve">
-    <value>Guided first-run setup is not available in this build yet.</value>
+    <value>Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.</value>
+  </data>
+  <data name="windows.settings.general.setup-button" xml:space="preserve">
+    <value>Open setup wizard</value>
   </data>
   <data name="windows.settings.general.updates-title" xml:space="preserve">
     <value>Updates</value>
@@ -3128,6 +3131,69 @@
   </data>
   <data name="windows.settings.title.trust-android-pinch-dex-path" xml:space="preserve">
     <value>Android helper package override</value>
+  </data>
+  <data name="windows.wizard.welcome.summary" xml:space="preserve">
+    <value>Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.</value>
+  </data>
+  <data name="windows.wizard.welcome.updates-title" xml:space="preserve">
+    <value>Updates</value>
+  </data>
+  <data name="windows.wizard.welcome.updates-note" xml:space="preserve">
+    <value>Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.</value>
+  </data>
+  <data name="windows.wizard.service.startup-note" xml:space="preserve">
+    <value>Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.</value>
+  </data>
+  <data name="windows.wizard.clients.intro" xml:space="preserve">
+    <value>Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.</value>
+  </data>
+  <data name="windows.wizard.consent.desktop-subtitle" xml:space="preserve">
+    <value>Let agents ask to read and control Windows apps you allow. Turning this on asks for Windows Hello or your Windows password.</value>
+  </data>
+  <data name="windows.wizard.consent.approvals-line-2" xml:space="preserve">
+    <value>Some answers and settings ask for Windows Hello or your Windows password.</value>
+  </data>
+  <data name="windows.wizard.consent.confirm-on-body" xml:space="preserve">
+    <value>Agents connected to Browxai will be able to ask to read or control Windows apps you allow. Browxai still asks before opening an app.</value>
+  </data>
+  <data name="windows.wizard.consent.auth-reason" xml:space="preserve">
+    <value>confirm turning on Windows desktop apps for Browxai</value>
+  </data>
+  <data name="windows.wizard.example.title" xml:space="preserve">
+    <value>Let AI open {appName}?</value>
+  </data>
+  <data name="windows.wizard.example.identity" xml:space="preserve">
+    <value>notepad.exe (Signed by Example Publisher)</value>
+  </data>
+  <data name="windows.wizard.example.body" xml:space="preserve">
+    <value>Requested by {session}: {summary}. On a real request, Windows Hello or your Windows password confirms Allow.</value>
+  </data>
+  <data name="windows.wizard.example.feedback-allow" xml:space="preserve">
+    <value>Example only: you pressed Allow. No request was approved and nothing was saved.</value>
+  </data>
+  <data name="windows.wizard.example.feedback-deny" xml:space="preserve">
+    <value>Example only: you pressed Deny. No request was sent and nothing was saved.</value>
+  </data>
+  <data name="windows.wizard.command.headline" xml:space="preserve">
+    <value>Use browxai in PowerShell or Command Prompt</value>
+  </data>
+  <data name="windows.wizard.command.status-alias" xml:space="preserve">
+    <value>browxai is ready to run in PowerShell through the Windows app alias.</value>
+  </data>
+  <data name="windows.wizard.command.status-user-bin" xml:space="preserve">
+    <value>browxai is ready to run in PowerShell from your personal Browxai folder.</value>
+  </data>
+  <data name="windows.wizard.command.can-install" xml:space="preserve">
+    <value>Adds a browxai command in your personal Browxai folder and adds it to your user PATH.</value>
+  </data>
+  <data name="windows.wizard.command.installed" xml:space="preserve">
+    <value>Installed browxai in your personal Browxai folder. Open a new terminal window to use it.</value>
+  </data>
+  <data name="windows.wizard.command.unavailable" xml:space="preserve">
+    <value>The bundled browxai launcher was not found in this copy of Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.shadowed-summary" xml:space="preserve">
+    <value>Another browxai command already comes first on your PATH, so Browxai left it alone.</value>
   </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>Let AI use {appName}?</value>

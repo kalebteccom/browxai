@@ -872,6 +872,7 @@ export const EN = {
   "tray.action.stop-helper": "Stop Desktop Helper",
   "tray.action.quit-app": "Quit Browxai",
   "tray.action.open-startup-settings": "Open Startup Settings",
+  "tray.action.open-wizard": "Setup guide...",
   "tray.row.service": "Background service",
   "tray.row.helper": "Desktop helper",
   "tray.row.startup": "Start at logon",
@@ -901,8 +902,6 @@ export const EN = {
   "tray.feedback.helper-stopped": "Desktop helper stopped.",
   "tray.feedback.service-start-failed": "Couldn't start the Browxai service. Try again.",
   "tray.feedback.channel-rejected": "A background connection was blocked for your safety.",
-  "tray.feedback.settings-coming-soon":
-    "Companion settings are not available in this preview build yet.",
   "tray.a11y.service-toggle": "Toggle Browxai background service",
   "tray.a11y.toggle-on": "On",
   "tray.a11y.toggle-off": "Off",
@@ -1468,7 +1467,8 @@ export const EN = {
   "windows.settings.general.language-es": "Spanish (Español)",
   "windows.settings.general.setup-title": "Set up again",
   "windows.settings.general.setup-desc":
-    "Guided first-run setup is not available in this build yet.",
+    "Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.",
+  "windows.settings.general.setup-button": "Open setup wizard",
   "windows.settings.general.updates-title": "Updates",
   "windows.settings.general.updates-desc":
     "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
@@ -1568,6 +1568,45 @@ export const EN = {
   "windows.settings.title.trust-desktop-helper-allow-unsigned-peer":
     "Allow unsigned desktop helper connection",
   "windows.settings.title.trust-android-pinch-dex-path": "Android helper package override",
+
+  // Windows First-Run Experience Wizard (RFC 0024 / RFC 0028 W4)
+  "windows.wizard.welcome.summary":
+    "Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.",
+  "windows.wizard.welcome.updates-title": "Updates",
+  "windows.wizard.welcome.updates-note":
+    "Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.",
+  "windows.wizard.service.startup-note":
+    "Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.",
+  "windows.wizard.clients.intro":
+    "Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.",
+  "windows.wizard.consent.desktop-subtitle":
+    "Let agents ask to read and control Windows apps you allow. Turning this on asks for Windows Hello or your Windows password.",
+  "windows.wizard.consent.approvals-line-2":
+    "Some answers and settings ask for Windows Hello or your Windows password.",
+  "windows.wizard.consent.confirm-on-body":
+    "Agents connected to Browxai will be able to ask to read or control Windows apps you allow. Browxai still asks before opening an app.",
+  "windows.wizard.consent.auth-reason": "confirm turning on Windows desktop apps for Browxai",
+  "windows.wizard.example.title": "Let AI open {appName}?",
+  "windows.wizard.example.identity": "notepad.exe (Signed by Example Publisher)",
+  "windows.wizard.example.body":
+    "Requested by {session}: {summary}. On a real request, Windows Hello or your Windows password confirms Allow.",
+  "windows.wizard.example.feedback-allow":
+    "Example only: you pressed Allow. No request was approved and nothing was saved.",
+  "windows.wizard.example.feedback-deny":
+    "Example only: you pressed Deny. No request was sent and nothing was saved.",
+  "windows.wizard.command.headline": "Use browxai in PowerShell or Command Prompt",
+  "windows.wizard.command.status-alias":
+    "browxai is ready to run in PowerShell through the Windows app alias.",
+  "windows.wizard.command.status-user-bin":
+    "browxai is ready to run in PowerShell from your personal Browxai folder.",
+  "windows.wizard.command.can-install":
+    "Adds a browxai command in your personal Browxai folder and adds it to your user PATH.",
+  "windows.wizard.command.installed":
+    "Installed browxai in your personal Browxai folder. Open a new terminal window to use it.",
+  "windows.wizard.command.unavailable":
+    "The bundled browxai launcher was not found in this copy of Browxai.",
+  "windows.wizard.command.shadowed-summary":
+    "Another browxai command already comes first on your PATH, so Browxai left it alone.",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

@@ -1542,6 +1542,9 @@
   <data name="tray.action.open-startup-settings" xml:space="preserve">
     <value>Abrir inicio en Configuración</value>
   </data>
+  <data name="tray.action.open-wizard" xml:space="preserve">
+    <value>Guía de configuración...</value>
+  </data>
   <data name="tray.row.service" xml:space="preserve">
     <value>Servicio en segundo plano</value>
   </data>
@@ -1622,9 +1625,6 @@
   </data>
   <data name="tray.feedback.channel-rejected" xml:space="preserve">
     <value>Se bloqueó una conexión en segundo plano por tu seguridad.</value>
-  </data>
-  <data name="tray.feedback.settings-coming-soon" xml:space="preserve">
-    <value>Los ajustes completos aún no están disponibles en esta versión de prueba.</value>
   </data>
   <data name="tray.a11y.service-toggle" xml:space="preserve">
     <value>Activar o desactivar el servicio en segundo plano de Browxai</value>
@@ -2842,7 +2842,10 @@
     <value>Configurar de nuevo</value>
   </data>
   <data name="windows.settings.general.setup-desc" xml:space="preserve">
-    <value>La configuración inicial guiada aún no está disponible en esta compilación.</value>
+    <value>Repasa la configuración guiada de Browxai para revisar el servicio, las herramientas de IA, las capacidades y la herramienta de línea de comandos.</value>
+  </data>
+  <data name="windows.settings.general.setup-button" xml:space="preserve">
+    <value>Abrir asistente de configuración</value>
   </data>
   <data name="windows.settings.general.updates-title" xml:space="preserve">
     <value>Actualizaciones</value>
@@ -3128,6 +3131,69 @@
   </data>
   <data name="windows.settings.title.trust-android-pinch-dex-path" xml:space="preserve">
     <value>Anulación del paquete ayudante de Android</value>
+  </data>
+  <data name="windows.wizard.welcome.summary" xml:space="preserve">
+    <value>Browxai permite a tus herramientas de IA usar un navegador y, con tu permiso, las apps de este PC con Windows.</value>
+  </data>
+  <data name="windows.wizard.welcome.updates-title" xml:space="preserve">
+    <value>Actualizaciones</value>
+  </data>
+  <data name="windows.wizard.welcome.updates-note" xml:space="preserve">
+    <value>Las instalaciones de Microsoft Store reciben actualizaciones automáticamente. Las copias independientes mantienen la versión que instalaste.</value>
+  </data>
+  <data name="windows.wizard.service.startup-note" xml:space="preserve">
+    <value>Opcional: activa Iniciar al entrar en Windows para que Browxai esté listo al abrir tu sesión.</value>
+  </data>
+  <data name="windows.wizard.clients.intro" xml:space="preserve">
+    <value>Conecta Browxai a una herramienta de IA instalada en este PC. Nada cambia hasta que eliges Conectar.</value>
+  </data>
+  <data name="windows.wizard.consent.desktop-subtitle" xml:space="preserve">
+    <value>Permite que los agentes pidan leer y controlar las apps de Windows que autorices. Al activar esto te pedirá Windows Hello o tu contraseña de Windows.</value>
+  </data>
+  <data name="windows.wizard.consent.approvals-line-2" xml:space="preserve">
+    <value>Algunas respuestas y ajustes te pedirán Windows Hello o tu contraseña de Windows.</value>
+  </data>
+  <data name="windows.wizard.consent.confirm-on-body" xml:space="preserve">
+    <value>Los agentes conectados a Browxai podrán pedir leer o controlar las apps de Windows que autorices. Browxai siempre te preguntará antes de abrir una app.</value>
+  </data>
+  <data name="windows.wizard.consent.auth-reason" xml:space="preserve">
+    <value>confirmar la activación de apps de escritorio en Windows para Browxai</value>
+  </data>
+  <data name="windows.wizard.example.title" xml:space="preserve">
+    <value>¿Dejar que la IA abra {appName}?</value>
+  </data>
+  <data name="windows.wizard.example.identity" xml:space="preserve">
+    <value>notepad.exe (Firmado por Example Publisher)</value>
+  </data>
+  <data name="windows.wizard.example.body" xml:space="preserve">
+    <value>Solicitado por {session}: {summary}. En una solicitud real, Windows Hello o tu contraseña de Windows confirman Permitir.</value>
+  </data>
+  <data name="windows.wizard.example.feedback-allow" xml:space="preserve">
+    <value>Solo ejemplo: pulsaste Permitir. No se aprobó ninguna solicitud ni se guardó nada.</value>
+  </data>
+  <data name="windows.wizard.example.feedback-deny" xml:space="preserve">
+    <value>Solo ejemplo: pulsaste Denegar. No se envió ninguna solicitud ni se guardó nada.</value>
+  </data>
+  <data name="windows.wizard.command.headline" xml:space="preserve">
+    <value>Usa browxai en PowerShell o Símbolo del sistema</value>
+  </data>
+  <data name="windows.wizard.command.status-alias" xml:space="preserve">
+    <value>browxai está listo para ejecutarse en PowerShell mediante el alias de app de Windows.</value>
+  </data>
+  <data name="windows.wizard.command.status-user-bin" xml:space="preserve">
+    <value>browxai está listo para ejecutarse en PowerShell desde tu carpeta personal de Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.can-install" xml:space="preserve">
+    <value>Añade un comando browxai en tu carpeta personal de Browxai y lo agrega a tu PATH de usuario.</value>
+  </data>
+  <data name="windows.wizard.command.installed" xml:space="preserve">
+    <value>Se instaló browxai en tu carpeta personal de Browxai. Abre una nueva ventana de terminal para usarlo.</value>
+  </data>
+  <data name="windows.wizard.command.unavailable" xml:space="preserve">
+    <value>No se encontró el lanzador integrado de browxai en esta copia de Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.shadowed-summary" xml:space="preserve">
+    <value>Otro comando browxai aparece antes en tu PATH, así que Browxai no lo modificó.</value>
   </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>¿Permitir usar {appName}?</value>

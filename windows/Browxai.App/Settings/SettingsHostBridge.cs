@@ -119,6 +119,7 @@ public interface ISettingsHostBridge
         nint parentHwnd,
         CancellationToken ct = default);
     Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default);
+    void OpenSetupWizard(bool reviewMode = true);
 }
 
 /// <summary>
@@ -154,6 +155,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
     private readonly Func<DesktopAppUsage> _readUsage;
     private readonly Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? _repairUserConfig;
+    private readonly Action<bool>? _openSetupWizard;
 
     private readonly ConfigJsonRepairAdapter? _configRepairAdapter;
     private readonly McpClientConfigAdapter _mcpClientAdapter;
@@ -195,7 +197,8 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> resetKeyFamily,
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
         Func<DesktopAppUsage> readUsage,
-        Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? repairUserConfig = null)
+        Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? repairUserConfig = null,
+        Action<bool>? openSetupWizard = null)
     {
         _getStrings = getStrings;
         _getLanguageCode = getLanguageCode;
@@ -224,6 +227,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         _authenticateOwner = authenticateOwner;
         _readUsage = readUsage;
         _repairUserConfig = repairUserConfig;
+        _openSetupWizard = openSetupWizard;
 
         var defaultConfigPath = ConfigJsonRepairAdapter.ResolveDefaultUserConfigPath();
         _configRepairAdapter = !string.IsNullOrWhiteSpace(defaultConfigPath)
@@ -477,6 +481,9 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
 
     public Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default) =>
         _openWindowsStartupSettings(ct);
+
+    public void OpenSetupWizard(bool reviewMode = true) =>
+        _openSetupWizard?.Invoke(reviewMode);
 
     private IReadOnlyList<DoctorFindingSpec> EvaluateDoctorFindings(
         DaemonSettings fileSettings,

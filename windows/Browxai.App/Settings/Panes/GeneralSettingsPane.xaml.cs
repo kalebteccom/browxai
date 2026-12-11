@@ -90,9 +90,13 @@ public sealed partial class GeneralSettingsPane : UserControl
             null,
             langRow));
 
+        var openWizardBtn = SettingsPaneHelpers.MakeButton(
+            LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-button"),
+            () => _bridge.OpenSetupWizard(reviewMode: true));
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-desc")));
+            LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-desc"),
+            openWizardBtn));
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.general.updates-title"),

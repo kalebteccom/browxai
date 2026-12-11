@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1222;
+    public const int KeyCount = 1244;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1222, StringComparer.Ordinal)
+        new Dictionary<string, string>(1244, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -521,6 +521,7 @@ public sealed class AppStrings
             ["tray.action.stop-helper"] = "tray.action.stop-helper",
             ["tray.action.quit-app"] = "tray.action.quit-app",
             ["tray.action.open-startup-settings"] = "tray.action.open-startup-settings",
+            ["tray.action.open-wizard"] = "tray.action.open-wizard",
             ["tray.row.service"] = "tray.row.service",
             ["tray.row.helper"] = "tray.row.helper",
             ["tray.row.startup"] = "tray.row.startup",
@@ -548,7 +549,6 @@ public sealed class AppStrings
             ["tray.feedback.helper-stopped"] = "tray.feedback.helper-stopped",
             ["tray.feedback.service-start-failed"] = "tray.feedback.service-start-failed",
             ["tray.feedback.channel-rejected"] = "tray.feedback.channel-rejected",
-            ["tray.feedback.settings-coming-soon"] = "tray.feedback.settings-coming-soon",
             ["tray.a11y.service-toggle"] = "tray.a11y.service-toggle",
             ["tray.a11y.toggle-on"] = "tray.a11y.toggle-on",
             ["tray.a11y.toggle-off"] = "tray.a11y.toggle-off",
@@ -955,6 +955,7 @@ public sealed class AppStrings
             ["windows.settings.general.language-es"] = "windows.settings.general.language-es",
             ["windows.settings.general.setup-title"] = "windows.settings.general.setup-title",
             ["windows.settings.general.setup-desc"] = "windows.settings.general.setup-desc",
+            ["windows.settings.general.setup-button"] = "windows.settings.general.setup-button",
             ["windows.settings.general.updates-title"] = "windows.settings.general.updates-title",
             ["windows.settings.general.updates-desc"] = "windows.settings.general.updates-desc",
             ["windows.settings.title.capabilities-enabled"] = "windows.settings.title.capabilities-enabled",
@@ -1050,6 +1051,27 @@ public sealed class AppStrings
             ["windows.settings.title.trust-desktop-helper-pipe"] = "windows.settings.title.trust-desktop-helper-pipe",
             ["windows.settings.title.trust-desktop-helper-allow-unsigned-peer"] = "windows.settings.title.trust-desktop-helper-allow-unsigned-peer",
             ["windows.settings.title.trust-android-pinch-dex-path"] = "windows.settings.title.trust-android-pinch-dex-path",
+            ["windows.wizard.welcome.summary"] = "windows.wizard.welcome.summary",
+            ["windows.wizard.welcome.updates-title"] = "windows.wizard.welcome.updates-title",
+            ["windows.wizard.welcome.updates-note"] = "windows.wizard.welcome.updates-note",
+            ["windows.wizard.service.startup-note"] = "windows.wizard.service.startup-note",
+            ["windows.wizard.clients.intro"] = "windows.wizard.clients.intro",
+            ["windows.wizard.consent.desktop-subtitle"] = "windows.wizard.consent.desktop-subtitle",
+            ["windows.wizard.consent.approvals-line-2"] = "windows.wizard.consent.approvals-line-2",
+            ["windows.wizard.consent.confirm-on-body"] = "windows.wizard.consent.confirm-on-body",
+            ["windows.wizard.consent.auth-reason"] = "windows.wizard.consent.auth-reason",
+            ["windows.wizard.example.title"] = "windows.wizard.example.title",
+            ["windows.wizard.example.identity"] = "windows.wizard.example.identity",
+            ["windows.wizard.example.body"] = "windows.wizard.example.body",
+            ["windows.wizard.example.feedback-allow"] = "windows.wizard.example.feedback-allow",
+            ["windows.wizard.example.feedback-deny"] = "windows.wizard.example.feedback-deny",
+            ["windows.wizard.command.headline"] = "windows.wizard.command.headline",
+            ["windows.wizard.command.status-alias"] = "windows.wizard.command.status-alias",
+            ["windows.wizard.command.status-user-bin"] = "windows.wizard.command.status-user-bin",
+            ["windows.wizard.command.can-install"] = "windows.wizard.command.can-install",
+            ["windows.wizard.command.installed"] = "windows.wizard.command.installed",
+            ["windows.wizard.command.unavailable"] = "windows.wizard.command.unavailable",
+            ["windows.wizard.command.shadowed-summary"] = "windows.wizard.command.shadowed-summary",
             ["prompt.desktop.ask.open.title"] = "prompt.desktop.ask.open.title",
             ["prompt.desktop.ask.launch.title"] = "prompt.desktop.ask.launch.title",
             ["prompt.desktop.ask.open.body"] = "prompt.desktop.ask.open.body",
@@ -1255,7 +1277,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1222, StringComparer.Ordinal)
+        new Dictionary<string, string>(1244, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -1751,6 +1773,7 @@ public sealed class AppStrings
             ["tray.action.stop-helper"] = "tray/action/stop-helper",
             ["tray.action.quit-app"] = "tray/action/quit-app",
             ["tray.action.open-startup-settings"] = "tray/action/open-startup-settings",
+            ["tray.action.open-wizard"] = "tray/action/open-wizard",
             ["tray.row.service"] = "tray/row/service",
             ["tray.row.helper"] = "tray/row/helper",
             ["tray.row.startup"] = "tray/row/startup",
@@ -1778,7 +1801,6 @@ public sealed class AppStrings
             ["tray.feedback.helper-stopped"] = "tray/feedback/helper-stopped",
             ["tray.feedback.service-start-failed"] = "tray/feedback/service-start-failed",
             ["tray.feedback.channel-rejected"] = "tray/feedback/channel-rejected",
-            ["tray.feedback.settings-coming-soon"] = "tray/feedback/settings-coming-soon",
             ["tray.a11y.service-toggle"] = "tray/a11y/service-toggle",
             ["tray.a11y.toggle-on"] = "tray/a11y/toggle-on",
             ["tray.a11y.toggle-off"] = "tray/a11y/toggle-off",
@@ -2185,6 +2207,7 @@ public sealed class AppStrings
             ["windows.settings.general.language-es"] = "windows/settings/general/language-es",
             ["windows.settings.general.setup-title"] = "windows/settings/general/setup-title",
             ["windows.settings.general.setup-desc"] = "windows/settings/general/setup-desc",
+            ["windows.settings.general.setup-button"] = "windows/settings/general/setup-button",
             ["windows.settings.general.updates-title"] = "windows/settings/general/updates-title",
             ["windows.settings.general.updates-desc"] = "windows/settings/general/updates-desc",
             ["windows.settings.title.capabilities-enabled"] = "windows/settings/title/capabilities-enabled",
@@ -2280,6 +2303,27 @@ public sealed class AppStrings
             ["windows.settings.title.trust-desktop-helper-pipe"] = "windows/settings/title/trust-desktop-helper-pipe",
             ["windows.settings.title.trust-desktop-helper-allow-unsigned-peer"] = "windows/settings/title/trust-desktop-helper-allow-unsigned-peer",
             ["windows.settings.title.trust-android-pinch-dex-path"] = "windows/settings/title/trust-android-pinch-dex-path",
+            ["windows.wizard.welcome.summary"] = "windows/wizard/welcome/summary",
+            ["windows.wizard.welcome.updates-title"] = "windows/wizard/welcome/updates-title",
+            ["windows.wizard.welcome.updates-note"] = "windows/wizard/welcome/updates-note",
+            ["windows.wizard.service.startup-note"] = "windows/wizard/service/startup-note",
+            ["windows.wizard.clients.intro"] = "windows/wizard/clients/intro",
+            ["windows.wizard.consent.desktop-subtitle"] = "windows/wizard/consent/desktop-subtitle",
+            ["windows.wizard.consent.approvals-line-2"] = "windows/wizard/consent/approvals-line-2",
+            ["windows.wizard.consent.confirm-on-body"] = "windows/wizard/consent/confirm-on-body",
+            ["windows.wizard.consent.auth-reason"] = "windows/wizard/consent/auth-reason",
+            ["windows.wizard.example.title"] = "windows/wizard/example/title",
+            ["windows.wizard.example.identity"] = "windows/wizard/example/identity",
+            ["windows.wizard.example.body"] = "windows/wizard/example/body",
+            ["windows.wizard.example.feedback-allow"] = "windows/wizard/example/feedback-allow",
+            ["windows.wizard.example.feedback-deny"] = "windows/wizard/example/feedback-deny",
+            ["windows.wizard.command.headline"] = "windows/wizard/command/headline",
+            ["windows.wizard.command.status-alias"] = "windows/wizard/command/status-alias",
+            ["windows.wizard.command.status-user-bin"] = "windows/wizard/command/status-user-bin",
+            ["windows.wizard.command.can-install"] = "windows/wizard/command/can-install",
+            ["windows.wizard.command.installed"] = "windows/wizard/command/installed",
+            ["windows.wizard.command.unavailable"] = "windows/wizard/command/unavailable",
+            ["windows.wizard.command.shadowed-summary"] = "windows/wizard/command/shadowed-summary",
             ["prompt.desktop.ask.open.title"] = "prompt/desktop/ask/open/title",
             ["prompt.desktop.ask.launch.title"] = "prompt/desktop/ask/launch/title",
             ["prompt.desktop.ask.open.body"] = "prompt/desktop/ask/open/body",
@@ -2495,7 +2539,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1222, StringComparer.Ordinal)
+        new Dictionary<string, string>(1244, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -2991,6 +3035,7 @@ public sealed class AppStrings
             ["tray.action.stop-helper"] = "Stop Desktop Helper",
             ["tray.action.quit-app"] = "Quit Browxai",
             ["tray.action.open-startup-settings"] = "Open Startup Settings",
+            ["tray.action.open-wizard"] = "Setup guide...",
             ["tray.row.service"] = "Background service",
             ["tray.row.helper"] = "Desktop helper",
             ["tray.row.startup"] = "Start at logon",
@@ -3018,7 +3063,6 @@ public sealed class AppStrings
             ["tray.feedback.helper-stopped"] = "Desktop helper stopped.",
             ["tray.feedback.service-start-failed"] = "Couldn't start the Browxai service. Try again.",
             ["tray.feedback.channel-rejected"] = "A background connection was blocked for your safety.",
-            ["tray.feedback.settings-coming-soon"] = "Companion settings are not available in this preview build yet.",
             ["tray.a11y.service-toggle"] = "Toggle Browxai background service",
             ["tray.a11y.toggle-on"] = "On",
             ["tray.a11y.toggle-off"] = "Off",
@@ -3424,7 +3468,8 @@ public sealed class AppStrings
             ["windows.settings.general.language-en"] = "English",
             ["windows.settings.general.language-es"] = "Spanish (Español)",
             ["windows.settings.general.setup-title"] = "Set up again",
-            ["windows.settings.general.setup-desc"] = "Guided first-run setup is not available in this build yet.",
+            ["windows.settings.general.setup-desc"] = "Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.",
+            ["windows.settings.general.setup-button"] = "Open setup wizard",
             ["windows.settings.general.updates-title"] = "Updates",
             ["windows.settings.general.updates-desc"] = "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
             ["windows.settings.title.capabilities-enabled"] = "Capabilities",
@@ -3520,6 +3565,27 @@ public sealed class AppStrings
             ["windows.settings.title.trust-desktop-helper-pipe"] = "Desktop helper pipe override",
             ["windows.settings.title.trust-desktop-helper-allow-unsigned-peer"] = "Allow unsigned desktop helper connection",
             ["windows.settings.title.trust-android-pinch-dex-path"] = "Android helper package override",
+            ["windows.wizard.welcome.summary"] = "Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.",
+            ["windows.wizard.welcome.updates-title"] = "Updates",
+            ["windows.wizard.welcome.updates-note"] = "Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.",
+            ["windows.wizard.service.startup-note"] = "Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.",
+            ["windows.wizard.clients.intro"] = "Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.",
+            ["windows.wizard.consent.desktop-subtitle"] = "Let agents ask to read and control Windows apps you allow. Turning this on asks for Windows Hello or your Windows password.",
+            ["windows.wizard.consent.approvals-line-2"] = "Some answers and settings ask for Windows Hello or your Windows password.",
+            ["windows.wizard.consent.confirm-on-body"] = "Agents connected to Browxai will be able to ask to read or control Windows apps you allow. Browxai still asks before opening an app.",
+            ["windows.wizard.consent.auth-reason"] = "confirm turning on Windows desktop apps for Browxai",
+            ["windows.wizard.example.title"] = "Let AI open {appName}?",
+            ["windows.wizard.example.identity"] = "notepad.exe (Signed by Example Publisher)",
+            ["windows.wizard.example.body"] = "Requested by {session}: {summary}. On a real request, Windows Hello or your Windows password confirms Allow.",
+            ["windows.wizard.example.feedback-allow"] = "Example only: you pressed Allow. No request was approved and nothing was saved.",
+            ["windows.wizard.example.feedback-deny"] = "Example only: you pressed Deny. No request was sent and nothing was saved.",
+            ["windows.wizard.command.headline"] = "Use browxai in PowerShell or Command Prompt",
+            ["windows.wizard.command.status-alias"] = "browxai is ready to run in PowerShell through the Windows app alias.",
+            ["windows.wizard.command.status-user-bin"] = "browxai is ready to run in PowerShell from your personal Browxai folder.",
+            ["windows.wizard.command.can-install"] = "Adds a browxai command in your personal Browxai folder and adds it to your user PATH.",
+            ["windows.wizard.command.installed"] = "Installed browxai in your personal Browxai folder. Open a new terminal window to use it.",
+            ["windows.wizard.command.unavailable"] = "The bundled browxai launcher was not found in this copy of Browxai.",
+            ["windows.wizard.command.shadowed-summary"] = "Another browxai command already comes first on your PATH, so Browxai left it alone.",
             ["prompt.desktop.ask.open.title"] = "Let AI use {appName}?",
             ["prompt.desktop.ask.launch.title"] = "Let AI open {appName}?",
             ["prompt.desktop.ask.open.body"] = "An AI wants to use {appName}.",
