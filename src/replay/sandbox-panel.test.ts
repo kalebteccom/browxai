@@ -144,7 +144,7 @@ describe("sandboxedPanel", () => {
       expect(frame.srcdoc).toMatch(
         /script-src 'sha256-[A-Za-z0-9+/]{43}=' 'sha256-[A-Za-z0-9+/]{43}='/,
       );
-      expect(frame.srcdoc).not.toMatch(/nonce/i);
+      expect(frame.srcdoc).not.toMatch(/nonce=|'nonce-/i);
       expect(section.dataset.sandboxed).toBe("true");
     });
   });

@@ -68,7 +68,9 @@ let intake: PanelIntake | undefined;
 
 function panelIntake(shell: Shell): PanelIntake {
   intake ??= createPanelIntake({
-    pinned: __BROWX_FIRST_PARTY__,
+    // A bundle built without the define has no first-party panels: every manifest
+    // panel then asks before it runs.
+    pinned: typeof __BROWX_FIRST_PARTY__ === "undefined" ? [] : __BROWX_FIRST_PARTY__,
     ask: askConsent,
     toDef: (manifest) => sandboxedPanel(manifest),
     notice: (text) => (text ? renderNotice(shell, text.title, text.detail) : clearNotice(shell)),

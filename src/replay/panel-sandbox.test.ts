@@ -94,6 +94,12 @@ describe("panel CSP", () => {
     }
   });
 
+  it("turns on Trusted Types for scripts with no policy allowed, and blocks WebRTC", () => {
+    expect(csp.get("require-trusted-types-for")).toBe("'script'");
+    expect(csp.get("trusted-types")).toBe("'none'");
+    expect(csp.get("webrtc")).toBe("'block'");
+  });
+
   it("lets a panel draw with data: images, fonts and media and nothing remote", () => {
     expect(csp.get("img-src")).toBe("data:");
     expect(csp.get("font-src")).toBe("data:");
@@ -142,7 +148,7 @@ describe("panel document", () => {
   });
 
   it("has no nonce on the page, so there is nothing for a panel to copy onto a script it injects", () => {
-    expect(doc).not.toMatch(/nonce/i);
+    expect(doc).not.toMatch(/nonce=|'nonce-/i);
   });
 
   it("has only hashed inline script and style elements, with no attributes", () => {
@@ -250,7 +256,12 @@ interface Frame {
 function runFrame(
   m: PanelManifest,
   root: unknown = { id: "root" },
-  extra: { globals?: Record<string, unknown>; documentProto?: object } = {},
+  extra: {
+    globals?: Record<string, unknown>;
+    documentProto?: object;
+    before?: (context: Record<string, unknown>) => void;
+    tolerate?: boolean;
+  } = {},
 ): Frame {
   const html = buildPanelDocument({ manifest: m });
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((x) => x[1] ?? "");
@@ -279,8 +290,23 @@ function runFrame(
   };
   context.window = context;
   context.addEventListener = on(windowHandlers);
+  // A browser that is told to stop parsing never reaches the scripts after it.
+  let halted = false;
+  const userStop = context.stop as (() => void) | undefined;
+  context.stop = () => {
+    halted = true;
+    userStop?.();
+  };
   createContext(context);
-  for (const script of scripts) runInContext(script, context);
+  extra.before?.(context);
+  for (const script of scripts) {
+    if (halted) break;
+    try {
+      runInContext(script, context);
+    } catch (err) {
+      if (!extra.tolerate) throw err;
+    }
+  }
   return {
     context,
     parent,
@@ -487,27 +513,112 @@ describe("runtime hardening", () => {
     "SharedWorker",
   ];
 
-  /** A panel script that runs at load, tries each route, and leaves the tally
-   *  on the window for the test to read. */
-  const PROBE = `
-    var out = {};
-    ${JSON.stringify(CONSTRUCTORS)}.forEach(function (name) {
-      try { new window[name](); out[name] = 'constructed'; } catch (e) { out[name] = 'blocked'; }
-    });
-    try { window.WebSocket = function () {}; } catch (e) {}
-    try { new window.WebSocket(); out.reassigned = 'constructed'; } catch (e) { out.reassigned = 'blocked'; }
-    out.beacon = navigator['send' + 'Beacon']('x', 'y');
-    ['link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base'].forEach(function (tag) {
-      try { document.createElement(tag); out[tag] = 'created'; } catch (e) { out[tag] = 'blocked'; }
-    });
-    try { document.createElementNS('ns', 'LINK'); out.linkNS = 'created'; } catch (e) { out.linkNS = 'blocked'; }
-    out.div = document.createElement('div').tag;
-    window.__out = out;
-  `;
+  /** A browser stand-in: the prototypes the runtime hardens, with enough
+   *  behaviour to tell a guarded call from an open one. */
+  function browser(): {
+    globals: Record<string, unknown>;
+    documentProto: object;
+    observed: unknown[];
+    element: (localName: string) => object;
+  } {
+    const observed: unknown[] = [];
+    class El {
+      closestNode: El | null = null;
+      dataset: Record<string, string> = {};
+      localName = "div";
+      querySelector(): null {
+        return null;
+      }
+      setAttribute(): void {}
+      setAttributeNS(): void {}
+      toggleAttribute(): boolean {
+        return true;
+      }
+      setAttributeNode(): void {}
+      setAttributeNodeNS(): void {}
+      insertAdjacentHTML(): void {}
+      attachShadow(): object {
+        return {};
+      }
+    }
+    const element = (localName: string): El =>
+      Object.assign(new El(), { localName: localName.toLowerCase() });
 
-  function probe(): Record<string, unknown> {
+    class Node_ {
+      localName = "div";
+      cloneNode(): El {
+        return element(this.localName);
+      }
+    }
+    class HTMLScriptElement_ {}
+    // Accessors, as in a browser: setters on the prototype.
+    Object.defineProperty(HTMLScriptElement_.prototype, "src", {
+      configurable: true,
+      get: () => "",
+      set: () => undefined,
+    });
+    Object.defineProperty(HTMLScriptElement_.prototype, "integrity", {
+      configurable: true,
+      get: () => "",
+      set: () => undefined,
+    });
+    class HTMLLinkElement_ {}
+    Object.defineProperty(HTMLLinkElement_.prototype, "integrity", {
+      configurable: true,
+      get: () => "",
+      set: () => undefined,
+    });
+    class HTMLTemplateElement_ {}
+    Object.defineProperty(HTMLTemplateElement_.prototype, "content", {
+      configurable: true,
+      get: () => {
+        const fragment = {
+          removed: [] as string[],
+          querySelectorAll: (): Array<{ remove(): void }> => [
+            { remove: () => fragment.removed.push("x") },
+          ],
+        };
+        return fragment;
+      },
+    });
+    for (const key of ["innerHTML", "outerHTML"]) {
+      Object.defineProperty(El.prototype, key, {
+        configurable: true,
+        get: () => "",
+        set: () => undefined,
+      });
+    }
+    class Range_ {
+      createContextualFragment(): object {
+        return {};
+      }
+    }
+    class DOMParser_ {
+      parseFromString(): object {
+        return {};
+      }
+    }
+    class NamedNodeMap_ {
+      setNamedItem(): void {}
+      setNamedItemNS(): void {}
+    }
+    class MutationObserver_ {
+      observe(target: unknown): void {
+        observed.push(target);
+      }
+    }
     const globals: Record<string, unknown> = {
+      Element: El,
       navigator: Object.create({ sendBeacon: () => true }) as object,
+      Node: Node_,
+      HTMLScriptElement: HTMLScriptElement_,
+      HTMLLinkElement: HTMLLinkElement_,
+      HTMLTemplateElement: HTMLTemplateElement_,
+      Range: Range_,
+      DOMParser: DOMParser_,
+      NamedNodeMap: NamedNodeMap_,
+      MutationObserver: MutationObserver_,
+      stop: () => undefined,
     };
     for (const name of CONSTRUCTORS) {
       globals[name] = function Native(): void {
@@ -515,27 +626,88 @@ describe("runtime hardening", () => {
       };
     }
     const documentProto = {
-      createElement: (tag: string) => ({ tag }),
-      createElementNS: (_ns: string, tag: string) => ({ tag }),
+      createElement: (tag: string) => element(tag),
+      createElementNS: (_ns: string, qualified: string) =>
+        element(qualified.split(":").pop() ?? ""),
+      importNode: (node: unknown) => node,
+      createAttribute: (name: string) => ({ name }),
+      createAttributeNS: (_ns: string, name: string) => ({ name }),
+      write: () => undefined,
+      writeln: () => undefined,
     };
+    return { globals, documentProto, observed, element };
+  }
+
+  /** A panel script that runs at load, tries each route, and leaves the tally
+   *  on the window for the test to read. */
+  const PROBE = `
+    var out = {};
+    var step = function (name, fn) {
+      try { fn(); out[name] = 'allowed'; } catch (e) { out[name] = 'blocked'; }
+    };
+    ${JSON.stringify(CONSTRUCTORS)}.forEach(function (name) {
+      step(name, function () { new window[name](); });
+    });
+    step('reassigned', function () { window.WebSocket = function () {}; new window.WebSocket(); });
+    out.beacon = navigator['send' + 'Beacon']('x', 'y');
+    ['link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base'].forEach(function (tag) {
+      step(tag, function () { document.createElement(tag); });
+    });
+    step('upper', function () { document.createElement('IFRAME'); });
+    step('options', function () { document.createElement('iframe', {}); });
+    step('prefixed', function () { document.createElementNS('http://www.w3.org/1999/xhtml', 'h:iframe'); });
+    step('svgLink', function () { document.createElementNS('ns', 'LINK'); });
+    step('clone', function () { frameInMarkup.cloneNode(); });
+    step('import', function () { document.importNode(frameInMarkup); });
+    step('template', function () { window.__removed = new HTMLTemplateElement().content.removed.length; });
+    step('div', function () { out.divTag = document.createElement('div').localName; });
+    step('integrityAttr', function () { document.createElement('div').setAttribute('integrity', 'sha256-x'); });
+    step('integrityNS', function () { document.createElement('div').setAttributeNS(null, 'integrity', 'x'); });
+    step('integrityNode', function () { document.createElement('div').setAttributeNode({ name: 'integrity' }); });
+    step('integrityNamed', function () { new NamedNodeMap().setNamedItem({ name: 'integrity' }); });
+    step('integrityCreate', function () { document.createAttribute('Integrity'); });
+    step('scriptSrcAttr', function () { document.createElement('script').setAttribute('src', 'x'); });
+    step('scriptSrcToggle', function () { document.createElement('script').toggleAttribute('src', true); });
+    step('imgSrcAttr', function () { document.createElement('img').setAttribute('src', 'data:,'); });
+    step('scriptSrcProp', function () { new HTMLScriptElement().src = 'x'; });
+    step('scriptIntegrityProp', function () { new HTMLScriptElement().integrity = 'x'; });
+    step('linkIntegrityProp', function () { new HTMLLinkElement().integrity = 'x'; });
+    step('innerHTML', function () { document.createElement('div').innerHTML = '<b>x</b>'; });
+    step('outerHTML', function () { document.createElement('div').outerHTML = '<b>x</b>'; });
+    step('insertAdjacentHTML', function () { document.createElement('div').insertAdjacentHTML('beforeend', 'x'); });
+    step('contextualFragment', function () { new Range().createContextualFragment('x'); });
+    step('parseFromString', function () { new DOMParser().parseFromString('x', 'text/html'); });
+    step('write', function () { document.write('x'); });
+    step('writeln', function () { document.writeln('x'); });
+    step('shadow', function () { document.createElement('div').attachShadow({ mode: 'open' }); });
+    window.__out = out;
+  `;
+
+  function probe(): { out: Record<string, unknown>; removed: unknown; observed: unknown[] } {
+    const { globals, documentProto, observed, element } = browser();
+    globals.frameInMarkup = element("iframe");
     const frame = runFrame(mountingManifest(PROBE), undefined, { globals, documentProto });
     const tally = runInContext("JSON.stringify(window.__out)", frame.context) as string;
-    return JSON.parse(tally) as Record<string, unknown>;
+    return {
+      out: JSON.parse(tally) as Record<string, unknown>,
+      removed: runInContext("window.__removed", frame.context),
+      observed,
+    };
   }
 
   it("takes away every network constructor before the panel script runs, and keeps them gone", () => {
-    const out = probe();
+    const { out } = probe();
     for (const name of CONSTRUCTORS) expect(out[name], name).toBe("blocked");
     expect(out.reassigned).toBe("blocked");
   });
 
   it("makes sendBeacon report that nothing was queued", () => {
-    expect(probe().beacon).toBe(false);
+    expect(probe().out.beacon).toBe(false);
   });
 
-  it("refuses to create link, frame and embedding elements, and still creates the rest", () => {
-    const out = probe();
-    for (const tag of [
+  it("refuses a blocked element however it is named, built or copied, and builds the rest", () => {
+    const { out } = probe();
+    for (const name of [
       "link",
       "iframe",
       "frame",
@@ -543,10 +715,95 @@ describe("runtime hardening", () => {
       "object",
       "embed",
       "base",
-      "linkNS",
+      "upper",
+      "options",
+      "prefixed",
+      "svgLink",
+      "clone",
+      "import",
     ]) {
-      expect(out[tag], tag).toBe("blocked");
+      expect(out[name], name).toBe("blocked");
     }
-    expect(out.div).toBe("div");
+    expect(out.divTag).toBe("div");
+  });
+
+  it("strips a blocked element out of a template's content instead of handing it over", () => {
+    const { out, removed } = probe();
+    expect(out.template).toBe("allowed");
+    expect(removed).toBe(1);
+  });
+
+  it("refuses integrity everywhere and a script src, but not other src attributes", () => {
+    const { out } = probe();
+    for (const name of [
+      "integrityAttr",
+      "integrityNS",
+      "integrityNode",
+      "integrityNamed",
+      "integrityCreate",
+      "scriptSrcAttr",
+      "scriptSrcToggle",
+      "scriptSrcProp",
+      "scriptIntegrityProp",
+      "linkIntegrityProp",
+    ]) {
+      expect(out[name], name).toBe("blocked");
+    }
+    expect(out.imgSrcAttr).toBe("allowed");
+  });
+
+  it("shuts every route from a string to markup or a document", () => {
+    const { out } = probe();
+    for (const name of [
+      "innerHTML",
+      "outerHTML",
+      "insertAdjacentHTML",
+      "contextualFragment",
+      "parseFromString",
+      "write",
+      "writeln",
+    ]) {
+      expect(out[name], name).toBe("blocked");
+    }
+  });
+
+  it("watches a shadow root the panel attaches", () => {
+    const { out, observed } = probe();
+    expect(out.shadow).toBe("allowed");
+    // The document, then the shadow root the probe attached.
+    expect(observed).toHaveLength(2);
+  });
+
+  it("stops the frame and never runs the panel when a step of the hardening throws", () => {
+    const { globals, documentProto } = browser();
+    // A constructor that cannot be replaced: the hardening must not skip it.
+    const stuck = function Stuck(): void {};
+    let stopped = 0;
+    globals.stop = () => {
+      stopped += 1;
+    };
+    const frame = runFrame(
+      mountingManifest("window.__panelRan = true; registerPanel({ mount() {} });"),
+      undefined,
+      {
+        globals,
+        documentProto,
+        before: (context) => {
+          Object.defineProperty(context, "WebSocket", {
+            value: stuck,
+            configurable: false,
+            writable: false,
+          });
+        },
+        tolerate: true,
+      },
+    );
+    expect(stopped).toBe(1);
+    const errors = frame.posted.filter((p) => p.message.kind === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message.message).toContain("could not be locked down");
+    expect(frame.posted.some((p) => p.message.kind === "ready")).toBe(false);
+    expect(runInContext("window.__panelRan", frame.context)).toBeUndefined();
+    expect(runInContext("typeof window.registerPanel", frame.context)).toBe("undefined");
   });
 });

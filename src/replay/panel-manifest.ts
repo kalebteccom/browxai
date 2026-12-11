@@ -155,12 +155,36 @@ function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
+/** Characters that change how text reads without showing: bidirectional
+ *  controls and marks (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069),
+ *  the line and paragraph separators (U+2028, U+2029) and the byte order mark
+ *  (U+FEFF). A title or an author name with one of them can display as
+ *  something other than what it is. */
+function hasInvisibleControl(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** For a one-line field: no ASCII control and no invisible control. */
 function hasControlChar(text: string): boolean {
   for (const ch of text) {
     const code = ch.charCodeAt(0);
     if (code < 0x20 || code === 0x7f) return true;
   }
-  return false;
+  return hasInvisibleControl(text);
 }
 
 function required(kind: string): { error: (iss: { input?: unknown }) => string } {
@@ -246,13 +270,22 @@ export const panelManifestSchema = z.strictObject(
         .string(required("a string"))
         .min(1, "must not be empty")
         .max(L.titleMax, `must be at most ${L.titleMax} characters`)
-        .refine((t) => !hasControlChar(t), "must be one line with no control characters"),
+        .refine(
+          (t) => !hasControlChar(t),
+          "must be one line with no control or bidirectional characters",
+        ),
     ),
     version: z
       .string(required("a string"))
       .regex(VERSION_PATTERN, "must be a semver version such as 1.0.0"),
     description: scanned(
-      z.string().max(L.descriptionMax, `must be at most ${L.descriptionMax} characters`),
+      z
+        .string()
+        .max(L.descriptionMax, `must be at most ${L.descriptionMax} characters`)
+        .refine(
+          (d) => !hasInvisibleControl(d),
+          "must not contain bidirectional or invisible controls",
+        ),
     ).optional(),
     // Shown to the reviewer in the confirmation before a panel runs. It is the
     // panel's own claim and nothing checks it.
@@ -261,7 +294,10 @@ export const panelManifestSchema = z.strictObject(
         .string(required("a string"))
         .min(1, "must not be empty")
         .max(L.authorMax, `must be at most ${L.authorMax} characters`)
-        .refine((a) => !hasControlChar(a), "must be one line with no control characters"),
+        .refine(
+          (a) => !hasControlChar(a),
+          "must be one line with no control or bidirectional characters",
+        ),
     ).optional(),
     data: dataSchema,
     extensionPoints: z

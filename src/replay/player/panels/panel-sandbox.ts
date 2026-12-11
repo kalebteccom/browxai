@@ -14,13 +14,22 @@
 //      page for a panel to copy onto a script it injects, and no
 //      `unsafe-eval`, so `eval`, `new Function` and string timers throw.
 //      `connect-src 'none'` stops fetch, XHR, WebSocket, EventSource and
-//      `sendBeacon`. `default-src 'none'` blocks every other load.
+//      `sendBeacon`. `default-src 'none'` blocks every other load. Hash
+//      sources have one weakness a nonce does not: CSP3 lets a script with a
+//      matching `integrity` load from any URL, and the request leaves before
+//      the check fails. A panel can read its own hashes from the policy, so
+//      Trusted Types for scripts (`require-trusted-types-for 'script'`,
+//      `trusted-types 'none'`) shuts the string sinks, and layer 4 shuts the
+//      rest.
 //   3. The player page forbids the frame from navigating anywhere but
 //      `about:`, see `PLAYER_FRAME_POLICY`, so a panel cannot load a URL by
 //      assigning `location`.
 //   4. The runtime in the frame (`./panel-runtime.ts`) removes the network
-//      constructors and the beacon and refuses link and frame elements before
-//      the panel script runs.
+//      constructors and the beacon, refuses link, frame and embed elements
+//      (checked on the node a call returned), removes every way to set
+//      `integrity` or a script `src`, and shuts the string-to-markup sinks,
+//      all before the panel script runs. If any step throws, the frame stops
+//      and the panel script does not run.
 //   5. The player asks the reviewer before it mounts any panel that is not
 //      first-party (`./panel-consent.ts`). No event reaches a frame before then.
 //
@@ -79,6 +88,16 @@ export function panelCsp(scriptHashes: readonly string[], styleHashes: readonly 
     "manifest-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
+    // Trusted Types for scripts: with no policy allowed, a string assigned to
+    // script.src, innerHTML, insertAdjacentHTML or document.write throws, which
+    // closes the routes a hash source needs to authorize an external script.
+    // Chromium enforces it. An engine that does not leaves the runtime's own
+    // sink guards as the only line.
+    "require-trusted-types-for 'script'",
+    "trusted-types 'none'",
+    // CSP3 `webrtc`: block ICE and STUN from the frame. Not enforced everywhere,
+    // so the runtime also removes the constructors.
+    "webrtc 'block'",
   ].join("; ");
 }
 

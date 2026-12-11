@@ -41,16 +41,28 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
   };
 
   // Hardening that runs before any panel code. The policy on this document
-  // cannot cover every route out of a page (WebRTC ICE and STUN traffic, and
-  // DNS or TCP preconnect from a `<link>`, need no user action and no CSP
-  // directive governs them), so the runtime takes away what a panel would reach
-  // for: the constructors and the beacon, and the elements that start a hint or
-  // a nested realm. This slows a hostile panel down. It does not stop one: a
-  // script that finds a route nobody listed, or a browser bug, gets past it.
-  // The control that holds is the reviewer's consent before the panel runs.
-  const unavailable = (name: string) =>
+  // cannot cover every route out of a page, so the runtime takes away what a
+  // panel would reach for. Two channels leave a page with no user action and no
+  // CSP directive governing them: WebRTC ICE and STUN requests, and DNS or TCP
+  // preconnect from a `<link>`. Hash sources in `script-src` and `style-src`
+  // have a third route: with no nonce, CSP3 lets a script or stylesheet with a
+  // matching `integrity` load from any URL, and the request leaves before the
+  // integrity check fails. A panel can read its own hashes out of the policy
+  // meta, so the runtime removes every way a script has to set `integrity`, to
+  // set a script's `src`, and to turn a string into markup. The policy adds
+  // Trusted Types for scripts, which makes Chromium refuse the same sinks.
+  //
+  // This slows a hostile panel down and does not stop one: a route nobody
+  // listed, an engine that does not enforce Trusted Types, or a browser bug,
+  // gets past it. The control that holds is the reviewer's consent before the
+  // panel runs. If any step here throws, the frame is stopped and the panel
+  // script never runs.
+  const deny = (what: string): never => {
+    throw new TypeError(`${what} is not available to a replay panel`);
+  };
+  const unavailable = (what: string) =>
     function (): never {
-      throw new TypeError(`${name} is not available to a replay panel`);
+      return deny(what);
     };
   const ownerOf = (start: object | null, key: string): object | null => {
     let node = start;
@@ -59,60 +71,210 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     }
     return node;
   };
-  const replace = (target: object | null, key: string, value: unknown): void => {
+  const read = (target: object | null, key: string): unknown =>
+    target === null ? undefined : (target as Record<string, unknown>)[key];
+  /** Define a value and check it took. A property that cannot be replaced is a
+   *  failure of the hardening, not something to skip. */
+  const lock = (target: object | null, key: string, value: unknown): void => {
     if (target === null) return;
-    try {
-      Object.defineProperty(target, key, { configurable: false, writable: false, value });
-    } catch {
-      /* already non-configurable: the original stays */
+    Object.defineProperty(target, key, { configurable: false, writable: false, value });
+    if (read(target, key) !== value) throw new Error(`could not replace ${key}`);
+  };
+  /** Replace a setter with one that throws, keeping the getter. */
+  const lockSetter = (proto: object | null, key: string): void => {
+    if (proto === null) return;
+    const found = Object.getOwnPropertyDescriptor(proto, key);
+    if (found === undefined || found.set === undefined) return;
+    Object.defineProperty(proto, key, {
+      configurable: false,
+      enumerable: found.enumerable === true,
+      // The getter is kept as the browser defined it and is called on its own object.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      get: found.get,
+      set: unavailable(`setting ${key}`),
+    });
+  };
+  const lockMethod = (proto: object | null, key: string): void => {
+    if (proto !== null && typeof read(proto, key) === "function")
+      lock(proto, key, unavailable(key));
+  };
+  /** Wrap a method so `check` sees the call before it runs and `after` sees what
+   *  it returned. Either may throw. */
+  const wrap = (
+    proto: object | null,
+    key: string,
+    check: (self: unknown, args: unknown[]) => void,
+    after?: (result: unknown) => unknown,
+  ): void => {
+    const original = read(proto, key);
+    if (proto === null || typeof original !== "function") return;
+    lock(proto, key, function (this: unknown, ...args: unknown[]): unknown {
+      check(this, args);
+      const result = (original as (...a: unknown[]) => unknown).apply(this, args);
+      return after === undefined ? result : after(result);
+    });
+  };
+  const globals = window as unknown as Record<string, { prototype?: object } | undefined>;
+  const protoOf = (name: string): object | null => globals[name]?.prototype ?? null;
+
+  const hardenFrame = (): void => {
+    // Constructors that open a connection.
+    for (const name of [
+      "RTCPeerConnection",
+      "webkitRTCPeerConnection",
+      "RTCDataChannel",
+      "WebTransport",
+      "EventSource",
+      "WebSocket",
+      "Worker",
+      "SharedWorker",
+    ]) {
+      try {
+        delete (window as unknown as Record<string, unknown>)[name];
+      } catch {
+        /* not configurable here: lock() decides whether it can be replaced */
+      }
+      lock(window, name, unavailable(name));
+    }
+    const nav: object | null = typeof navigator === "object" ? navigator : null;
+    const noBeacon = (): boolean => false;
+    lock(nav, "sendBeacon", noBeacon);
+    lock(ownerOf(nav, "sendBeacon"), "sendBeacon", noBeacon);
+
+    // Elements that start a hint, load a document or open a realm, checked on
+    // the node a call returned, so a prefix, an options argument or a different
+    // namespace cannot hide the name.
+    const blockedTags = new Set(["link", "iframe", "frame", "frameset", "object", "embed", "base"]);
+    const blockedSelector = "link,iframe,frame,frameset,object,embed,base";
+    const isElement = (node: unknown): node is Element =>
+      typeof Element === "function" && node instanceof Element;
+    const scrub = (node: unknown): unknown => {
+      if (isElement(node) && blockedTags.has(node.localName.toLowerCase())) {
+        deny(`<${node.localName}>`);
+      }
+      const find = read(node as object | null, "querySelector");
+      if (
+        typeof find === "function" &&
+        (find as (s: string) => unknown).call(node, blockedSelector)
+      ) {
+        deny("an element that loads or connects");
+      }
+      return node;
+    };
+    const documentProto = typeof document === "object" ? ownerOf(document, "createElement") : null;
+    for (const key of ["createElement", "createElementNS", "importNode"]) {
+      wrap(documentProto, key, () => undefined, scrub);
+    }
+    wrap(typeof Node === "function" ? Node.prototype : null, "cloneNode", () => undefined, scrub);
+    // Markup already inside a template is removed from the fragment on read.
+    const templateProto = protoOf("HTMLTemplateElement");
+    const content =
+      templateProto === null
+        ? undefined
+        : Object.getOwnPropertyDescriptor(templateProto, "content");
+    if (templateProto !== null && content?.get !== undefined) {
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const getContent = content.get;
+      Object.defineProperty(templateProto, "content", {
+        configurable: false,
+        enumerable: content.enumerable === true,
+        get(this: unknown): unknown {
+          const fragment = getContent.call(this) as Element;
+          for (const bad of Array.from(fragment.querySelectorAll(blockedSelector))) bad.remove();
+          return fragment;
+        },
+      });
+    }
+
+    // `integrity` is what lets a hash source authorize an external file, and
+    // nothing a panel does needs it. `src` on a script is the other half.
+    const checkAttribute = (self: unknown, name: unknown): void => {
+      const attribute = String(name).toLowerCase().split(":").pop();
+      if (attribute === "integrity") deny("the integrity attribute");
+      if (attribute === "src" && isElement(self) && self.localName.toLowerCase() === "script") {
+        deny("a script src");
+      }
+    };
+    const elementProto = protoOf("Element");
+    wrap(elementProto, "setAttribute", (self, args) => checkAttribute(self, args[0]));
+    wrap(elementProto, "setAttributeNS", (self, args) => checkAttribute(self, args[1]));
+    wrap(elementProto, "toggleAttribute", (self, args) => checkAttribute(self, args[0]));
+    const nodeAttribute = (self: unknown, args: unknown[]): void =>
+      checkAttribute(self, (args[0] as { name?: unknown } | undefined)?.name);
+    wrap(elementProto, "setAttributeNode", nodeAttribute);
+    wrap(elementProto, "setAttributeNodeNS", nodeAttribute);
+    wrap(protoOf("NamedNodeMap"), "setNamedItem", (_self, args) =>
+      checkAttribute(null, (args[0] as { name?: unknown } | undefined)?.name),
+    );
+    wrap(protoOf("NamedNodeMap"), "setNamedItemNS", (_self, args) =>
+      checkAttribute(null, (args[0] as { name?: unknown } | undefined)?.name),
+    );
+    wrap(documentProto, "createAttribute", (_self, args) => checkAttribute(null, args[0]));
+    wrap(documentProto, "createAttributeNS", (_self, args) => checkAttribute(null, args[1]));
+    lockSetter(protoOf("HTMLScriptElement"), "src");
+    lockSetter(protoOf("HTMLScriptElement"), "integrity");
+    lockSetter(protoOf("HTMLLinkElement"), "integrity");
+
+    // Every way to turn a string into markup or a document. A panel builds its
+    // view with DOM calls. Chromium enforces the same through Trusted Types.
+    lockSetter(elementProto, "innerHTML");
+    lockSetter(elementProto, "outerHTML");
+    lockSetter(protoOf("ShadowRoot"), "innerHTML");
+    lockMethod(elementProto, "insertAdjacentHTML");
+    lockMethod(elementProto, "setHTMLUnsafe");
+    lockMethod(protoOf("Range"), "createContextualFragment");
+    lockMethod(protoOf("DOMParser"), "parseFromString");
+    lockMethod(documentProto, "write");
+    lockMethod(documentProto, "writeln");
+
+    // Anything that still arrives, from an engine path nobody listed, is removed
+    // after insertion, in the document and in every shadow root.
+    if (typeof MutationObserver === "function") {
+      const unwanted = `${blockedSelector},script[src],[integrity],meta[http-equiv]`;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const added of Array.from(record.addedNodes)) {
+            if (!isElement(added)) continue;
+            if (added.matches(unwanted)) added.remove();
+            for (const inner of Array.from(added.querySelectorAll(unwanted))) inner.remove();
+          }
+        }
+      });
+      observer.observe(document, { childList: true, subtree: true });
+      wrap(
+        elementProto,
+        "attachShadow",
+        () => undefined,
+        (root) => {
+          observer.observe(root as Node, { childList: true, subtree: true });
+          return root;
+        },
+      );
     }
   };
-  for (const name of [
-    "RTCPeerConnection",
-    "webkitRTCPeerConnection",
-    "RTCDataChannel",
-    "WebTransport",
-    "EventSource",
-    "WebSocket",
-    "Worker",
-    "SharedWorker",
-  ]) {
-    try {
-      delete (window as unknown as Record<string, unknown>)[name];
-    } catch {
-      /* not configurable here */
-    }
-    replace(window, name, unavailable(name));
-  }
-  const nav: object | null = typeof navigator === "object" ? navigator : null;
-  const noBeacon = (): boolean => false;
-  replace(nav, "sendBeacon", noBeacon);
-  replace(ownerOf(nav, "sendBeacon"), "sendBeacon", noBeacon);
-  const blockedTags = new Set(["link", "iframe", "frame", "frameset", "object", "embed", "base"]);
-  for (const key of ["createElement", "createElementNS"]) {
-    const owner = ownerOf(typeof document === "object" ? document : null, key);
-    const original = owner === null ? undefined : (owner as Record<string, unknown>)[key];
-    if (typeof original !== "function") continue;
-    replace(owner, key, function (this: unknown, ...args: unknown[]): unknown {
-      const tag = String(args[args.length - 1]).toLowerCase();
-      if (blockedTags.has(tag)) throw new TypeError(`<${tag}> is not available to a replay panel`);
-      return (original as (...a: unknown[]) => unknown).apply(this, args);
+
+  try {
+    hardenFrame();
+  } catch (err) {
+    // A frame that could not be locked down does not run the panel. Stopping the
+    // document keeps the parser from reaching the panel script, and clearing it
+    // leaves nothing for a script that is already queued to attach to.
+    post({
+      kind: "error",
+      what: "open",
+      message: `the frame could not be locked down, so the panel was not run (${describe(err)})`,
     });
-  }
-  if (typeof MutationObserver === "function") {
-    // Markup assigned through innerHTML or insertAdjacentHTML skips
-    // createElement, so added nodes are checked too. This runs after the
-    // insertion, so it is a second line.
-    const unwanted = "link,iframe,frame,frameset,object,embed,base,meta[http-equiv]";
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const added of Array.from(record.addedNodes)) {
-          if (!(added instanceof Element)) continue;
-          if (added.matches(unwanted)) added.remove();
-          for (const inner of Array.from(added.querySelectorAll(unwanted))) inner.remove();
-        }
-      }
-    }).observe(document, { childList: true, subtree: true });
+    try {
+      window.stop();
+    } catch {
+      /* no stop on this engine */
+    }
+    try {
+      document.documentElement.replaceChildren();
+    } catch {
+      /* nothing to clear */
+    }
+    return;
   }
 
   interface PanelDefinition {
