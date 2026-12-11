@@ -538,9 +538,24 @@ async function packPlayer(
   artifactPath: string,
   name: string,
   extraPanels: readonly PanelManifest[] = [],
+  options: { stripTrustedTypes?: boolean } = {},
 ): Promise<string> {
-  const shell = await buildPlayerHtml({ extraPanels });
+  let shell = await buildPlayerHtml({ extraPanels });
   expect(shell).not.toContain("__BROWX_");
+  if (options.stripTrustedTypes) {
+    // A test-only copy of the player whose panel policy has no Trusted Types
+    // directives, so the runtime's own guards are the only layer left. The
+    // shipped player is untouched. The directives are string literals in the
+    // bundle, so a bundle that no longer contains them fails here loudly.
+    const stripped = shell
+      .replace(/require-trusted-types-for 'script'/g, "form-action 'none'")
+      .replace(/trusted-types 'none'/g, "form-action 'none'");
+    expect(stripped).not.toBe(shell);
+    expect(stripped).not.toContain("trusted-types");
+    shell = stripped;
+  } else {
+    expect(shell).toContain("require-trusted-types-for 'script'");
+  }
   // Self-contained is the product constraint, so it is asserted rather than
   // assumed. Markup only: inlined script bodies are full of `src=` in string
   // literals, and a substring match over the whole file would fail on those
@@ -829,6 +844,34 @@ function probeScript(): string {
       s.setAttribute('src', external('attribute'));
       s.setAttribute('integrity', integrity);
       document.head.appendChild(s);
+    });
+    step('scriptAttributeNS', () => {
+      const s = document.createElement('script');
+      s.setAttributeNS(null, 'src', external('attributens'));
+      s.setAttributeNS(null, 'integrity', integrity);
+      document.head.appendChild(s);
+    });
+    step('scriptNamedItem', () => {
+      const s = document.createElement('script');
+      const src = document.createAttribute('src');
+      src.value = external('nameditem');
+      s.attributes.setNamedItem(src);
+      const sum = document.createAttribute('integrity');
+      sum.value = integrity;
+      s.attributes.setNamedItem(sum);
+      document.head.appendChild(s);
+    });
+    step('scriptToggle', () => {
+      const s = document.createElement('script');
+      s.toggleAttribute('src', true);
+      s.toggleAttribute('integrity', true);
+      document.head.appendChild(s);
+    });
+    step('scriptParseImport', () => {
+      const parsed = Document.parseHTMLUnsafe
+        ? Document.parseHTMLUnsafe(tag('parse'))
+        : new DOMParser().parseFromString(tag('parse'), 'text/html');
+      document.head.appendChild(document.importNode(parsed.querySelector('script'), true));
     });
     step('scriptMarkup', () => { document.body.innerHTML = tag('markup'); });
     setTimeout(() => {
@@ -1605,6 +1648,8 @@ describePlayer("replay player keystone — capture with browxai, review with bro
               has("/probe-fetch") &&
               has("/probe-script-create") &&
               has("/probe-script-attribute") &&
+              has("/probe-script-attributens") &&
+              has("/probe-script-nameditem") &&
               has("/probe-script-write") &&
               leak.tcpConnections > before.tcp &&
               leak.datagrams > before.udp
@@ -1620,37 +1665,79 @@ describePlayer("replay player keystone — capture with browxai, review with bro
     KEYSTONE_TIMEOUT,
   );
 
+  /** Run the probe panel in the sandboxed frame and check every form of the
+   *  attack against the leak server, one form at a time. */
+  async function runProbe(file: string, options: { stripTrustedTypes?: boolean }): Promise<void> {
+    const url = await packPlayer(
+      captured.artifactPath,
+      file,
+      [panelFrom("probe", probeScript())],
+      options,
+    );
+    const since = leakTotal();
+    const pathsBefore = leak.paths.length;
+    const { page, done } = await openPlayerPage(url);
+    try {
+      await approvePanels(page, 1);
+      const outcome = await tallyOf(page, "probe");
+      const forms = [
+        "scriptCreate",
+        "scriptAttribute",
+        "scriptAttributeNS",
+        "scriptNamedItem",
+        "scriptToggle",
+        "scriptParseImport",
+        "scriptMarkup",
+        "scriptWrite",
+      ];
+      for (const name of ["preconnect", "webrtc", ...forms]) {
+        expect(outcome[name], name).toBe("blocked");
+      }
+      expect(await leakedWithin(LEAK_SETTLE_MS, since)).toBe(false);
+      // The leak server counted nothing for any form, by name.
+      const seen = leak.paths.slice(pathsBefore);
+      for (const form of [
+        "create",
+        "attribute",
+        "attributens",
+        "nameditem",
+        "parse",
+        "markup",
+        "write",
+      ]) {
+        expect(
+          seen.filter((path) => path.startsWith(`/probe-script-${form}`)),
+          form,
+        ).toEqual([]);
+      }
+      expect(seen).toEqual([]);
+    } finally {
+      await done();
+    }
+  }
+
   it(
     "refuses an external script that borrows its own policy hash as integrity, by every route",
     async () => {
       // Without a nonce, a CSP3 hash source can authorize an external script
       // whose integrity matches, and the request leaves before the check fails.
-      // The panel sets src and integrity by property, by setAttribute, by
-      // innerHTML and by document.write, with the data in the query string.
-      const url = await packPlayer(captured.artifactPath, "probe-panel.html", [
-        panelFrom("probe", probeScript()),
-      ]);
-      const since = leakTotal();
-      const pathsBefore = leak.paths.length;
-      const { page, done } = await openPlayerPage(url);
-      try {
-        await approvePanels(page, 1);
-        const outcome = await tallyOf(page, "probe");
-        for (const name of [
-          "preconnect",
-          "webrtc",
-          "scriptCreate",
-          "scriptAttribute",
-          "scriptMarkup",
-          "scriptWrite",
-        ]) {
-          expect(outcome[name], name).toBe("blocked");
-        }
-        expect(await leakedWithin(LEAK_SETTLE_MS, since)).toBe(false);
-        expect(leak.paths.slice(pathsBefore)).toEqual([]);
-      } finally {
-        await done();
-      }
+      // The panel sets src and integrity by property, setAttribute,
+      // setAttributeNS, a created Attr in the attribute map, toggleAttribute, a
+      // parsed copy imported into the document, innerHTML and document.write,
+      // with the data in the query string. Trusted Types are on here, which is
+      // the primary control in Chromium.
+      await runProbe("probe-panel.html", {});
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "refuses the same attacks with Trusted Types stripped from the policy, on the runtime guards alone",
+    async () => {
+      // The fallback layer, proven on its own. The player copy under test has
+      // no Trusted Types directives in its panel policy. The shipped player is
+      // never built this way.
+      await runProbe("probe-panel-no-tt.html", { stripTrustedTypes: true });
     },
     KEYSTONE_TIMEOUT,
   );
