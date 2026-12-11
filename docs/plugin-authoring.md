@@ -774,22 +774,31 @@ The layers that follow are what a panel runs under.
 - **A policy on the player page.** The page carries
   `frame-src about:; form-action 'none'`, so a panel cannot send its
   frame to a remote URL by assigning `location`.
-- **Hardening in the frame.** Before the panel script runs, the player's
-  runtime sets every way to write `integrity` or a script `src` to throw,
-  does the same for the string-to-markup sinks (`innerHTML`,
-  `outerHTML`, `insertAdjacentHTML`, `createContextualFragment`,
-  `DOMParser`, `document.write`), so an engine without Trusted Types
-  behaves the same. If any of this fails, the frame stops and the panel
-  script does not run. The runtime also removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
+- **Hardening in the frame.** In Chromium, Trusted Types is the
+  primary control against building markup from strings. Before the panel
+  script runs, the player's runtime adds guards that act as the fallback
+  in an engine that does not enforce it. It sets these to throw: the
+  `integrity` attribute on any element and `src` on a script, however
+  they are written (property, `setAttribute`, `setAttributeNS`,
+  `toggleAttribute`, attribute nodes and the attribute map); and exactly
+  these routes from a string to markup: `innerHTML` and `outerHTML`
+  setters, `insertAdjacentHTML`, `setHTMLUnsafe` and `setHTML`,
+  `Document.parseHTMLUnsafe`, `Range.createContextualFragment`,
+  `DOMParser.parseFromString`, `XSLTProcessor` output, `document.write`,
+  `writeln` and `open`, and `document.execCommand`. A route outside that
+  list is not covered. The runtime checks what `createElement`,
+  `createElementNS`, `importNode`, `adoptNode`, `cloneNode` and range
+  copies return, subtree included, and refuses a link, frame, object,
+  embed or base element, a script with a `src` or any `integrity`, an
+  inline event handler and a `srcdoc`. It strips the same from a
+  template's content and watches every shadow root a panel attaches. If
+  any of this fails, the frame stops and the panel script does not run.
+  It also removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
   `RTCDataChannel`, `WebTransport`, `EventSource`, `WebSocket`, `Worker`
-  and `SharedWorker`, replaces `navigator.sendBeacon` with a function that
-  returns `false`, refuses to create `link`, `iframe`, `frame`, `object`,
-  `embed` and `base` elements, however the name is spelled and whether
-  the call is `createElement`, `createElementNS`, `importNode` or
-  `cloneNode`, strips them from a template's content, and watches every
-  shadow root a panel attaches. An element that still arrives through
-  markup is removed after insertion, which a browser that acts on a
-  `<link>` at insertion beats.
+  and `SharedWorker`, and replaces `navigator.sendBeacon` with a function
+  that returns `false`. An element that still arrives through markup is
+  removed after insertion, which a browser that acts on a `<link>` at
+  insertion beats.
 - **A message channel and nothing else.** The player sends the frame
   the events of the declared types, the duration, the tier and the
   playhead, once. The frame can ask the player to seek, if it declared
