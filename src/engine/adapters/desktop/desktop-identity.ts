@@ -1,8 +1,8 @@
 // App identity per OS (RFC 0016 section 2.1): the string the allowlist matches.
 //
 //   macOS     a bundle identifier, compared without regard to case
-//   Windows   `aumid:<AppUserModelID>` (exact) or `path:<full image path>`
-//             (canonicalized and compared without regard to case)
+//   Windows   `aumid:<AppUserModelID>` or `path:<full image path>`
+//             (paths canonicalized; both compared without regard to case)
 //   Linux     `exe:<absolute path>` (canonicalized, exact case) or
 //             `desktop:<desktop file id>` (exact)
 //
@@ -114,10 +114,12 @@ function canonicalizeLinuxExe(value: string): string | null {
 }
 
 /** Canonical comparison string for `id`, used by `sameIdentity`,
- *  `desktopIdentityKey` and `identityBasename` so path aliases can never dodge
- *  bans or split cooldown buckets. `aumid` and `desktop` stay exact. */
+ *  `desktopIdentityKey` and `identityBasename` so path aliases or case
+ *  differences on Windows can never dodge bans or split cooldown buckets.
+ *  `bundle`, `aumid` and Windows `path` fold case; Linux `exe` and `desktop`
+ *  stay exact. */
 function canonicalIdentityValue(id: DesktopIdentity): string {
-  if (id.form === "bundle") return id.value.toLowerCase();
+  if (id.form === "bundle" || id.form === "aumid") return id.value.toLowerCase();
   if (id.form === "path") return (canonicalizeWindowsPath(id.value) ?? id.value).toLowerCase();
   if (id.form === "exe") return canonicalizeLinuxExe(id.value) ?? id.value;
   return id.value;
@@ -146,7 +148,8 @@ export function parseIdentity(platform: DesktopPlatform, raw: string): DesktopId
     return { platform, form, value: canonical };
   }
   const ok =
-    (form === "aumid" && AUMID.test(value)) || (form === "desktop" && DESKTOP_FILE_ID.test(value));
+    (form === "aumid" && !hasControlChar(value) && AUMID.test(value)) ||
+    (form === "desktop" && DESKTOP_FILE_ID.test(value));
   if (!ok) throw invalid(platform, raw, `the ${form} value does not parse`);
   return { platform, form, value };
 }
@@ -156,17 +159,18 @@ export function formatIdentity(id: DesktopIdentity): string {
   return id.form === "bundle" ? id.value : `${id.form}:${id.value}`;
 }
 
-/** Whether two identities name the same app. Bundle ids and canonical Windows
- *  paths compare without regard to case; canonical Linux exe paths, AUMIDs and
- *  desktop file ids compare exact. */
+/** Whether two identities name the same app. Bundle ids, Windows AUMIDs and
+ *  canonical Windows paths compare without regard to case; canonical Linux exe
+ *  paths and desktop file ids compare exact. */
 export function sameIdentity(a: DesktopIdentity, b: DesktopIdentity): boolean {
   if (a.platform !== b.platform || a.form !== b.form) return false;
   return canonicalIdentityValue(a) === canonicalIdentityValue(b);
 }
 
-/** Canonical map key matching `sameIdentity`: bundle ids and canonical Windows
- *  paths are lowercased, canonical Linux exe paths and AUMIDs stay exact. Two
- *  identities have the same key iff `sameIdentity(a, b)` is true. */
+/** Canonical map key matching `sameIdentity`: bundle ids, Windows AUMIDs and
+ *  canonical Windows paths are lowercased, while canonical Linux exe paths and
+ *  desktop file ids stay exact. Two identities have the same key iff
+ *  `sameIdentity(a, b)` is true. */
 export function desktopIdentityKey(id: DesktopIdentity): string {
   return `${id.platform}:${id.form}:${canonicalIdentityValue(id)}`;
 }

@@ -27,9 +27,9 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
   });
 
   it("Windows: aumid and path forms", () => {
-    expect(parseIdentity("windows", "aumid:Contoso.Mail_8wekyb3d8bbwe!App")).toMatchObject({
+    expect(parseIdentity("windows", "aumid:Contoso.Mail_0000000000000!App")).toMatchObject({
       form: "aumid",
-      value: "Contoso.Mail_8wekyb3d8bbwe!App",
+      value: "Contoso.Mail_0000000000000!App",
     });
     expect(parseIdentity("windows", "path:C:\\Program Files\\Contoso\\mail.exe")).toMatchObject({
       form: "path",
@@ -102,7 +102,7 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
 });
 
 describe("sameIdentity", () => {
-  it("bundle ids and Windows paths compare without regard to case", () => {
+  it("bundle ids, Windows AUMIDs and Windows paths compare without regard to case", () => {
     expect(
       sameIdentity(
         parseIdentity("macos", "com.Example.Mail"),
@@ -115,19 +115,34 @@ describe("sameIdentity", () => {
         parseIdentity("windows", "path:c:\\apps\\mail.exe"),
       ),
     ).toBe(true);
-  });
-
-  it("AUMIDs and Linux identities are exact", () => {
+    const aumidMixed = parseIdentity("windows", "aumid:Contoso.Mail_0000000000000!App");
+    const aumidLower = parseIdentity("windows", "aumid:contoso.mail_0000000000000!app");
+    const aumidUpper = parseIdentity("windows", "aumid:CONTOSO.MAIL_0000000000000!APP");
+    expect(sameIdentity(aumidMixed, aumidLower)).toBe(true);
+    expect(sameIdentity(aumidMixed, aumidUpper)).toBe(true);
+    expect(formatIdentity(aumidMixed)).toBe("aumid:Contoso.Mail_0000000000000!App");
+    expect(desktopIdentityKey(aumidMixed)).toBe("windows:aumid:contoso.mail_0000000000000!app");
+    expect(desktopIdentityKey(aumidMixed)).toBe(desktopIdentityKey(aumidLower));
+    expect(desktopIdentityKey(aumidMixed)).toBe(desktopIdentityKey(aumidUpper));
     expect(
       sameIdentity(
-        parseIdentity("windows", "aumid:A.B_x!App"),
-        parseIdentity("windows", "aumid:a.b_x!app"),
+        parseIdentity("windows", "aumid:Contoso.Suite_0000000000000!Mail"),
+        parseIdentity("windows", "aumid:Contoso.Suite_0000000000000!Calendar"),
       ),
     ).toBe(false);
+  });
+
+  it("Linux exe and desktop identities are exact", () => {
     expect(
       sameIdentity(
         parseIdentity("linux", "exe:/usr/bin/App"),
         parseIdentity("linux", "exe:/usr/bin/app"),
+      ),
+    ).toBe(false);
+    expect(
+      sameIdentity(
+        parseIdentity("linux", "desktop:org.gnome.Calculator.desktop"),
+        parseIdentity("linux", "desktop:org.gnome.calculator.desktop"),
       ),
     ).toBe(false);
   });
