@@ -29,10 +29,9 @@ image is the build that Playwright version expects. With any other tag the
 browser and the driver disagree, and the first session fails with Playwright's
 "Executable doesn't exist" error.
 
-The build argument `BROWXAI_VERSION` names the browxai release to install. With no
-argument it installs `latest`, which can move ahead of the tag, so pass a version
-for any image you rebuild later. Read that release's Playwright version from the
-registry:
+The build argument `BROWXAI_VERSION` names the browxai release to install, and the
+build stops with a message when you leave it out. Read that release's Playwright
+version from the registry:
 
 ```bash
 npm view browxai@0.30.0 dependencies.playwright-core
@@ -41,6 +40,14 @@ npm view browxai@0.30.0 dependencies.playwright-core
 When you move to a newer browxai whose Playwright version differs, change the tag
 and its digest in the same edit. The digest is the index digest of that tag on
 `mcr.microsoft.com`.
+
+The image installs browxai from the registry with `npm install` and no lockfile.
+npm checks the browxai tarball against the integrity hash the registry gives for
+that version, so you get the release you named. browxai's own dependencies float:
+each resolves to the newest version its range allows on the day you build, so two
+builds of the same browxai version can differ. For a reproducible image, build
+once, tag it, and run that image, or add your own lockfile and install with
+`npm ci`.
 
 ### Build and check it
 
@@ -153,24 +160,42 @@ docker compose -f deploy/compose.yaml up -d --build
 
 The service starts with these settings:
 
-| Setting                                           | What it does                                                                                                                |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `user: pwuser`                                    | The image's non-root user.                                                                                                  |
-| `read_only: true`                                 | The root filesystem cannot be written. browxai writes to the workspace volume and Chromium to the scratch below.            |
-| `tmpfs: /tmp`, `HOME=/tmp`                        | 512 MB of scratch in memory, gone when the container stops. Chromium's config and temporary profiles land here.             |
-| `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                       |
-| `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                     |
-| `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                               |
-| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it. |
-| no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                       |
+| Setting                                           | What it does                                                                                                                                   |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user: pwuser`                                    | The image's non-root user.                                                                                                                     |
+| `read_only: true`                                 | The root filesystem cannot be written. browxai writes to the workspace volume and Chromium to the scratch below.                               |
+| `tmpfs: /tmp`, `HOME=/tmp`                        | 512 MB of scratch in memory, mounted `noexec,nosuid,nodev`, gone when the container stops. Chromium's config and temporary profiles land here. |
+| `pids_limit: 512`                                 | Room for several Chromium sessions, each of which runs tens of processes, and a stop for a fork bomb.                                          |
+| `mem_limit: 2g`                                   | Enough for one or two ordinary pages. Not measured here: raise it for heavy pages.                                                             |
+| `shm_size: 1g`                                    | Chromium's shared memory, in place of Docker's 64 MB default.                                                                                  |
+| `logging: local, max-size 10m`                    | Caps the container log, so a chatty page cannot fill the disk.                                                                                 |
+| `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                                          |
+| `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                                        |
+| `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                                                  |
+| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it.                    |
+| no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                                          |
 
 `BROWX_CHROMIUM_SANDBOX=on` refuses a launch that cannot start the sandbox. This
 container drops every capability and keeps Docker's default seccomp profile, and
 whether Chromium's sandbox can start under those is not verified here, so leave it
-`off` unless you test `on` yourself. With it off, the container is the boundary
-around page content, and `cap_drop`, `read_only` and the non-root user limit what a
-compromised page can reach. See
-[Sandbox flags and shared memory](#sandbox-flags-and-shared-memory).
+`off` unless you test `on` yourself.
+
+With the sandbox off, a renderer exploit in a page runs as `pwuser`, the same user
+as the daemon. From there it can connect to `/workspace/browxai.sock` and drive
+every capability that is enabled, read the profiles, cookies and downloads in
+`/workspace`, and reach any network the container can reach: your host's LAN, the
+cloud metadata address `169.254.169.254` on a cloud runner, and other services in
+the same compose project. The container bounds only the escape to the host.
+`cap_drop`, `read_only` and the non-root user make that escape harder and do
+nothing about the rest. So:
+
+- Run the container on a network with no route to internal services. An egress
+  firewall does it. So does an `internal` Docker network when the pages are local
+  to the deployment.
+- Give it only the capabilities the job needs, and leave the rest of the list off.
+- Keep nothing in `/workspace` that you would not hand to the pages you visit.
+
+See [Sandbox flags and shared memory](#sandbox-flags-and-shared-memory).
 
 The container is named `browxai-reference`, so an MCP client can start the stdio
 bridge inside it with `docker exec`. The client's server entry is a command:
@@ -205,7 +230,8 @@ checks that a published version still works as this deployment. Given
    pin equals the Playwright tag in `deploy/Dockerfile`.
 2. Parses `deploy/compose.yaml` with that version, when the Compose plugin is installed.
 3. Builds the image from the package on the registry.
-4. Runs one container with the compose file's settings and checks `browxai --version`,
+4. Runs one container with the compose file's settings and no network (`--network none`,
+   since the page is served on loopback inside it) and checks `browxai --version`,
    `browxai doctor --json` (the `runtime` and `node` rows must be ok, every other row
    is printed and never fails the run), and an `open_session`, `navigate` and `snapshot`
    on a page the container serves to itself.
@@ -213,7 +239,24 @@ checks that a published version still works as this deployment. Given
 It exits non-zero with one plain line on the first thing that fails. The
 `reference-deployment-smoke` workflow runs it from the Actions tab with a version
 input. It runs by hand only and uses no secret. It has not run against a real
-release yet, and the compose file itself is parsed by it but never started.
+release yet.
+
+What it does not do: it never starts the compose file, so `browxai serve --socket`,
+the socket's `0600` mode, the healthcheck and `browxai bridge` are not exercised.
+It also runs with no network, so it says nothing about the container's network. After
+a release, check those by hand, one command each:
+
+```bash
+# the compose file starts, and the daemon's socket appears (waits for the healthcheck)
+BROWXAI_VERSION=X.Y.Z docker compose -f deploy/compose.yaml up -d --build --wait
+
+# the socket is owner-only and owned by the container's user: prints "600 pwuser"
+docker exec browxai-reference stat -c '%a %U' /workspace/browxai.sock
+
+# the bridge reaches the daemon: prints one JSON-RPC response with a result
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+  | docker exec -i browxai-reference browxai bridge
+```
 
 ## One server, several containers
 
