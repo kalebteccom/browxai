@@ -66,6 +66,7 @@ public sealed class WindowsDaemonSettingsWriterTests
         public SealKeyStrength Strength { get; set; } = SealKeyStrength.CngKsp;
         public string? ReadErrorCode { get; set; }
         public string? WriteErrorCode { get; set; }
+        public bool DeleteBothKeysPresent { get; set; }
         public VerifiedPermabanSet VerifiedPermaban { get; set; } = VerifiedPermabanSet.Empty;
         public List<string> UnverifiedPermaban { get; set; } = [];
         public int WriteCallCount { get; private set; }
@@ -196,13 +197,18 @@ public sealed class WindowsDaemonSettingsWriterTests
                 VerifiedPermaban: VerifiedPermaban,
                 UnverifiedPermaban: UnverifiedPermaban.ToList(),
                 EnforcedPermaban: VerifiedPermabanSet.MergeEnforcedPermaban(VerifiedPermaban, UnverifiedPermaban),
-                ErrorCode: ReadErrorCode));
+                ErrorCode: ReadErrorCode,
+                MirrorPresent: StoreKind == SealKeyStoreReadKind.Present,
+                TpmAuthKeysPresent: DeleteBothKeysPresent));
 
         public Task<SealResetResult> ResetKeyFamilyAsync(
             OwnerAuthProof? ownerAuthProof,
             TpmResetAuthorizationPlan authorizationPlan,
-            CancellationToken ct = default) =>
-            Task.FromResult(new SealResetResult(Ok: false, ErrorCode: "seal-reset-not-required"));
+            CancellationToken ct = default,
+            bool isConfigReadOnly = false) =>
+            Task.FromResult(isConfigReadOnly
+                ? new SealResetResult(Ok: false, ErrorCode: "config-readonly")
+                : new SealResetResult(Ok: false, ErrorCode: "seal-reset-not-required"));
 
         private static byte[] CreateDeterministicKey(byte seed)
         {
@@ -1859,5 +1865,120 @@ public sealed class WindowsDaemonSettingsWriterTests
             bakLock?.Dispose();
             CleanupDir(root);
         }
+    }
+
+    [Fact]
+    public async Task EveryUnhealthySealStoreStateDisablesAlwaysAllowOfferAndRefusesP8Persist()
+    {
+        // 1. AlwaysAllowOfferRuntimeGate refuses EVERY non-HealthyCngKsp state even when DesktopAppsPane is wired.
+        var unhealthyStates = new[]
+        {
+            SealStoreHealthState.DpapiFallbackDegraded,
+            SealStoreHealthState.DeleteBothFailClosed,
+            SealStoreHealthState.LockedFailClosed,
+            SealStoreHealthState.MissingOrUnreadableFailClosed,
+        };
+        foreach (var state in unhealthyStates)
+        {
+            Assert.False(AlwaysAllowOfferRuntimeGate.Evaluate(
+                desktopAppsPaneWired: true,
+                sealStoreHealth: state,
+                isConfigReadOnly: false));
+        }
+
+        // 2. PersistAlwaysAllowAsync refuses DpapiFallback, DeleteBoth, StaleGeneration, Locked, AND Unreadable!
+        // (a) DpapiFallback
+        var dirDpapi = CreateTempStateDir(out var rootDpapi);
+        try
+        {
+            var dpapiClient = new FakeSealClient(initialGeneration: 1)
+            {
+                StoreKind = SealKeyStoreReadKind.Present,
+                Strength = SealKeyStrength.DpapiFallback,
+            };
+            using var writer = new DaemonSettingsWriter(dirDpapi, dpapiClient);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_dpapi", SampleAppA);
+            var res = await writer.PersistAlwaysAllowAsync(grant, "req_dpapi", SampleAppA);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+            Assert.Equal("seal-dpapi-fallback-degraded", res.ErrorCode);
+            Assert.Equal(0, dpapiClient.WriteCallCount);
+            Assert.Equal(0, dpapiClient.RotateCallCount);
+        }
+        finally { CleanupDir(rootDpapi); }
+
+        // (b) DeleteBoth
+        var dirDeleteBoth = CreateTempStateDir(out var rootDeleteBoth);
+        try
+        {
+            var delClient = new FakeSealClient(initialGeneration: 0)
+            {
+                StoreKind = SealKeyStoreReadKind.Missing,
+                Strength = SealKeyStrength.CngKsp,
+                DeleteBothKeysPresent = true,
+            };
+            using var writer = new DaemonSettingsWriter(dirDeleteBoth, delClient);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_delboth", SampleAppA);
+            var res = await writer.PersistAlwaysAllowAsync(grant, "req_delboth", SampleAppA);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+            Assert.Equal("seal-delete-both-reset-required", res.ErrorCode);
+            Assert.Equal(0, delClient.WriteCallCount);
+        }
+        finally { CleanupDir(rootDeleteBoth); }
+
+        // (c) StaleGeneration (on-disk generation 1 while store advanced to generation 3)
+        var dirStale = CreateTempStateDir(out var rootStale);
+        try
+        {
+            var staleClient = new FakeSealClient(initialGeneration: 0) { StoreKind = SealKeyStoreReadKind.Missing };
+            using (var seedWriter = new DaemonSettingsWriter(dirStale, staleClient))
+            {
+                var seed = await seedWriter.WriteSettingsAsync(null, new DaemonSettings
+                {
+                    Version = DaemonSettings.VersionV2,
+                    DesktopPermaban = [new DesktopPermabanEntry(SampleBanA, "2026-04-20T12:00:00Z")],
+                });
+                Assert.True(seed.Ok, seed.ErrorCode);
+            }
+            // Advance seal store generation without updating daemon-settings.json.
+            await staleClient.WriteSealAsync(VerifiedPermabanSet.Empty);
+            await staleClient.WriteSealAsync(VerifiedPermabanSet.Empty);
+            var writesBefore = staleClient.WriteCallCount;
+
+            using var writer = new DaemonSettingsWriter(dirStale, staleClient);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_stale", SampleAppA);
+            var res = await writer.PersistAlwaysAllowAsync(grant, "req_stale", SampleAppA);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+            Assert.Equal("seal-stale-generation", res.ErrorCode);
+            Assert.Equal(writesBefore, staleClient.WriteCallCount);
+        }
+        finally { CleanupDir(rootStale); }
+
+        // (d) Locked
+        var dirLocked = CreateTempStateDir(out var rootLocked);
+        try
+        {
+            var lockedClient = new FakeSealClient(initialGeneration: 1) { StoreKind = SealKeyStoreReadKind.Locked };
+            using var writer = new DaemonSettingsWriter(dirLocked, lockedClient);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_locked", SampleAppA);
+            var res = await writer.PersistAlwaysAllowAsync(grant, "req_locked", SampleAppA);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+            Assert.Equal("seal-store-locked", res.ErrorCode);
+            Assert.Equal(0, lockedClient.WriteCallCount);
+        }
+        finally { CleanupDir(rootLocked); }
+
+        // (e) Unreadable
+        var dirUnreadable = CreateTempStateDir(out var rootUnreadable);
+        try
+        {
+            var unreadableClient = new FakeSealClient(initialGeneration: 1) { StoreKind = SealKeyStoreReadKind.Unreadable };
+            using var writer = new DaemonSettingsWriter(dirUnreadable, unreadableClient);
+            var (_, grant, _) = MintGrantViaPromptFlow("req_unreadable", SampleAppA);
+            var res = await writer.PersistAlwaysAllowAsync(grant, "req_unreadable", SampleAppA);
+            Assert.Equal(DesktopAlwaysAllowPersistResult.Failed, res.Result);
+            Assert.Equal("seal-store-unreadable", res.ErrorCode);
+            Assert.Equal(0, unreadableClient.WriteCallCount);
+        }
+        finally { CleanupDir(rootUnreadable); }
     }
 }

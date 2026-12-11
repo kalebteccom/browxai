@@ -59,6 +59,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         FilterBox.PlaceholderText = placeholder;
         AutomationProperties.SetName(FilterBox, placeholder);
         AutomationProperties.SetName(AppsListView, title);
+        AutomationProperties.SetName(HighReachWarningBar, LocalizedAppStrings.Render(_strings, "windows.settings.picker.badge-high-reach"));
         EmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.pickerEmpty");
 
         Opened += OnDialogOpened;
@@ -68,6 +69,9 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
     private async void OnDialogOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
     {
         StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.loading");
+        EmptyText.Visibility = Visibility.Collapsed;
+        HighReachWarningBar.IsOpen = false;
+        HighReachWarningBar.Visibility = Visibility.Collapsed;
         IsPrimaryButtonEnabled = false;
         try
         {
@@ -82,7 +86,13 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
             ApplyFilter(FilterBox.Text);
         }
         catch (OperationCanceledException) { }
-        catch { StatusText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.pickerEmpty"); }
+        catch (Exception)
+        {
+            _allCandidates = [];
+            AppsListView.Items.Clear();
+            EmptyText.Visibility = Visibility.Collapsed;
+            StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.load-error");
+        }
     }
 
     private void OnFilterTextChanged(object sender, TextChangedEventArgs e) => ApplyFilter(FilterBox.Text);
@@ -100,6 +110,8 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         AppsListView.Items.Clear();
         SelectedApp = null;
         IsPrimaryButtonEnabled = false;
+        HighReachWarningBar.IsOpen = false;
+        HighReachWarningBar.Visibility = Visibility.Collapsed;
         foreach (var candidate in filtered) AppsListView.Items.Add(BuildCandidateItem(candidate));
         EmptyText.Visibility = filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -127,14 +139,17 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         stack.Children.Add(new TextBlock { Text = safeName, TextWrapping = TextWrapping.Wrap, Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle") });
         stack.Children.Add(new TextBlock
         {
-            Text = string.Join(" | ", metaParts),
+            Text = string.Join(", ", metaParts),
             TextWrapping = TextWrapping.Wrap,
             Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
             Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
         });
 
         var item = new ListViewItem { Tag = candidate, IsEnabled = IsSelectable(candidate), MinHeight = 44, Content = stack };
-        AutomationProperties.SetName(item, $"{safeName} ({safeSubtitle})");
+        var a11yName = string.IsNullOrEmpty(conflictBadge)
+            ? $"{safeName}, {safeSubtitle}"
+            : $"{safeName}, {safeSubtitle}, {conflictBadge}";
+        AutomationProperties.SetName(item, a11yName);
         if (!string.IsNullOrEmpty(conflictBadge)) AutomationProperties.SetHelpText(item, conflictBadge);
         return item;
     }
@@ -151,5 +166,21 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         var picked = AppsListView.SelectedItem is ListViewItem { Tag: InstalledWindowsAppCandidate c } && IsSelectable(c) ? c : null;
         SelectedApp = picked;
         IsPrimaryButtonEnabled = picked is not null;
+
+        if (_mode == InstalledAppPickerMode.AddAlwaysAllow
+            && picked is not null
+            && !string.IsNullOrEmpty(picked.HighReachCategory))
+        {
+            var warning = SettingsLocalizationModel.FormatHighReachPickerWarning(_strings, picked.DisplayName, picked.HighReachCategory);
+            HighReachWarningBar.Title = LocalizedAppStrings.Render(_strings, "windows.settings.picker.badge-high-reach");
+            HighReachWarningBar.Message = warning;
+            HighReachWarningBar.IsOpen = true;
+            HighReachWarningBar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            HighReachWarningBar.IsOpen = false;
+            HighReachWarningBar.Visibility = Visibility.Collapsed;
+        }
     }
 }

@@ -50,7 +50,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private ApprovalPromptWindow? _activeApprovalWindow;
     private AwaitHumanWindow? _activeHumanWindow;
     private SettingsWindow? _settingsWindow;
+    private SettingsHostBridge? _settingsBridge;
     private CancellationTokenSource? _activeFactsCts;
+    private readonly HashSet<string> _dismissedBeforePresent = new(StringComparer.Ordinal);
+    private SealStoreHealthState _liveSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed;
 
     private DaemonRuntimeState _daemonState = DaemonRuntimeState.Stopped;
     private DesktopHelperRuntimeState _helperState = DesktopHelperRuntimeState.Off;
@@ -317,6 +320,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         EnqueueUi(() =>
         {
+            _liveSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed;
             _pendingAction = TrayPendingAction.StartDaemon;
             _feedback = null;
             RefreshTrayUi();
@@ -327,6 +331,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             _pendingAction = null;
             _daemonState = outcome.RuntimeState;
+            _liveSealStoreHealth = _supervisor.LastSealStoreHealth;
             _sealKeyStrength = outcome.EffectiveRecord?.SettingsFile.SealKeyStrength?.RawValue();
             _sealFailureCode = outcome.EffectiveRecord?.SettingsFile.SealFailureCode;
             if (outcome.Ok)
@@ -336,6 +341,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 RefreshSettingsWriter();
                 BindOperatorPipeServer(_supervisor.OperatorServer);
                 _feedback = null;
+                _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
             }
             else
             {
@@ -558,7 +564,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         EnqueueUi(() => ObserveTask(FlushPendingDesktopListsAsync()));
 
     private void OnDesktopListsOutOfSyncChanged(bool outOfSync) =>
-        EnqueueUi(RefreshTrayUi);
+        EnqueueUi(() =>
+        {
+            _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
+            RefreshTrayUi();
+        });
 
     private async Task FlushPendingDesktopListsAsync()
     {
@@ -575,7 +585,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             .ConfigureAwait(false);
         if (flushed)
         {
-            EnqueueUi(RefreshTrayUi);
+            EnqueueUi(() =>
+            {
+                _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
+                RefreshTrayUi();
+            });
         }
     }
 
@@ -604,13 +618,79 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             {
                 return;
             }
+            if (request.Kind == OperatorPromptKind.Approval
+                && request.Rememberable
+                && !string.IsNullOrWhiteSpace(request.App))
+            {
+                _dismissedBeforePresent.Remove(request.Id);
+                ObserveTask(PresentDesktopRequestWithLiveSealProbeAsync(request));
+                return;
+            }
             var effects = _promptFlow.Present(request);
             ApplyPromptEffects(effects);
         });
 
+    private async Task PresentDesktopRequestWithLiveSealProbeAsync(OperatorRequest request)
+    {
+        var liveHealth = await ProbeLiveSealHealthAsync().ConfigureAwait(false);
+        EnqueueUi(() =>
+        {
+            if (_disposed || _isShuttingDown || _promptFlow is null)
+            {
+                return;
+            }
+            if (_dismissedBeforePresent.Remove(request.Id))
+            {
+                return;
+            }
+            _liveSealStoreHealth = liveHealth;
+            var effects = _promptFlow.Present(request);
+            ApplyPromptEffects(effects);
+        });
+    }
+
+    private async Task<SealStoreHealthState> ProbeLiveSealHealthAsync()
+    {
+        var sealClient = _supervisor?.CreateSealClient();
+        if (sealClient is null)
+        {
+            return SealStoreHealthState.MissingOrUnreadableFailClosed;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var read = await sealClient.ReadSealAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                if (read.StoreRead.Kind == SealKeyStoreReadKind.Present)
+                {
+                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
+                }
+                if (read.StoreRead.Kind == SealKeyStoreReadKind.Missing)
+                {
+                    var status = await sealClient.GetStatusAsync(cts.Token).ConfigureAwait(false);
+                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, status);
+                }
+                return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
+            }
+            finally
+            {
+                if (read.StoreRead.Record?.Key is { Length: > 0 } key)
+                {
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return SealStoreHealthState.MissingOrUnreadableFailClosed;
+        }
+    }
+
     private void OnOperatorRequestDismissed(string requestId, OperatorAbandonCause cause) =>
         EnqueueUi(() =>
         {
+            _dismissedBeforePresent.Add(requestId);
             if (_promptFlow is null)
             {
                 return;
@@ -856,7 +936,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private bool EvaluateAlwaysAllowOfferEnabled() =>
         AlwaysAllowOfferRuntimeGate.Evaluate(
             desktopAppsPaneWired: true,
-            sealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
+            sealStoreHealth: _liveSealStoreHealth,
             isConfigReadOnly: _supervisor?.IsConfigReadOnly == true);
 
     private void OpenOrActivateSettingsWindow(SettingsWindowPane initialPane)
@@ -874,7 +954,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             existing.SelectPane(initialPane);
             existing.Activate();
-            ObserveTask(existing.ReloadSnapshotAsync());
+            ObserveTask(existing.ReloadSnapshotIfCleanAsync());
             return;
         }
 
@@ -900,8 +980,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             if (ReferenceEquals(_settingsWindow, window))
             {
                 _settingsWindow = null;
+                _settingsBridge = null;
             }
         };
+        _settingsBridge = bridge;
         _settingsWindow = window;
         window.Activate();
     }
@@ -915,68 +997,76 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         return _authenticator.AuthenticateForOwnerProof(parentHwnd, reason, changeDigest);
     }
 
-    private async Task<DaemonSettingsReadOutcome?> ReadSettingsForUiAsync(CancellationToken ct)
+    private async Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)> ReadSettingsForUiAsync(CancellationToken ct)
     {
         using var lease = _settingsWriterSlot.AcquireLease();
         if (lease is not null)
         {
-            return await lease.Writer.ReadSettingsWithSealAsync(ct).ConfigureAwait(false);
+            var read = await lease.Writer.ReadSettingsWithSealAsync(ct).ConfigureAwait(false);
+            EnqueueUi(() => _liveSealStoreHealth = read.SealStoreHealth);
+            return (read, !read.Ok);
         }
 
         var path = Path.Combine(_stateDirectory, "daemon-settings.json");
         var fileRead = WindowsPrivateSettingsFileStore.Default.ReadBounded(path, DaemonSettingsWriter.MaxSettingsFileBytes);
         if (!fileRead.Ok)
         {
-            return new DaemonSettingsReadOutcome(
-                Ok: false,
-                FileExists: fileRead.Exists,
-                RawBytes: null,
-                ParsedSettings: null,
-                SealVerification: DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable),
-                ScrubbedBaseline: new DaemonSettings { Version = DaemonSettings.VersionV2 },
-                SealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
-                SealKeyStrength: null,
-                StoreGeneration: null,
-                VerifiedPermaban: VerifiedPermabanSet.Empty,
-                UnverifiedPermaban: [],
-                EnforcedPermaban: _supervisor?.LastEnforcedPermaban ?? [],
-                ErrorCode: fileRead.ErrorCode ?? "file-read-failed");
+            return (
+                new DaemonSettingsReadOutcome(
+                    Ok: false,
+                    FileExists: fileRead.Exists,
+                    RawBytes: null,
+                    ParsedSettings: null,
+                    SealVerification: DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable),
+                    ScrubbedBaseline: new DaemonSettings { Version = DaemonSettings.VersionV2 },
+                    SealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
+                    SealKeyStrength: null,
+                    StoreGeneration: null,
+                    VerifiedPermaban: VerifiedPermabanSet.Empty,
+                    UnverifiedPermaban: [],
+                    EnforcedPermaban: _supervisor?.LastEnforcedPermaban ?? [],
+                    ErrorCode: fileRead.ErrorCode ?? "file-read-failed"),
+                IsFallbackRead: true);
         }
         if (!fileRead.Exists || fileRead.Bytes is null || fileRead.Bytes.Length == 0)
         {
-            return new DaemonSettingsReadOutcome(
-                Ok: true,
-                FileExists: fileRead.Exists,
-                RawBytes: fileRead.Exists ? (fileRead.Bytes ?? []) : null,
-                ParsedSettings: null,
-                SealVerification: DesktopSealVerification.NoAllowsToSeal,
-                ScrubbedBaseline: new DaemonSettings { Version = DaemonSettings.VersionV2 },
+            return (
+                new DaemonSettingsReadOutcome(
+                    Ok: true,
+                    FileExists: fileRead.Exists,
+                    RawBytes: fileRead.Exists ? (fileRead.Bytes ?? []) : null,
+                    ParsedSettings: null,
+                    SealVerification: DesktopSealVerification.NoAllowsToSeal,
+                    ScrubbedBaseline: new DaemonSettings { Version = DaemonSettings.VersionV2 },
+                    SealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
+                    SealKeyStrength: null,
+                    StoreGeneration: null,
+                    VerifiedPermaban: VerifiedPermabanSet.Empty,
+                    UnverifiedPermaban: [],
+                    EnforcedPermaban: _supervisor?.LastEnforcedPermaban ?? [],
+                    ErrorCode: null),
+                IsFallbackRead: true);
+        }
+
+        var parsed = DaemonSettingsParser.Parse(fileRead.Bytes, DoctorFindingPlatform.Windows, _selfIdentity);
+        return (
+            new DaemonSettingsReadOutcome(
+                Ok: parsed.IsSuccess,
+                FileExists: true,
+                RawBytes: fileRead.Bytes,
+                ParsedSettings: parsed.Settings,
+                SealVerification: DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable),
+                ScrubbedBaseline: DaemonSettingsWriteModel.ScrubUnverifiedSettings(
+                    parsed.Settings,
+                    DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable)),
                 SealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
                 SealKeyStrength: null,
                 StoreGeneration: null,
                 VerifiedPermaban: VerifiedPermabanSet.Empty,
                 UnverifiedPermaban: [],
                 EnforcedPermaban: _supervisor?.LastEnforcedPermaban ?? [],
-                ErrorCode: null);
-        }
-
-        var parsed = DaemonSettingsParser.Parse(fileRead.Bytes, DoctorFindingPlatform.Windows, _selfIdentity);
-        return new DaemonSettingsReadOutcome(
-            Ok: parsed.IsSuccess,
-            FileExists: true,
-            RawBytes: fileRead.Bytes,
-            ParsedSettings: parsed.Settings,
-            SealVerification: DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable),
-            ScrubbedBaseline: DaemonSettingsWriteModel.ScrubUnverifiedSettings(
-                parsed.Settings,
-                DesktopSealVerification.Failed(DesktopSealFailureReason.KeychainUnreadable)),
-            SealStoreHealth: _supervisor?.LastSealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed,
-            SealKeyStrength: null,
-            StoreGeneration: null,
-            VerifiedPermaban: VerifiedPermabanSet.Empty,
-            UnverifiedPermaban: [],
-            EnforcedPermaban: _supervisor?.LastEnforcedPermaban ?? [],
-            ErrorCode: parsed.Error?.Code);
+                ErrorCode: parsed.Error?.Code),
+            IsFallbackRead: true);
     }
 
     private async Task<HelperSealStatusOutcome?> ProbeSealStatusForUiAsync(CancellationToken ct)
@@ -989,7 +1079,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         return await sealClient.GetStatusAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task<DaemonSettingsWriteResult> WriteSettingsForUiAsync(
+    private async Task<SettingsSaveOutcome> WriteSettingsForUiAsync(
         byte[]? expectedBeforeBytes,
         DaemonSettings proposed,
         OwnerAuthProof? ownerProof,
@@ -999,7 +1089,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         using var lease = _settingsWriterSlot.AcquireLease();
         if (lease is null)
         {
-            return DaemonSettingsWriteResult.Fail("seal-client-unavailable");
+            return new SettingsSaveOutcome(
+                DaemonSettingsWriteResult.Fail("seal-client-unavailable"),
+                DaemonRestarted: false,
+                LivePushed: false);
         }
 
         var result = await lease.Writer
@@ -1015,7 +1108,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 }
                 RefreshTrayUi();
             });
-            return result;
+            return new SettingsSaveOutcome(result, DaemonRestarted: false, LivePushed: false);
         }
 
         EnqueueUi(() =>
@@ -1025,25 +1118,37 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             RefreshTrayUi();
         });
 
-        if (restartDaemon && _daemonState.Status == DaemonRuntimeStatus.Running)
+        var daemonRestarted = false;
+        var livePushed = false;
+        if (restartDaemon && _daemonState.Status == DaemonRuntimeStatus.Running && !_isShuttingDown && !_disposed)
         {
             await StopDaemonActionAsync().ConfigureAwait(false);
-            await StartDaemonActionAsync().ConfigureAwait(false);
+            if (!_isShuttingDown && !_disposed)
+            {
+                await StartDaemonActionAsync().ConfigureAwait(false);
+                daemonRestarted = true;
+            }
         }
-        else if (result.UpdatedDesktopLists is { } lists && _boundOperatorServer is { } opServer)
+        else if (result.UpdatedDesktopLists is { } lists && _boundOperatorServer is { } opServer && !_isShuttingDown && !_disposed)
         {
             _desktopListsSyncTracker.MarkOutOfSync(lists);
+            EnqueueUi(() => _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync));
             using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             sendCts.CancelAfter(OperatorPipeServer.DefaultWriteTimeout);
             var sent = await opServer.SendDesktopListsAsync(lists, sendCts.Token).ConfigureAwait(false);
             if (sent)
             {
                 _desktopListsSyncTracker.MarkSynced(lists);
+                livePushed = true;
             }
-            EnqueueUi(RefreshTrayUi);
+            EnqueueUi(() =>
+            {
+                _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
+                RefreshTrayUi();
+            });
         }
 
-        return result;
+        return new SettingsSaveOutcome(result, DaemonRestarted: daemonRestarted, LivePushed: livePushed);
     }
 
     private async Task<SealResetResult> ResetTpmKeyFamilyForUiAsync(
@@ -1051,17 +1156,26 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         TpmResetAuthorizationPlan plan,
         CancellationToken ct)
     {
+        if (_supervisor?.IsConfigReadOnly == true)
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "config-readonly");
+        }
         var sealClient = _supervisor?.CreateSealClient();
         if (sealClient is null)
         {
             return new SealResetResult(Ok: false, ErrorCode: "seal-client-unavailable");
         }
 
-        var result = await sealClient.ResetKeyFamilyAsync(ownerProof, plan, ct).ConfigureAwait(false);
-        if (result.Ok && _daemonState.Status == DaemonRuntimeStatus.Running)
+        var result = await sealClient
+            .ResetKeyFamilyAsync(ownerProof, plan, isConfigReadOnly: _supervisor?.IsConfigReadOnly == true, ct: ct)
+            .ConfigureAwait(false);
+        if (result.Ok && _daemonState.Status == DaemonRuntimeStatus.Running && !_isShuttingDown && !_disposed)
         {
             await StopDaemonActionAsync().ConfigureAwait(false);
-            await StartDaemonActionAsync().ConfigureAwait(false);
+            if (!_isShuttingDown && !_disposed)
+            {
+                await StartDaemonActionAsync().ConfigureAwait(false);
+            }
         }
         return result;
     }
@@ -1167,6 +1281,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 effects = adjusted;
             }
             ApplyPromptEffects(effects);
+            _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
             RefreshTrayUi();
         });
     }

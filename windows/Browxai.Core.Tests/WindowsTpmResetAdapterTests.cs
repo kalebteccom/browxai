@@ -665,4 +665,40 @@ public sealed class WindowsTpmResetAdapterTests
             }
         }
     }
+
+    [Fact]
+    public async Task ResetKeyFamilyAsyncRefusesConfigReadOnlyWithoutConsumingProofOrInvokingHelper()
+    {
+        long nowMs = 30_000;
+        var status = DeleteBothObservedStatus();
+        var (session, plan) = PrepareValidResetPlan(ref nowMs, status);
+
+        var runner = new RecordingSealRunner((_, _, _, _) =>
+            throw new InvalidOperationException("Helper must never be invoked when BROWX_CONFIG_READONLY is active."));
+
+        // 1. Explicit isConfigReadOnly: true refuses before consuming proof or calling helper.
+        var proof1 = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+            new StubOwnerAuthenticator(OwnerAuthenticationResult.Authenticated),
+            "Reset protection",
+            session.ResetDigest,
+            monotonicNowMs: () => nowMs).Proof!;
+        var client = new HelperSealClient("staged.exe", runner);
+        var resExplicit = await client.ResetKeyFamilyAsync(proof1, plan, isConfigReadOnly: true);
+        Assert.False(resExplicit.Ok);
+        Assert.Equal("config-readonly", resExplicit.ErrorCode);
+        Assert.False(proof1.IsConsumed);
+        Assert.Empty(runner.Calls);
+
+        // 2. Inherited BROWX_CONFIG_READONLY=1 in environment also refuses fail-closed!
+        var roEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["BROWX_CONFIG_READONLY"] = "1",
+        };
+        var envClient = new HelperSealClient("staged.exe", runner, roEnv);
+        var resEnv = await envClient.ResetKeyFamilyAsync(proof1, plan, isConfigReadOnly: false);
+        Assert.False(resEnv.Ok);
+        Assert.Equal("config-readonly", resEnv.ErrorCode);
+        Assert.False(proof1.IsConsumed);
+        Assert.Empty(runner.Calls);
+    }
 }

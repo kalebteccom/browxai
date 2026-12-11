@@ -29,7 +29,8 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
     private readonly IReadOnlyList<SettingsDiffItem> _diffs;
     private readonly bool _requiresDaemonRestart;
 
-    public DaemonSettingsWriteResult? WriteResult { get; private set; }
+    public SettingsSaveOutcome? SaveOutcome { get; private set; }
+    public DaemonSettingsWriteResult? WriteResult => SaveOutcome?.WriteResult;
 
     public ApplyConfirmationDialog(
         ISettingsHostBridge bridge,
@@ -66,17 +67,26 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             new Dictionary<string, string>(StringComparer.Ordinal) { ["count"] = _diffs.Count.ToString() });
 
         DiffListPanel.Children.Clear();
-        foreach (var diff in _diffs) DiffListPanel.Children.Add(BuildDiffRow(diff));
+        var widening = _diffs.Where(d => d.IsWidening).ToList();
+        var other = _diffs.Where(d => !d.IsWidening).ToList();
 
-        if (_gateDecision.WideningChanges.Count > 0 || _gateDecision.NeedsOwnerAuthentication)
+        if (widening.Count > 0)
         {
-            WideningNoticeText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.apply.widening-note");
-            WideningNoticeCard.Visibility = Visibility.Visible;
-            if (_gateDecision.NeedsOwnerAuthentication)
-            {
-                OwnerAuthNoticeText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.apply.owner-auth-note");
-                OwnerAuthNoticeText.Visibility = Visibility.Visible;
-            }
+            DiffListPanel.Children.Add(BuildSectionHeading("windows.settings.apply.section-widening", isWarning: true));
+            foreach (var diff in widening) DiffListPanel.Children.Add(BuildDiffRow(diff));
+        }
+
+        if (other.Count > 0)
+        {
+            if (widening.Count > 0)
+                DiffListPanel.Children.Add(BuildSectionHeading("windows.settings.apply.section-other", isWarning: false));
+            foreach (var diff in other) DiffListPanel.Children.Add(BuildDiffRow(diff));
+        }
+
+        if (_gateDecision.NeedsOwnerAuthentication)
+        {
+            OwnerAuthNoticeText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.apply.owner-auth-note");
+            OwnerAuthCard.Visibility = Visibility.Visible;
         }
 
         RestartNoticeText.Text = LocalizedAppStrings.Render(
@@ -84,33 +94,99 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             _requiresDaemonRestart ? "windows.settings.apply.restart-daemon" : "windows.settings.apply.restart-session");
     }
 
+    private TextBlock BuildSectionHeading(string catalogKey, bool isWarning) =>
+        new()
+        {
+            Text = LocalizedAppStrings.Render(_strings, catalogKey),
+            Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush(isWarning ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+
     private Border BuildDiffRow(SettingsDiffItem diff)
     {
-        var changeLine = LocalizedAppStrings.Render(
-            _strings,
-            "windows.settings.apply.diff-row",
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["before"] = FormatDiffEndpoint(diff.BeforeDisplay, diff.Redacted),
-                ["after"] = FormatDiffEndpoint(diff.AfterDisplay, diff.Redacted),
-            },
-            maxCharsPerParam: 120);
-
-        var stack = new StackPanel { Spacing = 2 };
+        var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(new TextBlock
         {
-            Text = OperatorPromptModel.SanitizeOneLine(diff.Title, 80),
+            Text = OperatorPromptModel.SanitizeOneLine(diff.Title, 256),
             TextWrapping = TextWrapping.Wrap,
             Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
         });
-        stack.Children.Add(new TextBlock
+
+        if (diff.IsWidening)
         {
-            Text = changeLine,
+            stack.Children.Add(new TextBlock
+            {
+                Text = SettingsLocalizationModel.FormatWideningExplanation(_strings, diff),
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            });
+        }
+
+        if (diff.AddedList.Count > 0 || diff.RemovedList.Count > 0)
+        {
+            // Render EVERY added and removed item individually with zero truncation and zero cap.
+            foreach (var added in diff.AddedList)
+                stack.Children.Add(BuildListChangeLine(added, isAdded: true));
+            foreach (var removed in diff.RemovedList)
+                stack.Children.Add(BuildListChangeLine(removed, isAdded: false));
+        }
+        else
+        {
+            var changeLine = LocalizedAppStrings.Render(
+                _strings,
+                "windows.settings.apply.diff-row",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["before"] = FormatDiffEndpoint(diff.BeforeDisplay, diff.Redacted),
+                    ["after"] = FormatDiffEndpoint(diff.AfterDisplay, diff.Redacted),
+                },
+                maxCharsPerParam: 512);
+            stack.Children.Add(new TextBlock
+            {
+                Text = changeLine,
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+            });
+        }
+
+        var card = SettingsUiHelpers.MakeFlatCard(stack, "CardBackgroundFillColorDefaultBrush");
+        if (diff.IsWidening)
+            card.BorderBrush = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush");
+        return card;
+    }
+
+    private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded)
+    {
+        var safeLabel = OperatorPromptModel.SanitizeOneLine(item.DisplayName, 256);
+        var line = LocalizedAppStrings.Render(
+            _strings,
+            isAdded ? "windows.settings.apply.item-added" : "windows.settings.apply.item-removed",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["item"] = safeLabel },
+            maxCharsPerParam: 256);
+
+        if (!item.IsHighReach)
+        {
+            return new TextBlock
+            {
+                Text = line,
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+            };
+        }
+
+        var tag = LocalizedAppStrings.Render(_strings, "windows.settings.apply.high-reach-tag");
+        return new TextBlock
+        {
+            Text = $"{line} ({tag})",
             TextWrapping = TextWrapping.Wrap,
             Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-        });
-        return SettingsUiHelpers.MakeFlatCard(stack, "CardBackgroundFillColorDefaultBrush");
+            Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+        };
     }
 
     private string FormatDiffEndpoint(string? raw, bool redacted)
@@ -125,7 +201,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             return LocalizedAppStrings.Render(_strings, "settings-write.source.default");
         if (string.Equals(raw, "none", StringComparison.OrdinalIgnoreCase))
             return LocalizedAppStrings.Render(_strings, "settings-write.sheet.empty-value");
-        return OperatorPromptModel.SanitizeOneLine(raw, 120);
+        return OperatorPromptModel.SanitizeOneLine(raw, 512);
     }
 
     private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
@@ -137,7 +213,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
         {
             if (_bridge.IsConfigReadOnly)
             {
-                StatusText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused");
+                StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
                 args.Cancel = true;
                 return;
             }
@@ -146,7 +222,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
                 _proposed, DoctorFindingPlatform.Windows, _bridge.SelfIdentity);
             if (!encoded.IsSuccess || encoded.Bytes is null)
             {
-                StatusText.Text = HostStringRenderer.FormatInvalidSettingsProposal(_strings, encoded.Error?.Code ?? "invalid-proposal");
+                StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, encoded.Error?.Code ?? "invalid-proposal");
                 args.Cancel = true;
                 return;
             }
@@ -172,19 +248,19 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
                 proof = authResult.Proof;
             }
 
-            var result = await _bridge.WriteSettingsAsync(_expectedBeforeBytes, _proposed, proof, _requiresDaemonRestart);
-            if (!result.Ok)
+            var outcome = await _bridge.WriteSettingsAsync(_expectedBeforeBytes, _proposed, proof, _requiresDaemonRestart);
+            if (!outcome.WriteResult.Ok)
             {
-                StatusText.Text = result.ErrorCode switch
-                {
-                    "file-changed-concurrently" => LocalizedAppStrings.Render(_strings, "settings-write.changed-on-disk"),
-                    "config-readonly" => LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused"),
-                    _ => HostStringRenderer.FormatInvalidSettingsProposal(_strings, result.ErrorCode ?? "write-failed"),
-                };
+                StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, outcome.WriteResult.ErrorCode ?? "write-failed");
                 args.Cancel = true;
                 return;
             }
-            WriteResult = result;
+            SaveOutcome = outcome;
+        }
+        catch (Exception)
+        {
+            StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "write-failed");
+            args.Cancel = true;
         }
         finally
         {

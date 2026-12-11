@@ -9,18 +9,18 @@
     DefaultButton="Close"
     IsPrimaryButtonEnabled="False"
     PrimaryButtonStyle="{StaticResource BrowxaiBrandButtonStyle}">
-    <Grid RowSpacing="10" Width="480" MaxWidth="520">
+    <Grid RowSpacing="10" MinWidth="340" MaxWidth="520">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <TextBox x:Name="FilterBox" Grid.Row="0" MinHeight="44" TextChanged="OnFilterTextChanged" />
         <TextBlock x:Name="StatusText" Grid.Row="1" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-        <ScrollViewer x:Name="AppsScrollViewer" Grid.Row="2" Height="280" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <ListView x:Name="AppsListView" SelectionMode="Single" SelectionChanged="OnSelectionChanged" />
-        </ScrollViewer>
-        <TextBlock x:Name="EmptyText" Grid.Row="3" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+        <ListView x:Name="AppsListView" Grid.Row="2" MaxHeight="320" SelectionMode="Single" SelectionChanged="OnSelectionChanged" />
+        <InfoBar x:Name="HighReachWarningBar" Grid.Row="3" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+        <TextBlock x:Name="EmptyText" Grid.Row="4" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
     </Grid>
 </ContentDialog>

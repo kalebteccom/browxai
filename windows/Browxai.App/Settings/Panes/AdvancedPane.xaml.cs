@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Browxai.App.Host;
@@ -53,6 +54,9 @@ public sealed partial class AdvancedPane : UserControl
         AutomationProperties.SetName(OpenTpmResetButton, resetBtn);
 
         MetaTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-title");
+        var techHeader = LocalizedAppStrings.Render(_strings, "windows.settings.technical-details");
+        MetaTechnicalExpander.Header = techHeader;
+        AutomationProperties.SetName(MetaTechnicalExpander, techHeader);
         TransferTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.transfer-title");
         TransferDescText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.transfer-desc");
         var exportText = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.export-button");
@@ -77,14 +81,18 @@ public sealed partial class AdvancedPane : UserControl
         _snapshot = snapshot;
         _session = session;
         _parentHwnd = parentHwnd;
-        _advSnapshot = SettingsWindowModel.BuildAdvancedSnapshot(snapshot.EffectiveRecord, snapshot.IsConfigReadOnly, snapshot.TpmResetObserved);
+        _advSnapshot = SettingsWindowModel.BuildAdvancedSnapshot(
+            snapshot.EffectiveRecord,
+            snapshot.IsConfigReadOnly || snapshot.IsFallbackRead,
+            snapshot.TpmResetObserved,
+            _strings);
         RefreshView();
     }
 
     private void RefreshView()
     {
         if (_snapshot is null || _advSnapshot is null) return;
-        var canEdit = _advSnapshot.CanMutateSettings;
+        var canEdit = _advSnapshot.CanMutateSettings && !_snapshot.IsFallbackRead;
         TpmResetCard.Visibility = _advSnapshot.ShowDeleteBothTpmReset ? Visibility.Visible : Visibility.Collapsed;
         OpenTpmResetButton.IsEnabled = canEdit;
         ExportButton.IsEnabled = canEdit;
@@ -93,17 +101,30 @@ public sealed partial class AdvancedPane : UserControl
 
         if (_advSnapshot.SettingsFile is { } meta)
         {
-            MetaSummaryText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-summary", new Dictionary<string, string>(StringComparer.Ordinal)
+            var unknownLabel = LocalizedAppStrings.Render(_strings, "tray.row.detail.unknown");
+            MetaSummaryText.Text = SettingsLocalizationModel.FormatSealProtectionSummary(
+                _strings,
+                _snapshot.SealStoreHealth,
+                meta.SealKeyStrength ?? _snapshot.SealKeyStrength);
+            MetaTechnicalDetailsText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-summary", new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["status"] = meta.HandoffStatus.RawValue(),
-                ["version"] = meta.Version?.ToString() ?? "-",
-                ["strength"] = meta.SealKeyStrength?.RawValue() ?? _snapshot.SealKeyStrength?.RawValue() ?? "unknown",
-                ["acl"] = meta.SealKeyAclPosture ?? _snapshot.SealKeyAclPosture,
+                ["version"] = meta.Version?.ToString(CultureInfo.InvariantCulture) ?? unknownLabel,
+                ["strength"] = meta.SealKeyStrength?.RawValue() ?? _snapshot.SealKeyStrength?.RawValue() ?? unknownLabel,
+                ["acl"] = string.IsNullOrWhiteSpace(meta.SealKeyAclPosture ?? _snapshot.SealKeyAclPosture)
+                    ? unknownLabel
+                    : (meta.SealKeyAclPosture ?? _snapshot.SealKeyAclPosture)!,
             });
+            MetaTechnicalExpander.Visibility = Visibility.Visible;
             MetaPathText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-path", new Dictionary<string, string>(StringComparer.Ordinal) { ["path"] = meta.Path }, 140);
+            var formattedTimestamp = string.IsNullOrWhiteSpace(meta.LastWrite)
+                ? LocalizedAppStrings.Render(_strings, "settings-write.sheet.empty-value")
+                : DateTimeOffset.TryParse(meta.LastWrite, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
+                    ? dto.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)
+                    : OperatorPromptModel.SanitizeOneLine(meta.LastWrite!, 48);
             MetaLastWriteText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-last-write", new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["timestamp"] = string.IsNullOrWhiteSpace(meta.LastWrite) ? LocalizedAppStrings.Render(_strings, "settings-write.sheet.empty-value") : meta.LastWrite!,
+                ["timestamp"] = formattedTimestamp,
             });
             MetaPathText.Visibility = Visibility.Visible;
             MetaLastWriteText.Visibility = Visibility.Visible;
@@ -111,6 +132,7 @@ public sealed partial class AdvancedPane : UserControl
         else
         {
             MetaSummaryText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-unavailable");
+            MetaTechnicalExpander.Visibility = Visibility.Collapsed;
             MetaPathText.Visibility = Visibility.Collapsed;
             MetaLastWriteText.Visibility = Visibility.Collapsed;
         }
@@ -141,16 +163,18 @@ public sealed partial class AdvancedPane : UserControl
         var stack = new StackPanel { Spacing = 3 };
         stack.Children.Add(new TextBlock { Text = OperatorPromptModel.SanitizeOneLine(row.Title, 80), Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
         var detail = LocalizedAppStrings.Render(_strings, "settings-write.source.label", new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = FormatSourceLabel(row.Source) })
-            + $" | {FormatRowValue(row)}";
+            + $", {FormatRowValue(row)}";
         stack.Children.Add(new TextBlock { Text = detail, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
 
         if (row.IsLaunchEnvOverride)
         {
             var tag = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.override-tag");
-            var hint = !string.IsNullOrEmpty(row.PowerShellUnsetHint)
-                ? LocalizedAppStrings.Render(_strings, "windows.settings.advanced.ps-unset-hint", new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = row.PowerShellUnsetHint }, 120)
-                : tag;
-            stack.Children.Add(new TextBlock { Text = $"{tag} | {hint}", Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
+            stack.Children.Add(new TextBlock { Text = tag, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrEmpty(row.PowerShellUnsetHint))
+            {
+                var hint = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.ps-unset-hint", new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = row.PowerShellUnsetHint }, 200);
+                stack.Children.Add(new TextBlock { Text = hint, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
+            }
         }
 
         Grid.SetColumn(stack, 0);
@@ -198,9 +222,9 @@ public sealed partial class AdvancedPane : UserControl
 
     private void AdoptRows(IReadOnlyList<AdvancedEffectiveRow> rows)
     {
-        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly)
+        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
         {
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused");
+            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
             return;
         }
         var staged = 0;
@@ -220,80 +244,81 @@ public sealed partial class AdvancedPane : UserControl
 
     private async void OnExportClick(object sender, RoutedEventArgs e)
     {
-        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly)
-        {
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused");
-            return;
-        }
-        var exportRes = SettingsWindowModel.ExportSettings(_session.SeededBaseline, _snapshot.IsConfigReadOnly);
-        var encoded = exportRes.IsSuccess && exportRes.Exported is not null
-            ? DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(exportRes.Exported, DoctorFindingPlatform.Windows, _bridge.SelfIdentity)
-            : null;
-        if (encoded is null || !encoded.IsSuccess || encoded.Bytes is null)
-        {
-            FeedbackText.Text = HostStringRenderer.FormatInvalidSettingsProposal(_strings, exportRes.ErrorCode ?? encoded?.Error?.Code ?? "export-failed");
-            return;
-        }
-
-        var picker = new FileSavePicker { SuggestedFileName = "browxai-settings-export" };
-        picker.FileTypeChoices.Add("JSON", [".json"]);
-        if (_parentHwnd != 0) InitializeWithWindow.Initialize(picker, _parentHwnd);
-        var file = await picker.PickSaveFileAsync();
-        if (file is null) return;
-
         try
         {
+            if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
+            {
+                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+                return;
+            }
+            var exportRes = SettingsWindowModel.ExportSettings(_session.SeededBaseline, _snapshot.IsConfigReadOnly);
+            var encoded = exportRes.IsSuccess && exportRes.Exported is not null
+                ? DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(exportRes.Exported, DoctorFindingPlatform.Windows, _bridge.SelfIdentity)
+                : null;
+            if (encoded is null || !encoded.IsSuccess || encoded.Bytes is null)
+            {
+                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, exportRes.ErrorCode ?? encoded?.Error?.Code ?? "export-failed");
+                return;
+            }
+
+            var picker = new FileSavePicker { SuggestedFileName = "browxai-settings-export" };
+            picker.FileTypeChoices.Add("JSON", [".json"]);
+            if (_parentHwnd != 0) InitializeWithWindow.Initialize(picker, _parentHwnd);
+            var file = await picker.PickSaveFileAsync();
+            if (file is null) return;
+
             await File.WriteAllBytesAsync(file.Path, encoded.Bytes);
             FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.export-ok", new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["file"] = Path.GetFileName(file.Path),
-                ["count"] = exportRes.OmittedSettingIds.Count.ToString(),
+                ["count"] = exportRes.OmittedSettingIds.Count.ToString(CultureInfo.InvariantCulture),
             });
         }
-        catch { FeedbackText.Text = HostStringRenderer.FormatInvalidSettingsProposal(_strings, "export-write-failed"); }
+        catch (Exception)
+        {
+            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed");
+        }
     }
 
     private async void OnImportClick(object sender, RoutedEventArgs e)
     {
-        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly)
+        try
         {
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused");
-            return;
+            if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
+            {
+                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+                return;
+            }
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".json");
+            if (_parentHwnd != 0) InitializeWithWindow.Initialize(picker, _parentHwnd);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+
+            var read = WindowsPrivateSettingsFileStore.Default.ReadBounded(file.Path, DaemonSettingsWriter.MaxSettingsFileBytes);
+            if (!read.Ok || !read.Exists || read.Bytes is null) { ShowImportFailed(read.ErrorCode ?? "file-read-failed"); return; }
+
+            var parsed = DaemonSettingsParser.Parse(read.Bytes, DoctorFindingPlatform.Windows, _bridge.SelfIdentity);
+            if (!parsed.IsSuccess || parsed.Settings is null) { ShowImportFailed(parsed.Error?.Code ?? "invalid-file"); return; }
+
+            var validation = SettingsWindowModel.ValidateImportSettings(parsed.Settings, _snapshot.IsConfigReadOnly);
+            if (!validation.Accepted) { ShowImportFailed(validation.ErrorCode ?? "invalid-import"); return; }
+
+            var stageRes = _session.StageImportedSettings(parsed.Settings);
+            if (!stageRes.Accepted) { ShowImportFailed(stageRes.ErrorCode ?? "invalid-setting-value"); return; }
+
+            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-staged", new Dictionary<string, string>(StringComparer.Ordinal) { ["file"] = Path.GetFileName(file.Path) });
+            PendingStateChanged?.Invoke();
+            if (_session.HasPendingChanges) ApplyRequested?.Invoke();
         }
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".json");
-        if (_parentHwnd != 0) InitializeWithWindow.Initialize(picker, _parentHwnd);
-        var file = await picker.PickSingleFileAsync();
-        if (file is null) return;
-
-        var read = WindowsPrivateSettingsFileStore.Default.ReadBounded(file.Path, DaemonSettingsWriter.MaxSettingsFileBytes);
-        if (!read.Ok || !read.Exists || read.Bytes is null) { ShowImportFailed(read.ErrorCode ?? "file-read-failed"); return; }
-
-        var parsed = DaemonSettingsParser.Parse(read.Bytes, DoctorFindingPlatform.Windows, _bridge.SelfIdentity);
-        if (!parsed.IsSuccess || parsed.Settings is null) { ShowImportFailed(parsed.Error?.Code ?? "invalid-file"); return; }
-
-        var validation = SettingsWindowModel.ValidateImportSettings(parsed.Settings, _snapshot.IsConfigReadOnly);
-        if (!validation.Accepted) { ShowImportFailed(validation.ErrorCode ?? "invalid-import"); return; }
-
-        _session.Discard();
-        if (parsed.Settings.Capabilities is not null) _session.StageCapabilities(parsed.Settings.Capabilities);
-        if (parsed.Settings.DesktopAlwaysAllow is not null) _session.StageDesktopAlwaysAllow(parsed.Settings.DesktopAlwaysAllow);
-        if (parsed.Settings.DesktopPermaban is not null) _session.StageDesktopPermaban(parsed.Settings.DesktopPermaban);
-        if (parsed.Settings.DesktopApp is not null) _session.StageDesktopDefaultApp(parsed.Settings.DesktopApp);
-        if (parsed.Settings.AxTreeApps is not null) _session.StageDesktopAxTreeApps(parsed.Settings.AxTreeApps);
-        foreach (var (id, value) in parsed.Settings.Settings)
+        catch (Exception)
         {
-            var stage = _session.StageSetting(id, value);
-            if (!stage.Accepted) { _session.Discard(); ShowImportFailed(stage.ErrorCode ?? "invalid-setting-value"); return; }
+            ShowImportFailed("invalid-import");
         }
-
-        FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-staged", new Dictionary<string, string>(StringComparer.Ordinal) { ["file"] = Path.GetFileName(file.Path) });
-        PendingStateChanged?.Invoke();
-        if (_session.HasPendingChanges) ApplyRequested?.Invoke();
     }
 
     private void ShowImportFailed(string code) =>
-        FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-failed", new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = code });
+        FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, code);
 
     private void OnOpenTpmResetClick(object sender, RoutedEventArgs e) => OpenTpmResetRequested?.Invoke();
 }

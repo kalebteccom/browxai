@@ -47,6 +47,28 @@ public sealed partial class DesktopAppsPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
         BuildStaticUi();
+        Loaded += OnPaneLoaded;
+        Unloaded += OnPaneUnloaded;
+    }
+
+    private void OnPaneLoaded(object sender, RoutedEventArgs e)
+    {
+        _bridge.DesktopListsOutOfSyncChanged -= OnDesktopListsOutOfSyncChanged;
+        _bridge.DesktopListsOutOfSyncChanged += OnDesktopListsOutOfSyncChanged;
+    }
+
+    private void OnPaneUnloaded(object sender, RoutedEventArgs e) =>
+        _bridge.DesktopListsOutOfSyncChanged -= OnDesktopListsOutOfSyncChanged;
+
+    private void OnDesktopListsOutOfSyncChanged(bool outOfSync)
+    {
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            ConfigureInfoBar(
+                OutOfSyncInfoBar,
+                outOfSync,
+                LocalizedAppStrings.Render(_strings, "windows.settings.desktop.out-of-sync"));
+        });
     }
 
     private void BuildStaticUi()
@@ -56,7 +78,7 @@ public sealed partial class DesktopAppsPane : UserControl
         AllowSubtitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.allow-subtitle");
         AllowEmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.empty");
         var addAllow = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.add-allow");
-        var revokeAll = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.revokeAll.confirm");
+        var revokeAll = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.revoke-all");
         AddAllowButton.Content = addAllow;
         RevokeAllButton.Content = revokeAll;
         AutomationProperties.SetName(AddAllowButton, addAllow);
@@ -105,6 +127,9 @@ public sealed partial class DesktopAppsPane : UserControl
         }
 
         SealTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.seal-title");
+        var techHeader = LocalizedAppStrings.Render(_strings, "windows.settings.technical-details");
+        SealTechnicalExpander.Header = techHeader;
+        AutomationProperties.SetName(SealTechnicalExpander, techHeader);
         TpmResetTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-title");
         TpmResetBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-body");
         var resetBtn = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.open-button");
@@ -125,20 +150,24 @@ public sealed partial class DesktopAppsPane : UserControl
         _suppressEvents = true;
         try
         {
-            var canEdit = !_snapshot.IsConfigReadOnly;
+            var canEdit = !_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead;
             var proposed = _session.BuildProposedSettings();
             var paneSnap = SettingsWindowModel.BuildDesktopAppsSnapshot(
                 proposed, _snapshot.VerifiedPermaban.Entries, _snapshot.InheritedEnvPermaban,
                 _snapshot.TpmResetObserved, DoctorFindingPlatform.Windows);
 
             ConfigureInfoBar(OutOfSyncInfoBar, _snapshot.DesktopListsOutOfSync, LocalizedAppStrings.Render(_strings, "windows.settings.desktop.out-of-sync"));
+            ConfigureInfoBar(
+                DegradedSealInfoBar,
+                _snapshot.SealStoreHealth != SealStoreHealthState.HealthyCngKsp,
+                LocalizedAppStrings.Render(_strings, "windows.settings.seal.always-allow-hidden-banner"));
             ConfigureInfoBar(PersistWarningInfoBar, !string.IsNullOrWhiteSpace(_snapshot.LastPersistWarningCode),
                 !string.IsNullOrWhiteSpace(_snapshot.LastPersistWarningCode)
-                    ? LocalizedAppStrings.Render(_strings, "windows.settings.desktop.persist-warning", new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = _snapshot.LastPersistWarningCode! })
+                    ? LocalizedAppStrings.Render(_strings, "windows.settings.desktop.persist-warning")
                     : string.Empty);
             ConfigureInfoBar(RollbackWarningInfoBar, !string.IsNullOrWhiteSpace(_snapshot.LastRollbackErrorCode),
                 !string.IsNullOrWhiteSpace(_snapshot.LastRollbackErrorCode)
-                    ? LocalizedAppStrings.Render(_strings, "windows.settings.desktop.rollback-warning", new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = _snapshot.LastRollbackErrorCode! })
+                    ? LocalizedAppStrings.Render(_strings, "windows.settings.desktop.rollback-warning")
                     : string.Empty);
 
             TpmResetCard.Visibility = paneSnap.ShowDeleteBothTpmReset ? Visibility.Visible : Visibility.Collapsed;
@@ -162,13 +191,18 @@ public sealed partial class DesktopAppsPane : UserControl
                 box.Text = ReadIntDisplay(proposed, settingId);
             }
 
-            SealSummaryText.Text = LocalizedAppStrings.Render(
+            SealSummaryText.Text = SettingsLocalizationModel.FormatSealProtectionSummary(
+                _strings,
+                _snapshot.SealStoreHealth,
+                _snapshot.SealKeyStrength);
+            var unknownLabel = LocalizedAppStrings.Render(_strings, "tray.row.detail.unknown");
+            SealTechnicalDetailsText.Text = LocalizedAppStrings.Render(
                 _strings,
                 "windows.settings.desktop.seal-summary",
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["strength"] = _snapshot.SealKeyStrength?.RawValue() ?? "unknown",
-                    ["acl"] = string.IsNullOrWhiteSpace(_snapshot.SealKeyAclPosture) ? "unknown" : _snapshot.SealKeyAclPosture,
+                    ["strength"] = _snapshot.SealKeyStrength?.RawValue() ?? unknownLabel,
+                    ["acl"] = string.IsNullOrWhiteSpace(_snapshot.SealKeyAclPosture) ? unknownLabel : _snapshot.SealKeyAclPosture,
                 });
         }
         finally { _suppressEvents = false; }
@@ -194,7 +228,7 @@ public sealed partial class DesktopAppsPane : UserControl
             if (conflicts.Contains(entry.Id)) subParts.Add(LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.conflictTag"));
             if (entry.Via == DesktopAllowVia.Migrated) subParts.Add(LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.needsVerifyTag"));
             var id = entry.Id;
-            AllowListPanel.Children.Add(BuildAppRow(FormatAppLabel(id), string.Join(" | ", subParts), removeLabel, canEdit, null, () => RemoveAlwaysAllowEntry(id)));
+            AllowListPanel.Children.Add(BuildAppRow(FormatAppLabel(id), string.Join(", ", subParts), removeLabel, canEdit, null, () => RemoveAlwaysAllowEntry(id)));
         }
         foreach (var envId in _snapshot!.InheritedEnvAllows)
         {
@@ -214,7 +248,7 @@ public sealed partial class DesktopAppsPane : UserControl
         {
             var sub = unverified.Contains(entry.Id)
                 ? LocalizedAppStrings.Render(_strings, "windows.settings.desktop.unverified-ban-tag")
-                : OperatorPromptModel.SanitizeOneLine(entry.Added, 32);
+                : FormatLocalTimestamp(entry.Added);
             var id = entry.Id;
             BanListPanel.Children.Add(BuildAppRow(FormatAppLabel(id), sub, unblockLabel, canEdit, authNote, () => RemovePermabanEntry(id)));
         }
@@ -297,20 +331,34 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private string FormatLastUsed(string rawId) =>
         _snapshot is not null && _snapshot.Usage.Apps.TryGetValue(rawId.ToLowerInvariant(), out var iso) && !string.IsNullOrWhiteSpace(iso)
-            ? LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.lastUsed", new Dictionary<string, string>(StringComparer.Ordinal) { ["date"] = iso })
+            ? LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.lastUsed", new Dictionary<string, string>(StringComparer.Ordinal) { ["date"] = FormatLocalTimestamp(iso) })
             : LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.lastUsedNever");
+
+    private static string FormatLocalTimestamp(string iso) =>
+        DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
+            ? dto.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)
+            : OperatorPromptModel.SanitizeOneLine(iso, 32);
 
     private static string ReadIntDisplay(DaemonSettings proposed, string id) =>
         proposed.Settings.TryGetValue(id, out var v) && v.Kind == SettingValueKind.Int
             ? v.IntValue.ToString(CultureInfo.InvariantCulture)
             : SettingsRegistry.BySettingId(id)?.DefaultValue.IntValue?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
 
-    private async void OnAddAllowClick(object sender, RoutedEventArgs e) => await OpenPickerAsync(InstalledAppPickerMode.AddAlwaysAllow);
-    private async void OnAddBanClick(object sender, RoutedEventArgs e) => await OpenPickerAsync(InstalledAppPickerMode.AddPermaban);
+    private async void OnAddAllowClick(object sender, RoutedEventArgs e)
+    {
+        try { await OpenPickerAsync(InstalledAppPickerMode.AddAlwaysAllow); }
+        catch (Exception) { FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, "generic")); }
+    }
+
+    private async void OnAddBanClick(object sender, RoutedEventArgs e)
+    {
+        try { await OpenPickerAsync(InstalledAppPickerMode.AddPermaban); }
+        catch (Exception) { FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, "generic")); }
+    }
 
     private async System.Threading.Tasks.Task OpenPickerAsync(InstalledAppPickerMode mode)
     {
-        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || XamlRoot is null) return;
+        if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead || XamlRoot is null) return;
         var proposed = _session.BuildProposedSettings();
         var bans = DaemonEnvHandoffModel.UnionDesktopLists(proposed.PermabannedDesktopIds, _snapshot.InheritedEnvPermaban);
         var dialog = new InstalledAppPickerDialog(_bridge, mode, proposed.AllowedDesktopIds, bans) { XamlRoot = XamlRoot };
@@ -342,7 +390,7 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void RemoveAlwaysAllowEntry(string id)
     {
-        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var proposed = _session.BuildProposedSettings();
         var next = (proposed.DesktopAlwaysAllow ?? []).Where(a => !DaemonSettingsParser.SameDesktopId(a.Id, id, DoctorFindingPlatform.Windows)).ToList();
         _session.StageDesktopAlwaysAllow(next);
@@ -355,7 +403,7 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void OnRevokeAllClick(object sender, RoutedEventArgs e)
     {
-        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         _session.StageDesktopAlwaysAllow([]);
         _session.StageDesktopDefaultApp(null);
         _session.StageDesktopAxTreeApps([]);
@@ -365,7 +413,7 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void RemovePermabanEntry(string id)
     {
-        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var next = (_session.BuildProposedSettings().DesktopPermaban ?? []).Where(b => !DaemonSettingsParser.SameDesktopId(b.Id, id, DoctorFindingPlatform.Windows)).ToList();
         _session.StageDesktopPermaban(next);
         RefreshView();
@@ -382,7 +430,7 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void OnDefaultAppSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         if (DefaultAppComboBox.SelectedItem is ComboBoxItem item)
         {
             var tag = item.Tag as string;
@@ -393,7 +441,7 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void ToggleAxTreeApp(string id, bool enabled)
     {
-        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var list = (_session.BuildProposedSettings().AxTreeApps ?? []).ToList();
         if (enabled && !list.Any(a => DaemonSettingsParser.SameDesktopId(a, id, DoctorFindingPlatform.Windows))) list.Add(id);
         else if (!enabled) list = list.Where(a => !DaemonSettingsParser.SameDesktopId(a, id, DoctorFindingPlatform.Windows)).ToList();
@@ -403,14 +451,14 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void OnQuitOnCloseToggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         _session.StageSetting("desktop.quitOnClose", SettingValue.FromBool(QuitOnCloseToggle.IsOn));
         PendingStateChanged?.Invoke();
     }
 
     private void OnNumericSettingLostFocus(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         if (sender is not TextBox box || !_numericBoxes.TryGetValue(box, out var settingId)) return;
         var raw = box.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw))
@@ -423,7 +471,7 @@ public sealed partial class DesktopAppsPane : UserControl
         if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
             || !_session.StageSetting(settingId, SettingValue.FromInt(parsed)).Accepted)
         {
-            FeedbackRequested?.Invoke(HostStringRenderer.FormatInvalidSettingsProposal(_strings, "invalid-int"));
+            FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-value"));
             RefreshView();
             return;
         }

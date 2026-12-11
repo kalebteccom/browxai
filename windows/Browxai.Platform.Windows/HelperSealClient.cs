@@ -236,7 +236,8 @@ public interface IHelperSealClient
     Task<SealResetResult> ResetKeyFamilyAsync(
         OwnerAuthProof? ownerAuthProof,
         TpmResetAuthorizationPlan authorizationPlan,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        bool isConfigReadOnly = false);
 }
 
 /// <summary>
@@ -568,8 +569,18 @@ public sealed class HelperSealClient : IHelperSealClient
     public async Task<SealResetResult> ResetKeyFamilyAsync(
         OwnerAuthProof? ownerAuthProof,
         TpmResetAuthorizationPlan authorizationPlan,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool isConfigReadOnly = false)
     {
+        // H5 hard-line lock enforced independently at the seal-reset boundary BEFORE consuming
+        // the single-use OwnerAuthProof or spawning the helper binary.
+        if (isConfigReadOnly
+            || (_inheritedEnv.TryGetValue(SettingsWindowModel.ConfigReadOnlyEnvKey, out var roVal)
+                && !string.IsNullOrWhiteSpace(roVal)))
+        {
+            return new SealResetResult(Ok: false, ErrorCode: "config-readonly");
+        }
+
         if (authorizationPlan is null
             || !string.Equals(
                 authorizationPlan.FixedHelperSubcommand,

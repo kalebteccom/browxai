@@ -41,6 +41,12 @@ public sealed record SettingsSearchHit(
     SettingGate Gate,
     SettingStatus Status);
 
+public sealed record SettingsListDiffLine(
+    string DisplayName,
+    string CanonicalId,
+    bool IsHighReach = false,
+    string? HighReachCategory = null);
+
 public sealed record SettingsDiffItem(
     string SettingId,
     string Title,
@@ -48,7 +54,15 @@ public sealed record SettingsDiffItem(
     string? BeforeDisplay,
     string? AfterDisplay,
     bool Redacted,
-    SettingRestart Restart);
+    SettingRestart Restart,
+    bool IsWidening = false,
+    SettingGate ItemGate = SettingGate.None,
+    IReadOnlyList<SettingsListDiffLine>? AddedItems = null,
+    IReadOnlyList<SettingsListDiffLine>? RemovedItems = null)
+{
+    public IReadOnlyList<SettingsListDiffLine> AddedList => AddedItems ?? [];
+    public IReadOnlyList<SettingsListDiffLine> RemovedList => RemovedItems ?? [];
+}
 
 public sealed record SettingsStageResult(bool Accepted, string? ErrorCode = null)
 {
@@ -154,7 +168,7 @@ public static class SettingsWindowModel
         new(SettingsWindowPane.Diagnostics, SettingPane.Diagnostics, "Diagnostics", IsEditable: true, AvailableWhenReadOnly: false),
         new(SettingsWindowPane.Tools, SettingPane.Tools, "Tools", IsEditable: true, AvailableWhenReadOnly: false),
         new(SettingsWindowPane.McpClients, SettingPane.McpClients, "MCP Clients", IsEditable: true, AvailableWhenReadOnly: false),
-        new(SettingsWindowPane.GeneralSettings, SettingPane.Settings, "Settings", IsEditable: true, AvailableWhenReadOnly: true),
+        new(SettingsWindowPane.GeneralSettings, SettingPane.Settings, "General", IsEditable: true, AvailableWhenReadOnly: true),
         new(SettingsWindowPane.Advanced, SettingPane.Advanced, "Advanced", IsEditable: true, AvailableWhenReadOnly: true),
     ];
 
@@ -180,10 +194,10 @@ public static class SettingsWindowModel
     };
 
     /// <summary>
-    /// Search settings across <see cref="SettingsRegistry.Specs"/> by title, id, keywords,
-    /// or pane name (case-insensitive substring match).
+    /// Search settings across <see cref="SettingsRegistry.Specs"/> by localized title, English title,
+    /// id, keywords, or pane name (case-insensitive substring match).
     /// </summary>
-    public static IReadOnlyList<SettingsSearchHit> SearchSettings(string? query)
+    public static IReadOnlyList<SettingsSearchHit> SearchSettings(string? query, AppStrings? strings = null)
     {
         var q = query?.Trim();
         if (string.IsNullOrEmpty(q))
@@ -199,14 +213,18 @@ public static class SettingsWindowModel
             }
             var windowPane = MapRegistryPane(spec.Pane);
             var paneTitle = Panes.First(p => p.Pane == windowPane).Title;
+            var localizedTitle = strings is not null
+                ? SettingsLocalizationModel.ResolveSettingTitle(strings, spec.Id, spec.Title)
+                : spec.Title;
             var matches =
                 spec.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || spec.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || localizedTitle.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || paneTitle.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || spec.Keywords.Any(k => k.Contains(q, StringComparison.OrdinalIgnoreCase));
             if (matches)
             {
-                hits.Add(new SettingsSearchHit(spec.Id, spec.Title, windowPane, spec.Gate, spec.Status));
+                hits.Add(new SettingsSearchHit(spec.Id, localizedTitle, windowPane, spec.Gate, spec.Status));
             }
         }
         return hits;
@@ -272,7 +290,9 @@ public static class SettingsWindowModel
     }
 
     public static string? BuildPowerShellUnsetHint(string? envVar) =>
-        string.IsNullOrWhiteSpace(envVar) ? null : $"Remove-Item Env:{envVar}";
+        string.IsNullOrWhiteSpace(envVar)
+            ? null
+            : $"Remove-Item Env:{envVar}; [Environment]::SetEnvironmentVariable('{envVar}',$null,'User')";
 
     /// <summary>
     /// Parse an effective launch-environment string value into a validated typed
@@ -331,7 +351,8 @@ public static class SettingsWindowModel
     public static AdvancedPaneSnapshot BuildAdvancedSnapshot(
         DaemonEffectiveRecord? record,
         bool isConfigReadOnly,
-        TpmResetObservedStatus? resetStatus = null)
+        TpmResetObservedStatus? resetStatus = null,
+        AppStrings? strings = null)
     {
         var rows = new List<AdvancedEffectiveRow>();
         if (record is not null)
@@ -346,9 +367,12 @@ public static class SettingsWindowModel
                     ? FormatCredentialPresence(entry.IsSet == true)
                     : (entry.Value ?? "default");
                 var isOverride = entry.Source == EffectiveSettingSource.LaunchEnvironment;
+                var title = strings is not null
+                    ? SettingsLocalizationModel.ResolveSettingTitle(strings, spec.Id, spec.Title)
+                    : spec.Title;
                 rows.Add(new AdvancedEffectiveRow(
                     Id: spec.Id,
-                    Title: spec.Title,
+                    Title: title,
                     EnvVar: spec.Env,
                     Source: entry.Source,
                     DisplayValue: display,
@@ -602,6 +626,54 @@ public sealed class SettingsEditSession
         return SettingsStageResult.Ok;
     }
 
+    /// <summary>
+    /// Stage a validated imported <see cref="DaemonSettings"/> payload into this session.
+    /// Security invariant: resets <c>via</c> to <see cref="DesktopAllowVia.Settings"/>,
+    /// <c>teamId</c> to <c>null</c>, and <c>added</c> to the current UTC timestamp on every
+    /// imported allow/ban entry so an imported file cannot spoof <c>via: "prompt"</c> or
+    /// backdated timestamps.
+    /// </summary>
+    public SettingsStageResult StageImportedSettings(DaemonSettings imported, DateTimeOffset? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(imported);
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+
+        var validation = SettingsWindowModel.ValidateImportSettings(imported, IsConfigReadOnly);
+        if (!validation.Accepted) return SettingsStageResult.Fail(validation.ErrorCode ?? "invalid-import");
+
+        var freshIso = DesktopIdentity.FormatDesktopTimestamp(utcNow ?? DateTimeOffset.UtcNow);
+        Discard();
+
+        if (imported.Capabilities is not null) StageCapabilities(imported.Capabilities);
+        if (imported.DesktopAlwaysAllow is not null)
+        {
+            var sanitizedAllows = imported.DesktopAlwaysAllow
+                .Select(e => new DesktopAlwaysAllowEntry(e.Id, freshIso, DesktopAllowVia.Settings, TeamId: null))
+                .ToList();
+            StageDesktopAlwaysAllow(sanitizedAllows);
+        }
+        if (imported.DesktopPermaban is not null)
+        {
+            var sanitizedBans = imported.DesktopPermaban
+                .Select(e => new DesktopPermabanEntry(e.Id, freshIso))
+                .ToList();
+            StageDesktopPermaban(sanitizedBans);
+        }
+        if (imported.DesktopApp is not null) StageDesktopDefaultApp(imported.DesktopApp);
+        if (imported.AxTreeApps is not null) StageDesktopAxTreeApps(imported.AxTreeApps);
+
+        foreach (var (id, value) in imported.Settings)
+        {
+            var res = StageSetting(id, value);
+            if (!res.Accepted)
+            {
+                Discard();
+                return res;
+            }
+        }
+        return SettingsStageResult.Ok;
+    }
+
     public void Discard()
     {
         _pendingSettings.Clear();
@@ -646,68 +718,125 @@ public sealed class SettingsEditSession
         WindowsRuntimeSelfIdentity? windowsSelf = null) =>
         OwnerAuthAndGateModel.EvaluateSettingsGate(_baseline, BuildProposedSettings(), platform, windowsSelf);
 
-    public IReadOnlyList<SettingsDiffItem> BuildDiffSummary()
+    public IReadOnlyList<SettingsDiffItem> BuildDiffSummary(
+        AppStrings? strings = null,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        WindowsRuntimeSelfIdentity? windowsSelf = null)
     {
+        var gateDecision = EvaluatePendingGate(platform, windowsSelf);
+        var wideningById = gateDecision.WideningChanges
+            .GroupBy(c => c.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Aggregate(SettingGate.None, (acc, c) => OwnerAuthAndGateModel.StrictestGate(acc, c.Gate)), StringComparer.Ordinal);
+        var s = strings ?? AppStrings.EnglishFallback;
+
+        (bool IsWidening, SettingGate Gate) GateOf(string settingId) =>
+            wideningById.TryGetValue(settingId, out var g) ? (true, g) : (false, SettingGate.None);
+
+        string TitleOf(string settingId, string fallback) =>
+            strings is not null
+                ? SettingsLocalizationModel.ResolveSettingTitle(strings, settingId, fallback)
+                : fallback;
+
         var diffs = new List<SettingsDiffItem>();
         if (_capabilitiesEdited)
         {
             var spec = SettingsRegistry.BySettingId("capabilities.enabled");
+            var (widens, gate) = GateOf("capabilities.enabled");
+            var (added, removed) = ComputeStringListDelta(
+                _baseline.Capabilities ?? Capabilities.Defaults,
+                _pendingCapabilities ?? [],
+                s,
+                "capabilities.enabled");
             diffs.Add(new SettingsDiffItem(
                 "capabilities.enabled",
-                spec?.Title ?? "Capabilities",
+                TitleOf("capabilities.enabled", spec?.Title ?? "Capabilities"),
                 SettingsWindowPane.Capabilities,
-                FormatListDiff(_baseline.Capabilities),
-                FormatListDiff(_pendingCapabilities),
+                FormatListDiff(_baseline.Capabilities, strings),
+                FormatListDiff(_pendingCapabilities, strings),
                 Redacted: false,
-                spec?.Restart ?? SettingRestart.Daemon));
+                spec?.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate,
+                AddedItems: added,
+                RemovedItems: removed));
         }
         if (_alwaysAllowEdited)
         {
             var spec = SettingsRegistry.BySettingId("desktop.apps");
+            var (widens, gate) = GateOf("desktop.apps");
+            var (added, removed) = ComputeDesktopListDelta(
+                _baseline.DesktopAlwaysAllow?.Select(e => e.Id) ?? [],
+                _pendingAlwaysAllow?.Select(e => e.Id) ?? [],
+                platform);
             diffs.Add(new SettingsDiffItem(
                 "desktop.apps",
-                spec?.Title ?? "Allowed desktop apps",
+                TitleOf("desktop.apps", spec?.Title ?? "Allowed desktop apps"),
                 SettingsWindowPane.DesktopApps,
-                FormatDesktopIdsDiff(_baseline.DesktopAlwaysAllow?.Select(e => e.Id)),
-                FormatDesktopIdsDiff(_pendingAlwaysAllow?.Select(e => e.Id)),
+                FormatDesktopIdsDiff(_baseline.DesktopAlwaysAllow?.Select(e => e.Id), strings),
+                FormatDesktopIdsDiff(_pendingAlwaysAllow?.Select(e => e.Id), strings),
                 Redacted: false,
-                spec?.Restart ?? SettingRestart.Daemon));
+                spec?.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate,
+                AddedItems: added,
+                RemovedItems: removed));
         }
         if (_permabanEdited)
         {
             var spec = SettingsRegistry.BySettingId("desktop.permaban");
+            var (widens, gate) = GateOf("desktop.permaban");
+            var (added, removed) = ComputeDesktopListDelta(
+                _baseline.DesktopPermaban?.Select(e => e.Id) ?? [],
+                _pendingPermaban?.Select(e => e.Id) ?? [],
+                platform);
             diffs.Add(new SettingsDiffItem(
                 "desktop.permaban",
-                spec?.Title ?? "Blocked desktop apps",
+                TitleOf("desktop.permaban", spec?.Title ?? "Blocked desktop apps"),
                 SettingsWindowPane.DesktopApps,
-                FormatDesktopIdsDiff(_baseline.DesktopPermaban?.Select(e => e.Id)),
-                FormatDesktopIdsDiff(_pendingPermaban?.Select(e => e.Id)),
+                FormatDesktopIdsDiff(_baseline.DesktopPermaban?.Select(e => e.Id), strings),
+                FormatDesktopIdsDiff(_pendingPermaban?.Select(e => e.Id), strings),
                 Redacted: false,
-                spec?.Restart ?? SettingRestart.Daemon));
+                spec?.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate,
+                AddedItems: added,
+                RemovedItems: removed));
         }
         if (_defaultAppEdited)
         {
             var spec = SettingsRegistry.BySettingId("desktop.defaultApp");
+            var (widens, gate) = GateOf("desktop.defaultApp");
             diffs.Add(new SettingsDiffItem(
                 "desktop.defaultApp",
-                spec?.Title ?? "Default desktop app",
+                TitleOf("desktop.defaultApp", spec?.Title ?? "Default desktop app"),
                 SettingsWindowPane.DesktopApps,
-                FormatSingleDesktopId(_baseline.DesktopApp),
-                FormatSingleDesktopId(_pendingDefaultApp),
+                FormatSingleDesktopId(_baseline.DesktopApp, strings),
+                FormatSingleDesktopId(_pendingDefaultApp, strings),
                 Redacted: false,
-                spec?.Restart ?? SettingRestart.Daemon));
+                spec?.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate));
         }
         if (_axTreeAppsEdited)
         {
             var spec = SettingsRegistry.BySettingId("desktop.axTreeApps");
+            var (widens, gate) = GateOf("desktop.axTreeApps");
+            var (added, removed) = ComputeDesktopListDelta(
+                _baseline.AxTreeApps ?? [],
+                _pendingAxTreeApps ?? [],
+                platform);
             diffs.Add(new SettingsDiffItem(
                 "desktop.axTreeApps",
-                spec?.Title ?? "Web accessibility tree apps",
+                TitleOf("desktop.axTreeApps", spec?.Title ?? "Web accessibility tree apps"),
                 SettingsWindowPane.DesktopApps,
-                FormatDesktopIdsDiff(_baseline.AxTreeApps),
-                FormatDesktopIdsDiff(_pendingAxTreeApps),
+                FormatDesktopIdsDiff(_baseline.AxTreeApps, strings),
+                FormatDesktopIdsDiff(_pendingAxTreeApps, strings),
                 Redacted: false,
-                spec?.Restart ?? SettingRestart.Daemon));
+                spec?.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate,
+                AddedItems: added,
+                RemovedItems: removed));
         }
         foreach (var (id, nextVal) in _pendingSettings.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
@@ -715,42 +844,124 @@ public sealed class SettingsEditSession
             if (spec is null) continue;
             var redacted = DaemonEffectiveRecordModel.IsSecretOrAdjacent(spec);
             var hadBefore = _baseline.Settings.TryGetValue(id, out var prevVal);
-            var beforeText = redacted
-                ? SettingsWindowModel.FormatCredentialPresence(hadBefore)
-                : (hadBefore ? SettingsValidators.JsonEncodeSettingValue(prevVal!) : "default");
-            var afterText = redacted
-                ? SettingsWindowModel.FormatCredentialPresence(nextVal is not null)
-                : (nextVal is not null ? SettingsValidators.JsonEncodeSettingValue(nextVal) : "default");
+            var (widens, gate) = GateOf(id);
+
+            IReadOnlyList<SettingsListDiffLine>? added = null;
+            IReadOnlyList<SettingsListDiffLine>? removed = null;
+            if (!redacted && (prevVal?.Kind == SettingValueKind.StringList || nextVal?.Kind == SettingValueKind.StringList))
+            {
+                var beforeList = prevVal?.StringListValue ?? spec.DefaultValue.StringListValue ?? [];
+                var afterList = nextVal?.StringListValue ?? spec.DefaultValue.StringListValue ?? [];
+                (added, removed) = ComputeStringListDelta(beforeList, afterList, s, id);
+            }
+
+            var beforeText = strings is not null
+                ? SettingsLocalizationModel.FormatSettingValueForUser(strings, spec, hadBefore ? prevVal : null, redacted)
+                : (redacted
+                    ? SettingsWindowModel.FormatCredentialPresence(hadBefore)
+                    : (hadBefore ? FormatPlainSettingValue(prevVal!) : "default"));
+            var afterText = strings is not null
+                ? SettingsLocalizationModel.FormatSettingValueForUser(strings, spec, nextVal, redacted)
+                : (redacted
+                    ? SettingsWindowModel.FormatCredentialPresence(nextVal is not null)
+                    : (nextVal is not null ? FormatPlainSettingValue(nextVal) : "default"));
+
             diffs.Add(new SettingsDiffItem(
                 id,
-                spec.Title,
+                TitleOf(id, spec.Title),
                 SettingsWindowModel.MapRegistryPane(spec.Pane),
                 beforeText,
                 afterText,
                 redacted,
-                spec.Restart ?? SettingRestart.Daemon));
+                spec.Restart ?? SettingRestart.Daemon,
+                IsWidening: widens,
+                ItemGate: gate,
+                AddedItems: added,
+                RemovedItems: removed));
         }
         return diffs;
     }
 
-    private static string FormatListDiff(IReadOnlyList<string>? items) =>
-        items is { Count: > 0 } ? string.Join(", ", items) : "default";
-
-    private static string FormatSingleDesktopId(string? id)
+    private static (IReadOnlyList<SettingsListDiffLine> Added, IReadOnlyList<SettingsListDiffLine> Removed) ComputeDesktopListDelta(
+        IEnumerable<string> beforeIds,
+        IEnumerable<string> afterIds,
+        DoctorFindingPlatform platform)
     {
-        if (string.IsNullOrWhiteSpace(id)) return "none";
-        var formatted = OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id;
-        return OperatorPromptModel.SanitizeOneLine(formatted, 60);
+        var beforeList = beforeIds.ToList();
+        var afterList = afterIds.ToList();
+        SettingsListDiffLine MakeLine(string id)
+        {
+            var formatted = OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id;
+            var cleanDisplay = OperatorPromptModel.SanitizeOneLine(formatted, 200);
+            var cat = platform == DoctorFindingPlatform.Windows
+                ? DesktopHighReach.CategoryForWindows(id)
+                : DesktopHighReach.CategoryForMacos(id);
+            return new SettingsListDiffLine(cleanDisplay, id, !string.IsNullOrEmpty(cat), cat);
+        }
+
+        var added = afterList
+            .Where(a => !beforeList.Any(b => DaemonSettingsParser.SameDesktopId(b, a, platform)))
+            .Select(MakeLine)
+            .ToList();
+        var removed = beforeList
+            .Where(b => !afterList.Any(a => DaemonSettingsParser.SameDesktopId(a, b, platform)))
+            .Select(MakeLine)
+            .ToList();
+        return (added, removed);
     }
 
-    private static string FormatDesktopIdsDiff(IEnumerable<string>? ids)
+    private static (IReadOnlyList<SettingsListDiffLine> Added, IReadOnlyList<SettingsListDiffLine> Removed) ComputeStringListDelta(
+        IReadOnlyList<string> beforeItems,
+        IReadOnlyList<string> afterItems,
+        AppStrings strings,
+        string settingId)
     {
-        if (ids is null) return "none";
+        var beforeSet = new HashSet<string>(beforeItems, StringComparer.Ordinal);
+        var afterSet = new HashSet<string>(afterItems, StringComparer.Ordinal);
+        var added = afterItems
+            .Where(a => !beforeSet.Contains(a))
+            .Select(a => new SettingsListDiffLine(SettingsLocalizationModel.FormatListElement(strings, settingId, a), a))
+            .ToList();
+        var removed = beforeItems
+            .Where(b => !afterSet.Contains(b))
+            .Select(b => new SettingsListDiffLine(SettingsLocalizationModel.FormatListElement(strings, settingId, b), b))
+            .ToList();
+        return (added, removed);
+    }
+
+    private static string FormatPlainSettingValue(SettingValue val) => val.Kind switch
+    {
+        SettingValueKind.Bool => val.BoolValue ? "On" : "Off",
+        SettingValueKind.Int => val.IntValue.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        SettingValueKind.String => OperatorPromptModel.SanitizeOneLine(val.StringValue ?? string.Empty, 200),
+        SettingValueKind.StringList => val.StringListValue is { Count: > 0 } ? string.Join(", ", val.StringListValue) : "none",
+        SettingValueKind.Viewport => $"{val.ViewportWidth} x {val.ViewportHeight}",
+        SettingValueKind.OriginMap => val.OriginMapValue is { Count: > 0 } ? string.Join(", ", val.OriginMapValue.Keys) : "none",
+        _ => "default",
+    };
+
+    private static string FormatListDiff(IReadOnlyList<string>? items, AppStrings? strings) =>
+        items is { Count: > 0 }
+            ? string.Join(", ", items.Select(i => OperatorPromptModel.SanitizeOneLine(i, 160)))
+            : (strings is not null ? strings.Text("settings-write.source.default") : "default");
+
+    private static string FormatSingleDesktopId(string? id, AppStrings? strings)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return strings is not null ? strings.Text("settings-write.sheet.empty-value") : "none";
+        var formatted = OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id;
+        return OperatorPromptModel.SanitizeOneLine(formatted, 200);
+    }
+
+    private static string FormatDesktopIdsDiff(IEnumerable<string>? ids, AppStrings? strings)
+    {
+        var emptyLabel = strings is not null ? strings.Text("settings-write.sheet.empty-value") : "none";
+        if (ids is null) return emptyLabel;
         var items = ids
-            .Select(id => OperatorPromptModel.SanitizeOneLine(OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id, 40))
+            .Select(id => OperatorPromptModel.SanitizeOneLine(OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id, 200))
             .Where(s => !string.IsNullOrEmpty(s))
             .ToList();
-        return items.Count == 0 ? "none" : string.Join(", ", items);
+        return items.Count == 0 ? emptyLabel : string.Join(", ", items);
     }
 }
 

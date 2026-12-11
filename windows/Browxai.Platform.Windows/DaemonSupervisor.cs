@@ -175,6 +175,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             return new DaemonLaunchOutcome(true, DaemonState, ActiveDaemonPipeName, ActiveOperatorPipeName);
         }
 
+        // Security item 2: reset seal health fail-closed BEFORE any early return so a failed
+        // restart can never retain a stale HealthyCngKsp value from a previous launch.
+        LastSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed;
+
         // 1. Verify and stage digest-pinned helper binary (S7, S13).
         var helperVerify = HelperBinaryVerifier.VerifyAndStage(
             _config.HelperSourceBinaryPath,

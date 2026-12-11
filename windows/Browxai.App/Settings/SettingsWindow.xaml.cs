@@ -61,6 +61,7 @@ public sealed partial class SettingsWindow : Window
     private SettingsEditSession? _session;
     private SettingsWindowPane _currentPane;
     private bool _dialogOpen;
+    private bool _allowCloseNow;
 
     public nint WindowHandle => WindowNative.GetWindowHandle(this);
 
@@ -89,6 +90,7 @@ public sealed partial class SettingsWindow : Window
         PaneHostGrid.Children.Add(_advancedPane);
 
         ConfigureWindow();
+        AppWindow.Closing += OnAppWindowClosing;
         BindLocalizedChrome();
         BuildNavigationItems();
         SelectPane(_currentPane);
@@ -102,20 +104,31 @@ public sealed partial class SettingsWindow : Window
         ShowActivePane(pane);
     }
 
+    public Task ReloadSnapshotIfCleanAsync() =>
+        _session is { HasPendingChanges: true } ? Task.CompletedTask : ReloadSnapshotAsync();
+
     public async Task ReloadSnapshotAsync()
     {
         try
         {
             var snap = await _bridge.LoadSnapshotAsync();
             _snapshot = snap;
-            _session = new SettingsEditSession(snap.FileSettings, snap.SealVerification, snap.IsConfigReadOnly);
+            _session = new SettingsEditSession(
+                snap.FileSettings,
+                snap.SealVerification,
+                snap.IsConfigReadOnly || snap.IsFallbackRead);
             UpdateReadOnlyBanner(snap.IsConfigReadOnly);
+            UpdateFallbackBanner(snap.IsFallbackRead);
             if (!string.IsNullOrWhiteSpace(snap.ReadErrorCode))
-                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable");
+                StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, snap.ReadErrorCode);
             BindActivePanes();
             UpdatePendingBar();
         }
-        catch { StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable"); }
+        catch (Exception)
+        {
+            UpdateFallbackBanner(isFallback: true);
+            StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable");
+        }
     }
 
     private void ConfigureWindow()
@@ -166,6 +179,15 @@ public sealed partial class SettingsWindow : Window
         ReadOnlyInfoBar.IsOpen = isReadOnly;
         ReadOnlyInfoBar.Visibility = isReadOnly ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(ReadOnlyInfoBar, $"{roTitle}: {roMsg}");
+    }
+
+    private void UpdateFallbackBanner(bool isFallback)
+    {
+        var msg = LocalizedAppStrings.Render(_strings, "windows.settings.fallback.banner");
+        FallbackInfoBar.Message = msg;
+        FallbackInfoBar.IsOpen = isFallback;
+        FallbackInfoBar.Visibility = isFallback ? Visibility.Visible : Visibility.Collapsed;
+        if (isFallback) AutomationProperties.SetName(FallbackInfoBar, msg);
     }
 
     private void BuildNavigationItems()
@@ -221,8 +243,8 @@ public sealed partial class SettingsWindow : Window
 
     private void UpdatePendingBar()
     {
-        var canMutate = _session is { CanMutate: true };
-        var diffs = _session?.BuildDiffSummary() ?? [];
+        var canMutate = _session is { CanMutate: true } && _snapshot is { IsFallbackRead: false };
+        var diffs = _session?.BuildDiffSummary(_strings, DoctorFindingPlatform.Windows, _bridge.SelfIdentity) ?? [];
         var hasPending = _session is { HasPendingChanges: true };
         ApplyButton.IsEnabled = canMutate && hasPending;
         DiscardButton.IsEnabled = canMutate && hasPending;
@@ -238,7 +260,7 @@ public sealed partial class SettingsWindow : Window
     private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
-        var hits = SettingsWindowModel.SearchSettings(sender.Text);
+        var hits = SettingsWindowModel.SearchSettings(sender.Text, _strings);
         if (hits.Count == 0 && !string.IsNullOrWhiteSpace(sender.Text))
         {
             sender.ItemsSource = new[] { LocalizedAppStrings.Render(_strings, "windows.settings.search.no-results") };
@@ -255,14 +277,75 @@ public sealed partial class SettingsWindow : Window
     private void OnSearchQuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
         if (args.ChosenSuggestion is SearchSuggestionEntry chosen) { SelectPane(chosen.Hit.Pane); return; }
-        var hits = SettingsWindowModel.SearchSettings(args.QueryText);
+        var hits = SettingsWindowModel.SearchSettings(args.QueryText, _strings);
         if (hits.Count > 0) SelectPane(hits[0].Pane);
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowCloseNow || _session is not { HasPendingChanges: true }) return;
+        args.Cancel = true;
+        ObserveUiTask(ConfirmAndCloseWindowAsync());
+    }
+
+    private async Task ConfirmAndCloseWindowAsync()
+    {
+        try
+        {
+            if (await ConfirmDiscardUnsavedChangesAsync())
+            {
+                _allowCloseNow = true;
+                Close();
+            }
+        }
+        catch (Exception)
+        {
+            StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "generic");
+        }
+    }
+
+    private async Task<bool> ConfirmDiscardUnsavedChangesAsync()
+    {
+        if (_session is not { HasPendingChanges: true } || RootGrid.XamlRoot is null) return true;
+        if (_dialogOpen) return false;
+        _dialogOpen = true;
+        try
+        {
+            var title = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.title");
+            var dialog = new ContentDialog
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                Title = title,
+                Content = new TextBlock
+                {
+                    Text = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.body"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.confirm"),
+                CloseButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.stay"),
+                DefaultButton = ContentDialogButton.Close,
+                Background = SettingsUiHelpers.ResolveBrush("SolidBackgroundFillColorSecondaryBrush"),
+                BorderBrush = SettingsUiHelpers.ResolveBrush("CardStrokeColorDefaultBrush"),
+                BorderThickness = new Thickness(1),
+            };
+            AutomationProperties.SetName(dialog, title);
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        finally { _dialogOpen = false; }
     }
 
     private async void OnReloadClick(object sender, RoutedEventArgs e)
     {
-        StatusBannerText.Text = string.Empty;
-        await ReloadSnapshotAsync();
+        try
+        {
+            if (!await ConfirmDiscardUnsavedChangesAsync()) return;
+            StatusBannerText.Text = string.Empty;
+            await ReloadSnapshotAsync();
+        }
+        catch (Exception)
+        {
+            StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "file-read-failed");
+        }
     }
 
     private void OnDiscardClick(object sender, RoutedEventArgs e)
@@ -274,12 +357,25 @@ public sealed partial class SettingsWindow : Window
         UpdatePendingBar();
     }
 
-    private async void OnApplyClick(object sender, RoutedEventArgs e) => await OpenApplyDialogAsync();
+    private async void OnApplyClick(object sender, RoutedEventArgs e)
+    {
+        try { await OpenApplyDialogAsync(); }
+        catch (Exception) { StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "write-failed"); }
+    }
 
     private async Task OpenApplyDialogAsync()
     {
         if (_dialogOpen || _snapshot is null || _session is null || !_session.HasPendingChanges || RootGrid.XamlRoot is null) return;
-        if (_snapshot.IsConfigReadOnly) { StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused"); return; }
+        if (_snapshot.IsConfigReadOnly)
+        {
+            StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            return;
+        }
+        if (_snapshot.IsFallbackRead)
+        {
+            StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.fallback.banner");
+            return;
+        }
 
         _dialogOpen = true;
         try
@@ -288,12 +384,17 @@ public sealed partial class SettingsWindow : Window
                 _bridge, WindowHandle, _snapshot.ExpectedBeforeBytes,
                 _session.BuildProposedSettings(),
                 _session.EvaluatePendingGate(DoctorFindingPlatform.Windows, _bridge.SelfIdentity),
-                _session.BuildDiffSummary())
+                _session.BuildDiffSummary(_strings, DoctorFindingPlatform.Windows, _bridge.SelfIdentity))
             { XamlRoot = RootGrid.XamlRoot };
 
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary && dialog.WriteResult is { Ok: true })
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && dialog.SaveOutcome is { WriteResult.Ok: true } outcome)
             {
-                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.saved");
+                var savedKey = outcome.DaemonRestarted
+                    ? "windows.settings.saved.restarted"
+                    : outcome.LivePushed
+                        ? "windows.settings.saved.live"
+                        : "windows.settings.saved.restart-needed";
+                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, savedKey);
                 await ReloadSnapshotAsync();
             }
         }

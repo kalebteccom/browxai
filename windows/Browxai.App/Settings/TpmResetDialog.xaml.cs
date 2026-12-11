@@ -88,10 +88,7 @@ public sealed partial class TpmResetDialog : ContentDialog
             _activeSession = null;
             StatusText.Text = !string.IsNullOrEmpty(preserveMessage)
                 ? preserveMessage
-                : LocalizedAppStrings.Render(
-                    _strings,
-                    "windows.settings.tpm-reset.not-eligible",
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = openRes.RefusalCode ?? "seal-reset-not-required" });
+                : LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.not-eligible");
             return;
         }
 
@@ -126,7 +123,7 @@ public sealed partial class TpmResetDialog : ContentDialog
         {
             if (_bridge.IsConfigReadOnly)
             {
-                StatusText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused");
+                StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
                 args.Cancel = true;
                 return;
             }
@@ -155,15 +152,22 @@ public sealed partial class TpmResetDialog : ContentDialog
                 return;
             }
 
+            // Fail closed when live seal probe returns null: NEVER fall back to the stale initial snapshot.
             var liveStatus = await _bridge.ProbeSealStatusAsync();
-            var latestObserved = liveStatus?.ToTpmResetObservedStatus(_onDiskPermabans, _inheritedEnvPermabans) ?? _observedStatus;
+            if (liveStatus is null)
+            {
+                _stateMachine.CancelDialog();
+                _activeSession = null;
+                StatusText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "seal-unreadable");
+                args.Cancel = true;
+                return;
+            }
+
+            var latestObserved = liveStatus.ToTpmResetObservedStatus(_onDiskPermabans, _inheritedEnvPermabans);
             var planRes = _stateMachine.PrepareResetPlan(session.DialogNonceHex, latestObserved);
             if (!planRes.IsSuccess || planRes.Plan is null)
             {
-                var msg = LocalizedAppStrings.Render(
-                    _strings,
-                    "windows.settings.tpm-reset.not-eligible",
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = planRes.RefusalCode ?? "seal-reset-not-required" });
+                var msg = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.not-eligible");
                 OpenFreshSession(latestObserved, msg);
                 args.Cancel = true;
                 return;
@@ -178,17 +182,30 @@ public sealed partial class TpmResetDialog : ContentDialog
                 return;
             }
 
-            var key = result.Indeterminate
-                ? "windows.settings.tpm-reset.indeterminate"
+            var failMsg = result.Indeterminate
+                ? LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.indeterminate")
                 : result.PartialReset
-                    ? "windows.settings.tpm-reset.partial"
-                    : "windows.settings.tpm-reset.failed";
-            var failMsg = LocalizedAppStrings.Render(
-                _strings,
-                key,
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["code"] = result.ErrorCode ?? "seal-reset-failed" });
+                    ? LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.partial")
+                    : string.Equals(result.ErrorCode, "config-readonly", StringComparison.Ordinal)
+                        ? SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly")
+                        : LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.failed");
             var afterProbe = await _bridge.ProbeSealStatusAsync();
-            OpenFreshSession(afterProbe?.ToTpmResetObservedStatus(_onDiskPermabans, _inheritedEnvPermabans) ?? latestObserved, failMsg);
+            if (afterProbe is null)
+            {
+                _stateMachine.CancelDialog();
+                _activeSession = null;
+                StatusText.Text = failMsg;
+                args.Cancel = true;
+                return;
+            }
+            OpenFreshSession(afterProbe.ToTpmResetObservedStatus(_onDiskPermabans, _inheritedEnvPermabans), failMsg);
+            args.Cancel = true;
+        }
+        catch (Exception)
+        {
+            _stateMachine.CancelDialog();
+            _activeSession = null;
+            StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.failed");
             args.Cancel = true;
         }
         finally

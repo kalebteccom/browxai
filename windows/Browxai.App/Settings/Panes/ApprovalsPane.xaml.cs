@@ -74,7 +74,7 @@ public sealed partial class ApprovalsPane : UserControl
             var stack = new StackPanel { Spacing = 4 };
             stack.Children.Add(new TextBlock { Text = title, Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
             stack.Children.Add(new TextBlock { Text = desc, Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
-            stack.Children.Add(new TextBlock { Text = $"{badge} | {risk}", Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
+            stack.Children.Add(new TextBlock { Text = $"{badge}. {risk}", Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(stack, 0);
             grid.Children.Add(stack);
 
@@ -99,7 +99,7 @@ public sealed partial class ApprovalsPane : UserControl
         try
         {
             ValidationText.Text = string.Empty;
-            var canEdit = !_snapshot.IsConfigReadOnly;
+            var canEdit = !_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead;
             var active = GetActiveHooks(_session.BuildProposedSettings());
             foreach (var (hookId, toggle) in _toggles)
             {
@@ -117,7 +117,7 @@ public sealed partial class ApprovalsPane : UserControl
 
     private void OnHookToggled(string hookId, ToggleSwitch toggle)
     {
-        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly) return;
+        if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var active = GetActiveHooks(_session.BuildProposedSettings());
         if (toggle.IsOn) active.Add(hookId);
         else

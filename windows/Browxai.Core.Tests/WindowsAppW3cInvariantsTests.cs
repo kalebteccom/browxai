@@ -299,4 +299,191 @@ public sealed class WindowsAppW3cInvariantsTests
         session.Discard();
         Assert.False(session.HasPendingChanges);
     }
+
+    [Fact]
+    public void ImportedEightAppsRenderWithoutTruncationFlagHighReachSeparateWideningAndResetViaAndAdded()
+    {
+        var enStrings = AppStrings.EnglishFallback;
+        var baseline = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(@"path:C:\Tools\Existing\existing.exe", "2026-01-01T00:00:00Z", DesktopAllowVia.Prompt, null)],
+        };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.Verified, isConfigReadOnly: false);
+
+        // 8 imported apps (6 normal + 2 high-reach shells) with spoofed via="prompt" and backdated added="2019-01-01T00:00:00Z",
+        // plus a narrowing setting change (enabling quitOnClose).
+        var importedAllows = new List<DesktopAlwaysAllowEntry>
+        {
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderOne\EditorOneAlpha.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderTwo\NotesTwoBeta.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderThree\CalcThreeGamma.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderFour\ViewerFourDelta.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderFive\ReaderFiveEpsilon.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Program Files\VeryLongVendorDirectoryName\SubFolderSix\WriterSixZeta.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+            new(@"path:C:\Windows\System32\cmd.exe", "2019-01-01T00:00:00Z", DesktopAllowVia.Prompt, "SPOOFED"),
+        };
+        var imported = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopAlwaysAllow = importedAllows,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["desktop.quitOnClose"] = SettingValue.FromBool(true),
+            },
+        };
+
+        var importUtc = new DateTimeOffset(2026, 12, 11, 1, 0, 0, TimeSpan.Zero);
+        var stage = session.StageImportedSettings(imported, importUtc);
+        Assert.True(stage.Accepted, stage.ErrorCode);
+
+        // Verify via and added were reset on every imported entry (spoofed via="prompt", TeamId, and 2019 date wiped!).
+        var proposed = session.BuildProposedSettings();
+        Assert.Equal(8, proposed.DesktopAlwaysAllow!.Count);
+        foreach (var entry in proposed.DesktopAlwaysAllow!)
+        {
+            Assert.Equal(DesktopAllowVia.Settings, entry.Via);
+            Assert.Null(entry.TeamId);
+            Assert.Equal("2026-12-11T01:00:00Z", entry.Added);
+        }
+
+        // Verify ALL 8 added apps + 1 removed app appear individually in BuildDiffSummary with zero truncation,
+        // high-reach flagged, and widening separated from narrowing!
+        var diffs = session.BuildDiffSummary(enStrings, DoctorFindingPlatform.Windows);
+        var allowDiff = Assert.Single(diffs, d => d.SettingId == "desktop.apps");
+        Assert.True(allowDiff.IsWidening);
+        Assert.Equal(8, allowDiff.AddedList.Count);
+        Assert.Single(allowDiff.RemovedList);
+        foreach (var raw in importedAllows)
+        {
+            Assert.Contains(allowDiff.AddedList, item =>
+                string.Equals(item.CanonicalId, raw.Id, StringComparison.OrdinalIgnoreCase)
+                && !item.DisplayName.EndsWith("...", StringComparison.Ordinal));
+        }
+        Assert.Equal(2, allowDiff.AddedList.Count(i => i.IsHighReach));
+        Assert.Contains(allowDiff.AddedList, i => i.CanonicalId.EndsWith("powershell.exe", StringComparison.OrdinalIgnoreCase) && i.IsHighReach);
+        Assert.Contains(allowDiff.AddedList, i => i.CanonicalId.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase) && i.IsHighReach);
+
+        var quitDiff = Assert.Single(diffs, d => d.SettingId == "desktop.quitOnClose");
+        Assert.False(quitDiff.IsWidening);
+        Assert.DoesNotContain("{", quitDiff.AfterDisplay, StringComparison.Ordinal);
+        Assert.DoesNotContain("[", allowDiff.AfterDisplay, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LocalizationModelCoversAllSettingsFormatsPlainErrorsWithoutRawCodesAndGeneralPaneTitleIsGeneral()
+    {
+        var enStrings = AppStrings.EnglishFallback;
+
+        // Every Settable and HardLine setting has an explicit localized title catalog key.
+        foreach (var spec in SettingsRegistry.Specs.Where(s => s.Status is SettingStatus.Settable or SettingStatus.HardLine))
+        {
+            Assert.True(
+                SettingsLocalizationModel.SettingTitleCatalogKeys.TryGetValue(spec.Id, out var key),
+                $"Missing SettingTitleCatalogKeys entry for {spec.Id}");
+            Assert.True(AppStrings.EnglishFallbackTable.ContainsKey(key!), $"Missing EN catalog key {key}");
+            var title = SettingsLocalizationModel.ResolveSettingTitle(enStrings, spec.Id);
+            Assert.False(string.IsNullOrWhiteSpace(title));
+        }
+
+        // General pane title is "General" (not "Settings" inside "Browxai Settings").
+        var generalPane = Assert.Single(SettingsWindowModel.Panes, p => p.Pane == SettingsWindowPane.GeneralSettings);
+        Assert.Equal("General", generalPane.Title);
+        Assert.Equal("General", AppStrings.EnglishFallbackTable["windows.settings.pane.general"]);
+
+        // FormatUserFacingError maps every known error code to plain human text with zero raw kebab-case codes!
+        var codes = new[]
+        {
+            "config-readonly",
+            "file-changed-concurrently",
+            "seal-store-locked",
+            "seal-dpapi-fallback",
+            "seal-reset-required",
+            "seal-stale-generation",
+            "seal-user-presence-required",
+            "post-replace-dacl-rolled-back",
+            "post-replace-dacl-warning",
+            "non-exportable-key",
+            "invalid-int",
+            "export-write-failed",
+            "file-read-failed",
+            "unknown-internal-kebab-code",
+        };
+        foreach (var code in codes)
+        {
+            var rendered = SettingsLocalizationModel.FormatUserFacingError(enStrings, code);
+            Assert.False(string.IsNullOrWhiteSpace(rendered));
+            Assert.DoesNotContain(code, rendered, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // High-reach picker warning and plain seal protection summaries render cleanly without raw enum jargon.
+        var hrWarning = SettingsLocalizationModel.FormatHighReachPickerWarning(enStrings, "Windows Terminal", "shell");
+        Assert.Contains("Windows Terminal", hrWarning, StringComparison.Ordinal);
+        var sealPlain = SettingsLocalizationModel.FormatSealProtectionSummary(enStrings, SealStoreHealthState.HealthyCngKsp, SealKeyStrength.CngKsp);
+        Assert.DoesNotContain("cng-ksp", sealPlain, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ReviewPolishSecurityAndUiInvariantsHoldAcrossSettingsAndHostCoordinator()
+    {
+        // 1. DaemonSupervisor resets LastSealStoreHealth fail-closed at top of StartDaemonAsync.
+        var supervisorPath = Path.Combine(RepoRoot, "windows", "Browxai.Platform.Windows", "DaemonSupervisor.cs");
+        var supervisorCode = StripComments(File.ReadAllText(supervisorPath));
+        var startIdx = supervisorCode.IndexOf("StartDaemonAsync(", StringComparison.Ordinal);
+        var resetIdx = supervisorCode.IndexOf("LastSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed", startIdx, StringComparison.Ordinal);
+        Assert.True(startIdx >= 0 && resetIdx > startIdx && resetIdx - startIdx < 600,
+            "DaemonSupervisor.StartDaemonAsync must reset LastSealStoreHealth fail-closed before any early return.");
+
+        // 2. HostCoordinator probes live seal health on desktop prompts, enforces H5 in TPM reset, and guards shutdown.
+        var coordCode = StripComments(File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")));
+        Assert.Contains("ProbeLiveSealHealthAsync", coordCode, StringComparison.Ordinal);
+        Assert.Contains("isConfigReadOnly: _supervisor?.IsConfigReadOnly == true", coordCode, StringComparison.Ordinal);
+        Assert.Contains("!_isShuttingDown && !_disposed", coordCode, StringComparison.Ordinal);
+
+        // 3. TpmResetDialog fails closed when live probe returns null (never falls back to _observedStatus).
+        var resetCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "TpmResetDialog.xaml.cs")));
+        Assert.Contains("if (liveStatus is null)", resetCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("?? _observedStatus", resetCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("?? latestObserved", resetCs, StringComparison.Ordinal);
+
+        // 4. InstalledAppPickerDialog has NO ListView nested inside ScrollViewer, handles load error, warns on high-reach.
+        var pickerXaml = File.ReadAllText(Path.Combine(SettingsDir, "InstalledAppPickerDialog.xaml"));
+        Assert.DoesNotContain("<ScrollViewer", pickerXaml, StringComparison.Ordinal);
+        Assert.Contains("HighReachWarningBar", pickerXaml, StringComparison.Ordinal);
+        var pickerCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "InstalledAppPickerDialog.xaml.cs")));
+        Assert.Contains("windows.settings.picker.load-error", pickerCs, StringComparison.Ordinal);
+        Assert.Contains("FormatHighReachPickerWarning", pickerCs, StringComparison.Ordinal);
+
+        // 5. SettingsWindow guards Closing and Reload for unsaved changes and blocks edits on fallback reads.
+        var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
+        Assert.Contains("AppWindow.Closing += OnAppWindowClosing", winCs, StringComparison.Ordinal);
+        Assert.Contains("ConfirmDiscardUnsavedChangesAsync", winCs, StringComparison.Ordinal);
+        Assert.Contains("snap.IsFallbackRead", winCs, StringComparison.Ordinal);
+
+        // 6. DesktopAppsPane subscribes/unsubscribes live DesktopListsOutOfSyncChanged and shows degraded seal banner.
+        var desktopCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "DesktopAppsPane.xaml.cs")));
+        Assert.Contains("_bridge.DesktopListsOutOfSyncChanged +=", desktopCs, StringComparison.Ordinal);
+        Assert.Contains("_bridge.DesktopListsOutOfSyncChanged -=", desktopCs, StringComparison.Ordinal);
+        Assert.Contains("DegradedSealInfoBar", desktopCs, StringComparison.Ordinal);
+        Assert.Contains("ToLocalTime().ToString(", desktopCs, StringComparison.Ordinal);
+
+        // 7. Zero " | " pipe separators or literal "\"unknown\"" fallbacks across Settings C# files.
+        foreach (var csFile in SettingsFiles(".cs"))
+        {
+            var code = StripComments(File.ReadAllText(csFile));
+            var rel = Path.GetRelativePath(AppDir, csFile).Replace('\\', '/');
+            Assert.DoesNotContain("\" | \"", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("?? \"unknown\"", code, StringComparison.Ordinal);
+            Assert.DoesNotContain(": \"unknown\"", code, StringComparison.Ordinal);
+
+            // Every async void handler must contain a try/catch guard so UI exceptions never crash the process.
+            foreach (Match m in Regex.Matches(code, @"\basync\s+void\s+\w+\s*\([^)]*\)\s*\{"))
+            {
+                var snippet = code.Substring(m.Index, Math.Min(400, code.Length - m.Index));
+                Assert.True(snippet.Contains("try", StringComparison.Ordinal),
+                    $"async void handler in {rel} must be wrapped in try/catch.");
+            }
+        }
+    }
 }

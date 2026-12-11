@@ -24,6 +24,9 @@
                     <TextBlock x:Name="MetaSummaryText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                     <TextBlock x:Name="MetaPathText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     <TextBlock x:Name="MetaLastWriteText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <Expander x:Name="MetaTechnicalExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                        <TextBlock x:Name="MetaTechnicalDetailsText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </Expander>
                 </StackPanel>
             </Border>
 

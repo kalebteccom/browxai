@@ -457,7 +457,9 @@ public sealed class TpmResetAndSettingsWindowModelTests
         var headlessRow = Assert.Single(adv.Rows, r => r.Id == "browser.headless");
         Assert.True(headlessRow.IsLaunchEnvOverride);
         Assert.True(headlessRow.CanAdopt);
-        Assert.Equal("Remove-Item Env:BROWX_HEADLESS", headlessRow.PowerShellUnsetHint);
+        Assert.Equal(
+            "Remove-Item Env:BROWX_HEADLESS; [Environment]::SetEnvironmentVariable('BROWX_HEADLESS',$null,'User')",
+            headlessRow.PowerShellUnsetHint);
 
         // Export omits non-exportable settings; Import refuses them.
         var nonExportable = SettingsRegistry.Specs.First(s =>

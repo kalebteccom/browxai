@@ -96,7 +96,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(settingsWriteKeys.length).toBe(42);
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(58);
-    expect(windowsKeys.length).toBe(130);
+    expect(windowsKeys.length).toBe(270);
     expect(personDesktopKeys.length).toBe(199);
     expect(agentKeys.length).toBe(9);
 
@@ -162,7 +162,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
   });
 
-  it("has zero MakePRI dotted parent/leaf collisions, exact 854-key parity, and excludes agent.*", () => {
+  it("has zero MakePRI dotted parent/leaf collisions, exact 994-key parity, and excludes agent.*", () => {
     const enXml = read(RESW_PATHS.en);
     const esXml = read(RESW_PATHS.es);
     const cs = read(CSHARP_APP_STRINGS_PATH);
@@ -172,8 +172,8 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     const enKeys = enEntries.map((entry) => entry.name);
     const esKeys = esEntries.map((entry) => entry.name);
 
-    expect(enEntries.length).toBe(854);
-    expect(esEntries.length).toBe(854);
+    expect(enEntries.length).toBe(994);
+    expect(esEntries.length).toBe(994);
     expect(enKeys).toEqual(esKeys);
     expect(findMakePriCollisions(enKeys)).toEqual([]);
     expect(findMakePriCollisions(esKeys)).toEqual([]);
@@ -182,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 854;");
+    expect(cs).toContain("public const int KeyCount = 994;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

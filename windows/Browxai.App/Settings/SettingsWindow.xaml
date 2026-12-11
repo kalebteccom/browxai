@@ -18,11 +18,13 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <InfoBar x:Name="ReadOnlyInfoBar" Grid.Row="0" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
-                <TextBlock x:Name="StatusBannerText" Grid.Row="1" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                <Grid x:Name="PaneHostGrid" Grid.Row="2">
+                <InfoBar x:Name="FallbackInfoBar" Grid.Row="1" Severity="Error" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+                <TextBlock x:Name="StatusBannerText" Grid.Row="2" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                <Grid x:Name="PaneHostGrid" Grid.Row="3">
                     <ScrollViewer x:Name="PlaceholderScrollViewer" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
                         <Border Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">

@@ -1747,13 +1747,34 @@
     <value>MCP Clients</value>
   </data>
   <data name="windows.settings.pane.general" xml:space="preserve">
-    <value>Settings</value>
+    <value>General</value>
   </data>
   <data name="windows.settings.pane.advanced" xml:space="preserve">
     <value>Advanced</value>
   </data>
   <data name="windows.settings.placeholder.body" xml:space="preserve">
-    <value>Controls for {pane} arrive in the next update. You can already inspect effective values in Advanced.</value>
+    <value>Controls for {pane} are not available in this preview yet. You can view effective values in Advanced or configure them via the command line.</value>
+  </data>
+  <data name="windows.settings.unsaved.title" xml:space="preserve">
+    <value>Discard unsaved changes?</value>
+  </data>
+  <data name="windows.settings.unsaved.body" xml:space="preserve">
+    <value>You have unsaved changes. Continuing will discard them.</value>
+  </data>
+  <data name="windows.settings.unsaved.confirm" xml:space="preserve">
+    <value>Discard changes</value>
+  </data>
+  <data name="windows.settings.unsaved.stay" xml:space="preserve">
+    <value>Keep editing</value>
+  </data>
+  <data name="windows.settings.saved.live" xml:space="preserve">
+    <value>Saved. Changes are active now.</value>
+  </data>
+  <data name="windows.settings.saved.restarted" xml:space="preserve">
+    <value>Saved. Browxai restarted its background service to apply these changes.</value>
+  </data>
+  <data name="windows.settings.saved.restart-needed" xml:space="preserve">
+    <value>Saved. Start or restart the Browxai background service to apply these changes.</value>
   </data>
   <data name="windows.settings.apply.title" xml:space="preserve">
     <value>Apply settings changes?</value>
@@ -1767,8 +1788,20 @@
   <data name="windows.settings.apply.diff-row" xml:space="preserve">
     <value>{before} -&gt; {after}</value>
   </data>
-  <data name="windows.settings.apply.widening-note" xml:space="preserve">
-    <value>Some changes widen what AI agents can access. Review carefully before saving.</value>
+  <data name="windows.settings.apply.section-widening" xml:space="preserve">
+    <value>Changes that grant broader access</value>
+  </data>
+  <data name="windows.settings.apply.section-other" xml:space="preserve">
+    <value>Other changes</value>
+  </data>
+  <data name="windows.settings.apply.item-added" xml:space="preserve">
+    <value>Add: {item}</value>
+  </data>
+  <data name="windows.settings.apply.item-removed" xml:space="preserve">
+    <value>Remove: {item}</value>
+  </data>
+  <data name="windows.settings.apply.high-reach-tag" xml:space="preserve">
+    <value>Broad access</value>
   </data>
   <data name="windows.settings.apply.owner-auth-note" xml:space="preserve">
     <value>Windows Hello or your Windows password will confirm this change.</value>
@@ -1788,11 +1821,47 @@
   <data name="windows.settings.apply.confirm" xml:space="preserve">
     <value>Save changes</value>
   </data>
+  <data name="windows.settings.widen.allow-app-one" xml:space="preserve">
+    <value>Let AI agents open {appName} without asking each time.</value>
+  </data>
+  <data name="windows.settings.widen.allow-app-many" xml:space="preserve">
+    <value>Let AI agents open {count} added apps without asking each time.</value>
+  </data>
+  <data name="windows.settings.widen.unblock-app-one" xml:space="preserve">
+    <value>Remove {appName} from Blocked Apps so AI agents can ask to open it again.</value>
+  </data>
+  <data name="windows.settings.widen.unblock-app-many" xml:space="preserve">
+    <value>Remove apps from Blocked Apps so AI agents can ask to open them again.</value>
+  </data>
+  <data name="windows.settings.widen.ax-tree" xml:space="preserve">
+    <value>Let AI agents read web pages displayed inside the selected desktop apps.</value>
+  </data>
+  <data name="windows.settings.widen.approvals" xml:space="preserve">
+    <value>Change which actions pause to ask for your confirmation before proceeding.</value>
+  </data>
+  <data name="windows.settings.widen.capabilities" xml:space="preserve">
+    <value>Enable additional capabilities for connected AI agents.</value>
+  </data>
+  <data name="windows.settings.widen.web-security" xml:space="preserve">
+    <value>Turn off browser same-origin checks, which reduces isolation between websites.</value>
+  </data>
+  <data name="windows.settings.widen.sandbox" xml:space="preserve">
+    <value>Weaken or turn off the browser OS sandbox.</value>
+  </data>
+  <data name="windows.settings.widen.sites" xml:space="preserve">
+    <value>Allow AI agents to reach additional websites or link schemes.</value>
+  </data>
+  <data name="windows.settings.widen.desktop-limits" xml:space="preserve">
+    <value>Raise desktop automation limits or shorten the human-first idle pause.</value>
+  </data>
+  <data name="windows.settings.widen.generic-setting" xml:space="preserve">
+    <value>Widen access controlled by {setting}.</value>
+  </data>
   <data name="windows.settings.tpm-reset.title" xml:space="preserve">
-    <value>Reset security seal key?</value>
+    <value>Reset saved app protection?</value>
   </data>
   <data name="windows.settings.tpm-reset.body" xml:space="preserve">
-    <value>Both seal files are missing while TPM keys still exist. Resetting deletes the Browxai TPM key family, clears saved Always Allowed entries, and resets the seal counter to generation 1.</value>
+    <value>Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your Always Allowed list so Browxai can create fresh protection on your next save.</value>
   </data>
   <data name="windows.settings.tpm-reset.bans-note" xml:space="preserve">
     <value>Blocked apps on disk, from your launch environment, or built into Browxai stay enforced until you save them again.</value>
@@ -1801,40 +1870,64 @@
     <value>Windows Hello or your Windows password and the OS security prompt will confirm this reset.</value>
   </data>
   <data name="windows.settings.tpm-reset.auth-reason" xml:space="preserve">
-    <value>reset Browxai security seal keys</value>
+    <value>reset Browxai saved app protection</value>
   </data>
   <data name="windows.settings.tpm-reset.confirm" xml:space="preserve">
-    <value>Reset key family</value>
+    <value>Reset protection</value>
   </data>
   <data name="windows.settings.tpm-reset.wait-hint" xml:space="preserve">
     <value>Wait a moment before confirming.</value>
   </data>
   <data name="windows.settings.tpm-reset.working" xml:space="preserve">
-    <value>Resetting TPM key family...</value>
+    <value>Resetting saved app protection...</value>
   </data>
   <data name="windows.settings.tpm-reset.success" xml:space="preserve">
-    <value>Security seal keys were reset. Your next save creates a fresh seal.</value>
+    <value>Saved app protection was reset. Your next save creates fresh protection.</value>
   </data>
   <data name="windows.settings.tpm-reset.partial" xml:space="preserve">
-    <value>The key family was partly reset ({code}). Try resetting again.</value>
+    <value>Protection was only partly reset. Try resetting again.</value>
   </data>
   <data name="windows.settings.tpm-reset.indeterminate" xml:space="preserve">
-    <value>Reset timed out and may have changed keys ({code}). Check status and retry.</value>
+    <value>Reset timed out and may have changed protection keys. Reload status and try again.</value>
   </data>
   <data name="windows.settings.tpm-reset.failed" xml:space="preserve">
-    <value>Could not reset security seal keys ({code}).</value>
+    <value>Could not reset saved app protection. Reload and try again.</value>
   </data>
   <data name="windows.settings.tpm-reset.not-eligible" xml:space="preserve">
-    <value>Security seal key reset is not required right now ({code}).</value>
+    <value>A reset is not needed right now. Reload to check the current status.</value>
   </data>
   <data name="windows.settings.tpm-reset.banner-title" xml:space="preserve">
-    <value>Security seal needs recovery</value>
+    <value>Saved app protection needs recovery</value>
   </data>
   <data name="windows.settings.tpm-reset.banner-body" xml:space="preserve">
-    <value>Saved app seal files are missing while TPM keys remain. Reset the key family to recover sealed writes.</value>
+    <value>Saved protection files are missing while older keys remain on this PC. Reset protection to save permissions again.</value>
   </data>
   <data name="windows.settings.tpm-reset.open-button" xml:space="preserve">
-    <value>Reset security seal key...</value>
+    <value>Reset protection...</value>
+  </data>
+  <data name="windows.settings.seal.plain-healthy" xml:space="preserve">
+    <value>Protected by your PC's security chip.</value>
+  </data>
+  <data name="windows.settings.seal.plain-degraded" xml:space="preserve">
+    <value>Using basic Windows protection because a hardware security chip is unavailable.</value>
+  </data>
+  <data name="windows.settings.seal.plain-needs-reset" xml:space="preserve">
+    <value>Saved permission protection needs recovery before new permissions can be saved.</value>
+  </data>
+  <data name="windows.settings.seal.plain-locked" xml:space="preserve">
+    <value>Saved permission protection is locked right now.</value>
+  </data>
+  <data name="windows.settings.seal.plain-unavailable" xml:space="preserve">
+    <value>Saved permission protection could not be verified right now.</value>
+  </data>
+  <data name="windows.settings.seal.always-allow-hidden-banner" xml:space="preserve">
+    <value>The Always Allow option is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.</value>
+  </data>
+  <data name="windows.settings.fallback.banner" xml:space="preserve">
+    <value>Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the background service and reload.</value>
+  </data>
+  <data name="windows.settings.technical-details" xml:space="preserve">
+    <value>Technical details</value>
   </data>
   <data name="windows.settings.picker.title-allow" xml:space="preserve">
     <value>Add always allowed app</value>
@@ -1848,6 +1941,9 @@
   <data name="windows.settings.picker.loading" xml:space="preserve">
     <value>Scanning installed Windows apps...</value>
   </data>
+  <data name="windows.settings.picker.load-error" xml:space="preserve">
+    <value>Could not read the list of installed apps. Try again.</value>
+  </data>
   <data name="windows.settings.picker.truncated" xml:space="preserve">
     <value>Showing the first {count} installed apps. Filter to narrow results.</value>
   </data>
@@ -1860,6 +1956,9 @@
   <data name="windows.settings.picker.badge-high-reach" xml:space="preserve">
     <value>Broad access</value>
   </data>
+  <data name="windows.settings.picker.high-reach-warning" xml:space="preserve">
+    <value>{appName} is {category}. Allowing it gives AI agents broad access on your PC.</value>
+  </data>
   <data name="windows.settings.picker.select-confirm" xml:space="preserve">
     <value>Select app</value>
   </data>
@@ -1868,6 +1967,9 @@
   </data>
   <data name="windows.settings.desktop.add-allow" xml:space="preserve">
     <value>Add app...</value>
+  </data>
+  <data name="windows.settings.desktop.revoke-all" xml:space="preserve">
+    <value>Remove all</value>
   </data>
   <data name="windows.settings.desktop.add-ban" xml:space="preserve">
     <value>Block app...</value>
@@ -1921,19 +2023,19 @@
     <value>Tree snapshot deadline (ms)</value>
   </data>
   <data name="windows.settings.desktop.seal-title" xml:space="preserve">
-    <value>Security seal status</value>
+    <value>Saved permissions protection</value>
   </data>
   <data name="windows.settings.desktop.seal-summary" xml:space="preserve">
-    <value>Key strength: {strength} | Key ACL: {acl}</value>
+    <value>Protection: {strength}, access control: {acl}</value>
   </data>
   <data name="windows.settings.desktop.out-of-sync" xml:space="preserve">
     <value>Saved app lists could not be pushed live yet. Restart the service or wait for reconnect to apply.</value>
   </data>
   <data name="windows.settings.desktop.persist-warning" xml:space="preserve">
-    <value>Last save reported a security warning ({code}).</value>
+    <value>Settings were saved, but Windows could not tighten file permissions afterward. Check your folder access and save again.</value>
   </data>
   <data name="windows.settings.desktop.rollback-warning" xml:space="preserve">
-    <value>Last save was rolled back to the backup ({code}).</value>
+    <value>Windows could not protect the saved file, so Browxai restored your previous backup. Check folder permissions and try again.</value>
   </data>
   <data name="windows.settings.approvals.desktop-title" xml:space="preserve">
     <value>Windows apps off your list</value>
@@ -1957,10 +2059,10 @@
     <value>Inspect effective runtime values, manage launch environment overrides, and import or export shareable settings.</value>
   </data>
   <data name="windows.settings.advanced.meta-title" xml:space="preserve">
-    <value>Settings file and seal posture</value>
+    <value>Settings file and protection status</value>
   </data>
   <data name="windows.settings.advanced.meta-summary" xml:space="preserve">
-    <value>Status: {status} | Version: {version} | Seal: {strength} | Key ACL: {acl}</value>
+    <value>Status: {status}, version: {version}, protection: {strength}, access control: {acl}</value>
   </data>
   <data name="windows.settings.advanced.meta-path" xml:space="preserve">
     <value>File: {path}</value>
@@ -1981,7 +2083,7 @@
     <value>Launch environment override</value>
   </data>
   <data name="windows.settings.advanced.ps-unset-hint" xml:space="preserve">
-    <value>PowerShell: {command}</value>
+    <value>PowerShell: {command} (restart the Browxai background service afterward)</value>
   </data>
   <data name="windows.settings.advanced.adopt" xml:space="preserve">
     <value>Adopt</value>
@@ -2016,14 +2118,332 @@
   <data name="windows.settings.advanced.import-staged" xml:space="preserve">
     <value>Loaded settings from {file}. Review and apply to save.</value>
   </data>
-  <data name="windows.settings.advanced.import-failed" xml:space="preserve">
-    <value>Import refused ({code}). Nothing was changed.</value>
-  </data>
   <data name="windows.settings.advanced.value-set" xml:space="preserve">
     <value>set</value>
   </data>
   <data name="windows.settings.advanced.value-not-set" xml:space="preserve">
     <value>not set</value>
+  </data>
+  <data name="windows.settings.err.seal-locked" xml:space="preserve">
+    <value>Your PC's security store is locked. Unlock Windows and try again.</value>
+  </data>
+  <data name="windows.settings.err.seal-unreadable" xml:space="preserve">
+    <value>Browxai could not verify saved permission protection. Start the background service, reload, and try again.</value>
+  </data>
+  <data name="windows.settings.err.seal-degraded" xml:space="preserve">
+    <value>Always Allow cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.</value>
+  </data>
+  <data name="windows.settings.err.seal-needs-reset" xml:space="preserve">
+    <value>Saved permission protection needs recovery before saving. Use Reset protection and try again.</value>
+  </data>
+  <data name="windows.settings.err.seal-stale" xml:space="preserve">
+    <value>Your saved settings are out of sync with this PC's security protection. Reload and save again from Settings.</value>
+  </data>
+  <data name="windows.settings.err.user-presence" xml:space="preserve">
+    <value>Windows did not confirm your presence at the security prompt. Try again and complete verification.</value>
+  </data>
+  <data name="windows.settings.err.security-chip-unavailable" xml:space="preserve">
+    <value>Your PC's security chip is not responding right now. Reload and try again later.</value>
+  </data>
+  <data name="windows.settings.err.file-safety" xml:space="preserve">
+    <value>Browxai refused to read or replace the file because its folder permissions or links failed the safety check.</value>
+  </data>
+  <data name="windows.settings.err.import-invalid" xml:space="preserve">
+    <value>That file is not a valid Browxai settings export. Choose a valid export file and try again.</value>
+  </data>
+  <data name="windows.settings.err.import-restricted" xml:space="preserve">
+    <value>That file includes restricted or private settings that cannot be imported. Remove them and try again.</value>
+  </data>
+  <data name="windows.settings.err.invalid-value" xml:space="preserve">
+    <value>One or more values are not valid. Check your entries and try again.</value>
+  </data>
+  <data name="windows.settings.err.export-failed" xml:space="preserve">
+    <value>Could not write the export file. Choose another folder you can write to and try again.</value>
+  </data>
+  <data name="windows.settings.err.file-io" xml:space="preserve">
+    <value>Could not read or save the settings file right now. Check disk access and try again.</value>
+  </data>
+  <data name="windows.settings.err.generic" xml:space="preserve">
+    <value>Something went wrong while completing that action. Reload and try again.</value>
+  </data>
+  <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
+    <value>Capabilities</value>
+  </data>
+  <data name="windows.settings.title.approvals-confirm-required" xml:space="preserve">
+    <value>Confirmation checks</value>
+  </data>
+  <data name="windows.settings.title.sites-allowed-origins" xml:space="preserve">
+    <value>Allowed sites</value>
+  </data>
+  <data name="windows.settings.title.sites-blocked-origins" xml:space="preserve">
+    <value>Blocked sites</value>
+  </data>
+  <data name="windows.settings.title.sites-extra-schemes" xml:space="preserve">
+    <value>Extra URL schemes</value>
+  </data>
+  <data name="windows.settings.title.browser-disable-web-security" xml:space="preserve">
+    <value>Disable web security</value>
+  </data>
+  <data name="windows.settings.title.browser-chromium-sandbox" xml:space="preserve">
+    <value>Chromium OS sandbox</value>
+  </data>
+  <data name="windows.settings.title.tools-plugins" xml:space="preserve">
+    <value>Enabled plugins</value>
+  </data>
+  <data name="windows.settings.title.advanced-config-readonly" xml:space="preserve">
+    <value>Read-only config mode</value>
+  </data>
+  <data name="windows.settings.title.browser-engine" xml:space="preserve">
+    <value>Default browser engine</value>
+  </data>
+  <data name="windows.settings.title.browser-channel" xml:space="preserve">
+    <value>Chromium channel</value>
+  </data>
+  <data name="windows.settings.title.browser-firefox-channel" xml:space="preserve">
+    <value>Firefox channel</value>
+  </data>
+  <data name="windows.settings.title.browser-headless" xml:space="preserve">
+    <value>Headless browser sessions</value>
+  </data>
+  <data name="windows.settings.title.browser-automation-switch" xml:space="preserve">
+    <value>Restore automation flag</value>
+  </data>
+  <data name="windows.settings.title.browser-test-attributes" xml:space="preserve">
+    <value>Test ID attributes</value>
+  </data>
+  <data name="windows.settings.title.browser-hide-overlay-selectors" xml:space="preserve">
+    <value>Hide overlay selectors</value>
+  </data>
+  <data name="windows.settings.title.browser-action-timeout-ms" xml:space="preserve">
+    <value>Action timeout (ms)</value>
+  </data>
+  <data name="windows.settings.title.browser-default-device" xml:space="preserve">
+    <value>Default device preset</value>
+  </data>
+  <data name="windows.settings.title.browser-default-viewport" xml:space="preserve">
+    <value>Default viewport</value>
+  </data>
+  <data name="windows.settings.title.tools-extract-strict" xml:space="preserve">
+    <value>Strict extract hint keys</value>
+  </data>
+  <data name="windows.settings.title.tools-tool-list" xml:space="preserve">
+    <value>Tool list mode</value>
+  </data>
+  <data name="windows.settings.title.tools-tool-profile" xml:space="preserve">
+    <value>Tool profile</value>
+  </data>
+  <data name="windows.settings.title.storage-workspace" xml:space="preserve">
+    <value>Workspace folder</value>
+  </data>
+  <data name="windows.settings.title.storage-default-profile" xml:space="preserve">
+    <value>Default browser profile folder</value>
+  </data>
+  <data name="windows.settings.title.storage-extensions-dir" xml:space="preserve">
+    <value>Extra extensions folder</value>
+  </data>
+  <data name="windows.settings.title.diagnostics-retention-days" xml:space="preserve">
+    <value>Diagnostics retention (days)</value>
+  </data>
+  <data name="windows.settings.title.attach-cdp-endpoint" xml:space="preserve">
+    <value>Local browser attach endpoint</value>
+  </data>
+  <data name="windows.settings.title.attach-claim-existing" xml:space="preserve">
+    <value>Claim existing tabs on attach</value>
+  </data>
+  <data name="windows.settings.title.attach-pool-max" xml:space="preserve">
+    <value>Attach pool limit</value>
+  </data>
+  <data name="windows.settings.title.attach-lease-ttl-ms" xml:space="preserve">
+    <value>Attach lease timeout (ms)</value>
+  </data>
+  <data name="windows.settings.title.desktop-apps" xml:space="preserve">
+    <value>Always allowed desktop apps</value>
+  </data>
+  <data name="windows.settings.title.desktop-permaban" xml:space="preserve">
+    <value>Blocked desktop apps</value>
+  </data>
+  <data name="windows.settings.title.desktop-default-app" xml:space="preserve">
+    <value>Default desktop app</value>
+  </data>
+  <data name="windows.settings.title.desktop-ax-tree-apps" xml:space="preserve">
+    <value>Read web pages inside desktop apps</value>
+  </data>
+  <data name="windows.settings.title.desktop-ax-enhanced-apps" xml:space="preserve">
+    <value>Enhanced accessibility mode apps</value>
+  </data>
+  <data name="windows.settings.title.desktop-quit-on-close" xml:space="preserve">
+    <value>Quit launched app on close</value>
+  </data>
+  <data name="windows.settings.title.desktop-human-idle-ms" xml:space="preserve">
+    <value>Human-first idle pause (ms)</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-inputs-per-second" xml:space="preserve">
+    <value>Max desktop inputs per second</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-inputs" xml:space="preserve">
+    <value>Max desktop inputs per session</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-launches" xml:space="preserve">
+    <value>Max desktop launches per session</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-focus" xml:space="preserve">
+    <value>Max desktop focus calls per session</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-nodes" xml:space="preserve">
+    <value>Desktop tree max nodes</value>
+  </data>
+  <data name="windows.settings.title.desktop-max-snapshot-ms" xml:space="preserve">
+    <value>Desktop tree snapshot deadline (ms)</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-target" xml:space="preserve">
+    <value>iOS target mode</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device" xml:space="preserve">
+    <value>iOS device</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-app-id" xml:space="preserve">
+    <value>iOS app ID</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-app-path" xml:space="preserve">
+    <value>iOS app path</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-wda-url" xml:space="preserve">
+    <value>iOS WebDriverAgent URL</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-allowlist" xml:space="preserve">
+    <value>Allowed iOS devices</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-apps" xml:space="preserve">
+    <value>Allowed iOS device apps</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-url-schemes" xml:space="preserve">
+    <value>Allowed iOS deep link schemes</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-max-installs" xml:space="preserve">
+    <value>Max iOS installs per session</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-max-launches" xml:space="preserve">
+    <value>Max iOS launches per session</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-max-deep-links" xml:space="preserve">
+    <value>Max iOS deep links per session</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-max-inputs" xml:space="preserve">
+    <value>Max iOS inputs per session</value>
+  </data>
+  <data name="windows.settings.title.phones-ios-device-max-inputs-per-second" xml:space="preserve">
+    <value>Max iOS inputs per second</value>
+  </data>
+  <data name="windows.settings.title.phones-android-app-serial" xml:space="preserve">
+    <value>Android device serial</value>
+  </data>
+  <data name="windows.settings.title.attach-android-serial" xml:space="preserve">
+    <value>Android Chrome attach serial</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-allowlist" xml:space="preserve">
+    <value>Allowed Android devices</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-apps" xml:space="preserve">
+    <value>Allowed Android device apps</value>
+  </data>
+  <data name="windows.settings.title.phones-android-app-id" xml:space="preserve">
+    <value>Android app package</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-url-schemes" xml:space="preserve">
+    <value>Allowed Android deep link schemes</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-max-installs" xml:space="preserve">
+    <value>Max Android installs per session</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-max-launches" xml:space="preserve">
+    <value>Max Android launches per session</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-max-deep-links" xml:space="preserve">
+    <value>Max Android deep links per session</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-max-inputs" xml:space="preserve">
+    <value>Max Android inputs per session</value>
+  </data>
+  <data name="windows.settings.title.phones-android-device-max-inputs-per-second" xml:space="preserve">
+    <value>Max Android inputs per second</value>
+  </data>
+  <data name="windows.settings.title.attach-android-webview-app" xml:space="preserve">
+    <value>Android WebView package</value>
+  </data>
+  <data name="windows.settings.title.attach-android-target-id" xml:space="preserve">
+    <value>Android target ID</value>
+  </data>
+  <data name="windows.settings.title.attach-android-target-url" xml:space="preserve">
+    <value>Android target URL</value>
+  </data>
+  <data name="windows.settings.title.credentials-require-masked-input" xml:space="preserve">
+    <value>Require masked password input</value>
+  </data>
+  <data name="windows.settings.title.credentials-provider" xml:space="preserve">
+    <value>Password manager provider</value>
+  </data>
+  <data name="windows.settings.title.credentials-origins" xml:space="preserve">
+    <value>Credential account sites</value>
+  </data>
+  <data name="windows.settings.title.credentials-oathtool-bin" xml:space="preserve">
+    <value>Oathtool command path</value>
+  </data>
+  <data name="windows.settings.title.credentials-one-password-bin" xml:space="preserve">
+    <value>1Password command path</value>
+  </data>
+  <data name="windows.settings.title.credentials-bitwarden-bin" xml:space="preserve">
+    <value>Bitwarden command path</value>
+  </data>
+  <data name="windows.settings.title.credentials-lastpass-bin" xml:space="preserve">
+    <value>LastPass command path</value>
+  </data>
+  <data name="windows.settings.title.credentials-captcha-provider" xml:space="preserve">
+    <value>Captcha provider</value>
+  </data>
+  <data name="windows.settings.title.credentials-captcha-api-base" xml:space="preserve">
+    <value>Captcha API base URL</value>
+  </data>
+  <data name="windows.settings.title.credentials-captcha-poll-ms" xml:space="preserve">
+    <value>Captcha poll interval (ms)</value>
+  </data>
+  <data name="windows.settings.title.credentials-captcha-timeout-ms" xml:space="preserve">
+    <value>Captcha timeout (ms)</value>
+  </data>
+  <data name="windows.settings.title.credentials-native-secret-names" xml:space="preserve">
+    <value>Saved secret names</value>
+  </data>
+  <data name="windows.settings.title.credentials-oathtool-seeds" xml:space="preserve">
+    <value>Oathtool codes</value>
+  </data>
+  <data name="windows.settings.title.credentials-captcha-api-key" xml:space="preserve">
+    <value>Captcha API key</value>
+  </data>
+  <data name="windows.settings.title.launcher-socket" xml:space="preserve">
+    <value>Background service socket</value>
+  </data>
+  <data name="windows.settings.title.launcher-operator-socket" xml:space="preserve">
+    <value>Approval channel socket</value>
+  </data>
+  <data name="windows.settings.title.launcher-operator-token" xml:space="preserve">
+    <value>Approval channel secret</value>
+  </data>
+  <data name="windows.settings.title.trust-desktop-helper-socket" xml:space="preserve">
+    <value>Desktop helper socket override</value>
+  </data>
+  <data name="windows.settings.title.trust-desktop-helper-path" xml:space="preserve">
+    <value>Desktop helper program override</value>
+  </data>
+  <data name="windows.settings.title.trust-desktop-helper-dir" xml:space="preserve">
+    <value>Desktop helper folder override</value>
+  </data>
+  <data name="windows.settings.title.trust-desktop-helper-pipe" xml:space="preserve">
+    <value>Desktop helper pipe override</value>
+  </data>
+  <data name="windows.settings.title.trust-desktop-helper-allow-unsigned-peer" xml:space="preserve">
+    <value>Allow unsigned desktop helper connection</value>
+  </data>
+  <data name="windows.settings.title.trust-android-pinch-dex-path" xml:space="preserve">
+    <value>Android helper package override</value>
   </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>Let AI use {appName}?</value>

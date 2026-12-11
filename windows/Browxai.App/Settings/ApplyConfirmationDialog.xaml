@@ -18,14 +18,11 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <TextBlock x:Name="SubtitleText" Grid.Row="0" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-        <ScrollViewer x:Name="DiffScrollViewer" Grid.Row="1" MaxHeight="240" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer x:Name="DiffScrollViewer" Grid.Row="1" MaxHeight="300" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="DiffListPanel" Spacing="8" />
         </ScrollViewer>
-        <Border x:Name="WideningNoticeCard" Grid.Row="2" Padding="12,10" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource BrowxaiStatusWarningBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
-            <StackPanel Spacing="4">
-                <TextBlock x:Name="WideningNoticeText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                <TextBlock x:Name="OwnerAuthNoticeText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
-            </StackPanel>
+        <Border x:Name="OwnerAuthCard" Grid.Row="2" Padding="12,10" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource BrowxaiStatusWarningBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
+            <TextBlock x:Name="OwnerAuthNoticeText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         </Border>
         <TextBlock x:Name="RestartNoticeText" Grid.Row="3" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         <TextBlock x:Name="StatusText" Grid.Row="4" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusStoppedBrush}" TextWrapping="Wrap" />

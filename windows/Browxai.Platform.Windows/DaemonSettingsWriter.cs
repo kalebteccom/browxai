@@ -531,9 +531,13 @@ public sealed class DaemonSettingsWriter : IDisposable
         }
 
         // StoreRead.Kind == Missing (first run before initial seal write):
-        // only healthy when an explicit status probe confirms TPM CNG KSP availability.
+        // check delete-both first, then only healthy when an explicit status probe confirms TPM CNG KSP availability.
         if (statusOutcome is { Ok: true })
         {
+            if (statusOutcome.TpmAuthKeysPresent && !statusOutcome.StorePresent && !statusOutcome.MirrorPresent)
+            {
+                return SealStoreHealthState.DeleteBothFailClosed;
+            }
             if (statusOutcome.TpmAvailable && statusOutcome.Strength == SealKeyStrength.CngKsp)
             {
                 return SealStoreHealthState.HealthyCngKsp;
@@ -927,13 +931,45 @@ public sealed class DaemonSettingsWriter : IDisposable
             var sealRead = await _sealClient.ReadSealAsync(ct).ConfigureAwait(false);
             try
             {
-                if (sealRead.StoreRead.Kind == SealKeyStoreReadKind.Locked)
+                HelperSealStatusOutcome? statusOutcome = null;
+                if (sealRead.StoreRead.Kind == SealKeyStoreReadKind.Missing)
                 {
-                    return AlwaysAllowPersistWriteResult.Failed("seal-store-locked");
+                    statusOutcome = await _sealClient.GetStatusAsync(ct).ConfigureAwait(false);
                 }
-                if (sealRead.StoreRead.Kind == SealKeyStoreReadKind.Unreadable)
+
+                // Security item 2: P8 Always Allow persistence requires strictly HealthyCngKsp;
+                // refuse DpapiFallback, DeleteBoth, Locked, Unreadable, or missing-without-TPM fail-closed.
+                var sealHealth = ClassifySealStoreHealth(sealRead, statusOutcome);
+                if (sealHealth != SealStoreHealthState.HealthyCngKsp)
                 {
-                    return AlwaysAllowPersistWriteResult.Failed(sealRead.ErrorCode ?? "seal-store-unreadable");
+                    var unhealthyCode = sealHealth switch
+                    {
+                        SealStoreHealthState.LockedFailClosed => "seal-store-locked",
+                        SealStoreHealthState.DeleteBothFailClosed => "seal-delete-both-reset-required",
+                        SealStoreHealthState.DpapiFallbackDegraded => "seal-dpapi-fallback-degraded",
+                        _ => sealRead.ErrorCode ?? "seal-store-unreadable",
+                    };
+                    return AlwaysAllowPersistWriteResult.Failed(unhealthyCode);
+                }
+
+                // Refuse P8 Always Allow persistence if an existing settings file is StaleGeneration.
+                if (expectedBeforeBytes is { Length: > 0 })
+                {
+                    var existingParsed = DaemonSettingsParser.Parse(
+                        expectedBeforeBytes,
+                        DoctorFindingPlatform.Windows,
+                        _windowsSelf);
+                    if (existingParsed.IsSuccess && existingParsed.Settings is not null)
+                    {
+                        var existingVerify = DesktopSealModel.VerifyDesktopListsSeal(
+                            existingParsed.Settings,
+                            sealRead.StoreRead);
+                        if (existingVerify.Kind == DesktopSealVerificationKind.Failed
+                            && existingVerify.FailureReason == DesktopSealFailureReason.StaleGeneration)
+                        {
+                            return AlwaysAllowPersistWriteResult.Failed("seal-stale-generation");
+                        }
+                    }
                 }
 
                 // Compare-before-write TOCTOU check BEFORE consuming grant or invoking WriteSealAsync.

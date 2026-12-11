@@ -22,7 +22,7 @@ public sealed record SettingsHostSnapshot(
     DesktopSealVerification SealVerification,
     SealStoreHealthState SealStoreHealth,
     SealKeyStrength? SealKeyStrength,
-    string SealKeyAclPosture,
+    string? SealKeyAclPosture,
     VerifiedPermabanSet VerifiedPermaban,
     IReadOnlyList<string> UnverifiedPermaban,
     IReadOnlyList<string> InheritedEnvPermaban,
@@ -31,10 +31,20 @@ public sealed record SettingsHostSnapshot(
     DaemonEffectiveRecord? EffectiveRecord,
     DesktopAppUsage Usage,
     bool IsConfigReadOnly,
+    bool IsFallbackRead,
     bool DesktopListsOutOfSync,
     string? LastPersistWarningCode,
     string? LastRollbackErrorCode,
     string? ReadErrorCode);
+
+/// <summary>
+/// Result of a settings write including whether the daemon was restarted or live desktop
+/// lists were pushed so the UI can state truthfully when changes take effect.
+/// </summary>
+public sealed record SettingsSaveOutcome(
+    DaemonSettingsWriteResult WriteResult,
+    bool DaemonRestarted,
+    bool LivePushed);
 
 /// <summary>
 /// Thin coordinator contract connecting <see cref="SettingsWindow"/>, its dialogs, and
@@ -45,9 +55,10 @@ public interface ISettingsHostBridge
     AppStrings Strings { get; }
     WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     bool IsConfigReadOnly { get; }
+    event Action<bool>? DesktopListsOutOfSyncChanged;
     Task<SettingsHostSnapshot> LoadSnapshotAsync(CancellationToken ct = default);
     OwnerAuthProofResult AuthenticateOwner(nint parentHwnd, string reason, string changeDigest);
-    Task<DaemonSettingsWriteResult> WriteSettingsAsync(
+    Task<SettingsSaveOutcome> WriteSettingsAsync(
         byte[]? expectedBeforeBytes,
         DaemonSettings proposed,
         OwnerAuthProof? ownerProof,
@@ -77,9 +88,9 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<string?> _lastPersistWarningCode;
     private readonly Func<string?> _lastRollbackErrorCode;
     private readonly Func<IReadOnlyList<string>> _enforcedPermaban;
-    private readonly Func<CancellationToken, Task<DaemonSettingsReadOutcome?>> _readSettings;
+    private readonly Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> _readSettings;
     private readonly Func<CancellationToken, Task<HelperSealStatusOutcome?>> _probeSealStatus;
-    private readonly Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<DaemonSettingsWriteResult>> _writeSettings;
+    private readonly Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> _writeSettings;
     private readonly Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> _resetKeyFamily;
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
     private readonly Func<DesktopAppUsage> _readUsage;
@@ -87,6 +98,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     public AppStrings Strings { get; }
     public WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     public bool IsConfigReadOnly => _isConfigReadOnly();
+    public event Action<bool>? DesktopListsOutOfSyncChanged;
 
     public SettingsHostBridge(
         AppStrings strings,
@@ -97,9 +109,9 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<string?> lastPersistWarningCode,
         Func<string?> lastRollbackErrorCode,
         Func<IReadOnlyList<string>> enforcedPermaban,
-        Func<CancellationToken, Task<DaemonSettingsReadOutcome?>> readSettings,
+        Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> readSettings,
         Func<CancellationToken, Task<HelperSealStatusOutcome?>> probeSealStatus,
-        Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<DaemonSettingsWriteResult>> writeSettings,
+        Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> writeSettings,
         Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> resetKeyFamily,
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
         Func<DesktopAppUsage> readUsage)
@@ -120,9 +132,12 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         _readUsage = readUsage;
     }
 
+    internal void NotifyDesktopListsOutOfSyncChanged(bool outOfSync) =>
+        DesktopListsOutOfSyncChanged?.Invoke(outOfSync);
+
     public async Task<SettingsHostSnapshot> LoadSnapshotAsync(CancellationToken ct = default)
     {
-        var readOutcome = await _readSettings(ct).ConfigureAwait(false);
+        var (readOutcome, isFallbackRead) = await _readSettings(ct).ConfigureAwait(false);
         var sealStatus = await _probeSealStatus(ct).ConfigureAwait(false);
         var effective = ReadEffectiveRecord();
         var usage = _readUsage();
@@ -136,8 +151,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         var health = readOutcome?.SealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed;
         var strength = sealStatus?.Strength ?? readOutcome?.SealKeyStrength ?? effective?.SettingsFile.SealKeyStrength;
         var aclPosture = sealStatus?.KeyAclPosture
-            ?? effective?.SettingsFile.SealKeyAclPosture
-            ?? "unknown";
+            ?? effective?.SettingsFile.SealKeyAclPosture;
 
         var verifiedBans = sealStatus?.VerifiedPermaban
             ?? readOutcome?.VerifiedPermaban
@@ -148,6 +162,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
 
         var onDiskBans = fileSettings.PermabannedDesktopIds;
         var observed = sealStatus?.ToTpmResetObservedStatus(onDiskBans, envPermaban);
+        var effectiveFallback = isFallbackRead || readOutcome is null || !readOutcome.Ok;
 
         return new SettingsHostSnapshot(
             FileSettings: fileSettings,
@@ -164,6 +179,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             EffectiveRecord: effective,
             Usage: usage,
             IsConfigReadOnly: _isConfigReadOnly(),
+            IsFallbackRead: effectiveFallback,
             DesktopListsOutOfSync: _desktopListsOutOfSync(),
             LastPersistWarningCode: _lastPersistWarningCode(),
             LastRollbackErrorCode: _lastRollbackErrorCode(),
@@ -173,7 +189,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     public OwnerAuthProofResult AuthenticateOwner(nint parentHwnd, string reason, string changeDigest) =>
         _authenticateOwner(parentHwnd, reason, changeDigest);
 
-    public Task<DaemonSettingsWriteResult> WriteSettingsAsync(
+    public Task<SettingsSaveOutcome> WriteSettingsAsync(
         byte[]? expectedBeforeBytes,
         DaemonSettings proposed,
         OwnerAuthProof? ownerProof,
@@ -187,8 +203,14 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     public Task<SealResetResult> ResetTpmKeyFamilyAsync(
         OwnerAuthProof ownerProof,
         TpmResetAuthorizationPlan plan,
-        CancellationToken ct = default) =>
-        _resetKeyFamily(ownerProof, plan, ct);
+        CancellationToken ct = default)
+    {
+        if (_isConfigReadOnly())
+        {
+            return Task.FromResult(new SealResetResult(Ok: false, ErrorCode: "config-readonly"));
+        }
+        return _resetKeyFamily(ownerProof, plan, ct);
+    }
 
     public Task<InstalledAppsEnumerationResult> EnumerateInstalledAppsAsync(
         IReadOnlyList<string> existingAlwaysAllowIds,
