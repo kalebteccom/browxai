@@ -1,0 +1,89 @@
+# Reference deployment: browxai headless in one hardened container, shared over a
+# Unix socket. The guide is website/src/content/docs/guides/containers-and-ci.md.
+#
+#   export BROWXAI_VERSION=X.Y.Z        # a published release, no default on purpose
+#   docker compose -f deploy/compose.yaml up -d --build
+#
+# An MCP client on this machine starts the stdio bridge inside the container and
+# talks to the daemon through it, so the client entry is a command:
+#
+#   docker exec -i browxai-reference browxai bridge
+#
+# The shell route works the same way (`docker exec browxai-reference browxai tools`).
+#
+# No secret lives in this file. The one image is built from the npm package at the
+# version you name, on Playwright's own image pinned by digest in deploy/Dockerfile.
+# Nothing publishes a port: the only listener is the socket inside the workspace
+# volume, mode 0600, owned by the container's non-root user.
+
+name: browxai-reference
+
+services:
+  browxai:
+    image: browxai-reference:${BROWXAI_VERSION:?set BROWXAI_VERSION to a published browxai release, for example 0.30.0}
+    build:
+      context: .
+      args:
+        BROWXAI_VERSION: ${BROWXAI_VERSION:?set BROWXAI_VERSION to a published browxai release, for example 0.30.0}
+    container_name: browxai-reference
+    restart: unless-stopped
+
+    # The image's own user, never root. The Playwright image calls it pwuser.
+    user: pwuser
+    # A small init process reaps Chromium's children and passes signals on.
+    init: true
+
+    # The root filesystem is read only. What browxai and Chromium write goes to the
+    # workspace volume or to the tmpfs scratch below.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - workspace:/workspace
+
+    # No extra capabilities, and nothing that gains privilege after start.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # The package's own command on PATH (deploy/Dockerfile). `npx` would try to
+    # write a cache into a home directory that is read only here.
+    entrypoint: ["browxai"]
+    command: ["serve", "--socket", "/workspace/browxai.sock"]
+
+    environment:
+      # HOME on the tmpfs, so Chromium's config and crash files have a writable place.
+      HOME: /tmp
+      # These four are also baked into the image. They are repeated so the file
+      # reads on its own.
+      BROWX_HEADLESS: "1"
+      BROWX_CHANNEL: chromium
+      BROWX_WORKSPACE: /workspace
+      NODE_ENV: production
+      # The default capability set, written out. A list here replaces the default,
+      # so it has to keep read, navigation, action and human. Add one only for a
+      # job that needs it (file-io for screenshots), and read the threat model first.
+      BROWX_CAPABILITIES: read,navigation,action,human
+      # Chromium's own OS sandbox. The container has no capabilities and the default
+      # seccomp profile, which is not enough for it to start. "auto" would pick
+      # --no-sandbox here too and print one warning, so "off" says that on purpose.
+      # "on" would make every launch fail. The container is the boundary around page
+      # content. See "Sandbox flags and shared memory" in the guide.
+      BROWX_CHROMIUM_SANDBOX: "off"
+      # Where `browxai bridge`, `tools` and `call` find the daemon.
+      BROWX_SOCKET: /workspace/browxai.sock
+      # Add the sites the job visits, as a comma-separated list, to ask a person
+      # before any other origin. A headless job has no person, so list them all.
+      # BROWX_ALLOWED_ORIGINS: https://example.com
+
+    healthcheck:
+      test: ["CMD", "test", "-S", "/workspace/browxai.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  # Starts empty and takes its ownership from the image, so pwuser can write to it.
+  workspace:

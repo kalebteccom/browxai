@@ -8,7 +8,10 @@
 # Base image ships Chromium plus its system dependencies and a non-root `pwuser`.
 # Keep the tag's Playwright version aligned with the exact `playwright-core` version in
 # package.json. A mismatch means the bundled browser and the driver disagree.
-FROM mcr.microsoft.com/playwright:v1.65.1-noble
+# The digest is the multi-arch index digest of that tag (read from
+# mcr.microsoft.com on 2026-12-12), so a moved tag cannot change the image. To bump
+# it, change the tag and take the new index digest of that tag in the same edit.
+FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
 
 # BROWX_HEADLESS=1: the container has no display, and browxai launches headed
 # unless told otherwise.
@@ -28,8 +31,15 @@ USER pwuser
 WORKDIR /home/pwuser
 
 # No install scripts: browxai has none, and the flag makes that a property of the
-# build rather than a claim. Pin an exact version for a reproducible image.
-RUN npm install --ignore-scripts --no-save browxai@latest
+# build rather than a claim. Pass --build-arg BROWXAI_VERSION=X.Y.Z for a
+# reproducible image. deploy/compose.yaml requires it. With no argument the build
+# takes whatever the registry calls `latest`.
+ARG BROWXAI_VERSION=latest
+RUN npm install --ignore-scripts --no-save "browxai@${BROWXAI_VERSION}"
+
+# The installed command on PATH, so a read-only container can run `browxai`
+# directly (npx may want to write a cache) and `docker exec` finds it too.
+ENV PATH="/home/pwuser/node_modules/.bin:${PATH}"
 
 VOLUME ["/workspace"]
 
