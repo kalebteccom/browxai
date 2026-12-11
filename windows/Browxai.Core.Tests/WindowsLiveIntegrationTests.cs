@@ -848,7 +848,20 @@ public sealed class WindowsLiveIntegrationTests
 
             var selfSignedPe = Path.Combine(tempDir, "self-signed-crl.dll");
             File.Copy(sourcePe, selfSignedPe, overwrite: true);
-            SignPeWithInstalledCert(selfSignedPe, crlCert.Thumbprint);
+            if (!TrySignPeWithInstalledCert(selfSignedPe, crlCert.Thumbprint, out var signUnavailableReason))
+            {
+                if (IsLiveHardwareRequired())
+                {
+                    Assert.Fail(
+                        "LiveAuthenticodeVerifierRejectsSelfSignedWithCrlTamperedAndExpiredCerts: " +
+                        "Authenticode signing prerequisites unavailable while BROWX_REQUIRE_LIVE_HARDWARE=1 or " +
+                        $"BROWX_REQUIRE_LIVE_TPM=1 is set: {signUnavailableReason}");
+                }
+                Console.Error.WriteLine(
+                    "SKIPPED (LiveAuthenticodeVerifierRejectsSelfSignedWithCrlTamperedAndExpiredCerts): " +
+                    $"{signUnavailableReason} (set BROWX_REQUIRE_LIVE_HARDWARE=1 to require).");
+                return;
+            }
 
             var crlResult = WindowsAuthenticodeVerifier.VerifyFile(selfSignedPe);
             Assert.Equal(AuthenticodeTrustOutcome.UnsignedOrInvalid, crlResult.Outcome);
@@ -906,7 +919,9 @@ public sealed class WindowsLiveIntegrationTests
 
             var expiredPe = Path.Combine(tempDir, "expired.dll");
             File.Copy(sourcePe, expiredPe, overwrite: true);
-            SignPeWithInstalledCert(expiredPe, expiredCert.Thumbprint);
+            Assert.True(
+                TrySignPeWithInstalledCert(expiredPe, expiredCert.Thumbprint, out var expSignUnavailable),
+                $"Authenticode signing prerequisites unexpectedly became unavailable: {expSignUnavailable}");
 
             var waitMs = (int)Math.Ceiling((expiresAt.AddSeconds(1) - DateTimeOffset.UtcNow).TotalMilliseconds);
             if (waitMs > 0)
@@ -1016,14 +1031,19 @@ public sealed class WindowsLiveIntegrationTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static void SignPeWithInstalledCert(string pePath, string thumbprint)
+    private static bool TrySignPeWithInstalledCert(string pePath, string thumbprint, out string? unavailableReason)
     {
-        var psExe = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.System),
-            @"WindowsPowerShell\v1.0\powershell.exe");
+        var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var ps51Dir = Path.Combine(systemDir, "WindowsPowerShell", "v1.0");
+        var psExe = Path.Combine(ps51Dir, "powershell.exe");
+        var ps51ModulesDir = Path.Combine(ps51Dir, "Modules");
         var escaped = pePath.Replace("'", "''");
         var script =
             "$ErrorActionPreference='Stop';" +
+            "try { Import-Module Microsoft.PowerShell.Security -ErrorAction Stop } " +
+            "catch { Write-Output ('BROWX_CERT_PROVIDER_UNAVAILABLE: ' + $_.Exception.Message); exit 42 };" +
+            "if (-not (Test-Path 'Cert:\\CurrentUser\\My')) { " +
+            "Write-Output 'BROWX_CERT_PROVIDER_UNAVAILABLE: Cert:\\CurrentUser\\My drive unavailable after importing Microsoft.PowerShell.Security'; exit 42 };" +
             $"$c = Get-Item 'Cert:\\CurrentUser\\My\\{thumbprint}';" +
             $"$before = (Get-Item '{escaped}').Length;" +
             $"$r = Set-AuthenticodeSignature -FilePath '{escaped}' -Certificate $c -HashAlgorithm SHA256 -IncludeChain Signer;" +
@@ -1041,15 +1061,42 @@ public sealed class WindowsLiveIntegrationTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        // Reset PSModulePath to Windows PowerShell 5.1's system Modules directory so a parent
+        // pwsh 7 process (such as GitHub Actions `shell: pwsh`) never poisons module discovery
+        // and prevents Microsoft.PowerShell.Security / Cert: provider from loading.
+        var existingModuleKeys = new List<string>();
+        foreach (var key in psi.Environment.Keys)
+        {
+            if (string.Equals(key, "PSModulePath", StringComparison.OrdinalIgnoreCase))
+            {
+                existingModuleKeys.Add(key);
+            }
+        }
+        foreach (var key in existingModuleKeys)
+        {
+            psi.Environment.Remove(key);
+        }
+        psi.Environment["PSModulePath"] = ps51ModulesDir;
+
         psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-NonInteractive");
         psi.ArgumentList.Add("-EncodedCommand");
         psi.ArgumentList.Add(encoded);
 
         using var proc = Process.Start(psi)!;
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
+        var stderr = stderrTask.GetAwaiter().GetResult();
         Assert.True(proc.WaitForExit(30_000), "Set-AuthenticodeSignature timed out.");
+        if (proc.ExitCode == 42)
+        {
+            unavailableReason = $"{stdout.Trim()} {stderr.Trim()}".Trim();
+            return false;
+        }
+
         Assert.True(proc.ExitCode == 0, $"Set-AuthenticodeSignature failed (rc={proc.ExitCode}): {stdout} {stderr}");
+        unavailableReason = null;
+        return true;
     }
 
     [Fact]
