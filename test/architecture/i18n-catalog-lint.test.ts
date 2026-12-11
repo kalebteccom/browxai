@@ -579,6 +579,22 @@ describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
     },
   );
 
+  it.each(["en", "es"] as const)(
+    "%s no person-facing desktop string calls the no-prompt list an allow list",
+    (lang) => {
+      // The list holds apps that open without asking. Every other app is still allowed.
+      const allowWording =
+        /\b(?:always[- ]allow(?:ed)?|permanent allow|permitir siempre|siempre permitid[oa]s?)\b/i;
+      const hits = DESKTOP_KEYS.filter(
+        (k) => !k.startsWith("agent.") && allowWording.test(CATALOGS[lang][k]!),
+      );
+      expect(hits).toEqual([]);
+      expect(CATALOGS[lang]["settings.desktopApps.allow.title"]).toBe(
+        lang === "en" ? "Apps that open without asking" : "Apps que se abren sin preguntar",
+      );
+    },
+  );
+
   it("Section 5.3 lint rules catch bundle IDs, jargon, and expiry wording", () => {
     const caughtShape = (text: string): string[] =>
       RFC0025_FORBIDDEN_SHAPES.filter(([, p]) => p.test(text)).map(([r]) => r);
