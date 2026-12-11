@@ -260,19 +260,21 @@ public sealed record ParsedWindowsDesktopIdentity(
 
     /// <summary>
     /// Canonical comparison key for deduplication, Permaban matching, and cooldown
-    /// bucketing. Both Windows <c>path:</c> and <c>aumid:</c> fold case via invariant
-    /// lower-casing (<see cref="StringComparison.OrdinalIgnoreCase"/> / NTFS upcase
-    /// approximation); the W2c/W2d Win32 adapter resolves junctions and symlinks with
-    /// <c>GetFinalPathNameByHandle</c> before handing paths to <c>Browxai.Core</c>.
+    /// bucketing. Windows <c>aumid:</c> folds ASCII <c>A..Z</c> only via
+    /// <see cref="OperatorChannelProtocol.ToAsciiLower"/>; Windows <c>path:</c> folds
+    /// case via invariant lower-casing (<see cref="StringComparison.OrdinalIgnoreCase"/> /
+    /// NTFS upcase approximation), and the W2c/W2d Win32 adapter resolves junctions and
+    /// symlinks with <c>GetFinalPathNameByHandle</c> before handing paths to
+    /// <c>Browxai.Core</c>.
     /// </summary>
     public string ComparisonKey =>
         Form == WindowsDesktopIdentityForm.Aumid
-            ? $"windows:aumid:{CanonicalValue.ToLowerInvariant()}"
+            ? $"windows:aumid:{OperatorChannelProtocol.ToAsciiLower(CanonicalValue)}"
             : $"windows:path:{CanonicalValue.ToLowerInvariant()}";
 
     public string MatchKey =>
         Form == WindowsDesktopIdentityForm.Aumid
-            ? CanonicalValue.Split('!')[0].ToLowerInvariant()
+            ? OperatorChannelProtocol.ToAsciiLower(CanonicalValue.Split('!')[0])
             : CanonicalValue[(CanonicalValue.LastIndexOf('\\') + 1)..].ToLowerInvariant();
 }
 
@@ -433,9 +435,47 @@ public static class OperatorChannelProtocol
         "v", "type", "app", "via",
     };
 
+    /// <summary>
+    /// MSIX/AppxManifest ASCII AUMID grammar: <c>&lt;PackageName&gt;_&lt;PublisherId&gt;!&lt;AppId&gt;</c>
+    /// where PackageName is <c>[A-Za-z0-9.-]+</c>, PublisherId is 13 ASCII alphanumerics
+    /// (both cases accepted for uniform case folding), and Application/@Id (<c>ST_ApplicationId</c>)
+    /// is <c>[A-Za-z0-9.]+</c>. Matches <c>AUMID</c> in <c>src/engine/adapters/desktop/desktop-identity.ts</c>.
+    /// </summary>
     private static readonly Regex WindowsAumidPattern = new(
-        @"^[^\s*?]+![^\s*?]+$",
+        @"\A[A-Za-z0-9.-]+_[A-Za-z0-9]{13}![A-Za-z0-9.]+\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Fold ASCII uppercase letters (<c>'A'</c>..<c>'Z'</c>) to lowercase (<c>'a'</c>..<c>'z'</c>)
+    /// only, leaving every other UTF-16 code unit unchanged so non-ASCII Unicode case quirks
+    /// (e.g. Kelvin sign U+212A, Turkish dotted/dotless I, long s U+017F) can never fold
+    /// into ASCII. Matches <c>toAsciiLower</c> in <c>src/engine/adapters/desktop/desktop-identity.ts</c>.
+    /// </summary>
+    public static string ToAsciiLower(string value)
+    {
+        var firstUpper = -1;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c >= 'A' && c <= 'Z')
+            {
+                firstUpper = i;
+                break;
+            }
+        }
+        if (firstUpper < 0)
+        {
+            return value;
+        }
+        return string.Create(value.Length, value, static (span, src) =>
+        {
+            for (var i = 0; i < src.Length; i++)
+            {
+                var c = src[i];
+                span[i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+            }
+        });
+    }
 
     private static readonly Regex WindowsPathPattern = new(
         @"^[A-Za-z]:\\[^*?""<>|/:]+$",
@@ -1517,7 +1557,7 @@ public static class OperatorChannelProtocol
         {
             if (parsed.Form == WindowsDesktopIdentityForm.Aumid
                 && !string.IsNullOrWhiteSpace(runtimeSelf.PackageFamilyName)
-                && string.Equals(parsed.MatchKey, runtimeSelf.PackageFamilyName.Trim(), StringComparison.OrdinalIgnoreCase))
+                && string.Equals(parsed.MatchKey, ToAsciiLower(runtimeSelf.PackageFamilyName.Trim()), StringComparison.Ordinal))
             {
                 return true;
             }

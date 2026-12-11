@@ -364,11 +364,32 @@
       "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
     },
     {
-      "name": "R6 Windows AUMID stays exact case (different case does not match allow)",
+      "name": "R4 Windows AUMID compares without regard to case (different case matches allow)",
       "verb": "open",
       "platform": "windows",
-      "id": "aumid:contoso.mail_8wekyb3d8bbwe!app",
-      "apps": ["aumid:Contoso.Mail_8wekyb3d8bbwe!App"],
+      "id": "aumid:contoso.mail_0000000000000!app",
+      "apps": ["aumid:Contoso.Mail_0000000000000!App"],
+      "fileAllows": ["aumid:Contoso.Mail_0000000000000!App"],
+      "appChannel": true,
+      "expect": { "kind": "allow" }
+    },
+    {
+      "name": "R3 Windows AUMID person permaban matches without regard to case",
+      "verb": "open",
+      "platform": "windows",
+      "id": "aumid:CONTOSO.BANK_0000000000000!APP",
+      "apps": ["aumid:Contoso.Bank_0000000000000!App"],
+      "fileAllows": ["aumid:Contoso.Bank_0000000000000!App"],
+      "permaban": ["aumid:contoso.bank_0000000000000!app"],
+      "appChannel": true,
+      "expect": { "kind": "refuse", "code": "desktop-app-permabanned", "list": "person" }
+    },
+    {
+      "name": "R6 Linux exe stays exact case (different case does not match allow)",
+      "verb": "open",
+      "platform": "linux",
+      "id": "exe:/usr/bin/mail",
+      "apps": ["exe:/usr/bin/Mail"],
       "appChannel": false,
       "expect": { "kind": "confirm", "rememberable": false }
     }

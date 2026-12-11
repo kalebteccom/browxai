@@ -5,6 +5,7 @@ import {
   identityBasename,
   parseIdentity,
   sameIdentity,
+  toAsciiLower,
 } from "./desktop-identity.js";
 
 describe("parseIdentity (RFC 0016 section 2.1)", () => {
@@ -27,9 +28,9 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
   });
 
   it("Windows: aumid and path forms", () => {
-    expect(parseIdentity("windows", "aumid:Contoso.Mail_8wekyb3d8bbwe!App")).toMatchObject({
+    expect(parseIdentity("windows", "aumid:Contoso.Mail_0000000000000!App")).toMatchObject({
       form: "aumid",
-      value: "Contoso.Mail_8wekyb3d8bbwe!App",
+      value: "Contoso.Mail_0000000000000!App",
     });
     expect(parseIdentity("windows", "path:C:\\Program Files\\Contoso\\mail.exe")).toMatchObject({
       form: "path",
@@ -57,6 +58,26 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
     ["path:C:\\Apps\\", "a trailing backslash"],
     ["path:C:\\Apps\\.", "a trailing dot segment"],
     ["aumid:no-bang", "an AUMID with no application id"],
+    ["aumid:A.B_x!App", "an AUMID with a 1-char publisher id"],
+    ["aumid:Contoso.Mail_12345!App", "an AUMID with a short publisher id"],
+    ["aumid:Contoso.Mail_12345678901234!App", "an AUMID with an overlong publisher id"],
+    ["aumid:Contoso.Mail!App", "an AUMID missing the publisher id"],
+    ["aumid:Contoso.Mail_0000000000000!App!Extra", "an AUMID with multiple bangs"],
+    ["aumid:_0000000000000!App", "an AUMID with empty package name"],
+    ["aumid:Contoso.Mail_0000000000000!", "an AUMID with empty app id"],
+    ["aumid:Contoso.Mail_0000000000000!App_1", "an AUMID with underscore in app id"],
+    ["aumid:Contoso.Mail_0000000000000!App-1", "an AUMID with hyphen in app id"],
+    ["aumid:Contos\u00f6.Mail_0000000000000!App", "an AUMID with a non-ASCII letter"],
+    ["aumid:Contoso.Ma\u0131l_0000000000000!App", "an AUMID with Turkish dotless i"],
+    ["aumid:Contoso.Ma\u0130l_0000000000000!App", "an AUMID with Turkish dotted I"],
+    ["aumid:Contoso.Mail_0000000000000!\u212App", "an AUMID with Kelvin sign"],
+    ["aumid:Conto\u017Fo.Mail_0000000000000!App", "an AUMID with Latin small long s"],
+    ["aumid:Contoso.Mail\u202E_0000000000000!App", "an AUMID with bidi override"],
+    ["aumid:Contoso.Mail_0000000000000!\u2066App", "an AUMID with bidi isolate"],
+    ["aumid:Contoso.Mail_0000000000000!App\u0085", "an AUMID with C1 NEL control"],
+    ["aumid:Contoso.Mail_0000000000000!App\u009B", "an AUMID with C1 CSI control"],
+    ["aumid:Contoso.Mail_0000000000000!App\uD800", "an AUMID with trailing lone UTF-16 surrogate"],
+    ["aumid:Contoso\uD800.Mail_0000000000000!App", "an AUMID with embedded lone UTF-16 surrogate"],
     ["bundle:com.example.mail", "the macOS form"],
   ])("Windows refuses %j (%s)", (raw) => {
     expect(() => parseIdentity("windows", raw)).toThrow(/^desktop-app-list-invalid: /);
@@ -102,7 +123,7 @@ describe("parseIdentity (RFC 0016 section 2.1)", () => {
 });
 
 describe("sameIdentity", () => {
-  it("bundle ids and Windows paths compare without regard to case", () => {
+  it("bundle ids, Windows AUMIDs and Windows paths compare without regard to case", () => {
     expect(
       sameIdentity(
         parseIdentity("macos", "com.Example.Mail"),
@@ -115,19 +136,49 @@ describe("sameIdentity", () => {
         parseIdentity("windows", "path:c:\\apps\\mail.exe"),
       ),
     ).toBe(true);
-  });
-
-  it("AUMIDs and Linux identities are exact", () => {
+    const aumidMixed = parseIdentity("windows", "aumid:Contoso.Mail_0000000000000!App");
+    const aumidLower = parseIdentity("windows", "aumid:contoso.mail_0000000000000!app");
+    const aumidUpper = parseIdentity("windows", "aumid:CONTOSO.MAIL_0000000000000!APP");
+    expect(sameIdentity(aumidMixed, aumidLower)).toBe(true);
+    expect(sameIdentity(aumidMixed, aumidUpper)).toBe(true);
+    expect(formatIdentity(aumidMixed)).toBe("aumid:Contoso.Mail_0000000000000!App");
+    expect(desktopIdentityKey(aumidMixed)).toBe("windows:aumid:contoso.mail_0000000000000!app");
+    expect(desktopIdentityKey(aumidMixed)).toBe(desktopIdentityKey(aumidLower));
+    expect(desktopIdentityKey(aumidMixed)).toBe(desktopIdentityKey(aumidUpper));
     expect(
       sameIdentity(
-        parseIdentity("windows", "aumid:A.B_x!App"),
-        parseIdentity("windows", "aumid:a.b_x!app"),
+        parseIdentity("windows", "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main"),
+        parseIdentity("windows", "aumid:contoso-suite.mail_1234567890abc!app.main"),
+      ),
+    ).toBe(true);
+    expect(
+      sameIdentity(
+        parseIdentity("windows", "aumid:Contoso.Suite_0000000000000!Mail"),
+        parseIdentity("windows", "aumid:Contoso.Suite_0000000000000!Calendar"),
       ),
     ).toBe(false);
+  });
+
+  it("toAsciiLower folds ASCII A..Z only and leaves Unicode case quirks unchanged", () => {
+    expect(toAsciiLower("Contoso.Mail_1234567890ABC!App.Main")).toBe(
+      "contoso.mail_1234567890abc!app.main",
+    );
+    expect(toAsciiLower("already.lower_0000000000000!app")).toBe("already.lower_0000000000000!app");
+    // Kelvin sign U+212A, Turkish dotted U+0130, dotless U+0131, long s U+017F, Ö U+00D6 stay untouched.
+    expect(toAsciiLower("\u212A\u0130\u0131\u017F\u00D6")).toBe("\u212A\u0130\u0131\u017F\u00D6");
+  });
+
+  it("Linux exe and desktop identities are exact", () => {
     expect(
       sameIdentity(
         parseIdentity("linux", "exe:/usr/bin/App"),
         parseIdentity("linux", "exe:/usr/bin/app"),
+      ),
+    ).toBe(false);
+    expect(
+      sameIdentity(
+        parseIdentity("linux", "desktop:org.gnome.Calculator.desktop"),
+        parseIdentity("linux", "desktop:org.gnome.calculator.desktop"),
       ),
     ).toBe(false);
   });
@@ -146,7 +197,7 @@ describe("formatIdentity and identityBasename", () => {
   it("round-trips each form", () => {
     for (const [platform, raw] of [
       ["macos", "com.example.mail"],
-      ["windows", "aumid:A.B_x!App"],
+      ["windows", "aumid:A.B_0000000000000!App"],
       ["windows", "path:C:\\x\\y.exe"],
       ["linux", "exe:/usr/bin/x"],
       ["linux", "desktop:x.desktop"],

@@ -107,7 +107,7 @@ A fake helper that speaks the same protocol over an in-memory stream is the unit
 | OS      | App identity the allowlist matches                                                                                                 | Read from                                                 |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | macOS   | bundle identifier, exact, compared without regard to case                                                                          | `NSRunningApplication.bundleIdentifier`                   |
-| Windows | `aumid:<AppUserModelID>` for packaged apps, `path:<full image path>` for desktop apps, exact, path compared without regard to case | `GetApplicationUserModelId`, `QueryFullProcessImageNameW` |
+| Windows | `aumid:<AppUserModelID>` for packaged apps, `path:<full image path>` for desktop apps, exact, both compared without regard to case | `GetApplicationUserModelId`, `QueryFullProcessImageNameW` |
 | Linux   | `exe:<absolute path of /proc/<pid>/exe>`, or `desktop:<desktop file id>` when the app was launched from one                        | `/proc`, the launch record                                |
 
 A pid alone is never an identity. `open_session` may name a pid only to choose between running instances of an allowed app: the engine resolves the pid to its identity first and checks the allowlist against that. A window title is never an identity, because the app's content sets it.

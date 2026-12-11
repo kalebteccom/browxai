@@ -58,7 +58,7 @@ Read on `origin/main` at the commit this RFC lands on.
 | Permaban, person  | Settings file key `desktopPermaban`; `BROWX_DESKTOP_PERMABAN` (new, env) | The app, through the owner-authenticated writer; the env by the operator | Yes; env rows read-only, "from environment" |
 | Permanent Allow   | Settings file key `desktopAlwaysAllow`; `BROWX_DESKTOP_APPS` (env)       | The app, through the owner-authenticated writer; the env by the operator | Yes; env rows read-only, "from environment" |
 
-Identities are RFC 0016 section 2.1's, unchanged: macOS bundle id, exact, compared without case; Windows `aumid:` and `path:` (path compared without case); Linux `exe:` and `desktop:`. No wildcard and no prefix in a person's list. The built-in list alone may name a **family**: an id matches a family root when it equals the root or starts with the root plus `.`, compared without case. A family can only refuse more, so it fails closed.
+Identities are RFC 0016 section 2.1's, unchanged: macOS bundle id, exact, compared without case; Windows `aumid:` and `path:` (both compared without case); Linux `exe:` and `desktop:`. No wildcard and no prefix in a person's list. The built-in list alone may name a **family**: an id matches a family root when it equals the root or starts with the root plus `.`, compared without case. A family can only refuse more, so it fails closed.
 
 ### 1.3 The table
 

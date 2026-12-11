@@ -1,0 +1,458 @@
+{
+  "comment": "Shared desktop identity parsing, canonical formatting, comparison key, match key, equivalence, and fail-closed rejection goldens (RFC 0016 section 2.1, RFC 0025 section 1.2, RFC 0028 section 4.1). Executed by TypeScript (desktop-identity.ts) and C# (Browxai.Core OperatorChannelProtocol.TryParseWindowsDesktopIdentity).",
+  "valid": [
+    {
+      "name": "Windows AUMID mixed case preserves spelling and folds comparison key",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App",
+      "form": "aumid",
+      "canonicalFormatted": "aumid:Contoso.Mail_0000000000000!App",
+      "comparisonKey": "windows:aumid:contoso.mail_0000000000000!app",
+      "matchKey": "contoso.mail_0000000000000"
+    },
+    {
+      "name": "Windows AUMID lowercase",
+      "platform": "windows",
+      "raw": "aumid:contoso.mail_0000000000000!app",
+      "form": "aumid",
+      "canonicalFormatted": "aumid:contoso.mail_0000000000000!app",
+      "comparisonKey": "windows:aumid:contoso.mail_0000000000000!app",
+      "matchKey": "contoso.mail_0000000000000"
+    },
+    {
+      "name": "Windows AUMID uppercase preserves spelling and folds comparison key",
+      "platform": "windows",
+      "raw": "aumid:TESTVENDOR.NOTES_0000000000000!MAINAPP",
+      "form": "aumid",
+      "canonicalFormatted": "aumid:TESTVENDOR.NOTES_0000000000000!MAINAPP",
+      "comparisonKey": "windows:aumid:testvendor.notes_0000000000000!mainapp",
+      "matchKey": "testvendor.notes_0000000000000"
+    },
+    {
+      "name": "Windows AUMID hyphenated package, uppercase publisher id, and dotted app id",
+      "platform": "windows",
+      "raw": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "form": "aumid",
+      "canonicalFormatted": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "comparisonKey": "windows:aumid:contoso-suite.mail_1234567890abc!app.main",
+      "matchKey": "contoso-suite.mail_1234567890abc"
+    },
+    {
+      "name": "Windows path mixed case with spaces",
+      "platform": "windows",
+      "raw": "path:C:\\Program Files\\Contoso\\Mail.exe",
+      "form": "path",
+      "canonicalFormatted": "path:C:\\Program Files\\Contoso\\Mail.exe",
+      "comparisonKey": "windows:path:c:\\program files\\contoso\\mail.exe",
+      "matchKey": "mail.exe"
+    },
+    {
+      "name": "Windows path collapses dot segments and duplicate backslashes",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\.\\Sub\\\\Mail.EXE",
+      "form": "path",
+      "canonicalFormatted": "path:C:\\Apps\\Sub\\Mail.EXE",
+      "comparisonKey": "windows:path:c:\\apps\\sub\\mail.exe",
+      "matchKey": "mail.exe"
+    },
+    {
+      "name": "macOS bundle id mixed case preserves spelling and folds comparison key",
+      "platform": "macos",
+      "raw": "com.Example.Mail",
+      "form": "bundle",
+      "canonicalFormatted": "com.Example.Mail",
+      "comparisonKey": "macos:bundle:com.example.mail",
+      "matchKey": "com.example.mail"
+    },
+    {
+      "name": "macOS bundle id with hyphen and digit",
+      "platform": "macos",
+      "raw": "org.example-2.notes",
+      "form": "bundle",
+      "canonicalFormatted": "org.example-2.notes",
+      "comparisonKey": "macos:bundle:org.example-2.notes",
+      "matchKey": "org.example-2.notes"
+    },
+    {
+      "name": "Linux exe collapses dot segments and duplicate slashes while preserving case",
+      "platform": "linux",
+      "raw": "exe:/usr//bin/./MailApp",
+      "form": "exe",
+      "canonicalFormatted": "exe:/usr/bin/MailApp",
+      "comparisonKey": "linux:exe:/usr/bin/MailApp",
+      "matchKey": "mailapp"
+    },
+    {
+      "name": "Linux desktop id preserves exact case in comparison key",
+      "platform": "linux",
+      "raw": "desktop:org.gnome.Calculator.desktop",
+      "form": "desktop",
+      "canonicalFormatted": "desktop:org.gnome.Calculator.desktop",
+      "comparisonKey": "linux:desktop:org.gnome.Calculator.desktop",
+      "matchKey": "org.gnome.calculator"
+    }
+  ],
+  "equivalence": [
+    {
+      "name": "Windows AUMID mixed vs lowercase matches",
+      "platform": "windows",
+      "a": "aumid:Contoso.Mail_0000000000000!App",
+      "b": "aumid:contoso.mail_0000000000000!app",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID mixed vs uppercase matches",
+      "platform": "windows",
+      "a": "aumid:TestVendor.Notes_0000000000000!App",
+      "b": "aumid:TESTVENDOR.NOTES_0000000000000!APP",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID lowercase vs uppercase matches",
+      "platform": "windows",
+      "a": "aumid:testvendor.notes_0000000000000!app",
+      "b": "aumid:TESTVENDOR.NOTES_0000000000000!APP",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID uppercase vs lowercase publisher id and dotted app id matches",
+      "platform": "windows",
+      "a": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "b": "aumid:contoso-suite.mail_1234567890abc!app.main",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID same PFN with different AppId does not match",
+      "platform": "windows",
+      "a": "aumid:Contoso.Suite_0000000000000!Mail",
+      "b": "aumid:Contoso.Suite_0000000000000!Calendar",
+      "same": false
+    },
+    {
+      "name": "Windows path mixed case with dot and duplicate backslash matches",
+      "platform": "windows",
+      "a": "path:C:\\Apps\\.\\Sub\\\\Mail.exe",
+      "b": "path:c:\\apps\\sub\\mail.exe",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID and Windows path never match",
+      "platform": "windows",
+      "a": "aumid:Contoso.Mail_0000000000000!App",
+      "b": "path:C:\\Apps\\Mail.exe",
+      "same": false
+    },
+    {
+      "name": "macOS bundle id mixed case matches",
+      "platform": "macos",
+      "a": "com.Example.Mail",
+      "b": "com.example.mail",
+      "same": true
+    },
+    {
+      "name": "Linux exe mixed case stays exact",
+      "platform": "linux",
+      "a": "exe:/usr/bin/MailApp",
+      "b": "exe:/usr/bin/mailapp",
+      "same": false
+    },
+    {
+      "name": "Linux exe dot segment and duplicate slash collapse matches",
+      "platform": "linux",
+      "a": "exe:/usr//bin/./mail",
+      "b": "exe:/usr/bin/mail",
+      "same": true
+    },
+    {
+      "name": "Linux desktop id mixed case stays exact",
+      "platform": "linux",
+      "a": "desktop:org.gnome.Calculator.desktop",
+      "b": "desktop:org.gnome.calculator.desktop",
+      "same": false
+    },
+    {
+      "name": "Linux exe and desktop forms never match",
+      "platform": "linux",
+      "a": "exe:/usr/bin/calculator",
+      "b": "desktop:calculator.desktop",
+      "same": false
+    }
+  ],
+  "invalid": [
+    {
+      "name": "Windows empty string",
+      "platform": "windows",
+      "raw": ""
+    },
+    {
+      "name": "Windows missing form prefix",
+      "platform": "windows",
+      "raw": "C:\\Apps\\mail.exe"
+    },
+    {
+      "name": "Windows wrong platform form bundle",
+      "platform": "windows",
+      "raw": "bundle:com.example.mail"
+    },
+    {
+      "name": "Windows wrong platform form exe",
+      "platform": "windows",
+      "raw": "exe:/usr/bin/mail"
+    },
+    {
+      "name": "Windows UNC path",
+      "platform": "windows",
+      "raw": "path:\\\\server\\share\\mail.exe"
+    },
+    {
+      "name": "Windows relative path",
+      "platform": "windows",
+      "raw": "path:relative\\mail.exe"
+    },
+    {
+      "name": "Windows path wildcard",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\*.exe"
+    },
+    {
+      "name": "Windows path parent traversal segment",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\..\\Windows\\cmd.exe"
+    },
+    {
+      "name": "Windows path trailing dot on file segment",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\mail.exe."
+    },
+    {
+      "name": "Windows path trailing dot on directory segment",
+      "platform": "windows",
+      "raw": "path:C:\\Apps.\\mail.exe"
+    },
+    {
+      "name": "Windows path trailing space on directory segment",
+      "platform": "windows",
+      "raw": "path:C:\\Apps \\mail.exe"
+    },
+    {
+      "name": "Windows path 8.3 short directory name",
+      "platform": "windows",
+      "raw": "path:C:\\PROGRA~1\\App\\mail.exe"
+    },
+    {
+      "name": "Windows path 8.3 short file name",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\BANK~1.EXE"
+    },
+    {
+      "name": "Windows path forward slash",
+      "platform": "windows",
+      "raw": "path:C:\\Apps/mail.exe"
+    },
+    {
+      "name": "Windows path NTFS alternate data stream ::$DATA",
+      "platform": "windows",
+      "raw": "path:C:\\Windows\\System32\\cmd.exe::$DATA"
+    },
+    {
+      "name": "Windows path NTFS alternate data stream :stream",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\bank.exe:stream"
+    },
+    {
+      "name": "Windows drive-relative path C:foo",
+      "platform": "windows",
+      "raw": "path:C:foo"
+    },
+    {
+      "name": "Windows path trailing backslash",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\"
+    },
+    {
+      "name": "Windows path trailing dot segment",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\."
+    },
+    {
+      "name": "Windows path ASCII control character",
+      "platform": "windows",
+      "raw": "path:C:\\Apps\\mail\u0007.exe"
+    },
+    {
+      "name": "Windows AUMID missing bang separator",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000"
+    },
+    {
+      "name": "Windows AUMID with embedded space",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail 0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with wildcard",
+      "platform": "windows",
+      "raw": "aumid:Contoso.*_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with ASCII control character",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App\u0007"
+    },
+    {
+      "name": "Windows AUMID with non-ASCII letter",
+      "platform": "windows",
+      "raw": "aumid:Contos\u00f6.Mail_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Turkish dotless i",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Ma\u0131l_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Turkish dotted I",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Ma\u0130l_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Kelvin sign",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!\u212App"
+    },
+    {
+      "name": "Windows AUMID with Latin small letter long s",
+      "platform": "windows",
+      "raw": "aumid:Conto\u017Fo.Mail_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with bidi override",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail\u202E_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with bidi isolate",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!\u2066App"
+    },
+    {
+      "name": "Windows AUMID with C1 NEL control character",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App\u0085"
+    },
+    {
+      "name": "Windows AUMID with C1 CSI control character",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App\u009B"
+    },
+    {
+      "name": "Windows AUMID with 1-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:A.B_x!App"
+    },
+    {
+      "name": "Windows AUMID with 5-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_12345!App"
+    },
+    {
+      "name": "Windows AUMID with 14-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_12345678901234!App"
+    },
+    {
+      "name": "Windows AUMID missing publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail!App"
+    },
+    {
+      "name": "Windows AUMID with multiple bang separators",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App!Extra"
+    },
+    {
+      "name": "Windows AUMID with empty package name",
+      "platform": "windows",
+      "raw": "aumid:_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with empty application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!"
+    },
+    {
+      "name": "Windows AUMID with underscore in application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App_1"
+    },
+    {
+      "name": "Windows AUMID with hyphen in application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App-1"
+    },
+    {
+      "name": "macOS empty string",
+      "platform": "macos",
+      "raw": ""
+    },
+    {
+      "name": "macOS single label bundle id",
+      "platform": "macos",
+      "raw": "mail"
+    },
+    {
+      "name": "macOS wildcard bundle id",
+      "platform": "macos",
+      "raw": "com.example.*"
+    },
+    {
+      "name": "macOS trailing dot bundle id",
+      "platform": "macos",
+      "raw": "com.example."
+    },
+    {
+      "name": "macOS wrong platform form exe",
+      "platform": "macos",
+      "raw": "exe:/usr/bin/mail"
+    },
+    {
+      "name": "Linux relative exe path",
+      "platform": "linux",
+      "raw": "exe:usr/bin/mail"
+    },
+    {
+      "name": "Linux parent traversal in exe path",
+      "platform": "linux",
+      "raw": "exe:/usr/../bin/mail"
+    },
+    {
+      "name": "Linux wildcard in exe path",
+      "platform": "linux",
+      "raw": "exe:/usr/bin/*"
+    },
+    {
+      "name": "Linux trailing slash in exe path",
+      "platform": "linux",
+      "raw": "exe:/usr/bin/"
+    },
+    {
+      "name": "Linux trailing dot segment in exe path",
+      "platform": "linux",
+      "raw": "exe:/usr/bin/."
+    },
+    {
+      "name": "Linux ASCII control character in exe path",
+      "platform": "linux",
+      "raw": "exe:/usr/bin/mail\u0007"
+    },
+    {
+      "name": "Linux desktop id without .desktop suffix",
+      "platform": "linux",
+      "raw": "desktop:org.gnome.Calculator"
+    },
+    {
+      "name": "Linux wrong platform form aumid",
+      "platform": "linux",
+      "raw": "aumid:Contoso.Mail_0000000000000!App"
+    }
+  ]
+}

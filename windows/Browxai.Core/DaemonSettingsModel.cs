@@ -151,8 +151,9 @@ public static class DaemonSettingsParser
             var pb = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(b);
             if (pa is not null && pb is not null)
             {
-                return string.Equals(pa.CanonicalFormatted, pb.CanonicalFormatted, StringComparison.OrdinalIgnoreCase);
+                return string.Equals(pa.ComparisonKey, pb.ComparisonKey, StringComparison.Ordinal);
             }
+            return false;
         }
         return DesktopIdentity.SameId(a, b);
     }

@@ -78,7 +78,7 @@ describe("DesktopPromptCooldown", () => {
     expect(cd.recordDenial(id)).toEqual({ inCooldown: false, denialsInWindow: 1 });
   });
 
-  it("buckets macOS bundle ids and Windows paths case-insensitively", () => {
+  it("buckets macOS bundle ids, Windows paths and Windows AUMIDs case-insensitively", () => {
     const cd = new DesktopPromptCooldown(() => 50_000);
     cd.recordDenial(mac("com.Example.App"));
     cd.recordDenial(mac("COM.EXAMPLE.APP"));
@@ -89,6 +89,11 @@ describe("DesktopPromptCooldown", () => {
     cd.recordDenial(win("path:c:\\apps\\demo.exe"));
     cd.recordDenial(win("path:C:\\APPS\\DEMO.EXE"));
     expect(cd.isInCooldown(win("path:c:\\Apps\\Demo.exe"))).toBe(true);
+
+    cd.recordDenial(win("aumid:TestVendor.Notes_0000000000000!App"));
+    cd.recordDenial(win("aumid:testvendor.notes_0000000000000!app"));
+    cd.recordDenial(win("aumid:TESTVENDOR.NOTES_0000000000000!APP"));
+    expect(cd.isInCooldown(win("aumid:TestVendor.Notes_0000000000000!App"))).toBe(true);
   });
 
   it("buckets canonicalized Windows and Linux path aliases into the same cooldown bucket", () => {
