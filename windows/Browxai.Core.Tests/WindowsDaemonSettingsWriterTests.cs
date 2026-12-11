@@ -1981,4 +1981,107 @@ public sealed class WindowsDaemonSettingsWriterTests
         }
         finally { CleanupDir(rootUnreadable); }
     }
+
+    [Fact]
+    public async Task PostWriteCoordinatorIsolatesExceptionsAndSetsDaemonRestartedOnlyWhenStartSucceeds()
+    {
+        // 1. Exception during daemon stop/start never throws and reports DaemonRestarted=false, PostWriteFailed=true.
+        var stopThrew = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: true,
+            isDaemonRunning: () => true,
+            isShuttingDown: () => false,
+            stopDaemonAsync: () => throw new IOException("stop boom"),
+            startDaemonAsync: () => Task.FromResult(true),
+            updatedDesktopLists: null,
+            sendDesktopListsAsync: null,
+            syncTracker: null,
+            onSyncStateChanged: null,
+            sendTimeout: TimeSpan.FromSeconds(1));
+        Assert.False(stopThrew.DaemonRestarted);
+        Assert.False(stopThrew.LivePushed);
+        Assert.True(stopThrew.PostWriteFailed);
+
+        // 2. StartDaemonAsync returning false MUST NOT report DaemonRestarted=true.
+        var startFailed = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: true,
+            isDaemonRunning: () => true,
+            isShuttingDown: () => false,
+            stopDaemonAsync: () => Task.CompletedTask,
+            startDaemonAsync: () => Task.FromResult(false),
+            updatedDesktopLists: null,
+            sendDesktopListsAsync: null,
+            syncTracker: null,
+            onSyncStateChanged: null,
+            sendTimeout: TimeSpan.FromSeconds(1));
+        Assert.False(startFailed.DaemonRestarted);
+        Assert.True(startFailed.PostWriteFailed);
+
+        // 3. StartDaemonAsync returning true reports DaemonRestarted=true.
+        var startOk = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: true,
+            isDaemonRunning: () => true,
+            isShuttingDown: () => false,
+            stopDaemonAsync: () => Task.CompletedTask,
+            startDaemonAsync: () => Task.FromResult(true),
+            updatedDesktopLists: null,
+            sendDesktopListsAsync: null,
+            syncTracker: null,
+            onSyncStateChanged: null,
+            sendTimeout: TimeSpan.FromSeconds(1));
+        Assert.True(startOk.DaemonRestarted);
+        Assert.False(startOk.PostWriteFailed);
+
+        // 4. Exception during live SendDesktopListsAsync never throws and leaves tracker out-of-sync.
+        var tracker = new DesktopListsSyncTracker();
+        var lists = new OperatorDesktopLists([SampleAppA], [SampleBanA]);
+        var pushThrew = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: false,
+            isDaemonRunning: () => true,
+            isShuttingDown: () => false,
+            stopDaemonAsync: () => Task.CompletedTask,
+            startDaemonAsync: () => Task.FromResult(true),
+            updatedDesktopLists: lists,
+            sendDesktopListsAsync: (_, _) => throw new IOException("pipe broken"),
+            syncTracker: tracker,
+            onSyncStateChanged: null,
+            sendTimeout: TimeSpan.FromSeconds(1));
+        Assert.False(pushThrew.LivePushed);
+        Assert.True(pushThrew.PostWriteFailed);
+        Assert.True(tracker.DesktopListsOutOfSync);
+    }
+
+    [Fact]
+    public void DesktopPromptProbeGateAbortsOnDisconnectOrDismissAndStaysStrictlyBounded()
+    {
+        var gate = new DesktopPromptProbeGate();
+
+        // 1. Non-probing dismissals never accumulate in memory.
+        for (var i = 0; i < 200; i++)
+        {
+            gate.MarkDismissed($"req_normal_{i}");
+        }
+        Assert.Equal(0, gate.InFlightCount);
+        Assert.Equal(0, gate.DismissedWhileProbingCount);
+
+        // 2. Dismissing while a probe is in flight aborts presentation and cleans up tracking sets.
+        var gen1 = gate.BeginProbe("req_dismiss_mid_probe");
+        gate.MarkDismissed("req_dismiss_mid_probe");
+        Assert.False(gate.TryCompleteProbe("req_dismiss_mid_probe", gen1));
+        Assert.Equal(0, gate.InFlightCount);
+        Assert.Equal(0, gate.DismissedWhileProbingCount);
+
+        // 3. Disconnect / daemon restart during an in-flight probe increments generation and aborts stale request.
+        var gen2 = gate.BeginProbe("req_disconnect_mid_probe");
+        gate.OnConnectionReset();
+        Assert.True(gate.ConnectionGeneration > gen2);
+        Assert.False(gate.TryCompleteProbe("req_disconnect_mid_probe", gen2));
+        Assert.Equal(0, gate.InFlightCount);
+        Assert.Equal(0, gate.DismissedWhileProbingCount);
+
+        // 4. Normal probe on matching generation completes cleanly and clears tracking sets.
+        var gen3 = gate.BeginProbe("req_ok");
+        Assert.True(gate.TryCompleteProbe("req_ok", gen3));
+        Assert.Equal(0, gate.InFlightCount);
+        Assert.Equal(0, gate.DismissedWhileProbingCount);
+    }
 }

@@ -1304,6 +1304,85 @@ public sealed class DaemonSettingsWriter : IDisposable
 }
 
 /// <summary>
+/// Post-write follow-up outcome after <see cref="DaemonSettingsWriter.WriteSettingsAsync"/>
+/// has already succeeded on disk. Post-write exceptions (daemon stop/start or live push)
+/// never downgrade a committed write into a write failure; instead they report
+/// <c>DaemonRestarted = false, LivePushed = false</c> so the UI shows restart-needed.
+/// </summary>
+public sealed record SettingsPostWriteOutcome(
+    bool DaemonRestarted,
+    bool LivePushed,
+    bool PostWriteFailed);
+
+public static class SettingsSavePostActionCoordinator
+{
+    public static async Task<SettingsPostWriteOutcome> ExecuteAsync(
+        bool restartDaemon,
+        Func<bool> isDaemonRunning,
+        Func<bool> isShuttingDown,
+        Func<Task> stopDaemonAsync,
+        Func<Task<bool>> startDaemonAsync,
+        OperatorDesktopLists? updatedDesktopLists,
+        Func<OperatorDesktopLists, CancellationToken, Task<bool>>? sendDesktopListsAsync,
+        DesktopListsSyncTracker? syncTracker,
+        Action? onSyncStateChanged,
+        TimeSpan sendTimeout,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            if (restartDaemon && isDaemonRunning() && !isShuttingDown())
+            {
+                await stopDaemonAsync().ConfigureAwait(false);
+                if (!isShuttingDown())
+                {
+                    var started = await startDaemonAsync().ConfigureAwait(false);
+                    return new SettingsPostWriteOutcome(
+                        DaemonRestarted: started,
+                        LivePushed: false,
+                        PostWriteFailed: !started);
+                }
+                return new SettingsPostWriteOutcome(
+                    DaemonRestarted: false,
+                    LivePushed: false,
+                    PostWriteFailed: false);
+            }
+
+            if (updatedDesktopLists is not null && sendDesktopListsAsync is not null && !isShuttingDown())
+            {
+                syncTracker?.MarkOutOfSync(updatedDesktopLists);
+                onSyncStateChanged?.Invoke();
+                using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                sendCts.CancelAfter(sendTimeout);
+                var sent = await sendDesktopListsAsync(updatedDesktopLists, sendCts.Token).ConfigureAwait(false);
+                if (sent)
+                {
+                    syncTracker?.MarkSynced(updatedDesktopLists);
+                }
+                onSyncStateChanged?.Invoke();
+                return new SettingsPostWriteOutcome(
+                    DaemonRestarted: false,
+                    LivePushed: sent,
+                    PostWriteFailed: false);
+            }
+
+            return new SettingsPostWriteOutcome(
+                DaemonRestarted: false,
+                LivePushed: false,
+                PostWriteFailed: false);
+        }
+        catch (Exception)
+        {
+            onSyncStateChanged?.Invoke();
+            return new SettingsPostWriteOutcome(
+                DaemonRestarted: false,
+                LivePushed: false,
+                PostWriteFailed: true);
+        }
+    }
+}
+
+/// <summary>
 /// Thread-safe, ref-counted holder for <see cref="DaemonSettingsWriter"/> owning a shared
 /// cross-instance write <see cref="SemaphoreSlim"/> so retired and newly swapped writers
 /// serialize across the full read/compare/seal/replace/rollback critical section.

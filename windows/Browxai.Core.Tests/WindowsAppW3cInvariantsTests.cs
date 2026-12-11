@@ -486,4 +486,124 @@ public sealed class WindowsAppW3cInvariantsTests
             }
         }
     }
+
+    [Fact]
+    public void ConfirmationDiffPreservesFullUntruncatedPathAndAumidCanonicalIdentitiesUpTo1024Chars()
+    {
+        var enStrings = AppStrings.EnglishFallback;
+        var longSegment = new string('a', 70);
+        var longSpoofedExplorer = $@"path:C:\Users\Public\{longSegment}\{longSegment}\{longSegment}\explorer.exe";
+        const string fullAumid = "aumid:Contoso.FakeApp_8wekyb3d8bbwe!MaliciousTargetAppId";
+        Assert.True(longSpoofedExplorer.Length > 220);
+
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+        Assert.True(session.StageDesktopAlwaysAllow(
+        [
+            new DesktopAlwaysAllowEntry(longSpoofedExplorer, "2026-12-11T01:00:00Z", DesktopAllowVia.Settings, null),
+            new DesktopAlwaysAllowEntry(fullAumid, "2026-12-11T01:00:00Z", DesktopAllowVia.Settings, null),
+        ]).Accepted);
+
+        var diffs = session.BuildDiffSummary(enStrings, DoctorFindingPlatform.Windows);
+        var allowDiff = Assert.Single(diffs, d => d.SettingId == "desktop.apps");
+        Assert.Equal(2, allowDiff.AddedList.Count);
+
+        var pathLine = Assert.Single(allowDiff.AddedList, l => l.CanonicalId.StartsWith("path:", StringComparison.Ordinal));
+        Assert.True(pathLine.IsDesktopIdentity);
+        Assert.Equal(longSpoofedExplorer, pathLine.CanonicalId);
+        Assert.DoesNotContain("...", pathLine.CanonicalId, StringComparison.Ordinal);
+
+        var aumidLine = Assert.Single(allowDiff.AddedList, l => l.CanonicalId.StartsWith("aumid:", StringComparison.Ordinal));
+        Assert.True(aumidLine.IsDesktopIdentity);
+        Assert.Equal(fullAumid, aumidLine.CanonicalId);
+        Assert.Contains("!MaliciousTargetAppId", aumidLine.CanonicalId, StringComparison.Ordinal);
+
+        // ApplyConfirmationDialog renders the full CanonicalId on a wrapped, selectable line.
+        var dialogCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "ApplyConfirmationDialog.xaml.cs")));
+        Assert.Contains("item.CanonicalId", dialogCs, StringComparison.Ordinal);
+        Assert.Contains("IsTextSelectionEnabled = true", dialogCs, StringComparison.Ordinal);
+        Assert.Contains("MaxCanonicalIdentityDisplayChars", dialogCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FailedImportPreservesExistingPendingEditsIntactAndAdvancedPaneConfirmsWhenDirty()
+    {
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+
+        // Stage an existing unsaved edit.
+        Assert.True(session.StageSetting("browser.headless", SettingValue.FromBool(true)).Accepted);
+        Assert.True(session.HasPendingChanges);
+
+        // 1. Import containing a non-exportable key fails and preserves existing pending edits.
+        var nonExportable = SettingsRegistry.Specs.First(s =>
+            s.Status == SettingStatus.Settable && !s.Exportable && s.Env is not null && s.FileKey is null);
+        var badNonExportable = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                [nonExportable.Id] = SettingValue.FromString("blocked"),
+            },
+        };
+        var res1 = session.StageImportedSettings(badNonExportable);
+        Assert.False(res1.Accepted);
+        Assert.True(session.HasPendingChanges);
+        Assert.True(session.BuildProposedSettings().Settings["browser.headless"].BoolValue);
+
+        // 2. Import containing an invalid out-of-range int setting value fails BEFORE discarding existing pending edits!
+        var badOutOfRange = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["browser.headless"] = SettingValue.FromBool(false),
+                ["desktop.maxInputsPerSecond"] = SettingValue.FromInt(-999),
+            },
+        };
+        var res2 = session.StageImportedSettings(badOutOfRange);
+        Assert.False(res2.Accepted);
+        Assert.True(session.HasPendingChanges);
+        Assert.True(session.BuildProposedSettings().Settings["browser.headless"].BoolValue);
+
+        // AdvancedPane prompts for unsaved changes before running import.
+        var advCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "AdvancedPane.xaml.cs")));
+        Assert.Contains("ConfirmDiscardBeforeImportAsync", advCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AdvancedSnapshotDistinguishesMachineScopeFromUserScopeEnvOverrides()
+    {
+        var entries = new Dictionary<string, EffectiveSettingEntry>(StringComparer.Ordinal)
+        {
+            ["browser.headless"] = new("browser.headless", EffectiveSettingSource.LaunchEnvironment, false, "1", null),
+            ["browser.channel"] = new("browser.channel", EffectiveSettingSource.LaunchEnvironment, false, "msedge", null),
+        };
+        var record = new DaemonEffectiveRecord(
+            1, 1234, 1_700_000_000_000, "2026-12-11T01:00:00Z",
+            new EffectiveSettingsFileMetadata(
+                DaemonEffectiveRecordModel.WindowsDefaultSettingsDisplayPath,
+                2, "2026-12-11T01:00:00Z", EffectiveHandoffStatus.Applied, null, null, SealKeyStrength.CngKsp),
+            entries);
+
+        var adv = SettingsWindowModel.BuildAdvancedSnapshot(
+            record,
+            isConfigReadOnly: false,
+            resetStatus: null,
+            strings: AppStrings.EnglishFallback,
+            isMachineScopeEnvVar: env => string.Equals(env, "BROWX_HEADLESS", StringComparison.Ordinal));
+
+        var machineRow = Assert.Single(adv.Rows, r => r.Id == "browser.headless");
+        Assert.True(machineRow.IsLaunchEnvOverride);
+        Assert.True(machineRow.IsMachineScopeEnvOverride);
+        Assert.Null(machineRow.PowerShellUnsetHint);
+
+        var userRow = Assert.Single(adv.Rows, r => r.Id == "browser.channel");
+        Assert.True(userRow.IsLaunchEnvOverride);
+        Assert.False(userRow.IsMachineScopeEnvOverride);
+        Assert.Contains("[Environment]::SetEnvironmentVariable('BROWX_CHANNEL',$null,'User')", userRow.PowerShellUnsetHint!, StringComparison.Ordinal);
+
+        Assert.True(AppStrings.EnglishFallbackTable.ContainsKey("windows.settings.advanced.machine-env-hint"));
+        Assert.Contains("System properties", AppStrings.EnglishFallbackTable["windows.settings.advanced.machine-env-hint"], StringComparison.Ordinal);
+    }
 }

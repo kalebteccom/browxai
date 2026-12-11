@@ -1102,6 +1102,8 @@ export const EN = {
   "windows.settings.advanced.override-tag": "Launch environment override",
   "windows.settings.advanced.ps-unset-hint":
     "PowerShell: {command} (restart the Browxai background service afterward)",
+  "windows.settings.advanced.machine-env-hint":
+    "This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai background service.",
   "windows.settings.advanced.adopt": "Adopt",
   "windows.settings.advanced.adopt-all": "Adopt all",
   "windows.settings.advanced.adopt-none": "No adoptable launch environment overrides found.",

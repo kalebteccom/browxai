@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 994;
+    public const int KeyCount = 995;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(994, StringComparer.Ordinal)
+        new Dictionary<string, string>(995, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -702,6 +702,7 @@ public sealed class AppStrings
             ["windows.settings.advanced.filter-placeholder"] = "windows.settings.advanced.filter-placeholder",
             ["windows.settings.advanced.override-tag"] = "windows.settings.advanced.override-tag",
             ["windows.settings.advanced.ps-unset-hint"] = "windows.settings.advanced.ps-unset-hint",
+            ["windows.settings.advanced.machine-env-hint"] = "windows.settings.advanced.machine-env-hint",
             ["windows.settings.advanced.adopt"] = "windows.settings.advanced.adopt",
             ["windows.settings.advanced.adopt-all"] = "windows.settings.advanced.adopt-all",
             ["windows.settings.advanced.adopt-none"] = "windows.settings.advanced.adopt-none",
@@ -1027,7 +1028,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(994, StringComparer.Ordinal)
+        new Dictionary<string, string>(995, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -1704,6 +1705,7 @@ public sealed class AppStrings
             ["windows.settings.advanced.filter-placeholder"] = "windows/settings/advanced/filter-placeholder",
             ["windows.settings.advanced.override-tag"] = "windows/settings/advanced/override-tag",
             ["windows.settings.advanced.ps-unset-hint"] = "windows/settings/advanced/ps-unset-hint",
+            ["windows.settings.advanced.machine-env-hint"] = "windows/settings/advanced/machine-env-hint",
             ["windows.settings.advanced.adopt"] = "windows/settings/advanced/adopt",
             ["windows.settings.advanced.adopt-all"] = "windows/settings/advanced/adopt-all",
             ["windows.settings.advanced.adopt-none"] = "windows/settings/advanced/adopt-none",
@@ -2039,7 +2041,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(994, StringComparer.Ordinal)
+        new Dictionary<string, string>(995, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -2716,6 +2718,7 @@ public sealed class AppStrings
             ["windows.settings.advanced.filter-placeholder"] = "Filter effective settings",
             ["windows.settings.advanced.override-tag"] = "Launch environment override",
             ["windows.settings.advanced.ps-unset-hint"] = "PowerShell: {command} (restart the Browxai background service afterward)",
+            ["windows.settings.advanced.machine-env-hint"] = "This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai background service.",
             ["windows.settings.advanced.adopt"] = "Adopt",
             ["windows.settings.advanced.adopt-all"] = "Adopt all",
             ["windows.settings.advanced.adopt-none"] = "No adoptable launch environment overrides found.",

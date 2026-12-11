@@ -999,9 +999,15 @@ public sealed class DefaultHelperSealProcessRunner : IHelperSealProcessRunner
             KillProcessTreeBestEffort(proc);
             return new HelperCommandExecutionResult(-1, string.Empty, "helper-output-overflow", TimedOut: false, OutputOverflow: true);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            // Kill the helper process tree on ANY cancellation or timeout (both caller ct
+            // cancellation AND internal timeout) so stalled helper processes never leak.
             KillProcessTreeBestEffort(proc);
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             return new HelperCommandExecutionResult(-1, string.Empty, "helper-timeout", TimedOut: true, OutputOverflow: false);
         }
     }
@@ -1046,5 +1052,139 @@ public sealed class DefaultHelperSealProcessRunner : IHelperSealProcessRunner
         {
             // Ignore if already exited.
         }
+    }
+}
+
+/// <summary>
+/// Single-flight live seal health prober capping concurrent helper probes at strictly ONE in
+/// flight: rapid prompts coalesce onto the pending probe task instead of spawning parallel
+/// helper processes, and every probe fails closed on timeout or error.
+/// </summary>
+public sealed class SingleFlightSealHealthProber
+{
+    public static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly object _gate = new();
+    private Task<SealStoreHealthState>? _inFlight;
+
+    public Task<SealStoreHealthState> ProbeAsync(
+        Func<IHelperSealClient?> clientFactory,
+        TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(clientFactory);
+        var effectiveTimeout = timeout ?? DefaultProbeTimeout;
+        lock (_gate)
+        {
+            if (_inFlight is { IsCompleted: false } existing)
+            {
+                return existing;
+            }
+            Task<SealStoreHealthState> created = null!;
+            created = RunProbeCoreAsync(clientFactory, effectiveTimeout, () => created);
+            _inFlight = created;
+            return created;
+        }
+    }
+
+    private async Task<SealStoreHealthState> RunProbeCoreAsync(
+        Func<IHelperSealClient?> clientFactory,
+        TimeSpan timeout,
+        Func<Task<SealStoreHealthState>> selfProvider)
+    {
+        try
+        {
+            var sealClient = clientFactory();
+            if (sealClient is null)
+            {
+                return SealStoreHealthState.MissingOrUnreadableFailClosed;
+            }
+            using var cts = new CancellationTokenSource(timeout);
+            var read = await sealClient.ReadSealAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                if (read.StoreRead.Kind == SealKeyStoreReadKind.Present)
+                {
+                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
+                }
+                if (read.StoreRead.Kind == SealKeyStoreReadKind.Missing)
+                {
+                    var status = await sealClient.GetStatusAsync(cts.Token).ConfigureAwait(false);
+                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, status);
+                }
+                return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
+            }
+            finally
+            {
+                if (read.StoreRead.Record?.Key is { Length: > 0 } key)
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return SealStoreHealthState.MissingOrUnreadableFailClosed;
+        }
+        finally
+        {
+            var self = selfProvider();
+            lock (_gate)
+            {
+                if (ReferenceEquals(_inFlight, self))
+                {
+                    _inFlight = null;
+                }
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Bounded, connection-generation-aware gate for in-flight desktop approval seal probes.
+/// Prevents unbounded dismissal tracking and aborts any stale request whose daemon connection
+/// dropped or restarted while the live seal health probe was in flight.
+/// </summary>
+public sealed class DesktopPromptProbeGate
+{
+    private long _connectionGeneration;
+    private readonly HashSet<string> _inFlightIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _dismissedWhileProbingIds = new(StringComparer.Ordinal);
+
+    public long ConnectionGeneration => _connectionGeneration;
+    public int InFlightCount => _inFlightIds.Count;
+    public int DismissedWhileProbingCount => _dismissedWhileProbingIds.Count;
+
+    public long BeginProbe(string requestId)
+    {
+        _dismissedWhileProbingIds.Remove(requestId);
+        _inFlightIds.Add(requestId);
+        return _connectionGeneration;
+    }
+
+    public void MarkDismissed(string requestId)
+    {
+        // Only track dismissals for requests currently in flight; non-probing dismissals never accumulate.
+        if (_inFlightIds.Contains(requestId))
+        {
+            _dismissedWhileProbingIds.Add(requestId);
+        }
+    }
+
+    public bool TryCompleteProbe(string requestId, long capturedGeneration)
+    {
+        var wasInFlight = _inFlightIds.Remove(requestId);
+        var wasDismissed = _dismissedWhileProbingIds.Remove(requestId);
+        if (!wasInFlight || wasDismissed)
+        {
+            return false;
+        }
+        return capturedGeneration == _connectionGeneration;
+    }
+
+    public void OnConnectionReset()
+    {
+        _connectionGeneration++;
+        _inFlightIds.Clear();
+        _dismissedWhileProbingIds.Clear();
     }
 }

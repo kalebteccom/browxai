@@ -1133,6 +1133,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.advanced.override-tag": "Anulado por el entorno de inicio",
   "windows.settings.advanced.ps-unset-hint":
     "PowerShell: {command} (reinicia el servicio en segundo plano de Browxai después)",
+  "windows.settings.advanced.machine-env-hint":
+    "Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio en segundo plano de Browxai.",
   "windows.settings.advanced.adopt": "Adoptar",
   "windows.settings.advanced.adopt-all": "Adoptar todo",
   "windows.settings.advanced.adopt-none":

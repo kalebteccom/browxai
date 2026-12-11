@@ -161,16 +161,17 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
 
     private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded)
     {
-        var safeLabel = OperatorPromptModel.SanitizeOneLine(item.DisplayName, 256);
+        var safeLabel = OperatorPromptModel.SanitizeOneLine(item.DisplayName, SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
         var line = LocalizedAppStrings.Render(
             _strings,
             isAdded ? "windows.settings.apply.item-added" : "windows.settings.apply.item-removed",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["item"] = safeLabel },
-            maxCharsPerParam: 256);
+            maxCharsPerParam: SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
 
+        TextBlock primaryText;
         if (!item.IsHighReach)
         {
-            return new TextBlock
+            primaryText = new TextBlock
             {
                 Text = line,
                 TextWrapping = TextWrapping.Wrap,
@@ -178,15 +179,39 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
                 Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
             };
         }
-
-        var tag = LocalizedAppStrings.Render(_strings, "windows.settings.apply.high-reach-tag");
-        return new TextBlock
+        else
         {
-            Text = $"{line} ({tag})",
+            var tag = LocalizedAppStrings.Render(_strings, "windows.settings.apply.high-reach-tag");
+            primaryText = new TextBlock
+            {
+                Text = $"{line} ({tag})",
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            };
+        }
+
+        if (!item.IsDesktopIdentity || string.IsNullOrWhiteSpace(item.CanonicalId))
+        {
+            return primaryText;
+        }
+
+        // Security invariant: always display the full untruncated canonical identity (path: or aumid:)
+        // on a second selectable wrapped line so basename or package spoofing cannot hide the real target.
+        var fullIdentity = OperatorPromptModel.SanitizeOneLine(
+            item.CanonicalId,
+            SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
+        var stack = new StackPanel { Spacing = 2 };
+        stack.Children.Add(primaryText);
+        stack.Children.Add(new TextBlock
+        {
+            Text = fullIdentity,
             TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
             Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-            Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
-        };
+            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+        });
+        return stack;
     }
 
     private string FormatDiffEndpoint(string? raw, bool redacted)

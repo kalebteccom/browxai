@@ -45,7 +45,8 @@ public sealed record SettingsListDiffLine(
     string DisplayName,
     string CanonicalId,
     bool IsHighReach = false,
-    string? HighReachCategory = null);
+    string? HighReachCategory = null,
+    bool IsDesktopIdentity = false);
 
 public sealed record SettingsDiffItem(
     string SettingId,
@@ -97,7 +98,8 @@ public sealed record AdvancedEffectiveRow(
     bool Redacted,
     bool IsLaunchEnvOverride,
     string? PowerShellUnsetHint,
-    bool CanAdopt);
+    bool CanAdopt,
+    bool IsMachineScopeEnvOverride = false);
 
 public sealed record AdvancedPaneSnapshot(
     IReadOnlyList<AdvancedEffectiveRow> Rows,
@@ -148,6 +150,7 @@ public sealed record PhonesPlatformSupport(
 public static class SettingsWindowModel
 {
     public const string ConfigReadOnlyEnvKey = "BROWX_CONFIG_READONLY";
+    public const int MaxCanonicalIdentityDisplayChars = 1024;
 
     public static readonly PhonesPlatformSupport WindowsPhonesSupport =
         new(IosSupported: false, IosMacosOnly: true, AndroidSupported: true);
@@ -348,12 +351,30 @@ public static class SettingsWindowModel
         return err is null ? SettingValidationResult.Valid(candidate) : SettingValidationResult.Invalid(err);
     }
 
+    public static bool DefaultIsMachineScopeEnvVar(string? envVar)
+    {
+        if (string.IsNullOrWhiteSpace(envVar) || !OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        try
+        {
+            return Environment.GetEnvironmentVariable(envVar, EnvironmentVariableTarget.Machine) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static AdvancedPaneSnapshot BuildAdvancedSnapshot(
         DaemonEffectiveRecord? record,
         bool isConfigReadOnly,
         TpmResetObservedStatus? resetStatus = null,
-        AppStrings? strings = null)
+        AppStrings? strings = null,
+        Func<string, bool>? isMachineScopeEnvVar = null)
     {
+        var machineScopeCheck = isMachineScopeEnvVar ?? DefaultIsMachineScopeEnvVar;
         var rows = new List<AdvancedEffectiveRow>();
         if (record is not null)
         {
@@ -367,6 +388,7 @@ public static class SettingsWindowModel
                     ? FormatCredentialPresence(entry.IsSet == true)
                     : (entry.Value ?? "default");
                 var isOverride = entry.Source == EffectiveSettingSource.LaunchEnvironment;
+                var isMachineScope = isOverride && !string.IsNullOrWhiteSpace(spec.Env) && machineScopeCheck(spec.Env);
                 var title = strings is not null
                     ? SettingsLocalizationModel.ResolveSettingTitle(strings, spec.Id, spec.Title)
                     : spec.Title;
@@ -378,8 +400,9 @@ public static class SettingsWindowModel
                     DisplayValue: display,
                     Redacted: entry.Redacted,
                     IsLaunchEnvOverride: isOverride,
-                    PowerShellUnsetHint: isOverride ? BuildPowerShellUnsetHint(spec.Env) : null,
-                    CanAdopt: isOverride && CanAdoptSetting(spec, isConfigReadOnly)));
+                    PowerShellUnsetHint: isOverride && !isMachineScope ? BuildPowerShellUnsetHint(spec.Env) : null,
+                    CanAdopt: isOverride && CanAdoptSetting(spec, isConfigReadOnly),
+                    IsMachineScopeEnvOverride: isMachineScope));
             }
         }
 
@@ -641,6 +664,22 @@ public sealed class SettingsEditSession
         var validation = SettingsWindowModel.ValidateImportSettings(imported, IsConfigReadOnly);
         if (!validation.Accepted) return SettingsStageResult.Fail(validation.ErrorCode ?? "invalid-import");
 
+        // Transactional pre-validation: check every setting BEFORE discarding existing pending edits
+        // so a failed import NEVER discards or corrupts the user's unsaved work.
+        foreach (var (id, value) in imported.Settings)
+        {
+            var spec = SettingsRegistry.BySettingId(id);
+            if (spec is null) return SettingsStageResult.Fail("unknown-key");
+            if (spec.Status == SettingStatus.HardLine) return SettingsStageResult.Fail("hard-line-key");
+            if (spec.Status != SettingStatus.Settable || spec.Env is null || spec.FileKey is not null)
+                return SettingsStageResult.Fail("not-settable");
+            if (spec.Validator is not null)
+            {
+                var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
+                if (err is not null) return SettingsStageResult.Fail(err);
+            }
+        }
+
         var freshIso = DesktopIdentity.FormatDesktopTimestamp(utcNow ?? DateTimeOffset.UtcNow);
         Discard();
 
@@ -891,12 +930,15 @@ public sealed class SettingsEditSession
         var afterList = afterIds.ToList();
         SettingsListDiffLine MakeLine(string id)
         {
+            // Preserve the full untruncated canonical identity (sanitizing control/bidi chars only,
+            // up to MaxCanonicalIdentityDisplayChars) to prevent basename/package spoofing in ApplyConfirmationDialog.
+            var cleanCanonical = OperatorPromptModel.SanitizeOneLine(id, SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
             var formatted = OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id;
-            var cleanDisplay = OperatorPromptModel.SanitizeOneLine(formatted, 200);
+            var cleanDisplay = OperatorPromptModel.SanitizeOneLine(formatted, SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
             var cat = platform == DoctorFindingPlatform.Windows
                 ? DesktopHighReach.CategoryForWindows(id)
                 : DesktopHighReach.CategoryForMacos(id);
-            return new SettingsListDiffLine(cleanDisplay, id, !string.IsNullOrEmpty(cat), cat);
+            return new SettingsListDiffLine(cleanDisplay, cleanCanonical, !string.IsNullOrEmpty(cat), cat, IsDesktopIdentity: true);
         }
 
         var added = afterList

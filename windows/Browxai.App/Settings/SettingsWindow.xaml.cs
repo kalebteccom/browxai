@@ -84,6 +84,7 @@ public sealed partial class SettingsWindow : Window
         _advancedPane.PendingStateChanged += UpdatePendingBar;
         _advancedPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
         _advancedPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
+        _advancedPane.ConfirmDiscardBeforeImportAsync = ConfirmDiscardUnsavedChangesAsync;
 
         PaneHostGrid.Children.Add(_desktopAppsPane);
         PaneHostGrid.Children.Add(_approvalsPane);

@@ -2085,6 +2085,9 @@
   <data name="windows.settings.advanced.ps-unset-hint" xml:space="preserve">
     <value>PowerShell: {command} (reinicia el servicio en segundo plano de Browxai después)</value>
   </data>
+  <data name="windows.settings.advanced.machine-env-hint" xml:space="preserve">
+    <value>Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio en segundo plano de Browxai.</value>
+  </data>
   <data name="windows.settings.advanced.adopt" xml:space="preserve">
     <value>Adoptar</value>
   </data>

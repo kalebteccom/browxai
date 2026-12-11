@@ -701,4 +701,140 @@ public sealed class WindowsTpmResetAdapterTests
         Assert.False(proof1.IsConsumed);
         Assert.Empty(runner.Calls);
     }
+
+    private sealed class StalledFakeSealClient(TaskCompletionSource<HelperSealReadOutcome> gate) : IHelperSealClient
+    {
+        public int ReadCalls;
+
+        public Task<HelperSealReadOutcome> ReadSealAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref ReadCalls);
+            return gate.Task.WaitAsync(ct);
+        }
+
+        public Task<HelperSealMutateOutcome> WriteSealAsync(VerifiedPermabanSet verifiedPermaban, string userPresence = "best-effort", CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<HelperSealMutateOutcome> RotateSealAsync(VerifiedPermabanSet verifiedPermaban, string userPresence = "best-effort", CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<HelperSealStatusOutcome> GetStatusAsync(CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<SealResetResult> ResetKeyFamilyAsync(OwnerAuthProof? ownerAuthProof, TpmResetAuthorizationPlan authorizationPlan, CancellationToken ct = default, bool isConfigReadOnly = false) =>
+            throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task SingleFlightSealHealthProberCoalescesConcurrentProbesToStrictlyOneInvocation()
+    {
+        var gate = new TaskCompletionSource<HelperSealReadOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new StalledFakeSealClient(gate);
+        var prober = new SingleFlightSealHealthProber();
+
+        var tasks = Enumerable.Range(0, 6)
+            .Select(_ => prober.ProbeAsync(() => fake, TimeSpan.FromSeconds(5)))
+            .ToArray();
+
+        Assert.Equal(1, Volatile.Read(ref fake.ReadCalls));
+
+        var key = new byte[DesktopSealModel.SealKeyBytes];
+        gate.SetResult(new HelperSealReadOutcome(
+            SealKeyStoreRead.Present(new SealKeyStoreRecord(key, 1, [], SealKeyStrength.CngKsp)),
+            SealKeyStrength.CngKsp,
+            MustRotateKey: false,
+            VerifiedPermabanSet.Empty,
+            [],
+            [],
+            null));
+
+        var results = await Task.WhenAll(tasks);
+        Assert.All(results, r => Assert.Equal(SealStoreHealthState.HealthyCngKsp, r));
+        Assert.Equal(1, Volatile.Read(ref fake.ReadCalls));
+
+        // After the in-flight probe completes, a subsequent call starts a fresh probe.
+        var gate2 = new TaskCompletionSource<HelperSealReadOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate2.SetResult(new HelperSealReadOutcome(
+            SealKeyStoreRead.Locked,
+            SealKeyStrength.CngKsp,
+            MustRotateKey: false,
+            VerifiedPermabanSet.Empty,
+            [],
+            [],
+            "seal-store-locked"));
+        var fake2 = new StalledFakeSealClient(gate2);
+        var second = await prober.ProbeAsync(() => fake2, TimeSpan.FromSeconds(5));
+        Assert.Equal(SealStoreHealthState.LockedFailClosed, second);
+        Assert.Equal(1, Volatile.Read(ref fake2.ReadCalls));
+    }
+
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ProcessHelperSealRunnerKillsStalledChildProcessTreeOnCallerCancellationAndTimeout()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-kill-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows",
+            ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? @"C:\Windows\System32",
+        };
+        try
+        {
+            // 1. Caller CancellationToken cancellation kills the stalled helper process tree.
+            var pidFile1 = Path.Combine(tempDir, "pid1.txt");
+            var cmd1 = $"Set-Content -Path '{pidFile1}' -Value $PID; Start-Sleep -Seconds 30";
+            using var callerCts = new CancellationTokenSource();
+            var run1 = DefaultHelperSealProcessRunner.Instance.RunFixedCommandAsync(
+                "powershell.exe", cmd1, "{}", env, TimeSpan.FromSeconds(25), callerCts.Token);
+
+            var deadline1 = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (!File.Exists(pidFile1) && DateTimeOffset.UtcNow < deadline1)
+            {
+                await Task.Delay(50);
+            }
+            Assert.True(File.Exists(pidFile1), "Stalled helper child did not start.");
+            var pid1 = int.Parse(File.ReadAllText(pidFile1).Trim());
+
+            callerCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await run1.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            await Task.Delay(150);
+            Assert.False(IsProcessAlive(pid1), $"Helper process {pid1} leaked after caller cancellation.");
+
+            // 2. Internal timeout also kills the stalled helper process tree and returns TimedOut = true.
+            var pidFile2 = Path.Combine(tempDir, "pid2.txt");
+            var cmd2 = $"Set-Content -Path '{pidFile2}' -Value $PID; Start-Sleep -Seconds 30";
+            var res2 = await DefaultHelperSealProcessRunner.Instance.RunFixedCommandAsync(
+                "powershell.exe", cmd2, "{}", env, TimeSpan.FromMilliseconds(900), CancellationToken.None);
+            Assert.True(res2.TimedOut);
+            if (File.Exists(pidFile2) && int.TryParse(File.ReadAllText(pidFile2).Trim(), out var pid2))
+            {
+                await Task.Delay(150);
+                Assert.False(IsProcessAlive(pid2), $"Helper process {pid2} leaked after internal timeout.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 }

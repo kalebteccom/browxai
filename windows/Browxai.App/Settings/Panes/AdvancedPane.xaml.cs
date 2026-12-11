@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Browxai.App.Host;
 using Browxai.Core;
 using Browxai.Platform.Windows;
@@ -34,6 +35,7 @@ public sealed partial class AdvancedPane : UserControl
     public event Action? PendingStateChanged;
     public event Action? OpenTpmResetRequested;
     public event Action? ApplyRequested;
+    public Func<Task<bool>>? ConfirmDiscardBeforeImportAsync { get; set; }
 
     public AdvancedPane(ISettingsHostBridge bridge)
     {
@@ -170,7 +172,12 @@ public sealed partial class AdvancedPane : UserControl
         {
             var tag = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.override-tag");
             stack.Children.Add(new TextBlock { Text = tag, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
-            if (!string.IsNullOrEmpty(row.PowerShellUnsetHint))
+            if (row.IsMachineScopeEnvOverride)
+            {
+                var machineHint = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.machine-env-hint");
+                stack.Children.Add(new TextBlock { Text = machineHint, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
+            }
+            else if (!string.IsNullOrEmpty(row.PowerShellUnsetHint))
             {
                 var hint = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.ps-unset-hint", new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = row.PowerShellUnsetHint }, 200);
                 stack.Children.Add(new TextBlock { Text = hint, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
@@ -288,6 +295,13 @@ public sealed partial class AdvancedPane : UserControl
             {
                 FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
                 return;
+            }
+            if (_session.HasPendingChanges && ConfirmDiscardBeforeImportAsync is not null)
+            {
+                if (!await ConfirmDiscardBeforeImportAsync())
+                {
+                    return;
+                }
             }
             var picker = new FileOpenPicker();
             picker.FileTypeFilter.Add(".json");

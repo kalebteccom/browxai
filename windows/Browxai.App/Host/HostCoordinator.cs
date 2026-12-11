@@ -52,7 +52,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private SettingsWindow? _settingsWindow;
     private SettingsHostBridge? _settingsBridge;
     private CancellationTokenSource? _activeFactsCts;
-    private readonly HashSet<string> _dismissedBeforePresent = new(StringComparer.Ordinal);
+    private readonly DesktopPromptProbeGate _promptProbeGate = new();
+    private readonly SingleFlightSealHealthProber _liveSealProber = new();
     private SealStoreHealthState _liveSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed;
 
     private DaemonRuntimeState _daemonState = DaemonRuntimeState.Stopped;
@@ -312,11 +313,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
     }
 
-    private async Task StartDaemonActionAsync()
+    private async Task<bool> StartDaemonActionAsync()
     {
         if (_supervisor is null)
         {
-            return;
+            return false;
         }
         EnqueueUi(() =>
         {
@@ -350,6 +351,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             }
             RefreshTrayUi();
         });
+        return outcome.Ok;
     }
 
     private async Task StopDaemonActionAsync()
@@ -365,6 +367,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             _pendingAction = TrayPendingAction.StopDaemon;
             _feedback = null;
             _desktopListsSyncTracker.Clear();
+            _promptProbeGate.OnConnectionReset();
             DismissActivePromptOnDisconnect();
             UnbindOperatorPipeServer();
             RefreshTrayUi();
@@ -546,6 +549,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private void UnbindOperatorPipeServer()
     {
+        _promptProbeGate.OnConnectionReset();
         if (_boundOperatorServer is null)
         {
             return;
@@ -622,15 +626,15 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 && request.Rememberable
                 && !string.IsNullOrWhiteSpace(request.App))
             {
-                _dismissedBeforePresent.Remove(request.Id);
-                ObserveTask(PresentDesktopRequestWithLiveSealProbeAsync(request));
+                var capturedGeneration = _promptProbeGate.BeginProbe(request.Id);
+                ObserveTask(PresentDesktopRequestWithLiveSealProbeAsync(request, capturedGeneration));
                 return;
             }
             var effects = _promptFlow.Present(request);
             ApplyPromptEffects(effects);
         });
 
-    private async Task PresentDesktopRequestWithLiveSealProbeAsync(OperatorRequest request)
+    private async Task PresentDesktopRequestWithLiveSealProbeAsync(OperatorRequest request, long capturedGeneration)
     {
         var liveHealth = await ProbeLiveSealHealthAsync().ConfigureAwait(false);
         EnqueueUi(() =>
@@ -639,7 +643,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             {
                 return;
             }
-            if (_dismissedBeforePresent.Remove(request.Id))
+            if (!_promptProbeGate.TryCompleteProbe(request.Id, capturedGeneration))
             {
                 return;
             }
@@ -649,48 +653,13 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         });
     }
 
-    private async Task<SealStoreHealthState> ProbeLiveSealHealthAsync()
-    {
-        var sealClient = _supervisor?.CreateSealClient();
-        if (sealClient is null)
-        {
-            return SealStoreHealthState.MissingOrUnreadableFailClosed;
-        }
-        try
-        {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var read = await sealClient.ReadSealAsync(cts.Token).ConfigureAwait(false);
-            try
-            {
-                if (read.StoreRead.Kind == SealKeyStoreReadKind.Present)
-                {
-                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
-                }
-                if (read.StoreRead.Kind == SealKeyStoreReadKind.Missing)
-                {
-                    var status = await sealClient.GetStatusAsync(cts.Token).ConfigureAwait(false);
-                    return DaemonSettingsWriter.ClassifySealStoreHealth(read, status);
-                }
-                return DaemonSettingsWriter.ClassifySealStoreHealth(read, statusOutcome: null);
-            }
-            finally
-            {
-                if (read.StoreRead.Record?.Key is { Length: > 0 } key)
-                {
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
-                }
-            }
-        }
-        catch (Exception)
-        {
-            return SealStoreHealthState.MissingOrUnreadableFailClosed;
-        }
-    }
+    private Task<SealStoreHealthState> ProbeLiveSealHealthAsync() =>
+        _liveSealProber.ProbeAsync(() => _supervisor?.CreateSealClient());
 
     private void OnOperatorRequestDismissed(string requestId, OperatorAbandonCause cause) =>
         EnqueueUi(() =>
         {
-            _dismissedBeforePresent.Add(requestId);
+            _promptProbeGate.MarkDismissed(requestId);
             if (_promptFlow is null)
             {
                 return;
@@ -702,6 +671,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private void OnOperatorConnectionClosed(OperatorCloseReason reason) =>
         EnqueueUi(() =>
         {
+            _promptProbeGate.OnConnectionReset();
             DismissActivePromptOnDisconnect();
             RefreshTrayUi();
         });
@@ -1118,37 +1088,30 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             RefreshTrayUi();
         });
 
-        var daemonRestarted = false;
-        var livePushed = false;
-        if (restartDaemon && _daemonState.Status == DaemonRuntimeStatus.Running && !_isShuttingDown && !_disposed)
-        {
-            await StopDaemonActionAsync().ConfigureAwait(false);
-            if (!_isShuttingDown && !_disposed)
-            {
-                await StartDaemonActionAsync().ConfigureAwait(false);
-                daemonRestarted = true;
-            }
-        }
-        else if (result.UpdatedDesktopLists is { } lists && _boundOperatorServer is { } opServer && !_isShuttingDown && !_disposed)
-        {
-            _desktopListsSyncTracker.MarkOutOfSync(lists);
-            EnqueueUi(() => _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync));
-            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            sendCts.CancelAfter(OperatorPipeServer.DefaultWriteTimeout);
-            var sent = await opServer.SendDesktopListsAsync(lists, sendCts.Token).ConfigureAwait(false);
-            if (sent)
-            {
-                _desktopListsSyncTracker.MarkSynced(lists);
-                livePushed = true;
-            }
-            EnqueueUi(() =>
+        // Once WriteSettingsAsync succeeds on disk, isolate all post-write actions so a restart or
+        // live-push failure NEVER reports "write failed" and instead reports Saved + restart-needed.
+        var opServer = _boundOperatorServer;
+        var postOutcome = await SettingsSavePostActionCoordinator.ExecuteAsync(
+            restartDaemon: restartDaemon,
+            isDaemonRunning: () => _daemonState.Status == DaemonRuntimeStatus.Running,
+            isShuttingDown: () => _isShuttingDown || _disposed,
+            stopDaemonAsync: StopDaemonActionAsync,
+            startDaemonAsync: StartDaemonActionAsync,
+            updatedDesktopLists: result.UpdatedDesktopLists,
+            sendDesktopListsAsync: opServer is null ? null : opServer.SendDesktopListsAsync,
+            syncTracker: _desktopListsSyncTracker,
+            onSyncStateChanged: () => EnqueueUi(() =>
             {
                 _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
                 RefreshTrayUi();
-            });
-        }
+            }),
+            sendTimeout: OperatorPipeServer.DefaultWriteTimeout,
+            ct: ct).ConfigureAwait(false);
 
-        return new SettingsSaveOutcome(result, DaemonRestarted: daemonRestarted, LivePushed: livePushed);
+        return new SettingsSaveOutcome(
+            result,
+            DaemonRestarted: postOutcome.DaemonRestarted,
+            LivePushed: postOutcome.LivePushed);
     }
 
     private async Task<SealResetResult> ResetTpmKeyFamilyForUiAsync(

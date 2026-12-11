@@ -2085,6 +2085,9 @@
   <data name="windows.settings.advanced.ps-unset-hint" xml:space="preserve">
     <value>PowerShell: {command} (restart the Browxai background service afterward)</value>
   </data>
+  <data name="windows.settings.advanced.machine-env-hint" xml:space="preserve">
+    <value>This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai background service.</value>
+  </data>
   <data name="windows.settings.advanced.adopt" xml:space="preserve">
     <value>Adopt</value>
   </data>
