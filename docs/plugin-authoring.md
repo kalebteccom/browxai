@@ -635,7 +635,8 @@ the reasons, and leaves the replay and the other panels alone.
   `major.minor.patch`.
 - **`description`** (optional): up to 280 characters.
 - **`author`** (optional): a name or organisation, one line, up to 80
-  characters. The confirmation the reviewer sees shows it, and nothing
+  characters, with no bidirectional or invisible control characters
+  (the title and description are checked the same way). The confirmation the reviewer sees shows it, and nothing
   checks it.
 - **`data`** (required): what the panel reads from the archive.
   - `eventTypes`: 1 to 32 event types such as `net/response`,
@@ -754,23 +755,41 @@ The layers that follow are what a panel runs under.
   player's runtime script, the panel script and the stylesheets by
   their SHA-256 hash, and `data:` images, fonts and media. There is no
   nonce on the page, so a panel has nothing to copy onto a script it
-  injects, and a script it adds is not one of the hashed ones.
-  `connect-src 'none'` stops `fetch`, XHR, WebSocket, EventSource and
-  `sendBeacon`. There is no `unsafe-eval`, so `eval`, `new Function` and
-  string timers throw. `default-src 'none'` blocks every other load.
-  Inline `style` attributes are blocked by the same policy, so a panel
-  sets styles through its stylesheet or through `element.style`.
+  injects. `connect-src 'none'` stops `fetch`, XHR, WebSocket,
+  EventSource and `sendBeacon`. There is no `unsafe-eval`, so `eval`,
+  `new Function` and string timers throw. `default-src 'none'` blocks
+  every other load. Inline `style` attributes are blocked by the same
+  policy, so a panel sets styles through its stylesheet or through
+  `element.style`.
+- **Trusted Types.** Hash sources have one weakness a nonce does not:
+  CSP3 lets a script with a matching `integrity` load from any URL, and
+  the request leaves before the integrity check fails. A panel can read
+  its own hashes from the policy, so it could put data in such a URL.
+  The policy sets `require-trusted-types-for 'script'` and
+  `trusted-types 'none'`, so in Chromium a string assigned to a script's
+  `src`, to `innerHTML`, to `insertAdjacentHTML` or to `document.write`
+  throws. It also sets `webrtc 'block'`, which not every engine enforces.
+  A panel builds its view with DOM calls (`createElement`,
+  `textContent`, `append`), never with strings of HTML.
 - **A policy on the player page.** The page carries
   `frame-src about:; form-action 'none'`, so a panel cannot send its
   frame to a remote URL by assigning `location`.
 - **Hardening in the frame.** Before the panel script runs, the player's
-  runtime removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
+  runtime sets every way to write `integrity` or a script `src` to throw,
+  does the same for the string-to-markup sinks (`innerHTML`,
+  `outerHTML`, `insertAdjacentHTML`, `createContextualFragment`,
+  `DOMParser`, `document.write`), so an engine without Trusted Types
+  behaves the same. If any of this fails, the frame stops and the panel
+  script does not run. The runtime also removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
   `RTCDataChannel`, `WebTransport`, `EventSource`, `WebSocket`, `Worker`
   and `SharedWorker`, replaces `navigator.sendBeacon` with a function that
   returns `false`, refuses to create `link`, `iframe`, `frame`, `object`,
-  `embed` and `base` elements, and removes such elements that arrive
-  through markup. A panel that builds a `<link>` with `innerHTML` can have
-  the browser act on it before the removal runs.
+  `embed` and `base` elements, however the name is spelled and whether
+  the call is `createElement`, `createElementNS`, `importNode` or
+  `cloneNode`, strips them from a template's content, and watches every
+  shadow root a panel attaches. An element that still arrives through
+  markup is removed after insertion, which a browser that acts on a
+  `<link>` at insertion beats.
 - **A message channel and nothing else.** The player sends the frame
   the events of the declared types, the duration, the tier and the
   playhead, once. The frame can ask the player to seek, if it declared
