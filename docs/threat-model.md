@@ -941,6 +941,40 @@ keeps its fixed `~/.local/bin` link until it moves onto this rule.
 - **No safe directory:** no existing `PATH` directory is written. The fallback is
   `~/.local/bin`, with the one `export` line that adds it to `PATH`.
 
+### The plugin scaffold (`browxai plugin init`)
+
+`browxai plugin init <name>` writes a new plugin package. It is the one `browxai
+plugin` verb that writes outside the workspace, by design: it creates files in a
+directory you name (default `./<name>` under the current directory), because the
+package is yours to edit and publish. It is an operator command, not an MCP tool,
+so no agent tool call reaches it. It opens no connection, runs no process and
+installs nothing.
+
+- **Defends against:** overwriting existing files, writing through a symlink to
+  somewhere else, escaping the chosen directory with `..`, and a name that does
+  something other than name a directory (a Windows device name, a drive-relative
+  path, `~`).
+- **Where it may write.** A new directory, or an existing empty one. A non-empty
+  directory, a file, and a symlink as the target are refused. So is a symlink
+  anywhere between the current directory (or, for an absolute `--dir`, its parent)
+  and the target. A `..` segment, a drive-relative `--dir` such as `C:foo` and a
+  Windows device name (`con`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`, with or
+  without an extension) as a directory name are refused. The package name goes
+  through the same npm name check the plugin loader applies, and the first-party
+  `@browxai/` scope is refused.
+- **How it writes.** Files are created with the exclusive flag, so an existing
+  path is never overwritten or followed. The target's device and inode are
+  compared with the values read at check time right before the first write, and
+  the target and every subdirectory are checked again to be real directories. A
+  failed write removes only what the run created, comparing each file's device and
+  inode before it unlinks it. Once any component of the target has become a
+  symlink, cleanup is skipped and the leftover paths are printed.
+- **What it does not do.** It does not sandbox the plugin it writes: the
+  generated code runs in process with full Node access once installed, like any
+  plugin (see `docs/plugin-governance.md`). It declares no capability and no
+  network access. The printed `cd` and install lines are shell-quoted for the
+  target path.
+
 ### Linux and server installer (`scripts/install.sh`)
 
 `scripts/install.sh` installs a browxai release under `${XDG_DATA_HOME:-$HOME/.local/share}/browxai` on Linux (`x64` and `arm64`) without `sudo`, verifies the artifact before unpacking, and links `browxai` through the `PATH` link rule above. It refuses root (`id -u == 0`), an unowned `$HOME`, shell metacharacters in install paths, and an install directory whose owner or ancestry is writable by another user. It requires `curl` (HTTPS only, TLS 1.2+, final-host allowlist), verifies embedded default SHA-256 constants (or `.sha256` for `--version` / unset placeholders) plus `gh attestation verify` when `gh` is signed in, inspects `tar` entries fail-closed (rejecting hardlinks, devices, FIFOs, and unsafe or ambiguous symlinks), and extracts with `--no-same-owner --no-same-permissions`. It is for people at a terminal; it refuses when `CI` is set, and agents and CI install the npm package.

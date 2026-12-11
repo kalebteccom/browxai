@@ -58,8 +58,9 @@ one of them, and the first `install` in your plugin directory downloads
    - The directory defaults to the package name without its scope, and
      `--dir <path>` picks another. The target must not exist, or must be an
      empty directory. A non-empty directory, a symlink (as the target or on
-     the way to it) and a `..` segment in `--dir` are all refused before
-     anything is written.
+     the way to it), a `..` segment in `--dir`, a Windows device name such
+     as `con` or `nul` and a drive-relative path such as `C:foo` are all
+     refused before anything is written.
 
 2. Read what it wrote.
 

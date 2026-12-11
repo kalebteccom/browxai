@@ -144,7 +144,7 @@ browxai plugin init <name>                # scaffold a new plugin package in ./<
 
 `init` is the one verb that writes outside the workspace: it creates a new
 directory under your current one, refuses a non-empty directory, a symlink and
-a `..` in `--dir`, opens no connection and installs nothing. It is described in
+a `..` in `--dir` (the threat model lists the rest), opens no connection and installs nothing. It is described in
 [Authoring plugins](./plugin-authoring.md).
 
 ## MCP introspection
