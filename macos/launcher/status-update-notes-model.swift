@@ -1,11 +1,14 @@
 // Pure model for the release notes the Updates section shows (RFC 0022 sections
-// 4.3 and 4.8, threat T13). No AppKit. status-update-section.swift puts the
-// result in a read-only plain-text view.
+// 4.3 and 4.8, threat T13). No AppKit. status-update-section.swift draws the
+// result in a read-only text view.
 //
 // The notes are the Release `body`, which anyone who can edit the Release
-// controls. They are treated as untrusted plain text:
-// - Nothing is rendered as Markdown or HTML, and no link in them becomes a link.
-//   The only link is "View on GitHub", built from the tag by the pinned-page rule.
+// controls. They are untrusted text, cleaned here and then read as a small
+// Markdown subset by status-update-markdown-model.swift (headings, lists, bold,
+// italic, code). The cleaning rules:
+// - Nothing is read as HTML, and no link in them becomes a link: the Markdown
+//   reader prints a link as its text and its address. The only link is "Open
+//   release page", built from the tag by the pinned-page rule.
 // - CRLF, a lone CR, U+0085, U+2028 and U+2029 become a newline.
 // - Every other control character goes, except tab: C0, DEL and C1, NUL included.
 // - ANSI escape sequences go whole (CSI and OSC, 7-bit and 8-bit), so no
@@ -205,44 +208,51 @@ func sanitizeReleaseNotes(_ raw: String) -> ReleaseNotesText {
 
 // MARK: - The section's notes
 
-let releaseNotesViewOnGitHubTitle = "View on GitHub"
-let releaseNotesEmptyText = "This release has no notes."
-let releaseNotesUnreadableText = "Browxai cannot show these notes."
-let releaseNotesTruncatedText = "Browxai shortened these notes."
-/// Follows the two lines above when "View on GitHub" is offered.
-let releaseNotesFullTextHint = " View on GitHub has all of them."
-
 /// What the Updates section shows about the offered release's notes.
 struct UpdateReleaseNotes: Equatable {
-    /// The notes, sanitized. Nil when nothing is left to show.
+    /// The notes as plain text (the Markdown read by status-update-markdown-model.swift,
+    /// without its markers). Nil when nothing is left to show.
     let text: String?
+    /// The notes as blocks of styled text, for the view to draw. Empty when `text` is nil.
+    let blocks: [ReleaseNotesBlock]
     /// One line under the text, or in its place: no notes, notes cut short, or
     /// notes that are all removed characters.
     let note: String?
-    /// "View on GitHub", only for a tag the `latest` channel accepts and an
+    /// "Open release page", only for a tag the `latest` channel accepts and an
     /// `html_url` that is that tag's pinned page.
     let viewOnGitHub: CompanionButton?
     /// The VoiceOver label of the text view.
     let accessibilityLabel: String
 }
 
-/// The notes for `offer`, or nil without one.
+/// The notes for `offer` in English, or nil without one.
 func buildUpdateReleaseNotes(_ offer: UpdateOffer?) -> UpdateReleaseNotes? {
+    buildUpdateReleaseNotes(offer, strings: .englishFallback)
+}
+
+/// The notes for `offer`, or nil without one.
+func buildUpdateReleaseNotes(_ offer: UpdateOffer?, strings: AppStrings) -> UpdateReleaseNotes? {
     guard let offer = offer else { return nil }
     var button: CompanionButton? = nil
     if latestChannelTagVersion(offer.tag) != nil, offer.htmlURL == pinnedReleasePageURLString(tag: offer.tag) {
         button = CompanionButton(
-            title: releaseNotesViewOnGitHubTitle, action: .openReleaseNotes(tag: offer.tag), enabled: true)
+            title: strings.text("updates.open-release-page"), action: .openReleaseNotes(tag: offer.tag), enabled: true)
     }
+    // The text is cleaned first (controls, escape sequences, bidi and format
+    // characters, caps), then read as Markdown into blocks. Nothing in either
+    // step makes a link, an image or HTML.
     let clean = sanitizeReleaseNotes(offer.body)
-    let hint = button == nil ? "" : releaseNotesFullTextHint
+    let document = parseReleaseNotesMarkdown(clean.text)
+    let hint = button == nil ? "" : " " + strings.text("updates.notes.full-hint")
+    let cut = clean.truncated || document.truncated
     let note: String?
-    if clean.text.isEmpty {
-        note = clean.truncated ? releaseNotesUnreadableText + hint : releaseNotesEmptyText
+    if document.isEmpty {
+        note = clean.truncated ? strings.text("updates.notes.unreadable") + hint : strings.text("updates.notes.empty")
     } else {
-        note = clean.truncated ? releaseNotesTruncatedText + hint : nil
+        note = cut ? strings.text("updates.notes.truncated") + hint : nil
     }
     return UpdateReleaseNotes(
-        text: clean.text.isEmpty ? nil : clean.text, note: note, viewOnGitHub: button,
-        accessibilityLabel: "Release notes for Browxai \(offer.version)")
+        text: document.isEmpty ? nil : releaseNotesPlainText(document), blocks: document.blocks, note: note,
+        viewOnGitHub: button,
+        accessibilityLabel: strings.text("updates.notes.accessibility", ["version": offer.version]))
 }

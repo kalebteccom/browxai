@@ -153,6 +153,53 @@ func updateCheckRequest(cached: CachedReleaseAnswer?) -> UpdateHTTPRequest {
     return UpdateHTTPRequest(url: updateLatestReleaseURLString, headers: headers)
 }
 
+// MARK: - What an answer without an offer means
+
+/// How an answer that made no offer reads to the person. `evaluateRelease` says
+/// why it offered nothing in a stable code; most codes mean "up to date", and a
+/// few mean the check did not do its job, which the pane must not call "up to
+/// date".
+enum UpdateNoOfferReading: Equatable {
+    /// Nothing newer is offered to this copy, for a reason that needs no action:
+    /// the running version is the latest, or a newer one is held, skipped or
+    /// still inside the 24 hour delay of a scheduled check.
+    case current
+    /// A version at or above the latest has already run on this Mac, so the
+    /// forward-only rule offers nothing, whatever is published.
+    case alreadyRan
+    /// The latest release is newer, but no download for this copy passes the
+    /// checks (missing or renamed asset, a changed address, a bad size or digest).
+    case noDownload
+    /// The answer could not be read as a release, or names a tag that is not a version.
+    case unreadable
+}
+
+/// The reading of a `UpdateDecision.none` code. A code this app does not know is
+/// `unreadable`, so a new refusal is shown as a problem and never as "up to date".
+func updateNoOfferReading(code: String) -> UpdateNoOfferReading {
+    switch code {
+    case "not-newer", "draft", "prerelease", "held", "skipped", "delay":
+        return .current
+    case "not-above-high-water":
+        return .alreadyRan
+    case "no-asset", "no-checksum", "duplicate-asset", "asset-url", "checksum-url", "release-url", "asset-size",
+        "checksum-size", "no-digest", "bad-digest", "bad-checksum-digest":
+        return .noDownload
+    default:
+        return .unreadable
+    }
+}
+
+/// The failure code an answer without an offer makes, or nil when it is not a failure.
+func updateNoOfferFailureCode(_ decision: UpdateDecision) -> String? {
+    guard case .none(let code) = decision else { return nil }
+    switch updateNoOfferReading(code: code) {
+    case .current, .alreadyRan: return nil
+    case .noDownload: return "no-download"
+    case .unreadable: return "unreadable"
+    }
+}
+
 // MARK: - What an answer means
 
 enum UpdateCheckFailure: Equatable {
@@ -291,14 +338,19 @@ func updateStateAfterCheck(
     switch outcome {
     case .answered(let decision, let notModified):
         let result: UpdateCheckResult
-        if notModified {
+        var failuresNow = 0
+        if updateNoOfferFailureCode(decision) != nil {
+            // An answer the check could not use is not "up to date": it backs off like a failure.
+            result = .failed
+            failuresNow = min(failures + 1, maxUpdateFailureCount)
+        } else if notModified {
             result = .notModified
         } else if case .offer = decision {
             result = .available
         } else {
             result = .upToDate
         }
-        next.lastCheck = UpdateLastCheck(at: now, result: result, failures: 0)
+        next.lastCheck = UpdateLastCheck(at: now, result: result, failures: failuresNow)
         if !notModified { next.etag = cache?.etag }
     case .rateLimited, .failed:
         next.lastCheck = UpdateLastCheck(at: now, result: .failed, failures: min(failures + 1, maxUpdateFailureCount))
@@ -320,7 +372,8 @@ func updatePhaseAfterCheck(_ outcome: UpdateCheckOutcome, verifiedVersion: Strin
     switch outcome {
     case .answered(.offer(let offer), _):
         return offer.version == verifiedVersion ? .ready(version: offer.version) : .available(version: offer.version)
-    case .answered(.none, _):
+    case .answered(let decision, _):
+        if let code = updateNoOfferFailureCode(decision) { return .failed(code: code) }
         return .idle
     case .rateLimited:
         return .failed(code: "rate-limited")
