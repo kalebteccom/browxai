@@ -987,6 +987,11 @@ is_temp_root() {
 
 is_browxai_link_target() {
   _iblt_target="$1"
+  # A target with a . or .. segment is never ours: the shape match below reads
+  # the text only. Matches isBrowxaiLinkTarget() in src/setup/command-link.ts.
+  case "$_iblt_target" in
+    */../*|*/..|*/./*) return 1 ;;
+  esac
   case "$_iblt_target" in
     *.app/Contents/Resources/bin/browxai) return 0 ;;
     */.browxai-runtime/bin/browxai) return 0 ;;

@@ -225,10 +225,32 @@ describe("isBrowxaiLinkTarget", () => {
     expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "/data/" }, "/home/ana")).toEqual([
       "/data/browxai",
     ]);
-    for (const bad of ["", "relative/dir", "/data/../etc"]) {
+    for (const bad of ["", "relative/dir", "/data/../etc", "/data/..", "/"]) {
       expect(linuxTarballInstallDirs({ XDG_DATA_HOME: bad }, "/home/ana")).toEqual([
         "/home/ana/.local/share/browxai",
       ]);
+    }
+  });
+
+  it("strips exactly one trailing slash, as install.sh does", () => {
+    expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "/data//" }, "/home/ana")).toEqual([
+      "/data//browxai",
+    ]);
+    expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "//" }, "/home/ana")).toEqual(["//browxai"]);
+    expect(linuxTarballInstallDirs({}, "/home/ana/")).toEqual(["/home/ana/.local/share/browxai"]);
+  });
+
+  it("never recognises a target with a . or .. segment", () => {
+    const dirs = ["/home/ana/.local/share/browxai"];
+    for (const t of [
+      "/home/ana/.local/share/browxai/versions/../../../../usr/local/bin/browxai",
+      "/home/ana/.local/share/browxai/bin/../bin/browxai",
+      "/home/ana/.local/share/browxai/./bin/browxai",
+      "/home/ana/.local/share/browxai/versions/0.28.0/bin/browxai/..",
+      "/x/../Browxai.app/Contents/Resources/bin/browxai",
+      "/usr/lib/node_modules/../node_modules/browxai/dist/cli.js",
+    ]) {
+      expect(isBrowxaiLinkTarget(t, [], dirs), t).toBe(false);
     }
   });
 
