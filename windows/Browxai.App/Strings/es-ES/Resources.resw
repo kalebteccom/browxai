@@ -1684,7 +1684,7 @@
     <value>Browxai abrió una app</value>
   </data>
   <data name="windows.toast.opened-body" xml:space="preserve">
-    <value>Un agente de IA abrió {appName} con tu ajuste de Permitir siempre.</value>
+    <value>Un agente de IA abrió {appName} sin preguntar, según tu lista de Apps de escritorio.</value>
   </data>
   <data name="windows.settings.window-title" xml:space="preserve">
     <value>Ajustes de Browxai</value>
@@ -1861,7 +1861,7 @@
     <value>¿Restablecer la protección de apps guardadas?</value>
   </data>
   <data name="windows.settings.tpm-reset.body" xml:space="preserve">
-    <value>Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de Siempre permitidas para que Browxai cree una protección nueva en tu próximo guardado.</value>
+    <value>Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.</value>
   </data>
   <data name="windows.settings.tpm-reset.bans-note" xml:space="preserve">
     <value>Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.</value>
@@ -1921,7 +1921,7 @@
     <value>No se pudo verificar la protección de permisos guardados en este momento.</value>
   </data>
   <data name="windows.settings.seal.always-allow-hidden-banner" xml:space="preserve">
-    <value>La opción Permitir siempre se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.</value>
+    <value>Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.</value>
   </data>
   <data name="windows.settings.fallback.banner" xml:space="preserve">
     <value>Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.</value>
@@ -1930,7 +1930,7 @@
     <value>Detalles técnicos</value>
   </data>
   <data name="windows.settings.picker.title-allow" xml:space="preserve">
-    <value>Añadir app siempre permitida</value>
+    <value>Añadir app para abrir sin preguntar</value>
   </data>
   <data name="windows.settings.picker.title-ban" xml:space="preserve">
     <value>Bloquear una app de escritorio</value>
@@ -1948,7 +1948,7 @@
     <value>Mostrando las primeras {count} apps instaladas. Filtra para acotar resultados.</value>
   </data>
   <data name="windows.settings.picker.badge-allowed" xml:space="preserve">
-    <value>Ya permitida</value>
+    <value>Abre sin preguntar</value>
   </data>
   <data name="windows.settings.picker.badge-banned" xml:space="preserve">
     <value>Bloqueada</value>
@@ -1957,13 +1957,13 @@
     <value>Acceso amplio</value>
   </data>
   <data name="windows.settings.picker.high-reach-warning" xml:space="preserve">
-    <value>{appName} es {category}. Permitirla otorga a los agentes de IA un acceso amplio en tu equipo.</value>
+    <value>{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.</value>
   </data>
   <data name="windows.settings.picker.select-confirm" xml:space="preserve">
     <value>Seleccionar app</value>
   </data>
   <data name="windows.settings.desktop.allow-subtitle" xml:space="preserve">
-    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello.</value>
+    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.</value>
   </data>
   <data name="windows.settings.desktop.add-allow" xml:space="preserve">
     <value>Añadir app...</value>
@@ -1990,7 +1990,7 @@
     <value>Leer páginas web dentro de apps</value>
   </data>
   <data name="windows.settings.desktop.ax-tree-desc" xml:space="preserve">
-    <value>Permite leer páginas web dentro de las apps siempre permitidas seleccionadas.</value>
+    <value>Permite leer páginas web dentro de las apps seleccionadas que se abren sin preguntar.</value>
   </data>
   <data name="windows.settings.desktop.behavior-title" xml:space="preserve">
     <value>Comportamiento y límites</value>
@@ -2041,7 +2041,7 @@
     <value>Apps de Windows fuera de tu lista</value>
   </data>
   <data name="windows.settings.approvals.desktop-desc" xml:space="preserve">
-    <value>Pregunta cuando un agente quiere usar una app de Windows fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.</value>
+    <value>Pregunta cuando un agente quiere usar una app de Windows que no está configurada para abrir sin preguntar. Al desactivarlo, las apps fuera de esa lista se rechazan sin preguntar.</value>
   </data>
   <data name="windows.settings.approvals.desktop-on-risk" xml:space="preserve">
     <value>Activar esto cambia las apps de Windows no listadas de rechazo automático a una solicitud de aprobación.</value>
@@ -2134,7 +2134,7 @@
     <value>Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-degraded" xml:space="preserve">
-    <value>No se puede guardar Permitir siempre mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.</value>
+    <value>No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-needs-reset" xml:space="preserve">
     <value>La protección de permisos guardados necesita recuperación antes de guardar. Usa Restablecer protección e inténtalo de nuevo.</value>
@@ -2860,7 +2860,7 @@
     <value>Actualizaciones</value>
   </data>
   <data name="windows.settings.general.updates-desc" xml:space="preserve">
-    <value>Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.</value>
+    <value>Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capacidades</value>
@@ -2953,7 +2953,7 @@
     <value>Tiempo de concesión de conexión (ms)</value>
   </data>
   <data name="windows.settings.title.desktop-apps" xml:space="preserve">
-    <value>Apps de escritorio siempre permitidas</value>
+    <value>Apps que se abren sin preguntar</value>
   </data>
   <data name="windows.settings.title.desktop-permaban" xml:space="preserve">
     <value>Apps de escritorio bloqueadas</value>

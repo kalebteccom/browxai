@@ -76,7 +76,7 @@ public sealed partial class DesktopAppsPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.desktop-apps");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
-        AllowTitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.title");
+        AllowTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.title.desktop-apps");
         AllowSubtitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.allow-subtitle");
         AllowEmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.empty");
         var addAllow = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.add-allow");
@@ -227,6 +227,8 @@ public sealed partial class DesktopAppsPane : UserControl
         foreach (var entry in paneSnap.AlwaysAllowEntries)
         {
             var subParts = new List<string> { FormatLastUsed(entry.Id) };
+            if (!string.IsNullOrEmpty(DesktopHighReach.CategoryForWindows(entry.Id)))
+                subParts.Add(LocalizedAppStrings.Render(_strings, "windows.settings.picker.badge-high-reach"));
             if (conflicts.Contains(entry.Id)) subParts.Add(LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.conflictTag"));
             if (entry.Via == DesktopAllowVia.Migrated) subParts.Add(LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.needsVerifyTag"));
             var id = entry.Id;

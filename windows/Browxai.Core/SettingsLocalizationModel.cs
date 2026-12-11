@@ -426,6 +426,20 @@ public static class SettingsLocalizationModel
         return strings.Text("windows.settings.seal.plain-unavailable");
     }
 
+    private static string? TryResolvePlatformNeutralHighReachRiskKey(string? highReachCategory) =>
+        highReachCategory switch
+        {
+            "browser" => "prompt.desktop.risk.browser",
+            "terminal" => "prompt.desktop.risk.terminal",
+            "script-editor" => "prompt.desktop.risk.scriptEditor",
+            "password-manager" => "prompt.desktop.risk.passwordManager",
+            "installer" => "prompt.desktop.risk.installer",
+            "remote-access" => "prompt.desktop.risk.remoteAccess",
+            "file-manager" => "prompt.desktop.risk.fileManager",
+            "unsigned" => "prompt.desktop.risk.unsigned",
+            _ => null,
+        };
+
     public static string FormatHighReachPickerWarning(
         AppStrings strings,
         string rawAppName,
@@ -433,13 +447,22 @@ public static class SettingsLocalizationModel
     {
         ArgumentNullException.ThrowIfNull(strings);
         var safeName = OperatorPromptModel.SanitizeOneLine(rawAppName, OperatorPromptModel.AppNameMaxChars);
+        var riskKey = TryResolvePlatformNeutralHighReachRiskKey(highReachCategory);
+        if (riskKey is not null)
+        {
+            var appParams = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["appName"] = safeName,
+            };
+            return $"{strings.Text(riskKey, appParams)} {strings.Text("windows.settings.widen.allow-app-one", appParams)}";
+        }
         var catKey = highReachCategory switch
         {
             "browser" => "prompt.desktop.category.browser",
             "terminal" => "prompt.desktop.category.terminal",
             "script-editor" => "prompt.desktop.category.scriptEditor",
             "password-manager" => "prompt.desktop.category.passwordManager",
-            "system-tool" => "prompt.desktop.category.systemTool",
+            "system-settings" or "system-tool" => "prompt.desktop.category.systemTool",
             "installer" => "prompt.desktop.category.installer",
             "remote-access" => "prompt.desktop.category.remoteAccess",
             "security" => "prompt.desktop.category.security",
@@ -454,5 +477,25 @@ public static class SettingsLocalizationModel
                 ["appName"] = safeName,
                 ["category"] = strings.Text(catKey),
             });
+    }
+
+    public static string FormatHighReachRiskWarning(
+        AppStrings strings,
+        string rawAppName,
+        string? highReachCategory)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        var safeName = OperatorPromptModel.SanitizeOneLine(rawAppName, OperatorPromptModel.AppNameMaxChars);
+        var riskKey = TryResolvePlatformNeutralHighReachRiskKey(highReachCategory);
+        if (riskKey is not null)
+        {
+            return strings.Text(
+                riskKey,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["appName"] = safeName,
+                });
+        }
+        return FormatHighReachPickerWarning(strings, safeName, highReachCategory);
     }
 }

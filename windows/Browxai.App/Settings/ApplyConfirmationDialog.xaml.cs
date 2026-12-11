@@ -127,11 +127,12 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
 
         if (diff.AddedList.Count > 0 || diff.RemovedList.Count > 0)
         {
+            var showHighReachAllowRisk = string.Equals(diff.SettingId, "desktop.apps", StringComparison.Ordinal);
             // Render EVERY added and removed item individually with zero truncation and zero cap.
             foreach (var added in diff.AddedList)
-                stack.Children.Add(BuildListChangeLine(added, isAdded: true));
+                stack.Children.Add(BuildListChangeLine(added, isAdded: true, showHighReachRisk: showHighReachAllowRisk));
             foreach (var removed in diff.RemovedList)
-                stack.Children.Add(BuildListChangeLine(removed, isAdded: false));
+                stack.Children.Add(BuildListChangeLine(removed, isAdded: false, showHighReachRisk: false));
         }
         else
         {
@@ -159,7 +160,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
         return card;
     }
 
-    private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded)
+    private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded, bool showHighReachRisk)
     {
         var safeLabel = OperatorPromptModel.SanitizeOneLine(item.DisplayName, SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
         var line = LocalizedAppStrings.Render(
@@ -191,9 +192,26 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             };
         }
 
+        var highReachRisk = showHighReachRisk && isAdded && item.IsHighReach
+            ? SettingsLocalizationModel.FormatHighReachRiskWarning(_strings, item.DisplayName, item.HighReachCategory)
+            : null;
+
         if (!item.IsDesktopIdentity || string.IsNullOrWhiteSpace(item.CanonicalId))
         {
-            return primaryText;
+            if (string.IsNullOrEmpty(highReachRisk))
+            {
+                return primaryText;
+            }
+            var riskStack = new StackPanel { Spacing = 2 };
+            riskStack.Children.Add(primaryText);
+            riskStack.Children.Add(new TextBlock
+            {
+                Text = highReachRisk,
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            });
+            return riskStack;
         }
 
         // Security invariant: always display the full untruncated canonical identity (path: or aumid:)
@@ -203,6 +221,16 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             SettingsWindowModel.MaxCanonicalIdentityDisplayChars);
         var stack = new StackPanel { Spacing = 2 };
         stack.Children.Add(primaryText);
+        if (!string.IsNullOrEmpty(highReachRisk))
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = highReachRisk,
+                TextWrapping = TextWrapping.Wrap,
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            });
+        }
         stack.Children.Add(new TextBlock
         {
             Text = fullIdentity,

@@ -924,7 +924,8 @@ export const EN = {
   "windows.toast.pending-title": "Browxai needs your decision",
   "windows.toast.pending-fallback": "Approval requested",
   "windows.toast.opened-title": "Browxai opened an app",
-  "windows.toast.opened-body": "An AI agent opened {appName} using your Always Allowed setting.",
+  "windows.toast.opened-body":
+    "An AI agent opened {appName} without asking, as saved in Desktop Apps.",
 
   // Windows Companion Settings window (W3c1)
   "windows.settings.window-title": "Browxai Settings",
@@ -979,9 +980,9 @@ export const EN = {
   "windows.settings.apply.auth-unavailable":
     "Windows Hello and password verification are unavailable. Nothing was saved.",
   "windows.settings.apply.confirm": "Save changes",
-  "windows.settings.widen.allow-app-one": "Let AI agents open {appName} without asking each time.",
+  "windows.settings.widen.allow-app-one": "Lets AI agents open {appName} without asking each time.",
   "windows.settings.widen.allow-app-many":
-    "Let AI agents open {count} added apps without asking each time.",
+    "Lets AI agents open {count} added apps without asking each time.",
   "windows.settings.widen.unblock-app-one":
     "Remove {appName} from Blocked Apps so AI agents can ask to open it again.",
   "windows.settings.widen.unblock-app-many":
@@ -1000,7 +1001,7 @@ export const EN = {
   "windows.settings.widen.generic-setting": "Widen access controlled by {setting}.",
   "windows.settings.tpm-reset.title": "Reset saved app protection?",
   "windows.settings.tpm-reset.body":
-    "Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your Always Allowed list so Browxai can create fresh protection on your next save.",
+    "Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your list of apps that open without asking so Browxai can create fresh protection on your next save.",
   "windows.settings.tpm-reset.bans-note":
     "Blocked apps on disk, from your launch environment, or built into Browxai stay enforced until you save them again.",
   "windows.settings.tpm-reset.auth-note":
@@ -1031,25 +1032,25 @@ export const EN = {
   "windows.settings.seal.plain-unavailable":
     "Saved permission protection could not be verified right now.",
   "windows.settings.seal.always-allow-hidden-banner":
-    "The Always Allow option is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.",
+    "Saving apps to open without asking is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.",
   "windows.settings.fallback.banner":
     "Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the background service and reload.",
   "windows.settings.technical-details": "Technical details",
-  "windows.settings.picker.title-allow": "Add always allowed app",
+  "windows.settings.picker.title-allow": "Add app to open without asking",
   "windows.settings.picker.title-ban": "Block a desktop app",
   "windows.settings.picker.search-placeholder": "Filter installed apps",
   "windows.settings.picker.loading": "Scanning installed Windows apps...",
   "windows.settings.picker.load-error": "Could not read the list of installed apps. Try again.",
   "windows.settings.picker.truncated":
     "Showing the first {count} installed apps. Filter to narrow results.",
-  "windows.settings.picker.badge-allowed": "Already allowed",
+  "windows.settings.picker.badge-allowed": "Opens without asking",
   "windows.settings.picker.badge-banned": "Blocked",
   "windows.settings.picker.badge-high-reach": "Broad access",
   "windows.settings.picker.high-reach-warning":
-    "{appName} is {category}. Allowing it gives AI agents broad access on your PC.",
+    "{appName} is {category}. Adding it here lets AI agents open it without asking each time and gives broad access on your PC, with a notice on use.",
   "windows.settings.picker.select-confirm": "Select app",
   "windows.settings.desktop.allow-subtitle":
-    "AI agents can open these apps without asking or needing Windows Hello.",
+    "AI agents can open these apps without asking or needing Windows Hello. Any other app not blocked is still allowed and asks for your approval each time an agent tries to open it.",
   "windows.settings.desktop.add-allow": "Add app...",
   "windows.settings.desktop.revoke-all": "Remove all",
   "windows.settings.desktop.add-ban": "Block app...",
@@ -1060,7 +1061,7 @@ export const EN = {
   "windows.settings.desktop.default-app-none": "None selected",
   "windows.settings.desktop.ax-tree-title": "Read web pages inside apps",
   "windows.settings.desktop.ax-tree-desc":
-    "Allow reading web pages inside selected always allowed apps.",
+    "Allow reading web pages inside selected apps that open without asking.",
   "windows.settings.desktop.behavior-title": "Behavior and limits",
   "windows.settings.desktop.quit-on-close": "Quit launched app when session closes",
   "windows.settings.desktop.idle-pause": "Human-first idle pause (ms)",
@@ -1081,7 +1082,7 @@ export const EN = {
     "Windows could not protect the saved file, so Browxai restored your previous backup. Check folder permissions and try again.",
   "windows.settings.approvals.desktop-title": "Windows apps off your list",
   "windows.settings.approvals.desktop-desc":
-    "Asks when an agent wants a Windows app not on your always allowed list. When off, unlisted or broad-access apps are refused with no prompt.",
+    "Asks when an agent wants a Windows app not set to open without asking. When off, apps outside that list are refused with no prompt.",
   "windows.settings.approvals.desktop-on-risk":
     "Turning this on changes unlisted Windows apps from automatic refusal to an approval prompt.",
   "windows.settings.approvals.secret-desc":
@@ -1127,7 +1128,7 @@ export const EN = {
   "windows.settings.err.seal-unreadable":
     "Browxai could not verify saved permission protection. Start the background service, reload, and try again.",
   "windows.settings.err.seal-degraded":
-    "Always Allow cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.",
+    "Apps that open without asking cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.",
   "windows.settings.err.seal-needs-reset":
     "Saved permission protection needs recovery before saving. Use Reset protection and try again.",
   "windows.settings.err.seal-stale":
@@ -1476,7 +1477,7 @@ export const EN = {
   "windows.settings.general.command-desc": "Manage the browxai command for new terminal windows.",
   "windows.settings.general.updates-title": "Updates",
   "windows.settings.general.updates-desc":
-    "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
+    "Microsoft Store installs update automatically through the Store. Standalone copies stay on the version you installed.",
   "windows.settings.title.capabilities-enabled": "Capabilities",
   "windows.settings.title.approvals-confirm-required": "Confirmation checks",
   "windows.settings.title.sites-allowed-origins": "Allowed sites",
@@ -1507,7 +1508,7 @@ export const EN = {
   "windows.settings.title.attach-claim-existing": "Claim existing tabs on attach",
   "windows.settings.title.attach-pool-max": "Attach pool limit",
   "windows.settings.title.attach-lease-ttl-ms": "Attach lease timeout (ms)",
-  "windows.settings.title.desktop-apps": "Always allowed desktop apps",
+  "windows.settings.title.desktop-apps": "Apps that open without asking",
   "windows.settings.title.desktop-permaban": "Blocked desktop apps",
   "windows.settings.title.desktop-default-app": "Default desktop app",
   "windows.settings.title.desktop-ax-tree-apps": "Read web pages inside desktop apps",

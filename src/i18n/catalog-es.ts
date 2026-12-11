@@ -946,7 +946,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.toast.pending-title": "Browxai necesita tu decisión",
   "windows.toast.pending-fallback": "Se solicitó aprobación",
   "windows.toast.opened-title": "Browxai abrió una app",
-  "windows.toast.opened-body": "Un agente de IA abrió {appName} con tu ajuste de Permitir siempre.",
+  "windows.toast.opened-body":
+    "Un agente de IA abrió {appName} sin preguntar, según tu lista de Apps de escritorio.",
 
   // Ventana de Ajustes de Windows (W3c1, español internacional con tuteo)
   "windows.settings.window-title": "Ajustes de Browxai",
@@ -1025,7 +1026,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.widen.generic-setting": "Amplía el acceso controlado por {setting}.",
   "windows.settings.tpm-reset.title": "¿Restablecer la protección de apps guardadas?",
   "windows.settings.tpm-reset.body":
-    "Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de Siempre permitidas para que Browxai cree una protección nueva en tu próximo guardado.",
+    "Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.",
   "windows.settings.tpm-reset.bans-note":
     "Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.",
   "windows.settings.tpm-reset.auth-note":
@@ -1060,11 +1061,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.seal.plain-unavailable":
     "No se pudo verificar la protección de permisos guardados en este momento.",
   "windows.settings.seal.always-allow-hidden-banner":
-    "La opción Permitir siempre se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.",
+    "Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.",
   "windows.settings.fallback.banner":
     "Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.",
   "windows.settings.technical-details": "Detalles técnicos",
-  "windows.settings.picker.title-allow": "Añadir app siempre permitida",
+  "windows.settings.picker.title-allow": "Añadir app para abrir sin preguntar",
   "windows.settings.picker.title-ban": "Bloquear una app de escritorio",
   "windows.settings.picker.search-placeholder": "Filtrar apps instaladas",
   "windows.settings.picker.loading": "Buscando apps instaladas de Windows...",
@@ -1072,14 +1073,14 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "No se pudo leer la lista de apps instaladas. Inténtalo de nuevo.",
   "windows.settings.picker.truncated":
     "Mostrando las primeras {count} apps instaladas. Filtra para acotar resultados.",
-  "windows.settings.picker.badge-allowed": "Ya permitida",
+  "windows.settings.picker.badge-allowed": "Abre sin preguntar",
   "windows.settings.picker.badge-banned": "Bloqueada",
   "windows.settings.picker.badge-high-reach": "Acceso amplio",
   "windows.settings.picker.high-reach-warning":
-    "{appName} es {category}. Permitirla otorga a los agentes de IA un acceso amplio en tu equipo.",
+    "{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.",
   "windows.settings.picker.select-confirm": "Seleccionar app",
   "windows.settings.desktop.allow-subtitle":
-    "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello.",
+    "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.",
   "windows.settings.desktop.add-allow": "Añadir app...",
   "windows.settings.desktop.revoke-all": "Quitar todas",
   "windows.settings.desktop.add-ban": "Bloquear app...",
@@ -1090,7 +1091,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.desktop.default-app-none": "Ninguna seleccionada",
   "windows.settings.desktop.ax-tree-title": "Leer páginas web dentro de apps",
   "windows.settings.desktop.ax-tree-desc":
-    "Permite leer páginas web dentro de las apps siempre permitidas seleccionadas.",
+    "Permite leer páginas web dentro de las apps seleccionadas que se abren sin preguntar.",
   "windows.settings.desktop.behavior-title": "Comportamiento y límites",
   "windows.settings.desktop.quit-on-close": "Cerrar la app abierta al terminar la sesión",
   "windows.settings.desktop.idle-pause": "Pausa por actividad humana (ms)",
@@ -1111,7 +1112,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Windows no pudo proteger el archivo guardado, así que Browxai restauró tu copia de seguridad anterior. Revisa los permisos de la carpeta e inténtalo de nuevo.",
   "windows.settings.approvals.desktop-title": "Apps de Windows fuera de tu lista",
   "windows.settings.approvals.desktop-desc":
-    "Pregunta cuando un agente quiere usar una app de Windows fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.",
+    "Pregunta cuando un agente quiere usar una app de Windows que no está configurada para abrir sin preguntar. Al desactivarlo, las apps fuera de esa lista se rechazan sin preguntar.",
   "windows.settings.approvals.desktop-on-risk":
     "Activar esto cambia las apps de Windows no listadas de rechazo automático a una solicitud de aprobación.",
   "windows.settings.approvals.secret-desc":
@@ -1158,7 +1159,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.err.seal-unreadable":
     "Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.",
   "windows.settings.err.seal-degraded":
-    "No se puede guardar Permitir siempre mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.",
+    "No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.",
   "windows.settings.err.seal-needs-reset":
     "La protección de permisos guardados necesita recuperación antes de guardar. Usa Restablecer protección e inténtalo de nuevo.",
   "windows.settings.err.seal-stale":
@@ -1517,7 +1518,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Gestiona el comando browxai para nuevas ventanas de terminal.",
   "windows.settings.general.updates-title": "Actualizaciones",
   "windows.settings.general.updates-desc":
-    "Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.",
+    "Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.",
   "windows.settings.title.capabilities-enabled": "Capacidades",
   "windows.settings.title.approvals-confirm-required": "Comprobaciones de confirmación",
   "windows.settings.title.sites-allowed-origins": "Sitios permitidos",
@@ -1548,7 +1549,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.title.attach-claim-existing": "Reclamar pestañas existentes al conectar",
   "windows.settings.title.attach-pool-max": "Límite del grupo de conexión",
   "windows.settings.title.attach-lease-ttl-ms": "Tiempo de concesión de conexión (ms)",
-  "windows.settings.title.desktop-apps": "Apps de escritorio siempre permitidas",
+  "windows.settings.title.desktop-apps": "Apps que se abren sin preguntar",
   "windows.settings.title.desktop-permaban": "Apps de escritorio bloqueadas",
   "windows.settings.title.desktop-default-app": "App de escritorio predeterminada",
   "windows.settings.title.desktop-ax-tree-apps": "Leer páginas web dentro de apps de escritorio",

@@ -1817,7 +1817,7 @@ public static class OperatorPromptModel
     }
 
     public static string PersistSavedNotice(string appName) =>
-        $"{SanitizeOneLine(appName, AppNameMaxChars)} was added to Always Allowed Apps.";
+        $"{SanitizeOneLine(appName, AppNameMaxChars)} was added to apps that open without asking.";
 
     public static string PersistFailedNotice(string appName) =>
         $"Allowed {SanitizeOneLine(appName, AppNameMaxChars)} once, but couldn't save it. Next time will ask.";
