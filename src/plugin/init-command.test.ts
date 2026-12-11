@@ -265,7 +265,9 @@ describe("plugin init: generated tree", () => {
     expect(await init("@acme/browxai-plugin-notes")).toBe(0);
     const root = join(cwd, "browxai-plugin-notes");
     for (const file of tree(root)) {
-      expect(readFileSync(join(root, file), "utf8"), file).not.toMatch(/[–—]/);
+      expect(readFileSync(join(root, file), "utf8"), file).not.toMatch(
+        new RegExp("[\\u2013\\u2014]"),
+      );
     }
   });
 
