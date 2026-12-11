@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import {
   decideCommandLink,
   isBrowxaiLinkTarget,
+  linuxTarballInstallDirs,
   type CommandAtEntry,
   type CommandLinkInput,
   type CommandLinkOutcome,
@@ -87,6 +88,7 @@ function probeCommandAt(
   dir: string,
   ownRealPaths: readonly string[],
   runtimeDirs: readonly string[],
+  installDirs: readonly string[],
 ): CommandAtEntry {
   const full = join(dir, COMMAND_NAME);
   let st: Stats;
@@ -110,7 +112,7 @@ function probeCommandAt(
   let targetKind: LinkTargetKind;
   if (ownRealPaths.includes(targetReal) || ownRealPaths.includes(absTarget)) {
     targetKind = "this";
-  } else if (isBrowxaiLinkTarget(absTarget, [...runtimeDirs])) {
+  } else if (isBrowxaiLinkTarget(absTarget, [...runtimeDirs], installDirs)) {
     targetKind = "browxai";
   } else {
     targetKind = "foreign";
@@ -123,6 +125,7 @@ function probeOneEntry(
   me: number,
   ownRealPaths: readonly string[],
   runtimeDirs: readonly string[],
+  installDirs: readonly string[],
 ): PathEntryFacts {
   if (entry === "" || !entry.startsWith("/")) {
     return {
@@ -180,7 +183,7 @@ function probeOneEntry(
     writable: canWriteDir(resolved),
     ancestorWritableByOther: ancestorWritableByOther(resolved, me),
     homebrewBin: HOMEBREW_BINS.has(resolved) || HOMEBREW_BINS.has(entry),
-    command: probeCommandAt(resolved, ownRealPaths, runtimeDirs),
+    command: probeCommandAt(resolved, ownRealPaths, runtimeDirs, installDirs),
   };
 }
 
@@ -192,6 +195,9 @@ export interface CommandLinkProbeParams {
   readonly bundle?: string;
   readonly caskManaged?: boolean;
   readonly runtimeDirs?: readonly string[];
+  /** Linux release tarball install directories. Default: the one the installer
+   *  uses for this user (`$XDG_DATA_HOME/browxai` or `<home>/.local/share/browxai`). */
+  readonly installDirs?: readonly string[];
 }
 
 /** Probe PATH and run `decideCommandLink`. */
@@ -199,8 +205,11 @@ export function evaluateCommandLink(params: CommandLinkProbeParams): CommandLink
   const me = process.getuid?.() ?? -1;
   const rawEntries = (params.pathValue ?? "").split(":");
   const runtimeDirs = params.runtimeDirs ?? [];
+  const installDirs = params.installDirs ?? linuxTarballInstallDirs(process.env, params.home);
   const input: CommandLinkInput = {
-    entries: rawEntries.map((e) => probeOneEntry(e, me, params.ownRealPaths, runtimeDirs)),
+    entries: rawEntries.map((e) =>
+      probeOneEntry(e, me, params.ownRealPaths, runtimeDirs, installDirs),
+    ),
     home: realOr(params.home),
     ...(params.workspace ? { workspace: realOr(params.workspace) } : {}),
     ...(params.bundle ? { bundle: realOr(params.bundle) } : {}),

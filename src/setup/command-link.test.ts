@@ -6,6 +6,7 @@ import {
   decideCommandLink,
   entryEligibility,
   isBrowxaiLinkTarget,
+  linuxTarballInstallDirs,
   type CommandLinkInput,
   type PathEntryFacts,
 } from "./command-link.js";
@@ -200,6 +201,57 @@ describe("isBrowxaiLinkTarget", () => {
     expect(isBrowxaiLinkTarget("/Users/ana/.browxai-runtime/bin/browxai")).toBe(true);
     expect(isBrowxaiLinkTarget("/usr/local/lib/node_modules/browxai/dist/cli.js")).toBe(true);
     expect(isBrowxaiLinkTarget("/srv/rt/bin/browxai", ["/srv/rt/"])).toBe(true);
+  });
+
+  it("recognises the Linux tarball's bin, current and versions links under an install dir", () => {
+    const dirs = ["/home/ana/.local/share/browxai"];
+    for (const t of [
+      "/home/ana/.local/share/browxai/bin/browxai",
+      "/home/ana/.local/share/browxai/current/bin/browxai",
+      "/home/ana/.local/share/browxai/versions/0.28.0/bin/browxai",
+    ]) {
+      expect(isBrowxaiLinkTarget(t, [], dirs), t).toBe(true);
+      expect(isBrowxaiLinkTarget(t), t).toBe(false);
+    }
+    expect(isBrowxaiLinkTarget("/home/ana/.local/share/browxai/bin/other", [], dirs)).toBe(false);
+    expect(isBrowxaiLinkTarget("/home/bob/.local/share/browxai/bin/browxai", [], dirs)).toBe(false);
+    expect(
+      isBrowxaiLinkTarget("/home/ana/.local/share/browxai/versions/bin/browxai", [], dirs),
+    ).toBe(false);
+  });
+
+  it("finds the tarball install dir the way install.sh does", () => {
+    expect(linuxTarballInstallDirs({}, "/home/ana")).toEqual(["/home/ana/.local/share/browxai"]);
+    expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "/data/" }, "/home/ana")).toEqual([
+      "/data/browxai",
+    ]);
+    for (const bad of ["", "relative/dir", "/data/../etc", "/data/..", "/"]) {
+      expect(linuxTarballInstallDirs({ XDG_DATA_HOME: bad }, "/home/ana")).toEqual([
+        "/home/ana/.local/share/browxai",
+      ]);
+    }
+  });
+
+  it("strips exactly one trailing slash, as install.sh does", () => {
+    expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "/data//" }, "/home/ana")).toEqual([
+      "/data//browxai",
+    ]);
+    expect(linuxTarballInstallDirs({ XDG_DATA_HOME: "//" }, "/home/ana")).toEqual(["//browxai"]);
+    expect(linuxTarballInstallDirs({}, "/home/ana/")).toEqual(["/home/ana/.local/share/browxai"]);
+  });
+
+  it("never recognises a target with a . or .. segment", () => {
+    const dirs = ["/home/ana/.local/share/browxai"];
+    for (const t of [
+      "/home/ana/.local/share/browxai/versions/../../../../usr/local/bin/browxai",
+      "/home/ana/.local/share/browxai/bin/../bin/browxai",
+      "/home/ana/.local/share/browxai/./bin/browxai",
+      "/home/ana/.local/share/browxai/versions/0.28.0/bin/browxai/..",
+      "/x/../Browxai.app/Contents/Resources/bin/browxai",
+      "/usr/lib/node_modules/../node_modules/browxai/dist/cli.js",
+    ]) {
+      expect(isBrowxaiLinkTarget(t, [], dirs), t).toBe(false);
+    }
   });
 
   it("refuses anything else", () => {

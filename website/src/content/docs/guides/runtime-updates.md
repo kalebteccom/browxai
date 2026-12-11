@@ -414,7 +414,8 @@ Every `runtime` command refuses, changes nothing and exits 2 when:
 - the runtime directory is inside the workspace, or the workspace is inside it;
 - the directory has files but no `layout.json`;
 - `layout.json` comes from a newer browxai (`status` still reports);
-- browxai runs from the signed macOS app.
+- browxai runs from the signed macOS app;
+- browxai runs from the Linux release tarball (the `install.sh` install) and `BROWX_RUNTIME_NODE` is not set.
 
 Exit codes: 0 ok, 1 a failed check or an internal error, 2 usage or a refused context,
 3 the npm registry could not be reached.
@@ -427,6 +428,14 @@ The app updates with `brew upgrade --cask browxai`, and every `runtime` command
 run from it says so and exits 2. A runtime and the app can live on the same
 machine: client entries name absolute paths, so each entry runs the one it
 names.
+
+## The Linux release tarball
+
+A copy installed by `install.sh` bundles its own Node, which ships no npm, so
+`browxai runtime install` cannot work there. Every `runtime` command run from it
+exits 2 and says to re-run `install.sh`, which swaps the new version in place. The
+`runtime` row of `browxai doctor` reads `Linux release tarball (<version>)`. To manage an npm runtime on a
+host that has Node and npm, set `BROWX_RUNTIME_NODE` to that node, or install browxai with npm.
 
 ## Windows
 

@@ -1,0 +1,73 @@
+#!/bin/sh
+# Stub `gh` for the Linux installer container test (RFC 0026, slice N4).
+#
+# It answers the three calls scripts/install.sh makes, logs each one, and refuses
+# an attestation call whose arguments differ from what the release pins:
+#
+#   gh attestation verify --help
+#   gh auth status --hostname github.com
+#   gh attestation verify FILE --repo R --signer-workflow W --source-ref S
+#
+# Environment: GH_STUB_LOG (file, required), GH_STUB_VERSION (X.Y.Z the install
+# expects, required), GH_STUB_MODE (pass, the default, or fail). Test code only.
+
+set -u
+
+log="${GH_STUB_LOG:?GH_STUB_LOG is not set}"
+want_version="${GH_STUB_VERSION:?GH_STUB_VERSION is not set}"
+mode="${GH_STUB_MODE:-pass}"
+
+printf '%s\n' "$*" >>"$log"
+
+bad() {
+  printf 'stub gh: %s\n' "$1" >&2
+  exit 64
+}
+
+if [ "$#" -eq 3 ] && [ "$1" = attestation ] && [ "$2" = verify ] && [ "$3" = --help ]; then
+  cat <<'EOF'
+Verify the integrity and provenance of an artifact using its associated cryptographically signed attestations.
+
+FLAGS
+      --repo string                  Repository name in the format <owner>/<repo>
+      --signer-workflow string       Enforce that the workflow that signed the attestation matches the provided value ([host/]<owner>/<repo>/<path>/<to>/<workflow>)
+      --source-ref string            Enforce that the git ref associated with the source repository matches the provided value
+EOF
+  exit 0
+fi
+
+if [ "$#" -eq 4 ] && [ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --hostname ] && [ "$4" = github.com ]; then
+  exit 0
+fi
+
+if [ "$#" -eq 9 ] && [ "$1" = attestation ] && [ "$2" = verify ]; then
+  file="$3"
+  [ "$4" = --repo ] || bad "expected --repo as argument 4, got $4"
+  [ "$5" = kalebteccom/browxai ] || bad "--repo is $5"
+  [ "$6" = --signer-workflow ] || bad "expected --signer-workflow as argument 6, got $6"
+  # gh documents [host/]<owner>/<repo>/<path>/<to>/<workflow>: no URL scheme.
+  case "$7" in
+    *://*) bad "--signer-workflow carries a URL scheme: $7" ;;
+  esac
+  printf '%s\n' "$7" | grep -Eq '^([A-Za-z0-9.-]+/)?[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[^ ]+\.ya?ml$' \
+    || bad "--signer-workflow is not [host/]<owner>/<repo>/<path>: $7"
+  case "$7" in
+    *kalebteccom/browxai/.github/workflows/release.yml) ;;
+    *) bad "--signer-workflow does not name release.yml: $7" ;;
+  esac
+  [ "$8" = --source-ref ] || bad "expected --source-ref as argument 8, got $8"
+  [ "$9" = "refs/tags/v${want_version}" ] || bad "--source-ref is $9, expected refs/tags/v${want_version}"
+  [ -f "$file" ] || bad "no artifact at $file"
+  case "${file##*/}" in
+    "browxai-${want_version}-linux-"*.tar.gz) ;;
+    *) bad "unexpected artifact name ${file##*/}" ;;
+  esac
+  if [ "$mode" = fail ]; then
+    printf 'stub gh: attestation verification failed on purpose\n' >&2
+    exit 1
+  fi
+  printf 'Loaded digest sha256 for file://%s\n' "$file"
+  exit 0
+fi
+
+bad "unexpected call: $*"

@@ -909,6 +909,11 @@ signatures` for good, and makes at most 6 registry contacts and 2 applies a day.
   policy, like the other settings, comes only from `runtime.json`.
 - **The signed macOS app** never runs runtime code: every `runtime` command exits 2
   inside it.
+- **The Linux release tarball** is not a runtime: its bundled node has no npm, so
+  every `runtime` command exits 2 inside it unless `BROWX_RUNTIME_NODE` is set, and
+  the install updates by re-running `install.sh` (the checks in rows I1 to I4 and
+  L1 to L7). The `browxai` link that `install.sh` makes counts as browxai's own to
+  `browxai setup` and `doctor --fix`, so switching between the two replaces it.
 
 ### The `browxai` command link on `PATH`
 

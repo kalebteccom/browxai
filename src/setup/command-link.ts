@@ -208,13 +208,49 @@ export function decideCommandLink(input: CommandLinkInput): CommandLinkOutcome {
   };
 }
 
+/** The Linux release tarball install directory, mirroring `resolve_home` and
+ *  `resolve_data_home` in scripts/install.sh character for character: one trailing
+ *  slash comes off HOME and off XDG_DATA_HOME, and `$XDG_DATA_HOME/browxai` is used
+ *  when that value is absolute, has no `..` segment and is not empty after the
+ *  strip. Otherwise it is `<home>/.local/share/browxai`. Pure. */
+export function linuxTarballInstallDirs(env: { XDG_DATA_HOME?: string }, home: string): string[] {
+  const xdg = env.XDG_DATA_HOME ?? "";
+  if (xdg.startsWith("/") && !xdg.endsWith("/..") && !xdg.includes("/../")) {
+    const stripped = xdg.endsWith("/") ? xdg.slice(0, -1) : xdg;
+    if (stripped !== "") return [`${stripped}/browxai`];
+  }
+  return [`${home.endsWith("/") ? home.slice(0, -1) : home}/.local/share/browxai`];
+}
+
 /** Whether a link target has the shape of a browxai install: the app's bundled
- *  wrapper, the runtime launcher, or the npm package's bin. Shape only, so a
- *  dangling link to a removed install still counts. The app bundle's id is a
- *  probe's check, not this one's. */
-export function isBrowxaiLinkTarget(target: string, runtimeDirs: string[] = []): boolean {
+ *  wrapper, the runtime launcher, the npm package's bin, or the Linux release
+ *  tarball's `bin`, `current/bin` and `versions/<v>/bin` under `installDirs`
+ *  (RFC 0026). Shape only, so a dangling link to a removed install still counts.
+ *  The app bundle's id is a probe's check, not this one's.
+ *
+ *  scripts/install.sh `is_browxai_link_target` answers the same question for the
+ *  same targets, and test/scripts/command-link-parity.test.ts keeps the two in
+ *  step. The Swift and C# ports take no `installDirs`: they never see a Linux
+ *  install.
+ *
+ *  A target with a `.` or `..` segment (`/./`, `/../` or a trailing `/..`) is never
+ *  browxai's. The shape match reads text only, so `versions/../../../usr/bin/x`
+ *  would otherwise pass it. */
+export function isBrowxaiLinkTarget(
+  target: string,
+  runtimeDirs: string[] = [],
+  installDirs: readonly string[] = [],
+): boolean {
+  if (target.includes("/../") || target.includes("/./") || target.endsWith("/..")) return false;
   if (/\.app\/Contents\/Resources\/bin\/browxai$/.test(target)) return true;
   if (/\/\.browxai-runtime\/bin\/browxai$/.test(target)) return true;
   if (/\/node_modules\/browxai\/dist\/cli\.js$/.test(target)) return true;
-  return runtimeDirs.some((dir) => target === `${dir.replace(/\/+$/, "")}/bin/browxai`);
+  if (runtimeDirs.some((dir) => target === `${dir.replace(/\/+$/, "")}/bin/browxai`)) return true;
+  return installDirs.some((root) => {
+    if (target === `${root}/bin/browxai` || target === `${root}/current/bin/browxai`) return true;
+    const prefix = `${root}/versions/`;
+    if (!target.startsWith(prefix)) return false;
+    // `versions/*/bin/browxai` in a shell `case` pattern: `*` crosses `/` and may be empty.
+    return target.slice(prefix.length).endsWith("/bin/browxai");
+  });
 }

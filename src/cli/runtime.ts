@@ -7,6 +7,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { realSystem } from "./init-clients.js";
+import { linuxTarballInstall, linuxTarballRuntimeMessage } from "./linux-tarball.js";
 import { runningAppBundle } from "./macos-app.js";
 import { parseRuntimeArgs, RUNTIME_USAGE, type RuntimeArgs } from "./runtime-args.js";
 import { systemAgent, type AgentPort } from "./runtime-agent.js";
@@ -78,6 +79,16 @@ export async function runRuntime(args: readonly string[], deps: RuntimeDeps = {}
     return 2;
   }
   const ctx = deps.ctx ?? realContext();
+  // A Linux release tarball install (RFC 0026) updates by re-running install.sh.
+  // Its bundled node ships no npm, so the runtime verbs have nothing to work with
+  // unless BROWX_RUNTIME_NODE names a node that does.
+  if (!ctx.env.BROWX_RUNTIME_NODE?.trim()) {
+    const tarball = linuxTarballInstall({ env: ctx.env, selfCli: deps.selfCli ?? selfCliPath() });
+    if (tarball) {
+      io.err(linuxTarballRuntimeMessage(tarball));
+      return 2;
+    }
+  }
   const dir = resolveRuntimeDir(ctx, parsed.verb === "install" ? parsed.dir : undefined);
   if ("error" in dir) return refuse(io, dir.error);
   const checked = inspectRuntime(dir.dir, ctx, parsed.verb !== "status");
