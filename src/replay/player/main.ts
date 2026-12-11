@@ -7,6 +7,15 @@
 // (what a CI job hands a reviewer to double-click), or it is dropped onto the
 // page. Both land in the same `load()`.
 
+import {
+  describeRefusals,
+  loadPanelText,
+  mergePanels,
+  PANELS_SLOT_ID,
+  readPanels,
+  type PanelRefusal,
+} from "../panel-loader.js";
+import type { PanelManifest } from "../panel-manifest.js";
 import { openArtifact, type OpenProgress } from "./artifact-open.js";
 import {
   buildTimeline,
@@ -22,6 +31,7 @@ import { coveragePanel } from "./panels/coverage-panel.js";
 import { indexEvents } from "./panels/event-index.js";
 import { networkPanel } from "./panels/network-panel.js";
 import { mountPanels, type PanelHost } from "./panels/panel-host.js";
+import { sandboxedPanel } from "./panels/sandbox-panel.js";
 import { wsPanel } from "./panels/ws-panel.js";
 import { ReplayStage } from "./replay-stage.js";
 import {
@@ -31,6 +41,8 @@ import {
   renderError,
   renderMeta,
   renderPlayhead,
+  clearNotice,
+  renderNotice,
   renderProgress,
   renderStepDetail,
   renderSteps,
@@ -51,11 +63,50 @@ interface Session {
   skipIdle: boolean;
 }
 
+/** Manifest panels the player will mount: the ones embedded in the file, plus
+ *  any dropped on it. A panel dropped before an artifact is open waits here. */
+let manifestPanels: readonly PanelManifest[] = [];
+let refusedPanels: readonly PanelRefusal[] = [];
+/** The open session, so a panel dropped after load can join it. */
+let current: Session | undefined;
+
+function reportPanelRefusals(shell: Shell): void {
+  if (refusedPanels.length === 0) {
+    clearNotice(shell);
+    return;
+  }
+  renderNotice(
+    shell,
+    "Some panels were refused.",
+    `${describeRefusals(refusedPanels)}\nThe other panels and the replay are unaffected.`,
+  );
+}
+
+/** A dropped `.json` is a panel manifest. It is validated like any other, and a
+ *  refusal is shown on the page and nowhere else: the replay keeps playing. */
+async function takePanel(shell: Shell, file: File): Promise<void> {
+  const text = await file.text();
+  const set = mergePanels(manifestPanels, [{ name: file.name, result: loadPanelText(text) }]);
+  const added = set.panels.slice(manifestPanels.length);
+  refusedPanels = set.refused;
+  manifestPanels = set.panels;
+  for (const manifest of added) current?.panels?.add(sandboxedPanel(manifest));
+  reportPanelRefusals(shell);
+  if (added[0]) renderProgress(shell, `Panel "${added[0].title}" added.`);
+}
+
 function decodeBase64(text: string): Uint8Array {
   const binary = atob(text.replace(/\s+/g, ""));
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
+}
+
+function embeddedPanels(): void {
+  const text = document.getElementById(PANELS_SLOT_ID)?.textContent ?? "";
+  const set = readPanels(text);
+  manifestPanels = set.panels;
+  refusedPanels = set.refused;
 }
 
 function embeddedArtifact(): Uint8Array | undefined {
@@ -203,7 +254,13 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     tabs: shell.panelTabs,
     body: shell.panelBody,
     index: indexEvents(artifact.events),
-    panels: [networkPanel(), wsPanel(), consolePanel(), coveragePanel()],
+    panels: [
+      networkPanel(),
+      wsPanel(),
+      consolePanel(),
+      coveragePanel(),
+      ...manifestPanels.map(sandboxedPanel),
+    ],
     seekTo: (t) => seek(shell, session, t),
     tier: artifact.manifest.tier,
   });
@@ -212,6 +269,8 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
   wireSteps(shell, session);
   wireTransport(shell, session);
   seek(shell, session, 0);
+  reportPanelRefusals(shell);
+  current = session;
   renderProgress(shell, `${artifact.events.length.toLocaleString()} events`);
   shell.dropzone.hidden = true;
   setState(shell, "ready");
@@ -220,6 +279,16 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
 function wireInput(shell: Shell): void {
   const take = (file: File | undefined): void => {
     if (!file) return;
+    if (/\.json$/i.test(file.name)) {
+      void takePanel(shell, file).catch((err: unknown) =>
+        renderNotice(
+          shell,
+          "Could not read that panel.",
+          err instanceof Error ? err.message : String(err),
+        ),
+      );
+      return;
+    }
     void file
       .arrayBuffer()
       .then((buf) => load(shell, new Uint8Array(buf)))
@@ -245,6 +314,7 @@ function wireInput(shell: Shell): void {
 export function start(): void {
   const shell = bindShell();
   wireInput(shell);
+  embeddedPanels();
   const embedded = embeddedArtifact();
   if (!embedded) {
     setState(shell, "empty");

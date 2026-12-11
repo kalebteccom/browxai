@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "element-targets",
+  "title": "Elements",
+  "version": "1.0.0",
+  "description": "The page elements the agent acted on, in order. Rows already played are dimmed, the row at the playhead is marked, and a click seeks the replay and shows the target in full.",
+  "data": { "eventTypes": ["action/call"], "minTier": "actions" },
+  "extensionPoints": ["list", "details", "playhead-marker", "seek-on-select"]
+}
