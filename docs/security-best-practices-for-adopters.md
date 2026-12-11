@@ -38,7 +38,7 @@ Everything else browxai ships (capability gates, the origin allow/blocklist, con
 
 So for any deployment where you did not write every plugin yourself, or where an off-by-default capability is on, put the process inside something the OS enforces:
 
-- Run in an ephemeral container or VM. [`deploy/Dockerfile`](https://github.com/kalebteccom/browxai/blob/main/deploy/Dockerfile) is a working starting point: Playwright's base image, a non-root user, `--ignore-scripts`, and a workspace volume.
+- Run in an ephemeral container or VM. [`deploy/Dockerfile`](https://github.com/kalebteccom/browxai/blob/main/deploy/Dockerfile) is a working starting point: Playwright's base image, a non-root user, `--ignore-scripts`, and a workspace volume. [`deploy/compose.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.yaml) runs it with a read-only root filesystem, no capabilities and no published port.
 - Run as a non-root user. The reference Dockerfile already does.
 - Set `BROWX_HEADLESS=1`. A container has no display and browxai launches headed unless told otherwise. The reference Dockerfile sets it.
 - Give the container no route to your local network. A plugin or a page that reaches your internal services is the lateral-movement case, and network policy is where you stop it.

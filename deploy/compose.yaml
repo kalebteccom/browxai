@@ -65,10 +65,11 @@ services:
       # so it has to keep read, navigation, action and human. Add one only for a
       # job that needs it (file-io for screenshots), and read the threat model first.
       BROWX_CAPABILITIES: read,navigation,action,human
-      # Chromium's own OS sandbox. The container has no capabilities and the default
-      # seccomp profile, which is not enough for it to start. "auto" would pick
-      # --no-sandbox here too and print one warning, so "off" says that on purpose.
-      # "on" would make every launch fail. The container is the boundary around page
+      # Chromium's own OS sandbox. In a container "auto" launches with --no-sandbox
+      # and prints one warning, so "off" says that is on purpose. "on" refuses a
+      # launch that cannot start the sandbox, and this container grants nothing
+      # extra to start one with (no capabilities, Docker's default seccomp profile),
+      # so it is not verified here. The container is the boundary around page
       # content. See "Sandbox flags and shared memory" in the guide.
       BROWX_CHROMIUM_SANDBOX: "off"
       # Where `browxai bridge`, `tools` and `call` find the daemon.

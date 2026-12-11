@@ -8,6 +8,15 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- A reference compose file, `deploy/compose.yaml`. It builds the reference image at a browxai version you name (`BROWXAI_VERSION` has no default) and runs one `browxai serve --socket` daemon from it. The container runs as the image's non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, a 512 MB tmpfs for `/tmp` and a named volume for the workspace. It publishes no port, holds no secret, and sets the default capability set (`read,navigation,action,human`) and `BROWX_CHROMIUM_SANDBOX=off` on purpose. An MCP client starts the stdio bridge inside it with `docker exec -i browxai-reference browxai bridge`. The containers guide has a new section for it. No tool, capability or default changed.
+- A release smoke test for that image, `test/scripts/reference-deployment-smoke.sh --version X.Y.Z`, and a `reference-deployment-smoke` workflow that runs it from the Actions tab. It builds the image from the published package, runs one named container with the compose file's settings, and checks `browxai --version`, `browxai doctor --json` (the `runtime` and `node` rows must be ok, every other row is printed only) and an `open_session`, `navigate` and `snapshot` on a page the container serves to itself. It stops with one plain line when the registry does not serve the version yet or when the version needs a different Playwright than `deploy/Dockerfile`. The workflow runs by hand only, never on a push, pull request or tag, uses no secret and creates no tag or Release. Neither has run against a real release or a real Docker daemon yet.
+
+### Changed
+
+- `deploy/Dockerfile` pins its Playwright base image by digest as well as by tag, takes the browxai version as the build argument `BROWXAI_VERSION` (still `latest` when you pass none) and puts the installed `browxai` command on `PATH`. The entrypoint is unchanged.
+
 ## [0.30.0] - 2026-12-11
 
 **Upgrading from 0.29.1.** Default tool behavior is unchanged. In `Browxai.app`, the Desktop Apps list is now called "Apps that open without asking". Every other app is still allowed and asks you first, blocked apps stay blocked, and you can now put a high-reach app such as a browser on the list from Settings, behind one authentication for that change. The Updates section draws the release notes as formatted text and says plainly why a check found nothing. The offline replay player can run panels, and a panel that is not part of browxai asks you before it runs. `browxai plugin init <name>` creates a plugin package. The Linux installer now checks that the bundled Node starts and names a missing system library. The Windows app is not released as an installable app yet: this release carries its foundations, settings window, first-run wizard and unsigned packaging templates.

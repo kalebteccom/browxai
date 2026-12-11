@@ -1,21 +1,25 @@
 ---
 title: Run browxai in a container and in CI
-description: Build the reference Docker image, keep a workspace volume, share one server between containers over a socket, run a script in a CI job, and leave the right capabilities off.
+description: Build the reference Docker image, run it with the reference compose file, keep a workspace volume, share one server between containers over a socket, run a script in a CI job, and leave the right capabilities off.
 ---
 
 This page gets browxai running headless in a container, then in a CI job. It
 starts from the reference
 [`deploy/Dockerfile`](https://github.com/kalebteccom/browxai/blob/main/deploy/Dockerfile)
-in the repository. Nothing here opens a TCP port, and the
+in the repository, and from
+[`deploy/compose.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.yaml),
+which runs it with the safe defaults on. Nothing here opens a TCP port, and the
 [security section](#security-for-a-pipeline) at the end says what to leave off.
 
 ## The reference image
 
 The Dockerfile starts from Playwright's own image, `mcr.microsoft.com/playwright`.
 That base gives you Chromium with the system libraries it needs and a non-root
-user called `pwuser`. The Dockerfile then installs browxai into that user's home
-directory with `npm install --ignore-scripts`, sets four environment variables
-and declares `/workspace` as a volume.
+user called `pwuser`. The tag is followed by the image's multi-arch digest, so a
+moved tag cannot change what you build. The Dockerfile then installs browxai into
+that user's home directory with `npm install --ignore-scripts`, puts the
+installed `browxai` command on `PATH`, sets four environment variables and
+declares `/workspace` as a volume.
 
 ### Why the tag has to match
 
@@ -25,20 +29,23 @@ image is the build that Playwright version expects. With any other tag the
 browser and the driver disagree, and the first session fails with Playwright's
 "Executable doesn't exist" error.
 
-The Dockerfile installs `browxai@latest`, which can move ahead of the tag. For an
-image you rebuild later, pin the release in the `npm install` line, and read its
-Playwright version from the registry:
+The build argument `BROWXAI_VERSION` names the browxai release to install. With no
+argument it installs `latest`, which can move ahead of the tag, so pass a version
+for any image you rebuild later. Read that release's Playwright version from the
+registry:
 
 ```bash
-npm view browxai@0.19.0 dependencies.playwright-core
+npm view browxai@0.30.0 dependencies.playwright-core
 ```
 
-When you move to a newer browxai, change the tag to that version in the same edit.
+When you move to a newer browxai whose Playwright version differs, change the tag
+and its digest in the same edit. The digest is the index digest of that tag on
+`mcr.microsoft.com`.
 
 ### Build and check it
 
 ```bash
-docker build -t browxai-ref deploy/
+docker build --build-arg BROWXAI_VERSION=0.30.0 -t browxai-ref deploy/
 docker run --rm browxai-ref doctor
 ```
 
@@ -131,6 +138,82 @@ A Chrome you start yourself and attach to keeps its own sandbox, including one
 started with `browxai chrome start`. With the sandbox off, the container is the
 boundary around page content, and the capability gates and origin lists are
 policy. That makes the non-root user and the security section below matter.
+
+## The reference deployment
+
+[`deploy/compose.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.yaml)
+builds that image and runs one long-lived `browxai serve --socket` daemon from it,
+for an MCP client on the same machine. It carries no secret and has no default
+version, so you name the release you checked:
+
+```bash
+export BROWXAI_VERSION=0.30.0
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+The service starts with these settings:
+
+| Setting                                           | What it does                                                                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `user: pwuser`                                    | The image's non-root user.                                                                                                  |
+| `read_only: true`                                 | The root filesystem cannot be written. browxai writes to the workspace volume and Chromium to the scratch below.            |
+| `tmpfs: /tmp`, `HOME=/tmp`                        | 512 MB of scratch in memory, gone when the container stops. Chromium's config and temporary profiles land here.             |
+| `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                       |
+| `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                     |
+| `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                               |
+| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it. |
+| no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                       |
+
+`BROWX_CHROMIUM_SANDBOX=on` refuses a launch that cannot start the sandbox. This
+container drops every capability and keeps Docker's default seccomp profile, and
+whether Chromium's sandbox can start under those is not verified here, so leave it
+`off` unless you test `on` yourself. With it off, the container is the boundary
+around page content, and `cap_drop`, `read_only` and the non-root user limit what a
+compromised page can reach. See
+[Sandbox flags and shared memory](#sandbox-flags-and-shared-memory).
+
+The container is named `browxai-reference`, so an MCP client can start the stdio
+bridge inside it with `docker exec`. The client's server entry is a command:
+
+```bash
+claude mcp add browxai --scope user -- docker exec -i browxai-reference browxai bridge
+```
+
+[Connect MCP clients to one daemon](/guides/bridge/) covers what the bridge
+relays and what happens when the daemon stops. The shell route works the same
+way:
+
+```bash
+docker exec browxai-reference browxai tools
+docker exec browxai-reference browxai call open_session '{"session":"work","mode":"incognito"}'
+```
+
+The compose file sets `BROWX_SOCKET`, so neither command needs `--socket`. To stop
+the daemon, run `docker compose -f deploy/compose.yaml down`. The workspace volume
+stays until you remove it with `docker volume rm browxai-reference_workspace`.
+
+To ask a person before any site outside a list, uncomment `BROWX_ALLOWED_ORIGINS`
+in the file. See the [security section](#security-for-a-pipeline).
+
+### Check a release
+
+[`test/scripts/reference-deployment-smoke.sh`](https://github.com/kalebteccom/browxai/blob/main/test/scripts/reference-deployment-smoke.sh)
+checks that a published version still works as this deployment. Given
+`--version X.Y.Z` it:
+
+1. Checks that the npm registry serves that version and that its `playwright-core`
+   pin equals the Playwright tag in `deploy/Dockerfile`.
+2. Parses `deploy/compose.yaml` with that version, when the Compose plugin is installed.
+3. Builds the image from the package on the registry.
+4. Runs one container with the compose file's settings and checks `browxai --version`,
+   `browxai doctor --json` (the `runtime` and `node` rows must be ok, every other row
+   is printed and never fails the run), and an `open_session`, `navigate` and `snapshot`
+   on a page the container serves to itself.
+
+It exits non-zero with one plain line on the first thing that fails. The
+`reference-deployment-smoke` workflow runs it from the Actions tab with a version
+input. It runs by hand only and uses no secret. It has not run against a real
+release yet, and the compose file itself is parsed by it but never started.
 
 ## One server, several containers
 
@@ -252,7 +335,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the reference image
-        run: docker build -t browxai-ref deploy/
+        run: docker build --build-arg BROWXAI_VERSION=0.30.0 -t browxai-ref deploy/
       - name: Check the environment
         run: docker run --rm browxai-ref doctor
       - name: Run the script
