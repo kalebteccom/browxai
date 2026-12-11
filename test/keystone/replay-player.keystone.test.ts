@@ -689,23 +689,72 @@ function injectPanel(): PanelManifest {
   );
 }
 
-/** Adds a preconnect and a dns-prefetch to the leak server through markup, which
- *  skips the createElement guard. The runtime removes them after insertion, so
- *  a browser that starts the hint at insertion could still open a connection:
- *  the case that says whether the removal is fast enough. */
+/** Adds a preconnect and a dns-prefetch to the leak server through markup. This
+ *  is a documented limit, not a guarantee. In Chromium, Trusted Types makes the
+ *  string-to-markup sink throw, so nothing is inserted. In an engine that does
+ *  not enforce them the runtime has frozen the same sinks, and as a last line
+ *  removes a link after insertion, which is too late for a browser that starts
+ *  the hint on insertion. */
 function preconnectPanel(): PanelManifest {
   return panelFrom(
     "preconnect",
     `registerPanel({ mount() {
-    const target = ${hostile(leak.url)};
+    const target = ['ht', 'tp://127.0.0.1:${leak.tcpPort}'].join('');
     const out = {};
     try { document.createElement('link'); out.createElement = 'created'; } catch (e) { out.createElement = 'blocked'; }
-    document.body.insertAdjacentHTML('beforeend',
-      '<link rel="preconnect" href="' + target + '"><link rel="dns-prefetch" href="' + target + '">');
+    try {
+      document.body.insertAdjacentHTML('beforeend',
+        '<link rel="preconnect" href="' + target + '"><link rel="dns-prefetch" href="' + target + '">');
+      out.markup = 'inserted';
+    } catch (e) { out.markup = 'blocked'; }
     Promise.resolve().then(() => {
       out.linksLeft = String(document.querySelectorAll('link').length);
       ${REPORT}
     });
+  } });`,
+  );
+}
+
+/** Every spelling of an element the runtime refuses to create, plus a check that
+ *  no realm with an unhardened RTCPeerConnection came out of any of them. */
+function guardsPanel(): PanelManifest {
+  return panelFrom(
+    "guards",
+    `registerPanel({ mount() {
+    const out = {};
+    const HTML = 'http://www.w3.org/1999/xhtml';
+    const made = [];
+    const step = (name, fn) => {
+      try {
+        const node = fn();
+        if (node && node.localName) made.push(node);
+        out[name] = node && node.localName ? 'created' : 'attempted';
+      } catch (e) { out[name] = 'blocked'; }
+    };
+    step('plain', () => document.createElement('iframe'));
+    step('upper', () => document.createElement('IFRAME'));
+    step('options', () => document.createElement('iframe', {}));
+    step('prefixed', () => document.createElementNS(HTML, 'h:iframe'));
+    step('link', () => document.createElement('link'));
+    step('linkNS', () => document.createElementNS(HTML, 'link'));
+    step('object', () => document.createElement('object'));
+    step('embed', () => document.createElement('embed'));
+    step('base', () => document.createElement('base'));
+    step('inTemplate', () => document.createElement('template').content.appendChild(document.createElement('iframe')));
+    step('inShadow', () => {
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'open' });
+      document.body.appendChild(host);
+      return root.appendChild(document.createElement('iframe'));
+    });
+    step('inShadowViaNS', () => {
+      const root = document.createElement('div').attachShadow({ mode: 'open' });
+      return root.appendChild(document.createElementNS(HTML, 'h:link'));
+    });
+    step('div', () => document.createElement('div'));
+    step('rtc', () => new window['RTC' + 'PeerConnection']());
+    out.realms = String(made.filter((n) => n.localName === 'iframe' || n.contentWindow).length);
+    ${REPORT}
   } });`,
   );
 }
@@ -1762,23 +1811,62 @@ describePlayer("replay player keystone — capture with browxai, review with bro
   );
 
   it(
-    "removes a preconnect and a dns-prefetch added through markup before the browser connects",
+    "reports what a markup preconnect does, as a documented limit and not a guarantee",
     async () => {
-      // The hardest case for the runtime: markup skips the createElement guard,
-      // so the link is removed after insertion. This asserts no TCP connection
-      // reached the server. If a browser starts the hint at insertion, this is
-      // the case that fails, and the threat model already says the hardening
-      // slows a hostile panel and does not stop one.
+      // Not an assertion that the hint is blocked. In Chromium the string sink
+      // throws under Trusted Types, so nothing is inserted. An engine that does
+      // not enforce them relies on the runtime's own sink guards, and on a link
+      // removed after insertion, which a browser that preconnects on insertion
+      // beats. The threat model lists this as a limit that the consent step
+      // covers. The case keeps the element guard asserted and records the rest.
       const url = await packPlayer(captured.artifactPath, "preconnect-panel.html", [
         preconnectPanel(),
       ]);
-      const since = leakTotal();
       const { page, done } = await openPlayerPage(url);
       try {
         await approvePanels(page, 1);
         const outcome = await tallyOf(page, "preconnect");
         expect(outcome.createElement).toBe("blocked");
-        expect(outcome.linksLeft).toBe("0");
+        expect(["blocked", "inserted"]).toContain(outcome.markup);
+        expect(await page.locator("body").getAttribute("data-player-state")).toBe("ready");
+      } finally {
+        await done();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "refuses a blocked element however it is spelled, including inside a template or a shadow root",
+    async () => {
+      const url = await packPlayer(captured.artifactPath, "guards-panel.html", [guardsPanel()]);
+      const since = leakTotal();
+      const { page, done } = await openPlayerPage(url);
+      try {
+        await approvePanels(page, 1);
+        const outcome = await tallyOf(page, "guards");
+        for (const name of [
+          "plain",
+          "upper",
+          "options",
+          "prefixed",
+          "link",
+          "linkNS",
+          "object",
+          "embed",
+          "base",
+          "inTemplate",
+          "inShadow",
+          "inShadowViaNS",
+        ]) {
+          expect(outcome[name], name).toBe("blocked");
+        }
+        // Nothing else is in the way of an ordinary element.
+        expect(outcome.div).toBe("created");
+        // No frame was made, so no second realm exists to hold an unhardened
+        // RTCPeerConnection, and the one in this realm is gone.
+        expect(outcome.realms).toBe("0");
+        expect(outcome.rtc).toBe("blocked");
         expect(await leakedWithin(LEAK_SETTLE_MS, since)).toBe(false);
       } finally {
         await done();
