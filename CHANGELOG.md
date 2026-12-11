@@ -11,6 +11,7 @@ surface" covers.
 ### Added
 
 - Windows native app foundations: hardened named pipe, sealed key store, tray host, and prompts added as shared libraries and an app project (not yet released as an installable app).
+- Windows companion settings window with all 16 panes (Overview, Health, Capabilities, Desktop Apps, Approvals, Sites, Browser, Attach, Phones, Credentials, Storage, Diagnostics, Tools, MCP Clients, Advanced, General), sealed v2 settings writer, delete-both TPM key-family reset flow, direct MCP client configuration with owner-only backups, surgical `config.json` capability repair, containment-verified log reveal, and read-only installed-apps picker (foundation code, not yet released as an installable app).
 - `Browxai.app` Diagnostics and Tools settings panes (RFC 0023 Slices S9 Tools and S11 Diagnostics):
   - **Diagnostics pane:** manage session diagnostic log retention (`BROWX_DIAGNOSTICS_RETENTION_DAYS`, in days, with `0` keeping all diagnostic folders) and view the read-only daemon log file path with symlink-safe Reveal in Finder and Copy path buttons.
   - **Tools pane:** choose the MCP tool listing profile (`full`, `core`, or `agy-compact`), tool list mode (`enabled` or `all`), strict `extract` source hint key validation (`BROWX_EXTRACT_STRICT`), and enabled plugin npm package names (`BROWX_PLUGINS`) with workspace `plugins.json` visibility, inherited launch-environment attribution in confirmation sheets, and owner authentication (`OwnerAuthProof`) for adding plugins.
@@ -28,6 +29,7 @@ surface" covers.
 ### Security
 
 - Windows `browxai serve` refuses an unhardened pipe and stays unavailable until a helper pin exists; Windows approval prompts follow the same person-on-every-open rule with Deny as the default action.
+- Windows Always Allow (P8) persistence gated dynamically by live seal store health, Settings UI availability, and read-only lock, backed by single-use digest-bound owner authentication proofs and single-entry persist grants; third-party MCP client config DACLs preserved while backups enforce owner-only NTFS ACLs and hardlink/reparse refusal.
 
 ## [0.29.1] - 2026-12-10
 
