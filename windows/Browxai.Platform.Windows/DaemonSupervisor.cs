@@ -82,7 +82,9 @@ public sealed record HelperStopOutcome(
 /// 3. Computes scrubbed child environment via <see cref="DaemonEnvHandoffModel.ScrubWindowsChildEnv"/>
 ///    and <see cref="DaemonEnvHandoffModel.ApplyHandoff"/>, preserving <c>BROWX_DESKTOP_PERMABAN</c>,
 ///    <c>BROWX_CAPABILITIES</c>, and <c>BROWX_CONFIG_READONLY</c> (H5), while stripping
-///    <c>NODE_OPTIONS</c>, inherited <c>BROWX_OPERATOR_*</c>, <c>BROWX_DESKTOP_APPS_SOURCE</c>,
+///    <c>NODE_OPTIONS</c>, <c>NODE_EXTRA_CA_CERTS</c>, <c>NODE_TLS_REJECT_UNAUTHORIZED</c>,
+///    <c>NODE_PATH</c>, <c>NODE_REPL_EXTERNAL_MODULE</c>, <c>NODE_DEBUG*</c>,
+///    inherited <c>BROWX_OPERATOR_*</c>, <c>BROWX_DESKTOP_APPS_SOURCE</c>,
 ///    and <c>BROWX_DESKTOP_APPS_TEAMS</c>.
 /// 4. Mints per-start CSPRNG nonces for <c>\\.\pipe\browxai-daemon-&lt;sid-hash&gt;-&lt;nonce&gt;</c>
 ///    and <c>\\.\pipe\browxai-operator-&lt;sid-hash&gt;-&lt;nonce&gt;</c> plus a fresh 256-bit
@@ -108,6 +110,15 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public const string DesktopStoppedByOperatorCode = "desktop-stopped-by-operator";
 
     private static readonly HashSet<string> ExtraAllowedInheritedForHandoff = BuildAllowedInheritedEnvKeys();
+
+    private static readonly HashSet<string> DangerousNodeEnvKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NODE_OPTIONS",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_PATH",
+        "NODE_REPL_EXTERNAL_MODULE",
+    };
 
     private readonly DaemonSupervisorConfig _config;
     private readonly WindowsRuntimeSelfIdentity? _effectiveWindowsSelf;
@@ -231,6 +242,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
         var scrubbedBase = DaemonEnvHandoffModel.ScrubWindowsChildEnv(inheritedEnv, ExtraAllowedInheritedForHandoff);
         var finalEnv = DaemonEnvHandoffModel.ApplyHandoff(handoff, scrubbedBase, includeSignerTeams: false);
+        StripDangerousNodeEnv(finalEnv);
 
         // Enforce in-memory union of verified + unverified mirrored bans (fail closed) even when
         // the seal store read failed and returned Unreadable; unverified bans are never written back.
@@ -519,6 +531,27 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     {
         HelperState = state;
         HelperStateChanged?.Invoke(state);
+    }
+
+    internal static void StripDangerousNodeEnv(Dictionary<string, string> env)
+    {
+        List<string>? toRemove = null;
+        foreach (var key in env.Keys)
+        {
+            if (DangerousNodeEnvKeys.Contains(key)
+                || key.StartsWith("NODE_DEBUG", StringComparison.OrdinalIgnoreCase))
+            {
+                toRemove ??= new List<string>();
+                toRemove.Add(key);
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+            {
+                env.Remove(key);
+            }
+        }
     }
 
     private static void EnsureOperatorChannelCapability(Dictionary<string, string> env)

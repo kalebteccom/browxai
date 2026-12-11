@@ -4,19 +4,27 @@
 // Enforces:
 // 1. Package.appxmanifest.template has zero WebView2 references, minimal capabilities
 //    (strictly rescap:runFullTrust only), placeholder publisher/identity only,
-//    FileSystemWriteVirtualization=disabled, matching StartupTask id, and valid PNG assets.
+//    no FileSystemWriteVirtualization bypass or unvirtualizedResources, matching
+//    StartupTask id, and valid PNG assets.
 // 2. packaging/windows/, scripts/windows/, and .github/workflows/ hold zero certificates,
 //    zero signing secrets, zero signtool invocations, zero Partner Center credentials,
 //    and zero synthetic Microsoft package family suffixes.
-// 3. packaging/node-pins.json holds a valid 64-hex win-x64 SHA-256 entry matching the
+// 3. build-msix-unsigned.ps1 performs zero PATH lookups for MakeAppx.exe or node.exe,
+//    requires browxai-desktop-helper.exe at the canonical staged path, and supports
+//    -ReleaseMode and -PackFromStaged.
+// 4. packaging/node-pins.json holds a valid 64-hex win-x64 SHA-256 entry matching the
 //    pinned Node version.
-// 4. docs/threat-model.md includes all eight Windows native app threat rows.
+// 5. docs/threat-model.md includes all nine Windows native app threat rows.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { auditAppxManifestXml } from "../../scripts/windows/verify-msix-payload.mjs";
+import {
+  auditAppxManifestXml,
+  STAGED_DESKTOP_HELPER_REL_PATH,
+} from "../../scripts/windows/verify-msix-payload.mjs";
+import { PACKAGED_WINDOWS_HELPER_REL_PATH } from "../../src/util/windows-pipe-client.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
@@ -48,9 +56,28 @@ describe("Windows MSIX manifest template and visual assets", () => {
     expect(auditAppxManifestXml(manifestText, { requirePlaceholderIdentity: true })).toEqual([]);
     expect(manifestText).not.toMatch(/webview2/i);
     expect(manifestText).not.toMatch(/8wekyb3d8bbwe/i);
+    expect(manifestText).not.toContain("xmlns:desktop6");
+    expect(manifestText).not.toContain("<desktop6:FileSystemWriteVirtualization>");
     expect(manifestText).toContain('Version="0.0.0.0"');
     expect(manifestText).toContain(
       "<PublisherDisplayName>Kalebtec (Placeholder)</PublisherDisplayName>",
+    );
+  });
+
+  it("keeps build-msix-unsigned.ps1 free of PATH lookups, requires helper, and aligns helper path", () => {
+    const ps1 = read("scripts/windows/build-msix-unsigned.ps1");
+    expect(ps1).not.toMatch(/Get-Command\s+MakeAppx/i);
+    expect(ps1).not.toMatch(/&\s+node\s+@verifyArgs/i);
+    expect(ps1).toContain("& $nodeExeSrc @verifyArgs");
+    expect(ps1).toContain("[switch]$ReleaseMode");
+    expect(ps1).toContain("[switch]$PackFromStaged");
+    expect(ps1).toContain("Resources\\helpers\\browxai-desktop-helper.exe");
+    expect(STAGED_DESKTOP_HELPER_REL_PATH).toBe(PACKAGED_WINDOWS_HELPER_REL_PATH);
+    expect(read("windows/Browxai.App/Host/HostCoordinator.cs")).toContain(
+      'Path.Combine(baseDir, "Resources", "helpers", HelperBinaryVerifier.HelperExecutableFileName)',
+    );
+    expect(read("helpers/desktop/crates/bin/src/cli_shim.rs")).toContain(
+      STAGED_DESKTOP_HELPER_REL_PATH,
     );
   });
 
@@ -144,9 +171,9 @@ describe("packaging/node-pins.json win-x64 pin and W5 documentation", () => {
     expect(win?.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("documents W-T1 through W-T8 in docs/threat-model.md and includes W5 runbooks", () => {
+  it("documents W-T1 through W-T9 in docs/threat-model.md and includes W5 runbooks", () => {
     const threatModel = read("docs/threat-model.md");
-    for (let i = 1; i <= 8; i += 1) {
+    for (let i = 1; i <= 9; i += 1) {
       expect(threatModel).toContain(`| W-T${i} |`);
     }
     expect(existsSync(join(ROOT, "docs", "windows-store-submission.md"))).toBe(true);

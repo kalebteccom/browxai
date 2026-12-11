@@ -65,6 +65,29 @@ export interface WindowsAppCheckOptions {
 }
 
 const WINDOWS_APPS_NODE_RE = /[\\/]WindowsApps[\\/][^\\/]+[\\/]Resources[\\/]node[\\/]node\.exe$/i;
+const WINDOWS_DRIVE_ABS_DIR_RE = /^[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\?)*$/;
+const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
+const POWERSHELL_REL_PATH = "System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+/**
+ * Resolve the absolute path to Windows PowerShell 5.1 strictly from
+ * `SystemRoot` or `WINDIR` (validated absolute local drive path with zero
+ * traversal), falling back to `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`.
+ * Never falls back to bare `powershell.exe` on `PATH`.
+ */
+export function resolveWindowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR ?? env.windir ?? "";
+  const normalized = raw.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  if (
+    normalized.length > 0 &&
+    WINDOWS_DRIVE_ABS_DIR_RE.test(normalized) &&
+    !normalized.split("\\").includes("..") &&
+    !normalized.split("\\").includes(".")
+  ) {
+    return `${normalized}\\${POWERSHELL_REL_PATH}`;
+  }
+  return `${DEFAULT_WINDOWS_SYSTEM_ROOT}\\${POWERSHELL_REL_PATH}`;
+}
 
 /**
  * True when `execPath` sits at the MSIX bundled Node location
@@ -148,18 +171,26 @@ const MSIX_PROBE_SCRIPT = [
   "}",
 ].join("; ");
 
-function defaultProbeMsix(execPath: string): WindowsMsixProbeResult {
+export type WindowsMsixExecFileSync = (file: string, args: readonly string[]) => string;
+
+export function probeWindowsMsix(
+  execPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  execFn?: WindowsMsixExecFileSync,
+): WindowsMsixProbeResult {
   const pathSuggestsPackaged = isWindowsMsixExecPath(execPath);
+  const powershellPath = resolveWindowsPowerShellPath(env);
+  const psArgs = ["-NoProfile", "-NonInteractive", "-Command", MSIX_PROBE_SCRIPT];
   try {
-    const out = execFileSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", MSIX_PROBE_SCRIPT],
-      {
-        encoding: "utf8",
-        timeout: WINDOWS_APP_PROBE_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-      },
+    const out = (
+      execFn
+        ? execFn(powershellPath, psArgs)
+        : execFileSync(powershellPath, psArgs, {
+            encoding: "utf8",
+            timeout: WINDOWS_APP_PROBE_TIMEOUT_MS,
+            stdio: ["ignore", "pipe", "ignore"],
+            windowsHide: true,
+          })
     ).trim();
     const [kind, sigRaw = "", taskRaw = ""] = out.split("|");
     if (kind === "PACKAGED") {
@@ -249,7 +280,7 @@ export async function windowsAppCheck(
 
   const execPath = opts.execPath ?? process.execPath;
   const env = opts.env ?? process.env;
-  const msix = (opts.probeMsix ?? (() => defaultProbeMsix(execPath)))();
+  const msix = (opts.probeMsix ?? (() => probeWindowsMsix(execPath, env)))();
   const sealStrength = (opts.probeSealStrength ?? (() => defaultProbeSealStrength(env)))();
   const pipeProbe = await (opts.probeDaemonPipe ?? (() => defaultProbeDaemonPipe(env)))();
 

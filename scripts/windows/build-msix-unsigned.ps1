@@ -10,12 +10,16 @@
     - Pinned official win-x64 Node.js runtime (SHA-256 verified against packaging/node-pins.json)
     - Hoisted zero-symlink production node_modules and dist/
     - Resources\bin\browxai.exe CLI launcher shim (browxai-cli-shim)
-    - Optional Resources\helpers\browxai-desktop-helper.exe (strict SHA-256 verification required)
+    - Required Resources\helpers\browxai-desktop-helper.exe (strict SHA-256 verification required)
     - Packaging assets, THIRD_PARTY_NOTICES.md, sbom.cdx.json, and stamped AppxManifest.xml
 
-  Runs scripts/windows/verify-msix-payload.mjs to enforce zero WebView2 files,
-  zero symlinks, zero signing/secret files, minimal manifest capabilities, and
-  emits payload-manifest.sha256 before invoking MakeAppx.exe pack.
+  Runs scripts/windows/verify-msix-payload.mjs via the hash-checked pinned Node.js
+  executable (never PATH node) to enforce zero WebView2 files, zero symlinks,
+  native binary allowlist, zero signing/secret files, minimal manifest capabilities,
+  and emits payload-manifest.sha256 before invoking absolute-path MakeAppx.exe pack.
+
+  With -PackFromStaged, re-verifies an existing staged tree and payload-manifest.sha256
+  using the hash-checked pinned Node.js binary and packs it with absolute-path MakeAppx.exe.
 
   SECURITY: This script NEVER signs binaries or packages and NEVER accepts
   certificates, private keys, or Microsoft Partner Center credentials.
@@ -34,14 +38,19 @@ param(
   [string]$HelperPath = "",
   [string]$HelperSha256 = "",
   [string]$SbomPath = "",
+  [string]$MakeAppxPath = "",
+  [string]$StagedDir = "",
+  [string]$VerifyManifestPath = "",
 
   # Clearly fake placeholders by default for CI and local dev builds.
-  # A release operator supplies Store-reserved values locally at submission time.
+  # A release operator supplies Store-reserved values locally with -ReleaseMode.
   [string]$PackageName = "Kalebtec.Browxai.Placeholder",
   [string]$Publisher = "CN=PlaceholderPublisher",
   [string]$PublisherDisplayName = "Kalebtec (Placeholder)",
 
-  [switch]$StageOnly
+  [switch]$StageOnly,
+  [switch]$PackFromStaged,
+  [switch]$ReleaseMode
 )
 
 Set-StrictMode -Version Latest
@@ -64,29 +73,105 @@ function Assert-OutsideRepo([string]$RepoRoot, [string]$Candidate) {
   }
 }
 
-function Find-MakeAppx {
-  $onPath = Get-Command MakeAppx.exe -ErrorAction SilentlyContinue
-  if ($onPath) { return $onPath.Source }
-  $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
-  if (Test-Path -LiteralPath $sdkRoot) {
+function Assert-PathChainNoReparse([string]$TargetPath, [string]$Label) {
+  $full = [System.IO.Path]::GetFullPath($TargetPath)
+  $current = $full
+  while (-not [string]::IsNullOrEmpty($current)) {
+    if (Test-Path -LiteralPath $current) {
+      $item = Get-Item -LiteralPath $current -Force
+      if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Fail "$Label must not traverse a reparse point or symlink: $current"
+      }
+    }
+    $parent = [System.IO.Path]::GetDirectoryName($current)
+    if ($parent -eq $current) { break }
+    $current = $parent
+  }
+}
+
+function Find-MakeAppx([string]$ExplicitPath = "") {
+  if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+    $trimmed = $ExplicitPath.Trim()
+    if ($trimmed -notmatch '^[A-Za-z]:\\') {
+      Fail "-MakeAppxPath must be an absolute local drive path: $trimmed"
+    }
+    if (-not (Test-Path -LiteralPath $trimmed -PathType Leaf)) {
+      Fail "MakeAppx.exe not found at -MakeAppxPath: $trimmed"
+    }
+    $leaf = [System.IO.Path]::GetFileName($trimmed)
+    if ($leaf -ne "MakeAppx.exe") {
+      Fail "-MakeAppxPath must point directly to MakeAppx.exe (got '$leaf')."
+    }
+    Assert-PathChainNoReparse -TargetPath $trimmed -Label "MakeAppx.exe"
+    return [System.IO.Path]::GetFullPath($trimmed)
+  }
+
+  $programFilesX86 = ${env:ProgramFiles(x86)}
+  if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    Fail "ProgramFiles(x86) is unset; cannot locate Windows Kits 10 SDK MakeAppx.exe (pass -MakeAppxPath)."
+  }
+  $sdkRoot = Join-Path $programFilesX86 "Windows Kits\10\bin"
+  if (Test-Path -LiteralPath $sdkRoot -PathType Container) {
     $candidates = Get-ChildItem -LiteralPath $sdkRoot -Directory |
       Where-Object { $_.Name -match '^10\.0\.' } |
       Sort-Object Name -Descending
     foreach ($dir in $candidates) {
       $exe = Join-Path $dir.FullName "x64\MakeAppx.exe"
-      if (Test-Path -LiteralPath $exe) { return $exe }
+      if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        Assert-PathChainNoReparse -TargetPath $exe -Label "MakeAppx.exe"
+        return [System.IO.Path]::GetFullPath($exe)
+      }
     }
   }
-  Fail "MakeAppx.exe not found on PATH or under Windows Kits 10 SDK bin\10.0.*\x64."
+  Fail "MakeAppx.exe not found under Windows Kits 10 SDK ($sdkRoot\10.0.*\x64). PATH lookup is disabled; install Windows 11 SDK or pass an explicit absolute -MakeAppxPath."
 }
 
 function Assert-NoReparsePoints([string]$RootPath) {
+  $rootItem = Get-Item -LiteralPath $RootPath -Force
+  if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Fail "Reparse point / symlink forbidden as staged root: $RootPath"
+  }
   $items = Get-ChildItem -LiteralPath $RootPath -Recurse -Force
   foreach ($item in $items) {
     if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
       Fail "Reparse point / symlink forbidden in staged tree: $($item.FullName)"
     }
   }
+}
+
+function Resolve-PinnedNodeArchive([string]$WorkDir, [string]$NodeZipOverride, [string]$NodeVersion, [string]$NodeFile, [string]$NodePinSha) {
+  $zipPath = $NodeZipOverride
+  if ([string]::IsNullOrWhiteSpace($zipPath)) {
+    $zipPath = Join-Path $WorkDir $NodeFile
+    $nodeUrl = "https://nodejs.org/dist/v$NodeVersion/$NodeFile"
+    Write-Host "build-msix-unsigned: downloading $nodeUrl"
+    Invoke-WebRequest -Uri $nodeUrl -OutFile $zipPath -UseBasicParsing
+  }
+  if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+    Fail "Node archive not found: $zipPath"
+  }
+  Assert-PathChainNoReparse -TargetPath $zipPath -Label "Node archive"
+  $actualNodeSha = Get-LowerSha256 $zipPath
+  if ($actualNodeSha -ne $NodePinSha) {
+    Fail "Node archive SHA-256 mismatch: expected $NodePinSha, got $actualNodeSha."
+  }
+
+  $nodeExtractDir = Join-Path $WorkDir "node-extract"
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $nodeExtractDir -Force
+  $nodeStem = Join-Path $nodeExtractDir "node-v$NodeVersion-win-x64"
+  $nodeExeSrc = Join-Path $nodeStem "node.exe"
+  $nodeLicenseSrc = Join-Path $nodeStem "LICENSE"
+  if (-not (Test-Path -LiteralPath $nodeExeSrc -PathType Leaf) -or -not (Test-Path -LiteralPath $nodeLicenseSrc -PathType Leaf)) {
+    Fail "Extracted Node archive is missing node.exe or LICENSE."
+  }
+  return @{
+    NodeExe = $nodeExeSrc
+    NodeLicense = $nodeLicenseSrc
+  }
+}
+
+if ($StageOnly -and $PackFromStaged) {
+  Fail "-StageOnly and -PackFromStaged cannot be combined."
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -127,55 +212,97 @@ if ($nodePinSha -notmatch '^[0-9a-f]{64}$') {
   Fail "Invalid win-x64 SHA-256 pin in packaging/node-pins.json."
 }
 
-# Resolve optional helper from parameters or BROWXAI_* environment variables (strictly paired with SHA-256)
-if ([string]::IsNullOrWhiteSpace($HelperPath) -and -not [string]::IsNullOrWhiteSpace($env:BROWXAI_WIN_DESKTOP_HELPER)) {
-  $HelperPath = $env:BROWXAI_WIN_DESKTOP_HELPER.Trim()
-}
-if ([string]::IsNullOrWhiteSpace($HelperSha256) -and -not [string]::IsNullOrWhiteSpace($env:BROWXAI_WIN_DESKTOP_HELPER_SHA256)) {
-  $HelperSha256 = $env:BROWXAI_WIN_DESKTOP_HELPER_SHA256.Trim()
-}
-if (-not [string]::IsNullOrWhiteSpace($HelperPath)) {
-  if ([string]::IsNullOrWhiteSpace($HelperSha256) -or $HelperSha256 -notmatch '^[0-9a-fA-F]{64}$') {
-    Fail "Bundling browxai-desktop-helper.exe requires a 64-hex SHA-256 via -HelperSha256 or BROWXAI_WIN_DESKTOP_HELPER_SHA256."
-  }
-  if (-not (Test-Path -LiteralPath $HelperPath)) {
-    Fail "Helper binary not found: $HelperPath"
-  }
-  $actualHelperSha = Get-LowerSha256 $HelperPath
-  if ($actualHelperSha -ne $HelperSha256.ToLowerInvariant()) {
-    Fail "Helper binary SHA-256 mismatch: expected $($HelperSha256.ToLowerInvariant()), got $actualHelperSha."
-  }
-}
-
 $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("browxai-msix-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
 
 try {
+  # Mode A: Re-verify an existing staged tree with hash-checked pinned node.exe and pack via SDK MakeAppx.exe
+  if ($PackFromStaged) {
+    $targetStageDir = if (-not [string]::IsNullOrWhiteSpace($StagedDir)) { $StagedDir } else { Join-Path $OutDir "staged-msix" }
+    $targetManifest = if (-not [string]::IsNullOrWhiteSpace($VerifyManifestPath)) { $VerifyManifestPath } else { Join-Path $OutDir "payload-manifest.sha256" }
+    if (-not (Test-Path -LiteralPath $targetStageDir -PathType Container)) {
+      Fail "Staged directory not found for -PackFromStaged: $targetStageDir"
+    }
+    if (-not (Test-Path -LiteralPath $targetManifest -PathType Leaf)) {
+      Fail "Payload manifest not found for -PackFromStaged: $targetManifest"
+    }
+
+    Assert-NoReparsePoints -RootPath $targetStageDir
+    $pinnedNode = Resolve-PinnedNodeArchive -WorkDir $WorkDir -NodeZipOverride $NodeZipPath -NodeVersion $nodeVersion -NodeFile $nodeFile -NodePinSha $nodePinSha
+    $nodeExeSrc = $pinnedNode.NodeExe
+
+    $stagedNodeExe = Join-Path $targetStageDir "Resources\node\node.exe"
+    if (-not (Test-Path -LiteralPath $stagedNodeExe -PathType Leaf)) {
+      Fail "Staged directory is missing Resources\node\node.exe."
+    }
+    if ((Get-LowerSha256 $stagedNodeExe) -ne (Get-LowerSha256 $nodeExeSrc)) {
+      Fail "Staged Resources\node\node.exe does not match the pinned official Node.js $nodeVersion binary."
+    }
+
+    $verifyArgs = @($VerifierScript, "--stage", $targetStageDir, "--verify-manifest", $targetManifest)
+    if ($ReleaseMode) {
+      $verifyArgs += "--release-mode"
+    }
+    & $nodeExeSrc @verifyArgs
+
+    $makeAppx = Find-MakeAppx -ExplicitPath $MakeAppxPath
+    New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    $msixName = "browxai-$appVersion-windows-x64-unsigned.msix"
+    $msixPath = Join-Path $OutDir $msixName
+    & $makeAppx pack /d $targetStageDir /p $msixPath /nv /o
+
+    $msixSha = Get-LowerSha256 $msixPath
+    "$msixSha  $msixName" | Set-Content -LiteralPath "$msixPath.sha256" -Encoding ASCII
+    Write-Host "build-msix-unsigned: packed from verified staged tree to $msixPath ($msixSha)"
+    return
+  }
+
+  # Mode B: Full stage (and optional pack)
+  # Validate identity consistency and -ReleaseMode guard
+  $isPlaceholderName = ($PackageName -eq "Kalebtec.Browxai.Placeholder") -or ($PackageName -match '\.Placeholder$')
+  $isPlaceholderPublisher = ($Publisher -eq "CN=PlaceholderPublisher") -or ($Publisher -match 'Placeholder')
+  $isPlaceholderDisplay = $PublisherDisplayName -match 'Placeholder'
+  if ($isPlaceholderName -ne $isPlaceholderPublisher) {
+    Fail "Mixed placeholder and release identity is forbidden: supply both Store-reserved -PackageName and -Publisher, or keep both as placeholders."
+  }
+  if ((-not $isPlaceholderName) -and $isPlaceholderDisplay) {
+    Fail "Mixed identity is forbidden: supply a non-placeholder -PublisherDisplayName when using Store-reserved -PackageName and -Publisher."
+  }
+  if ($ReleaseMode) {
+    if ($isPlaceholderName -or $isPlaceholderPublisher -or $isPlaceholderDisplay -or ($msixVersion -eq "0.0.0.0")) {
+      Fail "-ReleaseMode refuses placeholder identity values (Name, Publisher, PublisherDisplayName, or Version 0.0.0.0)."
+    }
+  }
+
+  # Resolve REQUIRED desktop helper from parameters or BROWXAI_* environment variables (strictly paired with SHA-256)
+  if ([string]::IsNullOrWhiteSpace($HelperPath) -and -not [string]::IsNullOrWhiteSpace($env:BROWXAI_WIN_DESKTOP_HELPER)) {
+    $HelperPath = $env:BROWXAI_WIN_DESKTOP_HELPER.Trim()
+  }
+  if ([string]::IsNullOrWhiteSpace($HelperSha256) -and -not [string]::IsNullOrWhiteSpace($env:BROWXAI_WIN_DESKTOP_HELPER_SHA256)) {
+    $HelperSha256 = $env:BROWXAI_WIN_DESKTOP_HELPER_SHA256.Trim()
+  }
+  if ([string]::IsNullOrWhiteSpace($HelperPath)) {
+    Fail "browxai-desktop-helper.exe is required: pass -HelperPath and -HelperSha256 (or set BROWXAI_WIN_DESKTOP_HELPER and BROWXAI_WIN_DESKTOP_HELPER_SHA256)."
+  }
+  if ([string]::IsNullOrWhiteSpace($HelperSha256) -or $HelperSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+    Fail "Bundling browxai-desktop-helper.exe requires a 64-hex SHA-256 via -HelperSha256 or BROWXAI_WIN_DESKTOP_HELPER_SHA256."
+  }
+  if (-not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) {
+    Fail "Helper binary not found: $HelperPath"
+  }
+  Assert-PathChainNoReparse -TargetPath $HelperPath -Label "Helper binary"
+  $actualHelperSha = Get-LowerSha256 $HelperPath
+  if ($actualHelperSha -ne $HelperSha256.ToLowerInvariant()) {
+    Fail "Helper binary SHA-256 mismatch: expected $($HelperSha256.ToLowerInvariant()), got $actualHelperSha."
+  }
+  $helperByteLength = (Get-Item -LiteralPath $HelperPath).Length
+
   # 2. Obtain and verify official win-x64 Node archive
-  if ([string]::IsNullOrWhiteSpace($NodeZipPath)) {
-    $NodeZipPath = Join-Path $WorkDir $nodeFile
-    $nodeUrl = "https://nodejs.org/dist/v$nodeVersion/$nodeFile"
-    Write-Host "build-msix-unsigned: downloading $nodeUrl"
-    Invoke-WebRequest -Uri $nodeUrl -OutFile $NodeZipPath -UseBasicParsing
-  }
-  if (-not (Test-Path -LiteralPath $NodeZipPath)) {
-    Fail "Node archive not found: $NodeZipPath"
-  }
-  $actualNodeSha = Get-LowerSha256 $NodeZipPath
-  if ($actualNodeSha -ne $nodePinSha) {
-    Fail "Node archive SHA-256 mismatch: expected $nodePinSha, got $actualNodeSha."
-  }
+  $pinnedNode = Resolve-PinnedNodeArchive -WorkDir $WorkDir -NodeZipOverride $NodeZipPath -NodeVersion $nodeVersion -NodeFile $nodeFile -NodePinSha $nodePinSha
+  $nodeExeSrc = $pinnedNode.NodeExe
+  $nodeLicenseSrc = $pinnedNode.NodeLicense
 
-  $nodeExtractDir = Join-Path $WorkDir "node-extract"
-  Expand-Archive -LiteralPath $NodeZipPath -DestinationPath $nodeExtractDir -Force
-  $nodeStem = Join-Path $nodeExtractDir "node-v$nodeVersion-win-x64"
-  $nodeExeSrc = Join-Path $nodeStem "node.exe"
-  $nodeLicenseSrc = Join-Path $nodeStem "LICENSE"
-  if (-not (Test-Path -LiteralPath $nodeExeSrc) -or -not (Test-Path -LiteralPath $nodeLicenseSrc)) {
-    Fail "Extracted Node archive is missing node.exe or LICENSE."
-  }
-
-  # 3. Verify or build dist/
+  # 3. Verify dist/
   if ([string]::IsNullOrWhiteSpace($DistDir)) {
     $DistDir = Join-Path $RepoRoot "dist"
   }
@@ -214,9 +341,10 @@ try {
     }
     $CliShimPath = Join-Path $RepoRoot "helpers\desktop\target\release\browxai-cli-shim.exe"
   }
-  if (-not (Test-Path -LiteralPath $CliShimPath)) {
+  if (-not (Test-Path -LiteralPath $CliShimPath -PathType Leaf)) {
     Fail "CLI shim binary not found: $CliShimPath"
   }
+  Assert-PathChainNoReparse -TargetPath $CliShimPath -Label "CLI shim binary"
 
   # 6. Prepare hoisted, zero-symlink production node_modules
   if ([string]::IsNullOrWhiteSpace($DeployDir)) {
@@ -264,6 +392,7 @@ try {
   New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\app\dist") -Force | Out-Null
   New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\app\node_modules") -Force | Out-Null
   New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\bin") -Force | Out-Null
+  New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\helpers") -Force | Out-Null
 
   Copy-Item -Path (Join-Path $AppBuildDir "*") -Destination $StageDir -Recurse -Force
   Copy-Item -Path (Join-Path $AssetsDir "*.png") -Destination (Join-Path $StageDir "Assets") -Force
@@ -273,11 +402,8 @@ try {
   Copy-Item -LiteralPath $PkgJsonPath -Destination (Join-Path $StageDir "Resources\app\package.json")
   Copy-Item -Path (Join-Path $prodNodeModules "*") -Destination (Join-Path $StageDir "Resources\app\node_modules") -Recurse -Force
   Copy-Item -LiteralPath $CliShimPath -Destination (Join-Path $StageDir "Resources\bin\browxai.exe")
-
-  if (-not [string]::IsNullOrWhiteSpace($HelperPath)) {
-    New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\helpers") -Force | Out-Null
-    Copy-Item -LiteralPath $HelperPath -Destination (Join-Path $StageDir "Resources\helpers\browxai-desktop-helper.exe")
-  }
+  Copy-Item -LiteralPath $HelperPath -Destination (Join-Path $StageDir "Resources\helpers\browxai-desktop-helper.exe")
+  "$actualHelperSha`n$helperByteLength`n" | Set-Content -LiteralPath (Join-Path $StageDir "Resources\helpers\helper-pin.txt") -Encoding ASCII -NoNewline
 
   # Strip pnpm metadata / .bin from hoisted node_modules
   $stagedNm = Join-Path $StageDir "Resources\app\node_modules"
@@ -349,15 +475,18 @@ Node.js is released under the MIT license. Its full license text is in Resources
   $manifestXml.Save($manifestOut)
 
   # 8. Enforce Windows reparse-point gate and run cross-platform payload auditor
+  #    using the hash-checked pinned Node.js binary (never PATH node).
   Assert-NoReparsePoints -RootPath $StageDir
 
   New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
   $payloadManifestOut = Join-Path $OutDir "payload-manifest.sha256"
   $verifyArgs = @($VerifierScript, "--stage", $StageDir, "--write-manifest", $payloadManifestOut)
-  if ($PackageName -eq "Kalebtec.Browxai.Placeholder" -and $Publisher -eq "CN=PlaceholderPublisher") {
+  if ($ReleaseMode) {
+    $verifyArgs += "--release-mode"
+  } elseif ($isPlaceholderName -and $isPlaceholderPublisher) {
     $verifyArgs += "--require-placeholder-identity"
   }
-  & node @verifyArgs
+  & $nodeExeSrc @verifyArgs
 
   if ($StageOnly) {
     $stageDest = Join-Path $OutDir "staged-msix"
@@ -367,8 +496,8 @@ Node.js is released under the MIT license. Its full license text is in Resources
     return
   }
 
-  # 9. Pack unsigned MSIX via MakeAppx.exe (ZERO signing)
-  $makeAppx = Find-MakeAppx
+  # 9. Pack unsigned MSIX via absolute-path MakeAppx.exe (ZERO signing, ZERO PATH lookup)
+  $makeAppx = Find-MakeAppx -ExplicitPath $MakeAppxPath
   $msixName = "browxai-$appVersion-windows-x64-unsigned.msix"
   $msixPath = Join-Path $OutDir $msixName
   & $makeAppx pack /d $StageDir /p $msixPath /nv /o

@@ -18,6 +18,16 @@ decisions D5, D9, D10 and section 8).
   certification.
 - **Zero WebView2:** `Browxai.App` and its MSIX payload contain zero WebView2
   dependencies, assemblies, or manifest references.
+- **Package-private AppData virtualization (no `unvirtualizedResources`):** The
+  MSIX manifest does not request `rescap:unvirtualizedResources` and does not
+  declare `desktop6:FileSystemWriteVirtualization`. Every process inside the MSIX
+  package (`Browxai.App.exe`, `Resources\helpers\browxai-desktop-helper.exe`,
+  bundled `Resources\node\node.exe`, and `Resources\bin\browxai.exe` via
+  `AppExecutionAlias`) shares a consistent transparently-virtualized view of
+  `%LOCALAPPDATA%` and `%APPDATA%` stored under the package `LocalCache`.
+  Processes outside the package see the unpackaged AppData tree, so `browxai.exe`
+  (`AppExecutionAlias`) is the supported CLI entry point for reaching a packaged
+  daemon.
 
 ## Prerequisites (operator machine only)
 
@@ -62,41 +72,61 @@ operator uploads.
    ```
 
 4. Assemble the unsigned MSIX package into an output directory **outside** the
-   repository tree, supplying the Store-reserved identity values locally:
+   repository tree, supplying `-ReleaseMode`, the Store-reserved identity values,
+   and the required independently verified RFC 0027 Windows desktop helper binary
+   and SHA-256 locally:
 
    ```powershell
    pwsh -NoProfile -File scripts\windows\build-msix-unsigned.ps1 `
      -OutDir C:\browxai-release\vX.Y.Z `
+     -ReleaseMode `
      -PackageName "<STORE_RESERVED_IDENTITY_NAME>" `
      -Publisher "<STORE_RESERVED_PUBLISHER_CN>" `
-     -PublisherDisplayName "<STORE_RESERVED_PUBLISHER_DISPLAY_NAME>"
+     -PublisherDisplayName "<STORE_RESERVED_PUBLISHER_DISPLAY_NAME>" `
+     -HelperPath C:\browxai-release\helpers\browxai-desktop-helper.exe `
+     -HelperSha256 "<64_HEX_HELPER_SHA256>"
    ```
 
-   If bundling the independently verified RFC 0027 Windows desktop helper inside
-   `Resources\helpers\browxai-desktop-helper.exe`, also pass `-HelperPath` and
-   `-HelperSha256` (or set `BROWXAI_WIN_DESKTOP_HELPER` and
-   `BROWXAI_WIN_DESKTOP_HELPER_SHA256`). The script fails closed on any SHA-256
-   mismatch.
+   You may supply `BROWXAI_WIN_DESKTOP_HELPER` and
+   `BROWXAI_WIN_DESKTOP_HELPER_SHA256` instead of `-HelperPath` and
+   `-HelperSha256`. The helper binary (`Resources\helpers\browxai-desktop-helper.exe`)
+   is required; the script refuses to build if the helper is missing or its
+   SHA-256 mismatches, and `-ReleaseMode` refuses any placeholder identity value.
+   The verifier runs under the hash-checked pinned `node.exe` (never `node` from
+   `PATH`), and `MakeAppx.exe` resolves strictly from Windows Kits 10 SDK (or an
+   explicit absolute non-reparse `-MakeAppxPath`).
 
 5. Confirm `scripts\windows\build-msix-unsigned.ps1` prints:
    - `verify-msix-payload: ok (<N> files audited)`
    - `build-msix-unsigned: wrote C:\browxai-release\vX.Y.Z\browxai-X.Y.Z-windows-x64-unsigned.msix (...)`
 
-## Step 2: Optional attested payload-manifest verification (alternative path)
+## Step 2: Pack from an attested staged directory (alternative path)
 
-If staging happens on a separate trusted build machine, verify the staged tree
-against an independently generated `payload-manifest.sha256` before packing or
-uploading:
+If staging happens on a separate trusted build machine (`-StageOnly`), re-verify
+the existing staged tree against an independently generated
+`payload-manifest.sha256` and pack it with `-PackFromStaged`:
 
 ```powershell
-node scripts/windows/verify-msix-payload.mjs `
-  --stage C:\browxai-release\vX.Y.Z\staged-msix `
-  --verify-manifest C:\browxai-release\vX.Y.Z\payload-manifest.sha256
+pwsh -NoProfile -File scripts\windows\build-msix-unsigned.ps1 `
+  -OutDir C:\browxai-release\vX.Y.Z `
+  -PackFromStaged `
+  -ReleaseMode `
+  -StagedDir C:\browxai-release\vX.Y.Z\staged-msix `
+  -VerifyManifestPath C:\browxai-release\vX.Y.Z\payload-manifest.sha256
 ```
 
-The verifier fails closed on any missing file, extra file, symlink/reparse
-point, WebView2 binary, signing/secret file, manifest capability widening, or
-SHA-256 mismatch.
+`-PackFromStaged` verifies the staged `Resources\node\node.exe` against the
+pinned official Node.js archive, runs `scripts/windows/verify-msix-payload.mjs`
+with that pinned `node.exe` (refusing any missing file, extra file, symlink or
+reparse point, unallowlisted `.exe`/`.dll`/`.node` binary, WebView2 file,
+signing/secret file, disallowed manifest extension or capability, placeholder
+identity, or SHA-256 mismatch), and packs using absolute-path SDK `MakeAppx.exe`:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.26100.0\x64\MakeAppx.exe" `
+  pack /d C:\browxai-release\vX.Y.Z\staged-msix `
+  /p C:\browxai-release\vX.Y.Z\browxai-X.Y.Z-windows-x64-unsigned.msix /nv /o
+```
 
 ## Step 3: Local pre-submission checks
 

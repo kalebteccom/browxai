@@ -139,21 +139,37 @@ example"` never touches disk and never sends an IPC answer on the operator
    - **Source:** [`docs/rfcs/0028-windows-native-app.md`](../../rfcs/0028-windows-native-app.md)
      (section 6.4).
 
-7. **Unsigned MSIX build, payload verification, sideload install, and upgrade**
+7. **Unsigned MSIX build, payload verification, sideload install, virtualization, and upgrade**
    - **Command / check:**
-     - Run `pwsh -NoProfile -File scripts\windows\build-msix-unsigned.ps1 -OutDir C:\browxai-msix-qa`.
-     - Confirm `verify-msix-payload.mjs` passes with zero WebView2 files, zero
-       symlinks in staged `Resources\app\node_modules`, zero signing/secret files,
-       minimal manifest capabilities (`runFullTrust` only), and a valid
-       `payload-manifest.sha256`.
+     - Run `pwsh -NoProfile -File scripts\windows\build-msix-unsigned.ps1 -OutDir C:\browxai-msix-qa -HelperPath <path-to-helper.exe> -HelperSha256 <64hex>`.
+     - Confirm `verify-msix-payload.mjs` (invoked via the hash-checked pinned
+       `node.exe`) passes with zero WebView2 files, zero symlinks in staged
+       `Resources\app\node_modules`, required `Resources\helpers\browxai-desktop-helper.exe`
+       present, native binary allowlist satisfied, zero signing/secret files,
+       minimal manifest capabilities (`runFullTrust` only, zero
+       `unvirtualizedResources` and zero `FileSystemWriteVirtualization`), and a
+       valid `payload-manifest.sha256`.
      - Sideload version `N` using a disposable local test certificate kept outside
        the repository, configure settings and `StartupTask`, and open a fresh
        PowerShell window to run `browxai --version` and `browxai doctor --verbose`
        via `AppExecutionAlias` (`%LOCALAPPDATA%\Microsoft\WindowsApps\browxai.exe`).
-     - Confirm `<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>`
-       allows packaged Browxai to read and write real `%APPDATA%\browxai\setup-record.json`
-       and `%APPDATA%\Claude\claude_desktop_config.json` without `LocalCache`
-       redirection.
+     - **Package-private AppData virtualization check (`LocalCache`):** Every
+       process inside the MSIX package (`Browxai.App.exe`,
+       `Resources\helpers\browxai-desktop-helper.exe`, bundled
+       `Resources\node\node.exe`, and `browxai.exe` via `AppExecutionAlias`) sees
+       the same transparently-virtualized view of `%LOCALAPPDATA%` and `%APPDATA%`
+       under the package `LocalCache`, while unpackaged processes outside the
+       package see the unpackaged tree. Inside the sideloaded package, verify:
+       1. `Browxai.App.exe` writes `daemon-settings.json`, the CNG KSP seal, and
+          `pipe-endpoint.json` and succeeds on `seal-read` via the bundled helper.
+       2. `browxai doctor --verbose` and `browxai call get_config` (invoked via
+          `AppExecutionAlias` `browxai.exe`) discover `pipe-endpoint.json`,
+          complete `seal-status` (`cng-ksp`), and connect to the packaged daemon
+          pipe cleanly.
+       3. An unpackaged `node` process outside the package does not see the
+          package-private `LocalCache` endpoint, confirming `browxai.exe`
+          (`AppExecutionAlias`) is the supported CLI entry point to reach a
+          packaged daemon.
      - Confirm child `node.exe` and `browxai-desktop-helper.exe` inherit MSIX
        package identity (`GetCurrentPackageFamilyName` matches self-app Permaban).
      - Upgrade to version `N+1` with the same package identity.

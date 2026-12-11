@@ -4,6 +4,8 @@ import {
   parsePackageSignatureKind,
   parseSealStatusStrength,
   parseStartupTaskStatus,
+  probeWindowsMsix,
+  resolveWindowsPowerShellPath,
   windowsAppCheck,
   type WindowsDaemonPipeProbe,
   type WindowsMsixProbeResult,
@@ -49,6 +51,43 @@ describe("doctor-windows-app parsers", () => {
     expect(parseSealStatusStrength('{"version":1,"ok":true,"strength":"other"}')).toBe("unknown");
     expect(parseSealStatusStrength("not-json")).toBe("unknown");
     expect(parseSealStatusStrength("")).toBe("unknown");
+  });
+
+  it("resolves powershell.exe strictly by absolute SystemRoot/WINDIR path and never via PATH", () => {
+    expect(resolveWindowsPowerShellPath({ SystemRoot: "D:\\WinOS" })).toBe(
+      "D:\\WinOS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(resolveWindowsPowerShellPath({ WINDIR: "E:\\Windows\\" })).toBe(
+      "E:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(resolveWindowsPowerShellPath({})).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    // Reject relative, UNC, or traversal values and fall back to canonical C:\Windows path
+    for (const bad of [
+      "Windows",
+      "powershell.exe",
+      "\\\\attacker\\share",
+      "C:\\Windows\\..\\Evil",
+      "C:\\Windows\\.",
+    ]) {
+      expect(resolveWindowsPowerShellPath({ SystemRoot: bad }), bad).toBe(
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      );
+    }
+
+    let seenBinary = "";
+    const res = probeWindowsMsix(MSIX_NODE, { SystemRoot: "C:\\Windows" }, (file) => {
+      seenBinary = file;
+      return "PACKAGED|Store|Enabled\n";
+    });
+    expect(seenBinary).toBe("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    expect(seenBinary).not.toBe("powershell.exe");
+    expect(res).toEqual({
+      packaged: true,
+      signatureKind: "Store",
+      startupTask: "enabled",
+    });
   });
 });
 
