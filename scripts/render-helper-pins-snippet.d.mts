@@ -14,14 +14,12 @@ export interface RenderedHelperPin {
 
 export interface UnsignedWin32ArchiveInfo {
   readonly filename: string;
-  readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
 }
 
 export interface UnsignedWin32Info {
   readonly filename: string;
-  readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
   readonly archive: UnsignedWin32ArchiveInfo | null;
@@ -45,8 +43,11 @@ export interface BuildHelperPinModelOptions {
   readonly linuxArm64?: string;
   readonly win32X64Unsigned?: string;
   readonly win32X64UnsignedArchive?: string;
+  readonly win32X64UnsignedSha256?: string;
   readonly win32X64Signed?: string;
 }
+
+export const REQUIRED_BASE_URL_PREFIX: string;
 
 export const HELPER_ASSET_NAMES: Readonly<{
   linuxX64: string;
@@ -60,7 +61,7 @@ export function validateVersion(version: string): string;
 export function validateBaseUrl(baseUrl: string): string;
 export function inspectHelperArtifact(
   filePath: string,
-  kind: "elf" | "pe" | "zip",
+  kind: "elf" | "pe" | "pe-signed" | "zip",
 ): HelperArtifactInfo;
 export function buildHelperPinModel(options: BuildHelperPinModelOptions): HelperPinModel;
 export function renderHelperPinsSnippet(model: HelperPinModel): string;

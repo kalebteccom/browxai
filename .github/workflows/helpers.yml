@@ -4,15 +4,22 @@ name: helpers
 #
 # Hard constraints:
 #   - Tag-triggered ONLY on `helpers-v*`. Never `pull_request*`-reachable.
+#   - `check-workflow` runs `scripts/check-helpers-workflow.mjs` first, and every
+#     other job depends on it directly or transitively.
 #   - Decoupled from `release.yml` (`v*.*.*`): builds Linux desktop helpers,
 #     the unsigned Windows x64 desktop helper binary and archive, and the
-#     Android pinch DEX, attests SLSA build provenance, and publishes an
-#     immutable GitHub Release (draft until all assets upload, then published).
-#     A separate reviewed PR then pastes the printed SHA-256 + byte lengths into
-#     `src/util/helper-pins-data.ts` and
+#     Android pinch DEX, attests SLSA build provenance, and stages a draft
+#     GitHub Release containing ONLY the Linux and Android assets plus
+#     `SHA256SUMS.txt`. The unsigned Windows x64 files stay exclusively in the
+#     14-day workflow artifact `helper-win32-x64-unsigned` (plus its workflow
+#     SLSA attestation) and are never uploaded to public releases.
+#   - An operator reviews the draft, optionally attaches the off-CI
+#     Authenticode-signed Windows binary and updated `SHA256SUMS.txt`, and
+#     publishes the draft release. A separate reviewed PR then pastes the
+#     printed SHA-256 + byte lengths into `src/util/helper-pins-data.ts` and
 #     `src/engine/adapters/android-app/pinch-helper-pins.ts` before the next
-#     `v*.*.*` npm release. `HELPER_PINS["win32-x64"]` stays `null` until an
-#     operator runs off-CI Authenticode signing and hardware TPM verification.
+#     `v*.*.*` npm release. `HELPER_PINS["win32-x64"]` stays `null` until off-CI
+#     Authenticode signing and hardware TPM verification complete.
 #   - No npm publishing, no secrets beyond `GITHUB_TOKEN`, no signing keys or
 #     certificates in CI, no third-party actions beyond those already used in
 #     `release.yml` plus `actions/attest-build-provenance`. Every `uses:` is
@@ -33,7 +40,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-workflow:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
+        with:
+          node-version: 26
+      - name: Run helpers workflow safety guard
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --ignore-scripts
+          node scripts/check-helpers-workflow.mjs
+
   build-linux-x64:
+    needs: [check-workflow]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -51,7 +77,7 @@ jobs:
           rustup show active-toolchain
           cargo --version
           cargo test --workspace --locked
-      - name: Reproducible double-build linux-x64 desktop helper
+      - name: Deterministic double-build linux-x64 desktop helper (single runner)
         run: |
           set -euo pipefail
           cd helpers/desktop
@@ -62,7 +88,7 @@ jobs:
           BIN_A="${PWD}/target-a/x86_64-unknown-linux-gnu/release/browxai-desktop-helper"
           BIN_B="${PWD}/target-b/x86_64-unknown-linux-gnu/release/browxai-desktop-helper"
           sha256sum "$BIN_A" "$BIN_B"
-          cmp -s "$BIN_A" "$BIN_B" || { echo "Reproducibility check failed: linux-x64 helper builds differ" >&2; exit 1; }
+          cmp -s "$BIN_A" "$BIN_B" || { echo "Determinism check failed: linux-x64 helper builds differ" >&2; exit 1; }
           file -b "$BIN_A" | grep -q 'ELF 64-bit LSB.*x86-64' || { echo "Unexpected ELF format: $(file -b "$BIN_A")" >&2; exit 1; }
           mkdir -p "${GITHUB_WORKSPACE}/dist-helpers"
           cp "$BIN_A" "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-x64"
@@ -72,10 +98,13 @@ jobs:
         with:
           name: helper-linux-x64
           path: dist-helpers/browxai-desktop-helper-linux-x64
+          # Deliberate 1-day retention: Linux artifacts are consumed in the same run
+          # (contrast 14-day retention on Windows for the off-CI signing window).
           retention-days: 1
           if-no-files-found: error
 
   build-linux-arm64:
+    needs: [check-workflow]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -93,7 +122,7 @@ jobs:
           [ -n "$want" ] || { echo "rust-toolchain.toml missing channel" >&2; exit 1; }
           rustup toolchain install "$want" --profile minimal --target aarch64-unknown-linux-gnu
           rustup show active-toolchain
-      - name: Reproducible double-build linux-arm64 desktop helper
+      - name: Deterministic double-build linux-arm64 desktop helper (single runner)
         run: |
           set -euo pipefail
           cd helpers/desktop
@@ -105,7 +134,7 @@ jobs:
           BIN_A="${PWD}/target-a/aarch64-unknown-linux-gnu/release/browxai-desktop-helper"
           BIN_B="${PWD}/target-b/aarch64-unknown-linux-gnu/release/browxai-desktop-helper"
           sha256sum "$BIN_A" "$BIN_B"
-          cmp -s "$BIN_A" "$BIN_B" || { echo "Reproducibility check failed: linux-arm64 helper builds differ" >&2; exit 1; }
+          cmp -s "$BIN_A" "$BIN_B" || { echo "Determinism check failed: linux-arm64 helper builds differ" >&2; exit 1; }
           file -b "$BIN_A" | grep -q 'ELF 64-bit LSB.*ARM aarch64' || { echo "Unexpected ELF format: $(file -b "$BIN_A")" >&2; exit 1; }
           mkdir -p "${GITHUB_WORKSPACE}/dist-helpers"
           cp "$BIN_A" "${GITHUB_WORKSPACE}/dist-helpers/browxai-desktop-helper-linux-arm64"
@@ -115,10 +144,13 @@ jobs:
         with:
           name: helper-linux-arm64
           path: dist-helpers/browxai-desktop-helper-linux-arm64
+          # Deliberate 1-day retention: Linux artifacts are consumed in the same run
+          # (contrast 14-day retention on Windows for the off-CI signing window).
           retention-days: 1
           if-no-files-found: error
 
   build-android-pinch:
+    needs: [check-workflow]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -126,7 +158,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Reproducible double-build Android pinch DEX (JDK 21 + pinned R8)
+      - name: Deterministic double-build Android pinch DEX (JDK 21 + pinned R8)
         run: |
           set -euo pipefail
           if [ -z "${JAVA_HOME_21_X64:-}" ] || [ ! -x "${JAVA_HOME_21_X64}/bin/javac" ]; then
@@ -146,6 +178,8 @@ jobs:
         with:
           name: helper-android-pinch
           path: dist-helpers/browxai-pinch.dex
+          # Deliberate 1-day retention: Android artifact is consumed in the same run
+          # (contrast 14-day retention on Windows for the off-CI signing window).
           retention-days: 1
           if-no-files-found: error
 
@@ -153,6 +187,8 @@ jobs:
     # Unsigned Windows x64 helper build (RFC 0027): zero signing secrets in CI.
     # GitHub-hosted windows-latest runners have no hardware TPM, so live TPM
     # seal-store tests stay off here and run on the Windows dev host before signing.
+    # Uploaded ONLY as a workflow artifact (never attached to public GitHub Releases).
+    needs: [check-workflow]
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
@@ -180,13 +216,15 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Reproducible double-build unsigned win32-x64 desktop helper and archive
+      - name: Deterministic double-build unsigned win32-x64 desktop helper and archive (single runner)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           Add-Type -AssemblyName System.IO.Compression
 
+          # Deterministic on one runner with fixed timestamps; note zip deflate
+          # output can vary across .NET versions, and the .exe is the pinned file.
           function New-DeterministicZip {
             param(
               [string]$ZipPath,
@@ -246,7 +284,7 @@ jobs:
             $bytesA = [System.IO.File]::ReadAllBytes($binA)
             $bytesB = [System.IO.File]::ReadAllBytes($binB)
             if (-not [System.Linq.Enumerable]::SequenceEqual($bytesA, $bytesB)) {
-              throw "Reproducibility check failed: win32-x64 helper builds differ"
+              throw "Determinism check failed: win32-x64 helper builds differ on this runner"
             }
 
             if ($bytesA.Length -lt 0x40 -or $bytesA[0] -ne 0x4D -or $bytesA[1] -ne 0x5A) {
@@ -287,7 +325,7 @@ jobs:
             $zipBytesA = [System.IO.File]::ReadAllBytes($zipA)
             $zipBytesB = [System.IO.File]::ReadAllBytes($zipB)
             if (-not [System.Linq.Enumerable]::SequenceEqual($zipBytesA, $zipBytesB)) {
-              throw "Reproducibility check failed: win32-x64 unsigned archives differ"
+              throw "Determinism check failed: win32-x64 unsigned archives differ on this runner"
             }
 
             $unsignedZip = Join-Path $distDir "browxai-desktop-helper-win32-x64-unsigned.zip"
@@ -298,18 +336,22 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Upload unsigned win32-x64 artifact
+      - name: Upload unsigned win32-x64 workflow artifact (never attached to public releases)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: helper-win32-x64-unsigned
           path: |
             dist-helpers/browxai-desktop-helper-win32-x64-unsigned.exe
             dist-helpers/browxai-desktop-helper-win32-x64-unsigned.zip
+          # Deliberate 14-day retention (vs. 1 day for Linux/Android): gives the
+          # operator an off-CI signing window because unsigned Windows binaries are
+          # kept out of public GitHub Releases.
           retention-days: 14
           if-no-files-found: error
 
   test-windows-x64:
     # Note: GitHub-hosted windows-latest runners have no hardware TPM (relevant for W1b seal-store tests).
+    needs: [check-workflow]
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -337,7 +379,15 @@ jobs:
             src/engine/adapters/desktop/connect-windows.test.ts
 
   attest:
-    needs: [build-linux-x64, build-linux-arm64, build-android-pinch, build-windows-x64, test-windows-x64]
+    needs:
+      [
+        check-workflow,
+        build-linux-x64,
+        build-linux-arm64,
+        build-android-pinch,
+        build-windows-x64,
+        test-windows-x64,
+      ]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -356,30 +406,30 @@ jobs:
         with:
           name: helper-android-pinch
           path: release-assets
+      # Keep unsigned Windows files out of `release-assets`; attest the workflow
+      # artifact from a separate directory so unsigned binaries never enter the
+      # public release staging tree.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: helper-win32-x64-unsigned
-          path: release-assets
-      - name: Verify staged helper assets
+          path: unsigned-win32
+      - name: Verify staged helper assets and unsigned Windows workflow artifact
         run: |
           set -euo pipefail
           for f in \
-            browxai-desktop-helper-linux-x64 \
-            browxai-desktop-helper-linux-arm64 \
-            browxai-pinch.dex \
-            browxai-desktop-helper-win32-x64-unsigned.exe \
-            browxai-desktop-helper-win32-x64-unsigned.zip; do
-            [ -f "release-assets/$f" ] && [ -s "release-assets/$f" ] || { echo "Missing staged asset: $f" >&2; exit 1; }
+            release-assets/browxai-desktop-helper-linux-x64 \
+            release-assets/browxai-desktop-helper-linux-arm64 \
+            release-assets/browxai-pinch.dex \
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.exe \
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.zip; do
+            [ -f "$f" ] && [ -s "$f" ] || { echo "Missing staged asset: $f" >&2; exit 1; }
           done
-          (
-            cd release-assets
-            sha256sum \
-              browxai-desktop-helper-linux-x64 \
-              browxai-desktop-helper-linux-arm64 \
-              browxai-pinch.dex \
-              browxai-desktop-helper-win32-x64-unsigned.exe \
-              browxai-desktop-helper-win32-x64-unsigned.zip
-          )
+          sha256sum \
+            release-assets/browxai-desktop-helper-linux-x64 \
+            release-assets/browxai-desktop-helper-linux-arm64 \
+            release-assets/browxai-pinch.dex \
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.exe \
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.zip
       - name: Attest SLSA build provenance for helper assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -387,15 +437,15 @@ jobs:
             release-assets/browxai-desktop-helper-linux-x64
             release-assets/browxai-desktop-helper-linux-arm64
             release-assets/browxai-pinch.dex
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.exe
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.zip
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.exe
+            unsigned-win32/browxai-desktop-helper-win32-x64-unsigned.zip
 
   publish-release:
     needs: [attest]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
-      contents: write # uploads helper assets to draft release and publishes it
+      contents: write # uploads Linux/Android helper assets to draft release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -419,10 +469,6 @@ jobs:
         with:
           name: helper-android-pinch
           path: release-assets
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: helper-win32-x64-unsigned
-          path: release-assets
       - name: Compute digests, release notes, and pin-table snippet
         run: |
           set -euo pipefail
@@ -435,10 +481,7 @@ jobs:
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
 
           chmod 755 release-assets/browxai-desktop-helper-linux-x64 release-assets/browxai-desktop-helper-linux-arm64
-          chmod 644 \
-            release-assets/browxai-pinch.dex \
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.exe \
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.zip
+          chmod 644 release-assets/browxai-pinch.dex
 
           x64_sha="$(sha256sum release-assets/browxai-desktop-helper-linux-x64 | awk '{print $1}')"
           x64_bytes="$(wc -c < release-assets/browxai-desktop-helper-linux-x64 | tr -d '[:space:]')"
@@ -446,19 +489,13 @@ jobs:
           arm64_bytes="$(wc -c < release-assets/browxai-desktop-helper-linux-arm64 | tr -d '[:space:]')"
           dex_sha="$(sha256sum release-assets/browxai-pinch.dex | awk '{print $1}')"
           dex_bytes="$(wc -c < release-assets/browxai-pinch.dex | tr -d '[:space:]')"
-          win_exe_sha="$(sha256sum release-assets/browxai-desktop-helper-win32-x64-unsigned.exe | awk '{print $1}')"
-          win_exe_bytes="$(wc -c < release-assets/browxai-desktop-helper-win32-x64-unsigned.exe | tr -d '[:space:]')"
-          win_zip_sha="$(sha256sum release-assets/browxai-desktop-helper-win32-x64-unsigned.zip | awk '{print $1}')"
-          win_zip_bytes="$(wc -c < release-assets/browxai-desktop-helper-win32-x64-unsigned.zip | tr -d '[:space:]')"
 
           (
             cd release-assets
             sha256sum \
               browxai-desktop-helper-linux-x64 \
               browxai-desktop-helper-linux-arm64 \
-              browxai-pinch.dex \
-              browxai-desktop-helper-win32-x64-unsigned.exe \
-              browxai-desktop-helper-win32-x64-unsigned.zip > SHA256SUMS.txt
+              browxai-pinch.dex > SHA256SUMS.txt
           )
 
           desktop_pins_section="$(node scripts/render-helper-pins-snippet.mjs \
@@ -466,8 +503,6 @@ jobs:
             --base-url "$base_url" \
             --linux-x64 release-assets/browxai-desktop-helper-linux-x64 \
             --linux-arm64 release-assets/browxai-desktop-helper-linux-arm64 \
-            --win32-x64-unsigned release-assets/browxai-desktop-helper-win32-x64-unsigned.exe \
-            --win32-x64-unsigned-archive release-assets/browxai-desktop-helper-win32-x64-unsigned.zip \
             --format release-section)"
 
           dex_pin="$(bash helpers/android/pinch/print-pin.sh \
@@ -480,7 +515,7 @@ jobs:
 
           Built from commit \`${GITHUB_SHA}\` with SLSA build provenance attestations.
 
-          Verify any downloaded asset:
+          Verify any downloaded Linux or Android asset:
           \`\`\`bash
           gh attestation verify <asset-file> --repo ${GITHUB_REPOSITORY}
           \`\`\`
@@ -492,8 +527,15 @@ jobs:
           | \`browxai-desktop-helper-linux-x64\` | ${x64_bytes} | \`${x64_sha}\` |
           | \`browxai-desktop-helper-linux-arm64\` | ${arm64_bytes} | \`${arm64_sha}\` |
           | \`browxai-pinch.dex\` | ${dex_bytes} | \`${dex_sha}\` |
-          | \`browxai-desktop-helper-win32-x64-unsigned.exe\` | ${win_exe_bytes} | \`${win_exe_sha}\` |
-          | \`browxai-desktop-helper-win32-x64-unsigned.zip\` | ${win_zip_bytes} | \`${win_zip_sha}\` |
+
+          ## Windows \`win32-x64\` asset (off-CI signing required)
+
+          The unsigned Windows x64 build is uploaded ONLY as the 14-day workflow
+          artifact \`helper-win32-x64-unsigned\` (with a CI SLSA attestation covering
+          only the unsigned bytes) and is intentionally excluded from public releases.
+          Keep this release in draft until an operator completes off-CI Authenticode
+          signing, attaches the signed Windows binary and updated \`SHA256SUMS.txt\`,
+          and publishes the draft (see \`docs/ai-context/release-process/helpers-release.md\`).
 
           ## Pin-table lines (paste in a reviewed follow-up PR)
 
@@ -521,7 +563,10 @@ jobs:
             echo "Failed to check existing release state for ${GITHUB_REF_NAME}: ${out}" >&2
             exit 1
           fi
-      - name: Upload helper assets to draft GitHub Release
+      - name: Upload Linux and Android helper assets to draft GitHub Release
+        # Keep the release in draft until an operator either attaches the off-CI
+        # Authenticode-signed Windows binary plus updated SHA256SUMS.txt and
+        # publishes, or publishes a Linux/Android-only release directly.
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: true
@@ -531,12 +576,4 @@ jobs:
             release-assets/browxai-desktop-helper-linux-x64
             release-assets/browxai-desktop-helper-linux-arm64
             release-assets/browxai-pinch.dex
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.exe
-            release-assets/browxai-desktop-helper-win32-x64-unsigned.zip
             release-assets/SHA256SUMS.txt
-      - name: Publish draft GitHub Release after all assets uploaded
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false

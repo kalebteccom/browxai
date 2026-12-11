@@ -2,10 +2,10 @@
 // Pure Node renderer for canonical `HELPER_PINS` snippets in
 // `src/util/helper-pins-data.ts` (RFC 0016 D20, RFC 0027).
 //
-// Deterministic, dependency-free, and safe to run both in CI (with unsigned
-// Windows build artifacts, keeping `"win32-x64": null` until signed) and by a
-// release operator after Authenticode signing (`--win32-x64-signed`).
-// Never modifies or commits source files automatically.
+// Deterministic, dependency-free, and safe to run both in CI (keeping
+// `"win32-x64": null` until signed) and by a release operator after off-CI
+// Authenticode signing (`--win32-x64-signed` + `--win32-x64-unsigned-sha256`
+// or `--win32-x64-unsigned`). Never modifies or commits source files automatically.
 
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -15,6 +15,9 @@ import { fileURLToPath } from "node:url";
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
 const UNSAFE_URL_CHARS_RE = /[\s"'\\]/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+export const REQUIRED_BASE_URL_PREFIX = "https://github.com/kalebteccom/browxai/releases/download/";
 
 export const HELPER_ASSET_NAMES = Object.freeze({
   linuxX64: "browxai-desktop-helper-linux-x64",
@@ -32,24 +35,147 @@ export function validateVersion(version) {
   return version;
 }
 
-/** Validate an HTTPS release download base URL and strip any trailing slash. */
-export function validateBaseUrl(baseUrl) {
-  if (typeof baseUrl !== "string" || baseUrl.length === 0) {
-    throw new Error("--base-url is required");
+function validateSha256Hex(value, label) {
+  if (typeof value !== "string" || !SHA256_HEX_RE.test(value.toLowerCase())) {
+    throw new Error(`invalid ${label}: must be 64 hexadecimal characters`);
   }
-  if (UNSAFE_URL_CHARS_RE.test(baseUrl)) {
-    throw new Error("--base-url must not contain whitespace, quotes, or backslashes");
+  return value.toLowerCase();
+}
+
+function parsePinnedReleaseUrl(url, flagName) {
+  if (typeof url !== "string" || url.length === 0) {
+    throw new Error(`${flagName} is required`);
+  }
+  if (UNSAFE_URL_CHARS_RE.test(url)) {
+    throw new Error(`${flagName} must not contain whitespace, quotes, or backslashes`);
+  }
+  if (url.includes("..")) {
+    throw new Error(`${flagName} must not contain path traversal segments ("..")`);
   }
   let parsed;
   try {
-    parsed = new URL(baseUrl);
+    parsed = new URL(url);
   } catch {
-    throw new Error(`invalid --base-url "${baseUrl}"`);
+    throw new Error(`invalid ${flagName} "${url}"`);
   }
   if (parsed.protocol !== "https:") {
-    throw new Error(`--base-url must use https:, got "${parsed.protocol}"`);
+    throw new Error(`${flagName} must use https:, got "${parsed.protocol}"`);
   }
-  return baseUrl.replace(/\/+$/, "");
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error(`${flagName} must not contain userinfo credentials`);
+  }
+  if (parsed.search !== "" || parsed.hash !== "") {
+    throw new Error(`${flagName} must not contain query parameters or fragments`);
+  }
+  if (
+    parsed.origin !== "https://github.com" ||
+    !url.startsWith(REQUIRED_BASE_URL_PREFIX) ||
+    !parsed.href.startsWith(REQUIRED_BASE_URL_PREFIX)
+  ) {
+    throw new Error(`${flagName} must start with "${REQUIRED_BASE_URL_PREFIX}", got "${url}"`);
+  }
+  return parsed;
+}
+
+/**
+ * Validate a release download base URL strictly pinned to
+ * `https://github.com/kalebteccom/browxai/releases/download/<tag>` and strip
+ * any trailing slash.
+ */
+export function validateBaseUrl(baseUrl) {
+  parsePinnedReleaseUrl(baseUrl, "--base-url");
+  const normalized = baseUrl.replace(/\/+$/, "");
+  if (!normalized.startsWith(REQUIRED_BASE_URL_PREFIX)) {
+    throw new Error(
+      `--base-url must include a release tag under "${REQUIRED_BASE_URL_PREFIX}", got "${baseUrl}"`,
+    );
+  }
+  const tag = normalized.slice(REQUIRED_BASE_URL_PREFIX.length);
+  if (!PATH_SEGMENT_RE.test(tag)) {
+    throw new Error(
+      `--base-url must point to a single release tag segment under "${REQUIRED_BASE_URL_PREFIX}", got "${baseUrl}"`,
+    );
+  }
+  return normalized;
+}
+
+function validateAssetUrl(url) {
+  parsePinnedReleaseUrl(url, "asset url");
+  const remainder = url.slice(REQUIRED_BASE_URL_PREFIX.length);
+  const parts = remainder.split("/");
+  if (parts.length !== 2 || !PATH_SEGMENT_RE.test(parts[0]) || !PATH_SEGMENT_RE.test(parts[1])) {
+    throw new Error(
+      `asset url must be "${REQUIRED_BASE_URL_PREFIX}<tag>/<filename>", got "${url}"`,
+    );
+  }
+  return url;
+}
+
+function assertPeHeader(buf, filePath) {
+  if (buf.length < 0x40 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+    throw new Error(`file does not start with PE MZ signature: ${filePath}`);
+  }
+  const peOffset = buf.readUInt32LE(0x3c);
+  if (peOffset < 0x40 || peOffset + 24 > buf.length) {
+    throw new Error(`file has invalid PE header offset (${peOffset}): ${filePath}`);
+  }
+  if (
+    buf[peOffset] !== 0x50 ||
+    buf[peOffset + 1] !== 0x45 ||
+    buf[peOffset + 2] !== 0x00 ||
+    buf[peOffset + 3] !== 0x00
+  ) {
+    throw new Error(`file is missing PE\\0\\0 signature: ${filePath}`);
+  }
+  const machine = buf.readUInt16LE(peOffset + 4);
+  if (machine !== 0x8664) {
+    throw new Error(
+      `expected AMD64 PE machine type 0x8664, got 0x${machine.toString(16)}: ${filePath}`,
+    );
+  }
+  return peOffset;
+}
+
+function assertSignedPe32Plus(buf, filePath) {
+  const peOffset = assertPeHeader(buf, filePath);
+  const sizeOfOptionalHeader = buf.readUInt16LE(peOffset + 20);
+  const optOffset = peOffset + 24;
+  // DataDirectory[4] (IMAGE_DIRECTORY_ENTRY_SECURITY) occupies bytes 144..151
+  // of the PE32+ optional header (`peOffset + 24 + 144`).
+  if (sizeOfOptionalHeader < 152 || optOffset + 152 > buf.length) {
+    throw new Error(
+      `PE32+ optional header is too small to contain Authenticode certificate table: ${filePath}`,
+    );
+  }
+  const optMagic = buf.readUInt16LE(optOffset);
+  if (optMagic !== 0x020b) {
+    throw new Error(
+      `expected PE32+ optional header magic 0x020b, got 0x${optMagic.toString(16)}: ${filePath}`,
+    );
+  }
+  const numRvaAndSizes = buf.readUInt32LE(optOffset + 108);
+  if (numRvaAndSizes <= 4) {
+    throw new Error(
+      `PE32+ optional header has NumberOfRvaAndSizes=${numRvaAndSizes} (must be > 4 for Authenticode certificate table): ${filePath}`,
+    );
+  }
+  const certOffset = buf.readUInt32LE(optOffset + 144);
+  const certSize = buf.readUInt32LE(optOffset + 148);
+  if (certOffset === 0 || certSize === 0) {
+    throw new Error(
+      `PE binary has no Authenticode certificate table (unsigned; certOffset=${certOffset}, certSize=${certSize}): ${filePath}`,
+    );
+  }
+  if (certOffset < optOffset + sizeOfOptionalHeader) {
+    throw new Error(
+      `PE Authenticode certificate table offset (${certOffset}) overlaps PE headers: ${filePath}`,
+    );
+  }
+  if (certOffset + certSize > buf.length) {
+    throw new Error(
+      `PE Authenticode certificate table (offset=${certOffset}, size=${certSize}) exceeds file length (${buf.length}): ${filePath}`,
+    );
+  }
 }
 
 function assertBinaryMagic(buf, kind, filePath) {
@@ -66,27 +192,11 @@ function assertBinaryMagic(buf, kind, filePath) {
     return;
   }
   if (kind === "pe") {
-    if (buf.length < 0x40 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
-      throw new Error(`file does not start with PE MZ signature: ${filePath}`);
-    }
-    const peOffset = buf.readUInt32LE(0x3c);
-    if (peOffset < 0x40 || peOffset + 6 > buf.length) {
-      throw new Error(`file has invalid PE header offset (${peOffset}): ${filePath}`);
-    }
-    if (
-      buf[peOffset] !== 0x50 ||
-      buf[peOffset + 1] !== 0x45 ||
-      buf[peOffset + 2] !== 0x00 ||
-      buf[peOffset + 3] !== 0x00
-    ) {
-      throw new Error(`file is missing PE\\0\\0 signature: ${filePath}`);
-    }
-    const machine = buf.readUInt16LE(peOffset + 4);
-    if (machine !== 0x8664) {
-      throw new Error(
-        `expected AMD64 PE machine type 0x8664, got 0x${machine.toString(16)}: ${filePath}`,
-      );
-    }
+    assertPeHeader(buf, filePath);
+    return;
+  }
+  if (kind === "pe-signed") {
+    assertSignedPe32Plus(buf, filePath);
     return;
   }
   if (kind === "zip") {
@@ -106,7 +216,8 @@ function assertBinaryMagic(buf, kind, filePath) {
 
 /**
  * Inspect a local helper artifact on disk, rejecting symlinks, empty files,
- * and unexpected binary headers, and return its lowercase SHA-256 + byte length.
+ * and unexpected binary headers (including missing Authenticode certificate
+ * tables for `pe-signed`), and return its lowercase SHA-256 + byte length.
  */
 export function inspectHelperArtifact(filePath, kind) {
   if (typeof filePath !== "string" || filePath.trim() === "") {
@@ -130,7 +241,7 @@ function validatePinEntry(entry, label) {
     throw new Error(`missing pin entry for ${label}`);
   }
   validateVersion(entry.version);
-  validateBaseUrl(entry.url);
+  validateAssetUrl(entry.url);
   if (typeof entry.sha256 !== "string" || !SHA256_HEX_RE.test(entry.sha256)) {
     throw new Error(`invalid sha256 for ${label}: must be 64 lowercase hex chars`);
   }
@@ -147,17 +258,27 @@ function validatePinEntry(entry, label) {
 
 /**
  * Build validated pin data from local artifact file paths.
- * Keeps `"win32-x64": null` whenever `--win32-x64-unsigned` is supplied.
+ * Keeps `"win32-x64": null` unless `--win32-x64-signed` is supplied with a
+ * valid Authenticode certificate table AND verified to differ from the
+ * unsigned CI digest (`--win32-x64-unsigned-sha256` or `--win32-x64-unsigned`).
  */
 export function buildHelperPinModel(options) {
   const version = validateVersion(options.version);
   const baseUrl = validateBaseUrl(options.baseUrl);
 
-  if (options.win32X64Signed && options.win32X64Unsigned) {
-    throw new Error("cannot pass both --win32-x64-signed and --win32-x64-unsigned");
+  if (options.win32X64UnsignedSha256 && !options.win32X64Signed) {
+    throw new Error("--win32-x64-unsigned-sha256 requires --win32-x64-signed");
+  }
+  if (options.win32X64UnsignedArchive && options.win32X64Signed) {
+    throw new Error("--win32-x64-unsigned-archive cannot be combined with --win32-x64-signed");
   }
   if (options.win32X64UnsignedArchive && !options.win32X64Unsigned) {
     throw new Error("--win32-x64-unsigned-archive requires --win32-x64-unsigned");
+  }
+  if (options.win32X64Signed && !options.win32X64UnsignedSha256 && !options.win32X64Unsigned) {
+    throw new Error(
+      "--win32-x64-signed requires --win32-x64-unsigned-sha256 or --win32-x64-unsigned to verify the signed binary differs from the unsigned CI build",
+    );
   }
 
   const pins = {
@@ -192,35 +313,51 @@ export function buildHelperPinModel(options) {
     );
   }
 
+  let unsignedWin32X64 = null;
+
   if (options.win32X64Signed) {
-    const info = inspectHelperArtifact(options.win32X64Signed, "pe");
+    let expectedUnsignedSha256 = options.win32X64UnsignedSha256
+      ? validateSha256Hex(options.win32X64UnsignedSha256, "--win32-x64-unsigned-sha256")
+      : null;
+    if (options.win32X64Unsigned) {
+      const unsignedInfo = inspectHelperArtifact(options.win32X64Unsigned, "pe");
+      if (expectedUnsignedSha256 && expectedUnsignedSha256 !== unsignedInfo.sha256) {
+        throw new Error(
+          `--win32-x64-unsigned-sha256 (${expectedUnsignedSha256}) does not match --win32-x64-unsigned file (${unsignedInfo.sha256})`,
+        );
+      }
+      expectedUnsignedSha256 = unsignedInfo.sha256;
+    }
+
+    const signedInfo = inspectHelperArtifact(options.win32X64Signed, "pe-signed");
+    if (signedInfo.sha256 === expectedUnsignedSha256) {
+      throw new Error(
+        `signed win32-x64 binary SHA-256 (${signedInfo.sha256}) matches the unsigned CI build digest; refusing to pin unsigned bytes`,
+      );
+    }
+
     pins["win32-x64"] = validatePinEntry(
       {
         version,
         url: `${baseUrl}/${HELPER_ASSET_NAMES.win32X64Signed}`,
-        sha256: info.sha256,
-        bytes: info.bytes,
+        sha256: signedInfo.sha256,
+        bytes: signedInfo.bytes,
       },
       "win32-x64",
     );
-  }
-
-  let unsignedWin32X64 = null;
-  if (options.win32X64Unsigned) {
+  } else if (options.win32X64Unsigned) {
     const binInfo = inspectHelperArtifact(options.win32X64Unsigned, "pe");
     let archive = null;
     if (options.win32X64UnsignedArchive) {
       const zipInfo = inspectHelperArtifact(options.win32X64UnsignedArchive, "zip");
       archive = {
         filename: HELPER_ASSET_NAMES.win32X64UnsignedArchive,
-        url: `${baseUrl}/${HELPER_ASSET_NAMES.win32X64UnsignedArchive}`,
         sha256: zipInfo.sha256,
         bytes: zipInfo.bytes,
       };
     }
     unsignedWin32X64 = {
       filename: HELPER_ASSET_NAMES.win32X64Unsigned,
-      url: `${baseUrl}/${HELPER_ASSET_NAMES.win32X64Unsigned}`,
       sha256: binInfo.sha256,
       bytes: binInfo.bytes,
       archive,
@@ -252,9 +389,10 @@ function formatPinSlot(target, entry, trailingComment) {
 
 /** Render the canonical TypeScript `HELPER_PINS` block for `src/util/helper-pins-data.ts`. */
 export function renderHelperPinsSnippet(model) {
-  const win32Comment = model.unsignedWin32X64
-    ? "keep null until Authenticode-signed off-CI and TPM-verified on Windows hardware"
-    : null;
+  const win32Comment =
+    model.pins["win32-x64"] === null
+      ? "keep null until Authenticode-signed off-CI and TPM-verified on Windows hardware"
+      : null;
   const lines = [
     "export const HELPER_PINS: Readonly<Record<DesktopHelperTarget, HelperPin | null>> = {",
     formatPinSlot("linux-x64", model.pins["linux-x64"], null),
@@ -280,24 +418,25 @@ export function renderReleasePinSection(model) {
       "",
       "### Windows `win32-x64` operator signing step (separate from CI)",
       "",
-      'CI builds `browxai-desktop-helper-win32-x64-unsigned.exe` with zero signing secrets. Keep `HELPER_PINS["win32-x64"]` set to `null` until an operator completes off-CI Authenticode signing and Windows hardware TPM verification:',
+      'CI builds `browxai-desktop-helper-win32-x64-unsigned.exe` with zero signing secrets and uploads it only as a workflow artifact (never to public releases). Keep `HELPER_PINS["win32-x64"]` set to `null` until an operator completes off-CI Authenticode signing and Windows hardware TPM verification:',
       "",
-      `- Unsigned binary: \`${u.filename}\` (${u.bytes} bytes, SHA-256 \`${u.sha256}\`)`,
+      `- Unsigned binary (workflow artifact): \`${u.filename}\` (${u.bytes} bytes, SHA-256 \`${u.sha256}\`)`,
     );
     if (u.archive) {
       sections.push(
-        `- Unsigned archive: \`${u.archive.filename}\` (${u.archive.bytes} bytes, SHA-256 \`${u.archive.sha256}\`)`,
+        `- Unsigned archive (workflow artifact): \`${u.archive.filename}\` (${u.archive.bytes} bytes, SHA-256 \`${u.archive.sha256}\`)`,
       );
     }
     sections.push(
       "",
-      "After verifying SLSA provenance, running `BROWX_REQUIRE_LIVE_TPM=1` tests on Windows hardware, signing the binary off-CI into `browxai-desktop-helper-win32-x64.exe`, and publishing the signed asset, generate the exact `win32-x64` pin entry:",
+      "After verifying SLSA provenance on the unsigned workflow artifact, running `BROWX_REQUIRE_LIVE_TPM=1` tests on Windows hardware, signing the binary off-CI into `browxai-desktop-helper-win32-x64.exe`, attaching the signed binary plus updated `SHA256SUMS.txt` to the draft release, and publishing the release, generate the exact `win32-x64` pin entry:",
       "",
       "```bash",
       "node scripts/render-helper-pins-snippet.mjs \\",
       `  --version "${model.version}" \\`,
       `  --base-url "${model.baseUrl}" \\`,
-      `  --win32-x64-signed path/to/${HELPER_ASSET_NAMES.win32X64Signed}`,
+      `  --win32-x64-signed path/to/${HELPER_ASSET_NAMES.win32X64Signed} \\`,
+      `  --win32-x64-unsigned-sha256 "${u.sha256}"`,
       "```",
       "",
       'Target `HELPER_PINS["win32-x64"]` shape (replace placeholders only from the signed `.exe`, never from the unsigned CI digest):',
@@ -324,6 +463,7 @@ function parseCliArgs(argv) {
     linuxArm64: undefined,
     win32X64Unsigned: undefined,
     win32X64UnsignedArchive: undefined,
+    win32X64UnsignedSha256: undefined,
     win32X64Signed: undefined,
     format: "ts",
     help: false,
@@ -362,6 +502,9 @@ function parseCliArgs(argv) {
       case "--win32-x64-unsigned-archive":
         opts.win32X64UnsignedArchive = requireValue();
         break;
+      case "--win32-x64-unsigned-sha256":
+        opts.win32X64UnsignedSha256 = requireValue();
+        break;
       case "--win32-x64-signed":
         opts.win32X64Signed = requireValue();
         break;
@@ -382,11 +525,11 @@ function parseCliArgs(argv) {
 const USAGE = `Usage:
   node scripts/render-helper-pins-snippet.mjs \\
     --version <semver> \\
-    --base-url <https-release-download-base-url> \\
+    --base-url https://github.com/kalebteccom/browxai/releases/download/<tag> \\
     [--linux-x64 <path>] \\
     [--linux-arm64 <path>] \\
     [--win32-x64-unsigned <path> [--win32-x64-unsigned-archive <path>]] \\
-    [--win32-x64-signed <path>] \\
+    [--win32-x64-signed <path> (--win32-x64-unsigned-sha256 <64-hex> | --win32-x64-unsigned <path>)] \\
     [--format ts|release-section|json]
 `;
 
