@@ -59,6 +59,10 @@ export interface PanelDef {
 }
 
 export interface PanelHost {
+  /** Mount one more panel after the host opened, for a manifest panel the
+   *  reviewer drops on the player. The tab bar keeps its order, new panels
+   *  last. An id already mounted is ignored. */
+  add(def: PanelDef): void;
   seek(t: number): void;
   select(id: string): void;
   activeId(): string;
@@ -149,7 +153,8 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
     if (entry) notify(entry);
   };
 
-  for (const def of opts.panels) {
+  const add = (def: PanelDef): void => {
+    if (mounted.some((m) => m.def.id === def.id)) return;
     const count = countFor(opts.index, def);
     const tab = makeTab(def, count);
     const section = el("section", `panel panel-${def.id}`);
@@ -170,7 +175,10 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
         onSeek: (handler) => entry.listeners.push(handler),
       }),
     );
-  }
+    if (mounted.length === 1) select(def.id);
+  };
+
+  for (const def of opts.panels) add(def);
 
   opts.tabs.addEventListener("click", (ev) => {
     const tab = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".panel-tab");
@@ -186,10 +194,8 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
     if (Number.isFinite(ms)) opts.seekTo(ms);
   });
 
-  const first = mounted[0];
-  if (first) select(first.def.id);
-
   return {
+    add,
     seek: (t: number) => {
       playhead = t;
       const entry = mounted[current];

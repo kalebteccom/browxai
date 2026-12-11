@@ -1,6 +1,6 @@
-// The player panel manifest (RFC 0007 phase 4). DRAFT: this module defines and
-// validates the manifest only. The player does not load third-party panels yet,
-// so nothing in src/replay/player/ reads it.
+// The player panel manifest (RFC 0007 phase 4). This module defines and
+// validates the manifest. `./panel-loader.ts` turns manifest text into validated
+// panels, and `./player/panels/sandbox-panel.ts` runs one in a sandboxed frame.
 //
 // A manifest describes a panel the offline player would inline into its single
 // HTML file: who the panel is, which event types and capture tier it reads, which
@@ -17,8 +17,8 @@
 //
 // The content scan is a declaration check. It refuses the plain spellings of a
 // network or filesystem call, and an obfuscated call can get past it. The
-// boundary that holds at runtime has to be a Content-Security-Policy on the
-// player page, which the loader adds when it lands.
+// boundary that holds at runtime is the sandboxed frame and its
+// Content-Security-Policy, built in `./player/panels/panel-sandbox.ts`.
 
 import { z } from "zod";
 import type { CaptureTier, ReplayEventType } from "./schema.js";

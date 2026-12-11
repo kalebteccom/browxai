@@ -620,6 +620,40 @@ describe("panel host", () => {
     });
   });
 
+  it("mounts a panel added after open, last in the tab bar, and ignores a repeated id", () => {
+    withFakeDocument(() => {
+      const mounts: string[] = [];
+      const make = (id: string): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: ["console/message"],
+        mount(_container, api) {
+          mounts.push(id);
+          api.onSeek(() => undefined);
+        },
+      });
+      const { tabs, body, host } = mountFake([make("first")]);
+      host.add(make("late"));
+      host.add(make("late"));
+      expect(mounts).toEqual(["first", "late"]);
+      expect(tabs.children.map((t) => t.dataset.panelId)).toEqual(["first", "late"]);
+      expect(body.children).toHaveLength(2);
+      // The first panel stays the open one: adding a tab does not steal the view.
+      expect(host.activeId()).toBe("first");
+      host.select("late");
+      expect(host.activeId()).toBe("late");
+    });
+  });
+
+  it("opens an empty host on the first panel added to it", () => {
+    withFakeDocument(() => {
+      const { host } = mountFake([]);
+      expect(host.activeId()).toBe("");
+      host.add({ id: "only", title: "Only", eventTypes: [], mount: () => undefined });
+      expect(host.activeId()).toBe("only");
+    });
+  });
+
   it("hands a panel only the event types it declared", () => {
     withFakeDocument(() => {
       let seen: Record<string, number> = {};
