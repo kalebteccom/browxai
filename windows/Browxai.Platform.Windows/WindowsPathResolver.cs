@@ -71,6 +71,12 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
     /// <summary><c>FOLDERID_CommonPrograms</c> ({0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}).</summary>
     internal static readonly Guid FolderIdCommonPrograms = new("0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8");
 
+    /// <summary><c>FOLDERID_ProgramFiles</c> ({905E63B6-C1BF-494E-B29C-65B732D3D21A}).</summary>
+    internal static readonly Guid FolderIdProgramFiles = new("905E63B6-C1BF-494E-B29C-65B732D3D21A");
+
+    /// <summary><c>FOLDERID_Windows</c> ({F38BF404-1D43-42F2-9305-67DE0B28FC23}).</summary>
+    internal static readonly Guid FolderIdWindows = new("F38BF404-1D43-42F2-9305-67DE0B28FC23");
+
     private const uint FileReadAttributes = 0x0080;
     private const uint FileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
     private const uint OpenExisting = 3;

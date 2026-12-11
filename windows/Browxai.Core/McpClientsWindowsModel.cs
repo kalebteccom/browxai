@@ -62,12 +62,28 @@ public static class McpClientsWindowsModel
 
     public static WindowsMcpClientDescriptor GetDescriptor(WindowsMcpClientId id) => Clients.First(c => c.Id == id);
 
+    /// <summary>
+    /// Validate an optional <c>CODEX_HOME</c> directory path: strictly requires an absolute local
+    /// Windows drive path (<c>X:\...</c>) with no UNC, <c>\\?\</c>/<c>\\.\</c> device prefixes,
+    /// relative segments, forward slashes, ADS colons, 8.3 short names, or bidi/control chars.
+    /// Returns <c>null</c> if invalid so callers fall back to <c>%USERPROFILE%\.codex</c>.
+    /// </summary>
+    public static string? ValidateCodexHomePath(string? codexHomeDir)
+    {
+        if (string.IsNullOrWhiteSpace(codexHomeDir)) return null;
+        var trimmed = codexHomeDir.Trim();
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.IndexOf('/') >= 0) return null;
+        if (trimmed.Length < 4 || !char.IsAsciiLetter(trimmed[0]) || trimmed[1] != ':' || trimmed[2] != '\\') return null;
+        if (trimmed.IndexOf(':', 2) >= 0) return null;
+        return OperatorChannelProtocol.CanonicalizeWindowsPath(trimmed.TrimEnd('\\'));
+    }
+
     public static string? ResolveConfigPath(
         WindowsMcpClientId clientId, string? userProfileDir, string? appDataDir, string? codexHomeDir = null)
     {
         var user = TrimTrailingSlash(userProfileDir);
         var appData = TrimTrailingSlash(appDataDir);
-        var codexHome = TrimTrailingSlash(codexHomeDir);
+        var codexHome = ValidateCodexHomePath(codexHomeDir);
         return clientId switch
         {
             WindowsMcpClientId.ClaudeDesktop => string.IsNullOrEmpty(appData) ? null : $"{appData}\\Claude\\claude_desktop_config.json",

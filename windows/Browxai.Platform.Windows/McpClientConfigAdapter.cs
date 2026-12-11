@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Browxai.Core;
@@ -49,20 +51,23 @@ public sealed class WindowsMcpConfigFileStore : IMcpConfigFileStore
     private readonly Func<string>? _ownerSidProvider;
     private readonly Action<string, string?>? _afterReplaceBeforePostDaclHook;
     private readonly Func<string, string?, bool>? _rollbackOverride;
+    private readonly Action<string>? _beforeFirstCreateMoveHook;
 
     public WindowsMcpConfigFileStore(Func<string>? ownerSidProvider = null)
-        : this(ownerSidProvider, null, null)
+        : this(ownerSidProvider, null, null, null)
     {
     }
 
     internal WindowsMcpConfigFileStore(
         Func<string>? ownerSidProvider,
         Action<string, string?>? afterReplaceBeforePostDaclHook,
-        Func<string, string?, bool>? rollbackOverride = null)
+        Func<string, string?, bool>? rollbackOverride = null,
+        Action<string>? beforeFirstCreateMoveHook = null)
     {
         _ownerSidProvider = ownerSidProvider;
         _afterReplaceBeforePostDaclHook = afterReplaceBeforePostDaclHook;
         _rollbackOverride = rollbackOverride;
+        _beforeFirstCreateMoveHook = beforeFirstCreateMoveHook;
     }
 
     public PrivateFileReadResult ReadBounded(string filePath, int maxBytes) =>
@@ -89,7 +94,9 @@ public sealed class WindowsMcpConfigFileStore : IMcpConfigFileStore
                 _afterReplaceBeforePostDaclHook,
                 _rollbackOverride,
                 requireParentDpDacl: false,
-                explicitDpBackupBytes: priorBytesForBackup);
+                explicitDpBackupBytes: priorBytesForBackup,
+                preserveTargetDacl: true,
+                beforeFirstCreateMoveHook: _beforeFirstCreateMoveHook);
         }
 
         return WriteAtomicPortable(filePath, backupPath, newData);
@@ -165,7 +172,8 @@ public sealed class WindowsMcpConfigFileStore : IMcpConfigFileStore
             _ownerSidProvider,
             _afterReplaceBeforePostDaclHook,
             _rollbackOverride,
-            requireParentDpDacl: false);
+            requireParentDpDacl: false,
+            beforeFirstCreateMoveHook: _beforeFirstCreateMoveHook);
         return store.WriteAtomicWithBackup(filePath, backupPath, newData);
     }
 }
@@ -176,7 +184,8 @@ public sealed record McpClientInspectionOutcome(
     bool Detected,
     bool Visible,
     McpClientConfigStatus Status,
-    byte[]? RawBytes = null,
+    string? ContentSha256Hex = null,
+    int ContentLength = 0,
     string? ErrorCode = null);
 
 public sealed record McpClientWriteResult(
@@ -184,7 +193,8 @@ public sealed record McpClientWriteResult(
     WindowsMcpClientId ClientId,
     string? ConfigPath,
     bool Changed,
-    byte[]? WrittenBytes = null,
+    string? ContentSha256Hex = null,
+    int ContentLength = 0,
     string? BackupPath = null,
     IReadOnlyList<string>? PrunedBackupNames = null,
     string? ErrorCode = null,
@@ -196,11 +206,12 @@ public sealed record McpClientWriteResult(
     public static McpClientWriteResult Updated(
         WindowsMcpClientId clientId,
         string configPath,
-        byte[] writtenBytes,
+        string contentSha256Hex,
+        int contentLength,
         string? backupPath,
         IReadOnlyList<string> prunedBackups,
         string? warningCode = null) =>
-        new(true, clientId, configPath, Changed: true, writtenBytes, backupPath, prunedBackups, null, warningCode);
+        new(true, clientId, configPath, Changed: true, contentSha256Hex, contentLength, backupPath, prunedBackups, null, warningCode);
 
     public static McpClientWriteResult Fail(WindowsMcpClientId clientId, string? configPath, string errorCode) =>
         new(false, clientId, configPath, Changed: false, ErrorCode: errorCode);
@@ -241,10 +252,10 @@ public sealed class McpClientConfigAdapter
     private readonly Action? _beforeToctouReReadHook;
 
     public McpClientConfigAdapter(
+        Func<bool> isConfigReadOnlyProvider,
         string? userProfileDir = null,
         string? appDataDir = null,
         string? codexHomeDir = null,
-        Func<bool>? isConfigReadOnlyProvider = null,
         IMcpConfigFileStore? fileStore = null,
         IWindowsPathResolver? pathResolver = null,
         Func<DateTimeOffset>? utcNowProvider = null,
@@ -252,6 +263,7 @@ public sealed class McpClientConfigAdapter
         Func<WindowsMcpClientId, bool>? clientDetectedOverride = null,
         Action? beforeToctouReReadHook = null)
     {
+        ArgumentNullException.ThrowIfNull(isConfigReadOnlyProvider);
         if (maxRetainedBackups.HasValue && maxRetainedBackups.Value < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maxRetainedBackups));
@@ -259,8 +271,8 @@ public sealed class McpClientConfigAdapter
 
         _userProfileDir = userProfileDir ?? ResolveDefaultUserProfileDir();
         _appDataDir = appDataDir ?? ResolveDefaultAppDataDir();
-        _codexHomeDir = codexHomeDir ?? Environment.GetEnvironmentVariable("CODEX_HOME");
-        _isConfigReadOnlyProvider = isConfigReadOnlyProvider ?? (() => false);
+        _codexHomeDir = ResolveSafeCodexHomeDir(codexHomeDir ?? Environment.GetEnvironmentVariable("CODEX_HOME"));
+        _isConfigReadOnlyProvider = isConfigReadOnlyProvider;
         _fileStore = fileStore ?? WindowsMcpConfigFileStore.Default;
         _pathResolver = pathResolver ?? WindowsPathResolver.Default;
         _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
@@ -268,6 +280,9 @@ public sealed class McpClientConfigAdapter
         _clientDetectedOverride = clientDetectedOverride;
         _beforeToctouReReadHook = beforeToctouReReadHook;
     }
+
+    public static string ComputeContentSha256Hex(ReadOnlySpan<byte> bytes) =>
+        Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     public string? ResolveClientConfigPath(WindowsMcpClientId clientId) =>
         McpClientsWindowsModel.ResolveConfigPath(clientId, _userProfileDir, _appDataDir, _codexHomeDir);
@@ -303,7 +318,8 @@ public sealed class McpClientConfigAdapter
                 Detected: false,
                 Visible: visible,
                 Status: new McpClientConfigStatus(McpClientConfigStatusKind.NotInstalled),
-                RawBytes: null,
+                ContentSha256Hex: null,
+                ContentLength: 0,
                 ErrorCode: "missing-config-root");
         }
 
@@ -321,7 +337,8 @@ public sealed class McpClientConfigAdapter
                 detected,
                 isVisible,
                 new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, read.ErrorCode),
-                RawBytes: null,
+                ContentSha256Hex: null,
+                ContentLength: 0,
                 ErrorCode: read.ErrorCode ?? "file-read-failed");
         }
 
@@ -336,22 +353,23 @@ public sealed class McpClientConfigAdapter
             detected,
             isVisible,
             status,
-            RawBytes: existingBytes,
+            ContentSha256Hex: existingBytes is not null ? ComputeContentSha256Hex(existingBytes) : null,
+            ContentLength: existingBytes?.Length ?? 0,
             ErrorCode: status.Kind == McpClientConfigStatusKind.Unreadable ? status.Detail : null);
     }
 
     /// <summary>
     /// Apply an <see cref="McpConfigOperation"/> (<c>Add</c>, <c>Update</c>, or <c>Remove</c>)
     /// directly to the target MCP client config file with H5 read-only enforcement, strict
-    /// reparse-free <c>.exe</c> bridge validation, per-file serialization, compare-before-write
-    /// TOCTOU verification, atomic <c>D:P</c> replace with same-directory <c>D:P</c> backup, and
-    /// bounded retention pruning.
+    /// reparse-free <c>.exe</c> bridge validation, per-file serialization, SHA-256 compare-before-write
+    /// TOCTOU verification (without exposing raw secret-bearing bytes outside the adapter), atomic
+    /// target-DACL-preserving replace with same-directory <c>D:P</c> backup, and bounded retention pruning.
     /// </summary>
     public async Task<McpClientWriteResult> ApplyOperationAsync(
         WindowsMcpClientId clientId,
         McpConfigOperation operation,
         string? bridgeExecutablePath,
-        byte[]? expectedBeforeBytes,
+        string? expectedBeforeSha256Hex,
         CancellationToken ct = default)
     {
         var descriptor = McpClientsWindowsModel.GetDescriptor(clientId);
@@ -395,7 +413,7 @@ public sealed class McpClientConfigAdapter
             }
 
             var currentDiskBytes = diskRead.Exists ? diskRead.Bytes : null;
-            if (!DaemonSettingsWriteModel.CompareBeforeWriteBytesEqual(expectedBeforeBytes, currentDiskBytes))
+            if (!MatchesExpectedSha256(expectedBeforeSha256Hex, currentDiskBytes))
             {
                 return McpClientWriteResult.Fail(clientId, configPath, "file-changed-concurrently");
             }
@@ -438,9 +456,16 @@ public sealed class McpClientConfigAdapter
                     currentDiskBytes,
                     transform.OutputBytes);
             }
-            catch (UnauthorizedAccessException)
+            catch (ConcurrentFileCreateException)
             {
-                return McpClientWriteResult.Fail(clientId, configPath, "file-acl-or-reparse-refused");
+                return McpClientWriteResult.Fail(clientId, configPath, "file-changed-concurrently");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                var code = string.Equals(ex.Message, "hardlink-refused", StringComparison.Ordinal)
+                    ? "hardlink-refused"
+                    : "file-acl-or-reparse-refused";
+                return McpClientWriteResult.Fail(clientId, configPath, code);
             }
             catch (IOException)
             {
@@ -467,7 +492,8 @@ public sealed class McpClientConfigAdapter
             return McpClientWriteResult.Updated(
                 clientId,
                 configPath,
-                transform.OutputBytes,
+                ComputeContentSha256Hex(transform.OutputBytes),
+                transform.OutputBytes.Length,
                 backupPath,
                 pruned,
                 writeOutcome.WarningCode);
@@ -603,21 +629,43 @@ public sealed class McpClientConfigAdapter
         return FileWriteLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
     }
 
-    private static string? ResolveDefaultUserProfileDir()
+    private static bool MatchesExpectedSha256(string? expectedHex, byte[]? currentDiskBytes)
     {
-        if (OperatingSystem.IsWindows())
+        if (expectedHex is null)
         {
-            return WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProfile);
+            return currentDiskBytes is null;
         }
-        return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (currentDiskBytes is null || expectedHex.Length != 64)
+        {
+            return false;
+        }
+        var actualHex = ComputeContentSha256Hex(currentDiskBytes);
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(expectedHex.ToLowerInvariant()),
+            Encoding.ASCII.GetBytes(actualHex));
     }
 
-    private static string? ResolveDefaultAppDataDir()
+    private static string? ResolveSafeCodexHomeDir(string? rawCodexHome)
     {
-        if (OperatingSystem.IsWindows())
+        var validated = McpClientsWindowsModel.ValidateCodexHomePath(rawCodexHome);
+        if (validated is null)
         {
-            return WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdRoamingAppData);
+            return null;
         }
-        return Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (OperatingSystem.IsWindows() && !WindowsSecurityPrimitives.VerifyDirectoryChainNoReparse(validated))
+        {
+            return null;
+        }
+        return validated;
     }
+
+    private static string? ResolveDefaultUserProfileDir() =>
+        OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProfile)
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    private static string? ResolveDefaultAppDataDir() =>
+        OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdRoamingAppData)
+            : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 }

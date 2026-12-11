@@ -75,6 +75,7 @@ public sealed class WindowsShellRevealInvoker : IShellRevealInvoker
                 {
                     return ShellRevealInvokeResult.Failure("pidl-create-failed");
                 }
+                // SHOpenFolderAndSelectItems opens Explorer on the directory; it never executes files.
                 var hr = SHOpenFolderAndSelectItems(folderPidl, 0, null, 0);
                 return hr == SOk
                     ? ShellRevealInvokeResult.Success
@@ -100,6 +101,8 @@ public sealed class WindowsShellRevealInvoker : IShellRevealInvoker
             }
 
             var children = new[] { childPidl };
+            // SHOpenFolderAndSelectItems only opens the parent folder in Explorer and selects the
+            // allowlisted .log item; it never executes or launches the selected file.
             var fileHr = SHOpenFolderAndSelectItems(folderPidl, 1, children, 0);
             return fileHr == SOk
                 ? ShellRevealInvokeResult.Success
@@ -252,9 +255,21 @@ public sealed class SafeLogRevealAdapter
             return SafeLogRevealOutcome.Failure(resolved.ErrorCode ?? "reveal-refused");
         }
 
-        var invoke = _shellInvoker.RevealInExplorer(resolved.CanonicalPath, resolved.TargetKind);
+        // Re-validate the canonical final path immediately prior to invoking SHOpenFolderAndSelectItems
+        // to narrow any window between initial validation and Explorer selection (Explorer only selects
+        // the allowlisted item and never executes it).
+        var recheck = ResolveSafeLogRevealTarget(resolved.CanonicalPath);
+        if (!recheck.Allowed
+            || recheck.CanonicalPath is null
+            || recheck.TargetKind != resolved.TargetKind
+            || !string.Equals(recheck.CanonicalPath, resolved.CanonicalPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return SafeLogRevealOutcome.Failure(recheck.ErrorCode ?? "reveal-refused");
+        }
+
+        var invoke = _shellInvoker.RevealInExplorer(recheck.CanonicalPath, recheck.TargetKind);
         return invoke.Ok
-            ? SafeLogRevealOutcome.Success(resolved.CanonicalPath, resolved.TargetKind)
+            ? SafeLogRevealOutcome.Success(recheck.CanonicalPath, recheck.TargetKind)
             : SafeLogRevealOutcome.Failure(invoke.ErrorCode ?? "shell-open-failed", invoke.HResult);
     }
 
@@ -400,6 +415,10 @@ public sealed class SafeLogRevealAdapter
             : (fileInfo.dwFileAttributes & FileAttributeDirectory) != 0
                 ? SafeLogRevealTargetKind.Directory
                 : SafeLogRevealTargetKind.RegularFile;
+        if (kind == SafeLogRevealTargetKind.RegularFile && fileInfo.nNumberOfLinks != 1)
+        {
+            return new HandleInspection(false, ErrorCode: "hardlink-refused");
+        }
 
         var finalRes = QueryFinalCanonicalPathWin32(safeHandle);
         if (!finalRes.Ok || finalRes.CanonicalPath is null)

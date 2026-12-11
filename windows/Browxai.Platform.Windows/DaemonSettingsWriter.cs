@@ -64,6 +64,8 @@ public interface IPrivateSettingsFileStore
 /// deterministic rollback-from-<c>.bak</c> or committed-with-warning handling on
 /// post-replace DACL failures).
 /// </summary>
+internal sealed class ConcurrentFileCreateException(string message) : IOException(message);
+
 public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
 {
     public static readonly WindowsPrivateSettingsFileStore Default = new();
@@ -72,6 +74,7 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
     private readonly Action<string, string?>? _afterReplaceBeforePostDaclHook;
     private readonly Func<string, string?, bool>? _rollbackOverride;
     private readonly bool _requireParentDpDacl;
+    private readonly Action<string>? _beforeFirstCreateMoveHook;
 
     public WindowsPrivateSettingsFileStore(Func<string>? ownerSidProvider = null)
         : this(ownerSidProvider, null, null, requireParentDpDacl: true)
@@ -82,12 +85,14 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
         Func<string>? ownerSidProvider,
         Action<string, string?>? afterReplaceBeforePostDaclHook,
         Func<string, string?, bool>? rollbackOverride = null,
-        bool requireParentDpDacl = true)
+        bool requireParentDpDacl = true,
+        Action<string>? beforeFirstCreateMoveHook = null)
     {
         _ownerSidProvider = ownerSidProvider;
         _afterReplaceBeforePostDaclHook = afterReplaceBeforePostDaclHook;
         _rollbackOverride = rollbackOverride;
         _requireParentDpDacl = requireParentDpDacl;
+        _beforeFirstCreateMoveHook = beforeFirstCreateMoveHook;
     }
 
     public PrivateFileReadResult ReadBounded(string filePath, int maxBytes)
@@ -131,7 +136,10 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
                 sid,
                 _afterReplaceBeforePostDaclHook,
                 _rollbackOverride,
-                _requireParentDpDacl);
+                _requireParentDpDacl,
+                explicitDpBackupBytes: null,
+                preserveTargetDacl: false,
+                beforeFirstCreateMoveHook: _beforeFirstCreateMoveHook);
         }
 
         return WriteAtomicWithBackupPortable(
@@ -139,7 +147,8 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
             backupPath,
             data,
             _afterReplaceBeforePostDaclHook,
-            _rollbackOverride);
+            _rollbackOverride,
+            _beforeFirstCreateMoveHook);
     }
 
     private string ResolveOwnerSid()
@@ -211,7 +220,8 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
         string? backupPath,
         ReadOnlySpan<byte> data,
         Action<string, string?>? afterReplaceBeforePostDaclHook,
-        Func<string, string?, bool>? rollbackOverride)
+        Func<string, string?, bool>? rollbackOverride,
+        Action<string>? beforeFirstCreateMoveHook = null)
     {
         var parent = Path.GetDirectoryName(filePath);
         if (string.IsNullOrEmpty(parent))
@@ -249,12 +259,26 @@ public sealed class WindowsPrivateSettingsFileStore : IPrivateSettingsFileStore
                 fs.Flush(flushToDisk: true);
             }
 
-            if (hadPriorTarget && backupPath is not null)
+            if (hadPriorTarget)
             {
-                File.Copy(filePath, backupPath, overwrite: true);
+                if (backupPath is not null)
+                {
+                    File.Copy(filePath, backupPath, overwrite: true);
+                }
+                File.Move(tmpPath, filePath, overwrite: true);
             }
-
-            File.Move(tmpPath, filePath, overwrite: true);
+            else
+            {
+                beforeFirstCreateMoveHook?.Invoke(filePath);
+                try
+                {
+                    File.Move(tmpPath, filePath, overwrite: false);
+                }
+                catch (IOException) when (File.Exists(filePath))
+                {
+                    throw new ConcurrentFileCreateException("Target file appeared concurrently during first-time create.");
+                }
+            }
             swapped = true;
 
             try
@@ -767,6 +791,10 @@ public sealed class DaemonSettingsWriter : IDisposable
                 try
                 {
                     writeOutcome = _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, finalBytes);
+                }
+                catch (ConcurrentFileCreateException)
+                {
+                    return DaemonSettingsWriteResult.Fail("file-changed-concurrently");
                 }
                 catch (UnauthorizedAccessException)
                 {

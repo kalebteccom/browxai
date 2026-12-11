@@ -96,7 +96,7 @@ public sealed class ConfigJsonRepairAdapter
 
     public ConfigJsonRepairAdapter(
         string configPath,
-        Func<bool>? isConfigReadOnlyProvider = null,
+        Func<bool> isConfigReadOnlyProvider,
         IPrivateSettingsFileStore? fileStore = null,
         Action? beforeToctouReReadHook = null,
         SemaphoreSlim? sharedWriteLock = null)
@@ -105,6 +105,7 @@ public sealed class ConfigJsonRepairAdapter
         {
             throw new ArgumentException("Config path must not be empty.", nameof(configPath));
         }
+        ArgumentNullException.ThrowIfNull(isConfigReadOnlyProvider);
         var parent = Path.GetDirectoryName(configPath);
         if (string.IsNullOrEmpty(parent))
         {
@@ -113,10 +114,27 @@ public sealed class ConfigJsonRepairAdapter
 
         _configPath = configPath;
         _backupPath = configPath + DefaultBackupSuffix;
-        _isConfigReadOnlyProvider = isConfigReadOnlyProvider ?? (() => false);
+        _isConfigReadOnlyProvider = isConfigReadOnlyProvider;
         _fileStore = fileStore ?? DefaultNonStrictParentStore;
         _beforeToctouReReadHook = beforeToctouReReadHook;
         _writeLock = sharedWriteLock ?? DaemonSettingsWriter.GetSharedWriteLock(parent);
+    }
+
+    /// <summary>
+    /// Resolve the canonical default user <c>config.json</c> path
+    /// (<c>&lt;FOLDERID_Profile&gt;\.browxai\config.json</c>) via <c>SHGetKnownFolderPath</c>
+    /// on Windows (never trusting the spoofable <c>USERPROFILE</c> environment variable).
+    /// </summary>
+    public static string? ResolveDefaultUserConfigPath()
+    {
+        var profile = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProfile)
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(profile))
+        {
+            return null;
+        }
+        return Path.Combine(profile.TrimEnd('\\', '/'), ".browxai", DefaultFileName);
     }
 
     public ConfigJsonReadOutcome ReadCurrent()
@@ -275,9 +293,16 @@ public sealed class ConfigJsonRepairAdapter
         {
             writeOutcome = _fileStore.WriteAtomicWithBackup(_configPath, _backupPath, bytes);
         }
-        catch (UnauthorizedAccessException)
+        catch (ConcurrentFileCreateException)
         {
-            return (false, "file-acl-or-reparse-refused", null);
+            return (false, "file-changed-concurrently", null);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            var code = string.Equals(ex.Message, "hardlink-refused", StringComparison.Ordinal)
+                ? "hardlink-refused"
+                : "file-acl-or-reparse-refused";
+            return (false, code, null);
         }
         catch (IOException)
         {

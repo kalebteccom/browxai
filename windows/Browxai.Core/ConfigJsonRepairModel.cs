@@ -498,6 +498,12 @@ public static class BackupRetentionPolicy
     public const int DefaultMaxRetainedBackups = 5;
     public const string BackupSuffixPrefix = ".browxai.bak.";
 
+    private static readonly System.Text.RegularExpressions.Regex StrictStampPattern =
+        new(@"^\d{8}T\d{6}(?:\d{3})?Z(?:-\d{3}|-[0-9a-f]{32})?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static bool IsValidBackupStamp(string? stamp) =>
+        !string.IsNullOrEmpty(stamp) && StrictStampPattern.IsMatch(stamp);
+
     public static string BuildBackupFileName(string targetFileName, string utcStamp) =>
         $"{targetFileName}{BackupSuffixPrefix}{utcStamp}";
 
@@ -509,7 +515,9 @@ public static class BackupRetentionPolicy
         if (maxRetained < 0) throw new ArgumentOutOfRangeException(nameof(maxRetained));
         var prefix = targetFileName + BackupSuffixPrefix;
         var owned = siblingFileNames
-            .Where(name => name.Length > prefix.Length && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Where(name => name.Length > prefix.Length
+                && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && IsValidBackupStamp(name[prefix.Length..]))
             .OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return owned.Count <= maxRetained ? [] : owned.Skip(maxRetained).ToList();

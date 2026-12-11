@@ -230,26 +230,25 @@ public sealed class WindowsInstalledAppsEnumerator
             MsixPackagesScanned: msixScanned);
     }
 
+    /// <summary><c>SLDF_HAS_DARWINID</c> (MSI-advertised shortcut flag; refused before COM <c>IShellLinkW</c>).</summary>
+    public const uint ShellLinkFlagHasDarwinId = 0x00001000u;
+
     /// <summary>
-    /// Pure bounded MS-SHLLINK (<c>.lnk</c>) binary parser extracting a local filesystem target
-    /// path from <c>LinkInfo</c> (<c>LocalBasePathUnicode</c> / <c>LocalBasePath</c> +
-    /// <c>CommonPathSuffix</c>) without COM activation or shell execution. Refuses malformed
-    /// headers, network/UNC link targets, and oversized buffers.
+    /// Validate the 76-byte MS-SHLLINK header (<c>HeaderSize == 0x4C</c> and <c>CLSID_ShellLink</c>)
+    /// and extract <c>LinkFlags</c> so callers can reject <c>SLDF_HAS_DARWINID</c> (MSI-advertised)
+    /// shortcuts before any COM <c>IShellLinkW</c> activation.
     /// </summary>
-    public static string? TryParseShellLinkTargetPath(ReadOnlySpan<byte> bytes)
+    public static bool TryReadShellLinkHeaderFlags(ReadOnlySpan<byte> bytes, out uint linkFlags)
     {
+        linkFlags = 0;
         if (bytes.Length < 76 || bytes.Length > DefaultMaxShortcutFileBytes * 4)
         {
-            return null;
+            return false;
         }
-
-        // HeaderSize must be 0x0000004C (76 bytes).
         if (BinaryPrimitives.ReadUInt32LittleEndian(bytes[0..4]) != 0x0000004Cu)
         {
-            return null;
+            return false;
         }
-
-        // LinkCLSID must equal {00021401-0000-0000-C000-000000000046}.
         ReadOnlySpan<byte> expectedClsid =
         [
             0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -257,10 +256,30 @@ public sealed class WindowsInstalledAppsEnumerator
         ];
         if (!bytes.Slice(4, 16).SequenceEqual(expectedClsid))
         {
+            return false;
+        }
+        linkFlags = BinaryPrimitives.ReadUInt32LittleEndian(bytes[20..24]);
+        return true;
+    }
+
+    /// <summary>
+    /// Pure bounded MS-SHLLINK (<c>.lnk</c>) binary parser extracting a local filesystem target
+    /// path from <c>LinkInfo</c> (<c>LocalBasePathUnicode</c> / <c>LocalBasePath</c> +
+    /// <c>CommonPathSuffix</c>) without COM activation or shell execution. Refuses malformed
+    /// headers, MSI-advertised (<c>SLDF_HAS_DARWINID</c>) shortcuts, network/UNC link targets,
+    /// and oversized buffers.
+    /// </summary>
+    public static string? TryParseShellLinkTargetPath(ReadOnlySpan<byte> bytes)
+    {
+        if (!TryReadShellLinkHeaderFlags(bytes, out var linkFlags))
+        {
+            return null;
+        }
+        if ((linkFlags & ShellLinkFlagHasDarwinId) != 0)
+        {
             return null;
         }
 
-        var linkFlags = BinaryPrimitives.ReadUInt32LittleEndian(bytes[20..24]);
         const uint hasLinkTargetIdList = 0x00000001u;
         const uint hasLinkInfo = 0x00000002u;
 
@@ -729,6 +748,18 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
 {
     public static readonly WindowsShortcutTargetResolver Default = new();
 
+    private readonly Func<string, string?>? _comFallbackOverride;
+
+    public WindowsShortcutTargetResolver()
+        : this(null)
+    {
+    }
+
+    internal WindowsShortcutTargetResolver(Func<string, string?>? comFallbackOverride)
+    {
+        _comFallbackOverride = comFallbackOverride;
+    }
+
     private const uint StgmRead = 0x00000000;
     private const uint SlgpRawPath = 0x00000004;
     private const uint ClsctxInprocServer = 0x1;
@@ -777,10 +808,23 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
             return null;
         }
 
+        // Refuse malformed headers and MSI-advertised shortcuts (SLDF_HAS_DARWINID) BEFORE any COM
+        // IShellLinkW activation so msi.dll can never be triggered for repair or UI dialogs.
+        if (!WindowsInstalledAppsEnumerator.TryReadShellLinkHeaderFlags(bytes, out var linkFlags)
+            || (linkFlags & WindowsInstalledAppsEnumerator.ShellLinkFlagHasDarwinId) != 0)
+        {
+            return null;
+        }
+
         var binaryTarget = WindowsInstalledAppsEnumerator.TryParseShellLinkTargetPath(bytes);
         if (!string.IsNullOrWhiteSpace(binaryTarget))
         {
             return binaryTarget;
+        }
+
+        if (_comFallbackOverride is not null)
+        {
+            return _comFallbackOverride(shortcutPath);
         }
 
         return OperatingSystem.IsWindows()
@@ -1026,6 +1070,45 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
         }
     }
 
+    /// <summary>
+    /// Require an MSIX <c>PackageRootFolder</c> to sit strictly under
+    /// <c>%ProgramFiles%\WindowsApps\</c> or <c>%SystemRoot%\SystemApps\</c> so registry-injected
+    /// arbitrary folders cannot redirect manifest reads.
+    /// </summary>
+    public static bool IsAllowedMsixPackageRoot(
+        string? resolvedPackageRoot,
+        string? programFilesDir,
+        string? systemRootDir)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedPackageRoot))
+        {
+            return false;
+        }
+        var canonicalPkg = OperatorChannelProtocol.CanonicalizeWindowsPath(resolvedPackageRoot.Trim().TrimEnd('\\'));
+        if (canonicalPkg is null)
+        {
+            return false;
+        }
+        return IsStrictChildOfSubdir(canonicalPkg, programFilesDir, "WindowsApps")
+            || IsStrictChildOfSubdir(canonicalPkg, systemRootDir, "SystemApps");
+    }
+
+    private static bool IsStrictChildOfSubdir(string canonicalCandidate, string? baseDir, string subdirName)
+    {
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            return false;
+        }
+        var canonicalBase = OperatorChannelProtocol.CanonicalizeWindowsPath(baseDir.Trim().TrimEnd('\\'));
+        if (canonicalBase is null)
+        {
+            return false;
+        }
+        var allowedPrefix = $"{canonicalBase}\\{subdirName}\\";
+        return canonicalCandidate.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase)
+            && canonicalCandidate.Length > allowedPrefix.Length;
+    }
+
     [SupportedOSPlatform("windows")]
     private static IReadOnlyList<RawMsixInstalledApp> EnumerateWin32(
         int maxPackages,
@@ -1038,6 +1121,13 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
         timedOut = false;
         var sw = Stopwatch.StartNew();
         var results = new List<RawMsixInstalledApp>();
+
+        var programFilesDir = WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProgramFiles);
+        var systemRootDir = WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdWindows);
+        if (string.IsNullOrWhiteSpace(programFilesDir) && string.IsNullOrWhiteSpace(systemRootDir))
+        {
+            return results;
+        }
 
         if (RegOpenKeyExW(HKeyCurrentUser, PackagesSubKey, 0, KeyRead, out var rootKey) != ErrorSuccess
             || rootKey == IntPtr.Zero)
@@ -1078,7 +1168,16 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
                     continue;
                 }
 
-                var manifestPath = Path.Combine(rootFolder, "AppxManifest.xml");
+                var resolvedRoot = WindowsPathResolver.Default.ResolveFinalCanonicalPath(rootFolder);
+                if (!resolvedRoot.Ok
+                    || resolvedRoot.TraversedReparsePoint
+                    || string.IsNullOrWhiteSpace(resolvedRoot.CanonicalPath)
+                    || !IsAllowedMsixPackageRoot(resolvedRoot.CanonicalPath, programFilesDir, systemRootDir))
+                {
+                    continue;
+                }
+
+                var manifestPath = Path.Combine(resolvedRoot.CanonicalPath, "AppxManifest.xml");
                 var manifestBytes = TryReadBoundedNonReparseBytes(manifestPath, MaxManifestFileBytes);
                 if (manifestBytes is null)
                 {
