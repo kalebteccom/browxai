@@ -30,4 +30,7 @@ export const FILE_CEILING_ENV = "BROWX_KEYSTONE_FILE_CEILING_S";
 export const SHARD_TARGET_ENV = "BROWX_KEYSTONE_SHARD_TARGET_S";
 export const SHARD_CEILING_ENV = "BROWX_KEYSTONE_SHARD_CEILING_S";
 
-export const KEYSTONE_SLOW_ALLOW: Readonly<Record<string, string>> = {};
+export const KEYSTONE_SLOW_ALLOW: Readonly<Record<string, string>> = {
+  "test/keystone/replay-player.keystone.test.ts":
+    "records a real capture, then opens the packed player in about 25 cases, and every no-leak case holds a 2 to 3 second window on the leak server so a late request is seen",
+};
